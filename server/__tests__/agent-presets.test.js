@@ -24,7 +24,7 @@ describe('agent presets', () => {
       cursor: [],
       agy: ['low', 'medium', 'high', 'xhigh', 'max'],
       muse: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-      opencode: [],
+      opencode: ['low', 'high'],
       kiro: [],
     });
   });
@@ -47,6 +47,9 @@ describe('buildLaunchCommand', () => {
     ['cursor', { model: 'gpt-5.6-sol-high', skipPermissions: true }, 'command agent --model gpt-5.6-sol-high --force --trust'],
     ['opencode', {}, 'command opencode mini'],
     ['opencode', { model: 'openrouter/deepseek/deepseek-v4.1-flash' }, 'command opencode mini --model openrouter/deepseek/deepseek-v4.1-flash'],
+    // OpenCode has no effort flag: it takes the effort as a variant on the model, provider/model#variant.
+    ['opencode', { model: 'alibaba-token-plan/glm-5.3', effort: 'high' }, 'command opencode mini --model alibaba-token-plan/glm-5.3#high'],
+    ['opencode', { model: 'alibaba-token-plan/qwen4-max', effort: 'low' }, 'command opencode mini --model alibaba-token-plan/qwen4-max#low'],
     ['kiro', {}, 'command kiro-cli chat'],
     ['kiro', { model: 'claude-opus-5.5', skipPermissions: true }, 'command kiro-cli chat --model claude-opus-5.5 --trust-all-tools'],
   ])('%s %j builds %s', (provider, fields, command) => {
@@ -93,6 +96,19 @@ describe('buildLaunchCommand', () => {
     });
   });
 
+  it('rejects an OpenCode effort without a model, because the variant is written on the model', () => {
+    expect(build('opencode', { effort: 'high' })).toEqual({
+      command: null,
+      errors: [{ field: 'effort', message: 'OpenCode takes an effort only with a model' }],
+    });
+  });
+
+  it('rejects an OpenCode model that already names a variant, so the effort is chosen in one place', () => {
+    expect(build('opencode', { model: 'alibaba-token-plan/glm-5.3#high' }).errors).toEqual([
+      { field: 'model', message: 'Use letters, digits and . _ : / - only, starting with a letter or digit, at most 128 characters' },
+    ]);
+  });
+
   it('rejects an effort for Kiro CLI, which takes none on its command line', () => {
     expect(build('kiro', { effort: 'high' })).toEqual({
       command: null,
@@ -127,6 +143,7 @@ describe('parseLaunchCommand', () => {
     ['muse', { model: 'muse-spark-1.3-contributor', effort: 'high', skipPermissions: true }],
     ['opencode', {}],
     ['opencode', { model: 'openrouter/deepseek/deepseek-v4.1-flash' }],
+    ['opencode', { model: 'alibaba-token-plan/glm-5.3', effort: 'high' }],
     ['kiro', { model: 'claude-opus-5.5', skipPermissions: true }],
   ])('reads back what %s %j built', (provider, fields) => {
     const selection = { provider, model: '', effort: '', skipPermissions: false, ...fields };
@@ -162,6 +179,15 @@ describe('team launch effort', () => {
     expect(launchCommandAtEffort(bare, 'high')).toEqual({ command: high, errors: [] });
     expect(launchCommandAtEffort(medium, 'high')).toEqual({ command: high, errors: [] });
     expect(launchCommandAtEffort(medium, '')).toEqual({ command: medium, errors: [] });
+  });
+
+  it('applies a team effort to a saved OpenCode agent as the model variant', () => {
+    const saved = 'command opencode mini --model alibaba-token-plan/deepseek-v4.1-flash';
+    expect(launchCommandEfforts(saved)).toEqual(['low', 'high']);
+    expect(launchCommandAtEffort(saved, 'high')).toEqual({ command: `${saved}#high`, errors: [] });
+    expect(launchCommandAtEffort(`${saved}#low`, 'high')).toEqual({ command: `${saved}#high`, errors: [] });
+    expect(launchCommandAtEffort(saved, '')).toEqual({ command: saved, errors: [] });
+    expect(launchCommandAtEffort('command opencode mini', 'high').command).toBeNull();
   });
 
   it.each(['claude --extra-flag', 'command agent --model fable', 'command codex'])('rejects an unsupported effort for %s', command => {

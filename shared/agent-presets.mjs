@@ -59,8 +59,11 @@ export const AGENT_PRESETS = Object.freeze([
     id: 'opencode',
     label: 'OpenCode',
     executable: 'opencode mini',
-    efforts: Object.freeze([]),
+    // OpenCode has no effort flag; it takes a variant on the model (provider/model#high). Variants differ
+    // per model, and low and high are the ones every model tried on the Alibaba token plan accepts.
+    efforts: Object.freeze(['low', 'high']),
     effortArgs: null,
+    effortInModel: true,
     skipPermissionsFlag: null,
     modelExample: 'openrouter/deepseek/deepseek-v4.1-flash',
     defaultResetCommand: '/new',
@@ -101,14 +104,18 @@ export function buildLaunchCommand({ provider, model, effort, skipPermissions })
   if (effort !== '' && !preset.efforts.includes(effort)) {
     errors.push({ field: 'effort', message: `Choose an effort ${preset.label} accepts` });
   }
+  if (effort !== '' && preset.effortInModel && modelId === '') {
+    errors.push({ field: 'effort', message: `${preset.label} takes an effort only with a model` });
+  }
   if (skipPermissions && preset.skipPermissionsFlag === null) {
     errors.push({ field: 'skipPermissions', message: `${preset.label} has no permission-skip flag` });
   }
   if (errors.length > 0) return { command: null, errors };
 
   const parts = [launchPrefix(preset)];
-  if (modelId !== '') parts.push(`--model ${modelId}`);
-  if (effort !== '') parts.push(preset.effortArgs(effort));
+  const variant = effort !== '' && preset.effortInModel ? `#${effort}` : '';
+  if (modelId !== '') parts.push(`--model ${modelId}${variant}`);
+  if (effort !== '' && !preset.effortInModel) parts.push(preset.effortArgs(effort));
   if (skipPermissions) parts.push(preset.skipPermissionsFlag);
   return { command: parts.join(' '), errors };
 }
@@ -129,8 +136,13 @@ export function parseLaunchCommand(command) {
     if (model) {
       selection.model = model[1];
       rest = rest.slice(model[0].length);
+      const variant = preset.effortInModel ? /^(.+)#([^#]+)$/.exec(selection.model) : null;
+      if (variant && preset.efforts.includes(variant[2])) {
+        selection.model = variant[1];
+        selection.effort = variant[2];
+      }
     }
-    for (const effort of preset.efforts) {
+    if (!preset.effortInModel) for (const effort of preset.efforts) {
       const args = ` ${preset.effortArgs(effort)}`;
       if (rest === args || rest.startsWith(`${args} `)) {
         selection.effort = effort;
