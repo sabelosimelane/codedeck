@@ -114,7 +114,8 @@ export function createImprovements(deps) {
     return { revision: body.revision + 1, ...options };
   });
   const current = () => db.prepare('SELECT * FROM improvement_rubrics ORDER BY revision DESC LIMIT 1').get();
-  const holdouts = () => db.prepare('SELECT * FROM improvement_holdouts ORDER BY run').all();
+  const holdouts = () => db.prepare('SELECT * FROM improvement_holdouts ORDER BY run').all()
+    .filter((row) => !evidence.isEval(row.run));
   const findingFor = db.prepare('SELECT label,quote FROM improvement_findings WHERE run=? AND signature=?');
   function includeFinding(r) {
     const finding = findingFor.get(r.id, fingerprint(r));
@@ -132,13 +133,14 @@ export function createImprovements(deps) {
   }
   const outcomesWithFindings = () => evidence.outcomes().map(includeFinding);
   function proposal(row, outcomes) {
-    const baseline = JSON.parse(row.baseline).map(validateOutcome);
     const draft = validateDraft(
       JSON.parse(row.draft),
       JSON.parse(db.prepare('SELECT members FROM improvement_jobs WHERE id=?').get(row.id).members).map(
         (r) => r.id,
       ),
     );
+    if (draft.citations.some(evidence.isEval)) return null;
+    const baseline = JSON.parse(row.baseline).map(validateOutcome).filter((r) => !evidence.isEval(r.id));
     check(isUuid(row.workflow) && isUuid(row.id), 'proposal.id');
     check(Number.isSafeInteger(row.revision) && row.revision > 0, 'proposal.revision');
     check(
@@ -214,7 +216,8 @@ export function createImprovements(deps) {
     return db
       .prepare('SELECT * FROM improvement_proposals ORDER BY created DESC,id')
       .all()
-      .map((r) => proposal(r, outcomes));
+      .map((r) => proposal(r, outcomes))
+      .filter(Boolean);
   };
   function schedule(outcomes) {
     const held = new Set(holdouts().map((h) => h.run)),
@@ -329,12 +332,17 @@ export function createImprovements(deps) {
       )
       .get(now());
     if (!job) return null;
+    const members = JSON.parse(job.members).map(validateOutcome).filter((r) => !evidence.isEval(r.id));
+    if (!members.length) {
+      db.prepare("UPDATE improvement_jobs SET status='done' WHERE id=?").run(job.id);
+      return null;
+    }
     const call = reserveCall(job.workflow, job.revision, model, 'workflow');
     if (!call) return null;
     db.prepare(
       "UPDATE improvement_jobs SET status='working', attempts=attempts+1, next_at=?,token=? WHERE id=?",
     ).run(new Date(Date.parse(now()) + leaseMs).toISOString(), call, job.id);
-    return { ...job, call };
+    return { ...job, members, call };
   });
   const finishCall = db.prepare('UPDATE improvement_calls SET status=?,cost=? WHERE id=?');
   let working = false;
@@ -354,9 +362,7 @@ export function createImprovements(deps) {
       try {
         const outcomes = evidence.outcomes();
         const held = new Set(holdouts().map((h) => h.run));
-        const batch = JSON.parse(job.members)
-          .map(validateOutcome)
-          .filter((r) => !held.has(r.id));
+        const batch = job.members.filter((r) => !held.has(r.id));
         const feedback = proposals(outcomes.map(includeFinding))
           .filter((p) => p.status !== 'superseded' && !p.draft.citations.some((id) => held.has(id)))
           .slice(0, 12)
@@ -477,12 +483,14 @@ export function createImprovements(deps) {
     check(isUuid(id), 'id');
     const row = db.prepare('SELECT * FROM improvement_proposals WHERE id=?').get(id);
     if (!row) throw missing();
-    return proposal(row, outcomesWithFindings());
+    const visible = proposal(row, outcomesWithFindings());
+    if (!visible) throw missing();
+    return visible;
   }
   function label(id, label) {
     check(isUuid(id), 'id');
     check(classifications.includes(label), 'label');
-    if (!db.prepare('SELECT 1 FROM improvement_outcomes WHERE id=?').get(id)) throw missing();
+    if (!evidence.outcome(id)) throw missing();
     const packet = JSON.stringify(evidence.packet(id));
     if (
       !db.prepare('INSERT OR IGNORE INTO improvement_holdouts VALUES(?,?,?)').run(id, label, packet).changes
@@ -651,9 +659,9 @@ export function createImprovements(deps) {
     outcomes: outcomesWithFindings,
     proposals,
     packet: (id) => {
-      const row = db.prepare('SELECT value FROM improvement_outcomes WHERE id=?').get(id);
-      if (!row) throw missing();
-      const outcome = includeFinding(validateOutcome(JSON.parse(row.value)));
+      const stored = evidence.outcome(id);
+      if (!stored) throw missing();
+      const outcome = includeFinding(stored);
       return validatePacket({ ...evidence.packet(id), finding: outcome.finding ?? null });
     },
     label,

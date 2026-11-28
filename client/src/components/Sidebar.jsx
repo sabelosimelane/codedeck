@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { FolderOpen, Plus, Trash2, FolderTree, History, Pencil, Settings, FolderSearch, Archive, ArchiveRestore, ChevronRight, ChevronDown, Search, X, Bell, BellOff, PanelLeftClose, PanelLeftOpen, Keyboard, Hourglass, Play, Copy, MoreVertical, Sun, Moon, Monitor, Server } from 'lucide-react';
 import { getThemeMode, cycleThemeMode, THEME_CHANGE_EVENT } from '../theme';
 import DirectoryBrowser from './DirectoryBrowser';
+import { EVAL_SETTINGS_HASH, OPEN_EVAL_SETTINGS } from '../utils/evalNavigation';
 import SettingsPanel from './SettingsPanel';
 import ProjectRepositoriesDialog from './ProjectRepositoriesDialog.jsx';
 import ProjectLocationsDialog from './ProjectLocationsDialog.jsx';
@@ -183,6 +184,25 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
   const [locationsProject, setLocationsProject] = useState(null);
   const [changesProject, setChangesProject] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
+  const [evalTarget, setEvalTarget] = useState(null);
+  useEffect(() => {
+    const open = ({ detail }) => {
+      setEvalTarget(detail ?? {});
+      setShowSettings(true);
+    };
+    const fromHash = () => {
+      const hash = window.location.hash;
+      if (hash === EVAL_SETTINGS_HASH) open({});
+      if (hash.startsWith(`${EVAL_SETTINGS_HASH}/`)) open({ detail: { batchId: hash.slice(EVAL_SETTINGS_HASH.length + 1) } });
+    };
+    fromHash();
+    window.addEventListener(OPEN_EVAL_SETTINGS, open);
+    window.addEventListener('hashchange', fromHash);
+    return () => {
+      window.removeEventListener(OPEN_EVAL_SETTINGS, open);
+      window.removeEventListener('hashchange', fromHash);
+    };
+  }, []);
   const [shelfExpanded, setShelfExpanded] = useState(() => {
     return localStorage.getItem('codedeck-shelf-expanded') === 'true';
   });
@@ -1267,11 +1287,13 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
 
       {changesProject && <ChangesDialog project={changesProject} onClose={() => setChangesProject(null)} />}
 
-      {showSettings && (
+      {showSettings && createPortal(
         <SettingsPanel
-          onClose={() => setShowSettings(false)}
+          evalTarget={evalTarget}
+          onClose={() => { setShowSettings(false); setEvalTarget(null); }}
           onSaved={handleSettingsSaved}
-        />
+        />,
+        document.body,
       )}
     </>
   );

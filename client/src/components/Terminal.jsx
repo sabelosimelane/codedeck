@@ -43,7 +43,7 @@ function openLinkInNewTab(url) {
   a.click();
 }
 
-const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', isVisible, isActivePane = true, runtimeType = 'pty', instanceUrl = null, incarnationId = null, claimOnOpen = false, mobile = false }, ref) {
+const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', isVisible, isActivePane = true, runtimeType = 'pty', instanceUrl = null, incarnationId = null, claimOnOpen = false, mobile = false, readOnly = false }, ref) {
   const containerRef = useRef(null);
   const wsRef = useRef(null);
   useEffect(() => {
@@ -80,6 +80,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   // listens to the same global events, so without this gate the
   // last-mounted pane wins and steals focus from the user's clicked pane.
   const isActivePaneRef = useRef(isActivePane);
+  // A read-only terminal observes an eval run's session: input never reaches the PTY.
+  const readOnlyRef = useRef(readOnly);
   // Sequence tracking for loss-aware replay (Phase 3)
   const lastSeenSeqRef = useRef(0);
   const reconnectCountRef = useRef(0);
@@ -492,6 +494,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: 'bar',
+      // A read-only terminal observes: the keyboard never reaches the PTY.
+      disableStdin: readOnly,
       fontSize: 13,
       fontFamily: "'JetBrains Mono', monospace",
       lineHeight: 1.4,
@@ -724,6 +728,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     // dropped. Buffer until the handshake and flush there.
     function sendOrBufferInput(data,onSent) {
       selectionRef.current?.release();
+      // A read-only terminal observes: no keystroke, paste or drop reaches the PTY.
+      // Protocol replies never arrive here; onData filters them first.
+      if (readOnlyRef.current) return false;
       if (workflow.inputLockedRef.current) return false;
       return controlRef.current.input(data,onSent);
     }
@@ -1101,6 +1108,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   useEffect(() => {
     isActivePaneRef.current = isActivePane;
   }, [isActivePane]);
+
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+    if (termRef.current?.options) termRef.current.options.disableStdin = readOnly;
+  }, [readOnly]);
 
   return (
     <div

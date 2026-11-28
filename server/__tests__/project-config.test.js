@@ -11,6 +11,13 @@ describe('project config normalization', () => {
       waiting: false,
       waitingAt: null,
       repositories: [],
+      // Fields the cross-host workspace added: a project without them is a local Git repository.
+      gitUrl: null,
+      workspaceMode: 'repo',
+      repoManifest: [],
+      defaultHost: 'local',
+      autoSync: true,
+      locations: [{ host: 'local', path: '/tmp/alpha', repositories: [] }],
     });
   });
 
@@ -33,6 +40,12 @@ describe('project config normalization', () => {
       waiting: true,
       waitingAt: '2026-05-11T10:00:00.000Z',
       repositories: [],
+      gitUrl: null,
+      workspaceMode: 'repo',
+      repoManifest: [],
+      defaultHost: 'local',
+      autoSync: true,
+      locations: [{ host: 'local', path: '/tmp/beta', repositories: [] }],
     }]);
   });
 });

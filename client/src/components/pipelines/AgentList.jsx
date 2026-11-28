@@ -5,11 +5,15 @@ import { AGENT_PRESETS, buildLaunchCommand, parseLaunchCommand } from '../../../
 import { validateAgentBody } from '../../../../shared/pipeline-definitions.mjs';
 import { createAgent, deleteAgent, getAgent, updateAgent } from '../../utils/pipelinesApi';
 import { parseAgent } from '../../utils/pipelineRecords';
+import AgentEvals from './AgentEvals';
+import { useWorkingEvalBatches } from '../../hooks/useEvalBatches';
+import { useEvalQualifications } from '../../hooks/useEvalQualifications';
 import { useToast } from '../ToastContext';
 import { OtherErrors, SelectField, TextField, diagnoseSaveFailure, errorsByField, failureMessage } from './definitionForm';
 
 const SHOWN_FIELDS = ['name', 'model', 'launchCommand', 'resetCommand'];
 const CUSTOM = 'custom';
+const dismissalKey = agent => `codedeck-eval-not-now:${agent.id}:${agent.revision}`;
 const BLANK_SELECTION = { model: '', skipPermissions: false };
 const NEW_AGENT = { id: null, revision: null, name: '', resetCommand: '/clear', resetCommandEdited: false, provider: AGENT_PRESETS[0].id, ...BLANK_SELECTION, customCommand: '' };
 
@@ -27,13 +31,24 @@ function launchOf(form) {
 }
 
 /** Agents list with an inline add/edit form. Every change is saved to the backend, then reloaded from it. */
-export default function AgentList({ agents, onChanged, onDirtyChange }) {
+export default function AgentList({ agents, onChanged, onDirtyChange, active = true }) {
   const { showToast } = useToast();
   const [form, setForm] = useState(null);
   const [loaded, setLoaded] = useState(null);
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
   const [deleteError, setDeleteError] = useState(null);
+  const [offered, setOffered] = useState({});
+  const working = useWorkingEvalBatches();
+  const version = JSON.stringify([
+    agents.map(agent => [agent.id, agent.revision]),
+    working.map(batch => [batch.id, batch.state]),
+  ]);
+  const evalRows = useEvalQualifications(active, version)?.rows;
+  const dismiss = agent => {
+    localStorage.setItem(dismissalKey(agent), '1');
+    setOffered(previous => ({ ...previous, [agent.id]: null }));
+  };
 
   const launch = form === null ? null : launchOf(form);
   const preset = form === null ? undefined : AGENT_PRESETS.find(candidate => candidate.id === form.provider);
@@ -94,6 +109,11 @@ export default function AgentList({ agents, onChanged, onDirtyChange }) {
     try {
       const saved = parseAgent(editing ? await updateAgent(form.id, body) : await createAgent(body));
       showToast({ type: 'success', message: `Agent "${saved.name}" ${editing ? 'saved' : 'added'}` });
+      if (!editing || saved.revision > form.revision) {
+        if (localStorage.getItem(dismissalKey(saved)) === null) {
+          setOffered(previous => ({ ...previous, [saved.id]: saved.revision }));
+        }
+      }
       closeForm();
       await onChanged();
     } catch (failure) {
@@ -151,6 +171,8 @@ export default function AgentList({ agents, onChanged, onDirtyChange }) {
               <span className="pipeline-item-name">{agent.name}</span>
               <code>{agent.launchCommand}</code>
               <span className="pipeline-item-meta">reset with <code>{agent.resetCommand}</code></span>
+              {evalRows && <AgentEvals agent={agent} rows={evalRows.filter(row => row.agentId === agent.id)}
+                working={working} offer={offered[agent.id] === agent.revision} dismiss={() => dismiss(agent)} />}
             </div>
             <div className="pipeline-item-actions ui-item-actions">
               <IconButton aria-label={`Edit agent ${agent.name}`} title="Edit" disabled={busy} onClick={() => requestForm(agent)}>

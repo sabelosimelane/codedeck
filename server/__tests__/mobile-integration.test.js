@@ -16,6 +16,7 @@ function attentionDeps(overrides = {}) {
     attention: { knows: id => seen.has(id), observe: vi.fn(({ sessionId, status, activityHint }) => { if (!seen.has(sessionId)) seen.set(sessionId, { activity: activityHint }); seen.get(sessionId).status = status; }) },
     describeState: id => ({ sessionId: id, finished: false, muted: false, waiting: false, lastActivityAt: seen.get(id)?.activity ?? null }),
     getSessionActivity: vi.fn(async () => 777000),
+    listPipelineRuns: () => [],
     ...overrides,
   };
 }
@@ -38,7 +39,7 @@ it('refreshes detached remote sessions without a browser and preserves freshness
 it('reports the current approval step session as needing owner input', async () => {
   const db = new Database(':memory:'); const store = createMobileStore(db);
   try {
-    const discovery = createMobileDiscovery({ ...attentionDeps(), now: () => 123, store, sessions: new Map(), deletedSessionIds: new Set(), statusCache: { refreshSessionList: async () => ['Demo-1'], refreshSession: async () => ({ executionState: { executionStatus: 'idle', needsInput: false }, updatedAt: 123 }) }, loadProjects: () => [{ name: 'Demo' }], resolveHostRuntime: () => null, getReachability: () => ({ reachability: 'reachable' }), namingStore: { get: () => null }, getSessionIncarnation: async id => store.ensureIncarnation(id), runNeedsOwner: id => id === 'Demo-1' });
+    const discovery = createMobileDiscovery({ ...attentionDeps(), now: () => 123, store, sessions: new Map(), deletedSessionIds: new Set(), statusCache: { refreshSessionList: async () => ['Demo-1'], refreshSession: async () => ({ executionState: { executionStatus: 'idle', needsInput: false }, updatedAt: 123 }) }, loadProjects: () => [{ name: 'Demo' }], resolveHostRuntime: () => null, getReachability: () => ({ reachability: 'reachable' }), namingStore: { get: () => null }, getSessionIncarnation: async id => store.ensureIncarnation(id), listPipelineRuns: () => [{ purpose: 'work', status: 'awaiting_approval', stopReason: null, currentStepIndex: 0, steps: [{ sessionId: 'Demo-1', priorSessionIds: [] }] }] });
     expect((await discovery.listSessions())[0].needsInput).toBe(true);
     expect((await discovery.listObservations())[0].needsInput).toBe(true);
   } finally { db.close(); }

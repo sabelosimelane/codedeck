@@ -251,8 +251,8 @@ describe('project repositories API', () => {
       await service.add('Demo', { path: mobile });
       const response = await request(server).post(terminals('Demo')).send({ repository: 'mobile-app' });
       expect(response.status).toBe(201);
-      expect(response.body).toEqual({ sessionId: 'Demo-1', project: 'Demo', repository: 'mobile-app', path: mobile });
-      expect((await request(server).post(terminals('Demo')).send({ repository: 'backend' })).body).toEqual({ sessionId: 'Demo-2', project: 'Demo', repository: 'backend', path: backend });
+      expect(response.body).toEqual({ sessionId: 'Demo-1', project: 'Demo', repository: 'mobile-app', path: mobile, host: 'local' });
+      expect((await request(server).post(terminals('Demo')).send({ repository: 'backend' })).body).toEqual({ sessionId: 'Demo-2', project: 'Demo', repository: 'backend', path: backend, host: 'local' });
       expect(starts).toEqual([['Demo', { cwd: mobile }], ['Demo', { cwd: backend }]]);
     });
 

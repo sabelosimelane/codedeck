@@ -5,6 +5,7 @@ import { BRANCH_NAME_RULE, isBranchName, RUN_TIMEOUT_LIMITS, DEFAULT_RUN_TIMEOUT
 import { listTeams, updatePipelineSettings } from '../../utils/pipelinesApi';
 import { loadDefinitions, parseTeam, parseSettings } from '../../utils/pipelineRecords';
 import { useToast } from '../ToastContext';
+import EvalCases from './EvalCases';
 import RoleList from './RoleList';
 import TeamList from './TeamList';
 import WorkflowList from './WorkflowList';
@@ -19,6 +20,7 @@ export const WORKFLOW_SUBTABS = [
   { id: 'workflows', label: 'Workflows' },
   { id: 'teams', label: 'Teams' },
   { id: 'roles', label: 'Roles' },
+  { id: 'evals', label: 'Evals' },
   { id: 'defaults', label: 'Defaults' },
 ];
 const subtabId = id => `pipeline-subtab-${id}`;
@@ -36,7 +38,7 @@ const TIMEOUT_FIELDS = [
  * Settings → Workflows: workflows, teams, roles and defaults, each on its own tab. Nothing here is authoritative;
  * every change is sent to the backend and the lists are read back from it.
  */
-export default function PipelineSettings({ onDirtyChange, active = false }) {
+export default function PipelineSettings({ onDirtyChange, active = false, evalTarget }) {
   const { showToast } = useToast();
   const [definitions, setDefinitions] = useState(null);
   const [loadError, setLoadError] = useState(null);
@@ -51,7 +53,8 @@ export default function PipelineSettings({ onDirtyChange, active = false }) {
   const [teamDirty, setTeamDirty] = useState(false);
   const [workflowsDirty, setWorkflowsDirty] = useState(false);
   // Every panel stays mounted while hidden, so a draft in one section survives a visit to another.
-  const [activeTab, setActiveTab] = useState('workflows');
+  const [activeTab, setActiveTab] = useState(evalTarget ? 'evals' : 'workflows');
+  useEffect(() => { if (evalTarget) setActiveTab('evals'); }, [evalTarget]);
   const tabRefs = useRef({});
 
   const load = useCallback(async () => {
@@ -233,6 +236,10 @@ export default function PipelineSettings({ onDirtyChange, active = false }) {
           </div>
           <div {...panelProps('roles')}>
             <RoleList definitions={definitions} onChanged={load} onDirtyChange={setRolesDirty} />
+          </div>
+
+          <div {...panelProps('evals')}>
+            <EvalCases draft={evalTarget?.draft} batchId={evalTarget?.batchId} agents={definitions.agents} active={active && activeTab === 'evals'} />
           </div>
 
           <div {...panelProps('defaults')}>

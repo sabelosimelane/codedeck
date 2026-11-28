@@ -523,3 +523,38 @@ describe('TaskView limit recovery', () => {
     expect(screen.getByText('Setup paused at its limit: 4 passes used of 3 allowed + 1 granted.')).toBeTruthy();
   });
 });
+
+it.each([['Develop', 'Developer'], ['Review', 'Reviewer'], ['Test', 'Tester']])('opens a draft from the finished %s attempt', async (name, role) => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const draft = { role, kind: role.toLowerCase(), project: 'Demo', repository: 'api', prompt: 'Frozen input',
+    readOnly: false, progressFile: null, sourceCommit: 'a'.repeat(40), notes: [], setup: true,
+    referenceSec: 65, timeLimitSec: 600 };
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ ok: true, json: async () => draft });
+  const navigate = vi.fn();
+  window.addEventListener('codedeck-open-eval-settings', navigate, { once: true });
+  try {
+    view({ inTask: true, run: run({ id, host: 'local', status: 'complete', finishedAt: run().updatedAt, currentStepIndex: 0,
+      steps: [step(0, name, { role, status: 'complete', attempt: 2, finishedAt: run().updatedAt })] }) });
+    fireEvent.click(screen.getByRole('button', { name: 'Make an eval case…' }));
+    await waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+    expect(navigate.mock.calls[0][0].detail).toEqual({ draft });
+    expect(fetch).toHaveBeenCalledWith('/api/evals/case-drafts', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ runId: id, stepIndex: 0, attempt: 2 }),
+    }));
+  } finally {
+    window.removeEventListener('codedeck-open-eval-settings', navigate);
+  }
+});
+
+it('offers no draft for an unsupported role, a working run, or a remote run', () => {
+  const selected = step(0, 'Develop', { role: 'Developer', status: 'complete', attempt: 1, finishedAt: run().updatedAt });
+  for (const active of [
+    run({ status: 'complete', host: 'local', currentStepIndex: 0, steps: [{ ...selected, role: 'Planner' }] }),
+    run({ status: 'running', host: 'local', currentStepIndex: 0, steps: [selected] }),
+    run({ status: 'complete', host: 'remote', currentStepIndex: 0, steps: [selected] }),
+  ]) {
+    view({ inTask: true, run: active });
+    expect(screen.queryByRole('button', { name: 'Make an eval case…' })).toBeNull();
+    cleanup();
+  }
+});

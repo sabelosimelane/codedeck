@@ -260,6 +260,26 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   unique legacy provider/model selection to that agent's UUID; `cli-naming-client.js`
   resolves the saved command to a fixed headless profile before each title or review.
 
+## Role evals
+
+- `server/routes/evals.js` owns `/api/evals`. The stores in `server/evals/` guard rows from
+  `eval_cases`, `eval_batches` and `eval_runs`. The case files, batch snapshots and throw-away
+  Git repositories live under `~/.codedeck/evals/`.
+- `server/evals/case-files.js` builds archives and patches from local commits.
+  `validation.js` checks the before and reference solution states. `case-draft.js` derives
+  editable case inputs from a finished workflow step attempt.
+- `server/evals/batch-service.js` freezes case and agent revisions. `eval-queue.js` runs
+  batches serially and recovers interrupted runs. `eval-pipeline.js` adapts the workflow
+  engine, while `eval-run.js` prepares the repository, enforces the time limit and scores
+  the run. `shared/eval-cases.mjs`, `shared/eval-scoring.mjs` and `shared/eval-results.mjs`
+  hold the pure validation, scoring and qualification rules.
+- A linked pipeline run has `purpose = 'eval'`. Work lists, Changes, the Improvement
+  Loop, team observations, phone notifications and the Assistant run tools exclude it.
+  Workflow packages and exports serialize the workflow definition.
+- `EvalCases.jsx` and `EvalBatches.jsx` render Settings → Workflows → Evals.
+  `AgentEvals.jsx` shows role results and starts batches from Agents.
+  `useEvalBatches.js` watches working batches on desktop and reports their final results.
+
 ## Tasks
 
 A task owns a Git worktree and a branch; a workflow run only works in one. `pipeline_runs.task_id`

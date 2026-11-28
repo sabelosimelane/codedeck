@@ -18,6 +18,8 @@ const mcpServerPath = fileURLToPath(new URL('../assistant/mcp-server.js', import
 const TASK_A = '11111111-1111-4111-8111-111111111111';
 const WT_A = '33333333-3333-4333-8333-333333333333';
 const RUN_A = '44444444-4444-4444-8444-444444444444';
+const EVAL_PIPELINE = '99999999-9999-4999-8999-999999999998';
+const PRIVATE_EVAL = 'private-eval-case-file-content';
 const WF_A = '55555555-5555-4555-8555-555555555555';
 const TEAM_A = '66666666-6666-4666-8666-666666666666';
 
@@ -26,7 +28,7 @@ afterEach(async () => {
   for (const fn of cleanups.splice(0).reverse()) await fn();
 });
 
-async function startTestServer() {
+async function startTestServer({ includeEval = false } = {}) {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-mcp-'));
   cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
   await fs.mkdir(path.join(tmpDir, 'docs', 'todos'), { recursive: true });
@@ -40,6 +42,15 @@ async function startTestServer() {
   const conv = store.current('Demo');
   const session = sessionTokens.issue({ project: 'Demo', conversationId: conv.id });
 
+  const evalRun = {
+    id: EVAL_PIPELINE, purpose: 'eval', project: 'Demo', taskId: null, status: 'complete',
+    createdAt: '2026-11-26T00:00:01.000Z', updatedAt: '2026-11-26T00:00:01.000Z',
+  };
+  const hiddenNote = path.join(tmpDir, 'evals', 'cases', 'private.md');
+  if (includeEval) {
+    await fs.mkdir(path.dirname(hiddenNote), { recursive: true });
+    await fs.writeFile(hiddenNote, PRIVATE_EVAL);
+  }
   const app = express();
   app.use(createAssistantRouter({
     compose: async project => ({
@@ -58,11 +69,13 @@ async function startTestServer() {
     taskStore: { get: id => (id === TASK_A ? { id: TASK_A, project: 'Demo', title: 'Demo task', state: 'active', worktrees: [{ id: WT_A, repository: 'backend', worktreePath: tmpDir }] } : null) },
     landing: { worktrees: async () => [{ worktreeId: WT_A, repository: 'backend', worktreePath: tmpDir, branch: 'feat/demo', commitsAhead: 0, uncommittedCount: 5 }] },
     runStore: {
-      get: id => (id === RUN_A ? { id: RUN_A, project: 'Demo', taskId: TASK_A, status: 'complete', createdAt: '2026-11-26T00:00:00.000Z', updatedAt: '2026-11-26T00:00:00.000Z' } : null),
-      list: () => [{ id: RUN_A, project: 'Demo', taskId: TASK_A, status: 'complete', createdAt: '2026-11-26T00:00:00.000Z' }],
+      get: id => includeEval && id === EVAL_PIPELINE ? evalRun : (id === RUN_A ? { id: RUN_A, project: 'Demo', taskId: TASK_A, status: 'complete', createdAt: '2026-11-26T00:00:00.000Z', updatedAt: '2026-11-26T00:00:00.000Z' } : null),
+      list: () => [{ id: RUN_A, project: 'Demo', taskId: TASK_A, status: 'complete', createdAt: '2026-11-26T00:00:00.000Z' }, ...(includeEval ? [evalRun] : [])],
     },
     noteStore: {
-      lastWritten: (runId, stepIndex) => (runId === RUN_A && stepIndex === 2
+      lastWritten: (runId, stepIndex) => includeEval && runId === EVAL_PIPELINE
+        ? { runId, stepIndex, content: PRIVATE_EVAL }
+        : (runId === RUN_A && stepIndex === 2
         ? { id: 1, runId, stepIndex, stepName: 'Test', attempt: 1, pass: 1, status: 'written', summary: 'All red fixed', content: '# Test Note', createdAt: '2026-11-26T00:01:00.000Z' }
         : null),
     },
@@ -96,6 +109,44 @@ async function connectMcp(baseUrl, token) {
 }
 
 describe('assistant stdio MCP server', () => {
+  it('keeps eval runs out of the Project Assistant list before pagination', async () => {
+    const { baseUrl, session } = await startTestServer({ includeEval: true });
+    const client = await connectMcp(baseUrl, session.token);
+    const result = await client.callTool({ name: 'list_runs', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    const { data, page } = JSON.parse(result.content[0].text);
+    expect(data.map(run => run.id)).toEqual([RUN_A]);
+    expect(page.totalElements).toBe(1);
+  });
+
+  it('keeps a private eval case and its files out of the Project Assistant tools', async () => {
+    const { baseUrl, session } = await startTestServer({ includeEval: true });
+    const client = await connectMcp(baseUrl, session.token);
+    const listed = await client.listTools();
+    expect(listed.tools.map(tool => tool.name).sort()).toEqual([...CODEDECK_ASSISTANT_TOOLS].sort());
+    expect(JSON.stringify(listed)).not.toMatch(/eval case|eval run|source\.tar/i);
+    const file = await client.callTool({
+      name: 'read_todo', arguments: { location: 'main:backend', path: 'evals/cases/private.md' },
+    });
+    expect(file.isError).toBe(true);
+    expect(JSON.stringify(file)).not.toContain(PRIVATE_EVAL);
+    const note = await client.callTool({ name: 'read_run_notes', arguments: { runId: EVAL_PIPELINE, stepIndex: 0 } });
+    expect(note.isError).toBe(true);
+    expect(note.content[0].text).toContain('Run not found');
+    expect(JSON.stringify(note)).not.toContain(PRIVATE_EVAL);
+  });
+
+  it('keeps eval runs out of Project Assistant proposals', async () => {
+    const { baseUrl, session, proposalStore } = await startTestServer({ includeEval: true });
+    const client = await connectMcp(baseUrl, session.token);
+    const result = await client.callTool({
+      name: 'propose_stop_run', arguments: { runId: EVAL_PIPELINE, summary: 'Stop', reason: 'Done' },
+    });
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Run not found');
+    expect(proposalStore.list({ project: 'Demo' }).data).toEqual([]);
+  });
+
   it('exposes the five read tools and returns real data through the session token', async () => {
     const { baseUrl, session } = await startTestServer();
     const client = await connectMcp(baseUrl, session.token);

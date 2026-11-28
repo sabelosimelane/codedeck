@@ -6,7 +6,7 @@ import { createTeamStore } from '../pipelines/library-store.js';
 import { buildLaunchCommand } from '../../shared/agent-presets.mjs';
 import { createTeamTrials } from '../pipelines/team-trials.js';
 
-function fixture({ effort = 'high', model = 'm1', alternate = false, teamEffort } = {}) {
+function fixture({ effort = 'high', model = 'm1', alternate = false, teamEffort, evalWorking } = {}) {
   const db = new Database(':memory:');
   const teams = createTeamStore(db);
   const agents = createAgentStore(db);
@@ -87,6 +87,7 @@ function fixture({ effort = 'high', model = 'm1', alternate = false, teamEffort 
       agents,
       workflows: { get: (id) => (id === workflow.id ? workflow : null) },
       observations: () => rows,
+      evalWorking,
     });
   const trials = service();
   const context = () => ({
@@ -408,4 +409,18 @@ describe('bounded team role trials', () => {
     const [updated] = f.trials.list();
     expect(updated).toMatchObject({ id: p.id, status: 'superseded', stale: false });
   });
+});
+
+it('holds trial replay assignments during an eval and resumes assigning when it releases', () => {
+  let working = true;
+  const f = fixture({ evalWorking: () => working });
+  const trial = f.start();
+  const ordinary = f.context();
+  expect(f.trials.reserve(ordinary)).toBeNull();
+  expect(f.db.prepare('SELECT run_id FROM team_trial_assignments').all()).toEqual([]);
+  working = false;
+  const measured = f.context();
+  expect(f.trials.reserve(measured)).toMatchObject({ trialId: trial.id });
+  expect(f.db.prepare('SELECT run_id FROM team_trial_assignments').all()).toEqual([{ run_id: measured.runId }]);
+  f.db.close();
 });

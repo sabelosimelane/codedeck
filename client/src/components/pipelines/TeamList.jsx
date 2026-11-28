@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { launchCommandEfforts } from '../../../../shared/agent-presets.mjs';
 import { missingTeamRoles, requiredWorkflowRoles, teamMemberForRole, validateTeamBody } from '../../../../shared/pipeline-definitions.mjs';
 import { deleteTeam, saveTeam } from '../../utils/pipelinesApi';
+import { useEvalQualifications } from '../../hooks/useEvalQualifications';
+import { qualificationFor, qualificationWords } from '../../utils/evalQualification';
 import { Button } from '../ui/index.jsx';
 import { EffortField, failureMessage, SelectField, TextField } from './definitionForm';
 
@@ -39,6 +41,10 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const rows = useEvalQualifications(draft !== null)?.rows;
+  const qualification = (role, id, effort) => rows && role && id && (
+    <span className="pipeline-item-meta">{qualificationWords(qualificationFor(rows, role, id, effort))}</span>
+  );
   const roleNames = roles.map(role => role.name);
   const agentById = new Map(agents.map(agent => [agent.id, agent]));
   const agentLabel = (id, effort) => [agentById.get(id)?.name ?? 'Missing agent', effort].filter(Boolean).join(' · ');
@@ -140,6 +146,7 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
             </SelectField>
             <EffortField label={`Member ${index + 1} effort`} caption="Effort" value={member.effort}
               agent={agentById.get(member.agentId)} onChange={effort => changeMember(index, { effort })} />
+            {qualification(member.role, member.agentId, member.effort)}
           </div>
           <div className="pipeline-node-row pipeline-team-agent">
             <SelectField label={`Member ${index + 1} fallback agent`} caption="Fallback agent" value={member.fallbackAgentId ?? ''}
@@ -149,6 +156,7 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
             </SelectField>
             <EffortField label={`Member ${index + 1} fallback effort`} caption="Fallback effort" value={member.fallbackEffort}
               agent={agentById.get(member.fallbackAgentId)} onChange={fallbackEffort => changeMember(index, { fallbackEffort })} />
+            {qualification(member.role, member.fallbackAgentId, member.fallbackEffort)}
           </div>
           <Button aria-label={`Remove member ${index + 1}`} disabled={draft.members.length === 1}
             onClick={() => setDraft({ ...draft, members: draft.members.filter((_, at) => at !== index) })}>Remove</Button>

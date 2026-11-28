@@ -387,6 +387,25 @@ goes on in the tabs its agents already have there; finishing the task closes all
 the task's terminals. These pipelines use local projects; remote
 projects are ineligible.
 
+### Role evals
+
+Open **Settings → Workflows → Evals** to create a case from a local project's Git commit.
+Give it a role, a prompt and checks, and provide a reference solution for Developer
+and Reviewer cases. **Validate** checks the starting state and, when supplied, the
+solution. A case becomes ready when validation passes at its current revision.
+The **Make an eval case…** action on a finished Develop, Review or Test step fills in
+a draft you can edit before saving.
+
+With three ready cases for a role, choose **Evaluate** for a saved preset agent and
+select an effort. You can also choose several roles under **Settings → Agents**.
+CodeDeck uses the workflow run engine to score each case, with up to three runs per
+case and early stopping when two agree. Open a run in Evals to see its checks,
+signal, and read-only terminal and notes. The team editor shows the qualification
+for the selected role, agent and effort, and you can still assign any agent.
+
+Case snapshots, files and eval runs stay local and private. Workflow packages,
+workflow exports and the Project Assistant's tools exclude them.
+
 ## Session naming
 
 Add an agent under **Settings → Agents**, then choose it under **Settings → Session naming**.

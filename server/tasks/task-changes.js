@@ -41,7 +41,8 @@ export function createTaskChanges({ taskStore, noteStore, listRuns } = {}) {
       const latest = new Map();
       for (const run of runs) {
         requireRun(run);
-        if (run.taskId === null) continue;
+        // Eval runs are measurements outside any task (Spec §8.9): never a change's run.
+        if (run.taskId === null || run.purpose === 'eval') continue;
         const known = latest.get(run.taskId);
         if (!known || run.createdAt > known.createdAt || (run.createdAt === known.createdAt && run.id > known.id)) latest.set(run.taskId, run);
       }

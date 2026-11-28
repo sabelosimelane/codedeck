@@ -116,6 +116,14 @@ import { createWorktreeSessionStarter } from './terminal-session-worktree-start.
 import { createTerminalWaitingRouter } from './routes/terminal-waiting.js';
 import { createTerminalWorktreeService } from './terminal-worktree-service.js';
 import { createTerminalWorktreesRouter } from './routes/terminal-worktrees.js';
+import { createRunClock } from './pipelines/run-clock.js';
+import { createEvalCaseStore } from './evals/case-store.js';
+import { createEvalRunStore } from './evals/run-store.js';
+import { createEvalBatchService } from './evals/batch-service.js';
+import { createEvalQueue } from './evals/eval-queue.js';
+import { createEvalPipeline } from './evals/eval-pipeline.js';
+import { createEvalsRouter, EVAL_CASES_ROOT, EVAL_WORK_ROOT, resolveEvalCheckout } from './routes/evals.js';
+import { launchCommandAtEffort } from '../shared/agent-presets.mjs';
 import { createTaskStore } from './tasks/task-store.js';
 import { createTaskService } from './tasks/task-service.js';
 import { createTaskNaming } from './tasks/task-naming.js';
@@ -141,7 +149,7 @@ import { createSessionMaterializer } from './agent-history/transfer.js';
 import { createAgentSessionsRouter } from './routes/agent-sessions.js';
 import { submitDetachedCommand } from './agent-history/submit.js';
 import { createMobileRouter } from './routes/mobile.js';
-import { createMobileDiscovery, runNeedsOwner } from './mobile-integration.js';
+import { createMobileDiscovery } from './mobile-integration.js';
 import { createMobileNotifications, DESKTOP_PRESENCE_MS, initializeFcmProvider } from './mobile-notifications.js';
 import { prepareMobileDatabase } from './mobile-migration.js';
 import { pendingSshAuthCheck } from './ssh-auth-check.js';
@@ -163,7 +171,7 @@ const privateAccess = createPrivateAccess({
 });
 app.use(privateAccess.middleware);
 // Naming and terminal waiting own their parsers so malformed bodies also use their Problem Details handlers.
-app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) ? next() : express.json()(req, res, next));
+app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) ? next() : express.json()(req, res, next));
 
 // -------------------------------------------------------------------
 // Config helpers (SQLite-backed)
@@ -972,7 +980,10 @@ const mobileDiscovery = createMobileDiscovery({
   getSessionIncarnation: id => (sessions.get(id)?.hostRuntime ?? resolveHostRuntime(id)?.hostRuntime ?? terminalRuntime).getSessionIncarnationAsync(id),
   attention: sessionAttention, describeState: sessionStateService.describe,
   getSessionActivity: id => (sessions.get(id)?.hostRuntime ?? resolveHostRuntime(id)?.hostRuntime ?? terminalRuntime).getSessionActivityAsync(id),
-  runNeedsOwner: id => runNeedsOwner(pipelineRunStoreForMobile?.list() ?? [], id),
+  listPipelineRuns: () => {
+    if (!pipelineRunStoreForMobile) throw new Error('mobile discovery: pipeline run store is not ready');
+    return pipelineRunStoreForMobile.list();
+  },
 });
 // A missing provider is an explicit unconfigured state. A broken configured
 // provider is reported; terminal operation remains independent of push delivery.
@@ -1080,6 +1091,9 @@ app.use(createTasksRouter({ service: taskService, taskStore, landing: taskLandin
 
 const PIPELINE_QUESTION_SCREEN_LINES = 400;
 const pipelineRoleStore = createRoleStore(db);
+const evalCaseStore = createEvalCaseStore(db);
+const evalRunStore = createEvalRunStore(db);
+let evalQueue;
 const pipelineWorkflowStore = createWorkflowStore(db);
 const pipelineTeamStore = createTeamStore(db);
 const pipelineTemplateStore = createTemplateStore(db);
@@ -1125,6 +1139,7 @@ const teamObservations = createTeamObservations({
 const teamTrials = createTeamTrials({
   db, teams: pipelineTeamStore, agents: pipelineAgentStore, workflows: pipelineWorkflowStore,
   observations: teamObservations.observations,
+  evalWorking: () => evalQueue.isWorking(),
 });
 const teamScoring = { ...teamObservations, trials: teamTrials };
 const reviewTick = createReviewCycle({
@@ -1335,10 +1350,44 @@ const reconciledStarts = await reconcileAttachmentStarts({
 if (reconciledStarts.published.length || reconciledStarts.failed.length) {
   console.log(`[pipelines] reconciled interrupted attached starts published=${reconciledStarts.published.length} failed=${reconciledStarts.failed.length}`);
 }
+const evalPipeline = createEvalPipeline({
+  runStore: pipelineRunStore, engine: pipelineRunEngine, closeSession: deleteTerminalSession,
+});
+const kickEvalQueue = () => evalQueue.tick().catch((error) => console.error('[evals] queue tick failed:', error));
+const evalBatches = createEvalBatchService({
+  caseStore: evalCaseStore, runStore: evalRunStore, agentStore: pipelineAgentStore,
+  casesRoot: EVAL_CASES_ROOT, workRoot: EVAL_WORK_ROOT, onQueued: kickEvalQueue,
+  stopActive: (id) => evalQueue.stopActive(id),
+});
+evalQueue = createEvalQueue({
+  runStore: evalRunStore, batches: evalBatches, pipeline: evalPipeline,
+  resolveCheckout: (row) => resolveEvalCheckout(loadProjects, row),
+  replayWorking: () => pipelineRunStore.list().some((run) => run.purpose === 'work'
+    && RUN_STILL_WORKING.has(run.status) && pipelineRunStore.attribution(run.id)?.trialId),
+  getSetupAgent: () => {
+    const settings = pipelineSettingsStore.get();
+    if (settings.setupAgentId === null) return null;
+    const agent = pipelineAgentStore.get(settings.setupAgentId);
+    if (!agent) return null;
+    const { command } = launchCommandAtEffort(agent.launchCommand, settings.setupEffort ?? '');
+    return command === null ? null : { ...agent, launchCommand: command };
+  },
+  onError: (error) => console.error('[evals] run failed:', error),
+});
+// A measurement always gets a fresh attempt after restart, before normal run reattachment.
+await evalQueue.recover();
 const reconciledRuns = await pipelineRunEngine.reconcileOnStartup();
 if (reconciledRuns.reattached.length || reconciledRuns.interrupted.length) {
   console.log(`[pipelines] reconciled startup runs reattached=${reconciledRuns.reattached.length} interrupted=${reconciledRuns.interrupted.length}`);
 }
+const evalInterval = setInterval(kickEvalQueue, 2000);
+evalInterval.unref();
+setImmediate(kickEvalQueue);
+app.use(createEvalsRouter({
+  caseStore: evalCaseStore, runStore: evalRunStore, batches: evalBatches, loadProjects,
+  pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
+  findRole: (name) => pipelineRoleStore.findByName(name),
+}));
 const pipelinesRouter = createPipelinesRouter({
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,

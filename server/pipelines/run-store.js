@@ -408,6 +408,13 @@ function validateRunRecord(id, record) {
   // The task whose worktree the run works in; null for a run outside any task.
   if (record.taskId !== null && !isUuid(record.taskId)) fieldError(id, 'task_id', 'must be a UUID, or null when the run belongs to no task');
 
+  // What the run is for: ordinary work, or a role-eval measurement (Spec §4.7).
+  // Older callers omit it and get ordinary work.
+  if (record.purpose === undefined) record.purpose = 'work';
+  if (record.purpose !== 'work' && record.purpose !== 'eval') {
+    fieldError(id, 'purpose', 'must be work or eval');
+  }
+
   // Ordered attachment identities; older rows and attachment-free starts use [].
   // An explicit null is not a migrated empty manifest — omit the field or pass [].
   // Request-side validateAttachmentManifest(null) still defaults to [] for clients.
@@ -462,6 +469,7 @@ function validateRunRecord(id, record) {
     id,
     requestId: record.requestId,
     workflowId: record.workflowId,
+    purpose: record.purpose,
     project: record.project,
     host: typeof record.host === 'string' && record.host.trim() ? record.host.trim() : 'local',
     input: record.input,
@@ -532,6 +540,7 @@ function rowToRecord(row) {
   return validateRunRecord(row.id, {
     requestId: row.request_id,
     workflowId: row.workflow_id,
+    purpose: row.purpose,
     project: row.project,
     host: row.host ?? 'local',
     input: row.input,
@@ -562,6 +571,7 @@ function persistValues(record) {
     record.id,
     record.requestId,
     record.workflowId,
+    record.purpose,
     record.project,
     record.input,
     record.status,
@@ -598,6 +608,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
       id TEXT PRIMARY KEY,
       request_id TEXT NOT NULL UNIQUE,
       workflow_id TEXT NOT NULL,
+      purpose TEXT NOT NULL DEFAULT 'work',
       project TEXT NOT NULL,
       input TEXT NOT NULL,
       status TEXT NOT NULL,
@@ -641,6 +652,10 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   // Runs stored before cross-host workflows existed ran on the local host.
   if (!db.prepare('PRAGMA table_info(pipeline_runs)').all().some(column => column.name === 'host')) {
     db.exec("ALTER TABLE pipeline_runs ADD COLUMN host TEXT NOT NULL DEFAULT 'local'");
+  }
+  // Runs stored before role evals existed did ordinary work (Spec §4.7).
+  if (!db.prepare('PRAGMA table_info(pipeline_runs)').all().some(column => column.name === 'purpose')) {
+    db.exec("ALTER TABLE pipeline_runs ADD COLUMN purpose TEXT NOT NULL DEFAULT 'work'");
   }
 
   // Runs stored before step loops and agent decisions existed: the owner decided, and no loop
@@ -718,15 +733,15 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   const readAll = db.prepare('SELECT * FROM pipeline_runs ORDER BY created_at DESC, id DESC');
   const insert = db.prepare(`
     INSERT INTO pipeline_runs (
-      id, request_id, workflow_id, project, input, status, stop_reason, current_step_index,
+      id, request_id, workflow_id, purpose, project, input, status, stop_reason, current_step_index,
       error, definition, steps, home_path, worktree_path, worktree_branch, base_commit,
       worktree_state, worktree_detail, created_at, updated_at, finished_at, input_request, task_id,
       attachments, workflow_state, host
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const updateStmt = db.prepare(`
     UPDATE pipeline_runs SET
-      request_id = ?, workflow_id = ?, project = ?, input = ?, status = ?, stop_reason = ?,
+      request_id = ?, workflow_id = ?, purpose = ?, project = ?, input = ?, status = ?, stop_reason = ?,
       current_step_index = ?, error = ?, definition = ?, steps = ?, home_path = ?,
       worktree_path = ?, worktree_branch = ?, base_commit = ?, worktree_state = ?,
       worktree_detail = ?, created_at = ?, updated_at = ?, finished_at = ?, input_request = ?, task_id = ?,
@@ -800,7 +815,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     if (!isUuid(id)) throw new Error('pipeline_runs: id must be a UUID');
     const stamp = now();
     const record = validateRunRecord(id, { ...input, createdAt: stamp, updatedAt: stamp });
-    const origin = context ? attribution.prepare(record, context) : null;
+    const origin = context && record.purpose === 'work' ? attribution.prepare(record, context) : null;
     try {
       insert.run(...persistValues(origin?.trialId ? validateRunRecord(id, record) : record));
     } catch (err) {
@@ -820,7 +835,9 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     recordAudit(id, kind, detail = null) { audit.append(get(id), {kind,detail}, now()); },
     attribution: attribution.get,
     attributedIds: attribution.ids,
-    recordAttempt: attribution.recordAttempt,
+    recordAttempt(run) {
+      if (run.purpose === 'work') attribution.recordAttempt(run);
+    },
     getByRequestId(requestId) {
       if (typeof requestId !== 'string' || !REQUEST_ID_RE.test(requestId)) {
         throw new Error('pipeline_runs: requestId is invalid');

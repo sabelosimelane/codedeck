@@ -1,3 +1,4 @@
+import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { publicRoleFallback } from './team-attribution.js';
 import { computeActions } from './run-machine.js';
 import { publicAttachments } from './attachments.js';
@@ -69,11 +70,13 @@ function buildRunView(run, decisionCount, progress, latestNotes, inheritedSessio
         approval: defStep.approval,
         agentName: defStep.agent.name,
         agentId: defStep.agent.id,
+        agentEffort: parseLaunchCommand(defStep.agent.launchCommand)?.effort || null,
         ...(defStep.agent.assignment && { agentSource: defStep.agent.assignment.source }),
         ...(defStep.agent.fallbackAgent && { fallbackAgent: publicRoleFallback(defStep.agent.fallbackAgent) }),
         ...(defStep.nextAgent && {
           nextAgentId: defStep.nextAgent.id,
           nextAgentName: defStep.nextAgent.name,
+          nextAgentEffort: parseLaunchCommand(defStep.nextAgent.launchCommand)?.effort || null,
           ...(defStep.nextAgent.assignment && { nextAgentSource: defStep.nextAgent.assignment.source }),
           ...(defStep.nextAgent.fallbackAgent && { nextFallbackAgent: publicRoleFallback(defStep.nextAgent.fallbackAgent) }),
         }),

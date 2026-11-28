@@ -31,6 +31,15 @@ export function createAssistantRouter({
   agentStore,
 } = {}) {
   if (typeof compose !== 'function') throw new TypeError('assistant router requires compose');
+  const assistantRunStore = {
+    get(id) {
+      const run = runStore?.get(id) ?? null;
+      return run?.purpose === 'eval' ? null : run;
+    },
+    list() {
+      return (runStore?.list() ?? []).filter(run => run.purpose !== 'eval');
+    },
+  };
   const router = express.Router();
   const serves = req => ASSISTANT_PATH.test(req.path);
   router.use((req, res, next) => {
@@ -161,7 +170,7 @@ export function createAssistantRouter({
       if (typeof rawStep !== 'string' || !/^\d+$/.test(rawStep)) throw bad('stepIndex', 'Use an integer from 0 to 32');
       const stepIndex = Number(rawStep);
       if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex > 32) throw bad('stepIndex', 'Use an integer from 0 to 32');
-      const run = runStore?.get(req.params.runId) ?? null;
+      const run = assistantRunStore.get(req.params.runId);
       if (!run || run.project !== session.project) throw Object.assign(new Error('Run not found'), { status: 404 });
       const note = noteStore.lastWritten(run.id, stepIndex);
       res.json({ runId: run.id, stepIndex, note });
@@ -182,7 +191,7 @@ export function createAssistantRouter({
           },
         }],
       }, bad);
-      const matching = (runStore?.list() ?? []).filter(run =>
+      const matching = assistantRunStore.list().filter(run =>
         run.project === session.project && (query.filters.taskId === undefined || run.taskId === query.filters.taskId),
       );
       const sliced = paginate(matching, query);
@@ -262,11 +271,11 @@ export function createAssistantRouter({
       checkFields(req.query, []);
       if (!proposalStore) throw new Error('Proposal store is unavailable');
       const stamped = req.body !== null && typeof req.body === 'object' && !Array.isArray(req.body)
-        ? stampRunVersion(req.body.kind, req.body.payload, { runStore })
+        ? stampRunVersion(req.body.kind, req.body.payload, { runStore: assistantRunStore })
         : { payload: undefined, errors: [] };
       if (stamped.errors.length) throw Object.assign(new Error('One or more fields failed validation.'), { status: 400, errors: stamped.errors });
       const body = { ...req.body, payload: stamped.payload };
-      const errors = validateProposalCreateBody(body, { project: session.project, taskStore, runStore, teamStore });
+      const errors = validateProposalCreateBody(body, { project: session.project, taskStore, runStore: assistantRunStore, teamStore });
       if (errors.length) throw Object.assign(new Error('One or more fields failed validation.'), { status: 400, errors });
       const created = proposalStore.create({
         conversationId: session.conversationId,

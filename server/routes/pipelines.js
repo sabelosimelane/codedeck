@@ -1403,7 +1403,9 @@ export function createPipelinesRouter(deps) {
       ],
     });
 
-    let records = runStore.list();
+    // Eval runs are measurements, not work: the Evals tab shows them from their eval
+    // run, never from a project list, task strip or counts (Spec §8.9).
+    let records = runStore.list().filter((run) => run.purpose !== 'eval');
     const { status, project, workflowId, open } = query.filters;
     if (status !== undefined) records = records.filter(run => run.status === status);
     if (project !== undefined) records = records.filter(run => run.project === project);
