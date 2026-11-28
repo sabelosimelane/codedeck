@@ -1,5 +1,8 @@
 import React, { useState } from 'react';
 import { decideTeamTrial } from '../../../utils/pipelinesApi';
+import { useEvalQualifications } from '../../../hooks/useEvalQualifications';
+import { qualificationFor, qualificationWords } from '../../../utils/evalQualification';
+import { EVAL_SETTINGS_HASH, followEvalLink } from '../../../utils/evalNavigation';
 import { duration } from './ImprovementProposal';
 import { percent } from './teamReviewState';
 
@@ -61,6 +64,8 @@ export default function Trial({ trial, open, refresh }) {
     }
   };
   const { comparison, status, stale } = trial;
+  const rows = useEvalQualifications(Boolean(trial.candidateAgentId), trial.revision, trial.candidateAgentId)?.rows;
+  const qualification = rows && qualificationWords(qualificationFor(rows, trial.role, trial.candidateAgentId, trial.to.effort));
   const refs = (ids, label) => (
     <div className="imp-refs">
       <span>{label}</span>
@@ -79,6 +84,7 @@ export default function Trial({ trial, open, refresh }) {
       <h4>
         {trial.role} · {profile(trial.from)} → {profile(trial.to)}
       </h4>
+      {qualification && <p><a href={EVAL_SETTINGS_HASH} onClick={event => followEvalLink(event)}>Candidate qualification · {qualification}</a></p>}
       <p>{trial.reason}</p>
       <dl>
         <dt>Counterevidence</dt>

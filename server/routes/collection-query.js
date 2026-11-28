@@ -41,12 +41,13 @@ export function parseCollectionQuery(query, { sortFields, defaultSort, filters =
   return { page, size, field, direction, filters: filterValues };
 }
 
-export function paginate(records, { page, size, field, direction }) {
+export function paginate(records, { page, size, field, direction }, thenBy) {
   const sorted = [...records].sort((a, b) => {
     const left = a[field] ?? '';
     const right = b[field] ?? '';
     const compared = String(left).localeCompare(String(right));
     return (direction === 'desc' ? -compared : compared)
+      || (thenBy ? String(a[thenBy]).localeCompare(String(b[thenBy])) : 0)
       || String(a.id).localeCompare(String(b.id));
   });
   return {

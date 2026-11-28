@@ -3,6 +3,14 @@ import Database from 'better-sqlite3';
 import express from 'express';
 import request from 'supertest';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { buildCaseFiles } from '../evals/case-files.js';
+import { createEvalCaseStore } from '../evals/case-store.js';
+import { createEvalRunStore } from '../evals/run-store.js';
+import { normalizeManifest } from '../../shared/eval-cases.mjs';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createWorkflowStore } from '../pipelines/workflow-store.js';
 import { createSettingsStore } from '../pipelines/settings-store.js';
@@ -96,6 +104,68 @@ describe('workflow export', () => {
     expect(res.body.source).toMatchObject({ id: workflow.id, version: workflow.revision });
     expect(res.body.workflow.nodes.every(node => !('agentId' in node))).toBe(true);
     expect(res.body.workflow).toMatchObject({ name: 'Bug fix', kind: 'bugfix' });
+  });
+
+  it.each(['package', 'HTTP export'])('keeps a stored private case, its files and its eval run out of the %s', async (surface) => {
+    const ctx = await setup();
+    const workflow = storedWorkflow(ctx);
+    const root = mkdtempSync(path.join(tmpdir(), 'eval-privacy-'));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+    git('init', '-q');
+    writeFileSync(path.join(root, 'private-contract.txt'), 'PRIVATE_SNAPSHOT_EVAL_CONTENT');
+    git('add', 'private-contract.txt');
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test', 'commit', '-qm', 'Fixture');
+    const sourceCommit = git('rev-parse', 'HEAD');
+    const value = {
+      sourceCommit, seed: null, seedCommitted: false, solution: null,
+      prompt: 'PRIVATE_CASE_PROMPT', readOnly: false, progressFile: null, setup: false,
+      hidden: { commit: sourceCommit, paths: ['private-contract.txt'] },
+      notes: [{ name: 'private-notes.md', content: 'PRIVATE_EVAL_NOTE_TEXT' }],
+      checks: [{
+        id: 'private-check', label: 'Private check', command: 'test -f private-contract.txt',
+        patch: false, expect: 'pass', before: 'fail', required: true, timeoutSec: 5,
+      }],
+      checkPatches: {}, ticks: [], signal: null, referenceSec: 60, timeLimitSec: 120,
+    };
+    const evaluation = createEvalCaseStore(ctx.db).create({
+      name: 'Private fixture case', role: 'Developer', kind: 'tester', project: 'Private project',
+      repository: 'fixture', manifest: normalizeManifest(value),
+    });
+    const casesRoot = path.join(root, 'cases');
+    const files = await buildCaseFiles({ checkoutPath: root, value, casesRoot, caseId: evaluation.id });
+    expect(files.map(file => file.name)).toEqual(['hidden/private-contract.txt', 'notes/private-notes.md', 'source.tar']);
+    const archive = readFileSync(path.join(casesRoot, evaluation.id, 'source.tar'));
+    expect(archive.includes('PRIVATE_SNAPSHOT_EVAL_CONTENT')).toBe(true);
+    const evalRuns = createEvalRunStore(ctx.db);
+    const batch = evalRuns.createBatch({
+      role: 'Developer', agentId: ctx.agentStore.create(agentBody()).id, agentRevision: 1,
+      profile: { provider: 'codex', model: 'gpt-5', effort: null },
+      cases: [{ caseId: evaluation.id, revision: evaluation.revision }], runsPerCase: 3,
+    });
+    const run = evalRuns.createRun({ batchId: batch.id, caseId: evaluation.id, caseRevision: evaluation.revision, ordinal: 1 });
+    let output;
+    if (surface === 'package') {
+      output = buildPackage({
+        ...workflow,
+        evaluation,
+        files: files.map(file => ({ ...file, content: readFileSync(path.join(casesRoot, evaluation.id, file.name)).toString('base64') })),
+        run,
+      });
+    } else {
+      const exported = await request(ctx.app).get(`${base}/workflows/${workflow.id}/export`);
+      expect(exported.status).toBe(200);
+      output = exported.body;
+    }
+    expect(validatePackage(output)).toEqual([]);
+    expect(output.source.id).toBe(workflow.id);
+    expect(output.workflow.name).toBe(workflow.name);
+    const json = JSON.stringify(output);
+    for (const privateValue of [
+      evaluation.id, evaluation.name, value.prompt, batch.id, run.id,
+      ...files.map(file => file.name),
+      'PRIVATE_SNAPSHOT_EVAL_CONTENT', 'PRIVATE_EVAL_NOTE_TEXT', archive.toString('base64'),
+    ]) expect(json).not.toContain(privateValue);
   });
 
   it('404s an unknown workflow', async () => {

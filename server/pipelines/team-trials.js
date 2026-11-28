@@ -259,6 +259,7 @@ export function createTeamTrials({
   agents,
   workflows,
   observations,
+  evalWorking = () => false,
   now = () => new Date().toISOString(),
 }) {
   for (const [name, service, methods] of [
@@ -270,7 +271,7 @@ export function createTeamTrials({
     if (!methods.every((key) => typeof service?.[key] === 'function'))
       throw new Error('Team trials requires ' + name);
   }
-  if (typeof observations !== 'function' || typeof now !== 'function')
+  if (typeof observations !== 'function' || typeof now !== 'function' || typeof evalWorking !== 'function')
     throw new Error('Team trials requires observations and a clock');
   db.exec(`CREATE TABLE IF NOT EXISTS team_trials(
     id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, at TEXT NOT NULL, version INTEGER NOT NULL,
@@ -359,6 +360,7 @@ export function createTeamTrials({
       at: row.at,
       revision: decisionRevision,
       ...visible,
+      candidateAgentId: donorId ?? agentId,
       assignmentIds,
       status,
       stale: Boolean(stale),
@@ -484,7 +486,7 @@ export function createTeamTrials({
       ctx.runId,
     );
     const key = configurationKey(ctx.configuration);
-    if (ctx.mixed) return null;
+    if (ctx.mixed || evalWorking()) return null;
     for (const row of allRunning.all()) {
       const d = readDraft(row);
       if (

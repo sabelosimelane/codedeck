@@ -254,6 +254,7 @@ export function createRunEngine({
   };
 
   const handles = new Map();
+  const evalObservers = new Map();
   const noteWarnings = new Set();
   const progressWarnings = new Set();
   const mutingWarnings = new Set();
@@ -275,6 +276,7 @@ export function createRunEngine({
   function updateRun(runId, patch, audit) {
     const stored = runStore.update(runId, patch, audit ? {audit} : undefined);
     syncTerminalMuting(runId, stored);
+    if (stored.purpose === 'eval') evalObservers.get(runId)?.(stored, audit);
     return stored;
   }
 
@@ -488,7 +490,7 @@ export function createRunEngine({
   /** @returns {boolean} true when Setup left a dirty worktree (or status failed) and the run was failed. */
   async function failIfSetupDirty(run) {
     const defStep = run.definition.steps[run.currentStepIndex];
-    if (defStep?.kind !== 'setup') return false;
+    if (run.purpose === 'eval' || defStep?.kind !== 'setup') return false;
     // Setup prepares every worktree of the run's task, so each must be left clean.
     let checked;
     try {
@@ -1018,7 +1020,7 @@ export function createRunEngine({
 
   function requiresClosingEvidence(run) {
     const index = run.currentStepIndex;
-    return run.definition.progressFile !== null && index === run.steps.length - 1
+    return run.purpose !== 'eval' && run.definition.progressFile !== null && index === run.steps.length - 1
       && ['Test', 'Review & Test'].includes(run.definition.steps[index].name);
   }
 
@@ -1067,7 +1069,7 @@ export function createRunEngine({
 
     if (snapshot.status === 'complete') {
       await captureHandoff(current, snapshot.iteration, true);
-      if (verificationPrompts.has(current.definition.steps[current.currentStepIndex].prompt)) verificationOutcome(current, current.currentStepIndex);
+      if (current.purpose !== 'eval' && verificationPrompts.has(current.definition.steps[current.currentStepIndex].prompt)) verificationOutcome(current, current.currentStepIndex);
       if (requiresClosingEvidence(current)) await enforceClosingEvidence(current, command);
       if (current.status === 'needs_input') {
         persistTransition(runId, { type: 'input_received', at: now() });
@@ -1273,7 +1275,7 @@ export function createRunEngine({
         failRun(runId, quotaError(defStep, step.quotaBlocked));
         return;
       }
-      const places = await listRunPlaces(run, { includeGit: defStep.inspectCleanCommit === true || verificationPrompts.has(defStep.prompt) });
+      const places = run.purpose === 'eval' ? undefined : await listRunPlaces(run, { includeGit: defStep.inspectCleanCommit === true || verificationPrompts.has(defStep.prompt) });
       if (runStore.get(runId)?.status !== 'running') return;
       const inspected = [];
       const remoteHost = run.host && run.host !== 'local' ? { host: run.host } : {};
@@ -1367,7 +1369,7 @@ export function createRunEngine({
           cwd: run.worktreePath,
           host: run.host,
         });
-        if (handle.stopped) return;
+        if (handle.stopped && run.purpose !== 'eval') return;
       }
       if (step.sessionId !== sessionId) {
         const stepsWithSession = runStore.get(runId).steps.map((s, i) => (
@@ -1375,6 +1377,7 @@ export function createRunEngine({
         ));
         run = updateRun(runId, { steps: stepsWithSession });
       }
+      if (handle.stopped) return;
 
       try {
         attachment = await attachBackground(sessionId, { cwd: run.worktreePath });
@@ -1387,10 +1390,11 @@ export function createRunEngine({
           cwd: run.worktreePath,
           host: run.host,
         });
-        if (handle.stopped) return;
+        if (handle.stopped && run.purpose !== 'eval') return;
         run = updateRun(runId, { steps: runStore.get(runId).steps.map((s, i) => (
           i === stepIndex ? { ...s, sessionId } : s
         )) });
+        if (handle.stopped) return;
         step = run.steps[stepIndex];
         returning = false;
         attachment = await attachBackground(sessionId, { cwd: run.worktreePath });
@@ -1488,6 +1492,7 @@ export function createRunEngine({
         worktreePath: current.worktreePath,
         attachments: current.attachments,
         attempt,
+        purpose: current.purpose,
         ...(feedbackFile ? { feedbackPath: feedbackFile } : {}),
         ...(places === undefined ? {} : { places }),
       });
@@ -1750,6 +1755,13 @@ export function createRunEngine({
   }
 
   return {
+    observeEvalRun(runId, observer) {
+      if (runStore.get(runId)?.purpose !== 'eval' || typeof observer !== 'function' || evalObservers.has(runId)) {
+        throw new Error(`pipeline run ${runId}: expected a new eval observer`);
+      }
+      evalObservers.set(runId, observer);
+      return () => evalObservers.delete(runId);
+    },
     /**
      * Kick off (or continue) a run on its serialised promise chain.
      * Resolves when the current execution attempt finishes (complete/error/stop/pause).

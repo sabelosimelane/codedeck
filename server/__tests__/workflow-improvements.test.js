@@ -41,10 +41,10 @@ function setup(runs, generate) {
   const db = new Database(':memory:');
   db.exec(
     `CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY,status TEXT, updated_at TEXT,current_step_index INTEGER,
-      steps TEXT DEFAULT '[{"attempt":1}]')`,
+      steps TEXT DEFAULT '[{"attempt":1}]', purpose TEXT NOT NULL DEFAULT 'work')`,
   );
   for (const r of runs)
-    db.prepare('INSERT INTO pipeline_runs(id,status,updated_at,current_step_index) VALUES(?,?,?,0)').run(r.id, r.status, r.updatedAt);
+    db.prepare('INSERT INTO pipeline_runs(id,status,updated_at,current_step_index,purpose) VALUES(?,?,?,0,?)').run(r.id, r.status, r.updatedAt, r.purpose ?? 'work');
   const workflow = {
     id: workflowId,
     name: 'Bug fix',
@@ -84,6 +84,87 @@ it('configures a dedicated reviewer with a defined Claude or Codex agent', () =>
   expect(() => service.configure({ revision: 1, agentId: cursorId, effort: null })).toThrow('Claude or Codex');
 });
 describe('workflow reviewer', () => {
+  it('does not let an eval outcome trigger a reviewer job for four work runs', async () => {
+    const work = Array.from({ length: 4 }, () => run());
+    const evaluation = run({ purpose: 'eval' });
+    const generate = vi.fn(async () => ({ proposal: null, cost: null }));
+    const { service, db } = setup([...work, evaluation], generate);
+    try {
+      await service.tick();
+      expect(service.outcomes().map(({ id }) => id).sort()).toEqual(work.map(({ id }) => id).sort());
+      expect(service.status().queued).toBe(0);
+      expect(service.calls()).toEqual([]);
+      expect(generate).not.toHaveBeenCalled();
+      expect(db.prepare('SELECT 1 FROM improvement_outcomes WHERE id=?').get(evaluation.id)).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('hides and purges stored eval outcomes, and omits them from queued reviewer evidence', async () => {
+    const work = Array.from({ length: 4 }, () => run());
+    const evaluation = run();
+    const generate = vi.fn(async () => ({ proposal: null, cost: null }));
+    const { service, db, deps } = setup([...work, evaluation], generate);
+    const configured = deps.settings;
+    try {
+      // Seed a real snapshot and queued job as written before the run was excluded.
+      deps.settings = () => null;
+      await createImprovements(deps).tick();
+      expect(service.status().queued).toBe(1);
+      expect(service.packet(evaluation.id).id).toBe(evaluation.id);
+      db.prepare("UPDATE pipeline_runs SET purpose='eval' WHERE id=?").run(evaluation.id);
+      deps.settings = configured;
+      const restarted = createImprovements(deps);
+      expect(restarted.outcomes().map(({ id }) => id).sort()).toEqual(work.map(({ id }) => id).sort());
+      expect(() => restarted.packet(evaluation.id)).toThrow(expect.objectContaining({ status: 404 }));
+      expect(() => restarted.label(evaluation.id, 'ordinary')).toThrow(expect.objectContaining({ status: 404 }));
+      await restarted.tick();
+      expect(generate).toHaveBeenCalledTimes(1);
+      expect(generate.mock.calls[0][1].evidence.map(({ outcome, record }) => [outcome.id, record.id]).sort())
+        .toEqual(work.map(({ id }) => [id, id]).sort());
+      expect(db.prepare('SELECT 1 FROM improvement_outcomes WHERE id=?').get(evaluation.id)).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('drops a legacy reviewer job containing only eval runs without spending a call', async () => {
+    const evaluations = Array.from({ length: 5 }, () => run());
+    const generate = vi.fn(async () => ({ proposal: null, cost: null }));
+    const { db, deps } = setup(evaluations, generate);
+    const configured = deps.settings;
+    try {
+      deps.settings = () => null;
+      await createImprovements(deps).tick();
+      db.prepare("UPDATE pipeline_runs SET purpose='eval'").run();
+      deps.settings = configured;
+      const restarted = createImprovements(deps);
+      expect(restarted.status().queued).toBe(1);
+      await restarted.tick();
+      expect(restarted.status().queued).toBe(0);
+      expect(restarted.calls()).toEqual([]);
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('hides saved proposals that cited an eval run', async () => {
+    const records = Array.from({ length: 5 }, () => run());
+    const { service, db } = setup(records, async () => ({ proposal: proposed([records[0].id]), cost: null }));
+    try {
+      await service.tick();
+      const [proposal] = service.proposals();
+      expect(proposal.draft.citations).toEqual([records[0].id]);
+      db.prepare("UPDATE pipeline_runs SET purpose='eval' WHERE id=?").run(records[0].id);
+      expect(service.proposals()).toEqual([]);
+      expect(() => service.decide(proposal.id, { action: 'approve' })).toThrow(expect.objectContaining({ status: 404 }));
+    } finally {
+      db.close();
+    }
+  });
+
   it('batches five outcomes, persists its evidence across restart and fences duplicate approvals', async () => {
     const records = Array.from({ length: 5 }, () => run());
     const generate = vi.fn(async () => ({ proposal: proposed([records[0].id]), cost: null }));
@@ -175,19 +256,23 @@ it('blinds a reviewer benchmark, fences activation and uses the approved rubric 
   await service.tick();
   const [p] = service.proposals();
   expect(() => service.decide(p.id, { action: 'approve' })).toThrow(/benchmark/);
-  for (const [request, label] of [
+  for (const [request, label, purpose] of [
     ['External device pending', 'proofGap'],
     ['All checks passed', 'ordinary'],
+    ['Stored eval benchmark', 'ordinary', 'eval'],
   ]) {
     const r = run({ input: request });
     records.push(r);
     db.prepare('INSERT INTO pipeline_runs(id,status,updated_at,current_step_index) VALUES(?,?,?,0)').run(r.id, r.status, r.updatedAt);
     await service.tick();
     service.label(r.id, label);
+    if (purpose === 'eval') db.prepare("UPDATE pipeline_runs SET purpose='eval' WHERE id=?").run(r.id);
   }
   expect(await service.evaluate(p.id)).toMatchObject({ passed: true, count: 2 });
   expect(service.calls().at(-1).model).toBe('codex/test');
   expect(generate.mock.calls.at(-1)[1].cases.every((c) => !('label' in c))).toBe(true);
+  expect(generate.mock.calls.at(-1)[1].cases.map((c) => c.request).sort())
+    .toEqual(['All checks passed', 'External device pending']);
   service.decide(p.id, { action: 'approve' });
   expect(service.status().reviewerRevision).toBe(2);
 });
@@ -507,4 +592,7 @@ it('keeps runner proposals approvable after workflow revision bumps and re-basel
   expect(activated).toMatchObject({ status: 'applied', effectiveRevision: 4 });
   expect(activated.result.beforeIds).toEqual(expect.arrayContaining(rev4.map((r) => r.id)));
   expect(activated.result.beforeIds).toHaveLength(3);
+  db.prepare("UPDATE pipeline_runs SET purpose='eval' WHERE id=?").run(rev4[0].id);
+  expect(service.proposals().find(({ id }) => id === p.id).result.beforeIds.sort())
+    .toEqual(rev4.slice(1).map(({ id }) => id).sort());
 });

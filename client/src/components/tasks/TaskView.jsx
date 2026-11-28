@@ -1,3 +1,6 @@
+import { createEvalCaseDraft } from '../../utils/evalsApi';
+import { openEvalSettings } from '../../utils/evalNavigation';
+import { useToast } from '../ToastContext';
 import { listRunAudit } from '../../utils/pipelinesApi';
 import { liveAgentChangeTiming } from '../../../../shared/pipeline-definitions.mjs';
 import ChangeRunAgent from '../pipelines/ChangeRunAgent';
@@ -68,7 +71,24 @@ function StepRecords({ label, emptyText, load, resetKey, render, summary }) {
   );
 }
 
-function StepDetail({ run, step, isCurrent, terminalOpen, onOpenTerminal, onAnswer, onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers, onApprove, onSendBack, onEditAgent }) {
+function MakeEvalCase({ run, step }) {
+  const { showToast } = useToast();
+  const [busy, setBusy] = useState(false);
+  const make = async () => {
+    setBusy(true);
+    try {
+      const draft = await createEvalCaseDraft({ runId: run.id, stepIndex: step.index, attempt: step.attempt });
+      openEvalSettings({ draft });
+    } catch (error) {
+      showToast({ type: 'error', message: error.message });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <button type="button" disabled={busy} onClick={make}>Make an eval case…</button>;
+}
+
+function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal, onAnswer, onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers, onApprove, onSendBack, onEditAgent }) {
   const progress = describeStepProgress(step);
   const loopTarget = step.repeat.mode === 'loop_back' ? run.steps.find(target => target.index === step.repeat.toStepIndex) : null;
   const resetKey = `${run.id}:${step.index}:${step.attempt}:${step.iteration}:${step.roundsCompleted}:${step.status}`;
@@ -82,6 +102,9 @@ function StepDetail({ run, step, isCurrent, terminalOpen, onOpenTerminal, onAnsw
         {step.role && <span className="pipeline-run-muted">{step.role}</span>}
         {step.agentName && <span className="pipeline-run-muted">{step.agentName}</span>}
         {step.nextAgentName && <span className="pipeline-run-muted">{`${step.index < run.currentStepIndex ? 'Next round' : 'Next pass'} · ${step.nextAgentName}`}</span>}
+        {inTask && run.host === 'local' && ['complete', 'stopped', 'error'].includes(run.status)
+          && step.kind === 'node' && ['Developer', 'Reviewer', 'Tester'].includes(step.role)
+          && step.attempt > 0 && step.finishedAt && <MakeEvalCase run={run} step={step} />}
         {onEditAgent && <button type="button" onClick={onEditAgent}>Change agent</button>}
         {step.readOnly && <span className="pipeline-run-muted">read-only</span>}
         {step.askOwner && <span className="pipeline-run-muted" title="This step's questions always come to you, also when agents decide">always asks you</span>}
@@ -365,7 +388,7 @@ export default function TaskView({
           <button type="button" onClick={onOpenTerminal} className="task-step-rail-action"><Plus size={12} aria-hidden="true" /> Terminal</button>
         </nav>
         <div className="task-view-main">
-          <StepDetail run={run} step={selected} isCurrent={selected.index === currentIndex}
+          <StepDetail run={run} step={selected} inTask={inTask} isCurrent={selected.index === currentIndex}
             terminalOpen={selected.sessionId !== null && openSessionIds.has(selected.sessionId)}
             onOpenTerminal={onOpenTerminal} onAnswer={onAnswer} onLoadNotes={onLoadNotes} onLoadDecisions={onLoadDecisions}
             onLoadReviews={onLoadReviews} onLoadAnswers={onLoadAnswers} onApprove={onApprove} onSendBack={onSendBack}

@@ -1615,6 +1615,21 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       for (const action of ['stop', 'resume']) await expect(ctx.router().runActions[action](randomUUID())).rejects.toMatchObject({ status: 404 });
       await expect(ctx.router().runActions.changeTeam(randomUUID(), randomUUID(), new Date().toISOString())).rejects.toMatchObject({ status: 404 });
     });
+    it('leaves eval runs out of the project run list (Spec §8.9)', async () => {
+      const ctx = await setup();
+      const { id } = await seedRun(ctx);
+      const queries = ['', '?open=true', '?open=true&project=Demo'];
+      const listedIds = async (query) => {
+        const response = await request(ctx.app).get(`${base}/runs${query}`);
+        expect(response.status).toBe(200);
+        return response.body.data.map(run => run.id);
+      };
+      for (const query of queries) expect(await listedIds(query)).toContain(id);
+
+      ctx.runStore.update(id, { purpose: 'eval' });
+      expect(ctx.runStore.get(id).purpose).toBe('eval');
+      for (const query of queries) expect(await listedIds(query)).not.toContain(id);
+    });
   });
 
   it('exposes ordered attempt evidence and refuses invalid audit filters', async () => {

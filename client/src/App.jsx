@@ -1,3 +1,4 @@
+import { EvalBatchesContext, useEvalBatches } from './hooks/useEvalBatches';
 import { usePipelineRunCounts } from './hooks/usePipelineRunCounts';
 import { useTasks } from './hooks/useTasks';
 import { useTaskTabs } from './hooks/useTaskTabs';
@@ -50,9 +51,14 @@ function updateResourceFavicon(isAlerting) {
 export default function App() {
   return (
     <ToastProvider>
-      <AppContent />
+      <DesktopEvalMonitor><AppContent /></DesktopEvalMonitor>
     </ToastProvider>
   );
+}
+
+function DesktopEvalMonitor({ children }) {
+  const batches = useEvalBatches();
+  return <EvalBatchesContext.Provider value={batches}>{children}</EvalBatchesContext.Provider>;
 }
 
 function AppContent() {

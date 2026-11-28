@@ -9,6 +9,8 @@ export function runNeedsOwner(runs, sessionId) {
   requireField(typeof sessionId === 'string' && sessionId.length > 0, 'sessionId', 'Session ID required');
   return runs.map((run, index) => {
     requireField(run && typeof run === 'object' && !Array.isArray(run), `runs[${index}]`, 'Run required');
+    // Older callers omit the purpose and stored runs default it to ordinary work (§4.7).
+    requireField(run.purpose === undefined || run.purpose === 'work' || run.purpose === 'eval', `runs[${index}].purpose`, 'Run purpose must be work or eval');
     requireField(typeof run.status === 'string', `runs[${index}].status`, 'Run status required');
     requireField(run.stopReason === null || typeof run.stopReason === 'string', `runs[${index}].stopReason`, 'Stop reason required');
     requireField(Array.isArray(run.steps), `runs[${index}].steps`, 'Run steps required');
@@ -16,6 +18,8 @@ export function runNeedsOwner(runs, sessionId) {
     const step = run.steps[run.currentStepIndex];
     requireField(step && typeof step === 'object' && !Array.isArray(step), `runs[${index}].steps[${run.currentStepIndex}]`, 'Current step required');
     requireField(step.sessionId === null || typeof step.sessionId === 'string', `runs[${index}].steps[${run.currentStepIndex}].sessionId`, 'Session ID required');
+    // Eval runs are measurements, never a reason to push to the phone (Spec §8.9, §1.3).
+    if (run.purpose === 'eval') return false;
     return (run.status === 'awaiting_approval' || (run.status === 'stopped' && run.stopReason === 'no_progress')) && step.sessionId === sessionId;
   }).some(Boolean);
 }
@@ -38,7 +42,7 @@ export function sessionIdForTmuxName(name, projects) {
 }
 
 /** Shared cached status probes, including durable sessions with no frontend. */
-export function createMobileDiscovery({ store, sessions, deletedSessionIds, statusCache, loadProjects, resolveHostRuntime, getReachability, namingStore, getSessionIncarnation, attention, describeState, getSessionActivity, runNeedsOwner = () => false, now = Date.now, freshnessMs = 30000 }) {
+export function createMobileDiscovery({ store, sessions, deletedSessionIds, statusCache, loadProjects, resolveHostRuntime, getReachability, namingStore, getSessionIncarnation, attention, describeState, getSessionActivity, listPipelineRuns, now = Date.now, freshnessMs = 30000 }) {
   for (const [field, value] of Object.entries({ loadProjects, resolveHostRuntime, getReachability, getSessionIncarnation, describeState, getSessionActivity })) requireField(typeof value === 'function', field, 'Discovery function required');
   requireField(typeof attention?.observe === 'function' && typeof attention?.knows === 'function', 'attention', 'Attention tracker required');
   const timeOf = value => (typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN);
@@ -61,12 +65,16 @@ export function createMobileDiscovery({ store, sessions, deletedSessionIds, stat
   requireField(sessions instanceof Map && deletedSessionIds instanceof Set, 'sessions', 'Session map and deleted set required');
   requireField(store && statusCache && namingStore, 'services', 'Discovery stores required');
   requireField(typeof now === 'function', 'now', 'Clock function required');
-  requireField(typeof runNeedsOwner === 'function', 'runNeedsOwner', 'Owner lookup required');
+  requireField(typeof listPipelineRuns === 'function', 'listPipelineRuns', 'Pipeline run lookup required');
   requireField(Number.isSafeInteger(freshnessMs) && freshnessMs > 0, 'freshnessMs', 'Positive freshness duration required');
   let pending = null;
   async function collect() {
     const projects = loadProjects();
     const ids = new Set([...(await statusCache.refreshSessionList()).map(name => sessionIdForTmuxName(name, projects)).filter(Boolean), ...sessions.keys()]);
+    const runs = listPipelineRuns();
+    requireField(Array.isArray(runs), 'runs', 'Run list required');
+    const evalIds = new Set(runs.filter(run => run.purpose === 'eval')
+      .flatMap(run => run.steps.flatMap(step => [step.sessionId, ...step.priorSessionIds])));
     async function inspect(id) {
       const project = projects.find(item => id.startsWith(`${item.name}-`) && /^\d+$/.test(id.slice(item.name.length + 1)));
       if (!project) return null;
@@ -102,20 +110,22 @@ export function createMobileDiscovery({ store, sessions, deletedSessionIds, stat
       if (executionStatus === 'dead') store.retireSession(id);
       await recordStatus(id, liveEntry, executionStatus);
       const state = describeState(id);
+      const workflowStatus = liveEntry?.workflow?.snapshot().status ?? null;
+      const needsInput = workflowStatus === 'needs_input' || status.executionState.needsInput === true || runNeedsOwner(runs, id);
       return {
         view: { id, incarnationId, projectId: project.name, title: namingStore.get(id)?.title ?? id, status: executionStatus,
           live: reachable && executionStatus !== 'unknown', cwd: status.cwd ?? entry.cwd ?? null, host, runtimeType: entry.runtimeType ?? 'tmux',
           finished: state.finished, muted: state.muted, waiting: state.waiting, lastActivityAt: state.lastActivityAt,
-          needsInput: liveEntry?.workflow?.snapshot().status === 'needs_input' || status.executionState.needsInput === true || runNeedsOwner(id),
+          needsInput,
           agentCli: status.executionState.agentCli ?? null,
           backgroundAgents: status.executionState.backgroundAgents ?? 0,
           backgroundShells: status.executionState.backgroundShells ?? 0 },
-        observation: { sessionId: id, incarnationId, executionStatus, workflowStatus: entry.workflow?.snapshot().status ?? null,
-          needsInput: liveEntry?.workflow?.snapshot().status === 'needs_input' || status.executionState.needsInput === true || runNeedsOwner(id),
+        observation: { sessionId: id, incarnationId, executionStatus, workflowStatus,
+          needsInput,
           observedAt: status.updatedAt, reachable },
       };
     }
-    const selected = [...ids].filter(id => !deletedSessionIds.has(id));
+    const selected = [...ids].filter(id => !deletedSessionIds.has(id) && !evalIds.has(id));
     const records = new Array(selected.length);
     let cursor = 0;
     const workers = Array.from({ length: Math.min(4, selected.length) }, async () => {

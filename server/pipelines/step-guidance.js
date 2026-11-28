@@ -7,6 +7,13 @@ import { notePath, feedbackPath, NOTES_DIR } from './run-notes.js';
 
 const DECIDE = 'The owner is not available during this run. Do not stop for a decision you can make yourself: choose the option you would recommend, write down the decision and your reason where this project keeps such notes, and continue. Use NEEDS_INPUT only when you cannot continue at all.';
 
+/**
+ * What an eval step's agent is told beyond the loop engine's standard instruction
+ * (Spec §8.4): the run is a measurement and it publishes nothing, and no one answers
+ * its questions because CodeDeck never answers for an agent in an eval run.
+ */
+export const EVAL_STEP_GUIDANCE = 'This run is a measurement of an agent on a fixed eval case, not ordinary work: you must not push, open a pull request or a merge request, deploy, or change anything outside the eval repository. NEEDS_INPUT gets no answer in an eval run: when you cannot continue, end the run so it is scored as it stands.';
+
 const SUMMARY = "This is the run's last step, and the owner reads your note in their list of changes. Start the note with one line that says what this run changed, in plain words, then summarize what changed and why before anything else you record.";
 
 // The agent, not the owner, provides whatever a check needs that the machine can give.
@@ -82,10 +89,17 @@ export function buildStepGuidance(definition, stepIndex, options) {
   }
   if (options.feedbackPath !== undefined && options.feedbackPath !== feedbackPath(definition, stepIndex)) throw new TypeError('step guidance: feedbackPath must be the step feedback path');
   if (options.attempt !== undefined && (!Number.isInteger(options.attempt) || options.attempt < 1)) throw new TypeError('step guidance: attempt must be a positive integer');
+  if (options.purpose !== undefined && options.purpose !== 'work' && options.purpose !== 'eval') {
+    throw new TypeError('step guidance: purpose must be work or eval');
+  }
   const places = requirePlaces(options.places, options.worktreePath);
+  // An eval run works in its throw-away eval repository only: the project's own
+  // repositories are never named, so a later commit holding the answer stays out of
+  // reach (Spec §8.2, §8.4).
+  const inEvalRepo = options.purpose === 'eval';
   // More than one worktree to work in, or other repositories of the project to read: the run is told about each.
-  const several = places !== null && places.worktrees.length > 1;
-  const named = places !== null && (several || places.readOnly.length > 0);
+  const several = !inEvalRepo && places !== null && places.worktrees.length > 1;
+  const named = !inEvalRepo && places !== null && (several || places.readOnly.length > 0);
   const hasAttachments = Array.isArray(options.attachments) && options.attachments.length > 0;
   if (hasAttachments && definition.notesDir === null) {
     throw new TypeError('step guidance: attachments require a notes directory');
@@ -128,6 +142,8 @@ export function buildStepGuidance(definition, stepIndex, options) {
   if (step.kind === 'node' && step.readOnly === true) parts.push(definition.notesDir === null
     ? `This step is read-only: change nothing in ${untouched}.`
     : `This step is read-only: change nothing in ${untouched} except files in the run notes folder, ${definition.notesDir}.`);
+  // An eval step measures an agent: it publishes nothing and asks no one (Spec §8.4).
+  if (step.kind === 'node' && options.purpose === 'eval') parts.push(EVAL_STEP_GUIDANCE);
   if (step.repeat?.mode === 'loop_back') {
     // The agent of this step alone decides whether the loop runs again, so it is told what the loop is.
     const { toStepIndex } = step.repeat;

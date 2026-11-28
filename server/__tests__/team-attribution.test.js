@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { createRunStore } from '../pipelines/run-store.js';
@@ -81,6 +81,22 @@ function input() {
 }
 const start = () => runs.create(input(), { team, mixed: false, workload });
 describe('immutable team attribution', () => {
+  it('never reserves a team trial or stores attribution or attempts for an eval run', () => {
+    const work = start();
+    const reserve = vi.fn(() => null);
+    const evaluation = runs.create({ ...input(), purpose: 'eval' }, { team, mixed: false, workload, reserve });
+    const running = runs.update(evaluation.id, {
+      status: 'running',
+      steps: [{ ...evaluation.steps[0], attempt: 1, sessionId: 'Demo-1', status: 'running' }],
+    });
+    runs.recordAttempt(running);
+
+    expect(reserve).not.toHaveBeenCalled();
+    expect(runs.attributedIds()).toEqual([work.id]);
+    expect(runs.attribution(evaluation.id)).toBeNull();
+    expect(db.prepare('SELECT 1 FROM team_run_attempts WHERE run_id=?').get(evaluation.id)).toBeUndefined();
+  });
+
   it.each([
     ['fallbackAgent', null],
     ['id', 'not a uuid'],

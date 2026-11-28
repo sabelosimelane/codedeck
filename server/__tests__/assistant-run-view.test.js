@@ -39,7 +39,14 @@ describe('createRunViewBuilder', () => {
 
   it('gives an open run the terminals of the runs it replaced in its worktree, which it did not take over', async () => {
     const step = (sessionId, priorSessionIds = []) => ({ status: 'complete', sessionId, priorSessionIds, attempt: 1, iteration: 1, roundsCompleted: 0, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0 });
-    const defStep = name => ({ kind: 'node', name, role: null, askOwner: false, readOnly: false, approval: false, agent: { id: 'a', name: 'A' }, repeat: { mode: 'once' } });
+    const defStep = name => ({
+      kind: 'node', name, role: null, askOwner: false, readOnly: false, approval: false,
+      agent: {
+        id: '00000000-0000-4000-8000-000000000001', name: 'A',
+        launchCommand: 'command codex -c model_reasoning_effort="high"', resetCommand: '/new',
+      },
+      repeat: { mode: 'once' },
+    });
     const base = { host: 'local', project: 'Demo', workflowId: 'w1', currentStepIndex: 0, input: '', attachments: [], inputRequest: null, worktreePath: '/wt/task',
       definition: { workflowName: 'W', steps: [defStep('Develop'), defStep('Review')], progressFile: null, notesDir: null } };
     const replaced = { ...base, id: 'r1', status: 'complete', worktreeState: 'released', createdAt: '2026-01-01T00:00:00.000Z', steps: [step('Demo-14', ['Demo-11']), step('Demo-15', ['Demo-12'])] };
@@ -51,7 +58,9 @@ describe('createRunViewBuilder', () => {
       progressReader: { read: async () => null, worktreeExists: async () => true },
     });
 
-    expect((await builder(current)).inheritedSessionIds).toEqual(['Demo-11', 'Demo-15', 'Demo-12']);
+    const currentView = await builder(current);
+    expect(currentView.inheritedSessionIds).toEqual(['Demo-11', 'Demo-15', 'Demo-12']);
+    expect(currentView.steps.map(step => step.agentEffort)).toEqual(['high', 'high']);
     expect((await builder(replaced)).inheritedSessionIds).toEqual([]);
   });
 });

@@ -12,8 +12,13 @@ export function createEvidence({ db, runs, notes, answers, decisions, reviews, t
   // Only snapshot completed runs immediately; wait for a cooldown before snapshotting error/stopped runs
   // so transient pauses that get resumed don't churn outcomes and duplicate review jobs. Never snapshot interrupted.
   const changed = db.prepare(`SELECT r.id FROM pipeline_runs r LEFT JOIN improvement_outcomes o ON o.id=r.id
-    WHERE (r.status = 'complete' OR (r.status IN ('error','stopped') AND r.updated_at <= ?))
+    WHERE r.purpose = 'work' AND (r.status = 'complete' OR (r.status IN ('error','stopped') AND r.updated_at <= ?))
       AND (o.at IS NULL OR r.updated_at<>o.at) ORDER BY r.updated_at,r.id LIMIT 100`);
+  const workOutcomes = `SELECT o.value FROM improvement_outcomes o
+    JOIN pipeline_runs r ON r.id = o.id WHERE r.purpose = 'work'`;
+  const readOutcomes = db.prepare(workOutcomes + ' ORDER BY o.at,o.id');
+  const readOutcome = db.prepare(workOutcomes + ' AND o.id = ?');
+  const evalRun = db.prepare("SELECT 1 FROM pipeline_runs WHERE id = ? AND purpose = 'eval'");
   const save = db.prepare('INSERT OR REPLACE INTO improvement_outcomes VALUES(?,?,?)');
   function history(id) {
     const noteList = [];
@@ -99,7 +104,9 @@ export function createEvidence({ db, runs, notes, answers, decisions, reviews, t
   return {
     refresh: db.transaction(() => {
       db.prepare(
-        `DELETE FROM improvement_outcomes WHERE id NOT IN (SELECT id FROM pipeline_runs WHERE status IN ('complete','error','stopped'))`,
+        `DELETE FROM improvement_outcomes WHERE id NOT IN (
+          SELECT id FROM pipeline_runs WHERE purpose = 'work' AND status IN ('complete','error','stopped')
+        )`,
       ).run();
       const cutoff = new Date(Date.parse(now()) - NON_COMPLETE_COOLDOWN_MS).toISOString();
       const pending = changed.all(cutoff);
@@ -109,11 +116,12 @@ export function createEvidence({ db, runs, notes, answers, decisions, reviews, t
       }
       return pending.length;
     }),
-    outcomes: () =>
-      db
-        .prepare('SELECT value FROM improvement_outcomes ORDER BY at,id')
-        .all()
-        .map((r) => validateOutcome(JSON.parse(r.value))),
+    outcomes: () => readOutcomes.all().map((r) => validateOutcome(JSON.parse(r.value))),
+    outcome: (id) => {
+      const row = readOutcome.get(id);
+      return row ? validateOutcome(JSON.parse(row.value)) : null;
+    },
+    isEval: (id) => evalRun.get(id) !== undefined,
     packet(id) {
       const run = runs.get(id);
       if (!run) throw Object.assign(new Error('Evidence run no longer exists'), { status: 404 });

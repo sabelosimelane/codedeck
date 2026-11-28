@@ -464,7 +464,7 @@ describe('PipelineSettings agent presets', () => {
     click('Add agent');
 
     expect(providerOptions()).toEqual([
-      ['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['agy', 'Antigravity'], ['muse', 'Muse Code'], ['opencode', 'OpenCode'], ['custom', 'Custom command'],
+      ['claude', 'Claude Code'], ['codex', 'Codex'], ['cursor', 'Cursor'], ['agy', 'Antigravity'], ['muse', 'Muse Code'], ['opencode', 'OpenCode'], ['kiro', 'Kiro CLI'], ['custom', 'Custom command'],
     ]);
     expect(screen.getByLabelText('Provider').value).toBe('claude');
     expect(screen.getByLabelText('Model').value).toBe('');
@@ -1594,16 +1594,40 @@ describe('PipelineSettings — sections as tabs', () => {
   const tabNames = () => screen.getAllByRole('tab').map(tab => tab.textContent);
   const selected = () => screen.getAllByRole('tab').find(tab => tab.getAttribute('aria-selected') === 'true');
 
-  it('shows four workflow tabs with counts, opening on Workflows', async () => {
+  it('shows five workflow tabs with counts, opening on Workflows', async () => {
     await renderSettings({ agents: [codex(), cursor()], workflows: [feature()] }, { tab: null });
 
     expect(screen.getByRole('tablist', { name: 'Workflow settings sections' })).toBeTruthy();
-    expect(tabNames()).toEqual(['Workflows1', 'Teams0', 'Roles8', 'Defaults']);
+    expect(tabNames()).toEqual(['Workflows1', 'Teams0', 'Roles8', 'Evals', 'Defaults']);
     expect(selected().textContent).toBe('Workflows1');
     expect(screen.getByRole('region', { name: 'Workflows' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Open the workflow builder' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Agents' })).toBeNull();
     expect(screen.queryByRole('combobox', { name: 'Setup agent' })).toBeNull();
+  });
+
+  it('reads the agent table only when the Evals tab opens, with the saved agent’s available effort', async () => {
+    backend = createBackend({ agents: [codex()] });
+    const fetch = vi.fn(async (url, options) => {
+      const path = new URL(url, 'http://codedeck.test').pathname;
+      if (!path.startsWith('/api/evals/')) return backend.fetch(url, options);
+      const data = path.endsWith('/qualifications') ? [{
+        role: 'Developer', agentId: A1, agentName: 'codex-high', effort: null, qualification: 'not_evaluated',
+        batchId: null, at: null, casesPassed: 0, casesTotal: 3, totalMedianActiveMs: 0,
+        readyCases: 3, estimatedSec: 180, canEvaluate: true, cannotEvaluateReason: null,
+      }] : [];
+      return { ok: true, status: 200, json: async () => ({ data, page: { hasNextPage: false } }) };
+    });
+    vi.stubGlobal('fetch', fetch);
+    render(<PipelineSettings active onDirtyChange={vi.fn()} />);
+    await screen.findByRole('tablist', { name: 'Workflow settings sections' });
+    expect(fetch.mock.calls.some(([url]) => url.startsWith('/api/evals/qualifications'))).toBe(false);
+    openTab('Evals');
+    const table = await screen.findByRole('table', { name: 'Developer agents' });
+    fireEvent.click(within(table).getByRole('button', { name: 'Evaluate codex-high for Developer' }));
+    const dialog = screen.getByRole('dialog', { name: 'Evaluate codex-high for Developer' });
+    expect(within(dialog).getByRole('option', { name: 'high' }).value).toBe('high');
+    expect(within(dialog).getByText('Estimated agent time: 3 min')).toBeTruthy();
   });
 
   it('switches the shown section on click and with the arrow, Home and End keys', async () => {
@@ -1612,6 +1636,11 @@ describe('PipelineSettings — sections as tabs', () => {
     fireEvent.click(screen.getByRole('tab', { name: /^Roles/ }));
     expect(screen.getByRole('region', { name: 'Roles' })).toBeTruthy();
     expect(screen.queryByRole('region', { name: 'Workflows' })).toBeNull();
+
+    fireEvent.keyDown(selected(), { key: 'ArrowRight' });
+    expect(selected().textContent).toBe('Evals');
+    expect(screen.getByRole('heading', { name: 'Eval cases' })).toBeTruthy();
+    expect(document.activeElement).toBe(selected());
 
     fireEvent.keyDown(selected(), { key: 'ArrowRight' });
     expect(selected().textContent).toBe('Defaults');

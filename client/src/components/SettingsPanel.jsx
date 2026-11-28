@@ -30,7 +30,7 @@ const TABS = [
 const tabId = id => `settings-tab-${id}`;
 const tabPanelId = id => `settings-tabpanel-${id}`;
 
-export default function SettingsPanel({ onClose, onSaved }) {
+export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
   const [defaultPath, setDefaultPath] = useState('');
   const [savedPath, setSavedPath] = useState('');
   const [editorCommand, setEditorCommand] = useState('');
@@ -42,7 +42,8 @@ export default function SettingsPanel({ onClose, onSaved }) {
   const [dirty, setDirty] = useState(false);
   const namingRef = useRef(null);
   const [namingState, setNamingState] = useState({ dirty: false, busy: true, valid: false });
-  const [activeTab, setActiveTab] = useState('general');
+  const [activeTab, setActiveTab] = useState(evalTarget ? 'workflows' : 'general');
+  useEffect(() => { if (evalTarget) setActiveTab('workflows'); }, [evalTarget]);
   const [themeMode, setThemeModeState] = useState(getThemeMode);
   const [assistantSettings, setAssistantSettings] = useState(null);
   const [savedAssistantSettings, setSavedAssistantSettings] = useState(null);
@@ -386,7 +387,7 @@ export default function SettingsPanel({ onClose, onSaved }) {
           </div>
 
           <div {...panelProps('workflows')}>
-            <PipelineSettings onDirtyChange={setWorkflowsDirty} active={activeTab === 'workflows'} />
+            <PipelineSettings evalTarget={evalTarget} onDirtyChange={setWorkflowsDirty} active={activeTab === 'workflows'} />
           </div>
 
           {/* Footer */}

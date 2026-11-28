@@ -162,7 +162,10 @@ export function createTeamObservations({
     const ids = runs.attributedIds();
     if (!ids.length) return [];
     const outcomes = new Map(improvements.outcomes().map((o) => [o.id, o]));
-    return ids.map((id) => observation(runs.get(id), runs.attribution(id), outcomes.get(id)));
+    // Eval runs are measurements, never team evidence (Spec §8.9).
+    return ids.map((id) => ({ id, run: runs.get(id) }))
+      .filter(({ run }) => run?.purpose !== 'eval')
+      .map(({ id, run }) => observation(run, runs.attribution(id), outcomes.get(id)));
   }
   function cards() {
     const grouped = new Map();
@@ -198,7 +201,7 @@ export function createTeamObservations({
     if (!isUuid(id)) throw Object.assign(new Error('Invalid team run ID'), { status: 400, field: 'id' });
     const origin = runs.attribution(id),
       run = runs.get(id);
-    if (!origin || !run) throw missing();
+    if (!origin || !run || run.purpose === 'eval') throw missing();
     return { run, origin };
   }
   const detail = db.transaction((id) => {
