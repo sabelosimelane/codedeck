@@ -34,6 +34,22 @@ describe('assistantTimeline', () => {
     expect(order(items)).toEqual(['message:1', 'permission:90', 'proposal:p2', 'proposal:p3']);
   });
 
+  it('keeps a pending proposal below everything, so the reply that asks for it is above its Approve card', () => {
+    const pending = { kind: 'proposal', value: { id: 'p1', state: 'pending', createdAt: '2026-11-28T12:00:02.000Z' } };
+    const done = { kind: 'proposal', value: { id: 'p0', state: 'done', createdAt: '2026-11-28T12:00:01.000Z' } };
+    const items = assistantTimeline(
+      [message(1, 'owner', '2026-11-28T12:00:00.000Z'), message(2, 'agent', '2026-11-28T12:00:09.000Z'), message(3, 'owner', '2026-11-28T12:01:00.000Z'), message(4, 'agent', '2026-11-28T12:01:05.000Z')],
+      [pending, done, permission(90, '2026-11-28T12:01:03.000Z')],
+    );
+    expect(order(items)).toEqual(['message:1', 'proposal:p0', 'message:2', 'message:3', 'permission:90', 'message:4', 'proposal:p1']);
+  });
+
+  it('keeps several pending proposals at the end in the order they were made', () => {
+    const pending = (id, createdAt) => ({ kind: 'proposal', value: { id, state: 'pending', createdAt } });
+    const items = assistantTimeline([message(1, 'agent', '2026-11-28T12:00:09.000Z')], [pending('p2', '2026-11-28T12:00:05.000Z'), pending('p1', '2026-11-28T12:00:01.000Z')]);
+    expect(order(items)).toEqual(['message:1', 'proposal:p1', 'proposal:p2']);
+  });
+
   it('fails loudly on a message or card without a valid createdAt', () => {
     expect(() => assistantTimeline([message(1, 'agent', undefined)], [])).toThrow(/message 1.*createdAt/);
     expect(() => assistantTimeline([], [proposal('p1', 'yesterday')])).toThrow(/proposal p1.*createdAt/);

@@ -9,11 +9,17 @@ function stampOf(kind, item) {
  * proposal or a permission request) sit where they arose among the messages, so the replies
  * after them are below them. A card from the same time as a message goes first; cards of the
  * same time keep their given order.
+ * A pending proposal is the exception: it stays below everything, in the order proposals were
+ * made, because the agent makes it in the middle of a turn and the reply asking the owner to
+ * approve it is saved when the turn ends. Once decided it goes back to where it arose.
  */
+const isPendingProposal = card => card.kind === 'proposal' && card.value.state === 'pending';
 export function assistantTimeline(messages, cards) {
-  const stamped = cards
+  const sorted = cards
     .map((card, index) => ({ card, index, time: stampOf(card.kind, card.value) }))
     .sort((a, b) => a.time - b.time || a.index - b.index);
+  const stamped = sorted.filter(item => !isPendingProposal(item.card));
+  const pending = sorted.filter(item => isPendingProposal(item.card)).map(item => item.card);
   const items = [];
   let next = 0;
   for (const message of messages) {
@@ -22,7 +28,7 @@ export function assistantTimeline(messages, cards) {
     items.push({ kind: 'message', value: message });
   }
   while (next < stamped.length) items.push(stamped[next++].card);
-  return items;
+  return [...items, ...pending];
 }
 
 /** A time just after `latest`, for something the socket reports without a time of its own. */

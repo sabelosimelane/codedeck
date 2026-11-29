@@ -237,7 +237,7 @@ describe('AssistantChat proposal cards', () => {
 
   const follows = (earlier, later) => Boolean(earlier.compareDocumentPosition(later) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-  it('shows a stored reply made after a proposal below that proposal card, not hidden above every card', async () => {
+  it('shows a stored reply made after a decided proposal below that proposal card, not hidden above every card', async () => {
     const stored = (id, role, content, createdAt) => ({ id, conversationId: conversation.id, role, content, toolName: role === 'tool' ? content : null, proposalId: null, createdAt });
     mock.fetchMessages.mockResolvedValueOnce({ data: [
       stored(1, 'owner', 'deploy it', '2026-11-26T09:59:00.000Z'),
@@ -245,7 +245,7 @@ describe('AssistantChat proposal cards', () => {
       stored(3, 'owner', 'are we deployed?', '2026-11-26T10:05:00.000Z'),
       stored(4, 'agent', 'No, not yet.', '2026-11-26T10:05:30.000Z'),
     ], page: { currentPage: 0, size: 100, totalElements: 4, totalPages: 1, hasNextPage: false } });
-    mock.fetchProposals.mockResolvedValueOnce({ data: [proposal], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } });
+    mock.fetchProposals.mockResolvedValueOnce({ data: [{ ...proposal, state: 'declined', decidedAt: '2026-11-26T10:01:00.000Z' }], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } });
     render(<AssistantChat projectName="Demo" />);
     const latest = await screen.findByText('No, not yet.');
     const card = screen.getByText('Commit 3 files in Demo task');
@@ -254,7 +254,21 @@ describe('AssistantChat proposal cards', () => {
     expect(follows(card, latest)).toBe(true);
   });
 
-  it('shows a live reply that follows a live proposal below its card', async () => {
+  it('after a reload shows a pending proposal card below the latest message', async () => {
+    const stored = (id, role, content, createdAt) => ({ id, conversationId: conversation.id, role, content, toolName: null, proposalId: null, createdAt });
+    mock.fetchMessages.mockResolvedValueOnce({ data: [
+      stored(1, 'owner', 'ship it', '2026-11-26T09:59:00.000Z'),
+      stored(2, 'agent', 'Next step: approve the commit card.', '2026-11-26T10:00:05.000Z'),
+      stored(3, 'owner', 'I approve it', '2026-11-26T10:05:00.000Z'),
+      stored(4, 'agent', 'Approve it on its card.', '2026-11-26T10:05:30.000Z'),
+    ], page: { currentPage: 0, size: 100, totalElements: 4, totalPages: 1, hasNextPage: false } });
+    mock.fetchProposals.mockResolvedValueOnce({ data: [proposal], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } });
+    render(<AssistantChat projectName="Demo" />);
+    const latest = await screen.findByText('Approve it on its card.');
+    expect(follows(latest, screen.getByText('Commit 3 files in Demo task'))).toBe(true);
+  });
+
+  it('keeps a live pending proposal card below the reply that asks for it', async () => {
     render(<AssistantChat projectName="Demo" />);
     await waitFor(() => expect(sockets.length).toBe(1));
     sockets[0].receive({ ...READY, conversationId: conversation.id });
@@ -265,7 +279,7 @@ describe('AssistantChat proposal cards', () => {
     const reply = await screen.findByText('Approve the commit card.');
     const card = screen.getByText('Commit 3 files in Demo task');
     expect(follows(screen.getByText(/Used 1 tool: propose commit/), card)).toBe(true);
-    expect(follows(card, reply)).toBe(true);
+    expect(follows(reply, card)).toBe(true);
   });
 
   it('shows a reply written after an answered permission below that permission, not above every permission of the session', async () => {
