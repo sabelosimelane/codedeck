@@ -52,6 +52,17 @@ export function situationFlags(facts) {
   }
   for (const repository of facts.repositories) {
     if (repository.missing || repository.usable === false) continue;
+    if (repository.upstream === undefined) throw new Error(`repository ${repository.name}: upstream must be an object or null`);
+    const { upstream, branch } = repository;
+    if (upstream === null) continue;
+    if (upstream.gone) {
+      flags.push({ code: 'upstream_gone', message: `Main of ${repository.name} is on ${branch}, which tracks ${upstream.name}; that branch no longer exists on the remote, so a pull (and a new task, which pulls first) fails. Push the branch and set its upstream: git push -u <remote> ${branch}.`, where: { repository: repository.name } });
+    } else if (upstream.name.slice(upstream.name.indexOf('/') + 1) !== branch) {
+      flags.push({ code: 'upstream_other_branch', message: `Main of ${repository.name} is on ${branch}, which tracks ${upstream.name}, a branch of another name: a pull reads that branch and its ${upstream.ahead} commits ahead are not on a branch of their own on the remote.`, where: { repository: repository.name } });
+    }
+  }
+  for (const repository of facts.repositories) {
+    if (repository.missing || repository.usable === false) continue;
     if (!Array.isArray(repository.strayFiles)) throw new Error(`repository ${repository.name}: strayFiles must be an array`);
     for (const stray of repository.strayFiles) flags.push({ code: 'stray_files', message: `Repository ${repository.name} has an untracked stray file "${stray}".`, where: { repository: repository.name, path: stray } });
   }

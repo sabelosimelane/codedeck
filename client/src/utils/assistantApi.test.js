@@ -128,7 +128,7 @@ describe('assistant conversation API', () => {
 describe('parseSituation for missing progress and repository stray files', () => {
   const run = { id: 'r', workflow: 'Build', status: 'complete', progressFile: 'docs/todos/gone.md', steps: [], lastNote: null, progress: { file: 'docs/todos/gone.md', status: 'missing', phaseCount: null, phase: null, tasksDone: null, tasksTotal: null } };
   const task = { id: 't', title: 'Build', state: 'active', worktrees: [], runs: [run] };
-  const repository = { name: 'codedeck', own: true, path: '/repo', usable: true, branch: 'main', dirtyCount: 1, dirty: [' '], strayFiles: [' '] };
+  const repository = { name: 'codedeck', own: true, path: '/repo', usable: true, branch: 'main', dirtyCount: 1, dirty: [' '], strayFiles: [' '], upstream: null };
   it('accepts null progress counts for a missing progress file', () => {
     expect(parseSituation({ ...good, tasks: [task] }).tasks[0].runs[0].progress.phaseCount).toBeNull();
   });
@@ -136,6 +136,14 @@ describe('parseSituation for missing progress and repository stray files', () =>
     expect(parseSituation({ ...good, repositories: [repository] }).repositories[0].strayFiles).toEqual([' ']);
     expect(() => parseSituation({ ...good, repositories: [{ ...repository, strayFiles: undefined }] })).toThrow(/repositories\[0\]\.strayFiles/);
     expect(() => parseSituation({ ...good, repositories: [{ ...repository, strayFiles: [''] }] })).toThrow(/repositories\[0\]\.strayFiles\[0\]/);
+  });
+  it('requires the upstream of a readable repository: null, or its name, whether it is gone and how far apart', () => {
+    const tracking = { name: 'origin/release/main', gone: false, ahead: 2, behind: 0 };
+    expect(parseSituation({ ...good, repositories: [{ ...repository, upstream: tracking }] }).repositories[0].upstream).toEqual(tracking);
+    expect(parseSituation({ ...good, repositories: [{ ...repository, upstream: { name: 'origin/x', gone: true, ahead: null, behind: null } }] }).repositories[0].upstream.gone).toBe(true);
+    expect(() => parseSituation({ ...good, repositories: [{ ...repository, upstream: undefined }] })).toThrow(/repositories\[0\]\.upstream/);
+    expect(() => parseSituation({ ...good, repositories: [{ ...repository, upstream: { ...tracking, ahead: -1 } }] })).toThrow(/repositories\[0\]\.upstream\.ahead/);
+    expect(() => parseSituation({ ...good, repositories: [{ ...repository, upstream: { ...tracking, name: '' } }] })).toThrow(/repositories\[0\]\.upstream\.name/);
   });
   it('still rejects negative progress counts', () => {
     expect(() => parseSituation({ ...good, tasks: [{ ...task, runs: [{ ...run, progress: { ...run.progress, tasksDone: -1 } }] }] })).toThrow(/progress\.tasksDone/);

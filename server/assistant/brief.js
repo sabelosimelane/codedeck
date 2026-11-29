@@ -14,6 +14,7 @@ export function buildAssistantBrief(situationMarkdown, options) {
     '- Find workflow and team ids with list_workflows and list_teams; never search files for them.',
     '- Drive workflow runs through proposals the owner approves: propose_start_run, propose_stop_run, propose_resume_run, propose_answer_run (a run that needs input), propose_continue_run (a run at its round limit), and propose_change_team.',
     '- Uncommitted changes in Main block a new task and a merge, and no task can commit them: propose_commit_main for the changed paths in Main (on the branch Main is on), or ask the owner what to do with them.',
+    '- When a proposal is refused, or no proposal can do what is needed (pushing a branch, setting its upstream, a Git or setup problem outside a task), read the reason first and do not propose the same thing again: tell the owner the exact command to run, where, and what it does. Check the remote with read-only Git (git ls-remote, git status -sb) before saying what is or is not pushed.',
     '- Say clearly when something is not known rather than guessing.',
     '- Recommend one clear next step.',
     options.fullPermissions ? FULL_PERMISSIONS_RULE : ASK_FIRST_RULE,

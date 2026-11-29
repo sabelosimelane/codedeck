@@ -5,7 +5,7 @@ const path = 'docs/todos/first.md';
 const task = { id: 't', title: 'Build integration', state: 'active', worktrees: [{ worktreeId: 'w', repository: 'backend', uncommittedCount: 2, commitsAhead: 0, blockers: { merge: [{ code: 'main_dirty', message: 'Main is dirty.' }] }, strayFiles: [' ', '\\n'] }], runs: [{ id: 'r', workflow: 'Feature Build', status: 'complete', steps: [{ status: 'limit_accepted' }], progressFile: path, progress: { file: path, status: 'in_progress', tasksDone: 4, tasksTotal: 6 } }] };
 const first = { path, repository: 'backend', location: 'task:t/w', title: 'First', phases: [{ number: 1, title: 'Setup', done: 2, total: 2 }, { number: 2, title: 'Feed', done: 4, total: 6 }], dependsOn: [] };
 const second = { path: 'docs/todos/second.md', repository: 'backend', location: 'task:t/w', title: 'Second', phases: [{ number: 1, title: 'Plan', done: 0, total: 2 }], dependsOn: [path] };
-const facts = { tasks: [task], repositories: [{ name: 'backend', dirtyCount: 1, strayFiles: [] }, { name: 'frontend', dirtyCount: 2, strayFiles: [] }], todos: [first, second] };
+const facts = { tasks: [task], repositories: [{ name: 'backend', branch: 'main', dirtyCount: 1, strayFiles: [], upstream: null }, { name: 'frontend', branch: 'main', dirtyCount: 2, strayFiles: [], upstream: { name: 'origin/main', gone: false, ahead: 0, behind: 0 } }], todos: [first, second] };
 
 describe('situationFlags', () => {
   it('raises all seven codes in specification order with useful identities', () => {
@@ -16,8 +16,17 @@ describe('situationFlags', () => {
     expect(flags.find(flag => flag.code === 'run_complete_todo_unfinished').where).toMatchObject({ taskId: 't', runId: 'r', path });
     for (const flag of flags) expect(flag.message).toMatch(/\.$/);
   });
+  it('flags a Main branch whose upstream is gone, or is a branch of another name, and nothing for a same-name upstream', () => {
+    const repo = upstream => ({ name: 'infra', branch: 'feature/fix', dirtyCount: 0, strayFiles: [], upstream });
+    const gone = situationFlags({ tasks: [], todos: [], repositories: [repo({ name: 'origin/release/old', gone: true, ahead: null, behind: null })] });
+    expect(gone).toEqual([{ code: 'upstream_gone', message: 'Main of infra is on feature/fix, which tracks origin/release/old; that branch no longer exists on the remote, so a pull (and a new task, which pulls first) fails. Push the branch and set its upstream: git push -u <remote> feature/fix.', where: { repository: 'infra' } }]);
+    const other = situationFlags({ tasks: [], todos: [], repositories: [repo({ name: 'origin/release/old', gone: false, ahead: 2, behind: 0 })] });
+    expect(other).toEqual([{ code: 'upstream_other_branch', message: 'Main of infra is on feature/fix, which tracks origin/release/old, a branch of another name: a pull reads that branch and its 2 commits ahead are not on a branch of their own on the remote.', where: { repository: 'infra' } }]);
+    expect(situationFlags({ tasks: [], todos: [], repositories: [{ ...repo({ name: 'origin/feature/fix', gone: false, ahead: 2, behind: 0 }) }] })).toEqual([]);
+    expect(() => situationFlags({ tasks: [], todos: [], repositories: [{ name: 'infra', branch: 'main', dirtyCount: 0, strayFiles: [] }] })).toThrow(/infra: upstream/);
+  });
   it('raises no codes for clean, completed work', () => {
-    expect(situationFlags({ tasks: [], repositories: [{ name: 'backend', dirtyCount: 0, strayFiles: [] }], todos: [] })).toEqual([]);
+    expect(situationFlags({ tasks: [], repositories: [{ name: 'backend', branch: 'main', dirtyCount: 0, strayFiles: [], upstream: null }], todos: [] })).toEqual([]);
   });
   it('judges distinct todo copies independently', () => {
     const mainCopy = { ...first, location: 'main:backend', phases: [{ number: 1, title: 'Setup', done: 0, total: 2 }] };
@@ -55,7 +64,7 @@ describe('situationFlags wording', () => {
 
 describe('situationFlags for repository stray files', () => {
   it('names the repository for a stray file in Main', () => {
-    const flags = situationFlags({ tasks: [], repositories: [{ name: 'codedeck', dirtyCount: 1, strayFiles: [' '] }], todos: [] }).filter(flag => flag.code === 'stray_files');
+    const flags = situationFlags({ tasks: [], repositories: [{ name: 'codedeck', branch: 'main', dirtyCount: 1, strayFiles: [' '], upstream: null }], todos: [] }).filter(flag => flag.code === 'stray_files');
     expect(flags).toEqual([{ code: 'stray_files', message: 'Repository codedeck has an untracked stray file " ".', where: { repository: 'codedeck', path: ' ' } }]);
   });
 });

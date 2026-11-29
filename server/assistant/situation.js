@@ -43,6 +43,38 @@ const locationMissing = async root => {
   }
 };
 
+/**
+ * The branch a Main branch tracks, read from local Git only (no fetch, so the situation stays
+ * read-only and quick): its name, whether Git has marked it gone, and how far apart the two are.
+ * Null when the branch tracks nothing or there is no branch.
+ */
+export function parseUpstream(line, id) {
+  if (typeof line !== 'string') throw new Error(`${id}: upstream line must be text`);
+  const [name = '', track = ''] = line.replace(/\n$/, '').split('\t');
+  if (!name) return null;
+  if (track === '[gone]') return { name, gone: true, ahead: null, behind: null };
+  if (track !== '' && !/^\[(?:ahead \d+)?(?:, )?(?:behind \d+)?\]$/.test(track)) throw new Error(`${id}: unreadable upstream track "${track}"`);
+  const number = word => Number(new RegExp(`${word} (\\d+)`).exec(track)?.[1] ?? 0);
+  return { name, gone: false, ahead: number('ahead'), behind: number('behind') };
+}
+
+async function readUpstream(root, branch, execFile, id) {
+  if (branch === null) return null;
+  const stdout = await new Promise((resolve, reject) => {
+    execFile('git', ['-C', root, 'for-each-ref', '--format=%(upstream:short)%09%(upstream:track)', `refs/heads/${branch}`], { encoding: 'utf8', timeout: 10_000 }, (error, out, stderr) => {
+      if (error) { reject(new Error(`${id}: could not read the upstream of ${branch}: ${String(stderr || error.message).trim()}`)); return; }
+      resolve(String(out ?? ''));
+    });
+  });
+  return parseUpstream(stdout, id);
+}
+
+function upstreamText(upstream) {
+  if (upstream === null) return ', no upstream';
+  if (upstream.gone) return `, tracks ${upstream.name}, which no longer exists on the remote`;
+  return `, tracks ${upstream.name} (${upstream.ahead} ahead, ${upstream.behind} behind)`;
+}
+
 export function strayPaths(paths) {
   return paths.filter(file => {
     const name = path.basename(file);
@@ -75,7 +107,7 @@ function renderMarkdown(situation) {
   if (situation.flags.length) {
     lines.push('## Attention', ...situation.flags.map(flag => `- ${flag.message}`), '');
   } else lines.push('Nothing needs your attention.', '');
-  lines.push('## Repositories', ...situation.repositories.map(repo => `- ${repo.name}: ${repo.usable === false ? repo.reason.message : repo.missing ? 'folder missing' : `${repo.branch ?? 'detached'}, ${repo.dirtyCount} dirty paths`}`), '');
+  lines.push('## Repositories', ...situation.repositories.map(repo => `- ${repo.name}: ${repo.usable === false ? repo.reason.message : repo.missing ? 'folder missing' : `${repo.branch ?? 'detached'}, ${repo.dirtyCount} dirty paths${upstreamText(repo.upstream)}`}`), '');
   lines.push('## Tasks', ...situation.tasks.map(task => `- ${task.title} (${task.id}): ${task.worktrees.length} worktrees, ${task.runs.length} runs`), '');
   lines.push('## Todos', ...situation.todos.map(todo => `- ${todo.path} (${todo.location}): ${todo.phases.map(phase => `Phase ${phase.number} ${phase.done}/${phase.total}`).join(', ') || 'no phases'}`));
   return lines.join('\n');
@@ -124,7 +156,8 @@ export async function composeSituation({ projectName, findProject, repositorySer
     const status = await listDirtyPaths({ worktreePath: root, execFile, detailed: true });
     const dirtyPaths = array(status.paths, 'dirty paths', id).map((value, index) => pathText(value, `dirty[${index}]`, id));
     truncated.dirty ||= dirtyPaths.length > 50;
-    repositories.push({ name, own, path: root, usable: true, branch, dirtyCount: dirtyPaths.length, dirty: dirtyPaths.slice(0, 50), strayFiles: strayPaths(array(status.untracked, 'untracked paths', id).map((value, index) => pathText(value, `untracked[${index}]`, id))) });
+    const upstream = await readUpstream(root, branch, execFile, id);
+    repositories.push({ name, own, path: root, usable: true, branch, upstream, dirtyCount: dirtyPaths.length, dirty: dirtyPaths.slice(0, 50), strayFiles: strayPaths(array(status.untracked, 'untracked paths', id).map((value, index) => pathText(value, `untracked[${index}]`, id))) });
     await readDocs(root, `main:${name}`, name, dirtyPaths);
   }
   const tasks = [];

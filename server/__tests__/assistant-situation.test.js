@@ -66,6 +66,32 @@ describe('composeSituation', () => {
     expect(result.markdown).toContain('Nothing needs your attention');
   });
 
+  it('reads which branch Main tracks, how far apart they are, and whether it is gone, from local Git only', async () => {
+    const base = await fs.mkdtemp(path.join(os.tmpdir(), 'assistant-upstream-')); roots.push(base);
+    const remote = path.join(base, 'remote.git');
+    execFileSync('git', ['init', '--bare', '-b', 'main', remote]);
+    const root = await repository(base, 'infra');
+    git(root, 'remote', 'add', 'origin', remote);
+    git(root, 'push', '-q', 'origin', 'main', 'main:release/main');
+    git(root, 'switch', '-q', '-c', 'feature', '--track', 'origin/release/main');
+    await fs.writeFile(path.join(root, 'fix.txt'), 'fix'); git(root, 'add', '--all'); git(root, 'commit', '-q', '-m', 'fix');
+    const compose = () => composeSituation({ projectName: 'Infra', findProject: () => ({ name: 'Infra', path: root, host: 'local' }), repositoryService: { list: async () => [{ name: 'infra', own: true, path: root, branch: 'feature', usable: true, reason: null }] }, taskStore: { list: () => [] }, landing: { worktrees: async () => [] }, runStore: { list: () => [] }, runView: async () => { throw new Error('unexpected run'); }, execFile });
+
+    const tracking = await compose();
+    expect(tracking.repositories[0].upstream).toEqual({ name: 'origin/release/main', gone: false, ahead: 1, behind: 0 });
+    expect(tracking.markdown).toContain('- infra: feature, 0 dirty paths, tracks origin/release/main (1 ahead, 0 behind)');
+    expect(tracking.flags.map(flag => flag.code)).toEqual(['upstream_other_branch']);
+
+    git(root, 'push', '-q', 'origin', '--delete', 'release/main');
+    const gone = await compose();
+    expect(gone.repositories[0].upstream).toEqual({ name: 'origin/release/main', gone: true, ahead: null, behind: null });
+    expect(gone.markdown).toContain('tracks origin/release/main, which no longer exists on the remote');
+    expect(gone.flags.map(flag => flag.code)).toEqual(['upstream_gone']);
+
+    git(root, 'branch', '--unset-upstream');
+    expect((await compose()).repositories[0].upstream).toBeNull();
+  });
+
   it('names a corrupt repository field', async () => {
     await expect(composeSituation({ projectName: 'Bad', findProject: () => ({ name: 'Bad', path: '/tmp', host: 'local' }), repositoryService: { list: async () => [{ name: null, path: '/tmp' }] }, taskStore: { list: () => [] }, landing: { worktrees: async () => [] }, runStore: { list: () => [] }, runView: async () => {}, execFile })).rejects.toThrow(/repository.*name/);
   });

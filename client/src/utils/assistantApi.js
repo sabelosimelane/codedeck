@@ -45,6 +45,15 @@ export function parseSituation(value) {
     if (repo.missing !== undefined) boolean(repo.missing, `${key}.missing`);
     if (repo.missing === true) return;
     nullableText(repo.branch, `${key}.branch`); number(repo.dirtyCount, `${key}.dirtyCount`); strings(repo.dirty, `${key}.dirty`); strings(repo.strayFiles, `${key}.strayFiles`);
+    // The branch Main's branch tracks: null when none, or its name, whether it is gone, and counts unless gone.
+    valid(repo.upstream !== undefined, `${key}.upstream`);
+    if (repo.upstream !== null) {
+      object(repo.upstream, `${key}.upstream`); text(repo.upstream.name, `${key}.upstream.name`); boolean(repo.upstream.gone, `${key}.upstream.gone`);
+      for (const side of ['ahead', 'behind']) {
+        if (repo.upstream.gone) valid(repo.upstream[side] === null, `${key}.upstream.${side}`);
+        else number(repo.upstream[side], `${key}.upstream.${side}`);
+      }
+    }
   });
   list(value.tasks, 'tasks').forEach((task, index) => {
     const key = `tasks[${index}]`; object(task, key);

@@ -13,6 +13,11 @@ describe('assistant brief', () => {
     const brief = buildAssistantBrief('# Situation', { fullPermissions: false });
     for (const tool of ['list_teams', 'list_workflows', 'propose_stop_run', 'propose_answer_run', 'propose_resume_run']) expect(brief).toContain(tool);
   });
+  it('tells the assistant to read a refusal and give the owner the exact command when no proposal can do it, in both modes', () => {
+    for (const fullPermissions of [false, true]) {
+      expect(buildAssistantBrief('# Situation', { fullPermissions })).toMatch(/When a proposal is refused, or no proposal can do what is needed.*exact command/);
+    }
+  });
   it('tells the assistant to commit blocking changes in Main through propose_commit_main, in both modes', () => {
     for (const fullPermissions of [false, true]) {
       expect(buildAssistantBrief('# Situation', { fullPermissions })).toMatch(/Uncommitted changes in Main block a new task.*propose_commit_main/);
