@@ -226,6 +226,40 @@ describe('git-sync-service', () => {
     expect(result).toMatchObject({ status: 'blocked', code: 'diverged', httpStatus: 409 });
   });
 
+  it('blocks with upstream_gone, naming the branch it tracks, when that branch was deleted on the remote', async () => {
+    const goneErr = Object.assign(new Error('Command failed: git pull --ff-only'), {
+      code: 1,
+      stderr: "Your configuration specifies to merge with the ref 'refs/heads/release/old'\nfrom the remote, but no such ref was fetched.\n",
+    });
+    const execFile = fakeGitExec({
+      'rev-parse --is-inside-work-tree': 'true\n',
+      'status --porcelain': '',
+      'rev-parse --abbrev-ref HEAD': 'feature/fix\n',
+      'rev-parse HEAD': '1111\n',
+      'rev-parse --abbrev-ref --symbolic-full-name @{u}': 'origin/release/old\n',
+      'pull --ff-only': goneErr,
+    });
+    const result = await syncCheckout({ host: 'local', repository: 'ops', repoPath: '/srv/infra', execFile });
+    expect(result).toMatchObject({ status: 'blocked', code: 'upstream_gone', httpStatus: 409, branch: 'feature/fix' });
+    expect(result.message).toBe('Branch "feature/fix" tracks origin/release/old, which no longer exists on the remote. Push the branch and set its upstream (git push -u), or turn off auto-sync for this project.');
+  });
+
+  it('says why git pull failed when Git gives a reason', async () => {
+    const authErr = Object.assign(new Error('Command failed'), { code: 128, stderr: 'git@gitlab.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n' });
+    const execFile = fakeGitExec({
+      'rev-parse --is-inside-work-tree': 'true\n',
+      'status --porcelain': '',
+      'rev-parse --abbrev-ref HEAD': 'main\n',
+      'rev-parse HEAD': '1111\n',
+      'rev-parse --abbrev-ref --symbolic-full-name @{u}': 'origin/main\n',
+      'pull --ff-only': authErr,
+    });
+    const project = normalizeProject({ name: 'app', path: '/local/app' });
+    const outcome = await syncProjectLocation({ project, host: 'local', execFile });
+    expect(outcome).toMatchObject({ ok: false, status: 409, code: 'sync_blocked' });
+    expect(outcome.message).toBe('Could not sync app on local: git pull failed on "main": Could not read from remote repository (/local/app).');
+  });
+
   it('blocks with 503 host_unreachable on SSH transport failure', async () => {
     const transportErr = Object.assign(new Error('connect timeout'), { code: 255 });
     const execFile = fakeGitExec({

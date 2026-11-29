@@ -484,8 +484,10 @@ export async function syncCheckout({
     };
   }
 
+  let upstream;
   try {
-    await runGit(exec, ['-C', repoPath, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { timeout: 10_000 });
+    const { stdout: upstreamOut } = await runGit(exec, ['-C', repoPath, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { timeout: 10_000 });
+    upstream = upstreamOut.trim();
   } catch (err) {
     if (isTransportFailure(err)) {
       return {
@@ -566,6 +568,21 @@ export async function syncCheckout({
         detail: firstLine(err.stderr || err.message),
       };
     }
+    // The branch still tracks one that was deleted on the remote, for example after its merge request was merged.
+    if (/no such ref was fetched|couldn't find remote ref/i.test(combined)) {
+      return {
+        status: 'blocked',
+        code: 'upstream_gone',
+        httpStatus: 409,
+        host,
+        repository: repoLabel,
+        repoPath,
+        branch,
+        message: `Branch "${branch}" tracks ${upstream || 'a branch'}, which no longer exists on the remote. Push the branch and set its upstream (git push -u), or turn off auto-sync for this project.`,
+        detail: firstLine(err.stderr || err.message),
+      };
+    }
+    const detail = firstLine(err.stderr || err.message);
     return {
       status: 'blocked',
       code: 'network_or_auth',
@@ -574,8 +591,9 @@ export async function syncCheckout({
       repository: repoLabel,
       repoPath,
       branch,
-      message: `git pull failed on "${branch}".`,
-      detail: firstLine(err.stderr || err.message),
+      // Git's own reason, so the owner can act without reading the backend log.
+      message: detail ? `git pull failed on "${branch}": ${detail.replace(/\.$/, '')}.` : `git pull failed on "${branch}".`,
+      detail,
     };
   }
 }

@@ -6,6 +6,7 @@ const REASON_LABELS = {
   diverged: 'Branch diverged from upstream',
   detached_head: 'Detached HEAD',
   no_upstream: 'No upstream tracking branch',
+  upstream_gone: 'Upstream branch deleted on the remote',
   network_or_auth: 'Remote fetch/auth failed',
   host_unreachable: 'Host unreachable',
 };
