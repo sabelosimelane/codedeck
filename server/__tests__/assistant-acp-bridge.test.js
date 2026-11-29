@@ -24,7 +24,7 @@ function setup(options = {}) {
   const provider = options.provider ?? 'claude';
   const agents = { get: id => id === provider ? { id, name: `${provider} agent`, launchCommand: buildLaunchCommand({ provider, model: options.model ?? '', effort: '', skipPermissions: false }).command } : null };
   const { provider: _provider, model: _model, ...connection } = options;
-  return { db, store, ws, conversation, connect: () => handleAssistantConnection(ws, { project: 'Demo', cwd: process.cwd(), conversation, store, settings: () => ({ agentId: provider, effort: null }), agentStore: agents, command: process.execPath, args: [fixture], ...connection }) };
+  return { db, store, ws, conversation, connect: () => handleAssistantConnection(ws, { project: 'Demo', cwd: process.cwd(), conversation, store, settings: () => ({ agentId: provider, effort: null, fullPermissions: false }), agentStore: agents, command: process.execPath, args: [fixture], ...connection }) };
 }
 describe('ACP bridge with a provider whose mode is a config option (OpenCode)', () => {
   const inspect = async ws => { ws.sent.length = 0; ws.receive({ type: 'prompt', text: 'inspect-config' }); await waitFor(ws, 'turn_end'); return ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text; };
@@ -76,13 +76,57 @@ describe('ACP bridge keeps the held mode however it is changed', () => {
     expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', message: 'Claude Code changed mode; restoring default.' }));
   });
 });
+describe('ACP bridge with full permissions', () => {
+  const inspect = async ws => { ws.sent.length = 0; ws.receive({ type: 'prompt', text: 'inspect-config' }); await waitFor(ws, 'turn_end'); return ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text; };
+  it('reports ask-first mode and fullPermissions false on ready by default', async () => {
+    const { ws, connect } = setup(); connect();
+    expect(await waitFor(ws, 'ready')).toMatchObject({ mode: 'default', fullPermissions: false });
+  });
+  it('holds Claude Code in bypassPermissions and says so on ready', async () => {
+    const { ws, connect } = setup({ args: [fixture, 'full-modes'], settings: () => ({ agentId: 'claude', effort: null, fullPermissions: true }) }); connect();
+    expect(await waitFor(ws, 'ready')).toMatchObject({ mode: 'bypassPermissions', fullPermissions: true });
+  });
+  it('fails visibly when the agent does not offer its full-permission mode', async () => {
+    const { ws, connect } = setup({ settings: () => ({ agentId: 'claude', effort: null, fullPermissions: true }) }); connect();
+    expect(await waitFor(ws, 'spawn_error')).toMatchObject({ message: expect.stringContaining('did not offer bypassPermissions mode') });
+    expect(ws.sent.some(frame => frame.type === 'ready')).toBe(false);
+  });
+  it('holds OpenCode in build through set_config_option', async () => {
+    const { ws, connect } = setup({ provider: 'opencode', args: [fixture, 'opencode-full'], settings: () => ({ agentId: 'opencode', effort: null, fullPermissions: true }) }); connect();
+    expect(await waitFor(ws, 'ready')).toMatchObject({ mode: 'build', fullPermissions: true });
+    expect(await inspect(ws)).toContain('"configSets":[["mode","build"]]');
+  });
+  it('restores the full-permission mode, not the ask-first one, when the agent changes mode', async () => {
+    const { ws, connect } = setup({ provider: 'opencode', args: [fixture, 'opencode-full'], settings: () => ({ agentId: 'opencode', effort: null, fullPermissions: true }) }); connect();
+    await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'mode-flip-config' }); await waitFor(ws, 'turn_end');
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', message: 'OpenCode changed mode; restoring build.' }));
+  });
+  it('briefs the agent that it has full permissions and must still propose landing actions', async () => {
+    const compose = async () => ({ markdown: '# Situation\nAll clear.' });
+    const { ws, connect } = setup({ provider: 'opencode', args: [fixture, 'opencode-full'], compose, settings: () => ({ agentId: 'opencode', effort: null, fullPermissions: true }) }); connect();
+    await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'echo-prompt first' }); await waitFor(ws, 'turn_end');
+    const text = ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text;
+    expect(text).toContain('You run with full permissions');
+    expect(text).toContain('propose_merge');
+  });
+  it('is not the same agent once fullPermissions changes', async () => {
+    let current = { agentId: 'claude', effort: null, fullPermissions: false };
+    const { ws, connect } = setup({ settings: () => current }); const bridge = connect();
+    await waitFor(ws, 'ready');
+    expect(bridge.sameSettings()).toBe(true);
+    current = { ...current, fullPermissions: true };
+    expect(bridge.sameSettings()).toBe(false);
+  });
+});
 describe('ACP bridge without a usable agent', () => {
   it('refuses to start when no agent is chosen', async () => {
-    const { ws, connect } = setup({ settings: () => ({ agentId: '', effort: null }) }); connect();
+    const { ws, connect } = setup({ settings: () => ({ agentId: '', effort: null, fullPermissions: false }) }); connect();
     expect(await waitFor(ws, 'spawn_error')).toMatchObject({ message: 'Choose an agent for the assistant in Settings → General' });
   });
   it('names the reason when the chosen agent no longer exists', async () => {
-    const { ws, connect } = setup({ settings: () => ({ agentId: 'gone', effort: null }) }); connect();
+    const { ws, connect } = setup({ settings: () => ({ agentId: 'gone', effort: null, fullPermissions: false }) }); connect();
     expect(await waitFor(ws, 'spawn_error')).toMatchObject({ message: expect.stringContaining('Saved agent does not exist') });
   });
 });
@@ -95,15 +139,15 @@ describe('ACP bridge with fake stdio agent', () => {
     expect(ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text).toContain('"configSets":[]');
   });
   it('sets model before effort and reports confirmed active values', async () => {
-    const { ws, connect } = setup({ model: 'opus', settings: () => ({ agentId: 'claude', effort: 'high' }) }); connect();
+    const { ws, connect } = setup({ model: 'opus', settings: () => ({ agentId: 'claude', effort: 'high', fullPermissions: false }) }); connect();
     expect(await waitFor(ws, 'ready')).toMatchObject({ model: 'opus', effort: 'high' });
     ws.receive({ type: 'prompt', text: 'inspect-config' }); await waitFor(ws, 'turn_end');
     expect(ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text).toContain('"configSets":[["model","opus"],["effort","high"]]');
   });
   it('accepts grouped options and rechecks effort after changing model', async () => {
-    const grouped = setup({ model: 'opus', args: [fixture, 'grouped-options'], settings: () => ({ agentId: 'claude', effort: 'high' }) }); grouped.connect();
+    const grouped = setup({ model: 'opus', args: [fixture, 'grouped-options'], settings: () => ({ agentId: 'claude', effort: 'high', fullPermissions: false }) }); grouped.connect();
     expect(await waitFor(grouped.ws, 'ready')).toMatchObject({ model: 'opus', effort: 'high' });
-    const unavailable = setup({ model: 'opus', args: [fixture, 'effort-missing-after-model'], settings: () => ({ agentId: 'claude', effort: 'high' }) }); unavailable.connect();
+    const unavailable = setup({ model: 'opus', args: [fixture, 'effort-missing-after-model'], settings: () => ({ agentId: 'claude', effort: 'high', fullPermissions: false }) }); unavailable.connect();
     expect(await waitFor(unavailable.ws, 'spawn_error')).toMatchObject({ message: expect.stringContaining('effort "high"') });
     expect(unavailable.ws.readyState).toBe(3);
   });
@@ -441,7 +485,7 @@ describe('ACP bridge with fake stdio agent', () => {
       conversation,
       store,
       proposalStore,
-      settings: () => ({ agentId: 'claude', effort: null }),
+      settings: () => ({ agentId: 'claude', effort: null, fullPermissions: false }),
       agentStore: { get: () => ({ id: 'claude', name: 'Claude Code', launchCommand: 'command claude' }) },
       command: process.execPath,
       args: [fixture],

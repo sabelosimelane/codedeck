@@ -7,7 +7,7 @@ describe('assistant socket frames', () => {
   const id = '00000000-0000-4000-8000-000000000001';
   const message = { id: 1, conversationId: id, role: 'owner', content: 'hello', toolName: null, proposalId: null, createdAt: '2026-11-25T20:00:00.000Z' };
   const frames = [
-    { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', turnRunning: false },
+    { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false },
     { type: 'notice', message: 'hello', messageId: 2 },
     { type: 'message', message },
     { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } },
@@ -36,16 +36,25 @@ describe('assistant socket frames', () => {
 });
 
 describe('assistant settings client', () => {
-  it('checks agentId and effort separately', () => {
-    expect(parseAssistantSettings({ agentId: '', effort: null })).toEqual({ agentId: '', effort: null });
-    expect(parseAssistantSettings({ agentId: 'saved', effort: 'max' })).toEqual({ agentId: 'saved', effort: 'max' });
-    expect(() => parseAssistantSettings({ agentId: null, effort: null })).toThrow('agentId');
-    expect(() => parseAssistantSettings({ agentId: 'saved', effort: 2 })).toThrow('effort');
+  it('checks agentId, effort and fullPermissions separately', () => {
+    expect(parseAssistantSettings({ agentId: '', effort: null, fullPermissions: false })).toEqual({ agentId: '', effort: null, fullPermissions: false });
+    expect(parseAssistantSettings({ agentId: 'saved', effort: 'max', fullPermissions: true })).toEqual({ agentId: 'saved', effort: 'max', fullPermissions: true });
+    expect(() => parseAssistantSettings({ agentId: null, effort: null, fullPermissions: false })).toThrow('agentId');
+    expect(() => parseAssistantSettings({ agentId: 'saved', effort: 2, fullPermissions: false })).toThrow('effort');
+    expect(() => parseAssistantSettings({ agentId: 'saved', effort: null })).toThrow('fullPermissions');
+    expect(() => parseAssistantSettings({ agentId: 'saved', effort: null, fullPermissions: 'yes' })).toThrow('fullPermissions');
+    expect(() => parseAssistantSettings({ agentId: '', effort: null, fullPermissions: true })).toThrow('fullPermissions');
+  });
+  it('requires fullPermissions on a ready frame', () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    const ready = { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: null, effort: null, mode: 'bypassPermissions', turnRunning: false };
+    expect(() => parseAssistantFrame(JSON.stringify(ready))).toThrow('fullPermissions');
+    expect(parseAssistantFrame(JSON.stringify({ ...ready, fullPermissions: true }))).toMatchObject({ fullPermissions: true });
   });
   it('reads and saves validated settings', async () => {
-    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ agentId: 'saved', effort: 'high' }) })); vi.stubGlobal('fetch', fetch);
-    expect(await getAssistantSettings()).toEqual({ agentId: 'saved', effort: 'high' });
-    expect(await saveAssistantSettings({ agentId: 'saved', effort: 'high' })).toEqual({ agentId: 'saved', effort: 'high' });
+    const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ agentId: 'saved', effort: 'high', fullPermissions: true }) })); vi.stubGlobal('fetch', fetch);
+    expect(await getAssistantSettings()).toEqual({ agentId: 'saved', effort: 'high', fullPermissions: true });
+    expect(await saveAssistantSettings({ agentId: 'saved', effort: 'high', fullPermissions: true })).toEqual({ agentId: 'saved', effort: 'high', fullPermissions: true });
     expect(fetch).toHaveBeenCalledWith('/api/assistant/settings', expect.objectContaining({ method: 'PUT' }));
   });
 });

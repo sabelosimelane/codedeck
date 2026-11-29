@@ -70,13 +70,14 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   // through errors raised in the middle of a turn and re-enables Send only after one that ended it.
   let activeTurn = false;
   const send = frame => { if (ws.readyState === 1) ws.send(JSON.stringify(frame.type === 'error' ? { ...frame, turnRunning: activeTurn } : frame)); };
-  let selected, agent, profile, selection;
+  let selected, agent, profile, selection, held;
   try {
     selected = validateAssistantSettings(settings(), agentStore);
     if (!selected.agentId) throw new Error('Choose an agent for the assistant in Settings → General');
     agent = agentStore.get(selected.agentId);
     profile = assistantProfileFor(agent);
     selection = profile.selection;
+    held = selected.fullPermissions ? profile.fullMode : profile.heldMode;
   } catch (error) { send({ type: 'spawn_error', message: error.message }); ws.close(); return null; }
   const adapter = command ? { command, args } : profile.command();
   if (typeof adapter.command !== 'string' || !Array.isArray(adapter.args)) throw new TypeError('Invalid ACP command');
@@ -187,12 +188,12 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         if (update.status !== undefined) tool.status = update.status;
         toolCalls.set(update.toolCallId, tool);
         if (tool.status === 'completed' || tool.status === 'failed') saveTool(tool);
-      } else if ((update.sessionUpdate === 'current_mode_update' && update.currentModeId !== profile.heldMode.id) || (update.sessionUpdate === 'config_option_update' && update.configOptions?.some(option => option?.id === 'mode' && option.currentValue !== profile.heldMode.id))) {
+      } else if ((update.sessionUpdate === 'current_mode_update' && update.currentModeId !== held.id) || (update.sessionUpdate === 'config_option_update' && update.configOptions?.some(option => option?.id === 'mode' && option.currentValue !== held.id))) {
         // Either report counts for every profile: an agent may say it changed mode in either way.
         modeReady = false;
         if (!started) { modeLost = true; send({ type: 'update', update }); return; }
-        send(errorFrame(`${profile.label} changed mode; restoring ${profile.heldMode.id}.`));
-        setHeldMode().then(() => { modeReady = true; }).catch(error => { if (!closed) { send(errorFrame(`Could not restore ${profile.heldMode.id}: ${error.message}`)); shutdown(); } });
+        send(errorFrame(`${profile.label} changed mode; restoring ${held.id}.`));
+        setHeldMode().then(() => { modeReady = true; }).catch(error => { if (!closed) { send(errorFrame(`Could not restore ${held.id}: ${error.message}`)); shutdown(); } });
       }
       send({ type: 'update', update });
       return;
@@ -243,7 +244,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         failurePrefix = 'The assistant could not read the project situation';
         const situation = await compose(project);
         if (closed) return;
-        const briefText = buildAssistantBrief(situation?.markdown);
+        const briefText = buildAssistantBrief(situation?.markdown, { fullPermissions: selected.fullPermissions });
         if (profile.briefDelivery === 'system_prompt') systemPrompt = { mode: 'append', content: [{ type: 'text', text: briefText }] };
         else firstPromptBrief = briefText;
         briefed = true;
@@ -266,8 +267,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       const session = await request('session/new', sessionParams);
       if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Invalid ACP session id');
       sessionId = session.sessionId;
-      failurePrefix = `The assistant could not switch ${profile.label} to ${profile.heldMode.id}`;
-      if (profile.heldMode.via === 'set_mode' && (!plain(session.modes) || !Array.isArray(session.modes.availableModes) || !session.modes.availableModes.some(mode => mode?.id === profile.heldMode.id))) throw new Error(`${profile.label} did not offer ${profile.heldMode.id} mode`);
+      failurePrefix = `The assistant could not switch ${profile.label} to ${held.id}`;
+      if (held.via === 'set_mode' && (!plain(session.modes) || !Array.isArray(session.modes.availableModes) || !session.modes.availableModes.some(mode => mode?.id === held.id))) throw new Error(`${profile.label} did not offer ${held.id} mode`);
       let configOptions = session.configOptions;
       if (configOptions !== undefined && !Array.isArray(configOptions)) throw new Error('Invalid ACP configOptions');
       const choices = option => option.options.flatMap(item => Array.isArray(item.options) ? item.options : [item]);
@@ -288,8 +289,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         if (active(id)?.currentValue !== value) throw new Error(`${profile.label} did not confirm ${id} "${value}"`);
       };
       setHeldMode = async () => {
-        if (profile.heldMode.via === 'config_option') return setOption('mode', profile.heldMode.id);
-        const result = await request('session/set_mode', { sessionId, modeId: profile.heldMode.id });
+        if (held.via === 'config_option') return setOption('mode', held.id);
+        const result = await request('session/set_mode', { sessionId, modeId: held.id });
         if (!acpSchema.zSetSessionModeResponse.safeParse(result).success) throw new Error('Invalid set_mode response');
       };
       await setHeldMode();
@@ -300,15 +301,15 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         await setOption(id, value);
       }
       // Setting a model or effort can move an agent out of its mode, so the mode is checked again.
-      failurePrefix = `The assistant could not keep ${profile.label} in its ${profile.heldMode.id} mode`;
+      failurePrefix = `The assistant could not keep ${profile.label} in its ${held.id} mode`;
       const modeOption = configOptions?.find(option => option?.id === 'mode');
-      if (profile.heldMode.via === 'config_option' && !modeOption) throw new Error(`${profile.label} no longer reports its mode`);
-      if (modeLost || (modeOption && modeOption.currentValue !== profile.heldMode.id)) throw new Error(`${profile.label} left its ${profile.heldMode.id} mode after its model or effort was set`);
+      if (held.via === 'config_option' && !modeOption) throw new Error(`${profile.label} no longer reports its mode`);
+      if (modeLost || (modeOption && modeOption.currentValue !== held.id)) throw new Error(`${profile.label} left its ${held.id} mode after its model or effort was set`);
       started = true;
       modeReady = true;
       failurePrefix = `The assistant could not start ${profile.label}`;
       const restarted = store.hasMessages(conversation.id);
-      readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: profile.heldMode.id };
+      readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: held.id, fullPermissions: selected.fullPermissions };
       send({ ...readyFrame, turnRunning: activeTurn });
       if (restarted) {
         const notice = store.append(conversation.id, { role: 'notice', content: briefed ? RESTARTED_BRIEF_NOTICE : NOTICE });
@@ -326,7 +327,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     const allowed = { prompt: ['type', 'text'], cancel: ['type'], permission_response: ['type', 'requestId', 'outcome'] };
     if (!allowed[frame.type] || !fields(frame, allowed[frame.type])) { send(errorFrame('Unknown or invalid browser frame fields.')); return; }
     if (frame.type === 'prompt') {
-      if (!sessionId || !modeReady) { send({ type: 'error', message: `Assistant is not ready in ${profile.heldMode.id} mode.` }); return; }
+      if (!sessionId || !modeReady) { send({ type: 'error', message: `Assistant is not ready in ${held.id} mode.` }); return; }
       if (activeTurn) { send({ type: 'error', message: 'A turn is already running.' }); return; }
       if (typeof frame.text !== 'string' || frame.text.length < 1 || frame.text.length > 20000) { send({ type: 'error', message: 'Prompt text must be 1–20000 characters.' }); return; }
       let saved; try { saved = store.append(conversation.id, { role: 'owner', content: frame.text }); } catch (error) { send({ type: 'error', message: error.message }); return; }
@@ -380,7 +381,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     let now;
     // A choice that no longer validates is not this agent's; the fresh start reports why.
     try { now = validateAssistantSettings(settings(), agentStore); } catch (error) { console.error('[assistant] settings no longer valid; starting a fresh agent', error); return false; }
-    return now.agentId === selected.agentId && now.effort === selected.effort && JSON.stringify(agentStore.get(now.agentId)) === JSON.stringify(agent);
+    return now.agentId === selected.agentId && now.effort === selected.effort && now.fullPermissions === selected.fullPermissions && JSON.stringify(agentStore.get(now.agentId)) === JSON.stringify(agent);
   };
   return {
     child,

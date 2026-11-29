@@ -64,7 +64,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
   const [hostsDirty, setHostsDirty] = useState(false);
   const [workflowsDirty, setWorkflowsDirty] = useState(false);
   const [agentsDirty, setAgentsDirty] = useState(false);
-  const assistantDirty = assistantSettings !== null && savedAssistantSettings !== null && (assistantSettings.agentId !== savedAssistantSettings.agentId || assistantSettings.effort !== savedAssistantSettings.effort);
+  const assistantDirty = assistantSettings !== null && savedAssistantSettings !== null && (assistantSettings.agentId !== savedAssistantSettings.agentId || assistantSettings.effort !== savedAssistantSettings.effort || assistantSettings.fullPermissions !== savedAssistantSettings.fullPermissions);
   const anyDirty = dirty || assistantDirty || namingState.dirty;
   const showFooter = TABS.find(tab => tab.id === activeTab).footer;
   // The footer Save covers a panel that may be on a hidden tab, so its blocking problem is named.
@@ -273,7 +273,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
               <div style={sectionLabelStyle}><span style={sectionDotStyle} />Project Assistant</div>
               <div style={rowStyle}>
                 <div style={rowHeaderStyle}><span style={keyStyle}>agent</span><span style={descStyle}>Saved agent for new assistant sessions; its model comes from the agent</span></div>
-                <select className="ui-input" aria-label="Assistant agent" value={assistantSettings?.agentId ?? ''} disabled={!assistantSettings} onChange={event => setAssistantSettings({ agentId: event.target.value, effort: null })}>
+                <select className="ui-input" aria-label="Assistant agent" value={assistantSettings?.agentId ?? ''} disabled={!assistantSettings} onChange={event => setAssistantSettings(current => ({ agentId: event.target.value, effort: null, fullPermissions: event.target.value === '' ? false : current.fullPermissions }))}>
                   <option value="">Choose an agent for the assistant</option>
                   {assistantAgents.map(agent => {
                     const provider = parseLaunchCommand(agent.launchCommand)?.provider ?? null;
@@ -289,7 +289,13 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
                   {assistantProfile?.efforts.map(effort => <option key={effort} value={effort}>{effort}</option>)}
                 </select>
               </div>
-              {assistantProfile && <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>{assistantProfile.label} is held in its {assistantProfile.heldMode.id} mode, so it acts only through proposals you approve.</p>}
+              <div style={rowStyle}>
+                <div style={rowHeaderStyle}><span style={keyStyle}>full permissions</span><span style={descStyle}>Let the agent run commands and edit files without asking</span></div>
+                <input type="checkbox" aria-label="Assistant full permissions" checked={assistantSettings?.fullPermissions ?? false} disabled={!assistantSettings || !assistantSettings.agentId} onChange={event => setAssistantSettings(current => ({ ...current, fullPermissions: event.target.checked }))} />
+              </div>
+              {assistantProfile && (assistantSettings?.fullPermissions
+                ? <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>{assistantProfile.label} runs in its {assistantProfile.fullMode.id} mode: it runs commands and edits files without asking. Commit, merge, pull request and close still wait for your approval on a proposal card.</p>
+                : <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>{assistantProfile.label} is held in its {assistantProfile.heldMode.id} mode, so it acts only through proposals you approve.</p>)}
               <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>Applies the next time the assistant panel connects.</p>
             </div>
 

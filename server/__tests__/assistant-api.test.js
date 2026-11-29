@@ -41,13 +41,13 @@ describe('assistant settings singleton', () => {
   }
   it('gets defaults and saves a valid choice idempotently', async () => {
     const server = app();
-    expect((await request(server).get('/api/assistant/settings')).body).toEqual({ agentId: '', effort: null });
-    for (let i = 0; i < 2; i++) expect((await request(server).put('/api/assistant/settings').send({ agentId: 'claude', effort: 'high' })).body).toEqual({ agentId: 'claude', effort: 'high' });
-    expect((await request(server).get('/api/assistant/settings')).body).toEqual({ agentId: 'claude', effort: 'high' });
+    expect((await request(server).get('/api/assistant/settings')).body).toEqual({ agentId: '', effort: null, fullPermissions: false });
+    for (let i = 0; i < 2; i++) expect((await request(server).put('/api/assistant/settings').send({ agentId: 'claude', effort: 'high', fullPermissions: true })).body).toEqual({ agentId: 'claude', effort: 'high', fullPermissions: true });
+    expect((await request(server).get('/api/assistant/settings')).body).toEqual({ agentId: 'claude', effort: 'high', fullPermissions: true });
   });
   it('returns field errors and a trace for invalid or malformed input', async () => {
     const server = app();
-    for (const body of [{ agentId: 'wrong', effort: 'nope' }, { agentId: null, effort: null }, {}, []]) {
+    for (const body of [{ agentId: 'wrong', effort: 'nope' }, { agentId: null, effort: null }, { agentId: 'claude', effort: 'high' }, { agentId: 'claude', effort: 'high', fullPermissions: 'yes' }, {}, []]) {
       const response = await request(server).put('/api/assistant/settings').send(body);
       expectProblem(response, 400);
       expect(response.body.errors.length).toBeGreaterThan(0);

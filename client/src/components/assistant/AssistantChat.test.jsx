@@ -19,7 +19,7 @@ beforeEach(() => { vi.stubGlobal('WebSocket', FakeWebSocket); mock.fetchCurrentC
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); sockets.length = 0; });
 const situation = flags => ({ flags });
 
-const READY = { type: 'ready', restarted: false, agentId: '00000000-0000-4000-8000-0000000000a1', agentName: 'Claude Opus', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', turnRunning: false };
+const READY = { type: 'ready', restarted: false, agentId: '00000000-0000-4000-8000-0000000000a1', agentName: 'Claude Opus', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false };
 describe('AssistantChat chat', () => {
   it('reconnecting during a turn shows it working, with what it has said so far, until the turn ends', async () => {
     render(<AssistantChat projectName="Demo" />);
@@ -52,6 +52,15 @@ describe('AssistantChat chat', () => {
     fireEvent.change(screen.getByRole('textbox', { name: 'Message the assistant' }), { target: { value: 'hi' } });
     fireEvent.click(screen.getByRole('button', { name: 'Send' }));
     expect(await screen.findByText('OpenCode Flash is working…')).toBeTruthy();
+  });
+  it('says in the heading when the agent runs with full permissions, and not otherwise', async () => {
+    mock.fetchSituation.mockResolvedValue(situation([])); render(<AssistantChat projectName="Demo" />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    sockets[0].receive({ ...READY, conversationId: conversation.id });
+    expect(await screen.findByText(/Claude Opus · opus · high/)).toBeTruthy();
+    expect(screen.queryByText(/Full permissions/)).toBeNull();
+    sockets[0].receive({ ...READY, conversationId: conversation.id, mode: 'bypassPermissions', fullPermissions: true });
+    expect(await screen.findByText(/Claude Opus · opus · high · Full permissions \(bypassPermissions\)/)).toBeTruthy();
   });
   it('shows a frame parse failure for an unknown server type', async () => {
     render(<AssistantChat projectName="Demo" />);

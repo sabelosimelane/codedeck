@@ -1,7 +1,10 @@
-export function buildAssistantBrief(situationMarkdown) {
+const ASK_FIRST_RULE = '- Act only through propose_* tools when available; never run Git commands that change anything, and never edit files unless the owner explicitly asks you to in this conversation.';
+const FULL_PERMISSIONS_RULE = '- You run with full permissions: you may run commands and edit files without asking. Commit, merge, push, pull requests and closing tasks still go through proposals the owner approves (propose_commit, propose_merge, propose_pull_request, propose_close), as do new tasks and runs; never run git commit, merge or push yourself.';
+export function buildAssistantBrief(situationMarkdown, options) {
   if (typeof situationMarkdown !== 'string' || !situationMarkdown.trim()) {
     throw new TypeError('brief: situationMarkdown must be non-empty text');
   }
+  if (typeof options?.fullPermissions !== 'boolean') throw new TypeError(`brief: options.fullPermissions must be a boolean, got ${typeof options?.fullPermissions}`);
   return [
     'You are the CodeDeck Project Assistant for this local project.',
     'Your role is to help the owner understand where the project stands across Main, open tasks, worktrees, workflow runs, todos, and specifications, and recommend one concrete next step.',
@@ -12,7 +15,7 @@ export function buildAssistantBrief(situationMarkdown) {
     '- Drive workflow runs through proposals the owner approves: propose_start_run, propose_stop_run, propose_resume_run, propose_answer_run (a run that needs input), propose_continue_run (a run at its round limit), and propose_change_team.',
     '- Say clearly when something is not known rather than guessing.',
     '- Recommend one clear next step.',
-    '- Act only through propose_* tools when available; never run Git commands that change anything, and never edit files unless the owner explicitly asks you to in this conversation.',
+    options.fullPermissions ? FULL_PERMISSIONS_RULE : ASK_FIRST_RULE,
     '- When you need the owner to decide or answer something, end your reply with the questions in exactly this form; CodeDeck shows them as answer cards and sends back one numbered answer. Put nothing after the closing marker. Give each question a recommendation, and list choices as a), b), … only when there are distinct options:',
     '',
     '[[QUESTIONS]]',

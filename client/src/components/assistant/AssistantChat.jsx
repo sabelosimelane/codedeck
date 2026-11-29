@@ -193,7 +193,7 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
           let frame;
           try { frame = parseAssistantFrame(event.data); }
           catch (failure) { setChatError(`Invalid assistant socket message: ${failure.message}`); setStatus(previous => previous === 'running' ? 'ready' : previous); return; }
-          if (frame.type === 'ready') { agentNameRef.current = frame.agentName; setActiveConfig({ agentName: frame.agentName, provider: frame.provider, model: frame.model, effort: frame.effort, mode: frame.mode }); setStatus(frame.turnRunning ? 'running' : 'ready'); return; }
+          if (frame.type === 'ready') { agentNameRef.current = frame.agentName; setActiveConfig({ agentName: frame.agentName, provider: frame.provider, model: frame.model, effort: frame.effort, mode: frame.mode, fullPermissions: frame.fullPermissions }); setStatus(frame.turnRunning ? 'running' : 'ready'); return; }
           if (frame.type === 'auth') { setAuth(frame); return; }
           if (frame.type === 'proposal') { noteStamp(frame.proposal.createdAt); upsertProposal(frame.proposal); return; }
           if (frame.type === 'situation') { onSituationFlagsRef.current?.(frame.flags); return; }
@@ -326,7 +326,7 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
   };
 
   return <section className="assistant-chat" aria-label="Assistant chat">
-      <div className="assistant-chat-heading"><h2>Chat</h2><span>{[auth?.state === 'authenticated' ? auth.label ? `Signed in: ${auth.label}` : 'Signed in' : auth?.state === 'unauthenticated' ? 'Not signed in' : null, activeConfig && `${activeConfig.agentName} · ${activeConfig.model ?? 'CLI default model'} · ${activeConfig.effort ?? 'CLI default effort'}`].filter(Boolean).join(' · ')}</span><button type="button" onClick={newConversation}>New conversation</button></div>
+      <div className="assistant-chat-heading"><h2>Chat</h2><span>{[auth?.state === 'authenticated' ? auth.label ? `Signed in: ${auth.label}` : 'Signed in' : auth?.state === 'unauthenticated' ? 'Not signed in' : null, activeConfig && `${activeConfig.agentName} · ${activeConfig.model ?? 'CLI default model'} · ${activeConfig.effort ?? 'CLI default effort'}${activeConfig.fullPermissions ? ` · Full permissions (${activeConfig.mode})` : ''}`].filter(Boolean).join(' · ')}</span><button type="button" onClick={newConversation}>New conversation</button></div>
       <div className="assistant-chat-transcript" aria-live="polite" ref={transcriptRef} onScroll={onTranscriptScroll}>
         {foldToolCalls(assistantTimeline(messages, [
           ...proposals.map(value => ({ kind: 'proposal', value })),
