@@ -573,6 +573,26 @@ describe('buildSetupPromptForRepositories', () => {
     expect(prompt.indexOf('6. Finish by running `git status --short`')).toBeGreaterThan(prompt.indexOf('5. Prove'));
   });
 
+  it.each([['one worktree', [pairs[0]]], ['several worktrees', pairs]])('has Setup prove %s only as far as the task needs, and never boot a device', (_name, value) => {
+    const prompt = buildSetupPromptForRepositories(value).replace(/\s+/g, ' ');
+    // What the task needs is read from the owner's request, and a doubt counts as needed.
+    expect(prompt).toContain("Read brief.md in this run's notes folder");
+    expect(prompt).toContain('when you cannot tell, treat it as needed');
+    // Devices are listed, not started: a later step that needs one starts it.
+    expect(prompt).toContain('Do not boot an emulator or simulator');
+    expect(prompt).toContain('a later step that needs a device starts it');
+    // A process that outlives its command, and a wait that can end.
+    expect(prompt).toContain('detached from the command that starts it');
+    expect(prompt).toContain('Give every wait a time limit of at most two minutes');
+  });
+
+  it('skips the checks of a repository the task does not need, and says so in the record', () => {
+    const prompt = buildSetupPromptForRepositories(pairs).replace(/\s+/g, ' ');
+    expect(prompt).toContain('In a repository the task does not need, do nothing beyond steps 1 to 4');
+    expect(prompt).toContain('not checked because the task does not need it');
+    expect(buildSetupPromptForRepositories([pairs[0]]).replace(/\s+/g, ' ')).not.toContain('In a repository the task does not need');
+  });
+
   it('asks for one section per repository in the record of a task with several', () => {
     expect(buildSetupPromptForRepositories(pairs)).toContain('one section per repository');
     expect(buildSetupPromptForRepositories([pairs[0]])).not.toContain('one section per repository');

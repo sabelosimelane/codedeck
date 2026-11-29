@@ -232,7 +232,12 @@ uses the place as it is: there is no Setup step and no setup agent is needed.
 **Testing is the agents' job.** Setup does more than install: it runs one quick test, starts the
 app from the task's copy on free ports and stops it, finds out how a test user signs in and which
 emulators, simulators and browsers the machine has, and writes all of it to `environment.md` in
-the run notes. What it could not make work is written there too, not asked about. Every later
+the run notes. What it could not make work is written there too, not asked about. It checks only
+as far as the task needs, judged from what you asked for: an app the task does not need running is
+not started, and in a task with several repositories one the work does not need is only installed
+and recorded as not checked (in doubt, it counts as needed). Setup never boots an emulator or
+simulator, it only lists them; the step that needs a device starts it. A wait in Setup is limited to
+two minutes, and what does not answer in that time is recorded as not working. Every later
 step that may change files is told that the test environment is its own: it starts the app, makes
 test data, signs in and uses an emulator itself, keeps `environment.md` right, and asks you for an
 environment only after it tried, saying what failed. A run in an open task or in Main has no

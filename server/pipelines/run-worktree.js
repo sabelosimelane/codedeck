@@ -425,13 +425,24 @@ export async function remove({ homePath, worktreePath, execFile } = {}) {
  */
 function proveStep(several) {
   const where = several ? "the repository's worktree" : 'the worktree';
-  return `5. Prove that ${where} can be tested, and record how. Run one quick test (a single test
-   file, not the whole suite). If there is an app or a server, start it from ${where} on ports
-   nothing else is using (the home checkout's own instance may be running on the usual ports:
-   leave it alone), confirm that it answers, and stop it. Find out how a test user signs in without
-   the owner (seed data, a development login, a code readable from local logs or the local
-   database) and which emulators, simulators and browsers this machine has. Remove anything this
-   leaves behind in ${where}.
+  const decide = several
+    ? `Decide for each repository whether the task's work will change it or needs it running; when you
+   cannot tell, treat it as needed. In a repository the task does not need, do nothing beyond steps 1 to 4
+   and record it as not checked because the task does not need it. In a repository it needs:`
+    : `Decide whether the task's work needs the app or server running; when you cannot tell, treat it
+   as needed.`;
+  return `5. Prove that ${where} can be tested, only as far as this task needs, and record how.
+   Read brief.md in this run's notes folder (what the owner asked for) first. ${decide}
+   Run one quick test (a single test file, not the whole suite). If the task needs an app or a server
+   running, start it from ${where} on ports nothing else is using (the home checkout's own instance may
+   be running on the usual ports: leave it alone), confirm that it answers, and stop it. Find out how a
+   test user signs in without the owner (seed data, a development login, a code readable from local
+   logs or the local database).
+   Do not boot an emulator or simulator, and do not build an app only to install it on one: list which
+   emulators, simulators and browsers this machine has; a later step that needs a device starts it.
+   Start a process that must keep running detached from the command that starts it, so that it
+   survives that command. Give every wait a time limit of at most two minutes; what does not answer
+   in that time is recorded as not working. Remove anything this leaves behind in ${where}.
    Write what you found to environment.md in this run's notes folder, whose path is given with
    these instructions${several ? ', one section per repository' : ''}: how to run one test and the whole suite, how to start and stop the app
    and on which ports, how to sign in as a test user, which devices are available, and what you
