@@ -103,6 +103,21 @@ describe('commit in Main proposal', () => {
   });
 });
 
+describe('push from Main proposal', () => {
+  it('runs the Main push service with the project and payload, and records its result', async () => {
+    const h = await createGitHarness();
+    const payload = { repository: 'demo-repo', branch: 'main', remote: 'origin', setUpstream: true };
+    const proposal = h.proposals.create({ conversationId: h.conversation.id, project: 'Demo', kind: 'push_main', payload, summary: 'Push main', reason: 'The deploy needs it on the remote.' });
+    const calls = [];
+    const mainCommit = { push: async (project, body) => { calls.push([project, body]); return { repository: 'demo-repo', branch: 'main', remote: 'origin', commit: 'b'.repeat(40), upstream: 'origin/main' }; } };
+    const executor = createProposalExecutor({ proposalStore: h.proposals, mainCommit, logger: h.logger });
+
+    const outcome = await executor.approve(proposal.id);
+    expect(calls).toEqual([['Demo', payload]]);
+    expect(outcome.proposal).toMatchObject({ state: 'done', result: { remote: 'origin', upstream: 'origin/main' } });
+  });
+});
+
 describe('proposal executor (integration with real git repositories)', () => {
   it('commits on the task branch only and leaves main unchanged, logging without payload', async () => {
     const h = await createGitHarness();

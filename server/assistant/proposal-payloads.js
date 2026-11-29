@@ -5,7 +5,7 @@ export const RUN_ACTION_KINDS = Object.freeze(['stop_run', 'resume_run', 'contin
 // Run proposals whose effect depends on what the run looks like: CodeDeck records the run's
 // version when the card is made, and approval is refused once the run has changed since.
 export const RUN_VERSIONED_KINDS = Object.freeze(['answer_run', 'change_team']);
-export const PROPOSAL_KINDS = Object.freeze(['commit', 'commit_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', ...RUN_ACTION_KINDS]);
+export const PROPOSAL_KINDS = Object.freeze(['commit', 'commit_main', 'push_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', ...RUN_ACTION_KINDS]);
 export const PROPOSAL_STATES = Object.freeze(['pending', 'approved', 'declined', 'done', 'failed', 'expired']);
 export const DECIDED_STATES = Object.freeze(['declined', 'done', 'failed', 'expired']);
 
@@ -85,6 +85,22 @@ export function validateProposalPayloadShape(kind, payload, { fieldPrefix = '' }
       }
       if (!isOneLine(payload.message, 1, 200)) {
         errors.push({ field: `${fieldPrefix}message`, message: 'Use 1–200 characters on one line' });
+      }
+      break;
+    case 'push_main':
+      // A push of the branch Main is on, never forced: there is no field that could force it.
+      unknownFields(errors, payload, ['repository', 'branch', 'remote', 'setUpstream'], fieldPrefix);
+      if (!isRepositoryName(payload.repository)) {
+        errors.push({ field: `${fieldPrefix}repository`, message: 'Use the name of one of the project\'s repositories' });
+      }
+      if (typeof payload.branch !== 'string' || !BRANCH_NAME.test(payload.branch)) {
+        errors.push({ field: `${fieldPrefix}branch`, message: 'Use the branch Main is on' });
+      }
+      if (typeof payload.remote !== 'string' || !REMOTE_NAME.test(payload.remote)) {
+        errors.push({ field: `${fieldPrefix}remote`, message: 'Use a remote name of 1–100 characters' });
+      }
+      if (typeof payload.setUpstream !== 'boolean') {
+        errors.push({ field: `${fieldPrefix}setUpstream`, message: 'Use true to make the remote branch the upstream, false to leave it' });
       }
       break;
     case 'merge':

@@ -515,6 +515,19 @@ describe('AssistantChat commit in Main proposal', () => {
   });
 });
 
+describe('AssistantChat push from Main proposal', () => {
+  it('shows the branch, remote and upstream, and the push when approved', async () => {
+    const payload = { repository: 'relay', branch: 'main', remote: 'origin', setUpstream: true };
+    const pending = { id: '00000000-0000-4000-8000-000000000011', conversationId: conversation.id, project: 'Demo', kind: 'push_main', payload, summary: 'Push main', reason: 'The deploy builds from the remote.', state: 'pending', result: null, createdAt: conversation.createdAt, decidedAt: null, finishedAt: null };
+    mock.fetchProposals.mockResolvedValue({ data: [pending], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } });
+    mock.approveProposal.mockResolvedValue({ ...pending, state: 'done', result: { repository: 'relay', branch: 'main', remote: 'origin', commit: '82772551234567890abcdef1234567890abcdef1', upstream: 'origin/main' }, decidedAt: conversation.createdAt, finishedAt: conversation.createdAt });
+    render(<AssistantChat projectName="Demo" />);
+    expect(await screen.findByText('Push main of relay in Main to origin and set origin/main as its upstream (never forced).')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(mock.showToast).toHaveBeenCalledWith({ type: 'success', message: 'Pushed 8277255 to origin/main.' }));
+  });
+});
+
 describe('AssistantChat run proposals', () => {
   const RUN_ID = '5b2d0310-db90-4459-a7d4-08aab4a38dc5';
   const TEAM_ID = '1b795322-c4df-4eb3-8475-a6c2d3fa9aeb';

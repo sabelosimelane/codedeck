@@ -306,6 +306,28 @@ export function createAssistantMcpServer({ baseUrl, token }) {
   );
 
   server.registerTool(
+    'propose_push_main',
+    {
+      description: `Propose pushing the branch Main is on (the project's own checkout of one repository) to a remote, optionally setting it as the upstream. Use it whenever Main's branch must reach the remote: unpushed commits, a deploy that builds from the remote, or an upstream that no longer exists. The push is never forced; a remote that has moved on refuses it. Task branches are pushed by propose_pull_request. ${PROPOSE_STOP_HINT}`,
+      inputSchema: {
+        repository: z.string().min(1).describe("Name of the project's repository whose Main checkout to push"),
+        branch: z.string().min(1).describe('The branch that checkout is on (from get_situation); refused if it has moved to another'),
+        remote: z.string().min(1).describe('Remote to push to, for example origin'),
+        setUpstream: z.boolean().describe('true to make <remote>/<branch> the upstream (git push -u)'),
+        summary: z.string().min(1).describe('One-line summary for the proposal card (1-300 characters)'),
+        reason: z.string().min(1).describe('Why you are proposing this push (1-2000 characters)'),
+      },
+    },
+    async ({ repository, branch, remote, setUpstream, summary, reason }) => {
+      try {
+        return await createProposal('push_main', { repository, branch, remote, setUpstream }, { summary, reason });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
     'propose_merge',
     {
       description: `Propose merging a task branch into its base branch. ${PROPOSE_STOP_HINT}`,

@@ -179,6 +179,10 @@ describe('assistant proposals API', () => {
     finishedAt: null,
   };
 
+  it('reads a push from Main proposal', () => {
+    expect(parseProposal({ ...proposal, kind: 'push_main', payload: { repository: 'relay', branch: 'main', remote: 'origin', setUpstream: true } }).kind).toBe('push_main');
+  });
+
   it('reads a commit in Main proposal', () => {
     expect(parseProposal({ ...proposal, kind: 'commit_main', payload: { repository: 'infra', branch: 'main', paths: ['a.md'], message: 'docs' } }).kind).toBe('commit_main');
   });

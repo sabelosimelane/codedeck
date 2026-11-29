@@ -51,6 +51,7 @@ export function describeProposalDecision(proposal) {
   const result = proposal.result ?? {};
   if (proposal.kind === 'commit') return oneLine(`committed (${countOf(result.commitsAhead, 'ahead', 'commits ahead unknown')}, ${countOf(result.uncommittedCount, 'uncommitted', 'uncommitted unknown')})`);
   if (proposal.kind === 'commit_main') return oneLine(`committed ${result.commit ?? ''} on ${result.branch ?? 'Main'} (${countOf(result.uncommittedCount, 'still uncommitted', 'uncommitted unknown')})`);
+  if (proposal.kind === 'push_main') return oneLine(`pushed ${result.commit ?? ''} to ${result.remote ?? 'the remote'}/${result.branch ?? ''}${result.upstream ? `, upstream ${result.upstream}` : ''}`);
   if (proposal.kind === 'merge') return oneLine(typeof result.mergedInto === 'string' && result.mergedInto ? `merged into ${result.mergedInto}` : 'merged');
   if (proposal.kind === 'pull_request') return oneLine(`opened ${result.prUrl ?? 'pull request'}`);
   if (proposal.kind === 'close') return oneLine(result.taskFinished ? 'task closed' : 'worktree closed');

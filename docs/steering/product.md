@@ -51,7 +51,7 @@ Developers who juggle multiple codebases daily. The core pain points are:
 - **Flag**: one finding in the situation that is likely to mislead the owner, with a code, a message and the evidence behind it, in a fixed order. Shown in the panel header without a prompt.
 - **Conversation**: an owner's chat with the assistant for one project, stored in `assistant_conversations`. A project has at most one current conversation; **New conversation** ends it and starts another.
 - **Message**: one stored turn or notice of a conversation (`assistant_messages`), with role `owner`, `agent`, `tool` or `notice`.
-- **Proposal**: a change the assistant suggests — `commit`, `commit_main` (named paths in Main, on the branch it is on), `merge`, `pull_request`, `close`, `new_task` or `start_run` — with a validated payload, a summary and a reason (`assistant_proposals`). It does nothing until the owner approves, and is `pending`, `approved`, `done`, `failed`, `declined` or `expired`.
+- **Proposal**: a change the assistant suggests — `commit`, `commit_main` (named paths in Main, on the branch it is on), `push_main` (the branch Main is on, to a remote, never forced), `merge`, `pull_request`, `close`, `new_task` or `start_run` — with a validated payload, a summary and a reason (`assistant_proposals`). It does nothing until the owner approves, and is `pending`, `approved`, `done`, `failed`, `declined` or `expired`.
 
 ## Domain Terminology
 - **PTY**: pseudo-terminal — the OS-level terminal emulator that runs the user's shell

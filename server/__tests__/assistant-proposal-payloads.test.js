@@ -23,7 +23,7 @@ const taskStore = { get: id => tasks.get(id) ?? null };
 
 describe('proposal payload validation', () => {
   it('accepts valid payloads for every kind', () => {
-    expect(PROPOSAL_KINDS).toEqual(['commit', 'commit_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', 'stop_run', 'resume_run', 'continue_run', 'answer_run', 'change_team']);
+    expect(PROPOSAL_KINDS).toEqual(['commit', 'commit_main', 'push_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', 'stop_run', 'resume_run', 'continue_run', 'answer_run', 'change_team']);
     expect(validateProposalPayload('commit', { taskId: TASK_ID, worktreeId: WORKTREE_ID, message: 'wip: checkpoint' }, { project: 'Demo', taskStore })).toEqual([]);
     expect(validateProposalPayload('commit', { taskId: TASK_ID, message: 'a'.repeat(200) }, { project: 'Demo', taskStore })).toEqual([]);
     expect(validateProposalPayload('merge', { taskId: TASK_ID }, { project: 'Demo', taskStore })).toEqual([]);
@@ -114,6 +114,21 @@ describe('commit in Main proposal validation', () => {
     expect(validateProposalPayloadShape('commit_main', { ...valid, paths: [] }).map(e => e.field)).toEqual(['paths']);
     expect(validateProposalPayloadShape('commit_main', { ...valid, paths: Array.from({ length: 51 }, (_, i) => `f${i}`) }).map(e => e.field)).toEqual(['paths']);
     expect(validateProposalPayloadShape('commit_main', {}).map(e => e.field).sort()).toEqual(['branch', 'message', 'paths', 'repository']);
+  });
+});
+
+describe('push from Main proposal validation', () => {
+  const valid = { repository: 'ops', branch: 'feature/fix', remote: 'origin', setUpstream: true };
+
+  it('accepts a repository, the branch Main is on, a remote and whether to set the upstream', () => {
+    expect(validateProposalPayload('push_main', valid, { project: 'Demo', taskStore })).toEqual([]);
+    expect(validateProposalPayload('push_main', { ...valid, setUpstream: false }, { project: 'Demo', taskStore })).toEqual([]);
+  });
+
+  it('reports every bad field at once, and has no way to force', () => {
+    const errors = validateProposalPayloadShape('push_main', { repository: '../x', branch: '-f', remote: '--force', setUpstream: 'yes', force: true });
+    expect(errors.map(e => e.field).sort()).toEqual(['branch', 'force', 'remote', 'repository', 'setUpstream']);
+    expect(validateProposalPayloadShape('push_main', {}).map(e => e.field).sort()).toEqual(['branch', 'remote', 'repository', 'setUpstream']);
   });
 });
 

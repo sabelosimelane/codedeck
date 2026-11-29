@@ -59,6 +59,9 @@ export function createProposalExecutor({ proposalStore, landing, taskService, ma
       case 'commit_main':
         if (typeof mainCommit?.commit !== 'function') throw new Error('Main commit is unavailable');
         return mainCommit.commit(project, payload);
+      case 'push_main':
+        if (typeof mainCommit?.push !== 'function') throw new Error('Main push is unavailable');
+        return mainCommit.push(project, payload);
       case 'merge':
         if (typeof landing?.merge !== 'function') throw new Error('Task landing merge is unavailable');
         return landing.merge(payload.taskId, payload.worktreeId !== undefined ? { worktreeId: payload.worktreeId } : {});

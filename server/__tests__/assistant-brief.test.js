@@ -13,10 +13,20 @@ describe('assistant brief', () => {
     const brief = buildAssistantBrief('# Situation', { fullPermissions: false });
     for (const tool of ['list_teams', 'list_workflows', 'propose_stop_run', 'propose_answer_run', 'propose_resume_run']) expect(brief).toContain(tool);
   });
-  it('tells the assistant to read a refusal and give the owner the exact command when no proposal can do it, in both modes', () => {
+  it('tells the assistant to propose straight away what the owner asks for, instead of handing the command back', () => {
     for (const fullPermissions of [false, true]) {
-      expect(buildAssistantBrief('# Situation', { fullPermissions })).toMatch(/When a proposal is refused, or no proposal can do what is needed.*exact command/);
+      const brief = buildAssistantBrief('# Situation', { fullPermissions });
+      expect(brief).toMatch(/owner asks you to do something a proposal does.*propose it straight away.*never ask whether they will run it themselves/);
+      expect(brief).toMatch(/push.*propose_push_main/);
     }
+  });
+  it('in ask-first mode gives the owner the exact command only for what no proposal can do', () => {
+    expect(buildAssistantBrief('# Situation', { fullPermissions: false })).toMatch(/When a proposal is refused, read the reason.*When no proposal can do what is needed.*exact command/);
+  });
+  it('with full permissions does itself what no proposal covers, unless it is a git commit, merge or push', () => {
+    const brief = buildAssistantBrief('# Situation', { fullPermissions: true });
+    expect(brief).toMatch(/When no proposal can do what is needed, do it yourself.*git commit, merge or push/);
+    expect(brief).not.toMatch(/When no proposal can do what is needed.*tell the owner the exact command/);
   });
   it('tells the assistant to commit blocking changes in Main through propose_commit_main, in both modes', () => {
     for (const fullPermissions of [false, true]) {
@@ -32,7 +42,7 @@ describe('assistant brief', () => {
     const brief = buildAssistantBrief('# Situation', { fullPermissions: true });
     expect(brief).toContain('You run with full permissions');
     expect(brief).not.toContain('never run Git commands that change anything');
-    for (const word of ['propose_commit', 'propose_merge', 'propose_pull_request', 'propose_close']) expect(brief).toContain(word);
+    for (const word of ['propose_commit', 'propose_push_main', 'propose_merge', 'propose_pull_request', 'propose_close']) expect(brief).toContain(word);
     expect(brief).toMatch(/never run git commit, merge or push yourself/);
   });
   it.each([undefined, {}, { fullPermissions: 'yes' }])('refuses options without a boolean fullPermissions: %j', options => {

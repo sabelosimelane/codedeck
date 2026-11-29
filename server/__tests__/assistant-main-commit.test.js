@@ -30,7 +30,14 @@ async function harness() {
       return [{ name: 'infra', path: repo, own: true, usable: true }];
     },
   };
-  return { repo, mainCommit: createMainCommit({ repositories, execFile }) };
+  return { root, repo, mainCommit: createMainCommit({ repositories, execFile }) };
+}
+
+async function withRemote(root, repo) {
+  const remote = path.join(root, 'remote.git');
+  execFileSync('git', ['init', '--bare', '-b', 'main', remote]);
+  gitSync(repo, ['remote', 'add', 'origin', remote]);
+  return remote;
 }
 
 describe('commit in Main', () => {
@@ -95,5 +102,61 @@ describe('commit in Main', () => {
     await expect(mainCommit.commit('Infra', { repository: 'infra', branch: 'main', paths: [], message: 'docs' })).rejects.toMatchObject({ status: 400 });
     await expect(mainCommit.commit('Infra', { repository: 'infra', branch: 'main', paths: ['a.md'], message: 'two\nlines' })).rejects.toMatchObject({ status: 400 });
     expect(() => createMainCommit({ execFile })).toThrow(TypeError);
+  });
+});
+
+describe('push from Main', () => {
+  it('pushes the branch Main is on and sets its upstream when asked', async () => {
+    const { root, repo, mainCommit } = await harness();
+    const remote = await withRemote(root, repo);
+    const head = gitSync(repo, ['rev-parse', 'HEAD']);
+
+    const result = await mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin', setUpstream: true });
+
+    expect(execFileSync('git', ['--git-dir', remote, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim()).toBe(head);
+    expect(gitSync(repo, ['rev-parse', '--abbrev-ref', 'main@{u}'])).toBe('origin/main');
+    expect(result).toEqual({ repository: 'infra', branch: 'main', remote: 'origin', commit: head, upstream: 'origin/main' });
+  });
+
+  it('pushes without touching the upstream when setUpstream is false', async () => {
+    const { root, repo, mainCommit } = await harness();
+    await withRemote(root, repo);
+    const result = await mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin', setUpstream: false });
+    expect(() => gitSync(repo, ['rev-parse', '--abbrev-ref', 'main@{u}'])).toThrow();
+    expect(result.upstream).toBeNull();
+  });
+
+  it('never forces: a remote that has moved on refuses the push and says why', async () => {
+    const { root, repo, mainCommit } = await harness();
+    const remote = await withRemote(root, repo);
+    gitSync(repo, ['push', 'origin', 'main']);
+    const other = path.join(root, 'other');
+    execFileSync('git', ['clone', '-q', remote, other]);
+    gitSync(other, ['-c', 'user.email=o@example.com', '-c', 'user.name=O', 'commit', '--allow-empty', '-m', 'theirs']);
+    gitSync(other, ['push', '-q', 'origin', 'main']);
+    const theirs = gitSync(other, ['rev-parse', 'HEAD']);
+    gitSync(repo, ['commit', '--allow-empty', '-m', 'ours']);
+
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin', setUpstream: false }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('Git could not push') });
+    expect(execFileSync('git', ['--git-dir', remote, 'rev-parse', 'refs/heads/main'], { encoding: 'utf8' }).trim()).toBe(theirs);
+  });
+
+  it('refuses when Main is on another branch, or the remote does not exist, and pushes nothing', async () => {
+    const { root, repo, mainCommit } = await harness();
+    await withRemote(root, repo);
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'gitlab', setUpstream: true }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('no remote called gitlab') });
+    gitSync(repo, ['switch', '-q', '-c', 'feature/fix']);
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin', setUpstream: true }))
+      .rejects.toMatchObject({ status: 409, message: expect.stringContaining('infra is on feature/fix, not main') });
+  });
+
+  it('fails loudly on an invalid request before touching Git', async () => {
+    const { mainCommit } = await harness();
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: '-f', remote: 'origin', setUpstream: true })).rejects.toMatchObject({ status: 400 });
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: '--force', setUpstream: true })).rejects.toMatchObject({ status: 400 });
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin' })).rejects.toMatchObject({ status: 400 });
+    await expect(mainCommit.push('Infra', { repository: 'infra', branch: 'main', remote: 'origin', setUpstream: true, force: true })).rejects.toMatchObject({ status: 400 });
   });
 });

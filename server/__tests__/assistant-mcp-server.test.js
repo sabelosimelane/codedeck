@@ -167,6 +167,7 @@ describe('assistant stdio MCP server', () => {
       'propose_merge',
       'propose_new_task',
       'propose_pull_request',
+      'propose_push_main',
       'propose_resume_run',
       'propose_start_run',
       'propose_stop_run',
@@ -330,6 +331,9 @@ describe('assistant MCP tools for driving runs', () => {
     const main = await client.callTool({ name: 'propose_commit_main', arguments: { repository: 'backend', branch: 'main', paths: ['docs/overview.md'], message: 'docs: overview', summary: 'Commit the doc in Main', reason: 'Main must be clean before a task.' } });
     expect(main.isError, main.content[0].text).toBeFalsy();
     expect(proposalStore.get(text(main).proposalId)).toMatchObject({ kind: 'commit_main', state: 'pending', payload: { repository: 'backend', branch: 'main', paths: ['docs/overview.md'], message: 'docs: overview' } });
+    const push = await client.callTool({ name: 'propose_push_main', arguments: { repository: 'backend', branch: 'main', remote: 'origin', setUpstream: true, summary: 'Push main', reason: 'The deploy needs it.' } });
+    expect(push.isError, push.content[0].text).toBeFalsy();
+    expect(proposalStore.get(text(push).proposalId)).toMatchObject({ kind: 'push_main', state: 'pending', payload: { repository: 'backend', branch: 'main', remote: 'origin', setUpstream: true } });
     const refused = await client.callTool({ name: 'propose_stop_run', arguments: { runId: '99999999-9999-4999-8999-999999999999', summary: 'Stop', reason: 'r' } });
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toContain('Run not found');

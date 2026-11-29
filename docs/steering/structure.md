@@ -77,7 +77,7 @@ codedeck/
 │   │   ├── proposal-store.js     # assistant_proposals: 10-pending limit, atomic claim, finish, decline, expire
 │   │   ├── proposal-payloads.js  # Pure per-kind payload validation, reporting every field
 │   │   ├── proposal-executor.js  # Maps a proposal kind to the matching CodeDeck service
-│   │   ├── main-commit.js        # Commits named paths in Main on the expected branch (commit_main proposals)
+│   │   ├── main-commit.js        # Commits named paths in Main, and pushes its branch unforced (commit_main, push_main proposals)
 │   │   ├── acp-bridge.js         # ACP child process, v1 frames, mode guard, messages, proposals, brief
 │   │   ├── ws-upgrade.js         # /ws/assistant upgrade routing, one agent per project socket
 │   │   └── project.js            # Local-project check for the assistant
