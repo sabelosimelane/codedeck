@@ -502,6 +502,19 @@ describe('AssistantChat questions', () => {
   });
 });
 
+describe('AssistantChat commit in Main proposal', () => {
+  it('shows the repository, branch, paths and message, and the commit when approved', async () => {
+    const payload = { repository: 'ops', branch: 'feature/fix', paths: ['docs/overview.md'], message: 'docs: name the message broker host' };
+    const pending = { id: '00000000-0000-4000-8000-000000000010', conversationId: conversation.id, project: 'Demo', kind: 'commit_main', payload, summary: 'Commit the doc in Main', reason: 'Main must be clean.', state: 'pending', result: null, createdAt: conversation.createdAt, decidedAt: null, finishedAt: null };
+    mock.fetchProposals.mockResolvedValue({ data: [pending], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } });
+    mock.approveProposal.mockResolvedValue({ ...pending, state: 'done', result: { repository: 'ops', branch: 'feature/fix', commit: 'abcdef1234567890abcdef1234567890abcdef12', paths: payload.paths, uncommittedCount: 0 }, decidedAt: conversation.createdAt, finishedAt: conversation.createdAt });
+    render(<AssistantChat projectName="Demo" />);
+    expect(await screen.findByText('Commit docs/overview.md in Main of ops, on feature/fix, with message “docs: name the message broker host”.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
+    await waitFor(() => expect(mock.showToast).toHaveBeenCalledWith({ type: 'success', message: 'Committed abcdef1 on feature/fix (0 still uncommitted).' }));
+  });
+});
+
 describe('AssistantChat run proposals', () => {
   const RUN_ID = '5b2d0310-db90-4459-a7d4-08aab4a38dc5';
   const TEAM_ID = '1b795322-c4df-4eb3-8475-a6c2d3fa9aeb';

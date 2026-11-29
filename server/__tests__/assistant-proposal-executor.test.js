@@ -77,6 +77,32 @@ async function createGitHarness() {
   return { root, repoDir, db, taskStore, taskService, landing, conversations, proposals, conversation, logs, logger };
 }
 
+describe('commit in Main proposal', () => {
+  it('runs the Main commit service with the project and payload, and records its result', async () => {
+    const h = await createGitHarness();
+    const payload = { repository: 'demo-repo', branch: 'main', paths: ['README.md'], message: 'docs: readme' };
+    const proposal = h.proposals.create({ conversationId: h.conversation.id, project: 'Demo', kind: 'commit_main', payload, summary: 'Commit README in Main', reason: 'Main must be clean.' });
+    const calls = [];
+    const mainCommit = { commit: async (project, body) => { calls.push([project, body]); return { repository: 'demo-repo', branch: 'main', commit: 'a'.repeat(40), paths: ['README.md'], uncommittedCount: 0 }; } };
+    const executor = createProposalExecutor({ proposalStore: h.proposals, landing: h.landing, taskService: h.taskService, mainCommit, logger: h.logger });
+
+    const outcome = await executor.approve(proposal.id);
+    expect(calls).toEqual([['Demo', payload]]);
+    expect(outcome.status).toBe(200);
+    expect(outcome.proposal).toMatchObject({ state: 'done', result: { branch: 'main', commit: 'a'.repeat(40) } });
+  });
+
+  it('records a refusal from the service on the card', async () => {
+    const h = await createGitHarness();
+    const proposal = h.proposals.create({ conversationId: h.conversation.id, project: 'Demo', kind: 'commit_main', payload: { repository: 'demo-repo', branch: 'main', paths: ['README.md'], message: 'docs' }, summary: 'Commit', reason: 'r' });
+    const mainCommit = { commit: async () => { throw Object.assign(new Error('demo-repo is on dev, not main. Nothing was committed.'), { status: 409 }); } };
+    const executor = createProposalExecutor({ proposalStore: h.proposals, mainCommit, logger: h.logger });
+    const outcome = await executor.approve(proposal.id);
+    expect(outcome.status).toBe(409);
+    expect(outcome.proposal).toMatchObject({ state: 'failed', result: { message: 'demo-repo is on dev, not main. Nothing was committed.' } });
+  });
+});
+
 describe('proposal executor (integration with real git repositories)', () => {
   it('commits on the task branch only and leaves main unchanged, logging without payload', async () => {
     const h = await createGitHarness();

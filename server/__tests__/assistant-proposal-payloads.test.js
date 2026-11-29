@@ -23,7 +23,7 @@ const taskStore = { get: id => tasks.get(id) ?? null };
 
 describe('proposal payload validation', () => {
   it('accepts valid payloads for every kind', () => {
-    expect(PROPOSAL_KINDS).toEqual(['commit', 'merge', 'pull_request', 'close', 'new_task', 'start_run', 'stop_run', 'resume_run', 'continue_run', 'answer_run', 'change_team']);
+    expect(PROPOSAL_KINDS).toEqual(['commit', 'commit_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', 'stop_run', 'resume_run', 'continue_run', 'answer_run', 'change_team']);
     expect(validateProposalPayload('commit', { taskId: TASK_ID, worktreeId: WORKTREE_ID, message: 'wip: checkpoint' }, { project: 'Demo', taskStore })).toEqual([]);
     expect(validateProposalPayload('commit', { taskId: TASK_ID, message: 'a'.repeat(200) }, { project: 'Demo', taskStore })).toEqual([]);
     expect(validateProposalPayload('merge', { taskId: TASK_ID }, { project: 'Demo', taskStore })).toEqual([]);
@@ -94,6 +94,26 @@ describe('proposal payload validation', () => {
       'payload.worktreeId',
       'payload.message',
     ]));
+  });
+});
+
+describe('commit in Main proposal validation', () => {
+  const valid = { repository: 'ops', branch: 'feature/fix', paths: ['docs/overview.md'], message: 'docs: name the message broker host' };
+
+  it('accepts a repository, the branch Main is expected on, changed paths and a message, with no task', () => {
+    expect(validateProposalPayload('commit_main', valid, { project: 'Demo', taskStore })).toEqual([]);
+    expect(validateProposalPayload('commit_main', { ...valid, paths: Array.from({ length: 50 }, (_, i) => `docs/f${i}.md`) }, { project: 'Demo', taskStore })).toEqual([]);
+  });
+
+  it('reports every bad field at once', () => {
+    const errors = validateProposalPayloadShape('commit_main', { repository: '../x', branch: 'a b', paths: ['../etc/passwd', '/abs', '-rf', 'dup', 'dup'], message: 'two\nlines', taskId: TASK_ID });
+    expect(errors.map(e => e.field)).toEqual(expect.arrayContaining(['repository', 'branch', 'paths', 'message', 'taskId']));
+  });
+
+  it('requires 1–50 different paths and every field', () => {
+    expect(validateProposalPayloadShape('commit_main', { ...valid, paths: [] }).map(e => e.field)).toEqual(['paths']);
+    expect(validateProposalPayloadShape('commit_main', { ...valid, paths: Array.from({ length: 51 }, (_, i) => `f${i}`) }).map(e => e.field)).toEqual(['paths']);
+    expect(validateProposalPayloadShape('commit_main', {}).map(e => e.field).sort()).toEqual(['branch', 'message', 'paths', 'repository']);
   });
 });
 

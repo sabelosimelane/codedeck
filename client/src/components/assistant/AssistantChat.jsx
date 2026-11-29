@@ -23,6 +23,8 @@ function describePayload(proposal) {
   switch (proposal.kind) {
     case 'commit':
       return `Commit on task ${payload.taskId}${payload.worktreeId ? ` (worktree ${payload.worktreeId})` : ''} with message “${payload.message}”.`;
+    case 'commit_main':
+      return `Commit ${Array.isArray(payload.paths) ? payload.paths.join(', ') : ''} in Main of ${payload.repository}, on ${payload.branch}, with message “${payload.message}”.`;
     case 'merge':
       return `Merge task ${payload.taskId}${payload.worktreeId ? ` (worktree ${payload.worktreeId})` : ''} into its base branch.`;
     case 'pull_request':
@@ -60,6 +62,7 @@ function describeDoneResult(proposal) {
   // A count the result does not carry is said to be unknown, never filled in as 0.
   const countOf = (value, label, unknown) => (Number.isSafeInteger(value) ? `${value} ${label}` : unknown);
   if (proposal.kind === 'commit') return `Committed (${countOf(result.commitsAhead, 'ahead', 'commits ahead unknown')}, ${countOf(result.uncommittedCount, 'uncommitted', 'uncommitted unknown')}).`;
+  if (proposal.kind === 'commit_main') return `Committed ${typeof result.commit === 'string' ? result.commit.slice(0, 7) : 'in Main'} on ${result.branch ?? 'Main'} (${countOf(result.uncommittedCount, 'still uncommitted', 'uncommitted unknown')}).`;
   if (proposal.kind === 'merge') return typeof result.mergedInto === 'string' && result.mergedInto ? `Merged into ${result.mergedInto}.` : 'Merged.';
   if (proposal.kind === 'pull_request') return result.prUrl ? `Opened ${result.prUrl}.` : 'Pull request opened.';
   if (proposal.kind === 'close') return result.taskFinished ? 'Task closed.' : 'Worktree closed.';

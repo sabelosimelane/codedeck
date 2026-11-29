@@ -284,6 +284,28 @@ export function createAssistantMcpServer({ baseUrl, token }) {
   );
 
   server.registerTool(
+    'propose_commit_main',
+    {
+      description: `Propose committing uncommitted changes in Main: the project's own checkout of one repository, where no task exists to commit in. Use it when Main must be clean first (a new task or a merge refuses a dirty Main). Name only the changed paths to commit, and the branch Main is on (from get_situation); the commit lands on that branch. ${PROPOSE_STOP_HINT}`,
+      inputSchema: {
+        repository: z.string().min(1).describe("Name of the project's repository whose Main checkout to commit in"),
+        branch: z.string().min(1).describe('The branch that checkout is on; the commit is refused if it has moved to another'),
+        paths: z.array(z.string().min(1)).min(1).describe('1-50 changed paths relative to the repository, committed alone'),
+        message: z.string().min(1).describe('Single-line commit message (1-200 characters)'),
+        summary: z.string().min(1).describe('One-line summary for the proposal card (1-300 characters)'),
+        reason: z.string().min(1).describe('Why you are proposing this commit (1-2000 characters)'),
+      },
+    },
+    async ({ repository, branch, paths, message, summary, reason }) => {
+      try {
+        return await createProposal('commit_main', { repository, branch, paths, message }, { summary, reason });
+      } catch (error) {
+        return errorResult(error);
+      }
+    },
+  );
+
+  server.registerTool(
     'propose_merge',
     {
       description: `Propose merging a task branch into its base branch. ${PROPOSE_STOP_HINT}`,

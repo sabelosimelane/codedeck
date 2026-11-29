@@ -39,7 +39,7 @@ function extractFailure(error) {
   };
 }
 
-export function createProposalExecutor({ proposalStore, landing, taskService, startRun, runActions, logger = console } = {}) {
+export function createProposalExecutor({ proposalStore, landing, taskService, mainCommit, startRun, runActions, logger = console } = {}) {
   if (!proposalStore) throw new TypeError('proposal executor requires proposalStore');
 
   function runAction(action, ...args) {
@@ -56,6 +56,9 @@ export function createProposalExecutor({ proposalStore, landing, taskService, st
           message: payload.message,
           ...(payload.worktreeId !== undefined ? { worktreeId: payload.worktreeId } : {}),
         });
+      case 'commit_main':
+        if (typeof mainCommit?.commit !== 'function') throw new Error('Main commit is unavailable');
+        return mainCommit.commit(project, payload);
       case 'merge':
         if (typeof landing?.merge !== 'function') throw new Error('Task landing merge is unavailable');
         return landing.merge(payload.taskId, payload.worktreeId !== undefined ? { worktreeId: payload.worktreeId } : {});

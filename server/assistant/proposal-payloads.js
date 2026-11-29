@@ -5,7 +5,7 @@ export const RUN_ACTION_KINDS = Object.freeze(['stop_run', 'resume_run', 'contin
 // Run proposals whose effect depends on what the run looks like: CodeDeck records the run's
 // version when the card is made, and approval is refused once the run has changed since.
 export const RUN_VERSIONED_KINDS = Object.freeze(['answer_run', 'change_team']);
-export const PROPOSAL_KINDS = Object.freeze(['commit', 'merge', 'pull_request', 'close', 'new_task', 'start_run', ...RUN_ACTION_KINDS]);
+export const PROPOSAL_KINDS = Object.freeze(['commit', 'commit_main', 'merge', 'pull_request', 'close', 'new_task', 'start_run', ...RUN_ACTION_KINDS]);
 export const PROPOSAL_STATES = Object.freeze(['pending', 'approved', 'declined', 'done', 'failed', 'expired']);
 export const DECIDED_STATES = Object.freeze(['declined', 'done', 'failed', 'expired']);
 
@@ -13,11 +13,20 @@ const OPEN_TASK_STATES = new Set(['active', 'pr_open']);
 const SINGLE_LINE_CONTROL = /[\x00-\x1f\x7f]/;
 const MULTI_LINE_CONTROL = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 const REMOTE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+const BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)(?!.*\.lock$)[A-Za-z0-9._\/-]{1,200}$/;
+export const MAIN_COMMIT_PATHS_MAX = 50;
 const START_RUN_ALLOWED = ['workflowId', 'input', 'teamId', 'taskId', 'newTask', 'startIn'];
 
 const isPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isOneLine = (value, min, max) => typeof value === 'string' && value.trim().length >= min && value.trim().length <= max && !SINGLE_LINE_CONTROL.test(value);
 const isReason = value => typeof value === 'string' && value.trim().length >= 1 && value.length <= 2000 && !MULTI_LINE_CONTROL.test(value);
+
+// A path inside the repository, as Git prints it: relative, no '.' or '..' part, not an option.
+const isRepoPath = value => typeof value === 'string'
+  && value.length >= 1 && value.length <= 500
+  && !SINGLE_LINE_CONTROL.test(value)
+  && !value.startsWith('/') && !value.startsWith('-')
+  && value.split('/').every(part => part !== '' && part !== '.' && part !== '..');
 
 export const isValidProposalSummary = value => isOneLine(value, 1, 300);
 export const isValidProposalReason = value => isReason(value);
@@ -54,6 +63,26 @@ export function validateProposalPayloadShape(kind, payload, { fieldPrefix = '' }
     case 'commit':
       unknownFields(errors, payload, ['taskId', 'worktreeId', 'message'], fieldPrefix);
       checkTaskAndWorktreeShape(errors, payload, fieldPrefix);
+      if (!isOneLine(payload.message, 1, 200)) {
+        errors.push({ field: `${fieldPrefix}message`, message: 'Use 1–200 characters on one line' });
+      }
+      break;
+    case 'commit_main':
+      // A commit in the project's own checkout of one repository, where no task exists to commit in.
+      unknownFields(errors, payload, ['repository', 'branch', 'paths', 'message'], fieldPrefix);
+      if (!isRepositoryName(payload.repository)) {
+        errors.push({ field: `${fieldPrefix}repository`, message: 'Use the name of one of the project\'s repositories' });
+      }
+      if (typeof payload.branch !== 'string' || !BRANCH_NAME.test(payload.branch)) {
+        errors.push({ field: `${fieldPrefix}branch`, message: 'Use the branch Main is on' });
+      }
+      if (!Array.isArray(payload.paths)
+        || payload.paths.length < 1
+        || payload.paths.length > MAIN_COMMIT_PATHS_MAX
+        || !payload.paths.every(isRepoPath)
+        || new Set(payload.paths).size !== payload.paths.length) {
+        errors.push({ field: `${fieldPrefix}paths`, message: `Use 1–${MAIN_COMMIT_PATHS_MAX} different paths relative to the repository, without . or .. parts` });
+      }
       if (!isOneLine(payload.message, 1, 200)) {
         errors.push({ field: `${fieldPrefix}message`, message: 'Use 1–200 characters on one line' });
       }

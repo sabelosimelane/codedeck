@@ -162,6 +162,7 @@ describe('assistant stdio MCP server', () => {
       'propose_change_team',
       'propose_close',
       'propose_commit',
+      'propose_commit_main',
       'propose_continue_run',
       'propose_merge',
       'propose_new_task',
@@ -326,6 +327,9 @@ describe('assistant MCP tools for driving runs', () => {
       const recorded = ['answer_run', 'change_team'].includes(kind) ? { ...args, expectedUpdatedAt: '2026-11-26T00:00:00.000Z' } : args;
       expect(proposalStore.get(proposalId)).toMatchObject({ kind, state: 'pending', payload: recorded });
     }
+    const main = await client.callTool({ name: 'propose_commit_main', arguments: { repository: 'backend', branch: 'main', paths: ['docs/overview.md'], message: 'docs: overview', summary: 'Commit the doc in Main', reason: 'Main must be clean before a task.' } });
+    expect(main.isError, main.content[0].text).toBeFalsy();
+    expect(proposalStore.get(text(main).proposalId)).toMatchObject({ kind: 'commit_main', state: 'pending', payload: { repository: 'backend', branch: 'main', paths: ['docs/overview.md'], message: 'docs: overview' } });
     const refused = await client.callTool({ name: 'propose_stop_run', arguments: { runId: '99999999-9999-4999-8999-999999999999', summary: 'Stop', reason: 'r' } });
     expect(refused.isError).toBe(true);
     expect(refused.content[0].text).toContain('Run not found');

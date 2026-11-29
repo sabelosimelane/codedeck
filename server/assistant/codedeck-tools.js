@@ -5,7 +5,7 @@
  */
 export const CODEDECK_ASSISTANT_TOOLS = Object.freeze([
   'get_situation', 'get_task_landing', 'list_runs', 'list_teams', 'list_workflows', 'read_run_notes', 'read_todo',
-  'propose_close', 'propose_commit', 'propose_merge', 'propose_new_task', 'propose_pull_request', 'propose_start_run',
+  'propose_close', 'propose_commit', 'propose_commit_main', 'propose_merge', 'propose_new_task', 'propose_pull_request', 'propose_start_run',
   'propose_stop_run', 'propose_resume_run', 'propose_answer_run', 'propose_continue_run', 'propose_change_team',
 ]);
 

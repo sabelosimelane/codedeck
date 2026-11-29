@@ -98,6 +98,7 @@ import { composeSituation } from './assistant/situation.js';
 import { createConversationStore } from './assistant/conversation-store.js';
 import { createProposalStore } from './assistant/proposal-store.js';
 import { createProposalExecutor } from './assistant/proposal-executor.js';
+import { createMainCommit } from './assistant/main-commit.js';
 import { createSessionTokens } from './assistant/session-tokens.js';
 import { createAssistantSettingsStore } from './assistant/assistant-settings-store.js';
 import { createAssistantSocketHandler, routeUpgrade } from './assistant/ws-upgrade.js';
@@ -1433,6 +1434,7 @@ const assistantProposalExecutor = createProposalExecutor({
   proposalStore: assistantProposalStore,
   landing: taskLanding,
   taskService,
+  mainCommit: createMainCommit({ repositories: projectRepositories, execFile }),
   startRun: pipelinesRouter.startRun,
   runActions: pipelinesRouter.runActions,
 });

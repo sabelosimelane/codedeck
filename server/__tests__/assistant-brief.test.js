@@ -13,6 +13,11 @@ describe('assistant brief', () => {
     const brief = buildAssistantBrief('# Situation', { fullPermissions: false });
     for (const tool of ['list_teams', 'list_workflows', 'propose_stop_run', 'propose_answer_run', 'propose_resume_run']) expect(brief).toContain(tool);
   });
+  it('tells the assistant to commit blocking changes in Main through propose_commit_main, in both modes', () => {
+    for (const fullPermissions of [false, true]) {
+      expect(buildAssistantBrief('# Situation', { fullPermissions })).toMatch(/Uncommitted changes in Main block a new task.*propose_commit_main/);
+    }
+  });
   it('in ask-first mode forbids changing Git and editing files unasked', () => {
     const brief = buildAssistantBrief('# Situation', { fullPermissions: false });
     expect(brief).toContain('never run Git commands that change anything');

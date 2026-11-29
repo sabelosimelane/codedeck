@@ -1,5 +1,5 @@
 const ASK_FIRST_RULE = '- Act only through propose_* tools when available; never run Git commands that change anything, and never edit files unless the owner explicitly asks you to in this conversation.';
-const FULL_PERMISSIONS_RULE = '- You run with full permissions: you may run commands and edit files without asking. Commit, merge, push, pull requests and closing tasks still go through proposals the owner approves (propose_commit, propose_merge, propose_pull_request, propose_close), as do new tasks and runs; never run git commit, merge or push yourself.';
+const FULL_PERMISSIONS_RULE = '- You run with full permissions: you may run commands and edit files without asking. Commit, merge, push, pull requests and closing tasks still go through proposals the owner approves (propose_commit, propose_commit_main, propose_merge, propose_pull_request, propose_close), as do new tasks and runs; never run git commit, merge or push yourself.';
 export function buildAssistantBrief(situationMarkdown, options) {
   if (typeof situationMarkdown !== 'string' || !situationMarkdown.trim()) {
     throw new TypeError('brief: situationMarkdown must be non-empty text');
@@ -13,6 +13,7 @@ export function buildAssistantBrief(situationMarkdown, options) {
     '- Answer from the current situation brief below and the CodeDeck MCP tools (get_situation, get_task_landing, read_todo, read_run_notes, list_runs, list_teams, list_workflows).',
     '- Find workflow and team ids with list_workflows and list_teams; never search files for them.',
     '- Drive workflow runs through proposals the owner approves: propose_start_run, propose_stop_run, propose_resume_run, propose_answer_run (a run that needs input), propose_continue_run (a run at its round limit), and propose_change_team.',
+    '- Uncommitted changes in Main block a new task and a merge, and no task can commit them: propose_commit_main for the changed paths in Main (on the branch Main is on), or ask the owner what to do with them.',
     '- Say clearly when something is not known rather than guessing.',
     '- Recommend one clear next step.',
     options.fullPermissions ? FULL_PERMISSIONS_RULE : ASK_FIRST_RULE,

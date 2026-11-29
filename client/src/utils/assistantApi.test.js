@@ -171,6 +171,10 @@ describe('assistant proposals API', () => {
     finishedAt: null,
   };
 
+  it('reads a commit in Main proposal', () => {
+    expect(parseProposal({ ...proposal, kind: 'commit_main', payload: { repository: 'infra', branch: 'main', paths: ['a.md'], message: 'docs' } }).kind).toBe('commit_main');
+  });
+
   it('fetches, approves, and declines proposals, preserving problem reasons and network errors', async () => {
     const page = { data: [proposal], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } };
     const done = { ...proposal, state: 'done', result: { commitsAhead: 1 }, decidedAt: '2026-11-26T10:01:00.000Z', finishedAt: '2026-11-26T10:01:01.000Z' };
