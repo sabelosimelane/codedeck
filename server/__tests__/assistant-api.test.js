@@ -33,12 +33,21 @@ function expectProblem(response, status) {
 }
 
 describe('assistant settings singleton', () => {
-  function app() {
+  function app(onFullPermissionsRevoked) {
     const db = new Database(':memory:'); settingsDbs.push(db);
     const settingsStore = createAssistantSettingsStore(db, { agentStore: { get: id => id === 'claude' ? { id, name: 'Claude', launchCommand: buildLaunchCommand({ provider: 'claude', model: '', effort: '', skipPermissions: false }).command } : null } });
-    const app = express(); app.use(createAssistantRouter({ compose: async () => situation, settingsStore }));
+    const app = express(); app.use(createAssistantRouter({ compose: async () => situation, settingsStore, ...(onFullPermissionsRevoked ? { onFullPermissionsRevoked } : {}) }));
     return app;
   }
+  it('ends running full-permission agents only when a save turns full permissions off', async () => {
+    const revoke = vi.fn(() => 1); const server = app(revoke);
+    const save = fullPermissions => request(server).put('/api/assistant/settings').send({ agentId: 'claude', effort: null, fullPermissions });
+    expect((await save(false)).status).toBe(200); expect(revoke).not.toHaveBeenCalled();
+    expect((await save(true)).status).toBe(200); expect((await save(true)).status).toBe(200); expect(revoke).not.toHaveBeenCalled();
+    expect((await save(false)).status).toBe(200); expect(revoke).toHaveBeenCalledOnce();
+    expect((await request(server).put('/api/assistant/settings').send({ agentId: 'claude', effort: 'nope', fullPermissions: false })).status).toBe(400);
+    expect(revoke).toHaveBeenCalledOnce();
+  });
   it('gets defaults and saves a valid choice idempotently', async () => {
     const server = app();
     expect((await request(server).get('/api/assistant/settings')).body).toEqual({ agentId: '', effort: null, fullPermissions: false });

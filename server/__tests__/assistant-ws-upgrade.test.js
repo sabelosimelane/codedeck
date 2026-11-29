@@ -31,6 +31,34 @@ describe('assistant WebSocket routing', () => {
       const ws = new Socket(); handler(ws, { url }); expect(ws.code).toBe(code);
     }
   });
+  it('ends every running agent that has full permissions, with a notice, and leaves the others', () => {
+    const projects = { Demo: { name: 'Demo', defaultHost: 'local', path: '/tmp' }, Other: { name: 'Other', defaultHost: 'local', path: '/tmp' } };
+    const full = { close: vi.fn(), attach: vi.fn(), sameSettings: () => false, fullPermissions: true };
+    const asking = { close: vi.fn(), attach: vi.fn(), sameSettings: () => true, fullPermissions: false };
+    const fresh = { close: vi.fn(), attach: vi.fn(), sameSettings: () => true, fullPermissions: false };
+    const bridge = vi.fn().mockReturnValueOnce(full).mockReturnValueOnce(asking).mockReturnValueOnce(fresh);
+    const revoked = { id: 8, conversationId: 'c-Demo', role: 'notice', content: 'Full permissions were turned off, so this agent was stopped. Reload the page to start it again in ask-first mode.', toolName: null, proposalId: null, createdAt: '2026-11-29T10:00:00.000Z' };
+    const append = vi.fn(() => revoked);
+    const handler = createAssistantSocketHandler({ findProject: name => projects[name] ?? null, store: { current: name => ({ id: `c-${name}`, project: name, state: 'current' }), append }, bridge });
+    const demo = new Socket(); const other = new Socket();
+    handler(demo, { url: '/ws/assistant?project=Demo' }); handler(other, { url: '/ws/assistant?project=Other' });
+    expect(handler.revokeFullPermissions()).toBe(1);
+    expect(full.close).toHaveBeenCalledOnce(); expect(asking.close).not.toHaveBeenCalled();
+    expect(append).toHaveBeenCalledWith('c-Demo', { role: 'notice', content: 'Full permissions were turned off, so this agent was stopped. Reload the page to start it again in ask-first mode.' });
+    expect(demo.sent).toContainEqual({ type: 'message', message: revoked });
+    expect(demo.readyState).toBe(3); expect(other.readyState).toBe(1);
+    // The panel that reconnects gets a new agent instead of the one that was ended.
+    handler(new Socket(), { url: '/ws/assistant?project=Demo' });
+    expect(bridge).toHaveBeenCalledTimes(3); expect(full.attach).not.toHaveBeenCalled();
+  });
+  it('ends a full-permission agent whose panel is gone without sending to its socket', () => {
+    const full = { close: vi.fn(), attach: vi.fn(), sameSettings: () => false, fullPermissions: true };
+    const append = vi.fn();
+    const handler = createAssistantSocketHandler({ findProject: () => ({ name: 'Demo', defaultHost: 'local', path: '/tmp' }), store: { current: () => ({ id: 'c', project: 'Demo', state: 'current' }), append }, bridge: () => full });
+    const ws = new Socket(); handler(ws, { url: '/ws/assistant?project=Demo' }); ws.close(); ws.sent.length = 0;
+    expect(handler.revokeFullPermissions()).toBe(1);
+    expect(full.close).toHaveBeenCalledOnce(); expect(ws.sent).toEqual([]);
+  });
   const notice = { id: 7, conversationId: 'c', role: 'notice', content: 'The assistant was opened elsewhere.', toolName: null, proposalId: null, createdAt: '2026-11-25T20:00:00.000Z' };
   const demo = () => ({ name: 'Demo', defaultHost: 'local', path: '/tmp' });
   it('a second socket for the same conversation and settings takes over the running agent', () => {

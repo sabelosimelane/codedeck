@@ -79,11 +79,13 @@ describe('ACP bridge keeps the held mode however it is changed', () => {
 describe('ACP bridge with full permissions', () => {
   const inspect = async ws => { ws.sent.length = 0; ws.receive({ type: 'prompt', text: 'inspect-config' }); await waitFor(ws, 'turn_end'); return ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text; };
   it('reports ask-first mode and fullPermissions false on ready by default', async () => {
-    const { ws, connect } = setup(); connect();
+    const { ws, connect } = setup(); const bridge = connect();
+    expect(bridge.fullPermissions).toBe(false);
     expect(await waitFor(ws, 'ready')).toMatchObject({ mode: 'default', fullPermissions: false });
   });
   it('holds Claude Code in bypassPermissions and says so on ready', async () => {
-    const { ws, connect } = setup({ args: [fixture, 'full-modes'], settings: () => ({ agentId: 'claude', effort: null, fullPermissions: true }) }); connect();
+    const { ws, connect } = setup({ args: [fixture, 'full-modes'], settings: () => ({ agentId: 'claude', effort: null, fullPermissions: true }) }); const bridge = connect();
+    expect(bridge.fullPermissions).toBe(true);
     expect(await waitFor(ws, 'ready')).toMatchObject({ mode: 'bypassPermissions', fullPermissions: true });
   });
   it('fails visibly when the agent does not offer its full-permission mode', async () => {

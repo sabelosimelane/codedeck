@@ -60,6 +60,26 @@ export function createAssistantSocketHandler({ findProject, store, proposalStore
       if (!entry.bridge) onClosed();
     } catch (error) { failStart(error); }
   };
+  const REVOKED_NOTICE = 'Full permissions were turned off, so this agent was stopped. Reload the page to start it again in ask-first mode.';
+  // Turning full permissions off must not wait for a reconnect: every agent started with them is
+  // ended now, and its panel, if still open, is told why and closed so it reconnects ask-first.
+  handler.revokeFullPermissions = () => {
+    let ended = 0;
+    for (const [projectName, entry] of [...live]) {
+      if (entry.bridge?.fullPermissions !== true) continue;
+      live.delete(projectName);
+      if (entry.ws.readyState === 1) {
+        try {
+          const notice = store.append(entry.conversationId, { role: 'notice', content: REVOKED_NOTICE });
+          entry.ws.send(JSON.stringify({ type: 'message', message: notice }));
+        } catch (error) { console.error('[assistant] revoke notice failed', error); entry.ws.send(JSON.stringify({ type: 'error', message: error.message })); }
+      }
+      entry.bridge.close();
+      entry.ws.close();
+      ended += 1;
+    }
+    return ended;
+  };
   handler.pushProposal = (projectName, proposal) => { live.get(projectName)?.bridge?.pushProposal?.(proposal); };
   handler.pushSituation = (projectName, flags) => { live.get(projectName)?.bridge?.pushSituation?.(flags); };
   return handler;

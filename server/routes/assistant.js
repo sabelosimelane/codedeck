@@ -26,11 +26,13 @@ export function createAssistantRouter({
   onProposal,
   onSituationFlags,
   settingsStore,
+  onFullPermissionsRevoked,
   teamStore,
   workflowStore,
   agentStore,
 } = {}) {
   if (typeof compose !== 'function') throw new TypeError('assistant router requires compose');
+  if (onFullPermissionsRevoked !== undefined && typeof onFullPermissionsRevoked !== 'function') throw new TypeError('assistant router onFullPermissionsRevoked must be a function');
   const assistantRunStore = {
     get(id) {
       const run = runStore?.get(id) ?? null;
@@ -71,7 +73,13 @@ export function createAssistantRouter({
     try {
       checkFields(req.query, []);
       if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw bad('body', 'Use a JSON object');
-      res.json(settingsStore.saveSettings(req.body));
+      const before = settingsStore.settings();
+      const saved = settingsStore.saveSettings(req.body);
+      if (before.fullPermissions && !saved.fullPermissions && onFullPermissionsRevoked) {
+        const ended = onFullPermissionsRevoked();
+        console.log(`[assistant] full permissions turned off; ended ${ended} running agent(s)`);
+      }
+      res.json(saved);
     } catch (error) {
       if (error?.errors) return next(Object.assign(error, { status: 400 }));
       next(error);

@@ -1461,6 +1461,7 @@ const assistantSocketHandler = createAssistantSocketHandler({
 assistantWss.on('connection', assistantSocketHandler);
 app.use(createAssistantRouter({
   settingsStore: assistantSettingsStore,
+  onFullPermissionsRevoked: () => assistantSocketHandler.revokeFullPermissions(),
   store: assistantConversationStore,
   proposalStore: assistantProposalStore,
   proposalExecutor: assistantProposalExecutor,
