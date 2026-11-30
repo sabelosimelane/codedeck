@@ -24,6 +24,7 @@ import {
   discoverIgnoredArtifacts,
   adaptLocalPropertiesContent,
   syncRepoArtifacts,
+  MAX_ARTIFACT_BYTES,
 } from '../git-sync-service.js';
 import { createProjectsRouter } from '../routes/projects.js';
 import { createProjectDeletionService } from '../project-deletion-service.js';
@@ -258,6 +259,37 @@ describe('git-sync-service', () => {
     const outcome = await syncProjectLocation({ project, host: 'local', execFile });
     expect(outcome).toMatchObject({ ok: false, status: 409, code: 'sync_blocked' });
     expect(outcome.message).toBe('Could not sync app on local: git pull failed on "main": Could not read from remote repository (/local/app).');
+  });
+
+  it('pulls a project\'s repositories at the same time, keeping their order in the results', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const execFile = vi.fn((_cmd, args, _opts, cb) => {
+      const key = args.slice(2).join(' ');
+      const answers = {
+        'rev-parse --is-inside-work-tree': 'true\n',
+        'status --porcelain': '',
+        'rev-parse --abbrev-ref HEAD': 'main\n',
+        'rev-parse HEAD': '1111\n',
+        'rev-parse --abbrev-ref --symbolic-full-name @{u}': 'origin/main\n',
+      };
+      if (key === 'pull --ff-only') {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        setTimeout(() => { inFlight -= 1; cb(null, '', ''); }, 20);
+        return;
+      }
+      cb(null, answers[key] ?? '', '');
+    });
+    const project = normalizeProject({
+      name: 'app',
+      path: '/local/app',
+      repositories: [{ name: 'api', path: '/local/api' }],
+    });
+    const outcome = await syncProjectLocation({ project, host: 'local', execFile });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.results.map(r => r.repoPath)).toEqual(['/local/app', '/local/api']);
+    expect(maxInFlight).toBe(2);
   });
 
   it('blocks with 503 host_unreachable on SSH transport failure', async () => {
@@ -584,6 +616,36 @@ describe('cross-host git-ignored local artifact discovery and sync', () => {
     ]);
   });
 
+  it('reads the files of an ignored folder at the same time, so a remote source costs no round trip per file', async () => {
+    const porcelain = ['!! frontend/', '!! .env', ''].join('\0');
+    const execFile = vi.fn((_cmd, _args, _opts, cb) => cb(null, porcelain, ''));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const names = Array.from({ length: 12 }, (_, i) => `asset-${String(i).padStart(2, '0')}.js`);
+    const fakeFs = {
+      stat: vi.fn(async (p) => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        inFlight -= 1;
+        if (p.endsWith('/frontend')) return { isDirectory: () => true, isFile: () => false, size: 0 };
+        if (p.endsWith('asset-03.js')) return { isDirectory: () => false, isFile: () => true, size: 6 * 1024 * 1024 };
+        return { isDirectory: () => false, isFile: () => true, size: 100 };
+      }),
+      readdir: vi.fn(async (p) => (p.endsWith('/frontend')
+        ? names.map(name => ({ name, isFile: () => true, isDirectory: () => false }))
+        : [])),
+    };
+
+    const artifacts = await discoverIgnoredArtifacts({ repoPath: '/srv/app', execFile, fs: fakeFs });
+
+    expect(maxInFlight).toBeGreaterThan(1);
+    expect(artifacts).toEqual([
+      '.env',
+      ...names.filter(name => name !== 'asset-03.js').map(name => `frontend/${name}`),
+    ]);
+  });
+
   it('adapts local.properties sdk.dir to the target host Android SDK path or drops unresolvable sdk.dir-only files', () => {
     expect(
       adaptLocalPropertiesContent('sdk.dir=/Users/dev/Library/Android/sdk\n', '/home/dev/Android/Sdk'),
@@ -657,5 +719,45 @@ describe('cross-host git-ignored local artifact discovery and sync', () => {
     expect(res.skipped).toEqual(['shared/local.properties']);
     expect(targetFiles.get('/remote/mobile-app/app/google-services.json').toString('utf8')).toBe('{"project_info":{}}');
     expect(targetFiles.get('/remote/mobile-app/local.properties').toString('utf8')).toBe('sdk.dir=/home/dev/Android/Sdk\n');
+  });
+
+  it('reads the size of a source file only when the target lacks it, and never copies one over the size limit', async () => {
+    const porcelain = ['!! frontend/', ''].join('\0');
+    const present = new Set(['/local/app/frontend/a.js', '/local/app/frontend/b.js']);
+    const sourceFs = {
+      stat: vi.fn(async (p) => {
+        if (p.endsWith('/frontend')) return { isDirectory: () => true, isFile: () => false, size: 0 };
+        if (p.endsWith('huge.bin')) return { isDirectory: () => false, isFile: () => true, size: MAX_ARTIFACT_BYTES + 1 };
+        return { isDirectory: () => false, isFile: () => true, size: 10 };
+      }),
+      readdir: vi.fn(async (p) => (p.endsWith('/frontend')
+        ? ['a.js', 'b.js', 'c.js', 'huge.bin'].map(name => ({ name, isFile: () => true, isDirectory: () => false }))
+        : [])),
+      readFile: vi.fn(async () => Buffer.from('x')),
+    };
+    const targetFs = {
+      access: vi.fn(async (p) => {
+        if (!present.has(p)) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }),
+      writeFile: vi.fn(async () => {}),
+    };
+
+    const res = await syncRepoArtifacts({
+      sourceRepoPath: '/srv/app',
+      sourceRunner: { kind: 'ssh', host: 'devbox', run: vi.fn() },
+      sourceExecFile: (_cmd, _args, _opts, cb) => cb(null, porcelain, ''),
+      sourceFs,
+      targetRepoPath: '/local/app',
+      targetRunner: { kind: 'local', host: 'local' },
+      targetFs,
+    });
+
+    expect(res.synced).toEqual(['frontend/c.js']);
+    expect(sourceFs.stat.mock.calls.map(([p]) => p).sort()).toEqual([
+      '/srv/app/frontend',
+      '/srv/app/frontend/c.js',
+      '/srv/app/frontend/huge.bin',
+    ]);
+    expect(sourceFs.readFile).not.toHaveBeenCalledWith('/srv/app/frontend/huge.bin');
   });
 });

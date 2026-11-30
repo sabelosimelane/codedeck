@@ -64,6 +64,9 @@ export async function discoverIgnoredArtifacts({
   execFile,
   fs: fsOverride,
   maxBytes = MAX_ARTIFACT_BYTES,
+  // false: a file found inside an ignored folder is listed without reading its
+  // size (one round trip per file on a remote host); the caller checks it.
+  checkFolderFileSizes = true,
 } = {}) {
   if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) return [];
   const exec = execFile ?? createHostExecFile(runner);
@@ -96,12 +99,18 @@ export async function discoverIgnoredArtifacts({
     } catch {
       return;
     }
-    for (const entry of entries) {
+    // Each stat on a remote source is an SSH round trip: run them together
+    // (the SSH transport caps how many reach one host at once).
+    await Promise.all(entries.map(async (entry) => {
       const childRel = `${relDir}/${entry.name}`;
-      if (isExcludedArtifactPath(childRel)) continue;
+      if (isExcludedArtifactPath(childRel)) return;
       if (entry.isDirectory?.()) {
         await walkAllowedDir(childRel);
       } else if (entry.isFile?.()) {
+        if (!checkFolderFileSizes) {
+          results.push(childRel);
+          return;
+        }
         try {
           const st = await fsApi.stat(path.posix.join(repoPath, childRel));
           if (st.isFile() && st.size <= maxBytes) {
@@ -111,23 +120,23 @@ export async function discoverIgnoredArtifacts({
           // Skip unreadable files
         }
       }
-    }
+    }));
   }
 
-  for (const rel of ignoredEntries) {
+  await Promise.all(ignoredEntries.map(async (rel) => {
     const absPath = path.posix.join(repoPath, rel);
     let st;
     try {
       st = await fsApi.stat(absPath);
     } catch {
-      continue;
+      return;
     }
     if (st.isDirectory()) {
       await walkAllowedDir(rel);
     } else if (st.isFile() && st.size <= maxBytes) {
       results.push(rel);
     }
-  }
+  }));
 
   return [...new Set(results)].sort((a, b) => a.localeCompare(b));
 }
@@ -242,6 +251,7 @@ export async function syncRepoArtifacts({
     runner: sRunner,
     execFile: sourceExecFile,
     fs: sourceFs,
+    checkFolderFileSizes: false,
   });
   if (artifacts.length === 0) return { synced: [], skipped: [] };
 
@@ -261,6 +271,15 @@ export async function syncRepoArtifacts({
       } catch {
         // Missing on target — proceed to copy
       }
+    }
+
+    // Discovery left folder files unmeasured: only one about to be copied is.
+    try {
+      const st = await sourceFs.stat(srcFull);
+      if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) continue;
+    } catch {
+      skipped.push(rel);
+      continue;
     }
 
     let rawBuf;
@@ -647,8 +666,9 @@ export async function syncProjectLocation({
     targets = list;
   }
 
-  const results = [];
-  for (const target of targets) {
+  // Each repository is pulled (and its artifacts copied) on its own, so they
+  // run together; the results keep the order of the targets.
+  const results = await Promise.all(targets.map(async (target) => {
     const res = await syncCheckout({
       host: location.host,
       repository: target.repository,
@@ -682,8 +702,8 @@ export async function syncProjectLocation({
         }
       }
     }
-    results.push(res);
-  }
+    return res;
+  }));
 
   const blocked = results.filter(r => r.status === 'blocked');
   if (blocked.length > 0) {
