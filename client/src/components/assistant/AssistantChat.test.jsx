@@ -167,6 +167,20 @@ describe('AssistantChat chat', () => {
     expect(await screen.findByText(/Phase 2/)).toBeTruthy();
     expect(screen.getByRole('textbox', { name: 'Message the assistant' }).disabled).toBe(false);
   });
+  it('shows a turn the agent started by itself after a decision as running', async () => {
+    mock.fetchSituation.mockResolvedValue(situation([]));
+    render(<AssistantChat projectName="Demo" />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    sockets[0].receive({ ...READY, conversationId: conversation.id });
+    const box = screen.getByRole('textbox', { name: 'Message the assistant' });
+    await waitFor(() => expect(box.disabled).toBe(false));
+    sockets[0].receive({ type: 'turn_start' });
+    await waitFor(() => expect(box.disabled).toBe(true));
+    sockets[0].receive({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Both pushes landed.' } } });
+    sockets[0].receive({ type: 'turn_end', messageId: 9 });
+    expect(await screen.findByText(/Both pushes landed/)).toBeTruthy();
+    await waitFor(() => expect(box.disabled).toBe(false));
+  });
   it('streams a turn, disables Send, and sends cancel from Stop', async () => {
     mock.fetchSituation.mockResolvedValue(situation([])); render(<AssistantChat projectName="Demo"  />);
     await waitFor(() => expect(sockets.length).toBe(1));

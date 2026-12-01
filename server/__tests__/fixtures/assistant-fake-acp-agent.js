@@ -44,7 +44,7 @@ lines.on('line', line => {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(text === 'inspect-config' ? { configSets } : sessionNewParams) } });
       send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
     }
-    if (text.includes('echo-prompt')) {
+    if (text.includes('echo-prompt') || text.startsWith('[CodeDeck] Proposal')) {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
       send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
     }

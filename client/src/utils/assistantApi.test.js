@@ -13,6 +13,7 @@ describe('assistant socket frames', () => {
     { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } },
     { type: 'permission_request', requestId: 90, toolCall: { toolCallId: 't', title: 'Read file' }, options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }] },
     { type: 'turn_end', messageId: null },
+    { type: 'turn_start' },
     { type: 'error', message: 'error', turnRunning: false },
     { type: 'spawn_error', message: 'missing' },
     { type: 'agent_exit', code: null, signal: 'SIGTERM', stderrTail: '' },

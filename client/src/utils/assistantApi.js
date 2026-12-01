@@ -231,6 +231,7 @@ export function parseAssistantFrame(raw) {
       requestId(frame.requestId, 'requestId'); object(frame.toolCall, 'toolCall'); text(frame.toolCall.toolCallId, 'toolCall.toolCallId'); text(frame.toolCall.title, 'toolCall.title');
       list(frame.options, 'options').forEach((option, index) => { object(option, `options[${index}]`); text(option.optionId, `options[${index}].optionId`); text(option.name, `options[${index}].name`); valid(['allow_once', 'allow_always', 'reject_once', 'reject_always'].includes(option.kind), `options[${index}].kind`); });
       break;
+    case 'turn_start': break;
     case 'turn_end': valid(frame.messageId === null || (Number.isSafeInteger(frame.messageId) && frame.messageId > 0), 'messageId'); break;
     case 'auth': valid(['authenticated', 'unauthenticated'].includes(frame.state), 'state'); valid(frame.label === null || (typeof frame.label === 'string' && frame.label.trim().length > 0), 'label'); break;
     case 'proposal': parseProposal(frame.proposal); break;

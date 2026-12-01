@@ -225,6 +225,8 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
             return;
           }
           if (frame.type === 'permission_request') { const createdAt = liveStamp(); setPermissions(previous => [...previous, { ...frame, choice: null, createdAt }]); return; }
+          // The agent carries on by itself once the owner has decided its proposals.
+          if (frame.type === 'turn_start') { streamRef.current = ''; setStream(''); setChatError(null); setStatus('running'); return; }
           if (frame.type === 'turn_end') {
             const content = streamRef.current;
             const createdAt = liveStamp();

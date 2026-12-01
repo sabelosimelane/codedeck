@@ -478,8 +478,8 @@ describe('ACP bridge with fake stdio agent', () => {
     expect(ws.readyState).toBe(3);
   });
 
-  it('prefixes newly decided proposals to the next prompt once and pushes proposal and situation frames', async () => {
-    const { db, store, ws, conversation, connect } = setup();
+  const proposalSetup = () => {
+    const { db, store, ws, conversation } = setup();
     const proposalStore = createProposalStore(db);
     const bridge = handleAssistantConnection(ws, {
       project: 'Demo',
@@ -492,40 +492,69 @@ describe('ACP bridge with fake stdio agent', () => {
       command: process.execPath,
       args: [fixture],
     });
-    await waitFor(ws, 'ready');
-
-    const p1 = proposalStore.create({
+    const propose = message => proposalStore.create({
       conversationId: conversation.id,
       project: 'Demo',
       kind: 'commit',
-      payload: { taskId: '11111111-1111-4111-8111-111111111111', message: 'wip' },
+      payload: { taskId: '11111111-1111-4111-8111-111111111111', message },
       summary: 'Commit changes',
       reason: 'Checkpoint.',
     });
+    const approve = id => { proposalStore.claimApprove(id); return proposalStore.finish(id, { state: 'done', result: { commitsAhead: 1 } }); };
+    const turnEnds = () => ws.sent.filter(frame => frame.type === 'turn_end').length;
+    const agentReplies = () => store.messages(conversation.id).data.filter(m => m.role === 'agent').map(m => m.content);
+    return { store, ws, conversation, proposalStore, bridge, propose, approve, turnEnds, agentReplies };
+  };
+  const until = async (check, ms = 2000) => {
+    const end = Date.now() + ms;
+    while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 10)); }
+  };
+
+  it('pushes proposal and situation frames', async () => {
+    const { ws, bridge, propose } = proposalSetup();
+    await waitFor(ws, 'ready');
+    const p1 = propose('wip');
     bridge.pushProposal(p1);
     expect(ws.sent).toContainEqual({ type: 'proposal', proposal: p1 });
-
-    proposalStore.claimApprove(p1.id);
-    const done = proposalStore.finish(p1.id, { state: 'done', result: { commitsAhead: 1 } });
-    bridge.pushProposal(done);
     bridge.pushSituation([{ code: 'merge_blocked', message: 'Blocked', where: {} }]);
     expect(ws.sent).toContainEqual({ type: 'situation', flags: [{ code: 'merge_blocked', message: 'Blocked', where: {} }] });
+  });
 
+  it('carries on by itself once the owner has decided every pending proposal, without waiting for a prompt', async () => {
+    const { ws, store, conversation, bridge, propose, approve, turnEnds, agentReplies } = proposalSetup();
+    await waitFor(ws, 'ready');
+    const p1 = propose('one');
+    const p2 = propose('two');
+    bridge.pushProposal(approve(p1.id));
+    // One proposal is still waiting for the owner, so the agent is not woken yet.
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(turnEnds()).toBe(0);
+
+    bridge.pushProposal(approve(p2.id));
+    await until(() => turnEnds() === 1);
+    const reply = agentReplies().at(-1);
+    expect(reply).toContain(`[CodeDeck] Proposal ${p1.id} (commit): done`);
+    expect(reply).toContain(`[CodeDeck] Proposal ${p2.id} (commit): done`);
+    // The transcript shows why the agent spoke, and no owner message was invented.
+    expect(store.messages(conversation.id).data.filter(m => m.role === 'owner')).toHaveLength(0);
+    expect(store.messages(conversation.id).data.some(m => m.role === 'notice' && m.content.includes(p2.id))).toBe(true);
+
+    // The next owner prompt does not repeat the decisions.
+    ws.receive({ type: 'prompt', text: 'echo-prompt next' });
+    await until(() => turnEnds() === 2);
+    expect(agentReplies().at(-1)).toBe('echo-prompt next');
+  });
+
+  it('carries on after the running turn when a decision arrives during it', async () => {
+    const { ws, bridge, propose, approve, turnEnds, agentReplies } = proposalSetup();
+    await waitFor(ws, 'ready');
+    const p1 = propose('one');
     ws.receive({ type: 'prompt', text: 'echo-prompt first' });
-    await waitFor(ws, 'turn_end');
-    const firstAgentReply = store.messages(conversation.id).data.filter(m => m.role === 'agent').at(-1).content;
-    expect(firstAgentReply).toContain(`[CodeDeck] Proposal ${p1.id} (commit): done`);
-    expect(firstAgentReply).toContain('echo-prompt first');
-    // Stored owner message stays clean without the system prefix.
-    expect(store.messages(conversation.id).data.filter(m => m.role === 'owner').at(-1).content).toBe('echo-prompt first');
-
-    // Second prompt does not repeat the already-reported decision.
-    ws.sent.length = 0;
-    ws.receive({ type: 'prompt', text: 'echo-prompt second' });
-    await waitFor(ws, 'turn_end');
-    const secondAgentReply = store.messages(conversation.id).data.filter(m => m.role === 'agent').at(-1).content;
-    expect(secondAgentReply).toBe('echo-prompt second');
-    expect(connect).toBeTypeOf('function');
+    bridge.pushProposal(approve(p1.id));
+    await until(() => turnEnds() === 2);
+    expect(agentReplies()[0]).toBe('echo-prompt first');
+    expect(agentReplies()[1]).toContain(`[CodeDeck] Proposal ${p1.id} (commit): done`);
+    expect(ws.sent.some(frame => frame.type === 'error')).toBe(false);
   });
 });
 

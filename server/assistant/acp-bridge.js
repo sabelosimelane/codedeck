@@ -322,6 +322,42 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       }
     } catch (error) { if (!closed) { send({ type: 'spawn_error', message: `${failurePrefix}: ${error.message}` }); shutdown(); } }
   })();
+  /** Decisions the agent has not been told about yet, as the lines it is told; each is reported once. */
+  function takeDecisionLines() {
+    if (!proposalStore || typeof proposalStore.listDecided !== 'function') return [];
+    const newlyDecided = proposalStore.listDecided(conversation.id).filter(item => !reportedDecisions.has(item.id));
+    for (const item of newlyDecided) reportedDecisions.add(item.id);
+    return newlyDecided.map(item => `[CodeDeck] Proposal ${item.id} (${item.kind}): ${item.state} — ${describeProposalDecision(item)}`);
+  }
+  function runTurn(text) {
+    let promptText = text;
+    if (firstPromptBrief !== null) { promptText = `${firstPromptBrief}\n\n${promptText}`; firstPromptBrief = null; }
+    activeTurn = true; turnText = ''; toolCalls.clear();
+    request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }).then(result => {
+      if (typeof result?.stopReason !== 'string') throw new Error('ACP turn ended without stopReason');
+      flushTools();
+      const saved = turnText ? store.append(conversation.id, { role: 'agent', content: turnText }) : null;
+      activeTurn = false; turnText = ''; permissionRequests.clear();
+      send({ type: 'turn_end', messageId: saved?.id ?? null });
+      continueAfterDecisions();
+    }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); });
+  }
+  /**
+   * Once the owner has decided every pending proposal of this conversation, the agent is told the
+   * outcome and carries on without waiting for the owner to prompt it. A running turn finishes
+   * first; a proposal still pending keeps the agent waiting for the owner's other decisions.
+   */
+  function continueAfterDecisions() {
+    if (closed || !sessionId || !modeReady || activeTurn) return;
+    if (!proposalStore || typeof proposalStore.countPending !== 'function') return;
+    if (proposalStore.countPending(conversation.id) > 0) return;
+    const lines = takeDecisionLines();
+    if (!lines.length) return;
+    const notice = store.append(conversation.id, { role: 'notice', content: lines.join('\n') });
+    send({ type: 'message', message: notice });
+    send({ type: 'turn_start' });
+    runTurn(`${lines.join('\n')}\n\nThe owner has decided every pending proposal. Carry on with what they asked; if nothing is left, say so in one line.`);
+  }
   function onBrowserFrame(raw) {
     if (closed) return;
     let frame; try { frame = JSON.parse(raw.toString()); } catch { send({ type: 'error', message: 'Invalid JSON message.' }); return; }
@@ -334,24 +370,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       if (typeof frame.text !== 'string' || frame.text.length < 1 || frame.text.length > 20000) { send({ type: 'error', message: 'Prompt text must be 1–20000 characters.' }); return; }
       let saved; try { saved = store.append(conversation.id, { role: 'owner', content: frame.text }); } catch (error) { send({ type: 'error', message: error.message }); return; }
       send({ type: 'message', message: saved });
-      let promptText = frame.text;
-      if (firstPromptBrief !== null) { promptText = `${firstPromptBrief}\n\n${promptText}`; firstPromptBrief = null; }
-      if (proposalStore && typeof proposalStore.listDecided === 'function') {
-        const newlyDecided = proposalStore.listDecided(conversation.id).filter(item => !reportedDecisions.has(item.id));
-        if (newlyDecided.length) {
-          const lines = newlyDecided.map(item => `[CodeDeck] Proposal ${item.id} (${item.kind}): ${item.state} — ${describeProposalDecision(item)}`);
-          for (const item of newlyDecided) reportedDecisions.add(item.id);
-          promptText = `${lines.join('\n')}\n\n${frame.text}`;
-        }
-      }
-      activeTurn = true; turnText = ''; toolCalls.clear();
-      request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }).then(result => {
-        if (typeof result?.stopReason !== 'string') throw new Error('ACP turn ended without stopReason');
-        flushTools();
-        const saved = turnText ? store.append(conversation.id, { role: 'agent', content: turnText }) : null;
-        activeTurn = false; turnText = ''; permissionRequests.clear();
-        send({ type: 'turn_end', messageId: saved?.id ?? null });
-      }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); });
+      const decisions = takeDecisionLines();
+      runTurn(decisions.length ? `${decisions.join('\n')}\n\n${frame.text}` : frame.text);
     } else if (frame.type === 'cancel') {
       if (!activeTurn) { send(errorFrame('No turn is running.')); return; }
       write({ method: 'session/cancel', params: { sessionId } });
@@ -391,7 +411,11 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     sameSettings,
     fullPermissions: selected.fullPermissions,
     close: shutdown,
-    pushProposal: proposal => { if (!closed) send({ type: 'proposal', proposal }); },
+    pushProposal: proposal => {
+      if (closed) return;
+      send({ type: 'proposal', proposal });
+      if (proposal?.conversationId === conversation.id && proposal.state !== 'pending' && proposal.state !== 'approved') continueAfterDecisions();
+    },
     pushSituation: flags => { if (!closed) send({ type: 'situation', flags }); },
   };
 }
