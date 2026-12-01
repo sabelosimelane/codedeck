@@ -127,7 +127,7 @@ A project that lists no other repository works exactly as before.
 
 ## Project Assistant
 
-The **Project Assistant** is a panel on the right of the workspace for the project on screen. Open it with the assistant button in the top bar or <kbd>⌘/Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>L</kbd>; the open state is remembered in the browser.
+The **Project Assistant** is a panel on the right of the workspace for the project on screen. Open it with the assistant button in the top bar or <kbd>⌘/Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>L</kbd>. It opens for the project on screen only: switching to a project you have not opened it for shows no panel, and switching back shows it again. Which projects it is open for is remembered in the browser.
 
 **Agent.** Settings → General → Project Assistant chooses one of your saved agents (Settings → Agents) and an effort, as Session naming does; the agent's own model is used. It applies when the panel next connects. Claude Code, Codex, Antigravity, Muse and OpenCode agents can be chosen; Cursor has no Agent Client Protocol server and an agent with a custom command cannot be run this way, so both are listed with the reason. Each agent is held in a mode where it asks before acting (Claude Code and Antigravity `default`, Codex `read-only`, Muse `promptUnmatched`); OpenCode has no such mode and is held in its read-only `plan` mode. Muse takes no effort over ACP. A model, effort or mode the agent does not offer stops the session with an error that lists what it offers.
 

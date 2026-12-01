@@ -464,11 +464,80 @@ describe('App polling', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
     fireEvent.click(screen.getByRole('button', { name: 'Toggle project assistant' }));
     expect(screen.getByRole('complementary', { name: 'Project assistant' }).textContent).toContain('Gamma');
-    expect(localStorage.getItem('codedeck-assistant-open')).toBe('true');
+    expect(JSON.parse(localStorage.getItem('codedeck-assistant-open-projects'))).toEqual(['Gamma']);
     fireEvent.keyDown(window, { key: 'L', metaKey: true, shiftKey: true });
     expect(screen.queryByRole('complementary', { name: 'Project assistant' })).toBeNull();
-    expect(localStorage.getItem('codedeck-assistant-open')).toBe('false');
+    expect(JSON.parse(localStorage.getItem('codedeck-assistant-open-projects'))).toEqual([]);
     fireEvent.keyDown(window, { key: 'l', ctrlKey: true, shiftKey: true });
     expect(screen.getByRole('complementary', { name: 'Project assistant' })).toBeTruthy();
+  });
+
+  describe('assistant panel per project', () => {
+    const twoProjects = () => {
+      global.fetch = vi.fn(url => {
+        if (url === '/api/projects') return okJson([
+          { name: 'Alpha', path: '/tmp/alpha', repositories: [] },
+          { name: 'Beta', path: '/tmp/beta', repositories: [] },
+        ]);
+        if (url === '/api/sessions') return okJson([]);
+        if (url === SYSTEM_RESOURCES_URL) return mockSystemResources();
+        if (String(url).startsWith('/api/tasks')) return okJson({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
+        return okJson([]);
+      });
+    };
+    const panel = () => screen.queryByRole('complementary', { name: 'Project assistant' });
+    const renderApp = async () => {
+      render(<App />);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    };
+
+    it('stays closed on a project it was not opened for and comes back on the one it was', async () => {
+      twoProjects();
+      await renderApp();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle project assistant' }));
+      expect(panel().textContent).toContain('Alpha');
+      fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
+      expect(panel()).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      expect(panel().textContent).toContain('Alpha');
+    });
+
+    it('closing it on one project leaves it open on another', async () => {
+      twoProjects();
+      await renderApp();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle project assistant' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Toggle project assistant' }));
+      expect(panel().textContent).toContain('Beta');
+      fireEvent.click(screen.getByRole('button', { name: 'Close assistant' }));
+      expect(panel()).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      expect(panel().textContent).toContain('Alpha');
+    });
+
+    it('restores the projects it was open for and drops the old global flag', async () => {
+      localStorage.setItem('codedeck-assistant-open-projects', JSON.stringify(['Alpha']));
+      localStorage.setItem('codedeck-assistant-open', 'true');
+      twoProjects();
+      await renderApp();
+      expect(localStorage.getItem('codedeck-assistant-open')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Beta' }));
+      expect(panel()).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      expect(panel().textContent).toContain('Alpha');
+    });
+
+    it('warns and opens nowhere when the stored list is not a list of project names', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      localStorage.setItem('codedeck-assistant-open-projects', JSON.stringify({ Alpha: true }));
+      twoProjects();
+      await renderApp();
+      fireEvent.click(screen.getByRole('button', { name: 'Alpha' }));
+      expect(panel()).toBeNull();
+      expect(warn.mock.calls.some(call => String(call[0]).includes('codedeck-assistant-open-projects'))).toBe(true);
+      warn.mockRestore();
+    });
   });
 });

@@ -37,6 +37,7 @@ import {
 
 const DEFAULT_FAVICON_HREF = '/favicon.svg';
 const SYSTEM_RESOURCES_POLL_INTERVAL_MS = 30000;
+const ASSISTANT_OPEN_PROJECTS_KEY = 'codedeck-assistant-open-projects';
 
 function updateResourceFavicon(isAlerting) {
   const icon = document.querySelector("link[rel~='icon']") || document.createElement('link');
@@ -76,14 +77,40 @@ function AppContent() {
   const [fileBrowserProject, setFileBrowserProject] = useState(null);
   const [showProjectSwitcher, setShowProjectSwitcher] = useState(false);
   const [showShortcutsOverlay, setShowShortcutsOverlay] = useState(false);
-  const [assistantOpen, setAssistantOpen] = useState(() => {
-    try { return localStorage.getItem('codedeck-assistant-open') === 'true'; }
-    catch (error) { console.warn('Could not read assistant panel preference', error); return false; }
+  // The assistant panel is open per project: opening it for one project never opens it for another.
+  const [assistantOpenProjects, setAssistantOpenProjects] = useState(() => {
+    try {
+      localStorage.removeItem('codedeck-assistant-open');
+      const stored = localStorage.getItem(ASSISTANT_OPEN_PROJECTS_KEY);
+      if (stored === null) return new Set();
+      const names = JSON.parse(stored);
+      if (!Array.isArray(names) || !names.every(name => typeof name === 'string' && name.length > 0)) {
+        console.warn(`Ignoring ${ASSISTANT_OPEN_PROJECTS_KEY}: expected an array of project names`);
+        return new Set();
+      }
+      return new Set(names);
+    } catch (error) {
+      console.warn(`Could not read ${ASSISTANT_OPEN_PROJECTS_KEY}`, error);
+      return new Set();
+    }
   });
   useEffect(() => {
-    try { localStorage.setItem('codedeck-assistant-open', String(assistantOpen)); }
-    catch (error) { console.warn('Could not save assistant panel preference', error); }
-  }, [assistantOpen]);
+    try { localStorage.setItem(ASSISTANT_OPEN_PROJECTS_KEY, JSON.stringify([...assistantOpenProjects])); }
+    catch (error) { console.warn(`Could not save ${ASSISTANT_OPEN_PROJECTS_KEY}`, error); }
+  }, [assistantOpenProjects]);
+  const setAssistantOpenFor = (projectName, open) => setAssistantOpenProjects(current => {
+    if (current.has(projectName) === open) return current;
+    const next = new Set(current);
+    if (open) next.add(projectName); else next.delete(projectName);
+    return next;
+  });
+  const toggleAssistantFor = (projectName) => setAssistantOpenProjects(current => {
+    const next = new Set(current);
+    if (next.has(projectName)) next.delete(projectName); else next.add(projectName);
+    return next;
+  });
+  const activeProjectName = activeProject?.name ?? null;
+  const assistantOpen = activeProjectName !== null && assistantOpenProjects.has(activeProjectName);
   const [showSessionSearch, setShowSessionSearch] = useState(false);
   const [sessionSearchHost, setSessionSearchHost] = useState(null);
   const [showRunWorkflow, setShowRunWorkflow] = useState(false);
@@ -274,7 +301,7 @@ function AppContent() {
       // Cmd/Ctrl + Shift + L: Toggle project assistant
       if (key === 'l' && isCmdOrCtrl && event.shiftKey && !event.altKey) {
         event.preventDefault();
-        setAssistantOpen(prev => !prev);
+        if (activeProjectName) toggleAssistantFor(activeProjectName);
         return;
       }
 
@@ -288,7 +315,7 @@ function AppContent() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [dashboardOpen]);
+  }, [dashboardOpen, activeProjectName]);
 
   useEffect(() => {
     setAdoptedSessionIds(new Set());
@@ -456,6 +483,7 @@ function AppContent() {
         return;
       }
       if (activeProject?.name === name) setActiveProject(null);
+      setAssistantOpenFor(name, false);
       showToast({ type: 'success', message: `Project "${name}" removed` });
       await fetchProjects();
     } catch {
@@ -520,7 +548,7 @@ function AppContent() {
       <nav className="codedeck-navigation" aria-label="Main navigation">
         <a href="#workspace" aria-current={!dashboardOpen ? 'page' : undefined}>Workspace</a>
         <a href="#improvements" aria-current={dashboardOpen ? 'page' : undefined}>Improvements</a>
-        {activeProject && <button type="button" aria-label="Toggle project assistant" aria-pressed={assistantOpen} onClick={() => setAssistantOpen(value => !value)}>Assistant</button>}
+        {activeProject && <button type="button" aria-label="Toggle project assistant" aria-pressed={assistantOpen} onClick={() => toggleAssistantFor(activeProject.name)}>Assistant</button>}
       </nav>
       {dashboardOpen && <Improvements workflows={dashboardWorkflows} projects={projects} />}
       <div style={{ display: dashboardOpen ? 'none' : 'flex', flex: 1, minHeight: 0 }}>
@@ -656,7 +684,7 @@ function AppContent() {
           </div>
         )}
       </div>
-      {activeProject && assistantOpen && <AssistantPanel projectName={activeProject.name} onClose={() => setAssistantOpen(false)} />}
+      {activeProject && assistantOpen && <AssistantPanel projectName={activeProject.name} onClose={() => setAssistantOpenFor(activeProject.name, false)} />}
       {fileBrowserProject && (
         <FileBrowserPanel
           project={fileBrowserProject}
