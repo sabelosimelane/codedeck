@@ -23,6 +23,17 @@ open http://localhost:43000
 
 The Vite dev server on `:43000` proxies `/api/*` and `/ws/*` to Express on `:43001`.
 
+### Pre-push check for private names
+
+`.githooks/pre-push` refuses a push whose commits name a host, internal branch, person or account you list as private: in an added line, a file path or a commit message. Turn it on once per clone and give it your list, one name per line (an empty file means there are none). The list sits inside `.git`, so it is never committed.
+
+```bash
+git config core.hooksPath .githooks
+touch "$(git rev-parse --git-common-dir)/private-names"
+```
+
+Until the list exists, every push is refused and says so.
+
 ## Running Tests
 
 ```bash

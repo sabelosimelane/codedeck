@@ -33,6 +33,7 @@ For detailed patterns and code examples, read these when relevant:
 - ALWAYS handle fetch errors — every `fetch()` needs try/catch and `res.ok` check
 - ALWAYS start the backend via `./server.sh start` — never run `node server/index.js` directly (blocks terminal)
 - ALWAYS run Vitest with `--maxWorkers=1` to avoid OOM
+- NEVER put real data in tests, fixtures, examples or docs — invent every host, branch, repository, path, person and account name (`ops`, `feature/fix`, `/srv/app`), even when the real one is what you are debugging. The pre-push hook (`.githooks/pre-push`) refuses names listed in `.git/private-names`, but it only knows the names on that list
 - Server routes live in `server/index.js`, WebSocket handler extracted to `server/ws-handler.js`. If route handlers grow past ~400 lines, extract into `server/routes/`.
 
 ## References

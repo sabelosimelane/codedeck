@@ -1,0 +1,3 @@
+#!/bin/sh
+# Refuses a push that carries a name listed in <git common dir>/private-names (scripts/private-names.mjs).
+exec node "$(dirname "$0")/../scripts/private-names.mjs" "$@"
