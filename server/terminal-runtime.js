@@ -12,7 +12,7 @@ import { promisify } from 'util';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { isAbsolute } from 'node:path';
-import { buildShellEnv } from './shell-env.js';
+import { buildShellEnv, isClaudeHostEnvironmentKey, stripClaudeHostEnvironment } from './shell-env.js';
 import { isTransportFailure, STATUS_POLL_TIMEOUT_MS } from './command-runner.js';
 import { collectSessionProcessIds, parsePaneProcesses, parseProcessSnapshot } from './session-processes.js';
 import {
@@ -178,13 +178,35 @@ function createLocalTmuxSession(tmuxName, { cwd, cols, rows }) {
       throw err;
     }
   }
+  // A tmux server started by a backend that ran inside a Claude Code session holds that
+  // session's variables in its global environment, and every new shell inherits them.
+  try {
+    clearClaudeHostTmuxEnvironment();
+  } catch (err) {
+    if (!isTmuxMissingServerError(err)) {
+      throw err;
+    }
+  }
   execFileSync('tmux', [
     'new-session', '-d',
     '-s', tmuxName,
     '-c', cwd,
     '-x', String(cols),
     '-y', String(rows),
-  ], { stdio: 'pipe' });
+  ], { stdio: 'pipe', env: stripClaudeHostEnvironment({ ...process.env }) });
+}
+
+function clearClaudeHostTmuxEnvironment() {
+  const listing = String(execFileSync('tmux', ['show-environment', '-g'], { stdio: 'pipe' }) ?? '');
+  for (const line of listing.split('\n')) {
+    // `-NAME` marks a variable already removed; only `NAME=value` lines are set.
+    const eq = line.indexOf('=');
+    if (line.startsWith('-') || eq <= 0) continue;
+    const key = line.slice(0, eq);
+    if (isClaudeHostEnvironmentKey(key)) {
+      execFileSync('tmux', ['set-environment', '-g', '-u', key], { stdio: 'pipe' });
+    }
+  }
 }
 
 function getCommandErrorText(err) {

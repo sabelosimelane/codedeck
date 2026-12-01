@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { label, sourceLabel, prompt, validateRecord } from './index.js';
+import { label, sourceLabel, prompt, validateRecord, isWorkflowStepPrompt } from './index.js';
 export function createAgyReader({ home, fs, Database }) {
   const file = path.join(home, '.gemini/antigravity-cli/conversation_summaries.db');
   const history = path.join(home, '.gemini/antigravity-cli/history.jsonl');
@@ -16,13 +16,14 @@ export function createAgyReader({ home, fs, Database }) {
         if (!row.conversationId || row.type === 'slash_command' || !label(row.display)) continue;
         if (!Number.isSafeInteger(row.timestamp)) throw new Error(`${history}:${i + 1}: invalid timestamp`);
         const prior = prompts.get(row.conversationId);
-        if (!prior || row.timestamp < prior.timestamp) prompts.set(row.conversationId, { timestamp: row.timestamp, text: prompt(row.display) });
+        if (!prior || row.timestamp < prior.timestamp) prompts.set(row.conversationId, { timestamp: row.timestamp, text: prompt(row.display), step: isWorkflowStepPrompt(row.display) });
       }
     }
     const db = new Database(file, { readonly: true, fileMustExist: true });
     try {
       const rows = db.prepare('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries WHERE nesting_depth = 0').all();
       return { available: true, records: rows.flatMap((row, i) => {
+        if (prompts.get(row.conversation_id)?.step === true) return [];
         const title = sourceLabel(row.title, `${file}:conversation_summaries:${i}`, 'title'); const firstPrompt = prompts.get(row.conversation_id)?.text ?? null;
         if (!title && !firstPrompt) return [];
         if (row.workspace_uris === '') return [];

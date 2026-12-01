@@ -23,6 +23,7 @@ function setup({
   start = async (projectName) => ({ id: `${projectName}-1` }),
   submit = async () => {},
   materialize = async () => ({ synced: true }),
+  taskWorktrees = [],
 } = {}) {
   const history = {
     search: (cwds) => ({
@@ -49,6 +50,7 @@ function setup({
   const app = express();
   app.use(createAgentSessionsRouter({
     loadProjects: () => projects,
+    loadTaskWorktrees: () => taskWorktrees,
     history,
     remoteHistory,
     materializeSession: materialize,
@@ -226,6 +228,61 @@ describe('agent sessions API (cross-host)', () => {
   });
 });
 
+describe('agent sessions API: task worktrees', () => {
+  const openTree = '/worktrees/fix-picker/one';
+  const mergedTree = '/worktrees/approve-lines/one';
+  const taskWorktrees = [
+    { project: 'Demo', worktreePath: openTree, open: true },
+    { project: 'Demo', worktreePath: mergedTree, open: false },
+  ];
+  const localRecords = [
+    { cli: 'claude', conversationId: id, title: 'Main chat', firstPrompt: null, cwd: '/one', updatedAt: 100 },
+    { cli: 'claude', conversationId: id2, title: 'Open task chat', firstPrompt: null, cwd: openTree, updatedAt: 300 },
+    { cli: 'claude', conversationId: '33333333-3333-4333-8333-333333333333', title: 'Merged task chat', firstPrompt: null, cwd: mergedTree, updatedAt: 200 },
+  ];
+
+  it("lists the sessions of a project's tasks, open and finished, under the project", async () => {
+    const { serverPromise } = setup({ taskWorktrees, localRecords });
+    const res = await request(await serverPromise).get(base).query({ project: 'Demo' });
+    expect(res.status).toBe(200);
+    expect(res.body.data.map(r => [r.title, r.project, r.cwd])).toEqual([
+      ['Open task chat', 'Demo', openTree],
+      ['Merged task chat', 'Demo', mergedTree],
+      ['Main chat', 'Demo', '/one'],
+    ]);
+  });
+
+  it("resumes an open task's session in that task's worktree, copying nothing", async () => {
+    const start = vi.fn(async (projectName) => ({ id: `${projectName}-1` }));
+    const materialize = vi.fn(async () => ({ synced: true }));
+    const { serverPromise } = setup({ taskWorktrees, localRecords, start, materialize });
+    const res = await request(await serverPromise).post(base + '/resume').send({ cli: 'claude', conversationId: id2, project: 'Demo' });
+    expect(res.status).toBe(201);
+    expect(start).toHaveBeenCalledWith('Demo', { host: 'local', cwd: openTree });
+    expect(materialize).not.toHaveBeenCalled();
+  });
+
+  it("resumes a finished task's session in the project's folder, copying it there", async () => {
+    const start = vi.fn(async (projectName) => ({ id: `${projectName}-1` }));
+    const materialize = vi.fn(async () => ({ synced: true }));
+    const { serverPromise } = setup({ taskWorktrees, localRecords, start, materialize });
+    const res = await request(await serverPromise).post(base + '/resume').send({ cli: 'claude', conversationId: '33333333-3333-4333-8333-333333333333', project: 'Demo' });
+    expect(res.status).toBe(201);
+    expect(materialize).toHaveBeenCalledWith(expect.objectContaining({ sourceHost: 'local', sourceCwd: mergedTree, targetHost: 'local', targetCwd: '/one' }));
+    expect(start).toHaveBeenCalledWith('Demo', { host: 'local' });
+  });
+
+  it('fails loudly on a task worktree entry without an absolute path', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { serverPromise } = setup({ taskWorktrees: [{ project: 'Demo', worktreePath: 'relative', open: true }] });
+      const res = await request(await serverPromise).get(base).query({ project: 'Demo' });
+      expect(res.status).toBe(500);
+      expect(warn.mock.calls.flat().join(' ')).toContain('worktreePath');
+    } finally { warn.mockRestore(); }
+  });
+});
+
 describe('agent sessions API fault logging', () => {
   it('logs the cause of a server fault beside its trace id without exposing it to the caller', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -233,6 +290,7 @@ describe('agent sessions API fault logging', () => {
       const app = express();
       app.use(createAgentSessionsRouter({
         loadProjects: () => [{ name: 'Demo', path: '/one', host: 'local' }],
+        loadTaskWorktrees: () => [],
         history: { search: () => { throw new Error('/store/x.jsonl:2: invalid JSON'); } },
         startSession: async () => ({ id: 'Demo-1' }),
         submitCommand: async () => {},

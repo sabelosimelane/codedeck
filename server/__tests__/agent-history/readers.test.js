@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { createAgentHistory } from '../../agent-history/index.js';
+import { buildPrompt } from '../../terminal-workflow.js';
 const roots = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 function home() { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-history-')); roots.push(dir); return dir; }
@@ -21,6 +22,24 @@ describe('CLI readers', () => {
     write(path.join(dir, '33333333-3333-4333-8333-333333333333.jsonl'), JSON.stringify(row({ isSidechain: true })));
     const records = make(root).claude.list([cwd]).records;
     expect(records).toHaveLength(1); expect(records[0]).toMatchObject({ title: 'Custom title', firstPrompt: 'First typed prompt' });
+  });
+  it('Claude lists an interactive session tagged claude-desktop, as written by a CLI started under a Claude desktop session', () => {
+    const root = home(); const dir = path.join(root, '.claude/projects/-repo-demo');
+    write(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd, entrypoint: 'claude-desktop', isSidechain: false, promptSource: 'typed', timestamp: '2026-01-01T00:00:00Z', message: { content: 'Fix the picker' } }));
+    expect(make(root).claude.list([cwd]).records).toMatchObject([{ conversationId: id, firstPrompt: 'Fix the picker' }]);
+  });
+  it('Claude leaves out a workflow step session, whose first prompt carries the CodeDeck workflow instruction', () => {
+    const root = home(); const dir = path.join(root, '.claude/projects/-repo-demo');
+    const text = buildPrompt('Read the agreed checks in the Clarify note.', 'step-1');
+    write(path.join(dir, `${id}.jsonl`), JSON.stringify({ type: 'user', sessionId: id, cwd, entrypoint: 'cli', promptSource: 'typed', timestamp: '2026-01-01T00:00:00Z', message: { content: `<pasted_content id="ab12">\n${text}\n</pasted_content id="ab12">` } }));
+    expect(make(root).claude.list([cwd]).records).toEqual([]);
+  });
+  it('Codex leaves out a workflow step thread', () => {
+    const root = home(); const file = path.join(root, '.codex/state_5.sqlite'); fs.mkdirSync(path.dirname(file), { recursive: true }); const db = new Database(file);
+    db.exec('CREATE TABLE threads (id TEXT, cwd TEXT, name TEXT, first_user_message TEXT, updated_at_ms INTEGER, recency_at_ms INTEGER, source TEXT, archived INTEGER)');
+    db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, cwd, null, buildPrompt('Build phase 1.', 'step-1'), 1, 1, 'cli', 0);
+    db.close();
+    expect(make(root).codex.list([cwd]).records).toEqual([]);
   });
   it('Codex includes interactive cli and vscode sources, orders by recency_at_ms, excludes archived, exec and subagent sources', () => {
     const root = home(); const file = path.join(root, '.codex/state_5.sqlite'); fs.mkdirSync(path.dirname(file), { recursive: true }); const db = new Database(file);
@@ -62,6 +81,25 @@ describe('reader field guards', () => {
     db.exec('CREATE TABLE threads (id TEXT, cwd TEXT, name, first_user_message TEXT, updated_at_ms INTEGER, recency_at_ms INTEGER, source TEXT, archived INTEGER)');
     db.prepare('INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, cwd, 42, 'Prompt', 123, 123, 'cli', 0); db.close();
     expect(() => make(root).codex.list([cwd])).toThrow(/name/);
+  });
+  it('Cursor leaves out a workflow step chat', () => {
+    const root = home(); const group = path.join(root, '.cursor/chats/hash');
+    write(path.join(group, id, 'meta.json'), JSON.stringify({ cwd, updatedAtMs: 123, hasConversation: true, title: 'Test Run Instructions' }));
+    write(path.join(root, `.cursor/projects/repo-demo/agent-transcripts/${id}/${id}.jsonl`), JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: `<user_query>${buildPrompt('Run the tests.', 'step-1')}</user_query>` }] } }));
+    expect(make(root).cursor.list([cwd]).records).toEqual([]);
+  });
+  it('Cursor reads the transcript from the folder Cursor names with runs of dashes collapsed', () => {
+    const root = home(); const dashed = '/repo/send--630a1670/backend';
+    write(path.join(root, '.cursor/chats/hash', id, 'meta.json'), JSON.stringify({ cwd: dashed, updatedAtMs: 123, hasConversation: true, title: 'Step' }));
+    write(path.join(root, `.cursor/projects/repo-send-630a1670-backend/agent-transcripts/${id}/${id}.jsonl`), JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>Actual prompt</user_query>' }] } }));
+    expect(make(root).cursor.list([dashed]).records).toMatchObject([{ firstPrompt: 'Actual prompt' }]);
+  });
+  it('Agy leaves out a workflow step conversation', () => {
+    const root = home(); const file = path.join(root, '.gemini/antigravity-cli/conversation_summaries.db'); fs.mkdirSync(path.dirname(file), { recursive: true }); const db = new Database(file);
+    db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT, workspace_uris TEXT, last_modified_time TEXT, nesting_depth INTEGER)');
+    db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)').run(id, 'Run Tests And Verify Changes', '["file:///repo/demo"]', '2026-01-01 00:00:00+00:00', 0); db.close();
+    write(path.join(root, '.gemini/antigravity-cli/history.jsonl'), JSON.stringify({ conversationId: id, display: buildPrompt('Run the tests.', 'step-1'), timestamp: 1 }));
+    expect(make(root).agy.list([cwd]).records).toEqual([]);
   });
   it('Cursor rejects a numeric title on a matching meta record', () => {
     const root = home(); write(path.join(root, `.cursor/chats/hash/${id}/meta.json`), JSON.stringify({ cwd, title: 42, hasConversation: true, updatedAtMs: 123 }));

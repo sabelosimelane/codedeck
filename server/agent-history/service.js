@@ -71,15 +71,43 @@ function groupLocationsByHost(projects) {
   return byHost;
 }
 
+// Every worktree of a task, open or finished, with the project it belongs to. Tasks are local.
+function readTaskWorktrees(loadTaskWorktrees) {
+  const entries = loadTaskWorktrees();
+  if (!Array.isArray(entries)) throw new Error('Task worktrees: expected a list');
+  return entries.map((entry, i) => {
+    if (!entry || typeof entry !== 'object') throw new Error(`Task worktree ${i}: expected an object`);
+    if (typeof entry.project !== 'string' || !entry.project.trim()) throw new Error(`Task worktree ${i}: project must be a nonempty string`);
+    if (typeof entry.worktreePath !== 'string' || !path.isAbsolute(entry.worktreePath)) throw new Error(`Task worktree ${i} of ${entry.project}: worktreePath must be an absolute path`);
+    if (typeof entry.open !== 'boolean') throw new Error(`Task worktree ${i} of ${entry.project}: open must be a boolean`);
+    return entry;
+  });
+}
+
+function addTaskWorktrees(byHost, projects, taskWorktrees) {
+  const names = new Set(projects.map(project => project.name));
+  for (const entry of taskWorktrees) {
+    if (!names.has(entry.project)) continue;
+    let pathMap = byHost.get(LOCAL_HOST);
+    if (!pathMap) {
+      pathMap = new Map();
+      byHost.set(LOCAL_HOST, pathMap);
+    }
+    if (!pathMap.has(entry.worktreePath)) pathMap.set(entry.worktreePath, entry.project);
+  }
+  return byHost;
+}
+
 export function createAgentSessionsService({
   loadProjects,
+  loadTaskWorktrees,
   history,
   remoteHistory = null,
   materializeSession = null,
   startSession,
   submitCommand,
 }) {
-  for (const [name, value] of Object.entries({ loadProjects, startSession, submitCommand })) {
+  for (const [name, value] of Object.entries({ loadProjects, loadTaskWorktrees, startSession, submitCommand })) {
     if (typeof value !== 'function') throw new Error(`Agent sessions requires ${name}`);
   }
   if (typeof history?.search !== 'function') throw new Error('Agent sessions requires history.search');
@@ -135,7 +163,7 @@ export function createAgentSessionsService({
       const query = validateGet(rawQuery);
       const projects = normalizeProjects(loadProjects());
       const selected = query.project ? [projectFor(projects, query.project)] : projects;
-      const byHost = groupLocationsByHost(selected);
+      const byHost = addTaskWorktrees(groupLocationsByHost(selected), selected, readTaskWorktrees(loadTaskWorktrees));
       const hostResults = await collectAcrossHosts(byHost, { refresh: query.refresh });
 
       if (query.project && hostResults.length > 0 && hostResults.every(h => !h.available)) {
@@ -160,7 +188,8 @@ export function createAgentSessionsService({
       inFlight.add(key);
 
       try {
-        const byHost = groupLocationsByHost([project]);
+        const taskWorktrees = readTaskWorktrees(loadTaskWorktrees);
+        const byHost = addTaskWorktrees(groupLocationsByHost([project]), [project], taskWorktrees);
         const hostResults = await collectAcrossHosts(byHost);
         const merged = mergeMultiHostHistory(hostResults, { cli: body.cli, size: Number.MAX_SAFE_INTEGER });
         const match = merged.data.find(r => r.cli === body.cli && r.conversationId === body.conversationId);
@@ -174,8 +203,11 @@ export function createAgentSessionsService({
         const sourceHost = match.host ?? LOCAL_HOST;
         const sourceCwd = match.cwd;
         let synced = false;
+        // A session of a task that is still open resumes in that task's worktree; one whose
+        // worktree is gone is copied to the project's folder like any other.
+        const openTask = sourceHost === LOCAL_HOST && taskWorktrees.some(entry => entry.project === project.name && entry.open && entry.worktreePath === sourceCwd);
 
-        if (sourceHost !== targetHost || sourceCwd !== targetLocation.path) {
+        if (!openTask && (sourceHost !== targetHost || sourceCwd !== targetLocation.path)) {
           if (typeof materializeSession !== 'function') {
             throw new SessionError(`Cross-host session sync from ${sourceHost} to ${targetHost} is not configured`, 501);
           }
@@ -192,15 +224,16 @@ export function createAgentSessionsService({
         }
 
         const command = buildResumeCommand(body.cli, body.conversationId);
-        const session = await startSession(project.name, { host: targetHost });
+        const sessionHost = openTask ? LOCAL_HOST : targetHost;
+        const session = await startSession(project.name, openTask ? { host: sessionHost, cwd: sourceCwd } : { host: sessionHost });
         if (typeof session?.id !== 'string' || !session.id.startsWith(`${project.name}-`)) {
           throw new Error('Session starter returned invalid id');
         }
-        await submitCommand(session.id, command, { host: targetHost });
+        await submitCommand(session.id, command, { host: sessionHost });
         return {
           sessionId: session.id,
           project: project.name,
-          host: targetHost,
+          host: sessionHost,
           cli: body.cli,
           conversationId: body.conversationId,
           synced,

@@ -1,6 +1,6 @@
 import path from 'node:path';
-import { sourceLabel, prompt, validateRecord, UUID } from './index.js';
-function firstPrompt(fs, file) {
+import { sourceLabel, prompt, validateRecord, UUID, isWorkflowStepPrompt } from './index.js';
+function firstQuery(fs, file) {
   if (!fs.existsSync(file)) return null;
   const first = fs.readFileSync(file, 'utf8').split('\n')[0];
   let row;
@@ -9,7 +9,7 @@ function firstPrompt(fs, file) {
   const text = row.message?.content?.filter(x => x?.type === 'text').map(x => x.text).join('\n');
   if (typeof text !== 'string') throw new Error(`${file}:1: invalid message.content`);
   const match = text.match(/<user_query>\s*([\s\S]*?)\s*<\/user_query>/);
-  return prompt(match ? match[1] : text);
+  return match ? match[1] : text;
 }
 export function createCursorReader({ home, fs }) {
   const root = path.join(home, '.cursor/chats');
@@ -25,9 +25,12 @@ export function createCursorReader({ home, fs }) {
         let meta;
         try { meta = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { throw new Error(`${file}: invalid JSON`); }
         if (meta.isSubagent === true || meta.hasConversation === false || !meta.cwd) continue;
-        const encoded = meta.cwd.replace(/^\//, '').replace(/[^a-zA-Z0-9]/g, '-');
+        // Cursor names a project's folder with every other character as a dash and runs of dashes collapsed.
+        const encoded = meta.cwd.replace(/^\//, '').replace(/[^a-zA-Z0-9]/g, '-').replace(/-+/g, '-');
         const transcript = path.join(home, '.cursor/projects', encoded, 'agent-transcripts', entry.name, `${entry.name}.jsonl`);
-        const title = sourceLabel(meta.title, file, 'title'); const first = firstPrompt(fs, transcript);
+        const query = firstQuery(fs, transcript);
+        if (isWorkflowStepPrompt(query)) continue;
+        const title = sourceLabel(meta.title, file, 'title'); const first = query === null ? null : prompt(query);
         if (!title && !first) continue;
         records.push(validateRecord({ cli: 'cursor', conversationId: entry.name, title, firstPrompt: first, cwd: meta.cwd, updatedAt: meta.updatedAtMs }, file));
       }

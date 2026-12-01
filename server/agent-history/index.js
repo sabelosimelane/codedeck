@@ -1,3 +1,4 @@
+import { WORKFLOW_INSTRUCTION } from '../terminal-workflow.js';
 import path from 'node:path';
 import { createClaudeReader } from './claude.js';
 import { createCodexReader } from './codex.js';
@@ -25,6 +26,8 @@ export function sourceLabel(value, source, field) {
   return label(value);
 }
 export function label(value) { return typeof value === 'string' && value.trim() ? value.trim() : null; }
+/** A conversation a workflow run started for one of its steps: shown in the task view, not in session search. */
+export function isWorkflowStepPrompt(text) { return typeof text === 'string' && text.includes(WORKFLOW_INSTRUCTION); }
 export function prompt(value) { return label(label(value)?.slice(0, 200)) ?? null; }
 export function mergeHistory(readers, cwds, { cli, q, page = 0, size = 20 } = {}) {
   if (!Array.isArray(cwds) || cwds.some(cwd => typeof cwd !== 'string' || !path.isAbsolute(cwd))) throw new Error('Invalid cwd set');

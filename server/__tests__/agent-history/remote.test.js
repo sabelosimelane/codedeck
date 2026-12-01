@@ -52,3 +52,37 @@ describe('createRemoteAgentHistory', () => {
     expect(run).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('remote collector script', () => {
+  it('lists a claude-desktop session and leaves out a workflow step session', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { REMOTE_COLLECTOR_SCRIPT } = await import('../../agent-history/remote.js');
+    const { buildPrompt } = await import('../../terminal-workflow.js');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'remote-collector-'));
+    try {
+      const cwd = '/repo/demo';
+      const dir = path.join(home, '.claude/projects/-repo-demo');
+      fs.mkdirSync(dir, { recursive: true });
+      const row = (id, content) => JSON.stringify({ type: 'user', sessionId: id, cwd, entrypoint: 'claude-desktop', promptSource: 'typed', timestamp: '2026-01-01T00:00:00Z', message: { content } });
+      fs.writeFileSync(path.join(dir, `${UUID_1}.jsonl`), row(UUID_1, 'Fix the picker'));
+      const stepId = '22222222-2222-4222-8222-222222222222';
+      fs.writeFileSync(path.join(dir, `${stepId}.jsonl`), row(stepId, buildPrompt('Build phase 1.', 'step-1')));
+      const out = execFileSync('python3', ['-c', REMOTE_COLLECTOR_SCRIPT, JSON.stringify({ cwds: [cwd] })], { env: { ...process.env, HOME: home } });
+      const records = JSON.parse(out).records.filter(r => r.cli === 'claude');
+      expect(records.map(r => [r.conversationId, r.firstPrompt])).toEqual([[UUID_1, 'Fix the picker']]);
+      const chats = path.join(home, '.cursor/chats/hash', stepId);
+      fs.mkdirSync(chats, { recursive: true });
+      fs.writeFileSync(path.join(chats, 'meta.json'), JSON.stringify({ cwd, updatedAtMs: 123, hasConversation: true, title: 'Test Run Instructions' }));
+      const transcript = path.join(home, '.cursor/projects/repo-demo/agent-transcripts', stepId);
+      fs.mkdirSync(transcript, { recursive: true });
+      fs.writeFileSync(path.join(transcript, `${stepId}.jsonl`), JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: `<user_query>${buildPrompt('Run the tests.', 'step-1')}</user_query>` }] } }));
+      const again = execFileSync('python3', ['-c', REMOTE_COLLECTOR_SCRIPT, JSON.stringify({ cwds: [cwd] })], { env: { ...process.env, HOME: home } });
+      expect(JSON.parse(again).records.filter(r => r.cli === 'cursor')).toEqual([]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

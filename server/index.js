@@ -1494,6 +1494,11 @@ const remoteAgentHistory = createRemoteAgentHistory({ resolveHostRunner: resolve
 const materializeAgentSession = createSessionMaterializer({ resolveHostRunner: resolveAgentHostRunner });
 app.use(createAgentSessionsRouter({
   loadProjects,
+  loadTaskWorktrees: () => taskStore.list().flatMap(task => task.worktrees.map(worktree => ({
+    project: task.project,
+    worktreePath: worktree.worktreePath,
+    open: worktree.state === 'active' || worktree.state === 'pr_open',
+  }))),
   history: agentHistory,
   remoteHistory: remoteAgentHistory,
   materializeSession: materializeAgentSession,

@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { sourceLabel, prompt, validateRecord } from './index.js';
+import { sourceLabel, prompt, validateRecord, isWorkflowStepPrompt } from './index.js';
 export function createCodexReader({ home, fs, Database }) {
   const file = path.join(home, '.codex/state_5.sqlite');
   return { list() {
@@ -10,6 +10,7 @@ export function createCodexReader({ home, fs, Database }) {
       return { available: true, records: rows.flatMap((row, i) => {
         const source = `${file}:threads:${i}:${row.id}`;
         const title = sourceLabel(row.name, source, 'name'); const firstPrompt = prompt(sourceLabel(row.first_user_message, source, 'first_user_message'));
+        if (isWorkflowStepPrompt(row.first_user_message)) return [];
         if (!title && !firstPrompt) return [];
         return [validateRecord({ cli: 'codex', conversationId: row.id, title, firstPrompt, cwd: row.cwd, updatedAt: row.recency_at_ms }, `${file}:threads:${i}:${row.id}`)];
       }) };

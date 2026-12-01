@@ -469,6 +469,7 @@ describe('createTerminalRuntime', () => {
       if (command !== 'tmux') throw new Error('unexpected command');
       if (args[0] === '-V') return 'tmux 3.4';
       if (args[0] === 'has-session') throw new Error('missing session');
+      if (args[0] === 'show-environment') return '';
       if (args[0] === 'new-session') return '';
       if (args[0] === 'set-option') return '';
       if (args[0] === 'set-window-option') return '';
@@ -492,11 +493,39 @@ describe('createTerminalRuntime', () => {
     expect(newSessionIndex).toBeGreaterThan(globalHistoryIndex);
   });
 
+  it('keeps a Claude host session environment out of new terminals, in the tmux server and in a cold start', async () => {
+    const before = { ...process.env };
+    process.env.CLAUDE_CODE_ENTRYPOINT = 'claude-desktop';
+    process.env.CLAUDECODE = '1';
+    try {
+      execFileSync.mockImplementation((command, args) => {
+        if (args[0] === '-V') return 'tmux 3.4';
+        if (args[0] === 'has-session') throw new Error('missing session');
+        if (args[0] === 'show-environment') return 'PATH=/usr/bin\nCLAUDECODE=1\nCLAUDE_CODE_ENTRYPOINT=claude-desktop\n-CLAUDE_CODE_SESSION_ID\nCLAUDE_CONFIG_DIR=/tmp/alt\n';
+        return '';
+      });
+      const { createTerminalRuntime } = await import('../terminal-runtime.js');
+      createTerminalRuntime('tmux').spawn({ cwd: '/tmp/demo', cols: 120, rows: 30, sessionId: 'demo-1' });
+      const calls = execFileSync.mock.calls.map(([, args]) => args);
+      const unset = calls.filter(args => args[0] === 'set-environment').map(args => args.join(' '));
+      expect(unset).toEqual(['set-environment -g -u CLAUDECODE', 'set-environment -g -u CLAUDE_CODE_ENTRYPOINT']);
+      const newSessionIndex = calls.findIndex(args => args[0] === 'new-session');
+      expect(newSessionIndex).toBeGreaterThan(calls.findIndex(args => args[0] === 'set-environment'));
+      const options = execFileSync.mock.calls[newSessionIndex][2];
+      expect(options.env).not.toHaveProperty('CLAUDE_CODE_ENTRYPOINT');
+      expect(options.env).not.toHaveProperty('CLAUDECODE');
+      expect(options.env.PATH).toBe(process.env.PATH);
+    } finally {
+      process.env = before;
+    }
+  });
+
   it('still creates a new tmux session when global history options fail before a tmux server exists', async () => {
     execFileSync.mockImplementation((command, args) => {
       if (command !== 'tmux') throw new Error('unexpected command');
       if (args[0] === '-V') return 'tmux 3.6a';
       if (args[0] === 'has-session') throw new Error('missing session');
+      if (args[0] === 'show-environment') return '';
       if (args[0] === 'new-session') return '';
       if (args[0] === 'set-option') return '';
       if (args[0] === 'set-window-option') {
@@ -521,7 +550,7 @@ describe('createTerminalRuntime', () => {
         '-x', '120',
         '-y', '30',
       ],
-      { stdio: 'pipe' }
+      expect.objectContaining({ stdio: 'pipe' })
     );
     expect(ptySpawn).toHaveBeenCalledWith('tmux', ['-T', 'hyperlinks', 'attach-session', '-t', 'demo-1'], {
       name: 'xterm-256color',
@@ -546,6 +575,7 @@ describe('createTerminalRuntime', () => {
       if (command !== 'tmux') throw new Error('unexpected command');
       if (args[0] === '-V') return 'tmux 3.4';
       if (args[0] === 'has-session') throw new Error('missing session');
+      if (args[0] === 'show-environment') return '';
       if (args[0] === 'new-session') return '';
       if (args[0] === 'set-option') return '';
       if (args[0] === 'set-window-option') return '';
@@ -986,7 +1016,7 @@ describe('createTerminalRuntime.createDetachedSession', () => {
       if (command !== 'tmux') throw new Error('unexpected command');
       if (args[0] === '-V') return 'tmux 3.6a';
       if (args[0] === 'has-session') { if (exists && args[2] === '=demo-2') return ''; throw new Error('missing session'); }
-      if (args[0] === 'new-session' || args[0] === 'set-option' || args[0] === 'set-window-option') return '';
+      if (args[0] === 'new-session' || args[0] === 'show-environment' || args[0] === 'set-option' || args[0] === 'set-window-option') return '';
       throw new Error(`unexpected tmux args: ${args.join(' ')}`);
     });
   }
@@ -995,7 +1025,7 @@ describe('createTerminalRuntime.createDetachedSession', () => {
     tmuxWith();
     const { createTerminalRuntime } = await import('../terminal-runtime.js');
     createTerminalRuntime('tmux').createDetachedSession({ cwd: '/tmp/demo', cols: 120, rows: 32, sessionId: 'demo-2' });
-    expect(execFileSync).toHaveBeenCalledWith('tmux', ['new-session', '-d', '-s', 'demo-2', '-c', '/tmp/demo', '-x', '120', '-y', '32'], { stdio: 'pipe' });
+    expect(execFileSync).toHaveBeenCalledWith('tmux', ['new-session', '-d', '-s', 'demo-2', '-c', '/tmp/demo', '-x', '120', '-y', '32'], expect.objectContaining({ stdio: 'pipe' }));
     expect(execFileSync.mock.calls.some(([, args]) => args[0] === 'set-option')).toBe(true);
     expect(ptySpawn).not.toHaveBeenCalled();
   });
@@ -1027,7 +1057,7 @@ describe('tmux session existence', () => {
       if (command !== 'tmux') throw new Error('unexpected command');
       if (args[0] === '-V') return 'tmux 3.6a';
       if (args[0] === 'has-session') { if (args[2] === 'demo-1') return ''; throw new Error("can't find session"); }
-      if (['new-session', 'set-option', 'set-window-option'].includes(args[0])) return '';
+      if (['new-session', 'show-environment', 'set-option', 'set-window-option'].includes(args[0])) return '';
       throw new Error(`unexpected tmux args: ${args.join(' ')}`);
     });
     const { createTerminalRuntime } = await import('../terminal-runtime.js');

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { validateRecord } from './index.js';
+import { WORKFLOW_INSTRUCTION } from '../terminal-workflow.js';
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
 const DEFAULT_REMOTE_TIMEOUT_MS = 15_000;
@@ -15,6 +16,7 @@ import datetime, json, os, re, sqlite3, sys
 from urllib.parse import unquote, urlparse
 
 UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$', re.I)
+WORKFLOW_INSTRUCTION = ${JSON.stringify(WORKFLOW_INSTRUCTION)}
 SKIP_TAG_RE = re.compile(r'^<(?:local-command|command-|system-reminder|hook)')
 USER_QUERY_RE = re.compile(r'<user_query>\\s*([\\s\\S]*?)\\s*</user_query>')
 CODEX_SOURCES = ('cli', 'vscode', '{"custom":"atlas"}', '{"custom":"chatgpt"}')
@@ -40,18 +42,18 @@ def parse_iso_ms(ts):
     except Exception:
         return None
 
-def claude_user_text(rec):
+def claude_raw_text(rec):
     if (rec.get('type') != 'user' or rec.get('isSidechain') is True
             or rec.get('agentName') or rec.get('isMeta') is True
             or (rec.get('promptSource') is not None and rec.get('promptSource') != 'typed')):
         return None
     content = (rec.get('message') or {}).get('content')
     if isinstance(content, str):
-        return None if SKIP_TAG_RE.match(content.strip()) else clean_prompt(content)
+        return None if SKIP_TAG_RE.match(content.strip()) else content
     if isinstance(content, list):
         parts = [x.get('text', '') for x in content if isinstance(x, dict) and x.get('type') == 'text' and isinstance(x.get('text'), str)]
         text = '\\n'.join(parts).strip()
-        return None if SKIP_TAG_RE.match(text) else clean_prompt(text)
+        return None if SKIP_TAG_RE.match(text) else text
     return None
 
 def read_claude(home, cwds):
@@ -81,6 +83,7 @@ def read_claude(home, cwds):
                 updated_at = 0
                 interactive = False
                 actual_cwd = None
+                step = False
                 try:
                     with open(entry.path, 'r', encoding='utf-8', errors='replace') as fh:
                         lines = fh.read().split('\\n')
@@ -97,21 +100,24 @@ def read_claude(home, cwds):
                         continue
                     if not isinstance(row, dict):
                         continue
-                    if row.get('entrypoint') == 'cli' and row.get('isSidechain') is not True and not row.get('agentName') and row.get('cwd') == cwd:
+                    if row.get('entrypoint') in ('cli', 'claude-desktop') and row.get('isSidechain') is not True and not row.get('agentName') and row.get('cwd') == cwd:
                         interactive = True
                         actual_cwd = row.get('cwd')
                     if row.get('type') == 'ai-title' and row.get('sessionId') == conv_id:
                         title = clean_label(row.get('aiTitle'))
                     if row.get('type') == 'custom-title' and row.get('sessionId') == conv_id:
                         custom = clean_label(row.get('customTitle'))
-                    if row.get('entrypoint') == 'cli' and not row.get('agentName') and row.get('cwd') == cwd and first_prompt is None:
-                        first_prompt = claude_user_text(row)
-                    if row.get('entrypoint') == 'cli' and row.get('cwd') == cwd and row.get('timestamp') is not None:
+                    if row.get('entrypoint') in ('cli', 'claude-desktop') and not row.get('agentName') and row.get('cwd') == cwd and first_prompt is None:
+                        raw = claude_raw_text(row)
+                        if raw is not None:
+                            first_prompt = clean_prompt(raw)
+                            step = WORKFLOW_INSTRUCTION in raw
+                    if row.get('entrypoint') in ('cli', 'claude-desktop') and row.get('cwd') == cwd and row.get('timestamp') is not None:
                         ms = parse_iso_ms(row.get('timestamp'))
                         if ms is not None and ms > updated_at:
                             updated_at = ms
                 final_title = custom if custom is not None else title
-                if interactive and actual_cwd and updated_at and (final_title or first_prompt):
+                if not step and interactive and actual_cwd and updated_at and (final_title or first_prompt):
                     records.append({
                         'cli': 'claude',
                         'conversationId': conv_id,
@@ -137,6 +143,8 @@ def read_codex(home, cwds):
         cur = conn.execute(sql, list(CODEX_SOURCES) + list(cwds))
         for row in cur.fetchall():
             cid, cwd, name, first_msg, recency = row
+            if isinstance(first_msg, str) and WORKFLOW_INSTRUCTION in first_msg:
+                continue
             if not isinstance(cid, str) or not UUID_RE.match(cid):
                 continue
             title = clean_label(name)
@@ -173,7 +181,7 @@ def read_cursor_first_prompt(transcript_path):
         return None
     text = '\\n'.join(x.get('text', '') for x in content if isinstance(x, dict) and x.get('type') == 'text' and isinstance(x.get('text'), str))
     m = USER_QUERY_RE.search(text)
-    return clean_prompt(m.group(1) if m else text)
+    return m.group(1) if m else text
 
 def read_cursor(home, cwds):
     root = os.path.join(home, '.cursor', 'chats')
@@ -210,10 +218,13 @@ def read_cursor(home, cwds):
             cwd = meta.get('cwd')
             if not isinstance(cwd, str) or cwd not in cwd_set:
                 continue
-            enc = re.sub(r'[^a-zA-Z0-9]', '-', cwd.lstrip('/'))
+            enc = re.sub(r'-+', '-', re.sub(r'[^a-zA-Z0-9]', '-', cwd.lstrip('/')))
             transcript = os.path.join(home, '.cursor', 'projects', enc, 'agent-transcripts', entry.name, f'{entry.name}.jsonl')
             title = clean_label(meta.get('title'))
-            first = read_cursor_first_prompt(transcript)
+            query = read_cursor_first_prompt(transcript)
+            if query is not None and WORKFLOW_INSTRUCTION in query:
+                continue
+            first = None if query is None else clean_prompt(query)
             updated_at = meta.get('updatedAtMs')
             if (not title and not first) or not isinstance(updated_at, int) or updated_at < 0:
                 continue
@@ -252,7 +263,7 @@ def read_agy(home, cwds):
                         continue
                     prior = prompts.get(cid)
                     if prior is None or ts < prior[0]:
-                        prompts[cid] = (ts, clean_prompt(row.get('display')))
+                        prompts[cid] = (ts, clean_prompt(row.get('display')), WORKFLOW_INSTRUCTION in row.get('display'))
         except OSError:
             pass
     records = []
@@ -261,6 +272,8 @@ def read_agy(home, cwds):
         cur = conn.execute('SELECT conversation_id, title, workspace_uris, last_modified_time FROM conversation_summaries WHERE nesting_depth = 0')
         for cid, raw_title, raw_uris, raw_mod in cur.fetchall():
             if not isinstance(cid, str) or not UUID_RE.match(cid):
+                continue
+            if cid in prompts and prompts[cid][2]:
                 continue
             title = clean_label(raw_title)
             first_prompt = prompts[cid][1] if cid in prompts else None
