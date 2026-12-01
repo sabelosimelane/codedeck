@@ -16,6 +16,10 @@ export const EVAL_STEP_GUIDANCE = 'This run is a measurement of an agent on a fi
 
 const SUMMARY = "This is the run's last step, and the owner reads your note in their list of changes. Start the note with one line that says what this run changed, in plain words, then summarize what changed and why before anything else you record.";
 
+// Setup reads the owner's request to judge what to prepare; without this an agent can take that
+// request for its own task and report CONTINUE after every finished pass until Setup's limit.
+const SETUP_DONE = "This step only prepares the worktree for the steps after it: its task is what your instructions ask of it, not the owner's request, which later steps of the run work on. Use COMPLETE once your instructions are done, also when something you could not make work is recorded rather than fixed. Use CONTINUE only when part of what your instructions ask is unfinished.";
+
 // The agent, not the owner, provides whatever a check needs that the machine can give.
 const OWN_ENVIRONMENT = 'You own the test environment: whatever a check needs that this machine can give (the app running from this worktree on ports nothing else uses, test data, a test sign-in, an emulator or simulator, a browser), set it up yourself and stop what you started. Do not ask the owner for an environment, a test harness or evidence you can produce yourself: use NEEDS_INPUT for one only after you tried, and say what you tried and what failed.';
 
@@ -134,6 +138,7 @@ export function buildStepGuidance(definition, stepIndex, options) {
     else if (step.kind === 'node' && step.readOnly === true) parts.push(`What can be tested and run in this worktree is recorded in ${record}, when that file exists.`);
     else if (step.kind === 'node') parts.push(`How this worktree is tested and run is recorded in ${record}; when that file is missing or wrong, work it out and write it there.`);
   }
+  if (step.kind === 'setup') parts.push(SETUP_DONE);
   // Setup and every node are pointed at the attachment manifest when the run has files.
   if (hasAttachments) parts.push(attachmentStepGuidance(definition.notesDir));
   if (step.kind === 'node' && summaryStepIndex(definition) === stepIndex) parts.push(SUMMARY);

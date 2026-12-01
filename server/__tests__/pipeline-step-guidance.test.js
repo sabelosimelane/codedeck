@@ -19,7 +19,9 @@ const OPTIONS = { worktreePath: '/tmp/worktrees/run' };
 const OWN = 'You own the test environment: whatever a check needs that this machine can give (the app running from this worktree on ports nothing else uses, test data, a test sign-in, an emulator or simulator, a browser), set it up yourself and stop what you started. Do not ask the owner for an environment, a test harness or evidence you can produce yourself: use NEEDS_INPUT for one only after you tried, and say what you tried and what failed.';
 const RECIPE = 'How this worktree is tested and run is recorded in .codedeck/runs/abcdef12/environment.md; when that file is missing or wrong, work it out and write it there.';
 const RECORDED = 'What can be tested and run in this worktree is recorded in .codedeck/runs/abcdef12/environment.md, when that file exists.';
-const SETUP_RECORD = 'Write the test environment record your instructions ask for to .codedeck/runs/abcdef12/environment.md.';
+// Setup's task is its own instructions, never the owner's request that later steps work on.
+const SETUP_DONE = "This step only prepares the worktree for the steps after it: its task is what your instructions ask of it, not the owner's request, which later steps of the run work on. Use COMPLETE once your instructions are done, also when something you could not make work is recorded rather than fixed. Use CONTINUE only when part of what your instructions ask is unfinished.";
+const SETUP_RECORD = `Write the test environment record your instructions ask for to .codedeck/runs/abcdef12/environment.md. ${SETUP_DONE}`;
 const BOUNDARY = "Work only inside this run's worktree, /tmp/worktrees/run, which is your current directory. Do not create, change or delete files outside it. You may read files outside it that your instructions, your skills or the project's documents refer to. If the files of the task itself are not in the worktree, do not look for them in other repositories: use NEEDS_INPUT and say what is missing.";
 
 describe('buildStepGuidance', () => {
@@ -53,7 +55,8 @@ describe('buildStepGuidance', () => {
     expect(buildStepGuidance(def, 0, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
     // A read-only step sets nothing up, and Setup follows its own instructions.
     expect(buildStepGuidance(def, 1, OPTIONS)).not.toContain('You own the test environment');
-    expect(buildStepGuidance(def, 2, OPTIONS)).toBeUndefined();
+    // Without notes Setup still learns that its own instructions are its whole task.
+    expect(buildStepGuidance(def, 2, OPTIONS)).toBe(SETUP_DONE);
   });
   it('names the record of the test environment in the run notes: Setup writes it, a working step keeps it right, a read-only step reads it', () => {
     const def = { ...definition(false, step('Setup', { mode: 'once' }, 'setup'), { ...step('Plan'), readOnly: true }, step('Test')), notesDir: '.codedeck/runs/abcdef12' };
@@ -96,7 +99,7 @@ describe('buildStepGuidance', () => {
 
   it('tells every node, but not Setup, to decide for itself when agents decide', () => {
     const def = definition(true, step('Setup', { mode: 'until_complete', max: 3 }, 'setup'), step('Develop'), step('Review'));
-    expect(buildStepGuidance(def, 0, OPTIONS)).toBeUndefined();
+    expect(buildStepGuidance(def, 0, OPTIONS)).toBe(SETUP_DONE);
     expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${OWN} ${DECIDE}`);
     expect(buildStepGuidance(def, 2, OPTIONS)).toBe(`${BOUNDARY} ${OWN} ${DECIDE}`);
   });

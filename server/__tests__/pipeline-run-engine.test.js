@@ -3596,7 +3596,9 @@ describe('createRunEngine — agents decide', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(ctx.runStore.get(run.id).status).toBe('needs_input');
     expect(ctx.decisionStore.count(run.id)).toBe(0);
-    expect(loop.state.starts[0]).not.toHaveProperty('guidance');
+    // Setup is told only that its own instructions are its task, never to decide for the owner.
+    expect(loop.state.starts[0].guidance).toMatch(/^This step only prepares the worktree for the steps after it: /);
+    expect(loop.state.starts[0].guidance).not.toContain('The owner is not available during this run.');
   });
 
   it('records that the list was cut when it was too long to keep whole', async () => {
