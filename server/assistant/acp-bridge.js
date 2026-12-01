@@ -93,7 +93,11 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   // An error frame says whether a turn is still running, so the panel keeps a streaming answer
   // through errors raised in the middle of a turn and re-enables Send only after one that ended it.
   let activeTurn = false;
-  const send = frame => { if (ws.readyState === 1) ws.send(JSON.stringify(frame.type === 'error' ? { ...frame, turnRunning: activeTurn } : frame)); };
+  // The id of the `turn` task the agent opened by itself (no prompt of ours) when a background
+  // task it started finished, or null. Such a turn is shown, refused and saved like one of ours.
+  let selfTurn = null;
+  const turnRunning = () => activeTurn || selfTurn !== null;
+  const send = frame => { if (ws.readyState === 1) ws.send(JSON.stringify(frame.type === 'error' ? { ...frame, turnRunning: turnRunning() } : frame)); };
   let selected, agent, profile, selection, held;
   try {
     selected = validateAssistantSettings(settings(), agentStore);
@@ -158,7 +162,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     if (closed) return;
     closed = true;
     clearTimeout(detachTimer); detachTimer = null;
-    activeTurn = false; asyncTasks.clear(); subagents.clear();
+    activeTurn = false; selfTurn = null; asyncTasks.clear(); subagents.clear();
     activityChanged();
     if (issuedToken && sessionTokens) {
       sessionTokens.end(issuedToken.token);
@@ -236,9 +240,13 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         if (update.sessionUpdate === 'async_task_spawned') {
           const kind = update.taskType === 'turn' ? 'turn' : ['shell', 'monitor', 'workflow'].includes(update.taskType) ? update.taskType : 'task';
           asyncTasks.set(update.asyncTaskId, { kind, description: update.description, order: existing?.order ?? activityOrder++ });
+          if (kind === 'turn' && !turnRunning()) startSelfTurn(update.asyncTaskId);
         } else if (existing) {
           if (update.summary !== undefined) existing.description = update.summary;
-          if (update.sessionUpdate === 'async_task_state_update' && ['completed', 'failed', 'stopped'].includes(update.state)) asyncTasks.delete(update.asyncTaskId);
+          if (update.sessionUpdate === 'async_task_state_update' && ['completed', 'failed', 'stopped'].includes(update.state)) {
+            asyncTasks.delete(update.asyncTaskId);
+            if (update.asyncTaskId === selfTurn) endSelfTurn();
+          }
         }
         activityChanged();
         return;
@@ -405,7 +413,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       failurePrefix = `The assistant could not start ${profile.label}`;
       const restarted = store.hasMessages(conversation.id);
       readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: held.id, fullPermissions: selected.fullPermissions, activity: activity() };
-      send({ ...readyFrame, turnRunning: activeTurn });
+      send({ ...readyFrame, turnRunning: turnRunning() });
       if (restarted) {
         const again = briefed ? BRIEFED_AGAIN : '.';
         const content = resumed?.state === 'loaded' ? `The assistant restarted and picked up its earlier conversation${again}`
@@ -442,6 +450,25 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       idleIfAlone();
     }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); subagents.clear(); activityChanged(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); idleIfAlone(); });
   }
+  /** The agent answers by itself: a background task it started finished. */
+  function startSelfTurn(taskId) {
+    selfTurn = taskId; turnText = ''; toolCalls.clear(); notIdle();
+    send({ type: 'turn_start' });
+  }
+  /** Its answer is stored like one of ours, then the agent carries on as after any turn. */
+  function endSelfTurn() {
+    selfTurn = null;
+    let saved = null;
+    try {
+      flushTools();
+      saved = turnText ? store.append(conversation.id, { role: 'agent', content: turnText }) : null;
+    } catch (error) {
+      send(errorFrame(`The assistant's answer could not be saved: ${error.message}`));
+    }
+    turnText = ''; permissionRequests.clear();
+    send({ type: 'turn_end', messageId: saved?.id ?? null });
+    continueAfterDecisions();
+  }
   /** A turn that ended with no panel open starts the agent's idle time. */
   function idleIfAlone() {
     if (!closed && activity().state === 'idle' && ws.readyState !== 1 && detachTimer === null) goIdle();
@@ -452,7 +479,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
    * first; a proposal still pending keeps the agent waiting for the owner's other decisions.
    */
   function continueAfterDecisions() {
-    if (closed || !sessionId || !modeReady || activeTurn) return;
+    if (closed || !sessionId || !modeReady || turnRunning()) return;
     if (!proposalStore || typeof proposalStore.countPending !== 'function') return;
     if (proposalStore.countPending(conversation.id) > 0) return;
     const lines = takeDecisionLines();
@@ -470,14 +497,14 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     if (!allowed[frame.type] || !fields(frame, allowed[frame.type])) { send(errorFrame('Unknown or invalid browser frame fields.')); return; }
     if (frame.type === 'prompt') {
       if (!sessionId || !modeReady) { send({ type: 'error', message: `Assistant is not ready in ${held.id} mode.` }); return; }
-      if (activeTurn) { send({ type: 'error', message: 'A turn is already running.' }); return; }
+      if (turnRunning()) { send({ type: 'error', message: 'A turn is already running.' }); return; }
       if (typeof frame.text !== 'string' || frame.text.length < 1 || frame.text.length > 20000) { send({ type: 'error', message: 'Prompt text must be 1–20000 characters.' }); return; }
       let saved; try { saved = store.append(conversation.id, { role: 'owner', content: frame.text }); } catch (error) { send({ type: 'error', message: error.message }); return; }
       send({ type: 'message', message: saved });
       const decisions = takeDecisionLines();
       runTurn(decisions.length ? `${decisions.join('\n')}\n\n${frame.text}` : frame.text);
     } else if (frame.type === 'cancel') {
-      if (!activeTurn) { send(errorFrame('No turn is running.')); return; }
+      if (!turnRunning()) { send(errorFrame('No turn is running.')); return; }
       write({ method: 'session/cancel', params: { sessionId } });
       // ACP: a cancelled turn's open permission requests are answered with the cancelled outcome.
       for (const requestId of permissions.keys()) write({ id: requestId, result: { outcome: { outcome: 'cancelled' } } });
@@ -497,9 +524,9 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     listen(socket);
     if (previous !== socket && previous.readyState === 1) previous.close();
     if (readyFrame === null) return;
-    send({ ...readyFrame, restarted: false, turnRunning: activeTurn, activity: activity() });
+    send({ ...readyFrame, restarted: false, turnRunning: turnRunning(), activity: activity() });
     if (authFrame) send(authFrame);
-    if (activeTurn && turnText) send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: turnText } } });
+    if (turnRunning() && turnText) send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: turnText } } });
     for (const asked of permissionRequests.values()) send(asked);
   };
   /** Whether the saved assistant choice is still the one this agent was started with. */

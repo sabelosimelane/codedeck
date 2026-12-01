@@ -127,17 +127,16 @@ function foldToolCalls(items) {
 }
 
 /**
- * The panel's status line. `activity` adds the work the agent has running behind its answer, and
- * says when it answers on its own (a background task it started finished) with no turn of ours.
+ * The panel's status line. `activity` adds the work the agent has running behind its answer. A turn
+ * the agent opens by itself (a background task it started finished) arrives as a turn like ours.
  */
 function chatStatusLine(status, activity, agentName) {
   if (status === 'connecting') return 'Connecting…';
   if (status !== 'ready' && status !== 'running') return 'Connection closed';
-  const selfAnswering = status === 'ready' && activity.state === 'answering';
-  const head = status === 'running' ? `${agentName} is working…` : selfAnswering ? `${agentName} is working on its own…` : 'Ready';
+  const head = status === 'running' ? `${agentName} is working…` : 'Ready';
   const work = activity.background;
   if (work.length === 0) return head;
-  const idle = status === 'ready' && !selfAnswering;
+  const idle = status === 'ready';
   const detail = work.length === 1
     ? `1 ${idle ? 'background ' : ''}${work[0].kind}${idle ? ' running' : ''}: ${work[0].description}`
     : `${work.length} background tasks: ${work.map(item => `${item.kind}: ${item.description}`).join('; ')}`;

@@ -640,6 +640,29 @@ describe('ACP bridge activity', () => {
     await waitUntil(() => bridge.activity().state === 'idle');
     await waitUntil(() => bridge.child.killed);
   });
+  it('saves the answer the agent writes by itself after its background task ends, as a turn of its own', async () => {
+    const { ws, connect, store, conversation } = setup(); connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-autonomous' }); await waitFor(ws, 'turn_end');
+    ws.sent.length = 0;
+    await waitFor(ws, 'turn_start');
+    const end = await waitFor(ws, 'turn_end');
+    expect(end.messageId).toBeTypeOf('number');
+    const last = store.messages(conversation.id).data.at(-1);
+    expect(last).toMatchObject({ id: end.messageId, role: 'agent', content: 'The task finished.' });
+  });
+  it('treats the agent\'s own turn as running: a prompt is refused and a reconnecting panel sees it with its text', async () => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-autonomous' }); await waitFor(ws, 'turn_end');
+    ws.sent.length = 0;
+    await waitFor(ws, 'turn_start');
+    await waitUntil(() => ws.sent.some(frame => frame.type === 'update' && frame.update.content?.text === 'The task finished.'));
+    ws.receive({ type: 'prompt', text: 'hello' });
+    expect(await waitFor(ws, 'error')).toMatchObject({ message: 'A turn is already running.', turnRunning: true });
+    const second = new Socket(); sockets.push(second); bridge.attach(second);
+    expect(second.sent.find(frame => frame.type === 'ready')).toMatchObject({ turnRunning: true });
+    expect(second.sent.some(frame => frame.type === 'update' && frame.update.content?.text === 'The task finished.')).toBe(true);
+    expect(await waitFor(second, 'turn_end')).toMatchObject({ messageId: expect.any(Number) });
+  });
   it('does not expire a detached agent while its shell runs beyond the grace period', async () => {
     const { ws, connect } = setup({ detachGraceMs: 60 }); const bridge = connect(); await waitFor(ws, 'ready');
     ws.receive({ type: 'prompt', text: 'background-shell' }); await waitFor(ws, 'turn_end'); ws.close();

@@ -32,16 +32,6 @@ describe('AssistantChat chat', () => {
     sockets[0].receive({ type: 'activity', activity: { state: 'answering', background: [] } });
     expect(await screen.findByText('Claude Opus is working…')).toBeTruthy();
   });
-  it('says the agent is working on its own when it answers a finished background task with no turn of ours', async () => {
-    render(<AssistantChat projectName="Demo" />);
-    await waitFor(() => expect(sockets.length).toBe(1));
-    sockets[0].receive({ ...READY, conversationId: conversation.id, activity: { state: 'answering', background: [] } });
-    expect(await screen.findByText('Claude Opus is working on its own…')).toBeTruthy();
-    sockets[0].receive({ type: 'activity', activity: { state: 'answering', background: [{ kind: 'monitor', description: 'Watch the logs' }] } });
-    expect(await screen.findByText('Claude Opus is working on its own… · 1 monitor: Watch the logs')).toBeTruthy();
-    sockets[0].receive({ type: 'activity', activity: { state: 'idle', background: [] } });
-    expect(await screen.findByText('Ready')).toBeTruthy();
-  });
   it('reconnecting during a turn shows it working, with what it has said so far, until the turn ends', async () => {
     render(<AssistantChat projectName="Demo" />);
     await waitFor(() => expect(sockets.length).toBe(1));
