@@ -14,9 +14,20 @@ export function routeUpgrade(req, socket, head, { authorizeUpgrade, terminal, as
   server.handleUpgrade(req, socket, head, ws => server.emit('connection', ws, req));
 }
 
-export function createAssistantSocketHandler({ findProject, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, bridge = handleAssistantConnection }) {
+// Each idle agent with no panel holds an agent process; past this many, the one idle longest ends.
+const MAX_IDLE_AGENTS = 5;
+
+export function createAssistantSocketHandler({ findProject, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, bridge = handleAssistantConnection, maxIdleAgents = MAX_IDLE_AGENTS }) {
   if (typeof findProject !== 'function' || !store || typeof bridge !== 'function') throw new TypeError('Invalid assistant socket dependencies');
+  if (!Number.isSafeInteger(maxIdleAgents) || maxIdleAgents < 1) throw new TypeError(`Invalid assistant maxIdleAgents: ${String(maxIdleAgents)}`);
   const live = new Map();
+  const limitIdle = () => {
+    const idle = [...live.values()].filter(entry => typeof entry.bridge?.idleSince?.() === 'number').sort((a, b) => a.bridge.idleSince() - b.bridge.idleSince());
+    for (const entry of idle.slice(0, Math.max(0, idle.length - maxIdleAgents))) {
+      console.log(`[assistant] ending the agent idle longest without a panel conversation=${entry.conversationId} limit=${maxIdleAgents}`);
+      entry.bridge.close();
+    }
+  };
   const handler = (ws, req) => {
     let url;
     try { url = new URL(req.url, 'http://localhost'); }
@@ -56,7 +67,7 @@ export function createAssistantSocketHandler({ findProject, store, proposalStore
     // The entry lasts as long as its agent, not its socket: a panel that comes back takes it over.
     const onClosed = () => { if (live.get(projectName) === entry) live.delete(projectName); };
     try {
-      entry.bridge = bridge(ws, { project: projectName, cwd: project.path, conversation, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, onClosed });
+      entry.bridge = bridge(ws, { project: projectName, cwd: project.path, conversation, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, onClosed, onIdle: limitIdle });
       if (!entry.bridge) onClosed();
     } catch (error) { failStart(error); }
   };

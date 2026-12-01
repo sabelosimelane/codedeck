@@ -31,6 +31,27 @@ describe('assistant WebSocket routing', () => {
       const ws = new Socket(); handler(ws, { url }); expect(ws.code).toBe(code);
     }
   });
+  it('keeps at most maxIdleAgents agents idle without a panel, ending the one idle longest first', () => {
+    const made = [];
+    const bridge = vi.fn((ws, options) => {
+      const agent = { close: vi.fn(() => options.onClosed()), attach: vi.fn(), sameSettings: () => true, fullPermissions: false, since: null, idleSince() { return this.since; }, goIdle(at) { this.since = at; options.onIdle(); } };
+      made.push(agent);
+      return agent;
+    });
+    const handler = createAssistantSocketHandler({ findProject: name => ({ name, defaultHost: 'local', path: '/tmp' }), store: { current: name => ({ id: `c-${name}`, project: name, state: 'current' }) }, bridge, maxIdleAgents: 2 });
+    for (const name of ['A', 'B', 'C']) handler(new Socket(), { url: `/ws/assistant?project=${name}` });
+    made[1].goIdle(100); made[0].goIdle(200);
+    expect(made.some(agent => agent.close.mock.calls.length)).toBe(false);
+    made[2].goIdle(300);
+    expect(made[1].close).toHaveBeenCalledOnce();
+    expect(made[0].close).not.toHaveBeenCalled(); expect(made[2].close).not.toHaveBeenCalled();
+    // The ended agent's project starts a new one when its panel comes back.
+    handler(new Socket(), { url: '/ws/assistant?project=B' });
+    expect(bridge).toHaveBeenCalledTimes(4);
+  });
+  it('refuses an invalid idle agent limit', () => {
+    expect(() => createAssistantSocketHandler({ findProject: () => null, store: {}, bridge: vi.fn(), maxIdleAgents: 0 })).toThrow(/maxIdleAgents/);
+  });
   it('ends every running agent that has full permissions, with a notice, and leaves the others', () => {
     const projects = { Demo: { name: 'Demo', defaultHost: 'local', path: '/tmp' }, Other: { name: 'Other', defaultHost: 'local', path: '/tmp' } };
     const full = { close: vi.fn(), attach: vi.fn(), sameSettings: () => false, fullPermissions: true };

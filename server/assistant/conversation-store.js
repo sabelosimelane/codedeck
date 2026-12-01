@@ -41,6 +41,12 @@ export function createConversationStore(db) {
     role TEXT NOT NULL CHECK(role IN ('owner','agent','tool','notice')), content TEXT NOT NULL,
     tool_name TEXT, proposal_id TEXT, created_at TEXT NOT NULL
   );`);
+  // The agent session a conversation last ran in, so a restarted agent can load it again.
+  const columns = db.prepare('PRAGMA table_info(assistant_conversations)').all().map(column => column.name);
+  if (!columns.includes('acp_agent_id')) db.exec('ALTER TABLE assistant_conversations ADD COLUMN acp_agent_id TEXT');
+  if (!columns.includes('acp_session_id')) db.exec('ALTER TABLE assistant_conversations ADD COLUMN acp_session_id TEXT');
+  const saveSession = db.prepare('UPDATE assistant_conversations SET acp_agent_id=?, acp_session_id=? WHERE id=?');
+  const sessionOf = db.prepare('SELECT id, acp_agent_id, acp_session_id FROM assistant_conversations WHERE id=?');
   const byId = db.prepare('SELECT * FROM assistant_conversations WHERE id=?');
   const byProject = db.prepare("SELECT * FROM assistant_conversations WHERE project=? AND state='current'");
   const insert = db.prepare('INSERT INTO assistant_conversations (id,project,state,created_at,ended_at) VALUES (?, ?, ?, ?, NULL)');
@@ -82,6 +88,21 @@ export function createConversationStore(db) {
       const count = countMessages.get(conversationId).n;
       const rows = (direction === 'asc' ? pageAsc : pageDesc).all(conversationId, size, page * size);
       return { data: rows.map(hydrateMessage), page: { currentPage: page, size, totalElements: count, totalPages: Math.ceil(count / size), hasNextPage: (page + 1) * size < count } };
+    },
+    saveAcpSession(conversationId, { agentId, sessionId } = {}) {
+      requireId(conversationId);
+      guard('assistant_conversations', conversationId, 'agentId', string(agentId, 200));
+      guard('assistant_conversations', conversationId, 'sessionId', string(sessionId, 500));
+      if (saveSession.run(agentId, sessionId, conversationId).changes !== 1) throw Object.assign(new Error('Conversation not found'), { status: 404 });
+    },
+    acpSession(conversationId) {
+      requireId(conversationId);
+      const row = sessionOf.get(conversationId);
+      if (!row) throw Object.assign(new Error('Conversation not found'), { status: 404 });
+      if (row.acp_agent_id === null && row.acp_session_id === null) return null;
+      guard('assistant_conversations', conversationId, 'acp_agent_id', string(row.acp_agent_id, 200));
+      guard('assistant_conversations', conversationId, 'acp_session_id', string(row.acp_session_id, 500));
+      return { agentId: row.acp_agent_id, sessionId: row.acp_session_id };
     },
     hasMessages(id) { requireId(id); return hasMessage.get(id) !== undefined; },
   };

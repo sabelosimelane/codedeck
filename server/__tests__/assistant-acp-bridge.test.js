@@ -639,3 +639,92 @@ describe('describeProposalDecision', () => {
     expect(describeProposalDecision(done('merge', { mergedInto: 'main' }))).toBe('merged into main');
   });
 });
+
+describe('ACP bridge without a panel', () => {
+  const until = async (check, ms = 3000) => {
+    const end = Date.now() + ms;
+    while (!check()) { if (Date.now() > end) throw new Error('timed out'); await new Promise(resolve => setTimeout(resolve, 10)); }
+  };
+  it('keeps an agent whose turn is running when its panel goes away, and ends it the grace period after the turn', async () => {
+    const { ws, store, conversation, connect } = setup({ detachGraceMs: 60 });
+    const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'slow-turn' });
+    ws.close();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(bridge.child.exitCode).toBeNull(); expect(bridge.child.killed).toBe(false);
+    // The turn finishes with no panel: its answer is kept, then the agent waits out the grace period.
+    await until(() => store.messages(conversation.id).data.some(m => m.role === 'agent' && m.content === 'slow done'));
+    await until(() => bridge.child.killed);
+  });
+  it('says since when it has been idle without a panel, and tells its owner', async () => {
+    const idle = [];
+    const { ws, connect } = setup({ detachGraceMs: 5000, onIdle: () => idle.push(Date.now()) });
+    const bridge = connect(); await waitFor(ws, 'ready');
+    expect(bridge.idleSince()).toBeNull();
+    ws.receive({ type: 'prompt', text: 'slow-turn' });
+    ws.close();
+    expect(bridge.idleSince()).toBeNull();
+    await until(() => bridge.idleSince() !== null);
+    expect(idle).toHaveLength(1);
+    const second = new Socket(); sockets.push(second); bridge.attach(second);
+    expect(bridge.idleSince()).toBeNull();
+    second.close();
+    expect(bridge.idleSince()).toBeTypeOf('number');
+    expect(idle).toHaveLength(2);
+  });
+});
+
+describe('ACP bridge picking up an earlier session', () => {
+  const connectAgain = (db, store, conversation, options = {}) => {
+    const ws = new Socket(); sockets.push(ws);
+    const bridge = handleAssistantConnection(ws, { project: 'Demo', cwd: process.cwd(), conversation, store, settings: () => ({ agentId: 'claude', effort: null, fullPermissions: false }), agentStore: { get: id => (id === 'claude' ? { id, name: 'claude agent', launchCommand: 'command claude' } : null) }, command: process.execPath, args: [fixture, ...(options.scenario ? [options.scenario] : [])], ...(options.compose ? { compose: options.compose } : {}) });
+    return { ws, bridge };
+  };
+  const firstAgent = async () => {
+    const first = setup(); const bridge = first.connect(); await waitFor(first.ws, 'ready');
+    first.ws.receive({ type: 'prompt', text: 'echo-prompt hello' }); await waitFor(first.ws, 'turn_end');
+    bridge.close();
+    return first;
+  };
+  it('saves the agent and session id of a new session for its conversation', async () => {
+    const { store, conversation } = await firstAgent();
+    expect(store.acpSession(conversation.id)).toEqual({ agentId: 'claude', sessionId: 'fake-session' });
+  });
+  it('loads the saved session instead of starting a new one, briefed again, without showing the replayed history', async () => {
+    const { db, store, conversation } = await firstAgent();
+    const compose = async () => ({ markdown: '# Situation now' });
+    const { ws } = connectAgain(db, store, conversation, { compose });
+    expect(await waitFor(ws, 'ready')).toMatchObject({ restarted: true, mode: 'default' });
+    expect(ws.sent.some(frame => frame.type === 'update' && /old (question|answer)/.test(JSON.stringify(frame)))).toBe(false);
+    const notices = store.messages(conversation.id).data.filter(m => m.role === 'notice').map(m => m.content);
+    expect(notices.at(-1)).toBe('The assistant restarted and picked up its earlier conversation; it has been briefed again on the current situation.');
+    ws.receive({ type: 'prompt', text: 'inspect-load' }); await waitFor(ws, 'turn_end');
+    const seen = JSON.parse(store.messages(conversation.id).data.filter(m => m.role === 'agent').at(-1).content);
+    expect(seen.sessionNewParams).toBeNull();
+    expect(seen.sessionLoadParams).toMatchObject({ sessionId: 'fake-session', cwd: process.cwd(), mcpServers: [] });
+    expect(JSON.stringify(seen.sessionLoadParams.systemPrompt)).toContain('# Situation now');
+  });
+  it('starts a new session and says why when the saved one cannot be loaded', async () => {
+    const { db, store, conversation } = await firstAgent();
+    const { ws } = connectAgain(db, store, conversation, { scenario: 'load-fails' });
+    await waitFor(ws, 'ready');
+    const notice = store.messages(conversation.id).data.filter(m => m.role === 'notice').at(-1).content;
+    expect(notice).toBe('The assistant restarted and could not pick up its earlier conversation (Resource not found: session), so it does not remember the earlier messages.');
+    ws.receive({ type: 'prompt', text: 'echo-prompt again' });
+    expect(await waitFor(ws, 'turn_end')).toBeTruthy();
+    expect(store.acpSession(conversation.id)).toEqual({ agentId: 'claude', sessionId: 'fake-session' });
+  });
+  it('says the agent cannot pick up earlier conversations when it does not offer session/load', async () => {
+    const { db, store, conversation } = await firstAgent();
+    const { ws } = connectAgain(db, store, conversation, { scenario: 'no-load' });
+    await waitFor(ws, 'ready');
+    expect(store.messages(conversation.id).data.filter(m => m.role === 'notice').at(-1).content).toBe('The assistant restarted and does not remember the earlier messages; this agent cannot pick up an earlier conversation.');
+  });
+  it('does not load a session saved by another agent', async () => {
+    const { store, conversation } = await firstAgent();
+    store.saveAcpSession(conversation.id, { agentId: 'codex', sessionId: 'fake-session' });
+    const { ws } = connectAgain(null, store, conversation);
+    await waitFor(ws, 'ready');
+    expect(store.messages(conversation.id).data.filter(m => m.role === 'notice').at(-1).content).toBe('The assistant restarted with another agent and does not remember the earlier messages.');
+  });
+});

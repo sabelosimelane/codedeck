@@ -13,10 +13,11 @@ const DEFAULT_MCP_SERVER_PATH = fileURLToPath(new URL('./mcp-server.js', import.
 const NOTICE = 'The assistant restarted and does not remember the earlier messages.';
 const RESTARTED_BRIEF_NOTICE = 'The assistant restarted and does not remember the earlier messages; it has been briefed again on the current situation.';
 const BRIEFED_NOTICE = 'Assistant briefed on the current situation.';
-// How long the agent outlives a panel that went away (a reload, a hot update, a dropped
-// connection) waiting for it to come back. A panel that comes back in time carries on the
-// same agent and its running turn.
-const DETACH_GRACE_MS = 120_000;
+const BRIEFED_AGAIN = '; it has been briefed again on the current situation.';
+// How long an idle agent outlives a panel that went away (another project on screen, a reload,
+// a dropped connection) waiting for it to come back. An agent whose turn is running is never
+// ended for having no panel; its time starts when the turn ends.
+const DETACH_GRACE_MS = 30 * 60_000;
 const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const idValid = value => (typeof value === 'string' && value.length > 0) || (Number.isSafeInteger(value) && value >= 0);
 const fields = (value, allowed) => plain(value) && Object.keys(value).every(key => allowed.includes(key));
@@ -60,12 +61,13 @@ export function describeProposalDecision(proposal) {
   return 'completed';
 }
 
-export function handleAssistantConnection(firstWs, { project, cwd, conversation, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, mcpServerPath = DEFAULT_MCP_SERVER_PATH, command, args, spawnFn = spawn, detachGraceMs = DETACH_GRACE_MS, onClosed } = {}) {
+export function handleAssistantConnection(firstWs, { project, cwd, conversation, store, proposalStore, compose, sessionTokens, assistantUrl, settings, agentStore, mcpServerPath = DEFAULT_MCP_SERVER_PATH, command, args, spawnFn = spawn, detachGraceMs = DETACH_GRACE_MS, onClosed, onIdle } = {}) {
   if (typeof project !== 'string' || !project || typeof cwd !== 'string' || !path.isAbsolute(cwd) || conversation?.project !== project || conversation?.state !== 'current' || !store) throw new TypeError('Invalid assistant connection');
   if (compose !== undefined && typeof compose !== 'function') throw new TypeError('Invalid assistant compose function');
   if (typeof settings !== 'function') throw new TypeError('Invalid assistant settings function');
   if (!Number.isSafeInteger(detachGraceMs) || detachGraceMs <= 0) throw new TypeError(`Invalid assistant detachGraceMs: ${String(detachGraceMs)}`);
   if (onClosed !== undefined && typeof onClosed !== 'function') throw new TypeError('Invalid assistant onClosed callback');
+  if (onIdle !== undefined && typeof onIdle !== 'function') throw new TypeError('Invalid assistant onIdle callback');
   // The panel's socket. A panel that reconnects replaces it (attach), and the agent carries on.
   let ws = firstWs;
   // An error frame says whether a turn is still running, so the panel keeps a streaming answer
@@ -93,6 +95,9 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   // What a panel that reconnects is told again: the ready frame, the last auth state and the
   // permission requests still waiting for an answer.
   let readyFrame = null; let authFrame = null; let detachTimer = null;
+  // When the agent became idle with no panel (null while a panel is open or a turn runs), and
+  // whether session/load is replaying an earlier session's history, which no panel is shown.
+  let idleAt = null; let loading = false;
   const permissionRequests = new Map();
   const reportedDecisions = new Set((proposalStore?.listDecided?.(conversation.id) ?? []).map(item => item.id));
   const pending = new Map(); const permissions = new Map(); const toolCalls = new Map();
@@ -133,13 +138,20 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   };
   const streamError = error => { if (closed) return; send(errorFrame(`ACP stream failed: ${error.message}`)); shutdown(); };
   // Only the current socket is heard. When it closes the agent waits for a panel to come back.
+  function goIdle() {
+    if (closed) return;
+    clearTimeout(detachTimer);
+    detachTimer = setTimeout(shutdown, detachGraceMs);
+    detachTimer.unref?.();
+    idleAt = Date.now();
+    onIdle?.();
+  }
+  function notIdle() { clearTimeout(detachTimer); detachTimer = null; idleAt = null; }
   const listen = socket => {
     socket.on('message', raw => { if (socket === ws) onBrowserFrame(raw); });
     socket.on('close', () => {
       if (socket !== ws || closed) return;
-      clearTimeout(detachTimer);
-      detachTimer = setTimeout(shutdown, detachGraceMs);
-      detachTimer.unref?.();
+      if (!activeTurn) goIdle();
     });
   };
   listen(ws);
@@ -177,6 +189,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     }
     if (frame.id === undefined && frame.method === 'session/update') {
       const params = frame.params; const update = params?.update;
+      if (loading && plain(params) && params.sessionId === sessionId) return;
       if (!plain(params) || params.sessionId !== sessionId || !plain(update) || !UPDATE_TYPES.has(update.sessionUpdate) || !acpSchema.zSessionUpdate.safeParse(update).success) throw new Error('Invalid ACP session update.');
       if (update.sessionUpdate === 'agent_message_chunk') {
         if (!plain(update.content) || update.content.type !== 'text' || typeof update.content.text !== 'string') throw new Error('Invalid ACP agent message chunk.');
@@ -238,7 +251,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   (async () => {
     let failurePrefix = `The assistant could not start ${profile.label}`;
     try {
-      await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      const initialized = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      const loadable = initialized?.agentCapabilities?.loadSession === true;
       if (closed) return;
       let systemPrompt;
       let briefed = false;
@@ -266,9 +280,30 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       }
       const sessionParams = { cwd, mcpServers, ...(systemPrompt ? { systemPrompt } : {}) };
       failurePrefix = `The assistant could not start ${profile.label}`;
-      const session = await request('session/new', sessionParams);
-      if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Invalid ACP session id');
-      sessionId = session.sessionId;
+      // A conversation that already ran in a session of this agent loads it again, so the agent
+      // remembers it; one that cannot be loaded starts a new session and the notice says why.
+      const saved = store.acpSession(conversation.id);
+      let resumed = null;
+      if (saved && saved.agentId === agent.id && loadable) {
+        sessionId = saved.sessionId; loading = true;
+        try {
+          const loaded = await request('session/load', { ...sessionParams, sessionId: saved.sessionId });
+          if (!plain(loaded)) throw new Error('Invalid session/load response');
+          resumed = { state: 'loaded', session: loaded };
+        } catch (error) {
+          if (closed) return;
+          sessionId = null;
+          resumed = { state: 'failed', reason: error.message };
+        } finally { loading = false; }
+      } else if (saved) resumed = { state: saved.agentId === agent.id ? 'unsupported' : 'other_agent' };
+      let session;
+      if (resumed?.state === 'loaded') session = resumed.session;
+      else {
+        session = await request('session/new', sessionParams);
+        if (typeof session?.sessionId !== 'string' || !session.sessionId) throw new Error('Invalid ACP session id');
+        sessionId = session.sessionId;
+        store.saveAcpSession(conversation.id, { agentId: agent.id, sessionId });
+      }
       failurePrefix = `The assistant could not switch ${profile.label} to ${held.id}`;
       if (held.via === 'set_mode' && (!plain(session.modes) || !Array.isArray(session.modes.availableModes) || !session.modes.availableModes.some(mode => mode?.id === held.id))) throw new Error(`${profile.label} did not offer ${held.id} mode`);
       let configOptions = session.configOptions;
@@ -314,7 +349,13 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: held.id, fullPermissions: selected.fullPermissions };
       send({ ...readyFrame, turnRunning: activeTurn });
       if (restarted) {
-        const notice = store.append(conversation.id, { role: 'notice', content: briefed ? RESTARTED_BRIEF_NOTICE : NOTICE });
+        const again = briefed ? BRIEFED_AGAIN : '.';
+        const content = resumed?.state === 'loaded' ? `The assistant restarted and picked up its earlier conversation${again}`
+          : resumed?.state === 'failed' ? `The assistant restarted and could not pick up its earlier conversation (${oneLine(resumed.reason).slice(0, 300)}), so it does not remember the earlier messages${again}`
+          : resumed?.state === 'unsupported' ? `The assistant restarted and does not remember the earlier messages; this agent cannot pick up an earlier conversation${again}`
+          : resumed?.state === 'other_agent' ? `The assistant restarted with another agent and does not remember the earlier messages${again}`
+          : briefed ? RESTARTED_BRIEF_NOTICE : NOTICE;
+        const notice = store.append(conversation.id, { role: 'notice', content });
         send({ type: 'message', message: notice });
       } else if (briefed) {
         const notice = store.append(conversation.id, { role: 'notice', content: BRIEFED_NOTICE });
@@ -332,7 +373,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   function runTurn(text) {
     let promptText = text;
     if (firstPromptBrief !== null) { promptText = `${firstPromptBrief}\n\n${promptText}`; firstPromptBrief = null; }
-    activeTurn = true; turnText = ''; toolCalls.clear();
+    activeTurn = true; turnText = ''; toolCalls.clear(); notIdle();
     request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }).then(result => {
       if (typeof result?.stopReason !== 'string') throw new Error('ACP turn ended without stopReason');
       flushTools();
@@ -340,7 +381,12 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       activeTurn = false; turnText = ''; permissionRequests.clear();
       send({ type: 'turn_end', messageId: saved?.id ?? null });
       continueAfterDecisions();
-    }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); });
+      idleIfAlone();
+    }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); idleIfAlone(); });
+  }
+  /** A turn that ended with no panel open starts the agent's idle time. */
+  function idleIfAlone() {
+    if (!closed && !activeTurn && ws.readyState !== 1) goIdle();
   }
   /**
    * Once the owner has decided every pending proposal of this conversation, the agent is told the
@@ -387,7 +433,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   /** A panel that reconnected carries on this agent: it replaces the socket and is told where things are. */
   const attach = socket => {
     if (closed) throw new Error('The assistant has ended; start a new one.');
-    clearTimeout(detachTimer); detachTimer = null;
+    notIdle();
     const previous = ws;
     ws = socket;
     listen(socket);
@@ -410,6 +456,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     attach,
     sameSettings,
     fullPermissions: selected.fullPermissions,
+    /** When the agent became idle with no panel, or null. */
+    idleSince: () => (closed ? null : idleAt),
     close: shutdown,
     pushProposal: proposal => {
       if (closed) return;

@@ -49,3 +49,29 @@ describe('assistant conversation store', () => {
     expect(() => hydrateMessage(db.prepare('SELECT * FROM assistant_messages WHERE id=?').get(column === 'id' ? -1 : message.id))).toThrow(new RegExp(`assistant_messages.*${column}`));
   });
 });
+
+describe('conversation ACP session', () => {
+  it('saves, replaces and reads the agent session of a conversation, and refuses invalid values and rows', () => {
+    const db = new Database(':memory:'); const store = createConversationStore(db);
+    const conversation = store.current('Demo');
+    expect(store.acpSession(conversation.id)).toBeNull();
+    store.saveAcpSession(conversation.id, { agentId: 'claude', sessionId: 's-1' });
+    store.saveAcpSession(conversation.id, { agentId: 'claude', sessionId: 's-2' });
+    expect(store.acpSession(conversation.id)).toEqual({ agentId: 'claude', sessionId: 's-2' });
+    expect(() => store.saveAcpSession(conversation.id, { agentId: '', sessionId: 's' })).toThrow(/agentId/);
+    expect(() => store.saveAcpSession(conversation.id, { agentId: 'claude', sessionId: null })).toThrow(/sessionId/);
+    expect(() => store.saveAcpSession('00000000-0000-4000-8000-000000000000', { agentId: 'claude', sessionId: 's' })).toThrow(/not found/);
+    db.prepare('UPDATE assistant_conversations SET acp_session_id=NULL WHERE id=?').run(conversation.id);
+    expect(() => store.acpSession(conversation.id)).toThrow(/acp_session_id/);
+    db.close();
+  });
+  it('adds the columns to a database made before them', () => {
+    const db = new Database(':memory:');
+    db.exec("CREATE TABLE assistant_conversations (id TEXT PRIMARY KEY, project TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('current','ended')), created_at TEXT NOT NULL, ended_at TEXT)");
+    const store = createConversationStore(db);
+    const conversation = store.current('Demo');
+    store.saveAcpSession(conversation.id, { agentId: 'claude', sessionId: 's-1' });
+    expect(store.acpSession(conversation.id)).toEqual({ agentId: 'claude', sessionId: 's-1' });
+    db.close();
+  });
+});

@@ -11,6 +11,7 @@ const safeMode = scenario === 'opencode-full' ? 'build' : opencodeLike ? 'plan' 
 let mode = opencodeLike ? 'build' : 'auto';
 let modeSets = 0;
 let sessionNewParams = null;
+let sessionLoadParams = null;
 let lastPromptId = null;
 let selectedModel = 'default';
 let selectedEffort = 'default';
@@ -23,8 +24,17 @@ const configOptions = () => [
 const update = value => send({ method: 'session/update', params: { sessionId: 'fake-session', update: value } });
 lines.on('line', line => {
   const message = JSON.parse(line);
-  if (message.method === 'initialize') { if (message.params?.protocolVersion !== 1 || message.params.clientCapabilities?.terminal !== false) throw new Error('Invalid ACP initialize'); send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: {}, authMethods: [] } }); return; }
+  if (message.method === 'initialize') { if (message.params?.protocolVersion !== 1 || message.params.clientCapabilities?.terminal !== false) throw new Error('Invalid ACP initialize'); send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: scenario === 'no-load' ? {} : { loadSession: true }, authMethods: [] } }); return; }
   if (message.method === 'session/new') { if (!Array.isArray(message.params?.mcpServers) || typeof message.params.cwd !== 'string') throw new Error('Invalid ACP session/new'); sessionNewParams = message.params; if (scenario === 'update-with-session') { const frame = value => `${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`; process.stdout.write(frame({ id: message.id, result: { sessionId: 'fake-session', modes: { currentModeId: mode, availableModes: [{ id: 'default', name: 'Manual' }] }, configOptions: configOptions() } }) + frame({ method: 'session/update', params: { sessionId: 'fake-session', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })); return; } send({ id: message.id, result: { sessionId: 'fake-session', configOptions: scenario === 'missing-model' ? configOptions().filter(option => option.id !== 'model') : configOptions(), ...(scenario === 'missing-modes' || opencodeLike ? {} : { modes: { currentModeId: mode, availableModes: scenario === 'no-default' ? [{ id: 'auto', name: 'Auto' }] : [{ id: 'default', name: 'Manual', description: 'Always ask before making changes' }, { id: 'auto', name: 'Auto' }, ...(scenario === 'full-modes' ? [{ id: 'bypassPermissions', name: 'Bypass permissions' }] : [])] } }) } }); return; }
+  // session/load replays the session's history as updates, then answers like session/new without an id.
+  if (message.method === 'session/load') {
+    sessionLoadParams = message.params;
+    if (scenario === 'load-fails' || message.params?.sessionId !== 'fake-session') { send({ id: message.id, error: { code: -32002, message: 'Resource not found: session' } }); return; }
+    update({ sessionUpdate: 'user_message_chunk', content: { type: 'text', text: 'old question' } });
+    update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'old answer' } });
+    send({ id: message.id, result: { configOptions: configOptions(), modes: { currentModeId: mode, availableModes: [{ id: 'default', name: 'Manual' }, { id: 'auto', name: 'Auto' }] } } });
+    return;
+  }
   if (message.method === 'session/set_config_option') { configSets.push([message.params.configId, message.params.value]); if (scenario === 'bad-config-reply') { send({ id: message.id, result: { configOptions: 'wrong' } }); return; } const apply = () => { if (message.params.configId === 'model') selectedModel = message.params.value; else if (message.params.configId === 'effort') selectedEffort = message.params.value; else if (message.params.configId === 'mode') mode = message.params.value; if (message.params.configId === 'model' && scenario === 'opencode-model-resets-mode') mode = 'build'; send({ id: message.id, result: { configOptions: configOptions() } }); }; if (scenario === 'slow-config') setTimeout(apply, 100); else apply(); return; }
   if (message.method === 'session/set_mode') { if (opencodeLike) throw new Error('opencode has no session/set_mode'); if (message.params?.sessionId !== 'fake-session' || !(message.params.modeId === 'default' || (scenario === 'full-modes' && message.params.modeId === 'bypassPermissions'))) throw new Error('Invalid ACP session/set_mode'); modeSets += 1; if (scenario === 'set-mode-error') send({ id: message.id, error: { code: -32000, message: 'mode refused' } }); else { const done = () => { mode = message.params.modeId; send({ id: message.id, result: {} }); }; if (scenario === 'slow-restore' && modeSets > 1) setTimeout(done, 60); else done(); } return; }
   if (message.method === 'session/prompt') {
@@ -40,6 +50,8 @@ lines.on('line', line => {
       return;
     }
     if (mode !== safeMode) throw new Error('Prompt in unsafe mode');
+    if (text === 'inspect-load') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ sessionLoadParams, sessionNewParams }) } }); send({ id: message.id, result: { stopReason: 'end_turn' } }); return; }
+    if (text === 'slow-turn') { setTimeout(() => { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'slow done' } }); send({ id: message.id, result: { stopReason: 'end_turn' } }); }, 250); return; }
     if (text === 'inspect-session' || text === 'inspect-config') {
       update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(text === 'inspect-config' ? { configSets } : sessionNewParams) } });
       send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
