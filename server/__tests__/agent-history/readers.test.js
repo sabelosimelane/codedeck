@@ -89,9 +89,9 @@ describe('reader field guards', () => {
     expect(make(root).cursor.list([cwd]).records).toEqual([]);
   });
   it('Cursor reads the transcript from the folder Cursor names with runs of dashes collapsed', () => {
-    const root = home(); const dashed = '/repo/send--630a1670/backend';
+    const root = home(); const dashed = '/repo/send--9f3c2b1e/backend';
     write(path.join(root, '.cursor/chats/hash', id, 'meta.json'), JSON.stringify({ cwd: dashed, updatedAtMs: 123, hasConversation: true, title: 'Step' }));
-    write(path.join(root, `.cursor/projects/repo-send-630a1670-backend/agent-transcripts/${id}/${id}.jsonl`), JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>Actual prompt</user_query>' }] } }));
+    write(path.join(root, `.cursor/projects/repo-send-9f3c2b1e-backend/agent-transcripts/${id}/${id}.jsonl`), JSON.stringify({ role: 'user', message: { content: [{ type: 'text', text: '<user_query>Actual prompt</user_query>' }] } }));
     expect(make(root).cursor.list([dashed]).records).toMatchObject([{ firstPrompt: 'Actual prompt' }]);
   });
   it('Agy leaves out a workflow step conversation', () => {
