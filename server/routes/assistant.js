@@ -8,10 +8,11 @@ import { PROPOSAL_STATES, stampRunVersion, validateProposalCreateBody } from '..
 import { validProposalId } from '../assistant/proposal-store.js';
 import { isUuid, WORKFLOW_KINDS } from '../../shared/pipeline-definitions.mjs';
 
-export const ASSISTANT_PATH = /^(?:\/api\/projects\/[^/]+\/situation|\/api\/assistant\/(?:conversations|sessions|proposals|settings))(?:\/|$)/;
+export const ASSISTANT_PATH = /^(?:\/api\/projects\/[^/]+\/situation|\/api\/assistant\/(?:activity|conversations|sessions|proposals|settings))(?:\/|$)/;
 
 export function createAssistantRouter({
   compose,
+  activity,
   store,
   proposalStore,
   proposalExecutor,
@@ -32,6 +33,7 @@ export function createAssistantRouter({
   agentStore,
 } = {}) {
   if (typeof compose !== 'function') throw new TypeError('assistant router requires compose');
+  if (typeof activity !== 'function') throw new TypeError('assistant router requires activity');
   if (onFullPermissionsRevoked !== undefined && typeof onFullPermissionsRevoked !== 'function') throw new TypeError('assistant router onFullPermissionsRevoked must be a function');
   const assistantRunStore = {
     get(id) {
@@ -66,6 +68,19 @@ export function createAssistantRouter({
   router.use('/api/assistant/proposals', express.json({ limit: '4kb' }));
   router.use('/api/assistant/sessions', express.json({ limit: '16kb' }));
   router.use('/api/assistant/settings', express.json({ limit: '4kb' }));
+  router.get('/api/assistant/activity', (req, res, next) => {
+    try {
+      const query = parseCollectionQuery(req.query, {
+        sortFields: ['project'], defaultSort: 'project,asc',
+        filters: [{ name: 'state', parse: value => {
+          if (!['answering', 'background', 'idle'].includes(value)) throw bad('state', 'Use one of answering, background, idle');
+          return value;
+        } }],
+      }, bad);
+      const records = activity().filter(record => query.filters.state === undefined || record.state === query.filters.state);
+      res.json(paginate(records, query, 'project'));
+    } catch (error) { next(error); }
+  });
   router.get('/api/assistant/settings', (req, res, next) => {
     try { checkFields(req.query, []); res.json(settingsStore.settings()); } catch (error) { next(error); }
   });

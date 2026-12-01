@@ -126,6 +126,24 @@ function foldToolCalls(items) {
   return folded;
 }
 
+/**
+ * The panel's status line. `activity` adds the work the agent has running behind its answer, and
+ * says when it answers on its own (a background task it started finished) with no turn of ours.
+ */
+function chatStatusLine(status, activity, agentName) {
+  if (status === 'connecting') return 'Connecting…';
+  if (status !== 'ready' && status !== 'running') return 'Connection closed';
+  const selfAnswering = status === 'ready' && activity.state === 'answering';
+  const head = status === 'running' ? `${agentName} is working…` : selfAnswering ? `${agentName} is working on its own…` : 'Ready';
+  const work = activity.background;
+  if (work.length === 0) return head;
+  const idle = status === 'ready' && !selfAnswering;
+  const detail = work.length === 1
+    ? `1 ${idle ? 'background ' : ''}${work[0].kind}${idle ? ' running' : ''}: ${work[0].description}`
+    : `${work.length} background tasks: ${work.map(item => `${item.kind}: ${item.description}`).join('; ')}`;
+  return `${head} · ${detail}`;
+}
+
 export default function AssistantChat({ projectName, onDecision, onSituationFlags }) {
   const [chatError, setChatError] = useState(null);
   const [conversationVersion, setConversationVersion] = useState(0);
@@ -136,6 +154,7 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
   const [stream, setStream] = useState('');
   const [input, setInput] = useState('');
   const [status, setStatus] = useState('connecting');
+  const [activity, setActivity] = useState({ state: 'idle', background: [] });
   const [auth, setAuth] = useState(null);
   const [activeConfig, setActiveConfig] = useState(null);
   // The socket handler is set up once, so it reads the agent's name through a ref set on ready.
@@ -169,7 +188,7 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
     const controller = new AbortController();
     let ws;
     setMessages([]); setProposals([]); setInFlightProposalId(null); setPermissions([]); setStream(''); streamRef.current = ''; latestStampRef.current = null;
-    setChatError(null); setStatus('connecting'); setAuth(null); setActiveConfig(null);
+    setChatError(null); setStatus('connecting'); setActivity({ state: 'idle', background: [] }); setAuth(null); setActiveConfig(null);
     (async () => {
       try {
         const conversation = await fetchCurrentConversation(projectName, { signal: controller.signal });
@@ -201,7 +220,8 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
           let frame;
           try { frame = parseAssistantFrame(event.data); }
           catch (failure) { setChatError(`Invalid assistant socket message: ${failure.message}`); setStatus(previous => previous === 'running' ? 'ready' : previous); return; }
-          if (frame.type === 'ready') { agentNameRef.current = frame.agentName; setActiveConfig({ agentName: frame.agentName, provider: frame.provider, model: frame.model, effort: frame.effort, mode: frame.mode, fullPermissions: frame.fullPermissions }); setStatus(frame.turnRunning ? 'running' : 'ready'); return; }
+          if (frame.type === 'ready') { agentNameRef.current = frame.agentName; setActiveConfig({ agentName: frame.agentName, provider: frame.provider, model: frame.model, effort: frame.effort, mode: frame.mode, fullPermissions: frame.fullPermissions }); setActivity(frame.activity); setStatus(frame.turnRunning ? 'running' : 'ready'); return; }
+          if (frame.type === 'activity') { setActivity(frame.activity); return; }
           if (frame.type === 'auth') { setAuth(frame); return; }
           if (frame.type === 'proposal') { noteStamp(frame.proposal.createdAt); upsertProposal(frame.proposal); return; }
           if (frame.type === 'situation') { onSituationFlagsRef.current?.(frame.flags); return; }
@@ -361,7 +381,7 @@ export default function AssistantChat({ projectName, onDecision, onSituationFlag
         {stream && <div className="assistant-chat-message agent" dangerouslySetInnerHTML={{ __html: renderMarkdown(splitAssistantQuestions(stream).text) }} />}
       </div>
       {chatError && <p role="alert" className="assistant-panel-error">{chatError}</p>}
-      <p className="assistant-chat-status">{status === 'connecting' ? 'Connecting…' : status === 'running' ? `${activeConfig?.agentName ?? 'The assistant'} is working…` : status === 'ready' ? 'Ready' : 'Connection closed'}</p>
+      <p className="assistant-chat-status">{chatStatusLine(status, activity, activeConfig?.agentName ?? 'The assistant')}</p>
       <div className="assistant-chat-compose">
         <textarea aria-label="Message the assistant" value={input} disabled={status !== 'ready'} onChange={event => setInput(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); send(); } }} />
         {status === 'running' ? <button type="button" onClick={() => wsRef.current?.send(JSON.stringify({ type: 'cancel' }))}>Stop</button> : <button type="button" onClick={send} disabled={status !== 'ready' || !input.trim()}>Send</button>}

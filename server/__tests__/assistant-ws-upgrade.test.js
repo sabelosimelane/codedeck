@@ -5,6 +5,25 @@ import { createPrivateAccess } from '../mobile-access.js';
 
 class Socket extends EventEmitter { readyState = 1; sent = []; close(code, reason) { this.code = code; this.reason = reason; this.readyState = 3; this.emit('close'); } send(value) { this.sent.push(JSON.parse(value)); } }
 describe('assistant WebSocket routing', () => {
+  it('lists activity for every live project and removes closed agents', () => {
+    const agents = new Map();
+    const handler = createAssistantSocketHandler({
+      findProject: name => ({ name, defaultHost: 'local', path: '/tmp' }),
+      store: { current: name => ({ id: `c-${name}`, project: name, state: 'current' }) },
+      bridge: (_ws, { project, onClosed }) => {
+        const agent = { activity: () => project === 'A' ? { state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] } : { state: 'idle', background: [] }, close: onClosed };
+        agents.set(project, agent); return agent;
+      },
+    });
+    handler(new Socket(), { url: '/ws/assistant?project=B' });
+    handler(new Socket(), { url: '/ws/assistant?project=A' });
+    expect(handler.activity()).toEqual([
+      { project: 'B', state: 'idle', background: [] },
+      { project: 'A', state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] },
+    ]);
+    agents.get('B').close();
+    expect(handler.activity()).toEqual([{ project: 'A', state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] }]);
+  });
   it('routes an authorized assistant upgrade through the real private access check', () => {
     const access = createPrivateAccess({ owner: 'owner@example.test', serveOrigin: 'https://deck.tail.test', localOrigins: ['http://localhost:43000', 'http://localhost:43001'] });
     const assistant = { handleUpgrade: vi.fn((req, socket, head, callback) => callback(new Socket())), emit: vi.fn() };

@@ -36,6 +36,7 @@ vi.mock('lucide-react', () => {
     Moon: Icon,
     Monitor: Icon,
     Server: Icon,
+    Bot: Icon,
   };
 });
 

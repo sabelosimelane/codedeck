@@ -63,7 +63,7 @@ codedeck/
 │   │   ├── tasks.js              # Tasks: list, create, worktree candidates/adoption, rename, terminals, landing (RFC 9457 errors)
 │   │   ├── project-repositories.js # A project's repositories: list, candidates, add, remove, terminal (RFC 9457 errors)
 │   │   ├── collection-query.js   # Shared page/size/sort/filter parsing and the page envelope
-│   │   ├── assistant.js          # Situation, conversations/messages, token read routes, proposals (RFC 9457 errors)
+│   │   ├── assistant.js          # Situation, conversations/messages, token read routes, proposals, activity (RFC 9457 errors)
 │   │   └── agent-sessions.js     # Paginated local agent conversations + resume API
 │   ├── assistant/
 │   │   ├── situation.js          # Composes the read-only situation: repositories, tasks/landing, runs, docs, flags, markdown
@@ -123,6 +123,7 @@ codedeck/
 │       │   └── SettingsPanel.jsx     # Settings modal
 │       ├── hooks/
 │       │   ├── useTasks.js           # Open tasks from the backend, polled every two seconds
+│       │   ├── useAssistantActivity.js # Every project's assistant activity, polled every two seconds
 │       │   └── useWaitingSessions.js # Backend-confirmed waiting marks (no optimistic dimming) + app-wide auto-clear
 │       ├── utils/
 │       │   ├── terminalWaiting.js    # Waiting tab identity, left grouping, auto-clear rules, quiet indicator sets
@@ -358,6 +359,14 @@ Git command of its own.
   decisions prefixed once to the next prompt, and the `proposal`/`situation` frames.
   `ws-upgrade.js` routes `/ws/assistant` after `privateAccess.authorizeUpgrade`, one agent per
   project socket.
+- Activity: `acp-bridge.js` declares the AIR `asyncTasks` capability in `initialize`, so Claude Code's
+  adapter reports its background tasks (`async_task_spawned`, `async_task_state_update`: shells,
+  monitors, workflows, and `turn`, the agent answering by itself after one finished). With the
+  `Agent`/`Task` tool calls still open (subagents) and the running turn, the bridge's `activity()` is
+  `{ state: answering|background|idle, background: [{ kind, description }] }`. It is sent to the panel
+  as `activity` frames and in `ready`, and keeps the idle timer from starting while work runs.
+  `ws-upgrade.js` `handler.activity()` lists every live agent's, and `GET /api/assistant/activity`
+  pages it for `useAssistantActivity.js` and the sidebar badge.
 - The client keeps no authoritative state: `assistantApi.js` parses and validates every response
   and socket frame, `AssistantPanel.jsx` holds the open state and flags header, and
   `AssistantChat.jsx` renders the transcript and proposal cards and toasts every decision.

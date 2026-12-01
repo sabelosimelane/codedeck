@@ -1,13 +1,37 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchSituation, parseSituation, fetchCurrentConversation, fetchMessages, startConversation, parseConversation, parseMessagesPage, parseAssistantFrame, fetchProposals, approveProposal, declineProposal, parseProposal, parseAssistantSettings, getAssistantSettings, saveAssistantSettings } from './assistantApi.js';
+import { fetchSituation, parseSituation, fetchCurrentConversation, fetchMessages, startConversation, parseConversation, parseMessagesPage, parseAssistantFrame, fetchProposals, approveProposal, declineProposal, parseProposal, parseAssistantSettings, getAssistantSettings, saveAssistantSettings, parseActivity, parseActivityPage, listAssistantActivity } from './assistantApi.js';
 
 const good = { project: 'Demo', generatedAt: '2026-11-25T20:00:00Z', repositories: [], tasks: [], todos: [], specifications: [], skipped: [], flags: [{ code: 'merge_blocked', message: 'Task is blocked.', where: { taskId: 't' }, blockers: [{ code: 'main_dirty', message: 'Main is dirty.' }] }], truncated: { dirty: false, todos: false, specifications: false }, markdown: '# Demo' };
 afterEach(() => vi.unstubAllGlobals());
+describe('assistant activity API', () => {
+  const activity = { state: 'background', background: [{ kind: 'subagent', description: 'Reply pong' }] };
+  const row = { project: 'Demo', ...activity };
+  const page = { data: [row], page: { currentPage: 0, size: 100, totalElements: 1, totalPages: 1, hasNextPage: false } };
+  it('guards every activity and page field', () => {
+    expect(parseActivity(activity)).toEqual(activity);
+    expect(parseActivityPage(page)).toEqual(page);
+    for (const field of ['state', 'background']) expect(() => parseActivity({ ...activity, [field]: undefined })).toThrow(field);
+    for (const field of ['kind', 'description']) expect(() => parseActivity({ ...activity, background: [{ ...activity.background[0], [field]: undefined }] })).toThrow(field);
+    expect(() => parseActivity({ ...activity, state: 'unknown' })).toThrow('state');
+    expect(() => parseActivity({ ...activity, background: [{ kind: 'shell', description: '  ' }] })).toThrow('description');
+    expect(() => parseActivityPage({ ...page, data: [{ ...row, project: '' }] })).toThrow('project');
+    for (const field of ['currentPage', 'size', 'totalElements', 'totalPages', 'hasNextPage']) expect(() => parseActivityPage({ ...page, page: { ...page.page, [field]: undefined } })).toThrow(field);
+  });
+  it('fetches all pages and exposes problem detail', async () => {
+    const fetch = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => ({ ...page, page: { ...page.page, hasNextPage: true } }) }).mockResolvedValueOnce({ ok: true, json: async () => ({ data: [{ project: 'Other', state: 'idle', background: [] }], page: { ...page.page, currentPage: 1, hasNextPage: false } }) });
+    vi.stubGlobal('fetch', fetch);
+    expect(await listAssistantActivity()).toHaveLength(2);
+    expect(fetch.mock.calls.map(call => call[0])).toEqual(['/api/assistant/activity?page=0&size=100&sort=project%2Casc', '/api/assistant/activity?page=1&size=100&sort=project%2Casc']);
+    fetch.mockResolvedValueOnce({ ok: false, json: async () => ({ title: 'Unavailable', detail: 'Activity unavailable' }) });
+    await expect(listAssistantActivity()).rejects.toThrow('Activity unavailable');
+  });
+});
 describe('assistant socket frames', () => {
   const id = '00000000-0000-4000-8000-000000000001';
   const message = { id: 1, conversationId: id, role: 'owner', content: 'hello', toolName: null, proposalId: null, createdAt: '2026-11-25T20:00:00.000Z' };
   const frames = [
-    { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false },
+    { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false, activity: { state: 'idle', background: [] } },
+    { type: 'activity', activity: { state: 'background', background: [{ kind: 'shell', description: 'Deploy app' }] } },
     { type: 'notice', message: 'hello', messageId: 2 },
     { type: 'message', message },
     { type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'hello' } } },
@@ -50,7 +74,7 @@ describe('assistant settings client', () => {
     const id = '00000000-0000-4000-8000-000000000001';
     const ready = { type: 'ready', conversationId: id, restarted: false, agentId: id, agentName: 'Claude', provider: 'claude', model: null, effort: null, mode: 'bypassPermissions', turnRunning: false };
     expect(() => parseAssistantFrame(JSON.stringify(ready))).toThrow('fullPermissions');
-    expect(parseAssistantFrame(JSON.stringify({ ...ready, fullPermissions: true }))).toMatchObject({ fullPermissions: true });
+    expect(parseAssistantFrame(JSON.stringify({ ...ready, fullPermissions: true, activity: { state: 'idle', background: [] } }))).toMatchObject({ fullPermissions: true });
   });
   it('reads and saves validated settings', async () => {
     const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ agentId: 'saved', effort: 'high', fullPermissions: true }) })); vi.stubGlobal('fetch', fetch);

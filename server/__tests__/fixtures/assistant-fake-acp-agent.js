@@ -16,6 +16,7 @@ let lastPromptId = null;
 let selectedModel = 'default';
 let selectedEffort = 'default';
 let configSets = [];
+let clientCapabilities = null;
 const configOptions = () => [
   { id: 'model', name: 'Model', type: 'select', currentValue: selectedModel, options: [{ value: 'default', name: 'Default' }, ...(scenario === 'missing-opus' ? [] : [{ value: 'opus', name: 'Opus' }]), { value: 'sonnet', name: 'Sonnet' }, { value: 'haiku', name: 'Haiku' }] },
   { id: 'effort', name: 'Effort', type: 'select', currentValue: selectedEffort, options: scenario === 'grouped-options' ? [{ group: 'reasoning', name: 'Reasoning', options: [{ value: 'default', name: 'Default' }, { value: 'high', name: 'High' }] }] : [{ value: 'default', name: 'Default' }, { value: 'low', name: 'Low' }, ...(scenario === 'effort-missing-after-model' && selectedModel !== 'default' ? [] : [{ value: 'high', name: 'High' }])] },
@@ -24,7 +25,7 @@ const configOptions = () => [
 const update = value => send({ method: 'session/update', params: { sessionId: 'fake-session', update: value } });
 lines.on('line', line => {
   const message = JSON.parse(line);
-  if (message.method === 'initialize') { if (message.params?.protocolVersion !== 1 || message.params.clientCapabilities?.terminal !== false) throw new Error('Invalid ACP initialize'); send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: scenario === 'no-load' ? {} : { loadSession: true }, authMethods: [] } }); return; }
+  if (message.method === 'initialize') { if (message.params?.protocolVersion !== 1 || message.params.clientCapabilities?.terminal !== false) throw new Error('Invalid ACP initialize'); clientCapabilities = message.params.clientCapabilities; send({ id: message.id, result: { protocolVersion: 1, agentCapabilities: scenario === 'no-load' ? {} : { loadSession: true }, authMethods: [] } }); return; }
   if (message.method === 'session/new') { if (!Array.isArray(message.params?.mcpServers) || typeof message.params.cwd !== 'string') throw new Error('Invalid ACP session/new'); sessionNewParams = message.params; if (scenario === 'update-with-session') { const frame = value => `${JSON.stringify({ jsonrpc: '2.0', ...value })}\n`; process.stdout.write(frame({ id: message.id, result: { sessionId: 'fake-session', modes: { currentModeId: mode, availableModes: [{ id: 'default', name: 'Manual' }] }, configOptions: configOptions() } }) + frame({ method: 'session/update', params: { sessionId: 'fake-session', update: { sessionUpdate: 'available_commands_update', availableCommands: [] } } })); return; } send({ id: message.id, result: { sessionId: 'fake-session', configOptions: scenario === 'missing-model' ? configOptions().filter(option => option.id !== 'model') : configOptions(), ...(scenario === 'missing-modes' || opencodeLike ? {} : { modes: { currentModeId: mode, availableModes: scenario === 'no-default' ? [{ id: 'auto', name: 'Auto' }] : [{ id: 'default', name: 'Manual', description: 'Always ask before making changes' }, { id: 'auto', name: 'Auto' }, ...(scenario === 'full-modes' ? [{ id: 'bypassPermissions', name: 'Bypass permissions' }] : [])] } }) } }); return; }
   // session/load replays the session's history as updates, then answers like session/new without an id.
   if (message.method === 'session/load') {
@@ -50,6 +51,46 @@ lines.on('line', line => {
       return;
     }
     if (mode !== safeMode) throw new Error('Prompt in unsafe mode');
+    if (text === 'inspect-initialize') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify(clientCapabilities) } }); send({ id: message.id, result: { stopReason: 'end_turn' } }); return; }
+    if (text === 'background-shell' || text === 'background-autonomous') {
+      update({ sessionUpdate: 'async_task_spawned', asyncTaskId: 'b1', name: 'Sleep then print', taskType: 'shell', description: 'Sleep then print', showInTranscript: false, canStop: true, toolCallId: 'toolu_1' });
+      update({ sessionUpdate: 'async_task_progress', asyncTaskId: 'b1', outputFilePath: '/tmp/demo/b1.output' });
+      update({ sessionUpdate: 'tool_call_update', _meta: { jetbrains: { air: { asyncTasks: { backgrounded: true } } } }, toolCallId: 'toolu_1', status: 'completed' });
+      send({ id: message.id, result: { stopReason: 'end_turn' } });
+      setTimeout(() => {
+        update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'b1', state: 'completed' });
+        if (text === 'background-autonomous') setTimeout(() => {
+          update({ sessionUpdate: 'async_task_spawned', asyncTaskId: 'autonomous-turn-1', name: 'Claude is working', taskType: 'turn', description: 'Background command "Sleep then print" completed (exit code 0)', showInTranscript: false, canStop: true });
+          update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'The task finished.' } });
+          setTimeout(() => update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'autonomous-turn-1', state: 'completed' }), 160);
+        }, 20);
+      }, text === 'background-shell' ? 180 : 60);
+      return;
+    }
+    if (text === 'background-kinds') {
+      for (const [asyncTaskId, taskType, description] of [['m1', 'monitor', 'Watch logs'], ['w1', 'workflow', 'Run checks'], ['o1', 'future-kind', 'Gather results']]) {
+        update({ sessionUpdate: 'async_task_spawned', asyncTaskId, name: description, taskType, description });
+      }
+      update({ sessionUpdate: 'async_task_progress', asyncTaskId: 'w1', summary: 'Run checks: 2 of 3', outputFilePath: '/tmp/demo/w1.output', toolCallId: 'toolu_3' });
+      send({ id: message.id, result: { stopReason: 'end_turn' } });
+      setTimeout(() => update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'm1', state: 'failed' }), 40);
+      setTimeout(() => update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'w1', state: 'stopped' }), 80);
+      setTimeout(() => update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'o1', state: 'completed' }), 120);
+      return;
+    }
+    if (text === 'subagent') {
+      update({ sessionUpdate: 'tool_call', _meta: { claudeCode: { toolName: 'Agent' }, jetbrains: { air: { version: 1, subagent: true } } }, toolCallId: 'toolu_2', name: 'Agent', status: 'pending', title: 'Task', kind: 'think' });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'toolu_2', title: 'Reply pong', status: 'pending' });
+      setTimeout(() => { update({ sessionUpdate: 'tool_call_update', toolCallId: 'toolu_2', status: 'completed' }); send({ id: message.id, result: { stopReason: 'end_turn' } }); }, 120);
+      return;
+    }
+    if (text.startsWith('bad-async-')) {
+      const bad = text === 'bad-async-id' ? { sessionUpdate: 'async_task_spawned', asyncTaskId: '', name: 'bad', taskType: 'shell', description: 'bad' }
+        : text === 'bad-async-state' ? { sessionUpdate: 'async_task_state_update', asyncTaskId: 'b1', state: 'unknown' }
+          : { sessionUpdate: 'async_task_progress', asyncTaskId: 'b1', outputFilePath: 42 };
+      update(bad); send({ id: message.id, result: { stopReason: 'end_turn' } }); return;
+    }
+    if (text === 'unknown-async-state') { update({ sessionUpdate: 'async_task_state_update', asyncTaskId: 'earlier', state: 'completed' }); send({ id: message.id, result: { stopReason: 'end_turn' } }); return; }
     if (text === 'inspect-load') { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ sessionLoadParams, sessionNewParams }) } }); send({ id: message.id, result: { stopReason: 'end_turn' } }); return; }
     if (text === 'slow-turn') { setTimeout(() => { update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'slow done' } }); send({ id: message.id, result: { stopReason: 'end_turn' } }); }, 250); return; }
     if (text === 'inspect-session' || text === 'inspect-config') {

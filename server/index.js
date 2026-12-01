@@ -1462,6 +1462,7 @@ const assistantSocketHandler = createAssistantSocketHandler({
 });
 assistantWss.on('connection', assistantSocketHandler);
 app.use(createAssistantRouter({
+  activity: () => assistantSocketHandler.activity(),
   settingsStore: assistantSettingsStore,
   onFullPermissionsRevoked: () => assistantSocketHandler.revokeFullPermissions(),
   store: assistantConversationStore,

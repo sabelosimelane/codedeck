@@ -19,8 +19,29 @@ beforeEach(() => { vi.stubGlobal('WebSocket', FakeWebSocket); mock.fetchCurrentC
 afterEach(() => { cleanup(); vi.clearAllMocks(); vi.unstubAllGlobals(); sockets.length = 0; });
 const situation = flags => ({ flags });
 
-const READY = { type: 'ready', restarted: false, agentId: '00000000-0000-4000-8000-0000000000a1', agentName: 'Claude Opus', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false };
+const READY = { type: 'ready', restarted: false, agentId: '00000000-0000-4000-8000-0000000000a1', agentName: 'Claude Opus', provider: 'claude', model: 'opus', effort: 'high', mode: 'default', fullPermissions: false, turnRunning: false, activity: { state: 'idle', background: [] } };
 describe('AssistantChat chat', () => {
+  it('shows background detail from ready and activity frames while ready and answering', async () => {
+    render(<AssistantChat projectName="Demo" />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    sockets[0].receive({ ...READY, conversationId: conversation.id, activity: { state: 'background', background: [{ kind: 'shell', description: 'Deploy app' }] } });
+    expect(await screen.findByText('Ready · 1 background shell running: Deploy app')).toBeTruthy();
+    sockets[0].receive({ type: 'turn_start' });
+    sockets[0].receive({ type: 'activity', activity: { state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] } });
+    expect(await screen.findByText('Claude Opus is working… · 1 subagent: Reply pong')).toBeTruthy();
+    sockets[0].receive({ type: 'activity', activity: { state: 'answering', background: [] } });
+    expect(await screen.findByText('Claude Opus is working…')).toBeTruthy();
+  });
+  it('says the agent is working on its own when it answers a finished background task with no turn of ours', async () => {
+    render(<AssistantChat projectName="Demo" />);
+    await waitFor(() => expect(sockets.length).toBe(1));
+    sockets[0].receive({ ...READY, conversationId: conversation.id, activity: { state: 'answering', background: [] } });
+    expect(await screen.findByText('Claude Opus is working on its own…')).toBeTruthy();
+    sockets[0].receive({ type: 'activity', activity: { state: 'answering', background: [{ kind: 'monitor', description: 'Watch the logs' }] } });
+    expect(await screen.findByText('Claude Opus is working on its own… · 1 monitor: Watch the logs')).toBeTruthy();
+    sockets[0].receive({ type: 'activity', activity: { state: 'idle', background: [] } });
+    expect(await screen.findByText('Ready')).toBeTruthy();
+  });
   it('reconnecting during a turn shows it working, with what it has said so far, until the turn ends', async () => {
     render(<AssistantChat projectName="Demo" />);
     await waitFor(() => expect(sockets.length).toBe(1));

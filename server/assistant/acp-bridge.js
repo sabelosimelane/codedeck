@@ -25,6 +25,26 @@ const errorFrame = message => ({ type: 'error', message });
 const UPDATE_TYPES = new Set(['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan', 'available_commands_update', 'current_mode_update', 'config_option_update', 'session_info_update', 'usage_update', 'notice', 'compaction_update', 'compaction_summary_chunk']);
 const TOOL_KINDS = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other']);
 const TOOL_STATUSES = new Set(['pending', 'in_progress', 'completed', 'failed']);
+const ASYNC_STATES = new Set(['running', 'paused', 'completed', 'failed', 'stopped']);
+const ASYNC_TYPES = new Set(['async_task_spawned', 'async_task_progress', 'async_task_state_update']);
+function validAsyncUpdate(update) {
+  const kind = update.sessionUpdate;
+  const allowed = kind === 'async_task_spawned'
+    ? ['sessionUpdate', 'asyncTaskId', 'name', 'taskType', 'description', 'showInTranscript', 'canStop', 'toolCallId', 'summary', 'outputFilePath', '_meta']
+    : kind === 'async_task_progress'
+      ? ['sessionUpdate', 'asyncTaskId', 'summary', 'outputFilePath', 'toolCallId', '_meta']
+      : ['sessionUpdate', 'asyncTaskId', 'state', 'summary', 'outputFilePath', 'toolCallId', '_meta'];
+  return fields(update, allowed)
+    && typeof update.asyncTaskId === 'string' && update.asyncTaskId.length > 0
+    && (kind !== 'async_task_spawned' || (typeof update.name === 'string' && typeof update.taskType === 'string' && typeof update.description === 'string'))
+    && (kind !== 'async_task_state_update' || ASYNC_STATES.has(update.state))
+    && (update.showInTranscript === undefined || typeof update.showInTranscript === 'boolean')
+    && (update.canStop === undefined || typeof update.canStop === 'boolean')
+    && (update.summary === undefined || typeof update.summary === 'string')
+    && (update.outputFilePath === undefined || typeof update.outputFilePath === 'string')
+    && (update.toolCallId === undefined || typeof update.toolCallId === 'string')
+    && (update._meta === undefined || plain(update._meta));
+}
 function validToolCall(value, titleRequired) {
   return plain(value) && typeof value.toolCallId === 'string' && value.toolCallId.length > 0 && (!titleRequired || (typeof value.title === 'string' && value.title.length > 0)) && (value.title === undefined || typeof value.title === 'string') && (value.kind === undefined || TOOL_KINDS.has(value.kind)) && (value.status === undefined || TOOL_STATUSES.has(value.status)) && (value.name === undefined || typeof value.name === 'string') && (value.content === undefined || (Array.isArray(value.content) && value.content.every(item => acpSchema.zToolCallContent.safeParse(item).success))) && (value.locations === undefined || (Array.isArray(value.locations) && value.locations.every(item => acpSchema.zToolCallLocation.safeParse(item).success))) && (value._meta === undefined || plain(value._meta)) && (titleRequired ? acpSchema.zToolCall.safeParse(value).success : acpSchema.zToolCallUpdate.safeParse(value).success);
 }
@@ -101,6 +121,23 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   const permissionRequests = new Map();
   const reportedDecisions = new Set((proposalStore?.listDecided?.(conversation.id) ?? []).map(item => item.id));
   const pending = new Map(); const permissions = new Map(); const toolCalls = new Map();
+  const asyncTasks = new Map(); const subagents = new Map();
+  const activity = () => {
+    const background = [...asyncTasks.values(), ...subagents.values()]
+      .filter(task => task.kind !== 'turn')
+      .sort((a, b) => a.order - b.order)
+      .map(({ kind, description }) => ({ kind, description }));
+    return { state: activeTurn || [...asyncTasks.values()].some(task => task.kind === 'turn') ? 'answering' : background.length ? 'background' : 'idle', background };
+  };
+  let activityOrder = 0;
+  let lastActivity = JSON.stringify(activity());
+  const activityChanged = () => {
+    const current = activity();
+    if (current.state !== 'idle') notIdle();
+    else idleIfAlone();
+    const serialized = JSON.stringify(current);
+    if (serialized !== lastActivity) { lastActivity = serialized; send({ type: 'activity', activity: current }); }
+  };
   const oneLine = value => value.replace(/\s+/g, ' ').trim();
   const saveTool = tool => {
     if (tool.saved) return;
@@ -121,6 +158,8 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     if (closed) return;
     closed = true;
     clearTimeout(detachTimer); detachTimer = null;
+    activeTurn = false; asyncTasks.clear(); subagents.clear();
+    activityChanged();
     if (issuedToken && sessionTokens) {
       sessionTokens.end(issuedToken.token);
       issuedToken = null;
@@ -151,7 +190,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     socket.on('message', raw => { if (socket === ws) onBrowserFrame(raw); });
     socket.on('close', () => {
       if (socket !== ws || closed) return;
-      if (!activeTurn) goIdle();
+      idleIfAlone();
     });
   };
   listen(ws);
@@ -190,7 +229,21 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     if (frame.id === undefined && frame.method === 'session/update') {
       const params = frame.params; const update = params?.update;
       if (loading && plain(params) && params.sessionId === sessionId) return;
-      if (!plain(params) || params.sessionId !== sessionId || !plain(update) || !UPDATE_TYPES.has(update.sessionUpdate) || !acpSchema.zSessionUpdate.safeParse(update).success) throw new Error('Invalid ACP session update.');
+      if (!plain(params) || params.sessionId !== sessionId || !plain(update)) throw new Error('Invalid ACP session update.');
+      if (ASYNC_TYPES.has(update.sessionUpdate)) {
+        if (!validAsyncUpdate(update)) throw new Error('Invalid ACP session update.');
+        const existing = asyncTasks.get(update.asyncTaskId);
+        if (update.sessionUpdate === 'async_task_spawned') {
+          const kind = update.taskType === 'turn' ? 'turn' : ['shell', 'monitor', 'workflow'].includes(update.taskType) ? update.taskType : 'task';
+          asyncTasks.set(update.asyncTaskId, { kind, description: update.description, order: existing?.order ?? activityOrder++ });
+        } else if (existing) {
+          if (update.summary !== undefined) existing.description = update.summary;
+          if (update.sessionUpdate === 'async_task_state_update' && ['completed', 'failed', 'stopped'].includes(update.state)) asyncTasks.delete(update.asyncTaskId);
+        }
+        activityChanged();
+        return;
+      }
+      if (!UPDATE_TYPES.has(update.sessionUpdate) || !acpSchema.zSessionUpdate.safeParse(update).success) throw new Error('Invalid ACP session update.');
       if (update.sessionUpdate === 'agent_message_chunk') {
         if (!plain(update.content) || update.content.type !== 'text' || typeof update.content.text !== 'string') throw new Error('Invalid ACP agent message chunk.');
         turnText += update.content.text;
@@ -202,6 +255,11 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
         if (update.rawInput !== undefined) tool.rawInput = update.rawInput;
         if (update.status !== undefined) tool.status = update.status;
         toolCalls.set(update.toolCallId, tool);
+        const isSubagent = ['Agent', 'Task'].includes(update._meta?.claudeCode?.toolName) || update._meta?.jetbrains?.air?.subagent === true;
+        const subagent = subagents.get(update.toolCallId);
+        if (tool.status === 'completed' || tool.status === 'failed') subagents.delete(update.toolCallId);
+        else if (isSubagent || subagent) subagents.set(update.toolCallId, { kind: 'subagent', description: tool.title, order: subagent?.order ?? activityOrder++ });
+        activityChanged();
         if (tool.status === 'completed' || tool.status === 'failed') saveTool(tool);
       } else if ((update.sessionUpdate === 'current_mode_update' && update.currentModeId !== held.id) || (update.sessionUpdate === 'config_option_update' && update.configOptions?.some(option => option?.id === 'mode' && option.currentValue !== held.id))) {
         // Either report counts for every profile: an agent may say it changed mode in either way.
@@ -251,7 +309,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   (async () => {
     let failurePrefix = `The assistant could not start ${profile.label}`;
     try {
-      const initialized = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false } });
+      const initialized = await request('initialize', { protocolVersion: 1, clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } } } } });
       const loadable = initialized?.agentCapabilities?.loadSession === true;
       if (closed) return;
       let systemPrompt;
@@ -346,7 +404,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
       modeReady = true;
       failurePrefix = `The assistant could not start ${profile.label}`;
       const restarted = store.hasMessages(conversation.id);
-      readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: held.id, fullPermissions: selected.fullPermissions };
+      readyFrame = { type: 'ready', conversationId: conversation.id, restarted, agentId: agent.id, agentName: agent.name, provider: profile.id, model: active(profile.modelOption)?.currentValue ?? null, effort: profile.effortOption ? active(profile.effortOption)?.currentValue ?? null : null, mode: held.id, fullPermissions: selected.fullPermissions, activity: activity() };
       send({ ...readyFrame, turnRunning: activeTurn });
       if (restarted) {
         const again = briefed ? BRIEFED_AGAIN : '.';
@@ -373,20 +431,20 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
   function runTurn(text) {
     let promptText = text;
     if (firstPromptBrief !== null) { promptText = `${firstPromptBrief}\n\n${promptText}`; firstPromptBrief = null; }
-    activeTurn = true; turnText = ''; toolCalls.clear(); notIdle();
+    activeTurn = true; turnText = ''; toolCalls.clear(); notIdle(); activityChanged();
     request('session/prompt', { sessionId, prompt: [{ type: 'text', text: promptText }] }).then(result => {
       if (typeof result?.stopReason !== 'string') throw new Error('ACP turn ended without stopReason');
       flushTools();
       const saved = turnText ? store.append(conversation.id, { role: 'agent', content: turnText }) : null;
-      activeTurn = false; turnText = ''; permissionRequests.clear();
+      activeTurn = false; turnText = ''; permissionRequests.clear(); subagents.clear(); activityChanged();
       send({ type: 'turn_end', messageId: saved?.id ?? null });
       continueAfterDecisions();
       idleIfAlone();
-    }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); idleIfAlone(); });
+    }).catch(error => { if (closed) return; try { flushTools(); } catch (failure) { send(errorFrame(failure.message)); shutdown(); return; } activeTurn = false; turnText = ''; permissionRequests.clear(); subagents.clear(); activityChanged(); send({ type: 'turn_end', messageId: null }); send({ type: 'error', message: authState === 'unauthenticated' || error.message === 'Authentication required' ? `${profile.label} is not signed in on this machine. Sign in, then send again.` : error.message }); idleIfAlone(); });
   }
   /** A turn that ended with no panel open starts the agent's idle time. */
   function idleIfAlone() {
-    if (!closed && !activeTurn && ws.readyState !== 1) goIdle();
+    if (!closed && activity().state === 'idle' && ws.readyState !== 1 && detachTimer === null) goIdle();
   }
   /**
    * Once the owner has decided every pending proposal of this conversation, the agent is told the
@@ -439,7 +497,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     listen(socket);
     if (previous !== socket && previous.readyState === 1) previous.close();
     if (readyFrame === null) return;
-    send({ ...readyFrame, restarted: false, turnRunning: activeTurn });
+    send({ ...readyFrame, restarted: false, turnRunning: activeTurn, activity: activity() });
     if (authFrame) send(authFrame);
     if (activeTurn && turnText) send({ type: 'update', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: turnText } } });
     for (const asked of permissionRequests.values()) send(asked);
@@ -455,6 +513,7 @@ export function handleAssistantConnection(firstWs, { project, cwd, conversation,
     child,
     attach,
     sameSettings,
+    activity,
     fullPermissions: selected.fullPermissions,
     /** When the agent became idle with no panel, or null. */
     idleSince: () => (closed ? null : idleAt),

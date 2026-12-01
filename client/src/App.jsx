@@ -1,5 +1,6 @@
 import { EvalBatchesContext, useEvalBatches } from './hooks/useEvalBatches';
 import { usePipelineRunCounts } from './hooks/usePipelineRunCounts';
+import { useAssistantActivity } from './hooks/useAssistantActivity';
 import { useTasks } from './hooks/useTasks';
 import { useTaskTabs } from './hooks/useTaskTabs';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
@@ -161,6 +162,7 @@ function AppContent() {
     cleanupRun,
   } = usePipelineRuns({ projectName: activeProject?.name || null, showToast });
   const openRunCounts = usePipelineRunCounts(showToast);
+  const assistantActivity = useAssistantActivity(showToast);
   const { tasks: authoritativeTasks, refresh: refreshTasks } = useTasks(showToast);
   const { tasks: openTasks, isTaskDismissed, dismiss, reopen, taskCreated, taskFinished } = useTaskTabs(authoritativeTasks, showToast);
   const worktreeGroupsByProject = useMemo(() => new Map(projects.map(project => [project.name, buildWorktreeGroups({
@@ -556,6 +558,7 @@ function AppContent() {
         activeProjects={activeProjects}
         onRepositoriesChanged={fetchProjects}
         openRunCounts={openRunCounts}
+        assistantActivity={assistantActivity}
         worktreeGroupsByProject={worktreeGroupsByProject}
         selectedWorktreeByProject={selectedWorktreeByProject}
         onSelectWorktree={selectProjectWorktree}

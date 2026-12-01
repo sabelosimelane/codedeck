@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FolderOpen, Plus, Trash2, FolderTree, History, Pencil, Settings, FolderSearch, Archive, ArchiveRestore, ChevronRight, ChevronDown, Search, X, Bell, BellOff, PanelLeftClose, PanelLeftOpen, Keyboard, Hourglass, Play, Copy, MoreVertical, Sun, Moon, Monitor, Server } from 'lucide-react';
+import { FolderOpen, Plus, Trash2, FolderTree, History, Pencil, Settings, FolderSearch, Archive, ArchiveRestore, ChevronRight, ChevronDown, Search, X, Bell, BellOff, PanelLeftClose, PanelLeftOpen, Keyboard, Hourglass, Play, Copy, MoreVertical, Sun, Moon, Monitor, Server, Bot } from 'lucide-react';
 import { getThemeMode, cycleThemeMode, THEME_CHANGE_EVENT } from '../theme';
 import DirectoryBrowser from './DirectoryBrowser';
 import { EVAL_SETTINGS_HASH, OPEN_EVAL_SETTINGS } from '../utils/evalNavigation';
@@ -158,6 +158,28 @@ function renderOpenRunCount(projectName, counts) {
   }}>{open}</span>;
 }
 
+function renderAssistantActivity(projectName, activities) {
+  if (!activities.has(projectName)) return null;
+  const activity = activities.get(projectName);
+  if (!activity || !['answering', 'background', 'idle'].includes(activity.state) || !Array.isArray(activity.background)
+    || activity.background.some(item => !item || !['subagent', 'shell', 'monitor', 'workflow', 'task'].includes(item.kind) || typeof item.description !== 'string' || !item.description.trim())) {
+    throw new Error(`assistant activity for ${projectName} must be { state, background: [{ kind, description }] }`);
+  }
+  if (activity.state === 'idle') return null;
+  const answering = activity.state === 'answering';
+  const count = activity.background.length;
+  const detail = count === 1 ? `1 ${activity.background[0].kind}: ${activity.background[0].description}`
+    : `${count} background tasks: ${activity.background.map(item => `${item.kind}: ${item.description}`).join('; ')}`;
+  const label = `Assistant ${answering ? 'answering' : 'idle'}${count ? ` · ${detail}` : ''}`;
+  return <span data-testid={`project-assistant-activity-${projectName}`} data-state={activity.state} title={label} aria-label={label} style={{
+    flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3,
+    fontFamily: 'var(--font-mono)', fontSize: 10, lineHeight: 1,
+    padding: '2px 5px', borderRadius: 999,
+    color: answering ? 'var(--accent)' : 'var(--text-muted)',
+    background: answering ? 'var(--accent-dim)' : 'var(--bg-hover)',
+  }}><Bot size={11} className={answering ? 'terminal-dot-busy' : undefined} />{answering ? (count ? `+${count}` : null) : count}</span>;
+}
+
 const STATUS_COLORS = {
   active: 'var(--accent)',
   finished: 'var(--warning)',
@@ -166,7 +188,7 @@ const STATUS_COLORS = {
   dead: 'var(--danger)',
 };
 
-export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
+export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), assistantActivity = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
   // Parked sessions stop pulsing and blinking here too — reusing the visual path
   // the mute drives, without joining the mute set the eye icon reports.
   const quietStatusSessionIds = getQuietStatusSessionIds(mutedStatusSessionIds, waitingSessionIds);
@@ -728,6 +750,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                   )}
                   {!isCompact && renderWaitingCount(project.name, waitingSessionIds)}
                   {renderOpenRunCount(project.name, openRunCounts)}
+                  {renderAssistantActivity(project.name, assistantActivity)}
                 </div>
                 {!isCompact && renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
 
@@ -927,6 +950,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                           )}
                         </div>
                         {renderOpenRunCount(project.name, openRunCounts)}
+                        {renderAssistantActivity(project.name, assistantActivity)}
                         {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
                         {!isRenaming && (
                           <div className="project-inline-actions">
@@ -1161,6 +1185,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                           )}
                         </div>
                         {renderOpenRunCount(project.name, openRunCounts)}
+                        {renderAssistantActivity(project.name, assistantActivity)}
                         {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
                         {!isRenaming && (
                           <div className="project-inline-actions">

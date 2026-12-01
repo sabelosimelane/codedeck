@@ -93,5 +93,6 @@ export function createAssistantSocketHandler({ findProject, store, proposalStore
   };
   handler.pushProposal = (projectName, proposal) => { live.get(projectName)?.bridge?.pushProposal?.(proposal); };
   handler.pushSituation = (projectName, flags) => { live.get(projectName)?.bridge?.pushSituation?.(flags); };
+  handler.activity = () => [...live].map(([project, entry]) => ({ project, ...entry.bridge.activity() }));
   return handler;
 }

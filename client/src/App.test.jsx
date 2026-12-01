@@ -91,6 +91,7 @@ vi.mock('./utils/fileActions', () => ({
 vi.mock('./hooks/usePipelineRunCounts', () => ({
   usePipelineRunCounts: () => ({ runsByProject: mocks.runsByProject }),
 }));
+vi.mock('./hooks/useAssistantActivity', () => ({ useAssistantActivity: () => new Map() }));
 
 vi.mock('./hooks/usePipelineRuns', () => ({
   usePipelineRuns: () => ({

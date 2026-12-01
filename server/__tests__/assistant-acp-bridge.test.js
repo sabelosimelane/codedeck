@@ -18,6 +18,7 @@ class Socket extends EventEmitter {
   receive(value) { this.emit('message', JSON.stringify(value)); }
 }
 function waitFor(ws, type) { const existing = ws.sent.find(frame => frame.type === type); if (existing) return Promise.resolve(existing); return new Promise((resolve, reject) => { const timeout = setTimeout(() => reject(new Error(`No ${type}: ${JSON.stringify(ws.sent)}`)), 3000); ws.on('sent', function onSent() { const frame = ws.sent.find(item => item.type === type); if (frame) { clearTimeout(timeout); ws.off('sent', onSent); resolve(frame); } }); }); }
+async function waitUntil(check) { const end = Date.now() + 3000; while (!check()) { if (Date.now() > end) throw new Error('Timed out waiting for assistant activity'); await new Promise(resolve => setTimeout(resolve, 10)); } }
 function setup(options = {}) {
   const db = new Database(':memory:'); dbs.push(db); const store = createConversationStore(db);
   const ws = new Socket(); sockets.push(ws); const conversation = store.current('Demo');
@@ -594,6 +595,80 @@ describe('ACP bridge review fixes', () => {
     expect(texts(ws)).toContain(JSON.stringify({ outcome: 'cancelled' }));
     ws.receive({ type: 'permission_response', requestId: 90, outcome: { outcome: 'selected', optionId: 'allow' } });
     expect(ws.sent.filter(frame => frame.type === 'error').at(-1)).toMatchObject({ message: 'Unknown permission requestId.' });
+  });
+});
+
+describe('ACP bridge activity', () => {
+  it('declares asyncTasks and includes idle activity in ready', async () => {
+    const { ws, connect } = setup(); const bridge = connect();
+    expect(await waitFor(ws, 'ready')).toMatchObject({ activity: { state: 'idle', background: [] } });
+    expect(bridge.activity()).toEqual({ state: 'idle', background: [] });
+    ws.receive({ type: 'prompt', text: 'inspect-initialize' }); await waitFor(ws, 'turn_end');
+    const capabilities = JSON.parse(ws.sent.find(frame => frame.type === 'update' && frame.update.content?.type === 'text').update.content.text);
+    expect(capabilities).toEqual({ fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { jetbrains: { air: { version: 1, capabilities: ['asyncTasks'] } } } });
+  });
+  it('tracks a background shell after the owner turn and sends only activity frames for async updates', async () => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-shell' });
+    expect(bridge.activity().state).toBe('answering');
+    await waitFor(ws, 'turn_end');
+    expect(bridge.activity()).toEqual({ state: 'background', background: [{ kind: 'shell', description: 'Sleep then print' }] });
+    expect(ws.sent.some(frame => frame.type === 'update' && frame.update.sessionUpdate.startsWith('async_task_'))).toBe(false);
+    await waitUntil(() => bridge.activity().state === 'idle');
+    expect(ws.sent.filter(frame => frame.type === 'activity').map(frame => frame.activity.state)).toEqual(['answering', 'answering', 'background', 'idle']);
+  });
+  it('orders task kinds by start and removes failed, stopped and completed tasks', async () => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-kinds' }); await waitFor(ws, 'turn_end');
+    expect(bridge.activity()).toEqual({ state: 'background', background: [
+      { kind: 'monitor', description: 'Watch logs' },
+      { kind: 'workflow', description: 'Run checks: 2 of 3' },
+      { kind: 'task', description: 'Gather results' },
+    ] });
+    await waitUntil(() => bridge.activity().state === 'idle');
+    expect(ws.sent.filter(frame => frame.type === 'error')).toEqual([]);
+  });
+  it('tracks the agent own turn after background completion and clears a detached idle timer when it starts', async () => {
+    const { ws, connect } = setup({ detachGraceMs: 90, args: [fixture] }); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-autonomous' }); await waitFor(ws, 'turn_end'); ws.close();
+    await waitUntil(() => bridge.activity().state === 'idle');
+    expect(bridge.idleSince()).toBeTypeOf('number');
+    await waitUntil(() => bridge.activity().state === 'answering');
+    expect(bridge.idleSince()).toBeNull();
+    await new Promise(resolve => setTimeout(resolve, 110));
+    expect(bridge.child.killed).toBe(false);
+    await waitUntil(() => bridge.activity().state === 'idle');
+    await waitUntil(() => bridge.child.killed);
+  });
+  it('does not expire a detached agent while its shell runs beyond the grace period', async () => {
+    const { ws, connect } = setup({ detachGraceMs: 60 }); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'background-shell' }); await waitFor(ws, 'turn_end'); ws.close();
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(bridge.child.killed).toBe(false);
+    expect(bridge.idleSince()).toBeNull();
+    await waitUntil(() => bridge.activity().state === 'idle');
+    expect(bridge.idleSince()).toBeTypeOf('number');
+    await waitUntil(() => bridge.child.killed);
+  });
+  it('tracks a pending subagent by its latest title and removes it on completion', async () => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'subagent' });
+    await waitUntil(() => bridge.activity().background[0]?.description === 'Reply pong');
+    expect(bridge.activity()).toEqual({ state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] });
+    await waitFor(ws, 'turn_end');
+    expect(bridge.activity()).toEqual({ state: 'idle', background: [] });
+  });
+  it.each(['bad-async-id', 'bad-async-state', 'bad-async-optional'])('rejects malformed async update %s without changing activity', async text => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text }); await waitFor(ws, 'turn_end');
+    expect(ws.sent).toContainEqual(expect.objectContaining({ type: 'error', message: 'Invalid ACP session update.' }));
+    expect(bridge.activity()).toEqual({ state: 'idle', background: [] });
+  });
+  it('ignores a valid terminal update for an unknown async task', async () => {
+    const { ws, connect } = setup(); const bridge = connect(); await waitFor(ws, 'ready');
+    ws.receive({ type: 'prompt', text: 'unknown-async-state' }); await waitFor(ws, 'turn_end');
+    expect(ws.sent.filter(frame => frame.type === 'error')).toEqual([]);
+    expect(bridge.activity()).toEqual({ state: 'idle', background: [] });
   });
 });
 

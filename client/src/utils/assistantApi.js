@@ -190,6 +190,42 @@ export function parseProposalsPage(value) {
   return value;
 }
 
+export function parseActivity(value) {
+  object(value, 'activity');
+  valid(['answering', 'background', 'idle'].includes(value.state), 'activity.state');
+  list(value.background, 'activity.background').forEach((item, index) => {
+    const field = `activity.background[${index}]`;
+    object(item, field);
+    valid(['subagent', 'shell', 'monitor', 'workflow', 'task'].includes(item.kind), `${field}.kind`);
+    text(item.description, `${field}.description`);
+  });
+  return value;
+}
+
+export function parseActivityPage(value) {
+  object(value, 'activity page');
+  list(value.data, 'data').forEach((row, index) => {
+    object(row, `data[${index}]`);
+    text(row.project, `data[${index}].project`);
+    parseActivity(row);
+  });
+  object(value.page, 'page');
+  for (const field of ['currentPage', 'size', 'totalElements', 'totalPages']) number(value.page[field], `page.${field}`);
+  valid(value.page.size >= 1 && value.page.size <= 100, 'page.size');
+  boolean(value.page.hasNextPage, 'page.hasNextPage');
+  return value;
+}
+
+export async function listAssistantActivity({ signal } = {}) {
+  const rows = [];
+  for (let page = 0; ; page++) {
+    const params = new URLSearchParams({ page: String(page), size: '100', sort: 'project,asc' });
+    const response = parseActivityPage(await assistantRequest(`/api/assistant/activity?${params}`, { signal }, 'assistant activity'));
+    rows.push(...response.data);
+    if (!response.page.hasNextPage) return rows;
+  }
+}
+
 async function assistantRequest(url, options, label = 'assistant') {
   let response;
   try { response = await fetch(url, options); }
@@ -198,7 +234,7 @@ async function assistantRequest(url, options, label = 'assistant') {
   try { body = await response.json(); }
   catch (error) { throw new Error(`The ${label} response could not be read.`, { cause: error }); }
   if (!response.ok) {
-    const err = new Error(typeof body?.message === 'string' && body.message ? body.message : `The ${label} request failed.`);
+    const err = new Error((typeof body?.detail === 'string' && body.detail) || (typeof body?.message === 'string' && body.message) || (typeof body?.title === 'string' && body.title) || `The ${label} request failed.`);
     if (Array.isArray(body?.reasons)) err.reasons = body.reasons;
     if (Array.isArray(body?.conflicts)) err.conflicts = body.conflicts;
     if (body?.proposal && typeof body.proposal === 'object') {
@@ -217,7 +253,8 @@ export function parseAssistantFrame(raw) {
   const integer = (value, field) => valid(Number.isSafeInteger(value) && value > 0, field);
   const requestId = (value, field) => valid((Number.isSafeInteger(value) && value >= 0) || (typeof value === 'string' && value.length > 0), field);
   switch (frame.type) {
-    case 'ready': valid(uuid(frame.conversationId), 'conversationId'); boolean(frame.restarted, 'restarted'); text(frame.agentId, 'agentId'); text(frame.agentName, 'agentName'); text(frame.provider, 'provider'); nullableText(frame.model, 'model'); nullableText(frame.effort, 'effort'); text(frame.mode, 'mode'); boolean(frame.fullPermissions, 'fullPermissions'); boolean(frame.turnRunning, 'turnRunning'); break;
+    case 'ready': valid(uuid(frame.conversationId), 'conversationId'); boolean(frame.restarted, 'restarted'); text(frame.agentId, 'agentId'); text(frame.agentName, 'agentName'); text(frame.provider, 'provider'); nullableText(frame.model, 'model'); nullableText(frame.effort, 'effort'); text(frame.mode, 'mode'); boolean(frame.fullPermissions, 'fullPermissions'); boolean(frame.turnRunning, 'turnRunning'); parseActivity(frame.activity); break;
+    case 'activity': parseActivity(frame.activity); break;
     case 'notice': text(frame.message, 'message'); integer(frame.messageId, 'messageId'); break;
     case 'message': parseMessage(frame.message); break;
     case 'update': {

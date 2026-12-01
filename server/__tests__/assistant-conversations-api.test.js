@@ -12,7 +12,7 @@ function setup() {
   const store = createConversationStore(db);
   const app = express();
   const findProject = name => name === 'Demo' ? { name, path: '/tmp/demo', defaultHost: 'local' } : name === 'Remote' ? { name, path: '/tmp/remote', defaultHost: 'elsewhere' } : null;
-  app.use(createAssistantRouter({ compose: async () => ({}), store, findProject }));
+  app.use(createAssistantRouter({ compose: async () => ({}), activity: () => [], store, findProject }));
   return { app, store, db };
 }
 function problem(response, status) { expect(response.status).toBe(status); expect(response.headers['content-type']).toMatch(/problem\+json/); expect(response.body.traceId).toBe(response.headers['x-trace-id']); expect(response.body.message).toEqual(expect.any(String)); }

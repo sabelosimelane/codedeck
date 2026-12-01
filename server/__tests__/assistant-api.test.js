@@ -17,9 +17,9 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => fs.rm(root
 afterEach(() => settingsDbs.splice(0).forEach(db => db.close()));
 
 const situation = { project: 'Demo', generatedAt: '2026-11-25T20:00:00.000Z', repositories: [], tasks: [], todos: [], specifications: [], skipped: [], flags: [], truncated: { dirty: false, todos: false, specifications: false }, markdown: '# Demo\nNothing needs your attention.' };
-function setup(compose = vi.fn(async name => ({ ...situation, project: name }))) {
+function setup(compose = vi.fn(async name => ({ ...situation, project: name })), activity = () => []) {
   const app = express();
-  app.use(createAssistantRouter({ compose }));
+  app.use(createAssistantRouter({ compose, activity }));
   return { app, compose };
 }
 const url = name => `/api/projects/${encodeURIComponent(name)}/situation`;
@@ -32,11 +32,47 @@ function expectProblem(response, status) {
   expect(response.body).toHaveProperty('message');
 }
 
+describe('GET assistant activity', () => {
+  const records = [
+    { project: 'Zulu', state: 'background', background: [{ kind: 'shell', description: 'Sleep then print' }] },
+    { project: 'Alpha', state: 'answering', background: [{ kind: 'subagent', description: 'Reply pong' }] },
+    { project: 'Beta', state: 'idle', background: [] },
+  ];
+  it('requires an activity source at construction', () => {
+    expect(() => createAssistantRouter({ compose: async () => situation })).toThrow(/activity/);
+  });
+  it('returns a sorted, paginated envelope with trace headers and stable page boundaries', async () => {
+    const activity = vi.fn(() => records);
+    const { app } = setup(undefined, activity);
+    const first = await request(app).get('/api/assistant/activity?size=1&page=0');
+    const second = await request(app).get('/api/assistant/activity?size=1&page=1');
+    expect(first.status).toBe(200);
+    expect(first.headers['x-trace-id']).toMatch(/^[0-9a-f-]{36}$/);
+    expect(first.body).toEqual({ data: [records[1]], page: { currentPage: 0, size: 1, totalElements: 3, totalPages: 3, hasNextPage: true } });
+    expect(second.body.data).toEqual([records[2]]);
+    expect((await request(app).get('/api/assistant/activity?sort=project,desc')).body.data.map(item => item.project)).toEqual(['Zulu', 'Beta', 'Alpha']);
+    expect(activity).toHaveBeenCalledTimes(3);
+  });
+  it('filters state and returns an empty page for a state with no live agent', async () => {
+    const { app } = setup(undefined, () => records);
+    const response = await request(app).get('/api/assistant/activity?state=background');
+    expect(response.body.data).toEqual([records[0]]);
+    const empty = await request(setup().app).get('/api/assistant/activity?state=idle');
+    expect(empty.body).toEqual({ data: [], page: { currentPage: 0, size: 20, totalElements: 0, totalPages: 0, hasNextPage: false } });
+  });
+  it.each(['size=0', 'size=101', 'sort=state,asc', 'state=unknown', 'extra=value', 'page=-1', 'state=', 'state=null'])('rejects invalid query %s with field errors and a trace', async query => {
+    const { app } = setup(undefined, () => records);
+    const response = await request(app).get(`/api/assistant/activity?${query}`);
+    expectProblem(response, 400);
+    expect(response.body.errors).toEqual([expect.objectContaining({ field: expect.any(String), message: expect.any(String) })]);
+  });
+});
+
 describe('assistant settings singleton', () => {
   function app(onFullPermissionsRevoked) {
     const db = new Database(':memory:'); settingsDbs.push(db);
     const settingsStore = createAssistantSettingsStore(db, { agentStore: { get: id => id === 'claude' ? { id, name: 'Claude', launchCommand: buildLaunchCommand({ provider: 'claude', model: '', effort: '', skipPermissions: false }).command } : null } });
-    const app = express(); app.use(createAssistantRouter({ compose: async () => situation, settingsStore, ...(onFullPermissionsRevoked ? { onFullPermissionsRevoked } : {}) }));
+    const app = express(); app.use(createAssistantRouter({ compose: async () => situation, activity: () => [], settingsStore, ...(onFullPermissionsRevoked ? { onFullPermissionsRevoked } : {}) }));
     return app;
   }
   it('ends running full-permission agents only when a save turns full permissions off', async () => {

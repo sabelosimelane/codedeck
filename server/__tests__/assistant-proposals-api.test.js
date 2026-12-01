@@ -62,6 +62,7 @@ async function setup({ landingImpl, taskServiceImpl, startRunImpl } = {}) {
   const app = express();
   app.use(createAssistantRouter({
     compose,
+    activity: () => [],
     store,
     proposalStore,
     proposalExecutor,

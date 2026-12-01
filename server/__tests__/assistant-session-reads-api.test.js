@@ -80,6 +80,7 @@ async function setup() {
 
   const app = express();
   app.use(createAssistantRouter({
+    activity: () => [],
     compose: async project => ({
       project,
       generatedAt: '2026-11-26T00:00:00.000Z',
