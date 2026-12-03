@@ -232,6 +232,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     });
   }
 
+  function canRestoreTerminalFocus() {
+    return isActivePaneRef.current && isVisibleRef.current
+      && document.visibilityState === 'visible' && document.hasFocus();
+  }
+
   function canPaintCurrentViewport() {
     if (selectionRef.current?.isHolding()) return false;
     return shouldWriteTerminalViewport({
@@ -876,11 +881,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
               lastSeq: msg.lastSeq,
               terminalState: msg.terminalState ?? null,
             });
-            if (
-              isActivePaneRef.current
-              && isVisibleRef.current
-              && documentVisibilityRef.current === 'visible'
-            ) {
+            if (canRestoreTerminalFocus()) {
               term.focus();
             }
           } else if (msg.type === 'history_warning') {
@@ -913,11 +914,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
               setAutoScrollEnabled(true);
               term.scrollToBottom();
             }
-            // Only refocus this pane if it is the user-selected one. Every
-            // pane's WS gets its own replay after window/visibility recovery,
-            // so an unconditional focus here lets the last replay-handler win
-            // and steals focus from the pane the user actually clicked.
-            if (isActivePaneRef.current) {
+            // A replay can arrive after the user has switched windows.
+            if (canRestoreTerminalFocus()) {
               term.focus();
             }
           } else if (msg.type === 'spawn_error') {
@@ -1009,7 +1007,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
 
     function scheduleViewportRecovery() {
       setTimeout(() => {
-        syncTerminalViewport({ focus: isActivePaneRef.current, requestResumeAfterSync: true });
+        syncTerminalViewport({ focus: canRestoreTerminalFocus(), requestResumeAfterSync: true });
       }, 50);
     }
 
@@ -1097,7 +1095,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     isVisibleRef.current = isVisible;
     if (isVisible && fitRef.current && termRef.current) {
       setTimeout(() => {
-        syncTerminalViewport({ focus: isActivePaneRef.current, requestResumeAfterSync: true });
+        syncTerminalViewport({ focus: canRestoreTerminalFocus(), requestResumeAfterSync: true });
       }, 50);
     }
   }, [isVisible]);

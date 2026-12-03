@@ -124,6 +124,7 @@ describe('Terminal input resume after refocus', () => {
     global.WebSocket = WsMock;
 
     visibilityState = 'visible';
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     Object.defineProperty(document, 'visibilityState', {
       get: () => visibilityState,
       configurable: true,

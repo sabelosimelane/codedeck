@@ -84,6 +84,7 @@ import Terminal from '../Terminal';
 describe('Multi-pane focus after window/visibility recovery', () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     mocks.terms = [];
     mocks.wsInstances = [];
 
@@ -173,6 +174,38 @@ describe('Multi-pane focus after window/visibility recovery', () => {
     // from pane 1 because the recovery handlers fire for every Terminal
     // instance and the last one wins.
     expect(mocks.terms[1].focus).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { type: 'replay', chunks: [{ seq: 1, data: 'caught up' }] },
+    { type: 'snapshot', data: 'caught up', lastSeq: 1 },
+  ])('renders a $type without focusing the active pane while another window has focus', message => {
+    render(<Terminal sessionId="proj-1" cwd="/tmp" isVisible isActivePane />);
+    act(() => vi.advanceTimersByTime(60));
+    const [term] = mocks.terms;
+    const [ws] = mocks.wsInstances;
+    ws.readyState = WebSocket.OPEN;
+    ws.onopen();
+    term.focus.mockClear();
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => ws.onmessage({ data: JSON.stringify(message) }));
+
+    expect(term.write.mock.calls.some(([data]) => data.includes('caught up'))).toBe(true);
+    expect(term.focus).not.toHaveBeenCalled();
+  });
+
+  it('rechecks window focus when a scheduled recovery runs', () => {
+    render(<Terminal sessionId="proj-1" cwd="/tmp" isVisible isActivePane />);
+    act(() => vi.advanceTimersByTime(60));
+    const [term] = mocks.terms;
+    term.focus.mockClear();
+
+    act(() => window.dispatchEvent(new Event('focus')));
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => vi.advanceTimersByTime(60));
+
+    expect(term.focus).not.toHaveBeenCalled();
   });
 
   it('does not refocus an inactive pane when its WebSocket receives a replay message', () => {

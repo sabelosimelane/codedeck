@@ -144,6 +144,7 @@ describe('Hard refresh -> replay -> input resume', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+    vi.restoreAllMocks();
   });
 
   it('scrolls to bottom after replay', () => {
@@ -151,7 +152,8 @@ describe('Hard refresh -> replay -> input resume', () => {
     expect(mocks.term.scrollToBottom).toHaveBeenCalled();
   });
 
-  it('focuses the terminal after replay', () => {
+  it('focuses the terminal after replay when the window has focus', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
     mountAndReplay();
     expect(mocks.term.focus).toHaveBeenCalled();
   });
