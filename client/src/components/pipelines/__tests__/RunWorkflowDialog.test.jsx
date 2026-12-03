@@ -10,6 +10,7 @@ vi.mock('lucide-react', () => {
 });
 
 import RunWorkflowDialog from '../RunWorkflowDialog';
+import { buildTemplateDraft } from '../../../../../shared/workflow-templates.mjs';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 
@@ -35,13 +36,13 @@ const worktree = (patch = {}) => ({
 const HOME = worktree({ path: '/git/demo', name: 'demo', branch: 'main', current: true });
 const SETUP_MISSING = { code: 'setup_agent_missing', message: 'Choose a setup agent in Settings → Workflows.' };
 
-function mockApi({ preflight = eligible(), worktrees = [HOME, worktree()], candidates = [], defaultBaseBranch = null, teams = [team], agents: agentList = agents } = {}) {
+function mockApi({ preflight = eligible(), worktrees = [HOME, worktree()], candidates = [], defaultBaseBranch = null, teams = [team], agents: agentList = agents, workflows: workflowList = workflows } = {}) {
   global.fetch = vi.fn(async (url) => {
     const target = String(url);
     const json = body => ({ ok: true, status: 200, json: async () => body });
     if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch, timeouts: TIMEOUTS, revision: 1 });
     if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? teams : agentList, page: { hasNextPage: false } }) };
-    if (target.includes('/workflows')) return json({ data: workflows, page: { hasNextPage: false } });
+    if (target.includes('/workflows')) return json({ data: workflowList, page: { hasNextPage: false } });
     if (target.includes('/preflight')) return json(preflight);
     if (target.includes('/tasks/worktree-candidates')) return json({ data: candidates, page: { currentPage: 0, size: 100, totalElements: candidates.length, totalPages: candidates.length ? 1 : 0, hasNextPage: false } });
     if (target.includes('/worktrees')) return json({ data: worktrees, page: { hasNextPage: false } });
@@ -889,4 +890,32 @@ it('allows disabling a step for a single run from Step assignments', async () =>
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
   fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ disabledSteps: ['Fix'] })));
+});
+
+it.each([false, true])('launches Quick change with UX verification enabled: %s', async (enabled) => {
+  const draft = buildTemplateDraft('quick-change');
+  mockApi({
+    workflows: [{ ...stamp, ...draft, id: workflows[0].id, source: localSource }],
+    teams: [{ ...team, members: ['Analyst', 'Developer', 'Tester', 'Committer'].map(role => ({ role, agentId: agents[1].id })) }],
+  });
+  const { onStart } = await renderDialog();
+  fireEvent.click(screen.getByText('Step assignments'));
+  const name = 'UX verification and fixes';
+  const toggle = screen.getByLabelText(`Run ${name}`);
+  const agent = screen.getByLabelText(`${name} agent`);
+  expect(toggle.checked).toBe(true);
+  fireEvent.click(toggle);
+  expect(toggle.checked).toBe(false);
+  expect(agent.disabled).toBe(true);
+  if (enabled) {
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+    fireEvent.change(agent, { target: { value: agents[2].id } });
+  }
+  fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Improve the search form' } });
+  fireEvent.click(startButton());
+  await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
+  const [body] = onStart.mock.calls[0];
+  expect(body.disabledSteps).toEqual(enabled ? undefined : [name]);
+  expect(body.stepOverrides).toEqual(enabled ? { [name]: { agentId: agents[2].id, effort: null } } : undefined);
 });

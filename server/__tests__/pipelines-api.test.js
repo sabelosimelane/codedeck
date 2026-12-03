@@ -5421,3 +5421,31 @@ it('omits disabled workflow stages and per-run disabledSteps while keeping loop 
     disabledSteps: ['Nonexistent'],
   }).expect(400);
 });
+
+it('adds UX verification to a saved Quick change workflow and can omit it from a single run', async () => {
+  const ctx = await setup();
+  const { agent } = await seedReady(ctx);
+  const uxStep = 'UX verification and fixes';
+  const draft = buildTemplateDraft('quick-change');
+  const previous = { ...draft, nodes: draft.nodes.filter(step => step.name !== uxStep) };
+  const workflow = ctx.workflowStore.create(previous, {
+    source: { kind: 'builtin', id: 'quick-change', version: 2, base: previous, updatedAt: null },
+  });
+  const team = createTeamStore(ctx.db).create({
+    name: 'Quick change team',
+    members: ['Analyst', 'Developer', 'Tester', 'Committer'].map(role => ({ role, agentId: agent.id })),
+  });
+  expect(ctx.workflowStore.applyBuiltinUpdates({ log: vi.fn() })).toEqual({ updated: ['Quick change'] });
+
+  const body = { workflowId: workflow.id, teamId: team.id, project: 'Demo', input: 'Improve search suggestions' };
+  const start = async (requestId, options = {}) => (await request(ctx.app).post(`${base}/runs`)
+    .send({ ...body, requestId, ...options }).expect(201)).body;
+  const skipped = await start('skip-ux', { disabledSteps: [uxStep] });
+  expect(skipped.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', 'Review & Test', 'Commit']);
+  expect(skipped.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
+
+  const enabled = await start('include-ux');
+  expect(enabled.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', uxStep, 'Review & Test', 'Commit']);
+  expect(enabled.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
+  expect(ctx.runStore.get(enabled.id).definition.steps[3]).toMatchObject({ name: uxStep, readOnly: false, agent: { id: agent.id } });
+});

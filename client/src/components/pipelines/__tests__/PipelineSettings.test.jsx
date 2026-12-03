@@ -1366,7 +1366,9 @@ describe('PipelineSettings — reuse: saved templates and saved steps', () => {
   it('inserts a saved step as a copy at the end of the workflow', async () => {
     await renderSettings({ agents: [codex(), cursor()], workflows: [feature()], stepPresets: [savedStep()] });
     click('Edit workflow Feature');
-    expect([...screen.getByLabelText('Insert a saved step').options].map(option => option.textContent)).toEqual(['Insert a saved step…', 'Clarify (built in)', 'Requirements (built in)', 'Security review (Reviewer)']);
+    expect([...screen.getByLabelText('Insert a saved step').options].map(option => option.textContent)).toEqual([
+      'Insert a saved step…', 'Clarify (built in)', 'Requirements (built in)', 'UX verification and fixes (built in)', 'Security review (Reviewer)',
+    ]);
     type('Insert a saved step', savedStep().id);
     expect(nodeNames()).toEqual(['Develop', 'Test', 'Security review']);
     expect(screen.getByLabelText('Node 3 role').value).toBe('Reviewer');
@@ -1383,7 +1385,7 @@ describe('PipelineSettings — reuse: saved templates and saved steps', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Edit workflow Feature from requirements' })).toBeTruthy());
     click('Edit workflow Feature from requirements');
     expect(screen.getByLabelText('Workflow kind').value).toBe('build');
-    expect(nodeNames()).toEqual(['Requirements', 'Specify', 'Develop', 'Review', 'Test', 'Commit']);
+    expect(nodeNames()).toEqual(['Requirements', 'Specify', 'Develop', 'Review', 'UX verification and fixes', 'Test', 'Commit']);
     expect(screen.getByLabelText('Node 1 always ask me').checked).toBe(true);
     expect(screen.getByLabelText('Node 1 read-only step').checked).toBe(true);
     expect(screen.getByLabelText('Node 2 read-only step').checked).toBe(false);

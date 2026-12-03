@@ -14,10 +14,10 @@ describe('workflow templates', () => {
   it('ships the exact starting workflows and immutable definitions', () => {
     expect(WORKFLOW_TEMPLATES.map(({ id, name, kind, nodes }) => [id, name, kind, nodes.map(node => node.name)])).toEqual([
       ['bug-fix', 'Bug fix', 'bugfix', ['Clarify', 'Analyse', 'Specify', 'Develop', 'Review', 'Test', 'Commit']],
-      ['quick-change', 'Quick change', 'build', ['Scope', 'Develop', 'Review & Test', 'Commit']],
-      ['feature-build', 'Feature build', 'build', ['Plan', 'Develop', 'Review', 'Test', 'Commit']],
-      ['feature-build-from-spec', 'Feature Build from Spec', 'build', ['Develop', 'Review', 'Test']],
-      ['feature-from-requirements', 'Feature from requirements', 'build', ['Requirements', 'Specify', 'Develop', 'Review', 'Test', 'Commit']],
+      ['quick-change', 'Quick change', 'build', ['Scope', 'Develop', 'UX verification and fixes', 'Review & Test', 'Commit']],
+      ['feature-build', 'Feature build', 'build', ['Plan', 'Develop', 'Review', 'UX verification and fixes', 'Test', 'Commit']],
+      ['feature-build-from-spec', 'Feature Build from Spec', 'build', ['Develop', 'Review', 'UX verification and fixes', 'Test']],
+      ['feature-from-requirements', 'Feature from requirements', 'build', ['Requirements', 'Specify', 'Develop', 'Review', 'UX verification and fixes', 'Test', 'Commit']],
       ['troubleshoot', 'Troubleshoot', 'troubleshoot', ['Clarify', 'Investigate', 'Prove', 'Fix', 'Verify', 'Commit']],
       ['review-only', 'Review only', 'review', ['Survey', 'Review', 'Report']],
       ['brainstorm-to-spec', 'Brainstorm to spec', 'build', ['Brainstorm', 'Specify', 'Commit']],
@@ -154,16 +154,67 @@ describe('workflow templates', () => {
     }
   });
 
-  it('ships Clarify and Requirements as steps that can be inserted into any workflow', () => {
+  it('ships Clarify, Requirements, and UX verification and fixes as steps that can be inserted into any workflow', () => {
     expect(BUILT_IN_STEPS.map(step => [step.id, step.name, step.askOwner, step.readOnly])).toEqual([
       ['clarify', 'Clarify', true, true],
       ['requirements', 'Requirements', true, true],
+      ['ux-verification-and-fixes', 'UX verification and fixes', false, false],
     ]);
     expect(Object.isFrozen(BUILT_IN_STEPS)).toBe(true);
     for (const step of BUILT_IN_STEPS) {
       expect(Object.isFrozen(step)).toBe(true);
       const { id, ...body } = step;
       expect(validateStepPresetBody(body)).toEqual([]);
+    }
+  });
+
+  it('gives the four implementation templates an enabled, writable UX check with compatible roles and a complete prompt', () => {
+    const expectedRoles = {
+      'quick-change': 'Tester',
+      'feature-build': 'Reviewer',
+      'feature-build-from-spec': 'Reviewer',
+      'feature-from-requirements': 'Reviewer',
+    };
+    const preset = BUILT_IN_STEPS.find(step => step.id === 'ux-verification-and-fixes');
+    expect(preset).toBeDefined();
+    const prompts = new Set();
+    for (const [id, role] of Object.entries(expectedRoles)) {
+      const template = WORKFLOW_TEMPLATES.find(item => item.id === id);
+      const ux = template.nodes.find(node => node.name === 'UX verification and fixes');
+      expect(ux).toMatchObject({ role, readOnly: false, approval: false, askOwner: false, repeat: { mode: 'once' } });
+      expect(ux.enabled).not.toBe(false);
+      expect(buildTemplateDraft(id).nodes.find(node => node.name === 'UX verification and fixes').enabled).not.toBe(false);
+      expect(ux.prompt).toMatch(/acceptance.*design conventions/i);
+      expect(ux.prompt).toMatch(/current phase.*diff/i);
+      expect(ux.prompt).toMatch(/previous UX evidence/i);
+      expect(ux.prompt).toMatch(/hierarchy.*copy/i);
+      expect(ux.prompt).toMatch(/layout/i);
+      expect(ux.prompt).toMatch(/focus order.*keyboard/i);
+      expect(ux.prompt).toMatch(/empty.*loading.*error.*success/i);
+      expect(ux.prompt).toMatch(/do not run broad test suites/i);
+      expect(ux.prompt).toMatch(/unchanged phases/i);
+      expect(ux.prompt).toMatch(/running app/);
+      expect(ux.prompt).toMatch(/desktop and mobile/);
+      expect(ux.prompt).toMatch(/interactions?[, ]/);
+      expect(ux.prompt).toMatch(/states?\b/);
+      expect(ux.prompt).toMatch(/accessibility/);
+      expect(ux.prompt).toMatch(/reproducible.*in-scope.*targeted regression tests/i);
+      expect(ux.prompt).toMatch(/recheck/);
+      expect(ux.prompt).toMatch(/evidence and limitations/);
+      expect(ux.prompt).toMatch(/no user-facing change.*skip.*reason/i);
+      expect(ux.prompt).toMatch(/leave.*uncommitted/i);
+      expect(ux.prompt).toMatch(/browser.*unavailable/);
+      expect(ux.prompt).toMatch(/project.local environment/i);
+      prompts.add(ux.prompt);
+    }
+    expect(prompts.size).toBe(2);
+    expect(WORKFLOW_TEMPLATES.find(item => item.id === TODO_TEMPLATE).nodes.find(node => node.name === 'UX verification and fixes').prompt)
+      .toContain('the todo file docs/{input}');
+    expect(preset).toMatchObject({ role: 'Reviewer', readOnly: false, approval: false, askOwner: false });
+    expect(preset.enabled).not.toBe(false);
+    expect(preset.prompt).toBe(WORKFLOW_TEMPLATES.find(item => item.id === 'feature-build').nodes.find(node => node.name === 'UX verification and fixes').prompt);
+    for (const id of ['bug-fix', 'brainstorm-to-spec']) {
+      expect(WORKFLOW_TEMPLATES.find(item => item.id === id).nodes.some(node => node.name === 'UX verification and fixes')).toBe(false);
     }
   });
 
@@ -279,7 +330,7 @@ describe('workflow templates', () => {
     const inputSteps = { 'bug-fix': ['Clarify', 'Analyse', 'Specify', 'Develop', 'Commit'],
       'quick-change': ['Scope', 'Develop', 'Commit'],
       'feature-build': ['Plan', 'Commit'],
-      'feature-build-from-spec': ['Develop', 'Review', 'Test'],
+      'feature-build-from-spec': ['Develop', 'Review', 'UX verification and fixes', 'Test'],
       'feature-from-requirements': ['Requirements', 'Specify', 'Commit'],
       troubleshoot: ['Clarify', 'Investigate', 'Prove', 'Commit'], 'review-only': ['Survey'],
       'brainstorm-to-spec': ['Brainstorm', 'Specify', 'Commit'] };
@@ -318,6 +369,7 @@ describe('workflow templates', () => {
     expect(template.nodes.map(({ name, role, repeat, readOnly, approval, askOwner }) => ({ name, role, repeat, readOnly, approval, askOwner }))).toEqual([
       { name: 'Develop', role: 'Developer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'Review', role: 'Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
+      { name: 'UX verification and fixes', role: 'Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'Test', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 8 }, readOnly: false, approval: false, askOwner: false },
     ]);
     const byName = Object.fromEntries(template.nodes.map(node => [node.name, node.prompt]));
