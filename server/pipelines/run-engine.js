@@ -294,12 +294,55 @@ export function createRunEngine({
       if (!['running','needs_input'].includes(current?.status)) return;
       const progress = current.steps[current.currentStepIndex];
       const patch = { workflowState: workflow.exportState() };
+      if (kind === 'prompt_submitted') captureNoteBaseline(runId, current, workflow);
       if (kind === 'prompt_submitted' && progress.quotaRestartPending) {
         const { quotaRestartPending, ...submitted } = progress;
         patch.steps = current.steps.map((step, index) => index === current.currentStepIndex ? submitted : step);
       }
       updateRun(runId, patch, {kind,detail});
     });
+  }
+
+  // Steps whose COMPLETE stands only on a note written in this attempt. An agent that shows its
+  // reasoning can spell out its signal while planning the note, so such a COMPLETE is checked
+  // against the note as it was when the pass's prompt was submitted.
+  function needsFreshNote(run) {
+    const index = run.currentStepIndex;
+    return notePath(run.definition, index) !== null && (requiresClosingEvidence(run)
+      || (run.purpose !== 'eval' && verificationPrompts.has(run.definition.steps[index].prompt)));
+  }
+
+  function readStepNote(run, stepIndex) {
+    const remoteHost = run.host && run.host !== 'local' ? { host: run.host } : {};
+    return Promise.resolve(readNote({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, ...remoteHost }))
+      .then((result) => {
+        if (!result || !['present', 'missing', 'unreadable', 'too_large'].includes(result.status)) throw new Error('invalid note read result');
+        return result;
+      });
+  }
+
+  function captureNoteBaseline(runId, run, workflow) {
+    if (!needsFreshNote(run)) return;
+    const pass = workflow.snapshot().iteration;
+    if (!Number.isSafeInteger(pass) || pass < 1) throw new Error(`pipeline run ${runId}: submitted pass is not a positive integer`);
+    // Read now; a failure is kept and thrown when a COMPLETE of this pass is checked.
+    const baseline = readStepNote(run, run.currentStepIndex).then(note => ({ note }), error => ({ error }));
+    getHandle(runId).noteBaselines.set(`${run.currentStepIndex}:${run.steps[run.currentStepIndex].attempt}:${pass}`, baseline);
+  }
+
+  async function confirmFreshNote(runId, stepIndex, attempt, pass) {
+    const baseline = getHandle(runId).noteBaselines.get(`${stepIndex}:${attempt}:${pass}`);
+    // A pass whose prompt was submitted before a backend restart has no baseline here; its
+    // COMPLETE goes to the note checks that follow, as before.
+    if (!baseline) return { ok: true };
+    const run = runStore.get(runId);
+    if (!run) throw new Error(`pipeline run ${runId} no longer exists`);
+    const taken = await baseline;
+    if (taken.error) throw new Error(`Could not read the ${run.definition.steps[stepIndex].name} note when its prompt was submitted: ${taken.error?.message || taken.error}`);
+    const before = taken.note;
+    const after = await readStepNote(run, stepIndex);
+    if (after.status === 'present' && (before.status !== 'present' || after.content !== before.content)) return { ok: true };
+    return { ok: false, reason: `${run.definition.steps[stepIndex].name} gave COMPLETE before writing its note ${notePath(run.definition, stepIndex)} for this pass (note ${after.status === 'present' ? 'unchanged' : after.status}); waiting for the note and the signal after it` };
   }
 
   function markRunInterrupted(runId) {
@@ -350,6 +393,8 @@ export function createRunEngine({
         transitions: Promise.resolve(),
         attachment: null,
         workflow: null,
+        // The step note as each pass's prompt was submitted, by `${stepIndex}:${attempt}:${pass}`.
+        noteBaselines: new Map(),
         settleWorkflow: null,
         stopped: false,
         stopRequested: false,
@@ -1561,6 +1606,7 @@ export function createRunEngine({
         ...(guidance === undefined ? {} : { guidance }),
       }, {
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
+        ...(needsFreshNote(current) && { confirmComplete: pass => confirmFreshNote(runId, stepIndex, attempt, pass) }),
         ...(run.attachments.length > 0 && {
           // A repeat pass drives the agent again: its copies are checked first.
           beforePass: () => verifyAttachments({

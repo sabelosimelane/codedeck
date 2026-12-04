@@ -7,6 +7,8 @@ const QUIET_MS = 1000;
 const SUBMIT_DELAY_MS = 100;
 const MAX_OUTPUT = 65536;
 const MAX_BAD_IDENTIFIER_RETRIES = 1;
+// How long a declined COMPLETE is not checked again when the same text is redrawn.
+const CONFIRM_AGAIN_MS = 2000;
 // Cursor-positioning CSI sequences (CUP, CUU, CUD, CUF, CUB, CNL, CPL, CHA, HVP) jump over
 // existing cells on a 2D TUI screen; bytes before and after a cursor jump are not contiguous text.
 const CURSOR_MOVEMENT_CSI = /\x1b\[\d*(?:;\d*)*[ABCDEFGHf]/g;
@@ -181,6 +183,12 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   // Checked before every repeat pass (a run's attachment copies); not part of the replayed request.
   let beforePass = null;
   let beforeDispatch = null;
+  // Asked before a COMPLETE is accepted: an agent that shows its reasoning can spell out the
+  // signal it means to give before its work is done. While the answer is no, the pass goes on.
+  let confirmComplete = null;
+  let confirming = false;
+  let confirmAgainAt = 0;
+  let prematureReported = false;
   let resetTimer;
   let enterTimer;
   let promptSubmitted = false;
@@ -260,6 +268,9 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     acceptedSignal = null;
     handoffDeadline = null;
     badIdentifierRetries = 0;
+    confirming = false;
+    confirmAgainAt = 0;
+    prematureReported = false;
     unrecognisedIdentifier = null;
     leftoverIdentifiers = new Set();
     identifier = issueIdentifier();
@@ -326,6 +337,65 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     });
   }
 
+  function endPass(id, signal) {
+    clearTimeout(enterTimer);
+    rawOutput = '';
+    if (!acceptedSignal) {
+      acceptedSignal = { id, signal };
+      audit?.('signal_accepted', signal);
+    }
+    acceptedSignal = null;
+    clearTimeout(handoffTimer);
+    handoffDeadline = null;
+    if (signal === 'COMPLETE') finish('complete');
+    else if (signal === 'NEEDS_INPUT') {
+      // Keep the identifier: after the user answers, the agent finishes this pass.
+      askedForInput = true;
+      status = 'needs_input';
+      publish();
+    } else if (request.maxIterations !== undefined && pass >= request.maxIterations) {
+      finish('stopped', null, { reachedLimit: true });
+    } else {
+      identifier = null;
+      status = 'resetting';
+      startBeforePassReset();
+    }
+  }
+  // The signal text stays in the buffer meanwhile, so a real signal that arrives while the
+  // check runs is not lost; a redraw of the same text is not checked again for a while.
+  function confirmBeforeEnding(id) {
+    if (confirming || Date.now() < confirmAgainAt) return;
+    confirming = true;
+    const checking = request;
+    const checkedPass = pass;
+    const current = () => request === checking && pass === checkedPass && ACTIVE.has(status) && phase === 'waiting';
+    Promise.resolve().then(() => confirmComplete(checkedPass)).then((answer) => {
+      confirming = false;
+      if (!current()) return;
+      if (!answer || typeof answer !== 'object' || typeof answer.ok !== 'boolean') {
+        finish('error', 'Workflow confirmComplete must answer { ok, reason }.');
+        return;
+      }
+      if (answer.ok) {
+        endPass(id, 'COMPLETE');
+        return;
+      }
+      if (typeof answer.reason !== 'string' || !answer.reason.trim()) {
+        finish('error', 'Workflow confirmComplete must give a reason when it declines a signal.');
+        return;
+      }
+      confirmAgainAt = Date.now() + CONFIRM_AGAIN_MS;
+      if (!prematureReported) {
+        prematureReported = true;
+        audit?.('signal_premature', answer.reason.slice(0, 2000));
+      }
+    }, (err) => {
+      confirming = false;
+      if (!current()) return;
+      finish('error', String(err?.message || err || 'The check of the final signal failed.').slice(0, 2000));
+    });
+  }
+
   return {
     snapshot,
     setAudit(observer) {
@@ -383,6 +453,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       request = { ...savedState.request };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
+      confirmComplete = null;
       requests.set(request.requestId, request);
       error = null;
       limitReached = false;
@@ -439,10 +510,11 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       validateStart(input);
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Workflow start options must be an object.');
       for (const field of Object.keys(options)) {
-        if (!['beforePass', 'beforeDispatch'].includes(field)) throw new Error('Workflow start contains an unknown option.');
+        if (!['beforePass', 'beforeDispatch', 'confirmComplete'].includes(field)) throw new Error('Workflow start contains an unknown option.');
       }
       if (options.beforePass !== undefined && typeof options.beforePass !== 'function') throw new Error('Workflow beforePass must be a function.');
       if (options.beforeDispatch !== undefined && typeof options.beforeDispatch !== 'function') throw new Error('Workflow beforeDispatch must be a function.');
+      if (options.confirmComplete !== undefined && typeof options.confirmComplete !== 'function') throw new Error('Workflow confirmComplete must be a function.');
       const previous = requests.get(input.requestId);
       if (previous) {
         if (
@@ -463,6 +535,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       request = { ...input };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
+      confirmComplete = options.confirmComplete ?? null;
       requests.set(request.requestId, request);
       error = null;
       limitReached = false;
@@ -613,28 +686,11 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         finish('error', `Workflow signal identifier ${match[1]} does not match the current iteration. The agent may have copied it incorrectly. Check the terminal, then start the workflow again.`);
         return;
       }
-      clearTimeout(enterTimer);
-      rawOutput = '';
-      if (!acceptedSignal) {
-        acceptedSignal = { id: match[1], signal: match[2] };
-        audit?.('signal_accepted', match[2]);
+      if (match[2] === 'COMPLETE' && confirmComplete !== null) {
+        confirmBeforeEnding(match[1]);
+        return;
       }
-      acceptedSignal = null;
-      clearTimeout(handoffTimer);
-      handoffDeadline = null;
-      if (match[2] === 'COMPLETE') finish('complete');
-      else if (match[2] === 'NEEDS_INPUT') {
-        // Keep the identifier: after the user answers, the agent finishes this pass.
-        askedForInput = true;
-        status = 'needs_input';
-        publish();
-      } else if (request.maxIterations !== undefined && pass >= request.maxIterations) {
-        finish('stopped', null, { reachedLimit: true });
-      } else {
-        identifier = null;
-        status = 'resetting';
-        startBeforePassReset();
-      }
+      endPass(match[1], match[2]);
     },
   };
 }

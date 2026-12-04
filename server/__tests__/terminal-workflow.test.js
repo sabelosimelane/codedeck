@@ -962,3 +962,76 @@ describe('signals a markdown renderer changed', () => {
       .toEqual({ id: '74be6d45-3', signal: 'CONTINUE' });
   });
 });
+
+describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  // An agent that shows its reasoning can spell out the signal it means to give later
+  // ("Constructed as [[CDW:…:COMPLETE]]") before it has written its note.
+  it('keeps waiting while the check says the signal is premature, and completes once it confirms', async () => {
+    const { workflow, write } = setup();
+    const audit = vi.fn();
+    workflow.setAudit(audit);
+    let ready = false;
+    const confirmComplete = vi.fn(async () => (ready ? { ok: true } : { ok: false, reason: 'Test has not written its note yet' }));
+    workflow.start(request, { confirmComplete });
+    vi.advanceTimersByTime(100);
+    const id = write.mock.calls[0][0].match(/Iteration identifier: ([\w-]+)/)[1];
+    workflow.output(`Thinking: Constructed as ${signal(id, 'COMPLETE')}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confirmComplete).toHaveBeenCalledWith(1);
+    expect(workflow.snapshot().status).toBe('running');
+    expect(audit).toHaveBeenCalledWith('signal_premature', 'Test has not written its note yet');
+    expect(audit).not.toHaveBeenCalledWith('signal_accepted', 'COMPLETE');
+
+    ready = true;
+    workflow.output('Note written.');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot().status).toBe('running');
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot().status).toBe('complete');
+    expect(audit).toHaveBeenCalledWith('signal_accepted', 'COMPLETE');
+    expect(audit.mock.calls.filter(([kind]) => kind === 'signal_premature')).toHaveLength(1);
+  });
+
+  it('does not ask again for every redraw while the last answer is fresh', async () => {
+    const { workflow, write } = setup();
+    const confirmComplete = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
+    workflow.start(request, { confirmComplete });
+    const id = token(write);
+    for (let i = 0; i < 5; i++) {
+      workflow.output(signal(id, 'COMPLETE'));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(confirmComplete).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails the workflow when the check itself fails', async () => {
+    const { workflow, write } = setup();
+    workflow.start(request, { confirmComplete: vi.fn(async () => { throw new Error('note unreadable'); }) });
+    workflow.output(signal(token(write), 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot()).toMatchObject({ status: 'error', error: 'note unreadable' });
+  });
+
+  it('rejects a check that is not a function, or an answer without ok', async () => {
+    const { workflow, write } = setup();
+    expect(() => workflow.start(request, { confirmComplete: true })).toThrow(/confirmComplete must be a function/);
+    workflow.start(request, { confirmComplete: vi.fn(async () => ({})) });
+    workflow.output(signal(token(write), 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringMatching(/confirmComplete/) });
+  });
+
+  it('accepts CONTINUE without asking', async () => {
+    const { workflow, write } = setup();
+    const confirmComplete = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
+    workflow.start({ ...request, maxIterations: 3 }, { confirmComplete });
+    workflow.output(signal(token(write), 'CONTINUE'));
+    expect(confirmComplete).not.toHaveBeenCalled();
+    expect(workflow.snapshot().status).toBe('resetting');
+  });
+});

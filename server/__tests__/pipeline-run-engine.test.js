@@ -452,6 +452,61 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     expect(audit.filter(entry => entry.kind === 'step_complete')).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(100);
   });
+  it('declines a closing COMPLETE given before the Test note of this pass is written, then accepts it once written', async () => {
+    const head = 'd'.repeat(40);
+    const progress = { file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 };
+    let note = '# Test pass 1: earlier round\nno closing verdict';
+    let options; let audit; let notify; let requestId;
+    const createWorkflow = vi.fn(args => {
+      notify = args.notify;
+      return {
+        start(request, startOptions) { requestId = request.requestId; options = startOptions; },
+        setAudit(observer) { audit = observer; },
+        stop() {},
+        snapshot: () => ({ status: 'running', active: true, error: null, requestId, iteration: 1, limitReached: false }),
+        exportState: () => null,
+      };
+    });
+    const ctx = setupEngine({ createWorkflow, engineExtras: {
+      prepareNotes: vi.fn(),
+      readProgress: vi.fn(async () => progress),
+      readNote: vi.fn(async () => ({ status: 'present', content: note })),
+      fingerprintSources: vi.fn(async () => 'a'.repeat(64)),
+      listRunPlaces: vi.fn(async run => ({ current: 'backend', readOnly: [],
+        worktrees: [{ repository: 'backend', path: run.worktreePath, branch: 'b', baseCommit: BASE_COMMIT, repositoryPath: '/tmp/home' }] })),
+      inspectCommitWorktree: vi.fn(async () => ({ repository: 'backend', branch: 'b', head, dirty: true })),
+    } });
+    const def = definition({ notesDir: '.codedeck/runs/abcdef12', progressFile: 'docs/todo.md',
+      steps: [{ ...definition().steps[0], name: 'Test', prompt: 'do it' }] });
+    const run = ctx.runStore.create(validRun({ definition: def }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(typeof options.confirmComplete).toBe('function');
+
+    audit('prompt_submitted', 'Controller submitted terminal input');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(options.confirmComplete(1)).resolves.toEqual({ ok: false,
+      reason: expect.stringMatching(/Test gave COMPLETE before writing its note .codedeck\/runs\/abcdef12\/00-test.md for this pass/) });
+
+    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0 | ${head}`;
+    await expect(options.confirmComplete(1)).resolves.toEqual({ ok: true });
+    notify({ status: 'complete', active: false, error: null, requestId, iteration: 1, limitReached: false });
+    await done;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+  it('does not ask a step that needs no fresh note to confirm its COMPLETE', async () => {
+    let options;
+    const ctx = setupEngine({ createWorkflow: ({ notify }) => ({
+      start(request, startOptions) { options = startOptions;
+        queueMicrotask(() => notify({ status: 'complete', active: false, error: null, requestId: request.requestId, iteration: 1, limitReached: false })); },
+      stop() {}, snapshot: () => ({ status: 'stopped' }),
+    }) });
+    const run = ctx.runStore.create(validRun());
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1100); await done;
+    expect(options.confirmComplete).toBeUndefined();
+  });
   it('Stop during an approval wait stops the run and Resume reruns the step', async () => {
     const ctx = setupEngine();
     const def = definition(); def.steps[0].approval = true;
