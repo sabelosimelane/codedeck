@@ -3,6 +3,7 @@ import {
   composePrompt,
   inputFromProgressFilePath,
   isProgressFileTemplate,
+  liveAgentChangeTiming,
   normalizeRunInput,
   runInputMode,
   validateAgentBody,
@@ -731,5 +732,36 @@ describe('disabling a stage in a workflow or run start', () => {
     expect(fields(validateRunStartBody({ ...valid, disabledSteps: 'Requirements' }))).toEqual(['disabledSteps']);
     expect(fields(validateRunStartBody({ ...valid, disabledSteps: [''] }))).toEqual(['disabledSteps']);
     expect(fields(validateRunStartBody({ ...valid, disabledSteps: ['Review', 'review'] }))).toEqual(['disabledSteps']);
+  });
+});
+
+describe('liveAgentChangeTiming', () => {
+  const definitions = [
+    { kind: 'node', repeat: { mode: 'once' } },
+    { kind: 'node', repeat: { mode: 'once' } },
+    { kind: 'node', repeat: { mode: 'loop_back', toStepIndex: 1, max: 8 } },
+  ];
+  const progress = (closer) => [
+    { status: 'complete', roundsCompleted: 0 },
+    { status: 'complete', roundsCompleted: 0 },
+    { status: 'limit_reached', roundsCompleted: 0, extraRounds: 0, ...closer },
+  ];
+
+  it('lets a looped step take a new agent for the round a limit pause can grant', () => {
+    expect(liveAgentChangeTiming('limit_paused', definitions, progress({ roundsCompleted: 9, extraRounds: 2 }), 2, 1)).toBe('round');
+  });
+
+  it('counts granted rounds when a running loop can still come back', () => {
+    const running = progress({ status: 'running', roundsCompleted: 8, extraRounds: 2 });
+    expect(liveAgentChangeTiming('running', definitions, running, 2, 1)).toBe('round');
+  });
+
+  it('refuses a looped step once a running loop has used its last round', () => {
+    const running = progress({ status: 'running', roundsCompleted: 9, extraRounds: 2 });
+    expect(liveAgentChangeTiming('running', definitions, running, 2, 1)).toBeNull();
+  });
+
+  it('refuses a step before the loop target even at a limit pause', () => {
+    expect(liveAgentChangeTiming('limit_paused', definitions, progress({ roundsCompleted: 9, extraRounds: 2 }), 2, 0)).toBeNull();
   });
 });

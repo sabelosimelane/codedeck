@@ -77,6 +77,16 @@ describe('TaskView', () => {
     expect(screen.getByRole('button', { name: 'Change agent' })).toBeTruthy();
   });
 
+  it('offers a new agent for the looped step while its loop is paused at the round limit', () => {
+    const paused = run({ status: 'limit_paused', currentStepIndex: 2 });
+    paused.steps[1] = { ...paused.steps[1], status: 'complete' };
+    paused.steps[2] = { ...paused.steps[2], status: 'limit_reached', roundsCompleted: 11, extraRounds: 0 };
+    view({ run: paused, onChangeAgent: vi.fn() });
+    fireEvent.click(within(screen.getByRole('navigation', { name: 'Steps' })).getByRole('button', { name: /^Develop:/ }));
+    const detail = screen.getByRole('region', { name: 'Step Develop' });
+    expect(within(detail).getByRole('button', { name: 'Change agent' })).toBeTruthy();
+  });
+
   it.each(['stopped', 'interrupted', 'error', 'complete'])('leaves live editing unavailable while %s', status => {
     view({ run: run({ status }), onChangeAgent: vi.fn() });
     expect(screen.queryByRole('button', { name: 'Change agent' })).toBeNull();

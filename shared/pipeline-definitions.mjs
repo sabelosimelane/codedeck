@@ -500,10 +500,13 @@ export function liveAgentChangeTiming(status, definitions, progress, current, in
   if (!LIVE_ASSIGNMENT_STATUSES.has(status) || definitions[index]?.kind !== 'node') return null;
   const step = progress[index];
   if (index >= current) return index > current || step.status === 'pending' ? 'dispatch' : 'pass';
+  // A loop comes back while its cap (with the rounds the owner granted) has room, and a loop
+  // paused at that cap comes back when the owner grants one more round.
   const canRevisit = definitions.some((candidate, candidateIndex) => candidateIndex >= current
     && candidate.repeat.mode === 'loop_back'
     && candidate.repeat.toStepIndex <= index
-    && progress[candidateIndex].roundsCompleted + 1 < candidate.repeat.max);
+    && ((status === 'limit_paused' && candidateIndex === current)
+      || progress[candidateIndex].roundsCompleted + 1 < candidate.repeat.max + (progress[candidateIndex].extraRounds ?? 0)));
   return canRevisit ? 'round' : null;
 }
 
