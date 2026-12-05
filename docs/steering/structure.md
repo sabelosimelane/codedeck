@@ -42,7 +42,8 @@ codedeck/
 │   ├── index.js          # REST routes, WebSocket server, PTY spawn factory
 │   ├── ws-handler.js     # WebSocket connection handler, snapshot-first attach, diagnostics, transport replay
 │   ├── terminal-runtime.js # tmux-required terminal runtime + snapshot capture helpers
-│   ├── terminal-execution-classifier.js # Combines main pane, sub-agent panes, and silence
+│   ├── terminal-execution-classifier.js # Combines main pane, sub-agent panes, silence, and the status an agent reported over OSC 7501
+│   ├── program-status/  # OSC 7501 (Program Status Protocol): parser, per-pane records, `tmux pipe-pane | nc -U` watcher on ~/.codedeck/program-status.sock
 │   ├── agent-profiles/  # Pure live-screen readers for Codex, Claude, Cursor, agy, Muse, OpenCode mini (no permission-skip flag; /new reset), Kiro CLI (custom command only)
 │   ├── agent-history/   # Read-only CLI history readers, merge/search, and resume command/service
 │   ├── terminal-waiting-store.js # SQLite store for per-tab waiting marks
