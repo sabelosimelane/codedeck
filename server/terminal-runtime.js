@@ -84,7 +84,27 @@ export function parseTerminalPaneMetadata(raw) {
   return panes;
 }
 
-function classifyPanes(panes, snapshots, clockSeconds) {
+// The local status read also asks for each pane's tmux id (`%12`), which program status is keyed by.
+const LOCAL_PANE_FORMAT = `${PANE_FORMAT}\t#{pane_id}`;
+
+/** Splits LOCAL_PANE_FORMAT output into the shared pane metadata and the tmux id of each pane index. */
+export function parseLocalPaneListing(raw) {
+  if (typeof raw !== 'string') throw new Error('tmux pane listing must be text');
+  const lines = raw.replace(/\r/g, '').trimEnd().split('\n');
+  const paneIds = new Map();
+  const metadata = lines.map(line => {
+    const at = line.lastIndexOf('\t');
+    const paneId = at < 0 ? '' : line.slice(at + 1);
+    if (!/^%\d+$/.test(paneId)) throw new Error(`tmux pane_id must look like %12, got ${JSON.stringify(paneId)}`);
+    const fields = line.slice(0, at);
+    paneIds.set(fields.split('\t')[0], paneId);
+    return fields;
+  }).join('\n');
+  const panes = parseTerminalPaneMetadata(metadata);
+  return { panes, paneIds: panes.map(pane => paneIds.get(String(pane.paneIndex))) };
+}
+
+function classifyPanes(panes, snapshots, clockSeconds, reportedStatus = null) {
   if (!Number.isSafeInteger(clockSeconds) || clockSeconds < 0) throw new Error('tmux remote_clock must be a nonnegative epoch second');
   if (panes.length !== snapshots.length) throw new Error('tmux pane snapshots must match pane metadata');
   const [main, ...subagents] = panes.map((pane, index) => ({ ...pane, snapshotText: snapshots[index] }));
@@ -94,6 +114,7 @@ function classifyPanes(panes, snapshots, clockSeconds) {
     paneCurrentCommand: main.paneCurrentCommand, paneDead: main.paneDead,
     snapshotText: main.snapshotText, subagentPanes: subagents,
     quietSeconds: clockSeconds - main.windowActivity,
+    reportedStatus,
   });
 }
 
@@ -836,7 +857,7 @@ async function respawnMainPaneWithTmux(runTmux, sessionId, cwd) {
 
 const runLocalTmux = args => execFileAsync('tmux', args, { encoding: 'utf8' });
 
-function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess = process.kill.bind(process), excludePids = [process.pid, process.ppid] } = {}) {
+function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess = process.kill.bind(process), excludePids = [process.pid, process.ppid], programStatus = null } = {}) {
   let ptySpawnStatus = null;
 
   function checkPtySpawnStatus() {
@@ -1130,12 +1151,23 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
 
       try {
         const { stdout } = await execFileAsync('tmux',
-          [TABS, 'list-panes', '-t', `${tmuxName}:0`, '-F', PANE_FORMAT], { encoding: 'utf8' });
-        const panes = parseTerminalPaneMetadata(stdout);
+          [TABS, 'list-panes', '-t', `${tmuxName}:0`, '-F', LOCAL_PANE_FORMAT], { encoding: 'utf8' });
+        const { panes, paneIds } = parseLocalPaneListing(stdout);
+        const mainPaneId = paneIds[0];
+        if (programStatus) {
+          // A pipe that fails to start leaves this pane to the screen reading; it is retried on a later read.
+          try {
+            await programStatus.ensure(mainPaneId);
+          } catch (error) {
+            console.error(`[program-status] could not pipe pane ${mainPaneId} of session ${sessionId}: ${error.message}`);
+          }
+        }
         const snapshots = await Promise.all(panes.map(async pane => (await execFileAsync('tmux',
           ['capture-pane', '-p', '-t', `${tmuxName}:0.${pane.paneIndex}`], { encoding: 'utf8' })).stdout));
         onSnapshot?.(snapshots[0]);
-        return classifyPanes(panes, snapshots, Math.floor(Date.now() / 1000));
+        const state = classifyPanes(panes, snapshots, Math.floor(Date.now() / 1000), programStatus?.status(mainPaneId) ?? null);
+        if (programStatus && state.agentCli === null) programStatus.agentGone(mainPaneId);
+        return state;
       } catch {
         return {
           executionStatus: TERMINAL_EXECUTION_UNKNOWN,

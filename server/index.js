@@ -73,6 +73,7 @@ import {
   TERMINAL_EXECUTION_UNKNOWN,
   TERMINAL_SNAPSHOT_WINDOW_LINES,
 } from './terminal-runtime.js';
+import { createPaneStatusWatcher } from './program-status/watcher.js';
 import { createCommandRunner, isTransportFailure, STATUS_POLL_TIMEOUT_MS } from './command-runner.js';
 import { createHostReachabilityManager } from './host-reachability.js';
 import { findHostByName } from './host-service.js';
@@ -897,7 +898,18 @@ const reservedSessionIds = new Set();
 const runtimeMode = process.env.CODEDECK_TERMINAL_RUNTIME
   || getConfig('terminalRuntime')
   || 'tmux';
-const terminalRuntime = createTerminalRuntime(runtimeMode);
+// Agent CLIs that speak the Program Status Protocol (OSC 7501) report their own state; tmux drops the
+// sequence for its clients, so each pane's raw output is piped through `nc -U` to this socket instead.
+execFileSync('sh', ['-c', 'command -v nc'], { stdio: 'pipe' });
+const programStatusWatcher = createPaneStatusWatcher({
+  socketPath: path.join(os.homedir(), '.codedeck', 'program-status.sock'),
+  runTmux: args => new Promise((resolve, reject) => {
+    execFile('tmux', args, { encoding: 'utf8' }, (error, stdout) => (error ? reject(error) : resolve({ stdout })));
+  }),
+});
+await fs.mkdir(path.join(os.homedir(), '.codedeck'), { recursive: true });
+await programStatusWatcher.start();
+const terminalRuntime = createTerminalRuntime(runtimeMode, { programStatus: programStatusWatcher });
 await prepareMobileDatabase(db);
 const mobileStore = createMobileStore(db);
 const pipelineAgentStore = createAgentStore(db);
