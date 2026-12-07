@@ -347,8 +347,19 @@ export function createRunEngine({
     const pass = workflow.snapshot().iteration;
     if (!Number.isSafeInteger(pass) || pass < 1) throw new Error(`pipeline run ${runId}: submitted pass is not a positive integer`);
     // Read now; a failure is kept and thrown when a COMPLETE of this pass is checked.
-    const baseline = readStepNote(run, run.currentStepIndex).then(note => ({ note }), error => ({ error }));
-    getHandle(runId).noteBaselines.set(`${run.currentStepIndex}:${run.steps[run.currentStepIndex].attempt}:${pass}`, baseline);
+    const key = `${run.currentStepIndex}:${run.steps[run.currentStepIndex].attempt}:${pass}`;
+    const baselines = getHandle(runId).noteBaselines;
+    // The first pass's baseline is read before its prompt is sent (rememberNoteBeforePrompt).
+    if (baselines.has(key)) return;
+    baselines.set(key, readStepNote(run, run.currentStepIndex).then(note => ({ note }), error => ({ error })));
+  }
+
+  // An agent can write its note as soon as it reads the prompt, before CodeDeck sees the prompt
+  // submitted: the note a pass is compared with is read before that pass's prompt is sent.
+  async function rememberNoteBeforePrompt(runId, run, stepIndex, attempt, pass) {
+    if (!needsFreshNote(run)) return;
+    const baseline = await readStepNote(run, stepIndex).then(note => ({ note }), error => ({ error }));
+    getHandle(runId).noteBaselines.set(`${stepIndex}:${attempt}:${pass}`, Promise.resolve(baseline));
   }
 
   async function confirmFreshNote(runId, stepIndex, attempt, pass) {
@@ -1535,6 +1546,7 @@ export function createRunEngine({
         command += `\nFor Gradle verification run node ${verifier} ${stepIndex} ${attempt} <task names> from the build root. Preserve native task history. CodeDeck collects the build exit code and Gradle's task reuse decisions.`;
       }
       const completedPass = step.iteration;
+      await rememberNoteBeforePrompt(runId, current, stepIndex, attempt, completedPass + 1);
       // With notes, the new terminal reads the brief and review files. Without notes,
       // carry the most recent relevant owner messages directly in the dispatched prompt.
       const ownerContext = [];

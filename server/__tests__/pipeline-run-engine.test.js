@@ -495,6 +495,45 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(ctx.runStore.get(run.id).status).toBe('complete');
   });
+  it('compares a closing COMPLETE with the note as it was before the prompt was sent', async () => {
+    const head = 'd'.repeat(40);
+    const progress = { file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 };
+    let note = '# Test pass 1: earlier round\nno closing verdict';
+    let options; let audit; let notify; let requestId;
+    const createWorkflow = vi.fn(args => {
+      notify = args.notify;
+      return {
+        start(request, startOptions) { requestId = request.requestId; options = startOptions; },
+        setAudit(observer) { audit = observer; },
+        stop() {},
+        snapshot: () => ({ status: 'running', active: true, error: null, requestId, iteration: 1, limitReached: false }),
+        exportState: () => null,
+      };
+    });
+    const ctx = setupEngine({ createWorkflow, engineExtras: {
+      prepareNotes: vi.fn(),
+      readProgress: vi.fn(async () => progress),
+      readNote: vi.fn(async () => ({ status: 'present', content: note })),
+      fingerprintSources: vi.fn(async () => 'a'.repeat(64)),
+      listRunPlaces: vi.fn(async run => ({ current: 'backend', readOnly: [],
+        worktrees: [{ repository: 'backend', path: run.worktreePath, branch: 'b', baseCommit: BASE_COMMIT, repositoryPath: '/tmp/home' }] })),
+      inspectCommitWorktree: vi.fn(async () => ({ repository: 'backend', branch: 'b', head, dirty: true })),
+    } });
+    const def = definition({ notesDir: '.codedeck/runs/abcdef12', progressFile: 'docs/todo.md',
+      steps: [{ ...definition().steps[0], name: 'Test', prompt: 'do it' }] });
+    const run = ctx.runStore.create(validRun({ definition: def }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(typeof options.confirmSignal).toBe('function');
+
+    // The agent wrote its note as soon as it read the prompt, before the prompt was seen submitted.
+    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0 | ${head}`;
+    audit('prompt_submitted', 'Controller submitted terminal input');
+    await vi.advanceTimersByTimeAsync(0);
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
+    notify({ status: 'complete', active: false, error: null, requestId, iteration: 1, limitReached: false });
+    await done;
+  });
   // GLM quoted "The signal: [[CDW:…:CONTINUE]]" while planning; the Specify note the next step
   // needs was written a minute later, after the run had already failed on it.
   it('declines a handoff step\'s CONTINUE or COMPLETE until its note exists, and accepts a note already there', async () => {
