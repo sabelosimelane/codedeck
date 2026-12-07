@@ -312,6 +312,27 @@ export function createRunEngine({
       || (run.purpose !== 'eval' && verificationPrompts.has(run.definition.steps[index].prompt)));
   }
 
+  // Steps whose note the run requires at the end of a pass (captureHandoff): an agent that
+  // spells out its signal while still planning must not end the pass before the note exists.
+  function needsHandoffNote(run) {
+    const index = run.currentStepIndex;
+    const step = run.definition.steps[index];
+    return step.kind === 'node' && notePath(run.definition, index) !== null
+      && (index < run.steps.length - 1 || step.repeat.mode === 'loop_back');
+  }
+
+  async function confirmStepSignal(runId, stepIndex, attempt, pass, signal) {
+    if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new Error(`pipeline run ${runId}: cannot confirm signal ${signal}`);
+    const run = runStore.get(runId);
+    if (!run) throw new Error(`pipeline run ${runId} no longer exists`);
+    if (signal === 'COMPLETE' && needsFreshNote(run)) return confirmFreshNote(runId, stepIndex, attempt, pass);
+    if (!needsHandoffNote(run)) return { ok: true };
+    // A note already there is enough: a rerun after Resume may keep the one it finds.
+    const note = await readStepNote(run, stepIndex);
+    if (note.status === 'present') return { ok: true };
+    return { ok: false, reason: `${run.definition.steps[stepIndex].name} gave ${signal} before writing its note ${notePath(run.definition, stepIndex)} (note ${note.status}); waiting for the note and the signal after it` };
+  }
+
   function readStepNote(run, stepIndex) {
     const remoteHost = run.host && run.host !== 'local' ? { host: run.host } : {};
     return Promise.resolve(readNote({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, ...remoteHost }))
@@ -1606,7 +1627,8 @@ export function createRunEngine({
         ...(guidance === undefined ? {} : { guidance }),
       }, {
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
-        ...(needsFreshNote(current) && { confirmComplete: pass => confirmFreshNote(runId, stepIndex, attempt, pass) }),
+        ...((needsFreshNote(current) || needsHandoffNote(current))
+          && { confirmSignal: (pass, signal) => confirmStepSignal(runId, stepIndex, attempt, pass, signal) }),
         ...(run.attachments.length > 0 && {
           // A repeat pass drives the agent again: its copies are checked first.
           beforePass: () => verifyAttachments({

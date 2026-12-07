@@ -481,19 +481,53 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     const run = ctx.runStore.create(validRun({ definition: def }));
     const done = ctx.engine.start(run.id);
     await vi.advanceTimersByTimeAsync(1100);
-    expect(typeof options.confirmComplete).toBe('function');
+    expect(typeof options.confirmSignal).toBe('function');
 
     audit('prompt_submitted', 'Controller submitted terminal input');
     await vi.advanceTimersByTimeAsync(0);
-    await expect(options.confirmComplete(1)).resolves.toEqual({ ok: false,
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
       reason: expect.stringMatching(/Test gave COMPLETE before writing its note .codedeck\/runs\/abcdef12\/00-test.md for this pass/) });
 
     note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0 | ${head}`;
-    await expect(options.confirmComplete(1)).resolves.toEqual({ ok: true });
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
     notify({ status: 'complete', active: false, error: null, requestId, iteration: 1, limitReached: false });
     await done;
     await vi.advanceTimersByTimeAsync(0);
     expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+  // GLM quoted "The signal: [[CDW:…:CONTINUE]]" while planning; the Specify note the next step
+  // needs was written a minute later, after the run had already failed on it.
+  it('declines a handoff step\'s CONTINUE or COMPLETE until its note exists, and accepts a note already there', async () => {
+    let options; let audit; let requestId;
+    let note = { status: 'missing' };
+    const createWorkflow = vi.fn(() => ({
+      start(request, startOptions) { requestId = request.requestId; options = startOptions; },
+      setAudit(observer) { audit = observer; },
+      stop() {},
+      snapshot: () => ({ status: 'running', active: true, error: null, requestId, iteration: 1, limitReached: false }),
+      exportState: () => null,
+    }));
+    const ctx = setupEngine({ createWorkflow, engineExtras: {
+      prepareNotes: vi.fn(),
+      readNote: vi.fn(async () => note),
+    } });
+    const first = { ...definition().steps[0], name: 'Specify', prompt: 'write the spec' };
+    const def = definition({ notesDir: '.codedeck/runs/abcdef12', steps: [first, { ...first, name: 'Develop', prompt: 'build' }] });
+    const run = ctx.runStore.create(validRun({ definition: def }));
+    ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(typeof options.confirmSignal).toBe('function');
+    audit('prompt_submitted', 'Controller submitted terminal input');
+    await vi.advanceTimersByTimeAsync(0);
+
+    await expect(options.confirmSignal(1, 'CONTINUE')).resolves.toEqual({ ok: false,
+      reason: expect.stringMatching(/Specify gave CONTINUE before writing its note .codedeck\/runs\/abcdef12\/00-specify.md \(note missing\)/) });
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false });
+
+    // A rerun after Resume may keep the note it finds: present is enough for a handoff.
+    note = { status: 'present', content: '# Specify\nthe spec' };
+    await expect(options.confirmSignal(1, 'CONTINUE')).resolves.toEqual({ ok: true });
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
   });
   it('does not ask a step that needs no fresh note to confirm its COMPLETE', async () => {
     let options;
@@ -505,7 +539,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     const run = ctx.runStore.create(validRun());
     const done = ctx.engine.start(run.id);
     await vi.advanceTimersByTimeAsync(1100); await done;
-    expect(options.confirmComplete).toBeUndefined();
+    expect(options.confirmSignal).toBeUndefined();
   });
   it('Stop during an approval wait stops the run and Resume reruns the step', async () => {
     const ctx = setupEngine();

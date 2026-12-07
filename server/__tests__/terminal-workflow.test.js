@@ -974,13 +974,13 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     const audit = vi.fn();
     workflow.setAudit(audit);
     let ready = false;
-    const confirmComplete = vi.fn(async () => (ready ? { ok: true } : { ok: false, reason: 'Test has not written its note yet' }));
-    workflow.start(request, { confirmComplete });
+    const confirmSignal = vi.fn(async () => (ready ? { ok: true } : { ok: false, reason: 'Test has not written its note yet' }));
+    workflow.start(request, { confirmSignal });
     vi.advanceTimersByTime(100);
     const id = write.mock.calls[0][0].match(/Iteration identifier: ([\w-]+)/)[1];
     workflow.output(`Thinking: Constructed as ${signal(id, 'COMPLETE')}`);
     await vi.advanceTimersByTimeAsync(0);
-    expect(confirmComplete).toHaveBeenCalledWith(1);
+    expect(confirmSignal).toHaveBeenCalledWith(1, 'COMPLETE');
     expect(workflow.snapshot().status).toBe('running');
     expect(audit).toHaveBeenCalledWith('signal_premature', 'Test has not written its note yet');
     expect(audit).not.toHaveBeenCalledWith('signal_accepted', 'COMPLETE');
@@ -999,19 +999,19 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
 
   it('does not ask again for every redraw while the last answer is fresh', async () => {
     const { workflow, write } = setup();
-    const confirmComplete = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
-    workflow.start(request, { confirmComplete });
+    const confirmSignal = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
+    workflow.start(request, { confirmSignal });
     const id = token(write);
     for (let i = 0; i < 5; i++) {
       workflow.output(signal(id, 'COMPLETE'));
       await vi.advanceTimersByTimeAsync(10);
     }
-    expect(confirmComplete).toHaveBeenCalledTimes(1);
+    expect(confirmSignal).toHaveBeenCalledTimes(1);
   });
 
   it('fails the workflow when the check itself fails', async () => {
     const { workflow, write } = setup();
-    workflow.start(request, { confirmComplete: vi.fn(async () => { throw new Error('note unreadable'); }) });
+    workflow.start(request, { confirmSignal: vi.fn(async () => { throw new Error('note unreadable'); }) });
     workflow.output(signal(token(write), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
     expect(workflow.snapshot()).toMatchObject({ status: 'error', error: 'note unreadable' });
@@ -1019,19 +1019,43 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
 
   it('rejects a check that is not a function, or an answer without ok', async () => {
     const { workflow, write } = setup();
-    expect(() => workflow.start(request, { confirmComplete: true })).toThrow(/confirmComplete must be a function/);
-    workflow.start(request, { confirmComplete: vi.fn(async () => ({})) });
+    expect(() => workflow.start(request, { confirmSignal: true })).toThrow(/confirmSignal must be a function/);
+    workflow.start(request, { confirmSignal: vi.fn(async () => ({})) });
     workflow.output(signal(token(write), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringMatching(/confirmComplete/) });
+    expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringMatching(/confirmSignal/) });
   });
 
-  it('accepts CONTINUE without asking', async () => {
+  // GLM in OpenCode quoted "The signal: [[CDW:…:CONTINUE]]" a minute before writing the
+  // Specify note the next step needs; the run failed on the missing note.
+  it('asks before accepting CONTINUE too, and ends the pass as CONTINUE once confirmed', async () => {
     const { workflow, write } = setup();
-    const confirmComplete = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
-    workflow.start({ ...request, maxIterations: 3 }, { confirmComplete });
-    workflow.output(signal(token(write), 'CONTINUE'));
-    expect(confirmComplete).not.toHaveBeenCalled();
+    const audit = vi.fn();
+    workflow.setAudit(audit);
+    let ready = false;
+    const confirmSignal = vi.fn(async () => (ready ? { ok: true } : { ok: false, reason: 'Specify has not written its note yet' }));
+    workflow.start({ ...request, maxIterations: 3 }, { confirmSignal });
+    const id = token(write);
+    workflow.output(`The signal: ${signal(id, 'CONTINUE')}`);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confirmSignal).toHaveBeenCalledWith(1, 'CONTINUE');
+    expect(workflow.snapshot().status).toBe('running');
+    expect(audit).toHaveBeenCalledWith('signal_premature', 'Specify has not written its note yet');
+
+    ready = true;
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'CONTINUE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audit).toHaveBeenCalledWith('signal_accepted', 'CONTINUE');
     expect(workflow.snapshot().status).toBe('resetting');
+  });
+
+  it('accepts NEEDS_INPUT without asking', async () => {
+    const { workflow, write } = setup();
+    const confirmSignal = vi.fn(async () => ({ ok: false, reason: 'not yet' }));
+    workflow.start({ ...request, maxIterations: 3 }, { confirmSignal });
+    workflow.output(signal(token(write), 'NEEDS_INPUT'));
+    expect(confirmSignal).not.toHaveBeenCalled();
+    expect(workflow.snapshot().status).toBe('needs_input');
   });
 });

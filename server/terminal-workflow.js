@@ -183,9 +183,9 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   // Checked before every repeat pass (a run's attachment copies); not part of the replayed request.
   let beforePass = null;
   let beforeDispatch = null;
-  // Asked before a COMPLETE is accepted: an agent that shows its reasoning can spell out the
-  // signal it means to give before its work is done. While the answer is no, the pass goes on.
-  let confirmComplete = null;
+  // Asked before a COMPLETE or CONTINUE is accepted: an agent that shows its reasoning can spell
+  // out the signal it means to give before its work is done. While the answer is no, the pass goes on.
+  let confirmSignal = null;
   let confirming = false;
   let confirmAgainAt = 0;
   let prematureReported = false;
@@ -363,25 +363,25 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   }
   // The signal text stays in the buffer meanwhile, so a real signal that arrives while the
   // check runs is not lost; a redraw of the same text is not checked again for a while.
-  function confirmBeforeEnding(id) {
+  function confirmBeforeEnding(id, signal) {
     if (confirming || Date.now() < confirmAgainAt) return;
     confirming = true;
     const checking = request;
     const checkedPass = pass;
     const current = () => request === checking && pass === checkedPass && ACTIVE.has(status) && phase === 'waiting';
-    Promise.resolve().then(() => confirmComplete(checkedPass)).then((answer) => {
+    Promise.resolve().then(() => confirmSignal(checkedPass, signal)).then((answer) => {
       confirming = false;
       if (!current()) return;
       if (!answer || typeof answer !== 'object' || typeof answer.ok !== 'boolean') {
-        finish('error', 'Workflow confirmComplete must answer { ok, reason }.');
+        finish('error', 'Workflow confirmSignal must answer { ok, reason }.');
         return;
       }
       if (answer.ok) {
-        endPass(id, 'COMPLETE');
+        endPass(id, signal);
         return;
       }
       if (typeof answer.reason !== 'string' || !answer.reason.trim()) {
-        finish('error', 'Workflow confirmComplete must give a reason when it declines a signal.');
+        finish('error', 'Workflow confirmSignal must give a reason when it declines a signal.');
         return;
       }
       confirmAgainAt = Date.now() + CONFIRM_AGAIN_MS;
@@ -453,7 +453,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       request = { ...savedState.request };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
-      confirmComplete = null;
+      confirmSignal = null;
       requests.set(request.requestId, request);
       error = null;
       limitReached = false;
@@ -510,11 +510,11 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       validateStart(input);
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Workflow start options must be an object.');
       for (const field of Object.keys(options)) {
-        if (!['beforePass', 'beforeDispatch', 'confirmComplete'].includes(field)) throw new Error('Workflow start contains an unknown option.');
+        if (!['beforePass', 'beforeDispatch', 'confirmSignal'].includes(field)) throw new Error('Workflow start contains an unknown option.');
       }
       if (options.beforePass !== undefined && typeof options.beforePass !== 'function') throw new Error('Workflow beforePass must be a function.');
       if (options.beforeDispatch !== undefined && typeof options.beforeDispatch !== 'function') throw new Error('Workflow beforeDispatch must be a function.');
-      if (options.confirmComplete !== undefined && typeof options.confirmComplete !== 'function') throw new Error('Workflow confirmComplete must be a function.');
+      if (options.confirmSignal !== undefined && typeof options.confirmSignal !== 'function') throw new Error('Workflow confirmSignal must be a function.');
       const previous = requests.get(input.requestId);
       if (previous) {
         if (
@@ -535,7 +535,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       request = { ...input };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
-      confirmComplete = options.confirmComplete ?? null;
+      confirmSignal = options.confirmSignal ?? null;
       requests.set(request.requestId, request);
       error = null;
       limitReached = false;
@@ -686,8 +686,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         finish('error', `Workflow signal identifier ${match[1]} does not match the current iteration. The agent may have copied it incorrectly. Check the terminal, then start the workflow again.`);
         return;
       }
-      if (match[2] === 'COMPLETE' && confirmComplete !== null) {
-        confirmBeforeEnding(match[1]);
+      if ((match[2] === 'COMPLETE' || match[2] === 'CONTINUE') && confirmSignal !== null) {
+        confirmBeforeEnding(match[1], match[2]);
         return;
       }
       endPass(match[1], match[2]);
