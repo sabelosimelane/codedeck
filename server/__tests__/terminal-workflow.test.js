@@ -344,6 +344,52 @@ describe('terminal workflow', () => {
     else expect(workflow.snapshot()).toMatchObject({ status: 'resetting', active: true });
   });
 
+  it('ignores a quoted placeholder signal whose words only join into an identifier once spaces are removed', () => {
+    // An agent reviewing a prompt quoted `[[CDW: plus iteration identifier plus :COMPLETE]]`.
+    const { workflow, write } = setup();
+    workflow.start(request);
+    const id = token(write);
+    vi.advanceTimersByTime(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    workflow.output('The prompt says "[[CDW: plus iteration identifier plus :COMPLETE]]" — a literal placeholder.');
+    vi.advanceTimersByTime(60000);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(workflow.snapshot()).toMatchObject({ status: 'running', error: null });
+    workflow.output(signal(id, 'COMPLETE'));
+    expect(workflow.snapshot()).toMatchObject({ status: 'complete', active: false });
+  });
+
+  it('keeps the handoff open while the agent asked for its signal is still writing output', () => {
+    const { workflow, write } = setup();
+    workflow.start(request);
+    const id = token(write);
+    vi.advanceTimersByTime(100);
+    workflow.output(signal(`${id[0] === '1' ? '7' : '1'}${id.slice(1)}`, 'CONTINUE'));
+    vi.advanceTimersByTime(100);
+    expect(write).toHaveBeenCalledTimes(4);
+    // The agent goes on writing for two minutes, well past the 24 s handoff idle time.
+    for (let second = 0; second < 120; second += 10) {
+      workflow.output(`still reviewing, ${second} s\r\n`);
+      vi.advanceTimersByTime(10000);
+      expect(workflow.snapshot()).toMatchObject({ status: 'running', error: null });
+    }
+    workflow.output(signal(id, 'CONTINUE'));
+    expect(workflow.snapshot()).toMatchObject({ status: 'resetting', error: null });
+  });
+
+  it('still fails the handoff once the agent asked for its signal stops writing', () => {
+    const { workflow, write } = setup();
+    workflow.start(request);
+    const id = token(write);
+    vi.advanceTimersByTime(100);
+    workflow.output(signal(`${id[0] === '1' ? '7' : '1'}${id.slice(1)}`, 'CONTINUE'));
+    vi.advanceTimersByTime(100);
+    workflow.output('one more line\r\n');
+    vi.advanceTimersByTime(24000);
+    expect(workflow.snapshot()).toMatchObject({ status: 'error' });
+    expect(workflow.snapshot().error).toMatch(/^Handoff timed out after the agent finished/);
+  });
+
   it.each(['CONTINUE', 'COMPLETE', 'NEEDS_INPUT'])('fails without submitting more commands if the agent mistypes the identifier a second time in a %s signal', status => {
     const { workflow, write, notify } = setup();
     workflow.start(request);

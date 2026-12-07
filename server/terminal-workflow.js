@@ -7,6 +7,10 @@ const QUIET_MS = 1000;
 const SUBMIT_DELAY_MS = 100;
 const MAX_OUTPUT = 65536;
 const MAX_BAD_IDENTIFIER_RETRIES = 1;
+// The shape `issueIdentifier` gives: eight hex digits, a dash, a base-36 count. An unknown
+// identifier of another shape is quoted text whose words joined once spaces were removed
+// (`[[CDW: plus iteration identifier plus :COMPLETE]]`), not an attempt at this pass's signal.
+const IDENTIFIER_SHAPE = /^[0-9a-f]{8}-[0-9a-z]+$/;
 // How long a declined COMPLETE is not checked again when the same text is redrawn.
 const CONFIRM_AGAIN_MS = 2000;
 // Cursor-positioning CSI sequences (CUP, CUU, CUD, CUF, CUB, CNL, CPL, CHA, HVP) jump over
@@ -651,6 +655,12 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         scheduleQuiet(iteration);
         return;
       }
+      if (status === 'running' && handoffDeadline !== null && stripVTControlCharacters(data).trim() !== '') {
+        // An agent asked for its signal that is still writing has not finished: the handoff
+        // fails only once it has been quiet for the whole idle time.
+        handoffDeadline = Date.now() + timeouts().handoffIdleMs;
+        armHandoffDeadline();
+      }
       // Retain raw chunks until stripping so split escape sequences are handled.
       rawOutput = (rawOutput + data).slice(-MAX_OUTPUT);
       const text = stripVTControlCharacters(rawOutput.replace(CURSOR_MOVEMENT_CSI, '\0')).replace(/\s/g, '');
@@ -661,7 +671,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         .filter(candidate => !leftoverIdentifiers.has(candidate[1]))
         // A request for input counts only under the current identifier: under an earlier one of
         // this pass it is the answered request, redrawn. The end of the pass counts under any of them.
-        .find(candidate => (candidate[2] === 'NEEDS_INPUT' ? candidate[1] === identifier : passIdentifiers.has(candidate[1])) || !issuedIdentifiers.has(candidate[1]));
+        .find(candidate => (candidate[2] === 'NEEDS_INPUT' ? candidate[1] === identifier : passIdentifiers.has(candidate[1]))
+          || (!issuedIdentifiers.has(candidate[1]) && IDENTIFIER_SHAPE.test(candidate[1])));
       if (!match) return;
       if (!issuedIdentifiers.has(match[1])) {
         if (status === 'running' && !promptSubmitted && !workObserved) {
