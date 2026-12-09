@@ -5232,6 +5232,33 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
     expect(setup.writes.filter(text => text.includes('Do not redo'))).toHaveLength(1);
   });
 
+  it('pauses for input when the agent asks with a background shell still running', async () => {
+    // An idle agent with a live background shell (a dev server it started) reads as working.
+    // Its NEEDS_INPUT, printed last under its questions, must still pause the run.
+    const db = new Database(':memory:');
+    databases.push(db);
+    let setup;
+    let asked = false;
+    const prompted = () => setup?.writes.some(text => text.includes('Iteration identifier'));
+    setup = realWorkflowSetup(db, {
+      readExecutionState: async () => {
+        if (!prompted()) return executionState();
+        if (!asked) return executionState({ executionReason: 'agent_working', lines: ['Running the tests...'] });
+        const id = setup.getWorkflow().signalIdentifier();
+        return executionState({ executionReason: 'agent_background_shells', lines: [
+          `[[CDW:${id}:QUESTIONS]]`, '1. Will you check the device task yourself?', 'Recommended: yes', `[[CDW:${id}:NEEDS_INPUT]]`, '› ',
+        ] });
+      },
+    });
+    const run = setup.runStore.create(validRun({ worktreeState: 'present', baseCommit: BASE_COMMIT }));
+    setup.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(setup.runStore.get(run.id).status).toBe('running');
+    asked = true;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(setup.runStore.get(run.id).status).toBe('needs_input');
+  });
+
   it('advancesOnce_whenPollingSeesACursorPositionedSignalForTheCurrentPass', async () => {
     // Finding 12: the engine poll must advance exactly once when the captured
     // screen renders the current pass signal at a cursor position, while plain

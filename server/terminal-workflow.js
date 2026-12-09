@@ -154,18 +154,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let pass = 0;
   let badIdentifierRetries = 0;
   let workObserved = false;
-  // The agent's turn as last observed ('working' or 'idle'), and whether a NEEDS_INPUT seen while
-  // it was working waits for it to stop: an agent that shows its reasoning can spell out the
-  // signal it means to give long before it gives it.
-  let agentTurn = null;
-  let heldNeedsInput = false;
-  function holdsNeedsInput(signal) {
-    if (signal !== 'NEEDS_INPUT' || agentTurn !== 'working' || status !== 'running') return false;
-    if (!heldNeedsInput) audit?.('signal_held', 'NEEDS_INPUT while the agent is working; accepted once it is idle with the signal last on screen');
-    heldNeedsInput = true;
-    rawOutput = '';
-    return true;
-  }
   let askedForInput = false;
   let acceptedSignal = null;
   let handoffDeadline = null;
@@ -280,8 +268,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     pass += 1;
     promptSubmitted = false;
     workObserved = false;
-    agentTurn = null;
-    heldNeedsInput = false;
     askedForInput = false;
     acceptedSignal = null;
     handoffDeadline = null;
@@ -520,7 +506,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (typeof screenText !== 'string') throw new Error('Workflow replayScreen must be a string.');
       const match = acceptedSignal ?? findPassSignal(screenText, { status, phase, identifier, passIdentifiers });
       if (!match) return false;
-      if (!acceptedSignal && holdsNeedsInput(match.signal)) return false;
       rawOutput = '';
       this.output(`[[CDW:${match.id}:${match.signal}]]`);
       return true;
@@ -580,15 +565,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     observeTurn(turn, screen) {
       if (!['working', 'idle'].includes(turn) || typeof screen !== 'string') throw new Error('Workflow turn observation requires a working or idle turn and screen text.');
       if (status !== 'running' || phase !== 'waiting') return false;
-      agentTurn = turn;
-      if (turn === 'idle' && heldNeedsInput) {
-        heldNeedsInput = false;
-        const last = findPassSignal(screen, { status, phase, identifier, passIdentifiers });
-        if (last?.signal === 'NEEDS_INPUT' && last.id === identifier) {
-          endPass(last.id, last.signal);
-          return true;
-        }
-      }
       if (turn === 'working' && !workObserved) {
         workObserved = true;
         audit?.('work_observed', null);
@@ -663,8 +639,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
       status = 'running';
       workObserved = false;
-      agentTurn = null;
-      heldNeedsInput = false;
       badIdentifierRetries = 0;
       rawOutput = '';
       publish();
@@ -723,7 +697,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         finish('error', `Workflow signal identifier ${match[1]} does not match the current iteration. The agent may have copied it incorrectly. Check the terminal, then start the workflow again.`);
         return;
       }
-      if (holdsNeedsInput(match[2])) return;
       if ((match[2] === 'COMPLETE' || match[2] === 'CONTINUE') && confirmSignal !== null) {
         confirmBeforeEnding(match[1], match[2]);
         return;
