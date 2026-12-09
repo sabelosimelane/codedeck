@@ -359,6 +359,68 @@ describe('terminal workflow', () => {
     expect(workflow.snapshot()).toMatchObject({ status: 'complete', active: false });
   });
 
+  describe('a NEEDS_INPUT written while the agent is still working', () => {
+    // GLM in OpenCode planned its answer on screen: "then signal [[CDW:<id>:NEEDS_INPUT]]."
+    // and the run stopped for input 90 s into the pass, with no questions and the agent working.
+    function working() {
+      const { workflow, write } = setup();
+      workflow.start(request);
+      const id = token(write);
+      vi.advanceTimersByTime(100);
+      workflow.observeTurn('working', 'busy');
+      return { workflow, write, id };
+    }
+
+    it('does not end the pass while the agent is seen working', () => {
+      const { workflow, id } = working();
+      workflow.output(`So my final output: questions marker, numbered questions, then signal ${signal(id, 'NEEDS_INPUT')}.`);
+      expect(workflow.snapshot()).toMatchObject({ status: 'running', error: null });
+      workflow.observeTurn('working', 'busy');
+      expect(workflow.snapshot().status).toBe('running');
+    });
+
+    it('accepts the signal the agent ends with instead of the one it mentioned', () => {
+      const { workflow, id } = working();
+      workflow.output(`then signal ${signal(id, 'NEEDS_INPUT')}. Let me check the helper first.`);
+      workflow.output(`Done.\n${signal(id, 'CONTINUE')}`);
+      expect(workflow.snapshot().status).toBe('resetting');
+    });
+
+    it('accepts it once the agent is idle with the signal last on its screen', () => {
+      const { workflow, id } = working();
+      const screen = `${signal(id, 'QUESTIONS')}\n1. Will you check task 4?\nRecommended: yes\n${signal(id, 'NEEDS_INPUT')}`;
+      workflow.output(screen);
+      expect(workflow.snapshot().status).toBe('running');
+      workflow.observeTurn('idle', screen);
+      expect(workflow.snapshot()).toMatchObject({ status: 'needs_input', active: true });
+    });
+
+    it('asks for the disposition when the agent goes idle and the mentioned signal is not its last word', () => {
+      const { workflow, write, id } = working();
+      workflow.output(`then signal ${signal(id, 'NEEDS_INPUT')}.`);
+      const writes = write.mock.calls.length;
+      workflow.observeTurn('idle', 'Finished checking tasks 1-3.\n> ');
+      expect(workflow.snapshot().status).toBe('running');
+      vi.advanceTimersByTime(100);
+      expect(write.mock.calls.length).toBeGreaterThan(writes);
+      expect(write.mock.calls.slice(writes).map(call => call[0]).join('')).toMatch(/emit your final signal again/);
+    });
+
+    it('reports a held signal as not replayed, so the caller goes on to observe the turn', () => {
+      const { workflow, id } = working();
+      expect(workflow.replayScreen(`then signal ${signal(id, 'NEEDS_INPUT')}.`)).toBe(false);
+      expect(workflow.snapshot().status).toBe('running');
+    });
+
+    it('still pauses at once when the agent has not been seen working', () => {
+      const { workflow, write } = setup();
+      workflow.start(request);
+      const id = token(write);
+      workflow.output(signal(id, 'NEEDS_INPUT'));
+      expect(workflow.snapshot().status).toBe('needs_input');
+    });
+  });
+
   it('keeps the handoff open while the agent asked for its signal is still writing output', () => {
     const { workflow, write } = setup();
     workflow.start(request);
