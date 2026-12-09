@@ -36,6 +36,7 @@ screen path and moves them, which is most of Phase 2's work.
 - [ ] `accept(identifier, status)` on the terminal workflow: `false` for a stale issued identifier, throws for a never-issued one or an unknown status; accepted digests kept and exported (Spec §8.2, §9.9)
 - [ ] Engine: read the current identifier's outcome on the 2 s poll; accept with no screen gate; each (identifier, digest) once; COMPLETE and CONTINUE still through `confirmStepSignal` and closing evidence (Spec §8.2)
 - [ ] Engine tests: NEEDS_INPUT accepted while the screen reads working, idle and background shells; COMPLETE declined until the note is fresh, then accepted; closing Test still needs VERDICT and SUITE; an incomplete file is not accepted (Spec §9.2–§9.4)
+- [ ] The closing-note correction (`buildCorrectionPrompt` in `server/terminal-workflow.js`) ends by asking for the outcome file `<identifier>.txt` to be written again, not for the screen signal; test that its text names the file and no `[[CDW:` parts (Spec §8.2, §8.6)
 - [ ] What the agent is told: `buildPrompt` keeps `WORKFLOW_INSTRUCTION` and gives the outcome-file instruction with the filled-in template; step-guidance run-notes line and notes README reworded; no `[[CDW:` in any of them or in the prompt preview (Spec §8.6, §9.12)
 - [ ] Live harness: the scripted agent writes outcome files; Develop → Test loop and closing Test complete (Spec §9.14)
 

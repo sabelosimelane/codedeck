@@ -198,7 +198,11 @@ sequenceDiagram
 - COMPLETE and CONTINUE then go through the checks that gate them today, unchanged:
   `confirmStepSignal` (the note written for this pass) and, for a closing Test,
   `inspectClosingEvidence`. While a check declines, the pass goes on, the file is read again on
-  the next poll, and `signal_premature` is audited once per pass, as today.
+  the next poll, and `signal_premature` is audited once per pass, as today. A closing note wrong
+  in form gets its one correction (`evidence_correction`), as it does under the screen protocol.
+  After the correction the agent rewrites `<identifier>.txt` under the same identifier; its new
+  digest is judged again. The correction's closing sentence asks for that file instead of the
+  screen signal.
 - **Each (identifier, digest) is accepted at most once.** This covers an owner who answers by
   typing straight into the terminal: `input()` keeps the identifier, because no new one was
   handed out by `answerText`. The NEEDS_INPUT file then still exists unchanged, and is not
@@ -350,7 +354,8 @@ gains `accept` (§8.2).
    - while it reads idle;
    - while it shows a background shell (the case that made the hold unsafe).
 3. A valid COMPLETE or CONTINUE file still waits for the fresh note, and for a closing Test, for
-   the closing evidence. Decline messages and `signal_premature` are unchanged.
+   the closing evidence. Decline messages, `signal_premature` and the one closing-form
+   correction are unchanged.
 4. A file without `END` is never accepted. It is accepted once `END` is written.
 5. Each rule of §4 has a parser test:
    - a file breaking it is rejected, naming the line and the rule;

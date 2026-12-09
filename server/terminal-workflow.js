@@ -91,6 +91,14 @@ export function buildPrompt(command, identifier, guidance) {
 }
 
 /** Reminder typed into the agent when it mistypes the iteration identifier in its final signal. */
+// The signal is described in parts, so the typed text cannot itself read as a signal.
+// The correction may quote the agent's own note: control characters (an ESC that ends the
+// bracketed paste, a carriage return that submits it) are removed before it is typed.
+function buildCorrectionPrompt(correction, identifier) {
+  const text = correction.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 4000);
+  return `${text} Then emit your final signal again using the iteration identifier ${identifier}. Construct it by joining these parts without spaces: opening [[CDW: ; ${identifier} ; a colon ; your chosen uppercase status (CONTINUE, COMPLETE, or NEEDS_INPUT) ; closing ]] .`;
+}
+
 function buildBadIdentifierPrompt(identifier) {
   // Never include an assembled marker: terminal echo must not match a result.
   return `CodeDeck: the signal identifier you emitted did not match the current iteration. Do not redo any work — emit your final signal again using the exact iteration identifier ${identifier}. Construct the signal by joining these parts without spaces: opening [[CDW: ; ${identifier} ; a colon ; your chosen uppercase status (CONTINUE, COMPLETE, or NEEDS_INPUT) ; closing ]] .`;
@@ -167,7 +175,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   function armHandoffDeadline() {
     clearTimeout(handoffTimer);
     handoffTimer = setTimeout(() => finish('error', 'Handoff timed out after the agent finished. Check its final disposition before resuming.'
-      + (unrecognisedIdentifier === null ? '' : ` The last signal it gave used identifier ${unrecognisedIdentifier}, not ${identifier}.`)), Math.max(0, handoffDeadline - Date.now()));
+      + (unrecognisedIdentifier === null ? '' : ` The last signal it gave used identifier ${unrecognisedIdentifier}, not ${identifier}.`)
+      + (lastDecline === null ? '' : ` The last check of its final signal declined it: ${lastDecline}`)), Math.max(0, handoffDeadline - Date.now()));
   }
   function requestDisposition(seenIdentifier = null) {
     workObserved = true;
@@ -193,6 +202,11 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let confirming = false;
   let confirmAgainAt = 0;
   let prematureReported = false;
+  // A check that declines with a correction has it typed to the agent once per pass.
+  let correctionSent = false;
+  // Why the check last declined this pass's signal: the reason a handoff timeout gives.
+  let lastDecline = null;
+  let replaying = false;
   let resetTimer;
   let enterTimer;
   let promptSubmitted = false;
@@ -275,6 +289,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     confirming = false;
     confirmAgainAt = 0;
     prematureReported = false;
+    correctionSent = false;
+    lastDecline = null;
     unrecognisedIdentifier = null;
     leftoverIdentifiers = new Set();
     identifier = issueIdentifier();
@@ -367,6 +383,19 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   }
   // The signal text stays in the buffer meanwhile, so a real signal that arrives while the
   // check runs is not lost; a redraw of the same text is not checked again for a while.
+  // The agent is told what to fix and goes back to work: it is given the handoff idle time
+  // to do so, and is not asked for its disposition while it reads the correction.
+  function sendCorrection(reason, correction) {
+    workObserved = true;
+    rawOutput = '';
+    clearTimeout(enterTimer);
+    handoffDeadline = Date.now() + timeouts().handoffIdleMs;
+    armHandoffDeadline();
+    audit?.('evidence_correction', reason.slice(0, 2000));
+    publish();
+    pasteAndSubmit(buildCorrectionPrompt(correction, identifier));
+  }
+
   function confirmBeforeEnding(id, signal) {
     if (confirming || Date.now() < confirmAgainAt) return;
     confirming = true;
@@ -389,6 +418,18 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         return;
       }
       confirmAgainAt = Date.now() + CONFIRM_AGAIN_MS;
+      lastDecline = answer.reason.slice(0, 2000);
+      if (answer.correction !== undefined) {
+        if (typeof answer.correction !== 'string' || !answer.correction.trim()) {
+          finish('error', 'Workflow confirmSignal must give a correction as text.');
+          return;
+        }
+        if (!correctionSent) {
+          correctionSent = true;
+          sendCorrection(answer.reason, answer.correction);
+          return;
+        }
+      }
       if (!prematureReported) {
         prematureReported = true;
         audit?.('signal_premature', answer.reason.slice(0, 2000));
@@ -507,7 +548,13 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       const match = acceptedSignal ?? findPassSignal(screenText, { status, phase, identifier, passIdentifiers });
       if (!match) return false;
       rawOutput = '';
-      this.output(`[[CDW:${match.id}:${match.signal}]]`);
+      // The screen read again is not new output: it must not keep a handoff deadline from expiring.
+      replaying = true;
+      try {
+        this.output(`[[CDW:${match.id}:${match.signal}]]`);
+      } finally {
+        replaying = false;
+      }
       return true;
     },
     start(input, options = {}) {
@@ -655,7 +702,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         scheduleQuiet(iteration);
         return;
       }
-      if (status === 'running' && handoffDeadline !== null && stripVTControlCharacters(data).trim() !== '') {
+      if (status === 'running' && handoffDeadline !== null && !replaying && stripVTControlCharacters(data).trim() !== '') {
         // An agent asked for its signal that is still writing has not finished: the handoff
         // fails only once it has been quiet for the whole idle time.
         handoffDeadline = Date.now() + timeouts().handoffIdleMs;

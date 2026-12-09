@@ -3,7 +3,7 @@ import { isAbsolute } from 'node:path';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 
 // signal_held is no longer written; it stays so the rows written while it was stay readable.
-const kinds = new Set(('created start step_running needs_input input_received step_complete approval_requested approve send_back loop_back limit_reached error stop continue resume agent_restarted agent_switched quota_takeover interrupted prompt_submitted prompt_unclaimed work_observed disposition_requested signal_premature signal_held signal_accepted observation_unavailable observation_restored verification_report build_receipt').split(' '));
+const kinds = new Set(('created start step_running needs_input input_received step_complete approval_requested approve send_back loop_back limit_reached error stop continue resume agent_restarted agent_switched quota_takeover interrupted prompt_submitted prompt_unclaimed work_observed disposition_requested signal_premature evidence_correction signal_held signal_accepted observation_unavailable observation_restored verification_report build_receipt').split(' '));
 function check(field, valid) {
   if (!valid) throw new TypeError(`Invalid run audit ${field}`);
 }

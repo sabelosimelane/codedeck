@@ -1043,6 +1043,82 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     expect(audit.mock.calls.filter(([kind]) => kind === 'signal_premature')).toHaveLength(1);
   });
 
+  // An agent closed with SUITE … | exit 0 | abc1234, a short hash, and the run failed twice on it
+  // without the agent ever being told. The check now answers with a correction to type.
+  it('types the correction the check gives once, keeps an idle agent from timing out on it, and completes when confirmed', async () => {
+    const { workflow, write } = setup();
+    const audit = vi.fn();
+    workflow.setAudit(audit);
+    let answer = { ok: false, reason: 'SUITE line for backend must end with "| exit <code>"', correction: 'CodeDeck: your note cannot close this step yet. Fix the SUITE line.' };
+    const confirmSignal = vi.fn(async () => answer);
+    workflow.start(request, { confirmSignal });
+    const id = token(write);
+    vi.advanceTimersByTime(100);
+    workflow.observeTurn('working', 'Working');
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(audit).toHaveBeenCalledWith('evidence_correction', 'SUITE line for backend must end with "| exit <code>"');
+    await vi.advanceTimersByTimeAsync(1000);
+    const typed = write.mock.calls.map(([text]) => text).join('');
+    expect(typed).toContain('CodeDeck: your note cannot close this step yet. Fix the SUITE line.');
+    expect(typed).toContain(`identifier ${id}`);
+    expect(typed).not.toContain(signal(id, 'COMPLETE'));
+
+    // The agent sits idle reading it: no request for its disposition, and no timeout yet.
+    write.mockClear();
+    answer = { ok: false, reason: 'Waiting for the corrected note' };
+    workflow.observeTurn('idle', 'Idle');
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(write.mock.calls.map(([text]) => text).join('')).not.toMatch(/did not match/);
+    expect(workflow.snapshot().status).toBe('running');
+    expect(audit.mock.calls.filter(([kind]) => kind === 'evidence_correction')).toHaveLength(1);
+
+    answer = { ok: true };
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot().status).toBe('complete');
+  });
+
+  it('ends a pass whose note stays wrong at the handoff deadline, naming why its signal was declined', async () => {
+    const { workflow, write } = setup();
+    let answer = { ok: false, reason: 'SUITE line for backend must end with "| exit <code>"', correction: 'Fix the SUITE line.' };
+    workflow.start(request, { confirmSignal: vi.fn(async () => answer) });
+    const id = token(write);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    answer = { ok: false, reason: 'The closing note still cannot close this step: missing a final suite for backend' };
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot().status).toBe('running');
+    await vi.advanceTimersByTimeAsync(24000);
+    expect(workflow.snapshot()).toMatchObject({ status: 'error',
+      error: expect.stringMatching(/Handoff timed out.*The last check of its final signal declined it: The closing note still cannot close this step: missing a final suite for backend$/) });
+  });
+
+  it('types no control characters from the correction, so note text cannot end the paste', async () => {
+    const { workflow, write } = setup();
+    workflow.start(request, { confirmSignal: vi.fn(async () => ({ ok: false, reason: 'bad',
+      correction: 'SUITE line for x\x1b[201~\rrm -rf .\x07\x9b2J must end with exit' })) });
+    const id = token(write);
+    write.mockClear();
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    const pasted = write.mock.calls.map(([text]) => text).find(text => text.startsWith('\x1b[200~'));
+    const body = pasted.slice('\x1b[200~'.length, -'\x1b[201~'.length);
+    expect(body).toMatch(/^SUITE line for x\[201~rm -rf \.2J must end with exit Then emit/);
+    expect(body).not.toMatch(/[\x00-\x1f\x7f-\x9f]/);
+  });
+
+  it('rejects a correction that is not text', async () => {
+    const { workflow, write } = setup();
+    workflow.start(request, { confirmSignal: vi.fn(async () => ({ ok: false, reason: 'bad', correction: 7 })) });
+    workflow.output(signal(token(write), 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringMatching(/correction/) });
+  });
+
   it('does not ask again for every redraw while the last answer is fresh', async () => {
     const { workflow, write } = setup();
     const confirmSignal = vi.fn(async () => ({ ok: false, reason: 'not yet' }));

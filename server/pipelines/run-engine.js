@@ -325,12 +325,42 @@ export function createRunEngine({
     if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new Error(`pipeline run ${runId}: cannot confirm signal ${signal}`);
     const run = runStore.get(runId);
     if (!run) throw new Error(`pipeline run ${runId} no longer exists`);
-    if (signal === 'COMPLETE' && needsFreshNote(run)) return confirmFreshNote(runId, stepIndex, attempt, pass);
+    if (signal === 'COMPLETE' && needsFreshNote(run)) {
+      const fresh = await confirmFreshNote(runId, stepIndex, attempt, pass);
+      if (!fresh.ok || !requiresClosingEvidence(run)) return fresh;
+      return confirmClosingForm(run, stepIndex, attempt, pass);
+    }
     if (!needsHandoffNote(run)) return { ok: true };
     // A note already there is enough: a rerun after Resume may keep the one it finds.
     const note = await readStepNote(run, stepIndex);
     if (note.status === 'present') return { ok: true };
     return { ok: false, reason: `${run.definition.steps[stepIndex].name} gave ${signal} before writing its note ${notePath(run.definition, stepIndex)} (note ${note.status}); waiting for the note and the signal after it` };
+  }
+
+  // The closing note is judged before its COMPLETE is accepted. A note that is wrong in form (no
+  // verdict, a SUITE line written otherwise, a repository named otherwise) is sent back to the
+  // agent once with what to fix; a corrected note that is still wrong fails the run. What the
+  // work shows (an open task, a failed probe or suite) is left to the checks after acceptance.
+  async function confirmClosingForm(run, stepIndex, attempt, pass) {
+    const note = await readStepNote(run, stepIndex);
+    const content = note.status === 'present' ? note.content : '';
+    const repos = await changedRepositories(run);
+    const result = await closingEvidence(run, { status: 'written', attempt, content }, undefined, repos);
+    if (result.ok || result.kind === 'substance') return { ok: true };
+    const where = notePath(run.definition, stepIndex);
+    const key = `${stepIndex}:${attempt}:${pass}`;
+    const corrected = getHandle(run.id).closingCorrections;
+    // After its one correction the note is only declined, never failed here: an agent may fix it in
+    // more than one edit while its earlier COMPLETE is still on screen. One that leaves it wrong
+    // ends at the handoff deadline, with this reason.
+    if (corrected.has(key)) return { ok: false, reason: `The closing note ${where} still cannot close this step: ${result.missing}` };
+    corrected.add(key);
+    const names = repos.map(repo => repo.repository);
+    const lines = names.length > 0
+      ? `exactly one line VERDICT ${attempt} PASS and one line per changed repository (${names.join(', ')}): SUITE <repository> | <full-suite command> | exit <code>.`
+      : `exactly one line VERDICT ${attempt} PASS; no repository changed, so no SUITE line.`;
+    return { ok: false, reason: result.missing,
+      correction: `CodeDeck: your note ${where} cannot close this step yet: ${result.missing}. A closing note needs ${lines} Replace any earlier VERDICT and SUITE lines instead of adding to them. Record the suite as you ran it on the current files, with its real exit code; if you have not run it on them, run it first. If a check fails, give CONTINUE with your findings instead of COMPLETE.` };
   }
 
   function readStepNote(run, stepIndex) {
@@ -427,6 +457,8 @@ export function createRunEngine({
         workflow: null,
         // The step note as each pass's prompt was submitted, by `${stepIndex}:${attempt}:${pass}`.
         noteBaselines: new Map(),
+        // The passes whose closing note was sent its one correction, by `${stepIndex}:${attempt}:${pass}`.
+        closingCorrections: new Set(),
         settleWorkflow: null,
         stopped: false,
         stopRequested: false,
@@ -1121,18 +1153,33 @@ export function createRunEngine({
     if (!startingFingerprint || await closingSourceFingerprint(run) !== startingFingerprint) {
       throw new Error('The source changed since Test started or its starting fingerprint is unavailable. Resume Test and rerun the final suite.');
     }
+    const verified = await closingEvidence(run, note, progress);
+    if (!verified.ok) throw new Error(verified.missing);
+  }
+
+  // The repositories of the run whose worktree differs from where it started: each needs a SUITE line.
+  async function changedRepositories(run) {
     const places = await listRunPlaces(run, { includeGit: true });
     if (!places?.worktrees?.some(tree => tree.path === run.worktreePath)) throw new Error('Closing Test decision requires the recorded worktree');
     const repos = [];
     const remoteHost = run.host && run.host !== 'local' ? run.host : null;
     for (const tree of places.worktrees) {
       const inspected = remoteHost ? await inspectCommitWorktree(tree, remoteHost) : await inspectCommitWorktree(tree);
-      if (inspected.dirty || inspected.head !== tree.baseCommit) {
-        repos.push({ repository: inspected.repository, head: inspected.head });
-      }
+      if (inspected.dirty || inspected.head !== tree.baseCommit) repos.push({ repository: inspected.repository });
     }
-    const verified = inspectClosingEvidence({ note, attempt, progress, suites: parseSuiteLines(note.content), repos });
-    if (!verified.ok) throw new Error(verified.missing);
+    return repos;
+  }
+
+  async function closingEvidence(run, note, progress = undefined, repos = undefined) {
+    const read = progress === undefined ? await readProgress(run) : progress;
+    if (read === null) return { ok: false, kind: 'substance', missing: `Closing Test decision cannot read the required progress file (${run.definition.progressFile})` };
+    let suites;
+    try {
+      suites = parseSuiteLines(note.content ?? '');
+    } catch (error) {
+      return { ok: false, kind: 'form', missing: error.message };
+    }
+    return inspectClosingEvidence({ note, attempt: note.attempt, progress: read, suites, repos: repos ?? await changedRepositories(run) });
   }
 
   async function applyWorkflowSnapshot(runId, snapshot, command) {
@@ -1539,7 +1586,9 @@ export function createRunEngine({
       if (requiresClosingEvidence(current)) {
         if (typeof fingerprintSources !== 'function') throw new Error('Closing Test requires a source fingerprint reader');
         command += `\nClosing Test source fingerprint: ${await closingSourceFingerprint(current)}`;
-        command += `\nFor a successful close, write these lines in your note ${notePath(current.definition, stepIndex)}, each on a line of its own: VERDICT ${attempt} PASS, and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code> | <worktree HEAD>. Lines in the terminal are not read. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
+        const repositories = (await listRunPlaces(current))?.worktrees?.map(tree => tree.repository) ?? [];
+        if (repositories.length === 0) throw new Error('Closing Test requires the run\'s repositories');
+        command += `\nFor a successful close, write these lines in your note ${notePath(current.definition, stepIndex)}, each on a line of its own: VERDICT ${attempt} PASS, and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code>, with <repository> one of: ${repositories.join(', ')}. CodeDeck reads each worktree's revision itself. Lines in the terminal are not read. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
       }
       if (current.definition.notesDir && readGradleReceipts && ['Test','Review & Test'].includes(defStep.name)) {
         const verifier = shellQuote(current.worktreePath + '/' + current.definition.notesDir + '/gradle-proof.mjs');

@@ -691,6 +691,7 @@ process.stdin.on('data', chunk => {
   const id = match[1];
   const notePath = buf.match(/write your note to (\\.codedeck\\/runs\\/[0-9a-f]{8}\\/[^\\s]+\\.md)/)?.[1];
   const verdict = buf.match(/in your note [^,]+, each on a line of its own: (VERDICT \\d+ PASS)/)?.[1];
+  const repository = buf.match(/with <repository> one of: ([^.,\\s]+)/)?.[1];
   buf = '';
   prompts += 1;
   if (mode === 'dialog') {
@@ -717,8 +718,8 @@ process.stdin.on('data', chunk => {
       if (!verdict) throw new Error('Closing verdict instruction is missing');
       const { execFileSync } = require('node:child_process');
       execFileSync(process.execPath, ['--test']);
-      const head = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-      note.push(verdict, 'SUITE codedeck | node --test | exit 0 | ' + head);
+      if (!repository) throw new Error('Closing repository names are missing');
+      note.push(verdict, 'SUITE ' + repository + ' | node --test | exit 0');
     }
     writeFileSync(notePath, note.join('\\n'));
     say('\\ntested round ' + prompts + '\\n[[CDW:' + id + ':' + (closing ? 'COMPLETE' : 'CONTINUE') + ']]\\n');
@@ -908,7 +909,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
         expect(finished).toMatchObject({ status: 'complete', error: null });
         expect(finished.steps[1].roundsCompleted).toBe(2);
         expect(parsePhaseProgress(readFileSync(path.join(home, 'todo.md'), 'utf8'))).toMatchObject({ tasksDone: 3, tasksTotal: 3 });
-        expect(noteStore.lastContent(runId, 1)).toContain(`SUITE codedeck | node --test | exit 0 | ${checkout.baseCommit}`);
+        expect(noteStore.lastContent(runId, 1)).toContain('SUITE codedeck | node --test | exit 0');
         return;
       }
 

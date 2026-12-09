@@ -858,9 +858,17 @@ more rounds. The guard does not apply to `until_complete` passes or the last all
 A closing `Test` or `Review & Test` with a required plan finishes on COMPLETE after every
 task is ticked. The current attempt's written note must contain `VERDICT <attempt> PASS`,
 report any failed probes with current-attempt `REPAIR` lines, and record a passing full suite
-for each changed repository as `SUITE <repository> | <full-suite command> | exit 0 | <worktree HEAD>`.
-CodeDeck checks the HEAD and a fingerprint of the uncommitted source against what Test
-started with. The configured checklist can change during Test. Existing Gradle worker
+for each changed repository as `SUITE <repository> | <full-suite command> | exit 0`. The
+instruction names the run's repositories, so the agent need not guess them. The line carries no
+revision: CodeDeck compares a fingerprint of HEAD and of the uncommitted source against what
+Test started with.
+The note is judged before COMPLETE is accepted. A note wrong in form (no or a stale verdict, a
+malformed SUITE line, a changed repository without one) is sent back to the agent once, typed
+into its terminal with the whole closing form (audit `evidence_correction`). After that the
+signal is only declined while the note stays wrong; an agent that leaves it wrong fails at the
+handoff deadline, and the error gives the last reason. A signal read again from the screen does
+not push that deadline back. What the work shows (an open task, a failed probe or suite, changed
+sources) fails the run as before. The configured checklist can change during Test. Existing Gradle worker
 receipts are recorded in the audit and a failed receipt for a current check blocks completion.
 A failed or missing check is shown on the run, which can be resumed at Test. A Test step
 without a required plan keeps its ordinary completion rules.

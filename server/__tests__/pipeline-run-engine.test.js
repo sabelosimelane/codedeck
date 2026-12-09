@@ -391,12 +391,11 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     ['stale verdict', /passing verdict for attempt 1/],
     ['missing suite', /missing a final suite for backend/],
     ['failed suite', /failed suite for backend.*exit 1/],
-    ['changed HEAD', /changed revision for backend/],
     ['changed dirty source', /changed since Test started/],
     ['missing repository inventory', /recorded worktree/],
   ])('keeps a closing Test decision recoverable for %s, then completes once', async (scenario, expected) => {
     const head = 'd'.repeat(40);
-    const suite = (exit = 0, revision = head) => `SUITE backend | npx vitest run --maxWorkers=1 | exit ${exit} | ${revision}`;
+    const suite = (exit = 0) => `SUITE backend | npx vitest run --maxWorkers=1 | exit ${exit}`;
     const goodNote = attempt => `# Verified\nVERDICT ${attempt} PASS\n${suite()}`;
     const progress = { file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 };
     let currentProgress = progress;
@@ -410,7 +409,6 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     if (scenario === 'stale verdict') note = goodNote(7);
     if (scenario === 'missing suite') note = '# Verified\nVERDICT 1 PASS';
     if (scenario === 'failed suite') note = `# Verified\nVERDICT 1 PASS\n${suite(1)}`;
-    if (scenario === 'changed HEAD') note = `# Verified\nVERDICT 1 PASS\n${suite(0, BASE_COMMIT)}`;
     if (scenario === 'missing repository inventory') missingPlaces = true;
     const ctx = setupEngine({
       ...(scenario === 'missing final signal' ? { createWorkflow: ({ notify }) => ({
@@ -488,7 +486,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
       reason: expect.stringMatching(/Test gave COMPLETE before writing its note .codedeck\/runs\/abcdef12\/00-test.md for this pass/) });
 
-    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0 | ${head}`;
+    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0`;
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
     notify({ status: 'complete', active: false, error: null, requestId, iteration: 1, limitReached: false });
     await done;
@@ -519,8 +517,95 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     const run = ctx.runStore.create(validRun({ definition: def }));
     ctx.engine.start(run.id);
     await vi.advanceTimersByTimeAsync(1100);
-    expect(command).toMatch(/For a successful close, write these lines in your note \.codedeck\/runs\/abcdef12\/00-test\.md, each on a line of its own: VERDICT 1 PASS, and one line per changed repository: SUITE </);
+    expect(command).toMatch(/For a successful close, write these lines in your note \.codedeck\/runs\/abcdef12\/00-test\.md, each on a line of its own: VERDICT 1 PASS, and one line per changed repository: SUITE <repository> \| <full-suite command> \| exit <code>, with <repository> one of: backend\. /);
+    expect(command).not.toMatch(/HEAD>/);
     expect(command).toMatch(/Lines in the terminal are not read\./);
+  });
+  // An agent wrote SUITE api | uv run pytest -q | exit 0 | abc1234 (a short hash) and the run
+  // failed twice without the agent being told. A note's form is now corrected once.
+  describe('a closing note whose form is wrong', () => {
+    function closingHarness({ progress = { file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 } } = {}) {
+      const state = { note: '# Test pass 1: earlier round\nno closing verdict', options: null, audit: null, notify: null, requestId: null };
+      const createWorkflow = vi.fn(args => {
+        state.notify = args.notify;
+        return {
+          start(request, startOptions) { state.requestId = request.requestId; state.options = startOptions; },
+          setAudit(observer) { state.audit = observer; },
+          stop() {},
+          snapshot: () => ({ status: 'running', active: true, error: null, requestId: state.requestId, iteration: 1, limitReached: false }),
+          exportState: () => null,
+        };
+      });
+      const ctx = setupEngine({ createWorkflow, engineExtras: {
+        prepareNotes: vi.fn(),
+        readProgress: vi.fn(async () => progress),
+        readNote: vi.fn(async () => ({ status: 'present', content: state.note })),
+        fingerprintSources: vi.fn(async () => 'a'.repeat(64)),
+        listRunPlaces: vi.fn(async run => ({ current: 'backend', readOnly: [],
+          worktrees: [{ repository: 'backend', path: run.worktreePath, branch: 'b', baseCommit: BASE_COMMIT, repositoryPath: '/tmp/home' }] })),
+        inspectCommitWorktree: vi.fn(async () => ({ repository: 'backend', branch: 'b', head: 'd'.repeat(40), dirty: true })),
+      } });
+      const def = definition({ notesDir: '.codedeck/runs/abcdef12', progressFile: 'docs/todo.md',
+        steps: [{ ...definition().steps[0], name: 'Test', prompt: 'do it' }] });
+      const run = ctx.runStore.create(validRun({ definition: def }));
+      return { ctx, run, state };
+    }
+    async function submitted({ ctx, run, state }) {
+      const done = ctx.engine.start(run.id);
+      await vi.advanceTimersByTimeAsync(1100);
+      state.audit('prompt_submitted', 'Controller submitted terminal input');
+      await vi.advanceTimersByTimeAsync(0);
+      return { done };
+    }
+
+    it('answers with one correction giving the whole closing form, keeps declining while the note is wrong, and accepts the corrected note', async () => {
+      const harness = closingHarness();
+      const { ctx, run, state } = harness;
+      const { done } = await submitted(harness);
+      state.note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0 | abc1234';
+      const first = await state.options.confirmSignal(1, 'COMPLETE');
+      expect(first).toEqual({ ok: false,
+        reason: expect.stringMatching(/SUITE line for backend must end with "\| exit <code>"/),
+        correction: expect.stringMatching(/^CodeDeck: your note \.codedeck\/runs\/abcdef12\/00-test\.md cannot close this step yet: SUITE line for backend must end with /) });
+      expect(first.correction).toContain('A closing note needs exactly one line VERDICT 1 PASS and one line per changed repository (backend): SUITE <repository> | <full-suite command> | exit <code>.');
+      expect(first.correction).toContain('Replace any earlier VERDICT and SUITE lines instead of adding to them.');
+      expect(first.correction).toContain('if you have not run it on them, run it first. If a check fails, give CONTINUE with your findings instead of COMPLETE.');
+      expect(first.correction).not.toMatch(/do not rerun/i);
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
+        reason: expect.stringMatching(/^The closing note \.codedeck\/runs\/abcdef12\/00-test\.md still cannot close this step: SUITE line for backend/) });
+      // Half corrected: still declined, never failed outright.
+      state.note = '# Verified\nVERDICT 1 PASS\nSUITE api | uv run pytest -q | exit 0';
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
+        reason: expect.stringMatching(/still cannot close this step: .*missing a final suite for backend/) });
+
+      state.note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0';
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
+      state.notify({ status: 'complete', active: false, error: null, requestId: state.requestId, iteration: 1, limitReached: false });
+      await done;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('corrects a missing verdict with the lines to write', async () => {
+      const harness = closingHarness();
+      const { state } = harness;
+      await submitted(harness);
+      state.note = '# Verified\nSUITE backend | npm test | exit 0';
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false,
+        correction: expect.stringMatching(/passing verdict for attempt 1 .*exactly one line VERDICT 1 PASS/) });
+    });
+
+    it('accepts the signal when the work itself fails, so the run fails on it as before', async () => {
+      const harness = closingHarness();
+      const { ctx, run, state } = harness;
+      const { done } = await submitted(harness);
+      state.note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 1';
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
+      state.notify({ status: 'complete', active: false, error: null, requestId: state.requestId, iteration: 1, limitReached: false });
+      await done;
+      await vi.advanceTimersByTimeAsync(0);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', error: expect.stringMatching(/failed suite for backend/) });
+    });
   });
   it('compares a closing COMPLETE with the note as it was before the prompt was sent', async () => {
     const head = 'd'.repeat(40);
@@ -554,7 +639,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     expect(typeof options.confirmSignal).toBe('function');
 
     // The agent wrote its note as soon as it read the prompt, before the prompt was seen submitted.
-    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0 | ${head}`;
+    note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0`;
     audit('prompt_submitted', 'Controller submitted terminal input');
     await vi.advanceTimersByTimeAsync(0);
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
@@ -5230,6 +5315,62 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
     expect(setup.writes.filter(text => text.includes('Do not redo'))).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(14000);
     expect(setup.writes.filter(text => text.includes('Do not redo'))).toHaveLength(1);
+  });
+
+  // An agent that fixes its closing note in two edits, its earlier COMPLETE still on screen, must not
+  // fail between them; one that never fixes it fails with the reason, not a bare timeout.
+  it.each([
+    ['fixed in two edits', 'complete'],
+    ['never fixed', 'error'],
+  ])('corrects a closing note once with the old COMPLETE still on screen: %s', async (scenario, expected) => {
+    const db = new Database(':memory:');
+    databases.push(db);
+    let note = '# earlier round';
+    let signalled = false;
+    let setup;
+    const prompted = () => setup?.writes.some(text => text.includes('Iteration identifier'));
+    const corrected = () => setup?.writes.some(text => text.includes('cannot close this step yet'));
+    setup = realWorkflowSetup(db, {
+      readExecutionState: async () => {
+        if (!prompted()) return executionState();
+        if (!signalled) return executionState({ executionReason: 'agent_working', lines: ['Running the suite...'] });
+        const id = setup.getWorkflow().signalIdentifier();
+        return executionState({ executionReason: 'agent_prompt_idle', lines: ['Note written.', `[[CDW:${id}:COMPLETE]]`, '› '] });
+      },
+      engineExtras: {
+        prepareNotes: vi.fn(),
+        readProgress: vi.fn(async () => ({ file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 })),
+        readNote: vi.fn(async () => ({ status: 'present', content: note })),
+        fingerprintSources: vi.fn(async () => 'a'.repeat(64)),
+        listRunPlaces: vi.fn(async run => ({ current: 'backend', readOnly: [],
+          worktrees: [{ repository: 'backend', path: run.worktreePath, branch: 'b', baseCommit: BASE_COMMIT, repositoryPath: '/tmp/home' }] })),
+        inspectCommitWorktree: vi.fn(async () => ({ repository: 'backend', branch: 'b', head: 'd'.repeat(40), dirty: true })),
+      },
+    });
+    const def = definition({ notesDir: '.codedeck/runs/abcdef12', progressFile: 'docs/todo.md',
+      steps: [{ ...definition().steps[0], name: 'Test', prompt: 'do it' }] });
+    const run = setup.runStore.create(validRun({ definition: def, worktreeState: 'present', baseCommit: BASE_COMMIT }));
+    setup.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(prompted()).toBe(true);
+    note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0 | abc1234';
+    signalled = true;
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(corrected()).toBe(true);
+    expect(setup.runStore.get(run.id).status).toBe('running');
+    if (scenario === 'fixed in two edits') {
+      note = '# Verified\nVERDICT 1 PASS\nSUITE api | uv run pytest -q | exit 0';
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(setup.runStore.get(run.id).status).toBe('running');
+      note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0';
+    }
+    await vi.advanceTimersByTimeAsync(30000);
+    const finished = setup.runStore.get(run.id);
+    expect(finished.status).toBe(expected);
+    if (expected === 'error') expect(finished.error).toMatch(/still cannot close this step: SUITE line for backend must end with/);
+    expect(setup.writes.filter(text => text.includes('cannot close this step yet'))).toHaveLength(1);
+    const audit = setup.runStore.auditPage(run.id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data;
+    expect(audit.filter(entry => entry.kind === 'evidence_correction')).toHaveLength(1);
   });
 
   it('pauses for input when the agent asks with a background shell still running', async () => {
