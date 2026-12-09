@@ -690,7 +690,7 @@ process.stdin.on('data', chunk => {
   if (!match) return;
   const id = match[1];
   const notePath = buf.match(/write your note to (\\.codedeck\\/runs\\/[0-9a-f]{8}\\/[^\\s]+\\.md)/)?.[1];
-  const verdict = buf.match(/write (VERDICT \\d+ PASS)/)?.[1];
+  const verdict = buf.match(/in your note [^,]+, each on a line of its own: (VERDICT \\d+ PASS)/)?.[1];
   buf = '';
   prompts += 1;
   if (mode === 'dialog') {

@@ -495,6 +495,33 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(ctx.runStore.get(run.id).status).toBe('complete');
   });
+  it('tells a closing Test to write its VERDICT and SUITE lines in its note, which is where they are read', async () => {
+    // GLM printed VERDICT 5 PASS and its SUITE line in the terminal, the note had neither, and the run failed.
+    let command;
+    const createWorkflow = vi.fn(() => ({
+      start(request) { command = request.command; },
+      setAudit() {},
+      stop() {},
+      snapshot: () => ({ status: 'running', active: true, error: null, requestId: null, iteration: 1, limitReached: false }),
+      exportState: () => null,
+    }));
+    const ctx = setupEngine({ createWorkflow, engineExtras: {
+      prepareNotes: vi.fn(),
+      readProgress: vi.fn(async () => ({ file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 })),
+      readNote: vi.fn(async () => ({ status: 'missing' })),
+      fingerprintSources: vi.fn(async () => 'a'.repeat(64)),
+      listRunPlaces: vi.fn(async run => ({ current: 'backend', readOnly: [],
+        worktrees: [{ repository: 'backend', path: run.worktreePath, branch: 'b', baseCommit: BASE_COMMIT, repositoryPath: '/tmp/home' }] })),
+      inspectCommitWorktree: vi.fn(async () => ({ repository: 'backend', branch: 'b', head: 'd'.repeat(40), dirty: true })),
+    } });
+    const def = definition({ notesDir: '.codedeck/runs/abcdef12', progressFile: 'docs/todo.md',
+      steps: [{ ...definition().steps[0], name: 'Test', prompt: 'do it' }] });
+    const run = ctx.runStore.create(validRun({ definition: def }));
+    ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1100);
+    expect(command).toMatch(/For a successful close, write these lines in your note \.codedeck\/runs\/abcdef12\/00-test\.md, each on a line of its own: VERDICT 1 PASS, and one line per changed repository: SUITE </);
+    expect(command).toMatch(/Lines in the terminal are not read\./);
+  });
   it('compares a closing COMPLETE with the note as it was before the prompt was sent', async () => {
     const head = 'd'.repeat(40);
     const progress = { file: 'docs/todo.md', status: 'all_done', tasksDone: 2, tasksTotal: 2 };

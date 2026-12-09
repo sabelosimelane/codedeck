@@ -1539,7 +1539,7 @@ export function createRunEngine({
       if (requiresClosingEvidence(current)) {
         if (typeof fingerprintSources !== 'function') throw new Error('Closing Test requires a source fingerprint reader');
         command += `\nClosing Test source fingerprint: ${await closingSourceFingerprint(current)}`;
-        command += `\nFor a successful close, write VERDICT ${attempt} PASS and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code> | <worktree HEAD>. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
+        command += `\nFor a successful close, write these lines in your note ${notePath(current.definition, stepIndex)}, each on a line of its own: VERDICT ${attempt} PASS, and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code> | <worktree HEAD>. Lines in the terminal are not read. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
       }
       if (current.definition.notesDir && readGradleReceipts && ['Test','Review & Test'].includes(defStep.name)) {
         const verifier = shellQuote(current.worktreePath + '/' + current.definition.notesDir + '/gradle-proof.mjs');
