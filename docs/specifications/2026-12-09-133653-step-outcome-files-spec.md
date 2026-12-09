@@ -394,9 +394,20 @@ gains `accept` (§8.2).
 - ASSUMPTION: no screen fallback for an agent that fails to write the file. The owner's standing
   rule forbids fallbacks not asked for, and a fallback would bring back the bug class. One
   correction per identifier is the recovery.
-- ASSUMPTION: the strict format (§4) is followable by the agents CodeDeck runs. A trial with the
-  CLIs installed on the owner's machine runs before Phase 1. A format change it shows to be needed
-  is made in this spec before building.
+- The strict format (§4) was tried before building. Each agent got the §8.6 instruction headless,
+  in a scratch repository, on four tasks: one meant to end COMPLETE, one CONTINUE, one where asking
+  was expected, and one where asking was required.
+  - Claude Code (Sonnet), OpenCode (GLM 5.3) and Antigravity (Gemini 4 Hydrogen) wrote a valid
+    file, with the right identifier and a note, on all 12 runs. That includes well-formed
+    questions with lettered choices and `Recommended: (x)`.
+  - None used a code fence, a heading or a wrong name.
+  - GLM and Gemini also printed the outcome text in the terminal on some runs. Under this design
+    that is harmless.
+  - On the task where asking was only expected, GLM chose COMPLETE and made the choice a required
+    argument. That is a judgement about the work, not a format error.
+  - Codex could not be tried: on this machine it refused every model before doing any work. The
+    format is therefore unconfirmed for Codex, and §8.5's one correction is its recovery.
+  - No format change was needed.
 - ASSUMPTION: one listing and at most one read every 2 s over a shared SSH connection is
   affordable on a remote host. This was not measured; step notes are read the same way today.
 - ASSUMPTION: an outcome is accepted up to 2 s after it is written, which is well inside the
