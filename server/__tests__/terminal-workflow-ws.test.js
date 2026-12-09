@@ -78,14 +78,19 @@ describe('workflow over terminal WebSocket', () => {
     const f = fixture();
     f.startBackground();
     vi.advanceTimersByTime(100);
-    f.output('[[CDW:21b30afa-19ab-4ee4-963a-38c1694ee034:CONTINUE]]');
+    // Mistypes of the issued identifier, in the shape CodeDeck issues: an unknown identifier of
+    // any other shape is quoted text, not an attempt at this pass's signal.
+    const id = f.pty.write.mock.calls[0][0].match(/Iteration identifier: ([\w-]+)/)[1];
+    const mistyped = first => `${first}${id.slice(1)}`;
+    const [one, two] = ['0', '1', '2'].filter(first => first !== id[0]).map(mistyped);
+    f.output(`[[CDW:${one}:CONTINUE]]`);
     vi.advanceTimersByTime(100);
     expect(f.sessions.get('demo-1').workflow.snapshot()).toMatchObject({ status: 'running', active: true, error: null });
     expect(f.pty.write).toHaveBeenCalledTimes(4);
-    f.output('[[CDW:21b30afa-19ab-4ee4-963a-38c1694ee035:CONTINUE]]');
+    f.output(`[[CDW:${two}:CONTINUE]]`);
     expect(messages(f.ws)).toContainEqual(expect.objectContaining({
       type: 'workflow_state', state: expect.objectContaining({
-        status: 'error', active: false, error: expect.stringContaining('identifier 21b30afa-19ab-4ee4-963a-38c1694ee035 does not match'),
+        status: 'error', active: false, error: expect.stringContaining(`identifier ${two} does not match`),
       }),
     }));
     vi.advanceTimersByTime(60000);
