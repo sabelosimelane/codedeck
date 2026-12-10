@@ -1993,7 +1993,8 @@ export default function TerminalArea({
                             {paneIsMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                           </button>
                         </ShortcutHint>
-                        <ShortcutHint
+                        {/* No close button while maximized: restore sits where it was, so a misclick must not end the session. */}
+                        {!paneIsMaximized && <ShortcutHint
                           label="Close pane"
                           keys={closePaneKeys}
                         >
@@ -2006,7 +2007,7 @@ export default function TerminalArea({
                           >
                             <X size={13} />
                           </button>
-                        </ShortcutHint>
+                        </ShortcutHint>}
                       </div>
                     </div>
 

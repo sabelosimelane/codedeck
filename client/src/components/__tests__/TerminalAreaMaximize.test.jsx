@@ -81,6 +81,17 @@ describe('TerminalArea maximized pane', () => {
     expect(maximizedCards()).toEqual([]);
   });
 
+  it('offers no close button on a maximized pane, so it cannot be closed by mistake', async () => {
+    await renderArea();
+    expect(screen.getByRole('button', { name: 'Close pane Gamma-2' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Maximize terminal Gamma-2' }));
+    expect(screen.queryByRole('button', { name: 'Close pane Gamma-2' })).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Restore terminal Gamma-2' }));
+    expect(screen.getByRole('button', { name: 'Close pane Gamma-2' })).toBeTruthy();
+  });
+
   it('toggles the active pane with Cmd/Ctrl+Shift+Enter', async () => {
     await renderArea();
 
