@@ -17,6 +17,8 @@ vi.mock('lucide-react', () => {
     Eraser: Icon,
     Bug: Icon,
     Paintbrush: Icon,
+    Maximize2: Icon,
+    Minimize2: Icon,
     TerminalSquare: Icon,
     RotateCcw: Icon,
     Eye: Icon,

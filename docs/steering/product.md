@@ -14,6 +14,7 @@ Developers who juggle multiple codebases daily. The core pain points are:
 **Implemented:**
 - Project management — add, rename, delete projects (directories on disk)
 - Terminal multiplexing — multiple terminal tabs per project, N side-by-side panes with draggable dividers
+- Maximized terminal — one pane fills the whole window (header button or Cmd/Ctrl+Shift+Enter) and is restored the same way
 - Tasks — a titled piece of work with its own Git worktree and branch, created from a title alone; listed by title under its project beside Main, in the sidebar and the tab switcher. Terminals, splits and workflow runs open in the task being looked at
 - Several repositories in one project — a project lists the repositories that belong with its own; Main reaches all of them, a task has one worktree per repository it includes, kept in one folder, and each repository is landed on its own
 - A repository from outside the project, for one task — an open task can be given a repository its project does not list, by folder: a new copy of it, or a worktree that already exists taken as it is. It joins that task only and is landed like the task's others

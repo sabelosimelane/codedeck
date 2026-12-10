@@ -3,7 +3,7 @@ import Terminal from './Terminal';
 import TerminalTabBar from './TerminalTabBar';
 import PaneDivider from './PaneDivider';
 import { removeSessionsFromLayout } from '../utils/closedSessions.js';
-import { Check, Plus, X, Columns, Eraser, Bug, Paintbrush, TerminalSquare, RotateCcw, Eye, EyeOff, Hourglass, Search, Play, Server } from 'lucide-react';
+import { Check, Plus, X, Columns, Eraser, Bug, Paintbrush, TerminalSquare, RotateCcw, Eye, EyeOff, Hourglass, Search, Play, Server, Maximize2, Minimize2 } from 'lucide-react';
 import NewTaskDialog from './tasks/NewTaskDialog.jsx';
 import SyncConflictDialog from './SyncConflictDialog.jsx';
 import { createTask, openTaskTerminal } from '../utils/tasksApi.js';
@@ -382,6 +382,10 @@ export default function TerminalArea({
     onSelectWorktree?.(key);
   };
   const [activePaneId, setActivePaneId] = useState(null);
+  // Focus mode: the active pane of the active tab fills the window. View state only; nothing to persist.
+  const [isPaneMaximized, setIsPaneMaximized] = useState(false);
+  // Focus mode belongs to the pane it was asked for; another project's terminals open normally.
+  useEffect(() => { setIsPaneMaximized(false); }, [project.name]);
   const activePaneIdRef = useRef(activePaneId);
   activePaneIdRef.current = activePaneId;
   const [pendingSessionIds, setPendingSessionIds] = useState([]);
@@ -540,6 +544,7 @@ export default function TerminalArea({
   const clearTerminalKeys = IS_MAC ? ['⌘', '⇧', 'K'] : ['Ctrl', '⇧', 'K'];
   const muteStatusKeys = IS_MAC ? ['⌘', '⇧', 'M'] : ['Ctrl', '⇧', 'M'];
   const closePaneKeys = IS_MAC ? ['⌘', '⇧', 'X'] : ['Ctrl', '⇧', 'X'];
+  const maximizeKeys = IS_MAC ? ['⌘', '⇧', '↵'] : ['Ctrl', '⇧', '↵'];
 
   useEffect(() => {
     stateRef.current = state;
@@ -1075,6 +1080,8 @@ export default function TerminalArea({
       unmarkDeletedSessionIds(project.name, [sessionId]);
       return;
     }
+    // Closing the pane in focus ends focus mode rather than maximizing whichever pane comes next.
+    if (paneId === activePaneId) setIsPaneMaximized(false);
     createdWorktreePathsRef.current.delete(`${project.name}:${sessionId}`);
     const closingTab = stateRef.current.tabs.find(candidate => candidate.id === tabId);
     if (closingTab?.panes.length === 1 && stateRef.current.activeTabId === tabId) {
@@ -1292,6 +1299,14 @@ export default function TerminalArea({
       }
 
       if (!e.shiftKey || e.altKey) return;
+
+      // Cmd+Shift+Enter — maximize the active pane over the whole window, or restore it
+      if (key === 'enter' && activePaneId) {
+        e.preventDefault();
+        e.stopPropagation();
+        setIsPaneMaximized(prev => !prev);
+        return;
+      }
 
       if (key === 'e' && activeTabId) {
         e.preventDefault();
@@ -1776,6 +1791,7 @@ export default function TerminalArea({
               const paneStatusTitle = `${getPaneStatusTitle(pane.sessionId, paneStatus, paneSession)}${isStatusMuted ? ' (status colors muted)' : ''}`;
               const isPending = pendingSessionIds.includes(pane.sessionId);
               const paneIsActive = activePaneId === pane.id;
+              const paneIsMaximized = isPaneMaximized && isActive && paneIsActive;
               const paneBorderColor = isStatusMuted
                 ? paneIsActive ? 'rgba(154, 165, 184, 0.28)' : 'rgba(154, 165, 184, 0.12)'
                 : paneIsActive ? 'rgba(110, 231, 183, 0.45)' : 'rgba(110, 231, 183, 0.12)';
@@ -1809,6 +1825,9 @@ export default function TerminalArea({
                   }}
                 >
                   <div
+                    data-testid="terminal-pane-card"
+                    data-session-id={pane.sessionId}
+                    data-maximized={paneIsMaximized ? 'true' : 'false'}
                     style={{
                       height: '100%',
                       display: 'flex',
@@ -1820,6 +1839,9 @@ export default function TerminalArea({
                       background: paneBackground,
                       boxShadow: 'var(--shadow-soft)',
                       transition: 'border-color 0.15s ease',
+                      // Maximized, the card covers the whole window (below dialogs and toasts) while the
+                      // wrapper keeps its place, so the other panes of the tab are not resized.
+                      ...(paneIsMaximized ? { position: 'fixed', inset: 0, zIndex: 900, height: 'auto', borderRadius: 0 } : null),
                     }}
                   >
                     <div
@@ -1957,6 +1979,20 @@ export default function TerminalArea({
                             </button>
                           </ShortcutHint>
                         )}
+                        <ShortcutHint label={paneIsMaximized ? 'Restore terminal' : 'Maximize terminal'} keys={maximizeKeys}>
+                          <button
+                            onClick={() => {
+                              setActivePaneId(pane.id);
+                              setIsPaneMaximized(!paneIsMaximized);
+                            }}
+                            className="terminal-action-btn"
+                            title={formatShortcutTitle(`${paneIsMaximized ? 'Restore' : 'Maximize'} terminal ${pane.sessionId}`, maximizeKeys)}
+                            aria-label={`${paneIsMaximized ? 'Restore' : 'Maximize'} terminal ${pane.sessionId}`}
+                            aria-pressed={paneIsMaximized}
+                          >
+                            {paneIsMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                          </button>
+                        </ShortcutHint>
                         <ShortcutHint
                           label="Close pane"
                           keys={closePaneKeys}
