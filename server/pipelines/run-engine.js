@@ -20,6 +20,7 @@ import { planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, liveAgentChangeTiming, NO_PROGRESS_ROUNDS, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
+import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 
 // A run keeps the definition it started with, so a run begun before Bug fix was phased still verifies.
 const verificationPrompts = new Set([
@@ -903,7 +904,7 @@ export function createRunEngine({
         return;
       }
       const action = draft ? 'Pressing Enter.' : !pickup.resent ? 'Retrying prompt delivery.' : restartedAttempt ? 'Ending attempt.' : 'Restarting agent.';
-      const observation = draft ? 'Unsent draft' : emptyWelcome ? 'Empty Muse welcome' : 'Idle prompt';
+      const observation = draft ? UNSENT_DRAFT_OBSERVATION : emptyWelcome ? 'Empty Muse welcome' : 'Idle prompt';
       runStore.recordAudit(runId, 'prompt_unclaimed', `${observation} unchanged for ${pickup.idleMs} ms. ${action}`);
       pickup.idleMs = 0;
       if (draft) {

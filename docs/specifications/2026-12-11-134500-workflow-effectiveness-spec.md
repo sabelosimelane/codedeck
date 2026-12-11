@@ -11,8 +11,8 @@ history in SQLite (`pipeline_run_audit`, `pipeline_run_reviews`, `pipeline_runs`
 
 | Signal | Observation (owner's database, 22 Nov – 11 Dec 2026) |
 |---|---|
-| Resumes per run, by week | 1.2 → 1.1 → 3.2 |
-| Prompts an agent never took | two agents lost 31% and 19% of theirs since 28 Nov; five others lost none |
+| Resumes per run, by week | 1.2 → 1.1 → 3.2 (the last a partial week of 9 runs; the busiest had 7, every run at least 2) |
+| Prompts an agent never took | counted per pass since 27 Nov: one agent needed a resend or restart on 12 of 96 passes; another left 45 of 108 prompts unsent until CodeDeck pressed Enter; most agents lost none |
 | Run errors since 28 Nov | mostly handoff-format refusals (handoff timeout, verification note, Test fingerprint, REPAIR/VERDICT/SUITE lines), not failed work |
 | Approval gates | every one approved, none sent back, about 1.3 minutes each |
 | Waits for an answer | average 12.6 minutes; a few over 30 minutes, the longest 17.6 hours |
@@ -36,15 +36,28 @@ put into a loop unknowingly. Nothing is chosen or changed automatically.
 
 Read-only, composed on request, never stored:
 
-- `pipeline_run_audit` rows of kind `prompt_submitted`, `prompt_unclaimed`, `agent_restarted` and
-  `error`, each keyed by `runId`, `stepIndex`, `attempt` and `createdAt`.
-- `team_run_attempts.assignment.agentId` for the same `run_id`, `step_index`, `attempt`: the saved
-  agent that ran the attempt. The audit's `agentName` is not used, because an agent can be renamed.
+- `pipeline_run_audit` rows of kind `prompt_submitted`, `prompt_unclaimed` and `agent_restarted`,
+  each keyed by `runId`, `stepIndex`, `attempt`, `pass` and `createdAt`.
+- `team_run_attempts.assignment` for the same `run_id`, `step_index`, `attempt`: the saved agent
+  (`agentId`) and its revision (`agentRevision`) that ran the attempt. The audit's `agentName` is
+  not used, because an agent can be renamed.
 - `pipeline_runs.purpose`: runs with `purpose = 'eval'` are excluded, as for team observations.
 - `pipeline_agents`: one result row per saved agent, by its current name. An agent that was
   deleted is not listed.
 
-An audit row with no matching attempt is not counted.
+Only attempts made at the agent's **current revision** count: an edit may change its model or
+command, so earlier attempts say nothing about the agent as it is now (eval qualifications go out
+of date the same way). An audit row with no matching attempt is not counted.
+
+**Why per pass.** One pass can write several rows: a resend writes a second `prompt_submitted`,
+and a prompt that is not taken writes `prompt_unclaimed` once for the resend, again for the
+restart and again for ending the attempt. A pass is one `(runId, stepIndex, attempt, pass)`.
+A `prompt_unclaimed` whose detail starts with `Unsent draft` (the engine's own observation,
+exported as one constant used by both) is a prompt the agent left in its input box, which
+CodeDeck sends by pressing Enter; it is counted apart, not as lost.
+
+Errors are not shown: most run errors are refusals of a step's handoff form, which Phase 3 deals
+with, and counting them against an agent would mislead.
 
 ### 2.3 Measures (per saved agent, within the window)
 
@@ -52,21 +65,22 @@ An audit row with no matching attempt is not counted.
 |---|---|
 | `agentId` | the saved agent's UUID |
 | `agentName` | its current name |
+| `agentRevision` | its current revision, the one counted |
 | `windowDays` | the window, in days, ending now |
-| `prompts` | `prompt_submitted` rows |
-| `lostPrompts` | `prompt_unclaimed` rows |
-| `lostPromptRate` | `lostPrompts / prompts`, 0–1 rounded to three places; `null` when `prompts` is 0 |
+| `passes` | passes with a `prompt_submitted` row |
+| `lostPrompts` | passes with a `prompt_unclaimed` row other than an unsent draft |
+| `lostPromptRate` | `lostPrompts / passes`, 0–1 rounded to three places; `null` when `passes` is 0 |
+| `unsentDrafts` | passes with an unsent-draft `prompt_unclaimed` row |
 | `restarts` | `agent_restarted` rows |
-| `errors` | `error` rows in attempts it ran |
 | `runs` | distinct runs it worked in |
 | `lastActiveAt` | the latest of those rows' `createdAt`, or `null` |
 | `verdict` | see 2.4 |
 
 ### 2.4 Verdict
 
-- `no_runs` — `prompts` is 0.
-- `too_few_prompts` — `prompts` is 1–9.
-- `unreliable` — `prompts` ≥ 10 and `lostPromptRate` ≥ 0.10.
+- `no_runs` — `passes` is 0.
+- `too_few_prompts` — `passes` is 1–9.
+- `unreliable` — `passes` ≥ 10 and `lostPromptRate` ≥ 0.10.
 - `reliable` — otherwise.
 
 The thresholds live in one pure function (`shared/agent-reliability.mjs`) used by the backend.
@@ -90,12 +104,15 @@ One short phrase, in the existing `pipeline-item-meta` style:
 
 | Verdict | Words |
 |---|---|
-| `unreliable` | `Lost 31% of prompts (43 of 138) · 14d`, in the warning colour |
-| `reliable` | `Took 118 of 118 prompts · 14d` |
+| `unreliable` | `Lost 13% of prompts (12 of 96) · 14d`, in the warning colour |
+| `reliable`, none lost | `Took all 118 prompts · 14d` |
+| `reliable`, some lost | `Lost 4% of prompts (1 of 28) · 14d` |
 | `too_few_prompts` | `6 prompts · 14d` |
 | `no_runs` | `No runs · 14d` |
 
-` · N errors` is added when `errors` > 0, and ` · N restarts` when `restarts` > 0.
+` · N left unsent` is added when `unsentDrafts` > 0, and ` · N restarts` when `restarts` > 0
+(singular for one). The phrase's tooltip says the count covers the window and the agent's current
+settings only.
 
 Shown in:
 1. **Settings → Agents**, on each agent row, beside its eval results.
@@ -107,10 +124,12 @@ open screen.
 
 ### 2.7 Acceptance
 
-- The measures in 2.3 for a fixture history with two agents, a renamed agent, an eval run and an
+- The measures in 2.3 for a fixture history with two agents, a renamed agent, an attempt at an
+  older revision, an eval run, a resent pass, an unsent draft, a row outside the window and an
   audit row with no attempt.
-- Each verdict boundary: 0, 9 and 10 prompts; a rate of 0.099 and 0.100.
-- The API's envelope, sort across a page boundary, each 400 field, and unknown fields.
+- Each verdict boundary: 0, 9 and 10 passes; a rate of 0.099 and 0.100.
+- The API's envelope, numeric sort by rate (with `null`) across a page boundary, each 400 field,
+  and unknown fields; the route resolves in front of the pipelines router's catch-all.
 - Each of the three screens shows the phrase for its agent, and the warning style only for
   `unreliable`.
 
@@ -135,8 +154,8 @@ errors.
 
 **Behaviour.** The refusal text is typed into the step's terminal as a correction prompt, with
 the rule it broke. The pass's handoff deadline restarts. A second refusal in the same pass errors
-the run as today. Commit `c33ea50d` already does this for the closing note; this phase applies the
-same path to every handoff check. It is built after, or together with, the Step Outcome Files
+the run as today. Commit `c33ea50d` appears, from its subject, to do this for the closing note; read its code
+before this phase starts, then apply the same path to every handoff check. It is built after, or together with, the Step Outcome Files
 todo (`docs/todos/2026-12-09-133653-step-outcome-files.md`), which removes the screen-scraped
 outcome itself.
 

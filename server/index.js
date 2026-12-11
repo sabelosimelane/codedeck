@@ -65,6 +65,8 @@ import { setObservedTerminalMuted } from './pipelines/terminal-muting-adapter.js
 import { createRunProgressReader, readRunProgress } from './pipelines/run-progress.js';
 import { classify as classifyAgentReadiness } from './pipelines/agent-readiness.js';
 import { createPipelinesRouter } from './routes/pipelines.js';
+import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
+import { createAgentReliability } from './pipelines/agent-reliability.js';
 import {
   createHostTerminalRuntime,
   createTerminalRuntime,
@@ -1436,6 +1438,9 @@ const pipelinesRouter = createPipelinesRouter({
   execFile,
   resolveHostTools,
 });
+// Created after the pipelines router has created the audit and attempt tables it reads, and
+// mounted in front of it: the pipelines router answers 404 for any path of its own it does not know.
+app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
 app.use(pipelinesRouter);
 
 const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, progressReader: pipelineProgressReader, resolveHostTools });

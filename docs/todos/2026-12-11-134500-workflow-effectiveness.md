@@ -12,8 +12,8 @@ Vitest with `--maxWorkers=1` and Node 22 on `PATH`.
 > **Inputs:** `pipeline_run_audit`, `team_run_attempts`, `pipeline_runs.purpose`, `pipeline_agents`
 > **Outputs:** `GET /api/pipelines/agent-reliability`; a phrase on three screens
 
-- [ ] Red tests for the verdict in `shared/agent-reliability.mjs` (0, 9, 10 prompts; 0.099 and 0.100)
-- [ ] Red tests for `server/pipelines/agent-reliability.js`: measures, renamed agent, eval run excluded, orphan audit row, window
+- [ ] Red tests for the verdict in `shared/agent-reliability.mjs` (0, 9, 10 passes; 0.099 and 0.100)
+- [ ] Red tests for `server/pipelines/agent-reliability.js`: per-pass counting, resends, unsent drafts, older revision, renamed agent, eval run, orphan row, window
 - [ ] Implement the verdict and the service
 - [ ] Red API tests: envelope, sort across a page boundary, each 400 field, unknown field, empty/null values
 - [ ] Implement `server/routes/agent-reliability.js` and mount it in `server/index.js`
