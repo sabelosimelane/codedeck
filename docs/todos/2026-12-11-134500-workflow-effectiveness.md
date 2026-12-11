@@ -9,7 +9,7 @@ Each phase lands on its own. Tests use in-memory SQLite and invented agents, run
 Vitest with `--maxWorkers=1` and Node 22 on `PATH`.
 
 ## Phase 1: Agent reliability where agents are chosen
-> The owner sees each agent's lost prompts and errors in Agents, Teams and Change team.
+> The owner sees each agent's lost prompts, unsent prompts and restarts in Agents, Teams and Change team.
 > **Inputs:** `pipeline_run_audit`, `team_run_attempts`, `pipeline_runs.purpose`, `pipeline_agents`
 > **Outputs:** `GET /api/pipelines/agent-reliability`; a phrase on three screens
 

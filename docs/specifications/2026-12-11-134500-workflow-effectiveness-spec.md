@@ -29,8 +29,7 @@ acceptance, and are detailed further when they start.
 ### 2.1 Goal
 
 The owner sees, wherever an agent is picked for a role, how often that agent recently failed to
-take a prompt and how many errors its steps had, so an agent that loses one prompt in three is not
-put into a loop unknowingly. Nothing is chosen or changed automatically.
+take a prompt, so an agent that loses one prompt in eight is not put into a loop unknowingly. Nothing is chosen or changed automatically.
 
 ### 2.2 Source of truth
 
