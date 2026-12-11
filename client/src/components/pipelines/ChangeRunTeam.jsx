@@ -4,6 +4,8 @@ import { changeRunTeam, listAgents, listTeams } from '../../utils/pipelinesApi';
 import { parseAgent, parseTeam } from '../../utils/pipelineRecords';
 import { Button, Dialog, Field, Note, Select } from '../ui/index.jsx';
 import { useEvalQualifications } from '../../hooks/useEvalQualifications';
+import { useAgentReliability } from '../../hooks/useAgentReliability';
+import AgentReliability from './AgentReliability';
 import { qualificationFor, qualificationWords } from '../../utils/evalQualification';
 import { EffortField } from './definitionForm';
 import { launchCommandEfforts } from '../../../../shared/agent-presets.mjs';
@@ -24,6 +26,7 @@ function AssignmentDialog({ run, onClose }) {
   }, []);
 
   const rows = useEvalQualifications(true)?.rows;
+  const reliability = useAgentReliability(true);
   const steps = run.steps.slice(firstReassignableStep(run.steps, run.currentStepIndex)).filter(step => step.kind === 'node');
   const team = choices?.teams.find(item => item.id === teamId);
   const teamMissing = choices ? new Map(choices.teams.map(item => [item.id, missingTeamRoles(steps, item)])) : new Map();
@@ -34,12 +37,13 @@ function AssignmentDialog({ run, onClose }) {
     const agent = choices.agents.find(item => item.id === member?.agentId);
     return agent ? [agent.name, member.effort].filter(Boolean).join(' · ') : undefined;
   };
+  const selectedFor = step => overrides[step.name] ?? (team && step.role ? teamMemberForRole(team, step.role) : {
+    agentId: step.nextAgentId ?? step.agentId,
+    effort: step.nextAgentId ? step.nextAgentEffort : step.agentEffort,
+  });
   const qualification = step => {
     if (!rows || !step.role) return null;
-    const selected = overrides[step.name] ?? (team ? teamMemberForRole(team, step.role) : {
-      agentId: step.nextAgentId ?? step.agentId,
-      effort: step.nextAgentId ? step.nextAgentEffort : step.agentEffort,
-    });
+    const selected = selectedFor(step);
     return selected?.agentId && <span className="pipeline-item-meta">
       {qualificationWords(qualificationFor(rows, step.role, selected.agentId, selected.effort))}
     </span>;
@@ -97,6 +101,7 @@ function AssignmentDialog({ run, onClose }) {
           agent={choices.agents.find(item => item.id === overrides[step.name].agentId)}
           onChange={effort => setOverrides(current => ({ ...current, [step.name]: { ...current[step.name], effort: effort || null } }))} />}
         {qualification(step)}
+        <AgentReliability reliability={reliability} agentId={selectedFor(step)?.agentId} />
       </Field>)}
     </>}
   </Dialog>;

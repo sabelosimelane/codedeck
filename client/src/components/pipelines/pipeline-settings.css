@@ -71,3 +71,4 @@
 .pipeline-timeout-field .pipeline-hint { margin: 0; }
 .pipeline-timeout-error { color: var(--danger); }
 .pipeline-timeout-actions { display: flex; gap: 8px; }
+.pipeline-reliability-warning { color: var(--warning); }

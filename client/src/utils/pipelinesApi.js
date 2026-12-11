@@ -1,6 +1,7 @@
 import { teamScoreResponse } from '../../../shared/team-score-responses.mjs';
 import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
+import { parseAgentReliability } from './agentReliability';
 
 const BASE = '/api/pipelines';
 
@@ -96,6 +97,12 @@ export function saveTeam(id, fields) {
 
 export function deleteTeam(id) {
   return request(itemPath('teams', id), { method: 'DELETE' });
+}
+
+/** Every saved agent's lost-prompt counts over the last `days` days, checked row by row. */
+export async function listAgentReliability({ days = 14, signal } = {}) {
+  const rows = await listAll('/agent-reliability', { signal, query: { days: String(days) } });
+  return rows.map(parseAgentReliability);
 }
 
 export function listAgents({ signal } = {}) {

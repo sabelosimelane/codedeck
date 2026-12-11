@@ -21,7 +21,9 @@ const { agents, qualifications, teams } = vi.hoisted(() => {
 vi.mock('../../../utils/evalsApi', () => ({ listEvalQualifications: vi.fn(async () => qualifications) }));
 vi.mock('../../../utils/pipelinesApi', async importOriginal => ({
   ...await importOriginal(), listAgents: vi.fn(async () => agents), listTeams: vi.fn(async () => teams),
+  listAgentReliability: vi.fn(async () => []),
 }));
+vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: vi.fn() }) }));
 
 afterEach(cleanup);
 

@@ -53,6 +53,7 @@ function createBackend(seed = {}) {
     settings: { setupEffort: null, ...(seed.settings ?? { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) },
     templates: seed.templates ?? [],
     'step-presets': seed.stepPresets ?? [],
+    'agent-reliability': seed.reliability ?? [],
   };
   const requests = [];
   const failures = [];
@@ -1668,4 +1669,38 @@ describe('PipelineSettings — sections as tabs', () => {
     expect(lastDirty()).toBe(true);
     expect(within(screen.getByRole('tab', { name: /^Defaults/ })).getByTitle('Unsaved changes')).toBeTruthy();
   });
+});
+
+const reliabilityOf = (agentId, agentName, extra) => ({
+  agentId, agentName, agentRevision: 1, windowDays: 14, passes: 50, lostPrompts: 10, lostPromptRate: 0.2,
+  unsentDrafts: 0, restarts: 0, runs: 5, lastActiveAt: '2026-11-24T00:00:00.000Z', verdict: 'unreliable', ...extra,
+});
+
+it('shows each agent its lost prompts over the last 14 days', async () => {
+  await renderSettings({ agents: [codex(), cursor()], reliability: [
+    reliabilityOf(A1, 'codex-high'),
+    reliabilityOf(A2, 'cursor-fable', { passes: 0, lostPrompts: 0, lostPromptRate: null, runs: 0, lastActiveAt: null, verdict: 'no_runs' }),
+  ] }, { tab: 'Agents' });
+  cleanup();
+  // The Agents tab reads only while it is shown; eval results are not what this test is about.
+  vi.stubGlobal('fetch', vi.fn(async (url, options) => new URL(url, 'http://codedeck.test').pathname.startsWith('/api/evals/')
+    ? { ok: true, status: 200, json: async () => ({ data: [], page: { hasNextPage: false } }) }
+    : backend.fetch(url, options)));
+  render(<AgentSettings active onDirtyChange={onDirtyChange} />);
+  await screen.findByRole('region', { name: 'Agents' });
+  expect(await agents().findByText('Lost 20% of prompts (10 of 50) · 14d')).toBeTruthy();
+  expect(agents().getByText('No runs · 14d')).toBeTruthy();
+});
+
+it('shows a team member agent and fallback their lost prompts', async () => {
+  await renderSettings({ agents: [codex(), cursor()], reliability: [
+    reliabilityOf(A1, 'codex-high'),
+    reliabilityOf(A2, 'cursor-fable', { lostPrompts: 0, lostPromptRate: 0, verdict: 'reliable' }),
+  ] }, { tab: 'Teams' });
+  click('Add team');
+  type('Member 1 role', 'Developer');
+  type('Member 1 agent', A1);
+  type('Member 1 fallback agent', A2);
+  expect(await screen.findByText('Lost 20% of prompts (10 of 50) · 14d')).toBeTruthy();
+  expect(screen.getByText('Took all 50 prompts · 14d')).toBeTruthy();
 });

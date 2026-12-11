@@ -65,6 +65,7 @@ codedeck/
 │   │   ├── project-repositories.js # A project's repositories: list, candidates, add, remove, terminal (RFC 9457 errors)
 │   │   ├── collection-query.js   # Shared page/size/sort/filter parsing and the page envelope
 │   │   ├── assistant.js          # Situation, conversations/messages, token read routes, proposals, activity (RFC 9457 errors)
+│   │   ├── agent-reliability.js  # Per-agent lost prompts per pass, paginated (RFC 9457 errors); mounted before the pipelines router
 │   │   └── agent-sessions.js     # Paginated local agent conversations + resume API
 │   ├── assistant/
 │   │   ├── situation.js          # Composes the read-only situation: repositories, tasks/landing, runs, docs, flags, markdown
@@ -224,6 +225,7 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   `step-guidance.js` builds what a looping or self-deciding step is told beyond the
   standard instruction; `decision-store.js` keeps the append-only record of requests
   agents settled themselves (`pipeline_run_decisions`).
+- `server/pipelines/agent-reliability.js` with `shared/agent-reliability.mjs`: per saved agent, the passes whose prompt was lost or left unsent, at its current revision; `useAgentReliability.js` and `AgentReliability.jsx` show it in Agents, Teams and Change team.
 - `server/pipelines/run-progress.js`: asynchronously reads and caches a run's Markdown phase and task progress inside its worktree.
 - `server/pipelines/run-notes.js`: prepares an ignored per-run notes folder and safely reads each step's note inside the worktree.
 - `server/pipelines/request-store.js`: reserves run start IDs with their original parameters before

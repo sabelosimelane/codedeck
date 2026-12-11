@@ -8,6 +8,8 @@ import { parseAgent } from '../../utils/pipelineRecords';
 import AgentEvals from './AgentEvals';
 import { useWorkingEvalBatches } from '../../hooks/useEvalBatches';
 import { useEvalQualifications } from '../../hooks/useEvalQualifications';
+import { useAgentReliability } from '../../hooks/useAgentReliability';
+import AgentReliability from './AgentReliability';
 import { useToast } from '../ToastContext';
 import { OtherErrors, SelectField, TextField, diagnoseSaveFailure, errorsByField, failureMessage } from './definitionForm';
 
@@ -45,6 +47,7 @@ export default function AgentList({ agents, onChanged, onDirtyChange, active = t
     working.map(batch => [batch.id, batch.state]),
   ]);
   const evalRows = useEvalQualifications(active, version)?.rows;
+  const reliability = useAgentReliability(active, version);
   const dismiss = agent => {
     localStorage.setItem(dismissalKey(agent), '1');
     setOffered(previous => ({ ...previous, [agent.id]: null }));
@@ -171,6 +174,7 @@ export default function AgentList({ agents, onChanged, onDirtyChange, active = t
               <span className="pipeline-item-name">{agent.name}</span>
               <code>{agent.launchCommand}</code>
               <span className="pipeline-item-meta">reset with <code>{agent.resetCommand}</code></span>
+              <AgentReliability reliability={reliability} agentId={agent.id} />
               {evalRows && <AgentEvals agent={agent} rows={evalRows.filter(row => row.agentId === agent.id)}
                 working={working} offer={offered[agent.id] === agent.revision} dismiss={() => dismiss(agent)} />}
             </div>
