@@ -141,7 +141,8 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
             <option value="">Choose a role</option>
             {options.map(role => <option key={role} value={role} disabled={otherRoles.has(role.toLowerCase())}>{role}</option>)}
           </SelectField>
-          <div className="pipeline-node-row pipeline-team-agent">
+          <div className="pipeline-team-agent">
+            <div className="pipeline-node-row pipeline-team-pick">
             <SelectField label={`Member ${index + 1} agent`} caption="Agent" value={member.agentId}
               onChange={agentId => changeAgent(index, 'agentId', 'effort', agentId)}>
               <option value="">Choose an agent</option>
@@ -149,10 +150,14 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
             </SelectField>
             <EffortField label={`Member ${index + 1} effort`} caption="Effort" value={member.effort}
               agent={agentById.get(member.agentId)} onChange={effort => changeMember(index, { effort })} />
-            {qualification(member.role, member.agentId, member.effort)}
-            <AgentReliability reliability={reliability} agentId={member.agentId} />
+            </div>
+            <div className="pipeline-team-facts">
+              {qualification(member.role, member.agentId, member.effort)}
+              <AgentReliability reliability={reliability} agentId={member.agentId} />
+            </div>
           </div>
-          <div className="pipeline-node-row pipeline-team-agent">
+          <div className="pipeline-team-agent">
+            <div className="pipeline-node-row pipeline-team-pick">
             <SelectField label={`Member ${index + 1} fallback agent`} caption="Fallback agent" value={member.fallbackAgentId ?? ''}
               onChange={id => changeAgent(index, 'fallbackAgentId', 'fallbackEffort', id || null)}>
               <option value="">None</option>
@@ -160,8 +165,11 @@ export default function TeamList({ definitions: { teams, agents, workflows, role
             </SelectField>
             <EffortField label={`Member ${index + 1} fallback effort`} caption="Fallback effort" value={member.fallbackEffort}
               agent={agentById.get(member.fallbackAgentId)} onChange={fallbackEffort => changeMember(index, { fallbackEffort })} />
-            {qualification(member.role, member.fallbackAgentId, member.fallbackEffort)}
-            <AgentReliability reliability={reliability} agentId={member.fallbackAgentId} />
+            </div>
+            <div className="pipeline-team-facts">
+              {qualification(member.role, member.fallbackAgentId, member.fallbackEffort)}
+              <AgentReliability reliability={reliability} agentId={member.fallbackAgentId} />
+            </div>
           </div>
           <Button aria-label={`Remove member ${index + 1}`} disabled={draft.members.length === 1}
             onClick={() => setDraft({ ...draft, members: draft.members.filter((_, at) => at !== index) })}>Remove</Button>

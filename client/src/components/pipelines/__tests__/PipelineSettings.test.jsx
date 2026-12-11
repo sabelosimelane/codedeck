@@ -1701,6 +1701,15 @@ it('shows a team member agent and fallback their lost prompts', async () => {
   type('Member 1 role', 'Developer');
   type('Member 1 agent', A1);
   type('Member 1 fallback agent', A2);
-  expect(await screen.findByText('Lost 20% of prompts (10 of 50) · 14d')).toBeTruthy();
-  expect(screen.getByText('Took all 50 prompts · 14d')).toBeTruthy();
+  const lost = await screen.findByText('Lost 20% of prompts (10 of 50) · 14d');
+  const took = screen.getByText('Took all 50 prompts · 14d');
+  // The facts sit on their own line under the pickers, never in the row the pickers share.
+  for (const line of [lost, took]) {
+    const facts = line.closest('.pipeline-team-facts');
+    expect(facts).not.toBeNull();
+    expect(facts.querySelector('select')).toBeNull();
+    expect(line.closest('.pipeline-team-pick')).toBeNull();
+  }
+  expect(screen.getByLabelText('Member 1 agent').closest('.pipeline-team-pick')).not.toBeNull();
+  expect(screen.getByLabelText('Member 1 fallback effort').closest('.pipeline-team-pick')).not.toBeNull();
 });
