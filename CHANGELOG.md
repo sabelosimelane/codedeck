@@ -1,3 +1,21 @@
+## [2026-12-11] - Show how reliably each agent takes its workflow prompts
+
+### Executive Summary
+* Settings → Agents, each team member and fallback in Teams, and each step's agent in a run's Change team now say how the agent's prompts went over the last 14 days, for example "Lost 13% of prompts (12 of 96) · 14d". From ten passes, an agent that lost one in ten or more is shown in the warning colour. Nothing is chosen or changed automatically.
+* A lost prompt is a workflow pass whose prompt needed a resend or a restart. A prompt left unsent in the agent's input box, which CodeDeck already sends by pressing Enter, is counted apart. Only passes at the agent's current settings count, and eval runs are left out.
+* A plan for the next improvements (resume causes, self-correcting handoffs, conditional approval gates, one list of what waits for the owner, idle measurement, smaller agent context) is in `docs/specifications/2026-12-11-134500-workflow-effectiveness-spec.md` and its todo.
+
+### Technical Details
+* `shared/agent-reliability.mjs` — the verdict thresholds, the rate, and `UNSENT_DRAFT_OBSERVATION`, which `server/pipelines/run-engine.js` now writes from.
+* `server/pipelines/agent-reliability.js` — composes, per saved agent and at its current revision, the passes, lost and unsent prompts and restarts from `pipeline_run_audit` joined to `team_run_attempts`; guards every stored field.
+* `server/routes/agent-reliability.js` — `GET /api/pipelines/agent-reliability` (paginated, `days` 1–90, `agentId`, numeric sort by rate, RFC 9457 errors reporting every field); mounted in `server/index.js` in front of the pipelines router.
+* Client: `utils/agentReliability.js`, `hooks/useAgentReliability.js`, `components/pipelines/AgentReliability.jsx`, `listAgentReliability` in `utils/pipelinesApi.js`; shown in `AgentList`, `TeamList` and `ChangeRunTeam`.
+
+### Tests and Verification
+* New: 20 server tests (counting and API) and 10 client tests, plus screen tests in `PipelineSettings` and `ChangeRunTeam`.
+* Client suite passed (2,397 tests) and the client build succeeded. Server suite: 5,139 passed, 3 failed — the quick-change definition test fails on the base commit too; the assistant-conversations and evals API tests pass when run alone on this branch and on the base.
+* Live: the service over the owner's database reproduced the hand-counted figures; Agents and Teams were checked in the browser on a scratch backend with invented data. Change team is covered by component tests only.
+
 ## [2026-11-28] - Keep local task terminals on their selected worktree
 
 ### Executive Summary
