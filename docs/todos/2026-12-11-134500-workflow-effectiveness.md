@@ -2,6 +2,7 @@
 
 **Spec**: `docs/specifications/2026-12-11-134500-workflow-effectiveness-spec.md`
 **Status**: In Progress
+**Last completed**: Phase 1: Agent reliability where agents are chosen
 **Created**: 2026-12-11
 
 Each phase lands on its own. Tests use in-memory SQLite and invented agents, runs and paths. Run
@@ -12,14 +13,14 @@ Vitest with `--maxWorkers=1` and Node 22 on `PATH`.
 > **Inputs:** `pipeline_run_audit`, `team_run_attempts`, `pipeline_runs.purpose`, `pipeline_agents`
 > **Outputs:** `GET /api/pipelines/agent-reliability`; a phrase on three screens
 
-- [ ] Red tests for the verdict in `shared/agent-reliability.mjs` (0, 9, 10 passes; 0.099 and 0.100)
-- [ ] Red tests for `server/pipelines/agent-reliability.js`: per-pass counting, resends, unsent drafts, older revision, renamed agent, eval run, orphan row, window
-- [ ] Implement the verdict and the service
-- [ ] Red API tests: envelope, sort across a page boundary, each 400 field, unknown field, empty/null values
-- [ ] Implement `server/routes/agent-reliability.js` and mount it in `server/index.js`
-- [ ] Client: `listAgentReliability` in a validated API client, `useAgentReliability` hook, `agentReliabilityWords`
-- [ ] Red component tests, then the phrase in AgentList, TeamList and ChangeRunTeam
-- [ ] Browser check on a scratch instance; README and steering docs
+- [x] Red tests for the verdict in `shared/agent-reliability.mjs` (0, 9, 10 passes; 0.099 and 0.100)
+- [x] Red tests for `server/pipelines/agent-reliability.js`: per-pass counting, resends, unsent drafts, older revision, renamed agent, eval run, orphan row, window
+- [x] Implement the verdict and the service
+- [x] Red API tests: envelope, sort across a page boundary, each 400 field, unknown field, empty/null values
+- [x] Implement `server/routes/agent-reliability.js` and mount it in `server/index.js`
+- [x] Client: `listAgentReliability` in a validated API client, `useAgentReliability` hook, `agentReliabilityWords`
+- [x] Red component tests, then the phrase in AgentList, TeamList and ChangeRunTeam
+- [x] Browser check on a scratch instance; README and steering docs
 
 ## Phase 2: Record why a run was resumed
 > Every `resume` row says what preceded it; a summary counts resumes by cause.
@@ -68,3 +69,11 @@ Vitest with `--maxWorkers=1` and Node 22 on `PATH`.
 - [ ] Move TerminalArea's layout persistence and maximize state into hooks
 
 ## Session Notes
+
+### 2026-12-11 — Phase 1
+- Counted per pass `(runId, stepIndex, attempt, pass)`: a resend writes a second `prompt_submitted` and one lost prompt can write `prompt_unclaimed` up to three times (retry, restart, end attempt).
+- `Unsent draft` rows (CodeDeck pressed Enter) are counted apart; the engine and the counter share `UNSENT_DRAFT_OBSERVATION` from `shared/agent-reliability.mjs`. On the owner's data most of one agent's "lost" prompts were this.
+- Only attempts at the agent's current revision count (an agent id spanned two models). Errors are not shown: most are handoff-format refusals (Phase 3).
+- The route has its own router mounted before `pipelinesRouter`, whose catch-all would answer 404.
+- Browser-checked on a scratch backend (isolated HOME, port 43111): Agents and Teams. Change team is covered by component tests only.
+- Next: Phase 2 (record why a run was resumed).
