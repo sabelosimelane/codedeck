@@ -155,6 +155,9 @@ export function createRunsApi(address, request = fetch) {
       const { terminalsClosed, terminalsNotClosed, ...record } = body;
       return { run: parseRun(record), terminalsClosed: [...terminalsClosed], terminalsNotClosed: [...terminalsNotClosed] };
     },
-    continuePast: (runId, grant) => act(runId, 'continue', grant === undefined ? undefined : { stepIndex: grant.stepIndex, roundsCompleted: grant.roundsCompleted, extraRounds: grant.extraRounds }),
+    continuePast: (runId, grant) => act(runId, 'continue', grant === undefined ? undefined : {
+      stepIndex: grant.stepIndex, roundsCompleted: grant.roundsCompleted, extraRounds: grant.extraRounds,
+      ...(grant.phaseGranted === undefined ? {} : { phaseGranted: grant.phaseGranted }),
+    }),
   };
 }

@@ -461,10 +461,11 @@ export function resumeRun(runId, options) {
 export function continueRun(runId, grant, { signal } = {}) {
   if (grant === undefined) return postAction(runId, 'continue', { signal });
   if (!grant || typeof grant !== 'object' || !Number.isInteger(grant.stepIndex) || !Number.isInteger(grant.roundsCompleted)
-    || !Number.isInteger(grant.extraRounds)) {
+    || !Number.isInteger(grant.extraRounds) || (grant.phaseGranted !== undefined && !Number.isInteger(grant.phaseGranted))) {
     throw new PipelineApiError('grant must name the paused step, its completed rounds and the grants already taken');
   }
-  return request(`/runs/${encodeURIComponent(runId)}/continue`, { method: 'POST', body: { stepIndex: grant.stepIndex, roundsCompleted: grant.roundsCompleted, extraRounds: grant.extraRounds }, signal });
+  const { stepIndex, roundsCompleted, extraRounds, phaseGranted } = grant;
+  return request(`/runs/${encodeURIComponent(runId)}/continue`, { method: 'POST', body: { stepIndex, roundsCompleted, extraRounds, ...(phaseGranted === undefined ? {} : { phaseGranted }) }, signal });
 }
 
 export function approveRun(runId, options) {

@@ -10,6 +10,28 @@ import { canReclaimReleasedTaskRun } from './released-task-run.js';
 // read on a remote host is several SSH round trips.
 const REMOTE_PROGRESS_TTL_MS = 5_000;
 
+/** The rounds a phase may use: its rounds per phase and the rounds granted to it. */
+const phaseAllowance = (repeat, budget) => repeat.roundsPerPhase + budget.granted;
+
+const PLAN_STATE = Object.freeze({ in_progress: 'applied', all_done: 'applied', unreadable: 'unreadable' });
+
+/**
+ * Whether a loop step's phase budget applies and where it stands: `phaseBudgetState` is `off`
+ * (no rounds per phase), `applied`, `no_plan` (missing or phaseless plan) or `unreadable`. The
+ * budget adds its allowance (rounds per phase plus the rounds granted to the phase) and the
+ * rounds the phase has used, the round under way counted as the engine counts it.
+ */
+export function phaseBudgetView(repeat, progress, runProgress) {
+  if (repeat.mode !== 'loop_back' || repeat.roundsPerPhase === undefined) return { phaseBudgetState: 'off', phaseBudget: null, limit: null };
+  const budget = progress.phaseBudget;
+  return {
+    phaseBudgetState: PLAN_STATE[runProgress?.status] ?? 'no_plan',
+    phaseBudget: budget === null ? null
+      : { ...budget, allowance: phaseAllowance(repeat, budget), used: progress.roundsCompleted + 1 - budget.startRound },
+    limit: progress.limit,
+  };
+}
+
 /**
  * The capped pause a run waits on: which step hit its configured maximum, how many extra
  * rounds the owner already granted it, and the latest finding on that step. The client
@@ -29,11 +51,19 @@ function describeLimitPause(run) {
     extraRounds: progress.extraRounds ?? 0,
     roundsCompleted: progress.roundsCompleted,
     attempt: progress.attempt,
+    limit: progress.limit ?? null,
+    // At a phase limit the grant names the rounds already granted to the phase.
+    ...(progress.limit === 'phase' ? {
+      roundsPerPhase: defStep.repeat.roundsPerPhase,
+      phaseGranted: progress.phaseBudget.granted,
+      phaseTitle: progress.phaseBudget.title,
+      phaseAllowance: phaseAllowance(defStep.repeat, progress.phaseBudget),
+    } : {}),
   };
 }
 
 /** `decisionCount` is how many requests the run's agents settled themselves (see /decisions). */
-function buildRunView(run, decisionCount, progress, latestNotes, inheritedSessionIds) {
+function buildRunView(run, decisionCount, runProgress, latestNotes, inheritedSessionIds) {
   const currentNote = latestNotes.get(run.currentStepIndex);
   const approvalNote = currentNote === undefined ? null : (({ status, summary, attempt, pass, createdAt }) => ({ status, summary, attempt, pass, createdAt }))(currentNote);
   return {
@@ -48,7 +78,7 @@ function buildRunView(run, decisionCount, progress, latestNotes, inheritedSessio
     notesDir: run.definition.notesDir,
     // The team this run is labelled with, or null; `changed` when its lineup was changed after it started.
     team: run.definition.team ?? null,
-    progress,
+    progress: runProgress,
     project: run.project,
     host: run.host ?? 'local',
     input: run.input,
@@ -90,6 +120,7 @@ function buildRunView(run, decisionCount, progress, latestNotes, inheritedSessio
         iteration: progress.iteration,
         roundsCompleted: progress.roundsCompleted,
         extraRounds: progress.extraRounds ?? 0,
+        ...phaseBudgetView(defStep.repeat, progress, runProgress),
         detail: progress.detail,
         startedAt: progress.startedAt,
         finishedAt: progress.finishedAt,

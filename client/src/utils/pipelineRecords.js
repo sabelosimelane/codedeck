@@ -1,4 +1,4 @@
-import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS } from '../../../shared/pipeline-definitions.mjs';
+import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4 } from '../../../shared/workflow-package.mjs';
 import { PipelineApiError, getPipelineSettings, isImportTimestamp as isTimestamp, listAgents, listRoles, listStepPresets, listTemplates, listWorkflows } from './pipelinesApi';
 
@@ -114,7 +114,11 @@ function parseRepeat(nodes, index, id) {
   if (!Number.isInteger(repeat.max) || repeat.max < 1 || repeat.max > 100) {
     throw invalid('workflow', `${path}.repeat.max`, id);
   }
-  return loops ? { mode: 'loop_back', to: repeat.to, max: repeat.max } : { mode: 'until_complete', max: repeat.max };
+  // Rounds per phase belongs to a loop only, within one ceiling's worth of rounds.
+  if (repeat.roundsPerPhase !== undefined && !(loops && isRoundsPerPhase(repeat.roundsPerPhase) && repeat.max >= repeat.roundsPerPhase)) {
+    throw invalid('workflow', `${path}.repeat.roundsPerPhase`, id);
+  }
+  return loops ? { mode: 'loop_back', to: repeat.to, max: repeat.max, ...roundsPerPhaseOf(repeat) } : { mode: 'until_complete', max: repeat.max };
 }
 
 const isLine = (value, max) => typeof value === 'string' && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);

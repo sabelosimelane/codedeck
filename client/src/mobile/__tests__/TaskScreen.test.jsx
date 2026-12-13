@@ -205,6 +205,17 @@ describe('limit recovery on the phone', () => {
         run().steps[2]] }));
     expect(screen.getByText('Fix paused at its limit: 9 rounds used of 8 allowed + 1 granted.')).toBeTruthy();
   });
+  it('names a phase pause and grants the phase its rounds', () => {
+    const { onAction } = show(run({ status: 'limit_paused', currentStepIndex: 1,
+      actions: { ...run().actions, stop: true, continue: true },
+      steps: [run().steps[0],
+        { ...run().steps[1], status: 'limit_reached', repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 2 }, roundsCompleted: 3, extraRounds: 0,
+          phaseBudgetState: 'applied', phaseBudget: { position: 1, number: 1, title: 'Parser', startRound: 0, granted: 2, allowance: 4, used: 4 }, limit: 'phase' },
+        run().steps[2]] }));
+    expect(screen.getByText('Fix paused: Parser used its 4 rounds (2 granted).')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Run 2 more rounds' }));
+    expect(onAction).toHaveBeenCalledWith('continue', RUN_ID, { stepIndex: 1, roundsCompleted: 3, extraRounds: 0, phaseGranted: 2 });
+  });
   it('opens the full capped note from the pause', async () => {
     const { onLoadNotes } = show(capped);
     fireEvent.click(screen.getByRole('button', { name: 'Read full note' }));

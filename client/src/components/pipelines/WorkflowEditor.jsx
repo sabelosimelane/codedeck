@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Button, IconButton } from '../ui/index.jsx';
 import { ArrowDown, ArrowUp, BookmarkPlus, Plus, Trash2 } from 'lucide-react';
 import { BUILT_IN_STEPS } from '../../../../shared/workflow-templates.mjs';
-import { loopTargetIndex, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
+import { loopTargetIndex, MAX_ROUNDS_PER_PHASE, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
 import { createStepPreset, createTemplate, createWorkflow, exportWorkflow, getWorkflow, previewPrompt, updateWorkflow } from '../../utils/pipelinesApi';
 import { packageFileName } from '../../../../shared/workflow-package.mjs';
 import { parseWorkflow } from '../../utils/pipelineRecords';
@@ -17,7 +17,7 @@ const nextNodeKey = () => `node-${++lastNodeKey}`;
 
 // `loopTo` is the key of the node a loop returns to, so the loop follows that node when it is
 // renamed or moved; the name is filled in when the workflow is saved.
-const blankNode = () => ({ key: nextNodeKey(), name: '', role: '', prompt: '', mode: 'once', max: '', loopTo: '', readOnly: false, approval: false, askOwner: false, enabled: true });
+const blankNode = () => ({ key: nextNodeKey(), name: '', role: '', prompt: '', mode: 'once', max: '', perPhase: '', loopTo: '', readOnly: false, approval: false, askOwner: false, enabled: true });
 
 // A saved step becomes a node of its own: a copy, so editing it here never changes the saved one.
 const nodeFromPreset = preset => ({ ...blankNode(), name: preset.name, role: preset.role, prompt: preset.prompt, mode: preset.repeat.mode, max: preset.repeat.mode === 'once' ? '' : String(preset.repeat.max), readOnly: preset.readOnly, approval: preset.approval, askOwner: preset.askOwner, enabled: preset.enabled !== false });
@@ -44,6 +44,7 @@ function toDraft(workflow, roleHints = null) {
       enabled: node.enabled !== false,
       mode: node.repeat.mode,
       max: node.repeat.mode === 'once' ? '' : String(node.repeat.max),
+      perPhase: node.repeat.roundsPerPhase === undefined ? '' : String(node.repeat.roundsPerPhase),
       loopTo: node.repeat.mode === 'loop_back' ? keys[loopTargetIndex(workflow.nodes, index)] : '',
     })),
   };
@@ -52,11 +53,23 @@ function toDraft(workflow, roleHints = null) {
 // An empty maximum is not a number; the validator reports it rather than a 0 being sent.
 const maximum = node => (node.max.trim() === '' ? Number.NaN : Number(node.max));
 
+const hasPerPhase = node => node.perPhase.trim() !== '';
+
 function toRepeat(nodes, node) {
   if (node.mode === 'once') return { mode: node.mode };
   if (node.mode === 'until_complete') return { mode: node.mode, max: maximum(node) };
   // A node that was removed leaves no name; the validator then asks for an earlier node.
-  return { mode: node.mode, to: nodes.find(candidate => candidate.key === node.loopTo)?.name ?? '', max: maximum(node) };
+  const loop = { mode: node.mode, to: nodes.find(candidate => candidate.key === node.loopTo)?.name ?? '', max: maximum(node) };
+  // Rounds per phase is optional: an empty field sends none, anything else goes to the validator as typed.
+  return hasPerPhase(node) ? { ...loop, roundsPerPhase: Number(node.perPhase) } : loop;
+}
+
+/** What a loop's rounds per phase and ceiling mean together, or null until both are whole numbers. */
+function phaseBudgetWords(node) {
+  const perPhase = Number(node.perPhase);
+  const max = maximum(node);
+  if (!hasPerPhase(node) || !Number.isInteger(perPhase) || !Number.isInteger(max)) return null;
+  return `Each phase may use ${perPhase} ${perPhase === 1 ? 'round' : 'rounds'}; the run pauses at ${max} ${max === 1 ? 'round' : 'rounds'} in all.`;
 }
 
 function toFields(draft) {
@@ -83,7 +96,7 @@ function shownFields(nodeCount) {
   const fields = ['name', 'kind', 'description', 'agentsDecide', 'progressFile'];
   for (let index = 0; index < nodeCount; index++) {
     const prefix = `nodes[${index}]`;
-    fields.push(`${prefix}.name`, `${prefix}.role`, `${prefix}.prompt`, `${prefix}.readOnly`, `${prefix}.approval`, `${prefix}.askOwner`, `${prefix}.enabled`, `${prefix}.repeat.mode`, `${prefix}.repeat.max`, `${prefix}.repeat.to`);
+    fields.push(`${prefix}.name`, `${prefix}.role`, `${prefix}.prompt`, `${prefix}.readOnly`, `${prefix}.approval`, `${prefix}.askOwner`, `${prefix}.enabled`, `${prefix}.repeat.mode`, `${prefix}.repeat.max`, `${prefix}.repeat.to`, `${prefix}.repeat.roundsPerPhase`);
   }
   return fields;
 }
@@ -332,9 +345,11 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
                       <option key={candidate.key} value={candidate.key}>{`Node ${at + 1}: ${candidate.name.trim() || '(no name yet)'}`}</option>
                     ))}
                   </SelectField>
-                  <TextField type="number" min="1" max="100" step="1" inputMode="numeric" label={`Node ${number} maximum rounds`} caption="Maximum rounds, then pause for me" value={node.max} onChange={setNodeField(index, 'max')} error={errors[`${prefix}.repeat.max`]} placeholder="1–100" />
+                  <TextField type="number" min="1" max="100" step="1" inputMode="numeric" label={`Node ${number} maximum rounds`} caption={hasPerPhase(node) ? 'Overall ceiling, then pause for me' : 'Maximum rounds, then pause for me'} value={node.max} onChange={setNodeField(index, 'max')} error={errors[`${prefix}.repeat.max`]} placeholder="1–100" />
+                  <TextField type="number" min="1" max={MAX_ROUNDS_PER_PHASE} step="1" inputMode="numeric" label={`Node ${number} rounds per phase`} caption="Rounds per phase (optional)" value={node.perPhase} onChange={setNodeField(index, 'perPhase')} error={errors[`${prefix}.repeat.roundsPerPhase`]} placeholder={`1–${MAX_ROUNDS_PER_PHASE}`} />
                 </div>
               )}
+              {loops && phaseBudgetWords(node) && <span className="pipeline-run-muted">{phaseBudgetWords(node)}</span>}
             </li>
           );
   };

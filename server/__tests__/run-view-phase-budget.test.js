@@ -1,0 +1,69 @@
+import { describe, expect, it } from 'vitest';
+import { createRunViewBuilder, phaseBudgetView } from '../pipelines/run-view.js';
+
+const loop = (extra = {}) => ({ mode: 'loop_back', toStepIndex: 0, max: 40, ...extra });
+const budget = { position: 2, number: 2, title: 'Phase 2', startRound: 4, granted: 3 };
+const step = (extra = {}) => ({ roundsCompleted: 6, phaseBudget: budget, limit: null, ...extra });
+const plan = status => ({ file: 'plan.md', status, phaseCount: status === 'in_progress' || status === 'all_done' ? 3 : null, phase: null, tasksDone: null, tasksTotal: null });
+
+describe('phaseBudgetView', () => {
+  it('is off for a step without rounds per phase, whatever the plan says', () => {
+    expect(phaseBudgetView({ mode: 'once' }, step({ phaseBudget: null }), plan('in_progress'))).toEqual({ phaseBudgetState: 'off', phaseBudget: null, limit: null });
+    expect(phaseBudgetView(loop(), step({ phaseBudget: null }), plan('in_progress'))).toEqual({ phaseBudgetState: 'off', phaseBudget: null, limit: null });
+  });
+
+  it('applies to a phased loop whose plan is read, with the allowance and the rounds used in the phase', () => {
+    // Round 7 of the loop is the 3rd of Phase 2, which started after round 4; 3 rounds granted on top of r = 3.
+    expect(phaseBudgetView(loop({ roundsPerPhase: 3 }), step(), plan('in_progress'))).toEqual({
+      phaseBudgetState: 'applied', limit: null,
+      phaseBudget: { ...budget, allowance: 6, used: 3 },
+    });
+    expect(phaseBudgetView(loop({ roundsPerPhase: 3 }), step({ limit: 'phase' }), plan('all_done')).limit).toBe('phase');
+  });
+
+  it('names a plan that is missing, has no phases or cannot be read', () => {
+    for (const [progress, state] of [[null, 'no_plan'], [plan('missing'), 'no_plan'], [plan('no_phases'), 'no_plan'], [plan('unreadable'), 'unreadable']]) {
+      expect(phaseBudgetView(loop({ roundsPerPhase: 3 }), step(), progress).phaseBudgetState).toBe(state);
+    }
+  });
+
+  it('has no budget to show before the loop first decides', () => {
+    expect(phaseBudgetView(loop({ roundsPerPhase: 3 }), step({ phaseBudget: null }), plan('in_progress'))).toEqual({ phaseBudgetState: 'applied', phaseBudget: null, limit: null });
+  });
+});
+
+describe('run view with a phase budget', () => {
+  const defStep = (name, repeat) => ({
+    kind: 'node', name, role: null, askOwner: false, readOnly: false, approval: false,
+    agent: { id: '00000000-0000-4000-8000-000000000001', name: 'A', launchCommand: 'command codex', resetCommand: '/new' },
+    repeat,
+  });
+  const progressStep = extra => ({ status: 'complete', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, extraRounds: 0, phaseBudget: null, limit: null, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0, ...extra });
+  const builder = createRunViewBuilder({
+    runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => null },
+    decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() },
+    progressReader: { read: async () => null, worktreeExists: async () => true },
+  });
+  const run = {
+    id: 'r1', host: 'local', project: 'Demo', workflowId: 'w1', status: 'limit_paused', currentStepIndex: 1, input: '', attachments: [],
+    inputRequest: null, worktreePath: '/srv/wt', worktreeState: 'present', createdAt: '2026-01-01T00:00:00.000Z',
+    definition: { workflowName: 'W', progressFile: null, notesDir: null,
+      steps: [defStep('Develop', { mode: 'once' }), defStep('Test', loop({ roundsPerPhase: 3 }))] },
+    steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
+  };
+
+  it('puts the budget on each step and names the phase grant on the pause', async () => {
+    const view = await builder(run);
+    expect(view.steps[0]).toMatchObject({ phaseBudgetState: 'off', phaseBudget: null, limit: null });
+    expect(view.steps[1]).toMatchObject({ phaseBudgetState: 'no_plan', limit: 'phase', phaseBudget: { title: 'Phase 2', allowance: 6, used: 3 } });
+    expect(view.limitPause).toMatchObject({ limit: 'phase', roundsPerPhase: 3, phaseGranted: 3, phaseTitle: 'Phase 2', phaseAllowance: 6 });
+  });
+
+  it('describes an overall pause without phase fields', async () => {
+    const overall = { ...run, steps: [run.steps[0], { ...run.steps[1], limit: 'overall' }],
+      definition: { ...run.definition, steps: [run.definition.steps[0], defStep('Test', loop())] } };
+    const view = await builder(overall);
+    expect(view.limitPause.limit).toBe('overall');
+    expect(view.limitPause).not.toHaveProperty('phaseGranted');
+  });
+});

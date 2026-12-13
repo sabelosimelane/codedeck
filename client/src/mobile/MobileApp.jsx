@@ -7,7 +7,7 @@ import { createRunsApi } from './runsApi';
 import TaskScreen from './TaskScreen';
 import ConfirmSheet from './ConfirmSheet';
 import { describeRunControls } from './runControls';
-import { describeLimitPause } from '../utils/pipelineRunStatus';
+import { describeContinueToast, describeLimitPause } from '../utils/pipelineRunStatus';
 import { watchNative, enableNotifications, hideKeyboard, showKeyboard, isPushConfigured, restoreNotifications } from './native';
 import { getThemeMode, setThemeMode, getResolvedTheme, THEME_CHANGE_EVENT } from '../theme';
 import './mobile.css';
@@ -102,7 +102,7 @@ function RunActionsSheet({row,busy,onOpen,onAct,onApprove,onClose}){
  const waiting=run.approvalRequest&&run.actions?.approve?run.approvalRequest:null;
  const items=[
   ...(waiting?[{key:'approve',label:`Approve ${waiting.stepName}`,confirm:`Approve ${waiting.stepName} and continue ${run.workflowName}?${waiting.note?.summary?` ${waiting.stepName} concluded: ${waiting.note.summary}`:''}`,confirmLabel:'Approve',send:()=>onApprove(run.id)}]:[]),
-  ...(pause&&run.actions?.continue?[{key:'continue',label:pause.actionLabel,confirm:null,send:()=>onAct('continue',run.id,{stepIndex:pause.stepIndex,roundsCompleted:pause.roundsCompleted,extraRounds:pause.extraRounds})}]:[]),
+  ...(pause&&run.actions?.continue?[{key:'continue',label:pause.actionLabel,confirm:null,send:()=>onAct('continue',run.id,pause.grant)}]:[]),
   ...describeRunControls(run).actions.map(item=>({key:item.action,label:item.label,confirm:item.confirm,confirmLabel:item.label,danger:item.action==='stop',send:()=>onAct(item.action,run.id)})),
  ];
  const send=async item=>{setAsking(null);const done=await item.send();if(done)onClose();};
@@ -266,7 +266,7 @@ function Companion(){
   ?runAction(run=>`${run.workflowName} resumed`,()=>runsApi.current.resume(runId))
   :action==='stop'
   ?runAction(run=>`${run.workflowName} stopped`,()=>runsApi.current.stop(runId))
-  :runAction(run=>`${run.workflowName} started one more ${run.steps?.find?.(step=>(step.extraRounds??0)>0)?.repeat?.mode==='until_complete'?'pass':'round'}`,()=>runsApi.current.continuePast(runId,grant));
+  :runAction(run=>describeContinueToast(run,grant),()=>runsApi.current.continuePast(runId,grant));
  async function loadRunNotes(runId,page,stepIndex){
   try{return await runsApi.current.listNotes(runId,page,stepIndex);}
   catch(err){showToast({type:'error',message:err.message});return null;}

@@ -23,15 +23,37 @@ export function describeLimitPause(run) {
   if (!step || step.status !== 'limit_reached') return null;
   if (!step.repeat || (step.repeat.mode !== 'loop_back' && step.repeat.mode !== 'until_complete')) return null;
   if (!Number.isInteger(step.repeat.max) || step.repeat.max < 1) return null;
-  return {
-    stepIndex: run.currentStepIndex,
-    stepName: step.name,
-    repeatMode: step.repeat.mode,
-    maxRounds: step.repeat.max,
-    extraRounds: step.extraRounds ?? run.limitPause?.extraRounds ?? 0,
-    roundsCompleted: step.roundsCompleted ?? 0,
-    actionLabel: step.repeat.mode === 'loop_back' ? 'Run one more round' : 'Run one more pass',
-  };
+  const extraRounds = step.extraRounds ?? run.limitPause?.extraRounds ?? 0;
+  const roundsCompleted = step.roundsCompleted ?? 0;
+  const grant = { stepIndex: run.currentStepIndex, roundsCompleted, extraRounds };
+  const base = { stepIndex: run.currentStepIndex, stepName: step.name, repeatMode: step.repeat.mode, maxRounds: step.repeat.max, extraRounds, roundsCompleted };
+  if (step.limit === 'phase') {
+    const budget = step.phaseBudget;
+    // A phase pause grants the phase its rounds per phase again; the grant names those already granted.
+    const granted = budget.granted > 0 ? ` (${budget.granted} granted)` : '';
+    return {
+      ...base, limit: 'phase',
+      words: `${step.name} paused: ${budget.title} used its ${count(budget.allowance, 'round')}${granted}.`,
+      actionLabel: step.repeat.roundsPerPhase === 1 ? 'Run one more round' : `Run ${step.repeat.roundsPerPhase} more rounds`,
+      grant: { ...grant, phaseGranted: budget.granted },
+    };
+  }
+  const unit = step.repeat.mode === 'loop_back' ? 'round' : 'pass';
+  const allowed = step.repeat.max + extraRounds;
+  const words = step.repeat.roundsPerPhase !== undefined
+    ? `${step.name} paused at the overall limit of ${count(allowed, unit)}.`
+    : `${step.name} paused at its limit: ${count(allowed, unit)} used of ${step.repeat.max} allowed${extraRounds > 0 ? ` + ${extraRounds} granted` : ''}.`;
+  return { ...base, limit: step.limit ?? null, words, actionLabel: `Run one more ${unit}`, grant };
+}
+
+/** The toast after a Continue: the rounds a phase grant started, or the one round or pass of any other. */
+export function describeContinueToast(run, grant) {
+  const name = run?.workflowName || 'Workflow';
+  const steps = Array.isArray(run?.steps) ? run.steps : [];
+  const perPhase = grant?.phaseGranted === undefined ? undefined : steps[grant.stepIndex]?.repeat?.roundsPerPhase;
+  if (Number.isInteger(perPhase) && perPhase > 1) return `${name} started ${perPhase} more rounds`;
+  const granted = steps.find(step => (step?.extraRounds ?? 0) > 0);
+  return `${name} started one more ${granted?.repeat?.mode === 'until_complete' ? 'pass' : 'round'}`;
 }
 
 export function describeRunStatus(run) {
@@ -97,6 +119,8 @@ const STEP_LABEL = Object.freeze({
 });
 const STEP_OVER = new Set(['complete', 'limit_accepted']);
 const WORKING_STEP = new Set(['launching', 'running']);
+// Why a loop with rounds per phase counts only its overall rounds.
+const NO_BUDGET = Object.freeze({ no_plan: ' · no phased plan, so no phase budget', unreadable: ' · plan unreadable, so no phase budget' });
 const count = (number, word) => `${number} ${word}${number === 1 ? '' : (word === 'pass' ? 'es' : 's')}`;
 
 /** How a step stands, in words: a label, and where it is in its passes or loop rounds (or null). */
@@ -119,7 +143,12 @@ export function describeStepProgress(step) {
     const rounds = step.roundsCompleted + 1;
     // A granted round extends the cap: the rail counts the round against the raised total.
     const effective = max + (step.extraRounds ?? 0);
-    return { label, detail: over ? count(rounds, 'round') : `round ${rounds} of ${effective}` };
+    if (over) return { label, detail: count(rounds, 'round') };
+    const budget = step.phaseBudget ?? null;
+    if (step.phaseBudgetState === 'applied' && budget !== null) {
+      return { label, detail: `round ${budget.used} of ${budget.allowance} in ${budget.title} · ${rounds} of ${effective} overall` };
+    }
+    return { label, detail: `round ${rounds} of ${effective}${NO_BUDGET[step.phaseBudgetState] ?? ''}` };
   }
   return { label, detail: null };
 }

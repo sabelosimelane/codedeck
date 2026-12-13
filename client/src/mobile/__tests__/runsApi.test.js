@@ -123,6 +123,11 @@ it('accepts the runs that ask and wait for approval', async () => {
 });
 
 describe('limit recovery from the phone', () => {
+  it('continuePast sends the phase grants of a phase pause', async () => {
+    const request = vi.fn().mockResolvedValue(ok(run()));
+    await api(request).continuePast(RUN_ID, { stepIndex: 1, roundsCompleted: 7, extraRounds: 0, phaseGranted: 3 });
+    expect(JSON.parse(request.mock.calls[0][1].body)).toEqual({ stepIndex: 1, roundsCompleted: 7, extraRounds: 0, phaseGranted: 3 });
+  });
   it('continuePast sends the pause the owner saw', async () => {
     const request = vi.fn().mockResolvedValue(ok(run()));
     await api(request).continuePast(RUN_ID, { stepIndex: 1, roundsCompleted: 7, extraRounds: 1 });

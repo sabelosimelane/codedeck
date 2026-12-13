@@ -66,6 +66,15 @@ describe('parseWorkflow', () => {
       rejects(parseWorkflow, workflow({ nodes: [node({ [flag]: value })] }), `nodes[0].${flag}`);
     }
   });
+  it('keeps a loop\'s rounds per phase, and rejects one out of range or above the ceiling', () => {
+    const phased = (repeat) => workflow({ nodes: [node(), node({ name: 'Test', repeat: { mode: 'loop_back', to: 'Develop', max: 40, ...repeat } })] });
+    expect(parseWorkflow(phased({ roundsPerPhase: 3 })).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 40, roundsPerPhase: 3 });
+    expect(parseWorkflow(phased({})).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 40 });
+    for (const repeat of [{ roundsPerPhase: 0 }, { roundsPerPhase: 11 }, { roundsPerPhase: '3' }, { max: 2, roundsPerPhase: 3 }]) {
+      rejects(parseWorkflow, phased(repeat), 'nodes[1].repeat.roundsPerPhase');
+    }
+    rejects(parseWorkflow, workflow({ nodes: [node({ repeat: { mode: 'until_complete', max: 5, roundsPerPhase: 2 } })] }), 'nodes[0].repeat.roundsPerPhase');
+  });
   it('keeps the workflow with both repeat shapes', () => {
     const record = workflow({ nodes: [node({ repeat: { mode: 'until_complete', max: 100 } }), node({ name: 'Test' })] });
     expect(parseWorkflow({ ...record, extra: 'ignored' })).toEqual(record);

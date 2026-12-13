@@ -1,4 +1,4 @@
-import { AGENT_ASSIGNMENT_SOURCES, isUuid, isProgressFilePath } from '../../../shared/pipeline-definitions.mjs';
+import { AGENT_ASSIGNMENT_SOURCES, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem } from '../../../shared/pipeline-definitions.mjs';
 import { PipelineApiError } from './pipelinesApi';
 
 const RUN_STATUSES = ['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted', 'stopped', 'error', 'complete'];
@@ -109,6 +109,34 @@ function checkAgentAssignment(step, guard, field) {
   }
 }
 
+const PHASE_BUDGET_STATES = ['off', 'applied', 'no_plan', 'unreadable'];
+const LIMIT_KINDS = ['phase', 'overall'];
+
+/**
+ * A loop step's rounds per phase and where its phase budget stands. A backend older than this
+ * client sends none of them, and the phone reads such a backend too; each one sent is checked,
+ * with the rules the run store keeps between them.
+ */
+function checkPhaseBudget(step, guard, field) {
+  const perPhase = step.repeat.roundsPerPhase;
+  if (perPhase !== undefined) {
+    guard(step.repeat.mode === 'loop_back' && isRoundsPerPhase(perPhase) && step.repeat.max >= perPhase, field('repeat.roundsPerPhase'));
+  }
+  if (step.phaseBudgetState !== undefined) {
+    guard(PHASE_BUDGET_STATES.includes(step.phaseBudgetState) && (step.phaseBudgetState === 'off') === (perPhase === undefined), field('phaseBudgetState'));
+  }
+  if (step.limit !== undefined) {
+    guard(step.limit === null || (LIMIT_KINDS.includes(step.limit) && (step.limit !== 'phase' || object(step.phaseBudget))), field('limit'));
+  }
+  if (step.phaseBudget === undefined || step.phaseBudget === null) return;
+  guard(object(step.phaseBudget) && perPhase !== undefined, field('phaseBudget'));
+  const { allowance, used, ...stored } = step.phaseBudget;
+  const problem = phaseBudgetProblem(stored);
+  guard(problem === null, field(problem));
+  guard(allowance === perPhase + stored.granted, field('phaseBudget.allowance'));
+  guard(integer(used), field('phaseBudget.used'));
+}
+
 /**
  * The fields the runs bar reads about loops and decisions: whether the run's agents decide,
  * how many requests they settled, and for each step its repeat and completed rounds.
@@ -137,6 +165,7 @@ export function parseRunAutonomy(run, index = 0) {
     // A step that runs once can never carry a grant, matching the store's rule.
     if (step.repeat.mode === 'once') guard((step.extraRounds ?? 0) === 0, `steps[${i}].extraRounds`);
     guard(integer(step.roundsCompleted) && (loops ? step.roundsCompleted < step.repeat.max + (step.extraRounds ?? 0) : step.roundsCompleted === 0), `steps[${i}].roundsCompleted`);
+    checkPhaseBudget(step, guard, name => `steps[${i}].${name}`);
     guard(step.notePath === null || (typeof step.notePath === 'string' && step.notePath === `${run.notesDir}/${noteFileName(i, step.name)}` && step.kind === 'node'), `steps[${i}].notePath`);
     guard(run.notesDir !== null && step.kind === 'node' ? step.notePath !== null : step.notePath === null, `steps[${i}].notePath`);
     parseNoteMeta(step.note, guard, `steps[${i}].note`);
@@ -205,6 +234,7 @@ export function parseRun(run, index = 0) {
     // A step that runs once can never carry a grant, matching the store's rule.
     if (step.repeat.mode === 'once') guard((step.extraRounds ?? 0) === 0, field('extraRounds'));
     guard(integer(step.roundsCompleted) && (loops ? step.roundsCompleted < step.repeat.max + (step.extraRounds ?? 0) : step.roundsCompleted === 0), field('roundsCompleted'));
+    checkPhaseBudget(step, guard, field);
     guard(STEP_STATUSES.includes(step.status), field('status'));
     guard(nullable(step.sessionId, session), field('sessionId'));
     guard(Array.isArray(step.priorSessionIds) && step.priorSessionIds.every(session), field('priorSessionIds'));
@@ -260,6 +290,17 @@ export function parseRun(run, index = 0) {
     guard(integer(pause.extraRounds) && pause.extraRounds >= 0 && pause.extraRounds <= 100, field('extraRounds'));
     guard(integer(pause.roundsCompleted) && pause.roundsCompleted >= 0, field('roundsCompleted'));
     guard(integer(pause.attempt) && pause.attempt >= 0, field('attempt'));
+    // Which limit the pause reached, and at a phase limit the grant it binds to. Older backends send neither.
+    if (pause.limit !== undefined) guard(pause.limit === null || LIMIT_KINDS.includes(pause.limit), field('limit'));
+    if (pause.limit === 'phase') {
+      guard(isRoundsPerPhase(pause.roundsPerPhase), field('roundsPerPhase'));
+      guard(integer(pause.phaseGranted) && pause.phaseGranted <= 100, field('phaseGranted'));
+      // The title is the paused step's phase budget title, which that budget's check bounds.
+      guard(typeof pause.phaseTitle === 'string' && pause.phaseTitle === run.steps[pause.stepIndex]?.phaseBudget?.title, field('phaseTitle'));
+      guard(pause.phaseAllowance === pause.roundsPerPhase + pause.phaseGranted, field('phaseAllowance'));
+    } else {
+      for (const name of ['roundsPerPhase', 'phaseGranted', 'phaseTitle', 'phaseAllowance']) guard(pause[name] === undefined, field(name));
+    }
   }
   return run;
 }

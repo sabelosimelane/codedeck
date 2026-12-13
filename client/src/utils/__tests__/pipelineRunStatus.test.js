@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause } from '../pipelineRunStatus';
+import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast } from '../pipelineRunStatus';
 
 describe('describeRunStatus', () => {
   it('shows a no-progress stop as waiting for the owner', () => {
@@ -214,6 +214,56 @@ describe('describeLimitPause', () => {
   });
 });
 
+describe('describeLimitPause for a phase budget', () => {
+  const budget = { position: 2, number: 2, title: 'Phase 2', startRound: 4, granted: 0, allowance: 3, used: 3 };
+  const paused = step => ({
+    id: 'run-1', status: 'limit_paused', currentStepIndex: 1,
+    steps: [
+      { index: 0, name: 'Develop', repeat: { mode: 'once' }, status: 'pending', roundsCompleted: 0, extraRounds: 0 },
+      { index: 1, name: 'Test', repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }, status: 'limit_reached', roundsCompleted: 6, extraRounds: 0,
+        phaseBudgetState: 'applied', phaseBudget: budget, limit: 'phase', ...step },
+    ],
+  });
+
+  it('says which phase used its rounds, offers that many more and binds the grant to the phase', () => {
+    expect(describeLimitPause(paused())).toMatchObject({
+      limit: 'phase', actionLabel: 'Run 3 more rounds',
+      words: 'Test paused: Phase 2 used its 3 rounds.',
+      grant: { stepIndex: 1, roundsCompleted: 6, extraRounds: 0, phaseGranted: 0 },
+    });
+    expect(describeLimitPause(paused({ phaseBudget: { ...budget, granted: 3, allowance: 6 } })).words).toBe('Test paused: Phase 2 used its 6 rounds (3 granted).');
+  });
+
+  it('names the overall limit of a phased loop and grants one round without a phase grant', () => {
+    const pause = describeLimitPause(paused({ limit: 'overall', roundsCompleted: 39, extraRounds: 0 }));
+    expect(pause).toMatchObject({ limit: 'overall', actionLabel: 'Run one more round', words: 'Test paused at the overall limit of 40 rounds.' });
+    expect(pause.grant).toEqual({ stepIndex: 1, roundsCompleted: 39, extraRounds: 0 });
+  });
+
+  it('keeps the words of a loop without a phase budget', () => {
+    const pause = describeLimitPause(paused({ repeat: { mode: 'loop_back', toStepIndex: 0, max: 8 }, phaseBudgetState: 'off', phaseBudget: null, limit: 'overall', roundsCompleted: 7, extraRounds: 1 }));
+    expect(pause.words).toBe('Test paused at its limit: 9 rounds used of 8 allowed + 1 granted.');
+    expect(pause.grant).toEqual({ stepIndex: 1, roundsCompleted: 7, extraRounds: 1 });
+  });
+});
+
+describe('describeStepProgress for a phase budget', () => {
+  const step = extra => ({ status: 'running', iteration: 1, roundsCompleted: 9, extraRounds: 0,
+    repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }, phaseBudgetState: 'applied',
+    phaseBudget: { position: 2, number: 2, title: 'Phase 2', startRound: 9, granted: 0, allowance: 3, used: 1 }, limit: null, ...extra });
+
+  it('counts the round in its phase and in all while the budget applies', () => {
+    expect(describeStepProgress(step()).detail).toBe('round 1 of 3 in Phase 2 · 10 of 40 overall');
+  });
+
+  it('counts rounds as before without a budget, and says why a phased loop has none', () => {
+    expect(describeStepProgress(step({ phaseBudgetState: 'off', phaseBudget: null })).detail).toBe('round 10 of 40');
+    expect(describeStepProgress(step({ phaseBudget: null })).detail).toBe('round 10 of 40');
+    expect(describeStepProgress(step({ phaseBudgetState: 'no_plan' })).detail).toBe('round 10 of 40 · no phased plan, so no phase budget');
+    expect(describeStepProgress(step({ phaseBudgetState: 'unreadable' })).detail).toBe('round 10 of 40 · plan unreadable, so no phase budget');
+  });
+});
+
 describe('describeRunCompletion', () => {
   const steps = [
     { status: 'complete' },
@@ -244,5 +294,18 @@ describe('describeRunStatus for an accepted limit', () => {
   });
   it('keeps a verified run green', () => {
     expect(describeRunStatus({ status: 'complete', actions: { cleanup: true }, steps: [{ status: 'complete' }] }).label).toBe('Complete');
+  });
+});
+
+describe('describeContinueToast', () => {
+  const run = repeat => ({ workflowName: 'Feature build', steps: [{ repeat: { mode: 'once' } }, { repeat, extraRounds: 1 }] });
+  it('names the rounds a phase grant started', () => {
+    expect(describeContinueToast(run({ mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }), { stepIndex: 1, roundsCompleted: 5, extraRounds: 0, phaseGranted: 0 }))
+      .toBe('Feature build started 3 more rounds');
+  });
+  it('names one round or one pass otherwise', () => {
+    expect(describeContinueToast(run({ mode: 'loop_back', toStepIndex: 0, max: 8 }), { stepIndex: 1, roundsCompleted: 7, extraRounds: 0 })).toBe('Feature build started one more round');
+    expect(describeContinueToast(run({ mode: 'until_complete', max: 3 }), undefined)).toBe('Feature build started one more pass');
+    expect(describeContinueToast({ steps: [] }, undefined)).toBe('Workflow started one more round');
   });
 });

@@ -224,10 +224,6 @@ export default function TaskView({
   // The capped pause the next Continue grants one more round for, if the run is capped.
   const pause = describeLimitPause(run);
   const capped = pause && run.steps.find(step => step.index === pause.stepIndex);
-  const capUnit = pause?.repeatMode === 'until_complete' ? 'pass' : 'round';
-  const usedRounds = pause ? pause.maxRounds + pause.extraRounds : 0;
-  const capUnitWords = usedRounds === 1 ? capUnit : (capUnit === 'pass' ? 'passes' : `${capUnit}s`);
-  const capWords = pause ? `${pause.stepName} paused at its limit: ${usedRounds} ${capUnitWords} used of ${pause.maxRounds} allowed${pause.extraRounds > 0 ? ` + ${pause.extraRounds} granted` : ''}.` : null;
   // One limit-recovery action at a time: while the grant or stop is in flight both
   // buttons stay disabled, so a rapid second click cannot fire a duplicate request.
   // The handlers toast their own failures; anything they throw still surfaces after the reset.
@@ -296,10 +292,10 @@ export default function TaskView({
         {progress && <div title={run.progress.file} className="pipeline-run-progress"><span className={progress.tone === 'plain' ? 'pipeline-run-progress-phase' : `pipeline-run-${progress.tone}`}>{progress.text}</span>{progress.detail && <span className="pipeline-run-muted">{` · ${progress.detail}`}</span>}</div>}
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">
-            <span className="pipeline-run-limit-words">{capWords}</span>
+            <span className="pipeline-run-limit-words">{pause.words}</span>
             {capped?.note?.summary && <span className="pipeline-run-limit-finding" title="Latest finding on the capped step">{`Latest finding: ${capped.note.summary}`}</span>}
             <span className="pipeline-run-limit-actions">
-              <button type="button" disabled={limitBusy} onClick={() => runLimitAction(() => onContinue(run.id, { stepIndex: pause.stepIndex, roundsCompleted: pause.roundsCompleted, extraRounds: pause.extraRounds }))} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>{pause.actionLabel}</button>
+              <button type="button" disabled={limitBusy} onClick={() => runLimitAction(() => onContinue(run.id, pause.grant))} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>{pause.actionLabel}</button>
               <button type="button" disabled={limitBusy} onClick={() => runLimitAction(() => onStop(run.id))}>Stop with work remaining</button>
             </span>
           </div>

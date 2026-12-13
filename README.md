@@ -370,6 +370,17 @@ task, it stops before starting the next round and marks the run as waiting for y
 gives the loop two more rounds to make progress. A run without a readable progress source is
 not guarded.
 
+**Rounds per phase.** A loop can also set **Rounds per phase (optional)**, 1 to 10. Each phase of
+the run's plan (its Progress file or `plan.md`) then gets that many rounds, and the maximum becomes
+the **Overall ceiling** for the whole loop. A phase counts from the round after the one that
+finished the phase before it. When a phase has used its rounds, the run pauses and says so
+("Test paused: Phase 2 used its 3 rounds."). **Run 3 more rounds** gives that phase its rounds
+again, and **Stop with work remaining** ends the run. At the overall ceiling the run pauses as
+before, and Continue gives one more round. While a phase budget applies, the two-rounds-without-a-
+new-tick guard is off. A loop whose plan is missing, has no `## Phase` sections or cannot be read
+counts only its overall rounds, and its step says why ("no phased plan, so no phase budget"). The
+step rail reads "round 2 of 3 in Phase 2 · 10 of 40 overall".
+
 **Let agents decide.** Tick this on a workflow to keep its runs going without you.
 Each agent is told to go with the option it would recommend instead of asking, and to
 write the decision down. If an agent pauses anyway and lists its questions, CodeDeck

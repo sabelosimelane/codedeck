@@ -2,7 +2,7 @@
 
 **Spec**: `docs/specifications/2026-12-13-213000-plan-sized-loop-budgets-spec.md`
 **Status**: In Progress
-**Last completed**: Phase 1: The engine budgets rounds per phase
+**Last completed**: Phase 2 (partial): run view, rail, limit pause, editor and phone parser; templates and browser check open
 **Created**: 2026-12-13
 
 Tests use in-memory SQLite and invented runs, plans and paths. Run Vitest with `--maxWorkers=1` and
@@ -30,16 +30,16 @@ Node 22 on `PATH`.
 > **Inputs:** Phase 1's run view fields
 > **Outputs:** rail text, limit-pause wording and buttons, the editor field, template defaults and the one-time migration
 
-- [ ] Red tests for `run-view.js`: `roundsPerPhase`, `phaseBudget` with `allowance` and `used`, `limit`, `phaseBudgetState`
-- [ ] Implement the run view fields
-- [ ] Red tests for `describeStepProgress`: phase wording, overall wording, no plan
-- [ ] Red TaskView tests: phase and overall limit text; **Run N more rounds** sends `phaseGranted`
-- [ ] Implement the rail and the limit pause
-- [ ] Red editor tests: Rounds per phase field, Overall ceiling label, preview text, validation shown on the field
-- [ ] Implement the editor in the builder and the Settings form
+- [x] Red tests for `run-view.js`: `roundsPerPhase`, `phaseBudget` with `allowance` and `used`, `limit`, `phaseBudgetState`
+- [x] Implement the run view fields
+- [x] Red tests for `describeStepProgress`: phase wording, overall wording, no plan
+- [x] Red TaskView tests: phase and overall limit text; **Run N more rounds** sends `phaseGranted`
+- [x] Implement the rail and the limit pause
+- [x] Red editor tests: Rounds per phase field, Overall ceiling label, preview text, validation shown on the field
+- [x] Implement the editor in the builder and the Settings form
 - [ ] Red tests: templates carry `roundsPerPhase: 3`, `max: 40`; the migration updates an unchanged saved copy once and leaves an edited one alone
 - [ ] Implement templates and migration in `workflow-templates.mjs` and `workflow-seed.js`
-- [ ] Phone run parser accepts the run view with and without the new fields (red test first)
+- [x] Phone run parser accepts the run view with and without the new fields (red test first)
 - [ ] Browser check on a scratch instance with an invented plan; README and `docs/steering/api-standards.md`
 
 ## Session notes
@@ -93,4 +93,37 @@ Node 22 on `PATH`.
   - **Found**: an agent that renames the phase each round would reset its budget; only the overall ceiling then bounds it.
   - **Did**: kept the spec's identity.
   - **Follow-up**: decide whether to compare position and number only.
+
+### Session — 2026-12-13 (Phase 2, partial)
+**Completed**: Phase 2 run view, rail and limit-pause wording, Continue grant with `phaseGranted`, editor field, phone and workflow parsers, README and `api-standards.md`
+**Key files**: `server/pipelines/run-view.js` (`phaseBudgetView`), `client/src/utils/pipelineRunStatus.js` (`describeLimitPause` now returns `words` and `grant`; `describeContinueToast`), `client/src/utils/pipelineRunRecords.js` (`checkPhaseBudget`), `client/src/utils/pipelineRecords.js`, `client/src/components/pipelines/WorkflowEditor.jsx`
+**Next**: the two template tasks (once main's uncommitted `shared/workflow-templates.mjs` work lands), then a browser check on a scratch instance.
+**Review fixes**: the client run parser now checks the same cross-field rules as the run store: a phase limit needs a budget, a budget needs rounds per phase, the budget state is `off` exactly when rounds per phase is absent, and the allowance equals rounds per phase plus grants. It reuses `phaseBudgetProblem` and `isRoundsPerPhase`. The allowance is computed once in the run view, and the editor uses `MAX_ROUNDS_PER_PHASE`.
+
+### Deviations
+- **[Phase 2 / templates and migration] — not started**
+  - **Planned**: templates on `loop(40)` with `roundsPerPhase: 3`, plus a one-time migration.
+  - **Found**: main's checkout holds uncommitted edits to `shared/workflow-templates.mjs`, `server/pipelines/role-migration.js` and the built-in versions fixture from other work.
+  - **Did**: left both template tasks open so the two changes don't collide.
+  - **Follow-up**: run them after that work is committed and merged.
+- **[Phase 2 / limit pause words] — per-task wording dropped**
+  - **Planned**: spec 4.5 says "Phase 2 used its 7 rounds (3 tasks, 2 per task)", written for the per-task budget.
+  - **Did**: "Test paused: Phase 2 used its 3 rounds." with "(N granted)" after a grant, since the budget is flat per phase.
+  - **Follow-up**: none
+- **[Phase 2 / editor label] — the ceiling keeps its accessible name**
+  - **Planned**: "Maximum rounds" is labelled **Overall ceiling** while rounds per phase is set.
+  - **Did**: the visible caption changes to "Overall ceiling, then pause for me"; the field's accessible name stays "Node N maximum rounds".
+  - **Follow-up**: none
+- **[Phase 2 / no budget] — the rail says why**
+  - **Planned**: spec 4.4 says the view says why the phase budget is not applied; silent on where.
+  - **Did**: the step rail appends "no phased plan, so no phase budget" or "plan unreadable, so no phase budget".
+  - **Follow-up**: none
+- **[Phase 2 / toasts] — Continue toast names a phase grant**
+  - **Planned**: spec silent.
+  - **Did**: one `describeContinueToast` for desktop and phone: "started 3 more rounds" after a phase grant.
+  - **Follow-up**: none
+- **[Phase 2 / browser check] — left to feature-test**
+  - **Planned**: browser check on a scratch instance.
+  - **Did**: not run here; a worktree cannot run a second full instance on the default ports.
+  - **Follow-up**: feature-test.
 

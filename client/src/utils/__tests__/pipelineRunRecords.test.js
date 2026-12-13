@@ -423,3 +423,58 @@ it.each([
 ])('rejects a malformed %s', (field, pause) => {
   expect(() => parseRun(pausedWith(pause))).toThrow(field);
 });
+
+describe('phase budgets in a run', () => {
+  const budget = { position: 2, number: 2, title: 'Phase 2', startRound: 1, granted: 0, allowance: 3, used: 2 };
+  const phased = (fields = {}) => {
+    const row = looping({ mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 });
+    row.steps[1] = { ...row.steps[1], phaseBudgetState: 'applied', phaseBudget: budget, limit: null, ...fields };
+    row.steps[0] = { ...row.steps[0], phaseBudgetState: 'off', phaseBudget: null, limit: null };
+    return row;
+  };
+
+  it('reads a run with phase budgets in both run parsers, and one from a backend without them', () => {
+    expect(parseRun(phased()).steps[1]).toMatchObject({ phaseBudgetState: 'applied', phaseBudget: budget, limit: null });
+    expect(() => parseRunAutonomy(phased())).not.toThrow();
+    expect(parseRun(looping()).steps[1].phaseBudget).toBeUndefined();
+  });
+
+  it.each([
+    ['steps[1].repeat.roundsPerPhase', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 11 } }],
+    ['steps[1].repeat.roundsPerPhase', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 2, roundsPerPhase: 3 }, roundsCompleted: 1 }],
+    ['steps[1].phaseBudgetState', { phaseBudgetState: 'maybe' }],
+    ['steps[1].phaseBudget', { phaseBudget: 'Phase 2' }],
+    ['steps[1].phaseBudget.title', { phaseBudget: { ...budget, title: 7 } }],
+    ['steps[1].phaseBudget.allowance', { phaseBudget: { ...budget, allowance: 0 } }],
+    ['steps[1].phaseBudget.used', { phaseBudget: { ...budget, used: -1 } }],
+    ['steps[1].limit', { limit: 'forever' }],
+    ['steps[1].limit', { limit: 'phase', phaseBudget: null }],
+    ['steps[1].phaseBudget', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 40 }, phaseBudgetState: 'off' }],
+    ['steps[1].phaseBudgetState', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 40 }, phaseBudget: null, phaseBudgetState: 'applied' }],
+    ['steps[1].phaseBudgetState', { phaseBudgetState: 'off' }],
+    ['steps[1].phaseBudget.allowance', { phaseBudget: { ...budget, allowance: 4 } }],
+  ])('rejects a malformed %s', (field, fields) => {
+    expect(() => parseRun(phased(fields))).toThrow(field);
+  });
+
+  const pause = { stepIndex: 1, stepName: 'Test', repeatMode: 'loop_back', toStepIndex: 0, maxRounds: 40, extraRounds: 0, roundsCompleted: 2, attempt: 3,
+    limit: 'phase', roundsPerPhase: 3, phaseGranted: 0, phaseTitle: 'Phase 2', phaseAllowance: 3 };
+  const pausedPhased = limitPause => ({ ...phased({ status: 'limit_reached', limit: limitPause.limit === 'overall' ? 'overall' : 'phase' }), status: 'limit_paused', limitPause });
+
+  it('reads a phase pause and an overall one', () => {
+    expect(parseRun(pausedPhased(pause)).limitPause).toEqual(pause);
+    const overall = { stepIndex: 1, stepName: 'Test', repeatMode: 'loop_back', toStepIndex: 0, maxRounds: 40, extraRounds: 0, roundsCompleted: 2, attempt: 3, limit: 'overall' };
+    expect(parseRun(pausedPhased(overall)).limitPause).toEqual(overall);
+  });
+
+  it.each([
+    ['limitPause.limit', { ...pause, limit: 'soon' }],
+    ['limitPause.phaseGranted', { ...pause, phaseGranted: 101 }],
+    ['limitPause.phaseTitle', { ...pause, phaseTitle: '' }],
+    ['limitPause.phaseAllowance', { ...pause, phaseAllowance: 0 }],
+    ['limitPause.phaseAllowance', { ...pause, phaseAllowance: 4 }],
+    ['limitPause.roundsPerPhase', { ...pause, roundsPerPhase: 0 }],
+  ])('rejects a malformed %s', (field, limitPause) => {
+    expect(() => parseRun(pausedPhased(limitPause))).toThrow(field);
+  });
+});

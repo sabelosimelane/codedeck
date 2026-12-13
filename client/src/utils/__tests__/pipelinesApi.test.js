@@ -363,6 +363,14 @@ describe('pipelinesApi', () => {
   });
 });
 
+it('continueRun sends the phase grants of a phase pause, and refuses a malformed one', async () => {
+  global.fetch = vi.fn(async () => jsonResponse({ id: 'r1', status: 'running' }));
+  await continueRun('r1', { stepIndex: 1, roundsCompleted: 7, extraRounds: 0, phaseGranted: 3 });
+  expect(global.fetch).toHaveBeenCalledWith('/api/pipelines/runs/r1/continue',
+    expect.objectContaining({ body: JSON.stringify({ stepIndex: 1, roundsCompleted: 7, extraRounds: 0, phaseGranted: 3 }) }));
+  expect(() => continueRun('r1', { stepIndex: 1, roundsCompleted: 7, extraRounds: 0, phaseGranted: '3' })).toThrow('grant');
+});
+
 it('continueRun sends the pause the owner saw', async () => {
   const run = { id: 'r1', status: 'running' };
   global.fetch = vi.fn(async () => jsonResponse(run));

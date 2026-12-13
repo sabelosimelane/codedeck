@@ -1243,6 +1243,53 @@ describe('PipelineSettings workflows — loops and who decides', () => {
     expect(backend.mutations()).toEqual([]);
   });
 
+  it('sets rounds per phase on a loop, calls its maximum the overall ceiling and says what it means', async () => {
+    await renderSettings({ agents: [codex(), cursor()], workflows: [looping()] });
+    click('Edit workflow Feature');
+    expect(screen.getByLabelText('Node 2 rounds per phase').value).toBe('');
+    expect(screen.queryByText('Overall ceiling, then pause for me')).toBeNull();
+    type('Node 2 rounds per phase', '3');
+    expect(screen.getByText('Overall ceiling, then pause for me')).toBeTruthy();
+    expect(screen.getByText('Each phase may use 3 rounds; the run pauses at 20 rounds in all.')).toBeTruthy();
+    click('Save workflow');
+    await waitFor(() => toast('success', 'Workflow "Feature" saved'));
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3 });
+  });
+
+  it('opens a saved rounds per phase, and drops it when the field is emptied', async () => {
+    const phased = looping();
+    phased.nodes[1] = { ...phased.nodes[1], repeat: { ...phased.nodes[1].repeat, roundsPerPhase: 2 } };
+    await renderSettings({ agents: [codex(), cursor()], workflows: [phased] });
+    click('Edit workflow Feature');
+    expect(screen.getByLabelText('Node 2 rounds per phase').value).toBe('2');
+    expect(lastDirty()).toBe(false);
+    type('Node 2 rounds per phase', '');
+    click('Save workflow');
+    await waitFor(() => toast('success', 'Workflow "Feature" saved'));
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20 });
+  });
+
+  it.each([['0', 'roundsPerPhase'], ['11', 'roundsPerPhase'], ['2.5', 'roundsPerPhase']])('rejects %s rounds per phase on the field, and sends nothing', async (value) => {
+    await renderSettings({ agents: [codex(), cursor()], workflows: [looping()] });
+    click('Edit workflow Feature');
+    type('Node 2 rounds per phase', value);
+    click('Save workflow');
+    expect(screen.getByText('Use a whole number from 1 to 10')).toBeTruthy();
+    expect(screen.getByLabelText('Node 2 rounds per phase').getAttribute('aria-invalid')).toBe('true');
+    expect(backend.mutations()).toEqual([]);
+  });
+
+  it('refuses an overall ceiling below one phase on the ceiling field', async () => {
+    await renderSettings({ agents: [codex(), cursor()], workflows: [looping()] });
+    click('Edit workflow Feature');
+    type('Node 2 rounds per phase', '5');
+    type('Node 2 maximum rounds', '4');
+    click('Save workflow');
+    expect(screen.getByText('Allow at least the 5 rounds of one phase')).toBeTruthy();
+    expect(screen.getByLabelText('Node 2 maximum rounds').getAttribute('aria-invalid')).toBe('true');
+    expect(backend.mutations()).toEqual([]);
+  });
+
   it('turns a loop back into a single pass, dropping its node and rounds', async () => {
     await renderSettings({ agents: [codex(), cursor()], workflows: [looping()] });
     click('Edit workflow Feature');

@@ -90,10 +90,6 @@ export default function TaskScreen({ row, busy, banner = null, onBack, onOpenSes
   // The capped pause the next Continue grants one more round for, if the run is capped.
   const pause = describeLimitPause(run);
   const capped = pause && run.steps.find(step => step.index === pause.stepIndex);
-  const capUnit = pause?.repeatMode === 'until_complete' ? 'pass' : 'round';
-  const usedRounds = pause ? pause.maxRounds + pause.extraRounds : 0;
-  const capUnitWords = usedRounds === 1 ? capUnit : (capUnit === 'pass' ? 'passes' : `${capUnit}s`);
-  const capWords = pause ? `${pause.stepName} paused at its limit: ${usedRounds} ${capUnitWords} used of ${pause.maxRounds} allowed${pause.extraRounds > 0 ? ` + ${pause.extraRounds} granted` : ''}.` : null;
   // The open full note belongs to one pause and its latest note: a direct pause-to-pause
   // refresh (background poll / visibilitychange from round 8 to round 9 without rendering
   // running) must not keep showing the previous pause's full note.
@@ -123,10 +119,10 @@ export default function TaskScreen({ row, busy, banner = null, onBack, onOpenSes
         {phase && <p className="m-task-phase m-mono">{phase}</p>}
         {pause && run.actions?.continue ? (
           <div className="m-task-limit" role="status" aria-label="Paused at its limit">
-            <p className="m-task-phase m-mono">{capWords}</p>
+            <p className="m-task-phase m-mono">{pause.words}</p>
             {capped?.note?.summary && <p className="m-task-phase m-mono">Latest finding: {capped.note.summary}</p>}
             <LimitNote key={`${run.id}:${pause.stepIndex}:${pause.roundsCompleted}:${pause.extraRounds}:${cappedNoteKey}`} runId={run.id} stepIndex={pause.stepIndex} onLoadNotes={onLoadNotes} />
-            <button className="m-primary m-press" disabled={busy} onClick={() => onAction('continue', run.id, { stepIndex: pause.stepIndex, roundsCompleted: pause.roundsCompleted, extraRounds: pause.extraRounds })}>{pause.actionLabel}</button>
+            <button className="m-primary m-press" disabled={busy} onClick={() => onAction('continue', run.id, pause.grant)}>{pause.actionLabel}</button>
             {run.actions?.stop && <button className="m-press" disabled={busy} onClick={() => onAction('stop', run.id)}>Stop with work remaining</button>}
           </div>
         ) : null}

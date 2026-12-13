@@ -509,6 +509,34 @@ describe('TaskView limit recovery', () => {
     }) });
     expect(screen.getByText('Test paused at its limit: 9 rounds used of 8 allowed + 1 granted.')).toBeTruthy();
   });
+  it('names the phase that used its rounds and grants that many more, bound to the phase grants', () => {
+    const phaseBudget = { position: 2, number: 2, title: 'Recovery', startRound: 5, granted: 0, allowance: 3, used: 3 };
+    const { h } = view({ run: paused({
+      steps: [
+        step(0, 'Develop', { status: 'pending', sessionId: 'Demo-2', attempt: 1 }),
+        step(1, 'Review', { status: 'pending', sessionId: 'Demo-3', attempt: 1 }),
+        step(2, 'Test', { status: 'limit_reached', sessionId: 'Demo-4', attempt: 2, iteration: 1, roundsCompleted: 7,
+          repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }, extraRounds: 0,
+          phaseBudgetState: 'applied', phaseBudget, limit: 'phase' }),
+      ],
+    }) });
+    expect(screen.getByText('Test paused: Recovery used its 3 rounds.')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Run 3 more rounds' }));
+    expect(h.onContinue).toHaveBeenCalledWith('run-1', { stepIndex: 2, roundsCompleted: 7, extraRounds: 0, phaseGranted: 0 });
+  });
+  it('names the overall limit of a loop with rounds per phase', () => {
+    view({ run: paused({
+      steps: [
+        step(0, 'Develop', { status: 'pending', sessionId: 'Demo-2', attempt: 1 }),
+        step(1, 'Review', { status: 'pending', sessionId: 'Demo-3', attempt: 1 }),
+        step(2, 'Test', { status: 'limit_reached', sessionId: 'Demo-4', attempt: 2, iteration: 1, roundsCompleted: 39,
+          repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }, extraRounds: 0,
+          phaseBudgetState: 'applied', phaseBudget: null, limit: 'overall' }),
+      ],
+    }) });
+    expect(screen.getByText('Test paused at the overall limit of 40 rounds.')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Run one more round' })).toBeTruthy();
+  });
   it('disables the limit actions while one is in flight so a double click posts once', async () => {
     let release;
     const gate = new Promise(resolve => { release = resolve; });

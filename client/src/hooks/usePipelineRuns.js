@@ -18,6 +18,7 @@ import {
 } from '../utils/pipelinesApi';
 import { parseAnswerPage, parseDecisionPage, parseNotePage, parseReviewPage, parseInputRequest, parseRunAutonomy } from '../utils/pipelineRunRecords';
 import { describeBlockedCleanup } from '../utils/pipelineWorktreeCleanup';
+import { describeContinueToast } from '../utils/pipelineRunStatus';
 
 // What the runs bar shows of a run is checked before the run is shown.
 function checkRun(run, index) {
@@ -236,11 +237,7 @@ export function usePipelineRuns({ projectName, showToast }) {
     [runAction],
   );
   const continueRun = useCallback(
-    (runId, grant) => runAction((run) => {
-      const granted = Array.isArray(run.steps) ? run.steps.find(step => (step.extraRounds ?? 0) > 0) : undefined;
-      const pass = granted?.repeat?.mode === 'until_complete';
-      return `${run.workflowName || 'Workflow'} started one more ${pass ? 'pass' : 'round'}`;
-    }, (id) => apiContinueRun(id, grant), runId),
+    (runId, grant) => runAction((run) => describeContinueToast(run, grant), (id) => apiContinueRun(id, grant), runId),
     [runAction],
   );
   const answerRun = useCallback(
