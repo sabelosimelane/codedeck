@@ -62,7 +62,7 @@ import { canReclaimReleasedTaskRun } from './pipelines/released-task-run.js';
 import { createRunTerminalCloser, createTerminalPlaces } from './pipelines/run-terminals.js';
 import { createRunPlaces } from './pipelines/run-places.js';
 import { setObservedTerminalMuted } from './pipelines/terminal-muting-adapter.js';
-import { createRunProgressReader, readRunProgress } from './pipelines/run-progress.js';
+import { createRunProgressReader, loopProgressCount, readRunProgress } from './pipelines/run-progress.js';
 import { classify as classifyAgentReadiness } from './pipelines/agent-readiness.js';
 import { createPipelinesRouter } from './routes/pipelines.js';
 import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
@@ -1214,11 +1214,7 @@ const pipelineRunEngine = createRunEngine({
     };
   },
   readProgress: readPipelineProgress,
-  readProgressCount: async run => {
-    const progress = await readPipelineProgress(run);
-    return progress?.phaseCount > 0 && ['in_progress', 'all_done'].includes(progress.status)
-      ? { tasksDone: progress.tasksDone, tasksTotal: progress.tasksTotal } : null;
-  },
+  readProgressCount: async run => loopProgressCount(await readPipelineProgress(run)),
   decisionStore: pipelineDecisionStore,
   answerStore: pipelineAnswerStore,
   noteStore: pipelineNoteStore,

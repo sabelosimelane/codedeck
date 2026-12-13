@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePhaseProgress, createRunProgressReader, resolveRunProgressFile, readRunProgress, isProgressFileInWorktree, createCachedProgressReader, parseSuiteLines, inspectClosingEvidence } from '../pipelines/run-progress.js';
+import { parsePhaseProgress, createRunProgressReader, resolveRunProgressFile, readRunProgress, isProgressFileInWorktree, createCachedProgressReader, parseSuiteLines, inspectClosingEvidence, loopProgressCount } from '../pipelines/run-progress.js';
 
 describe('isProgressFileInWorktree preconditions', () => {
   it.each([undefined, '', 'relative', 7])('rejects worktreePath %s', async worktreePath => {
@@ -277,5 +277,25 @@ describe('inspectClosingEvidence', () => {
   });
   it('skips the plan gate for a workflow without a required plan', () => {
     expect(close({ progress: null }).ok).toBe(true);
+  });
+});
+
+describe('loopProgressCount', () => {
+  const read = (over = {}) => ({ file: 'plan.md', status: 'in_progress', phaseCount: 3, tasksDone: 4, tasksTotal: 9,
+    phase: { number: 2, position: 2, title: 'Build', tasksDone: 1, tasksTotal: 3 }, ...over });
+
+  it('gives the totals and the current phase of a phased plan in progress', () => {
+    expect(loopProgressCount(read())).toEqual({ tasksDone: 4, tasksTotal: 9, phase: { position: 2, number: 2, title: 'Build' } });
+  });
+
+  it('names no phase once every task is ticked', () => {
+    expect(loopProgressCount(read({ status: 'all_done', phase: null, tasksDone: 9 }))).toEqual({ tasksDone: 9, tasksTotal: 9, phase: null });
+  });
+
+  it('is null for a plan that is missing, unreadable or has no phases', () => {
+    expect(loopProgressCount(null)).toBeNull();
+    expect(loopProgressCount(read({ status: 'unreadable', phaseCount: null, phase: null, tasksDone: null, tasksTotal: null }))).toBeNull();
+    expect(loopProgressCount(read({ status: 'missing', phaseCount: null, phase: null }))).toBeNull();
+    expect(loopProgressCount(read({ phaseCount: 0 }))).toBeNull();
   });
 });

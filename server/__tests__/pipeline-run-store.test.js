@@ -931,4 +931,61 @@ describe('pipeline run store — owner-granted extra rounds', () => {
     expect(createRunStore(db).get(created.id).steps.map(s => s.extraRounds)).toEqual([0, 0]);
     expect(JSON.parse(db.prepare('SELECT steps FROM pipeline_runs WHERE id = ?').get(created.id).steps)[1].extraRounds).toBe(0);
   });
+
+  const phasedRun = () => {
+    const run = loopingRun();
+    run.definition.steps[1] = { ...run.definition.steps[1], repeat: { mode: 'loop_back', toStepIndex: 0, max: 6, roundsPerPhase: 3 } };
+    return run;
+  };
+  const budget = (over = {}) => ({ position: 2, number: 2, title: 'Build', startRound: 1, granted: 3, ...over });
+
+  it('keeps rounds per phase in a run definition and rejects it outside 1-10', () => {
+    const { store } = setup();
+    expect(store.create(phasedRun()).definition.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 6, roundsPerPhase: 3 });
+    const bad = phasedRun();
+    bad.definition.steps[1].repeat.roundsPerPhase = 11;
+    expect(() => store.create(bad)).toThrow('definition.steps[1].repeat.roundsPerPhase');
+    const until = loopingRun();
+    until.definition.steps[1] = { ...until.definition.steps[1], repeat: { mode: 'until_complete', max: 2, roundsPerPhase: 3 } };
+    expect(() => store.create(until)).toThrow('definition.steps[1].repeat.roundsPerPhase');
+  });
+
+  it('stores no phase budget or limit by default, and keeps them once set', () => {
+    const { store } = setup();
+    const created = store.create(phasedRun());
+    expect(created.steps.map(s => [s.phaseBudget, s.limit])).toEqual([[null, null], [null, null]]);
+    const set = store.update(created.id, { steps: created.steps.map((s, index) => (index === 1 ? { ...s, phaseBudget: budget(), limit: 'phase' } : s)) });
+    expect(set.steps[1]).toMatchObject({ phaseBudget: budget(), limit: 'phase' });
+  });
+
+  it.each([
+    [{ phaseBudget: budget({ granted: -1 }) }, 'steps[1].phaseBudget.granted'],
+    [{ phaseBudget: budget({ title: 5 }) }, 'steps[1].phaseBudget.title'],
+    [{ phaseBudget: 'phase 2' }, 'steps[1].phaseBudget'],
+    [{ phaseBudget: undefined }, 'steps[1].phaseBudget'],
+    [{ limit: 'round' }, 'steps[1].limit'],
+    [{ limit: undefined }, 'steps[1].limit'],
+    [{ limit: 'phase', phaseBudget: null }, 'steps[1].limit'],
+  ])('rejects a malformed phase field %o', (fields, named) => {
+    const { store } = setup();
+    const run = phasedRun();
+    run.steps[1] = { ...step(), phaseBudget: budget(), limit: null, ...fields };
+    expect(() => store.create(run)).toThrow(named);
+  });
+
+  it('rejects a phase budget on a step without rounds per phase', () => {
+    const { store } = setup();
+    const run = loopingRun();
+    run.steps[1] = { ...step(), phaseBudget: budget(), limit: null };
+    expect(() => store.create(run)).toThrow('steps[1].phaseBudget');
+  });
+
+  it('upgrades runs stored before phase budgets to none, and no limit', () => {
+    const { db, store } = setup();
+    const created = store.create(phasedRun());
+    const strip = ({ phaseBudget: _budget, limit: _limit, ...rest }) => rest;
+    db.prepare('UPDATE pipeline_runs SET steps = ? WHERE id = ?').run(JSON.stringify(created.steps.map(strip)), created.id);
+    expect(createRunStore(db).get(created.id).steps.map(s => [s.phaseBudget, s.limit])).toEqual([[null, null], [null, null]]);
+    expect(JSON.parse(db.prepare('SELECT steps FROM pipeline_runs WHERE id = ?').get(created.id).steps)[1]).toMatchObject({ phaseBudget: null, limit: null });
+  });
 });

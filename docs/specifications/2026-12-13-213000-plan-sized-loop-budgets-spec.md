@@ -1,6 +1,6 @@
 # Plan-Sized Loop Budgets — Feature Specification
 
-**Version:** 1.0
+**Version:** 1.1
 **Date:** 2026-12-13
 **Status:** Draft
 
@@ -29,14 +29,14 @@ Three causes, all in the engine (`server/pipelines/run-engine.js` around line 12
    `plan.md`, and a task is ticked only when it holds. A task that needs two repair rounds therefore
    trips `NO_PROGRESS_ROUNDS = 2`, even though the work is converging.
 
-Rounds track the size of the plan: in the longest run, 13 rounds ticked 7 tasks, about two rounds
-per task. This feature sizes each phase's round budget from its tasks, so a pause means **this phase
-is not converging** rather than "the number typed into the workflow ran out". A Continue grants a
-budget the owner can step away from, not a single round.
+Rounds track phases, not tasks (section 4.1): Develop builds a whole phase per round, so most
+phases take one round whatever their size. This feature gives each phase its own round budget, so a
+pause means **this phase is not converging** rather than "the number typed into the workflow ran
+out". A Continue grants a budget the owner can step away from, not a single round.
 
 ### 1.1 In scope
 
-- An optional `roundsPerTask` on a loop-back repeat. It turns on a per-phase budget.
+- An optional `roundsPerPhase` on a loop-back repeat. It turns on a per-phase budget.
 - The engine applying that budget, persisting it, and stopping at it with its own reason.
 - Continue at a phase pause granting a phase-sized batch of rounds.
 - The repeated-findings guard running on every round, granted ones included. The tick guard is
@@ -71,10 +71,10 @@ budget the owner can step away from, not a single round.
 
 | Field | Type | Rule |
 |---|---|---|
-| `roundsPerTask` | integer or absent | 1–10. Allowed only when `mode` is `loop_back`. When present, `max` is the **overall ceiling** and must be at least `roundsPerTask + 1`. |
+| `roundsPerPhase` | integer or absent | 1–10. Allowed only when `mode` is `loop_back`. When present, `max` is the **overall ceiling** and must be at least `roundsPerPhase`. |
 
-`REPEAT_FIELDS.loop_back` and `REPEAT_KNOWN` add `roundsPerTask`. Each violation is reported on its
-own field (`steps[i].repeat.roundsPerTask`). A definition without the field validates and behaves
+`REPEAT_FIELDS.loop_back` and `REPEAT_KNOWN` add `roundsPerPhase`. Each violation is reported on its
+own field (`steps[i].repeat.roundsPerPhase`). A definition without the field validates and behaves
 exactly as today.
 
 ### 3.2 Step progress (`server/pipelines/run-store.js`)
@@ -83,11 +83,11 @@ A closing step's persisted progress gains:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `phaseBudget` | `null` or object | `null` until a phase budget applies, and always for a step without `roundsPerTask` |
+| `phaseBudget` | `null` or object | `null` until a phase budget applies, and always for a step without `roundsPerPhase` |
 | `phaseBudget.position` | integer ≥ 1 | the current phase's position in the plan |
 | `phaseBudget.number` | integer ≥ 0 | its `## Phase N` number |
 | `phaseBudget.title` | string ≤ 120 | its title (`''` allowed); `'Final checks'` for the final stretch, with position 0 and number 0 |
-| `phaseBudget.startRound` | integer ≥ 0 | `roundsCompleted` when this phase became current |
+| `phaseBudget.startRound` | integer ≥ 0 | The rounds completed before this phase's first round |
 | `phaseBudget.granted` | integer 0–100 | rounds the owner granted to this phase with Continue |
 | `limit` | `null`, `'phase'` or `'overall'` | which limit the step stopped at; cleared when it runs again |
 
@@ -101,21 +101,19 @@ adds both fields. The back-fill for runs stored before this change (lines 681–
 
 ### 4.1 Phase budget
 
-For a closing step with `roundsPerTask = k`, when the progress source is readable and has phases:
+For a closing step with `roundsPerPhase = r`, when the progress source is readable and has phases:
 
 ```
-phase allowance  = k × (tasks in the current phase, ticked or not) + 1 + phaseBudget.granted
-final allowance  = k + 1 + phaseBudget.granted          (Final checks)
+phase allowance  = r + phaseBudget.granted      (each phase, and Final checks, alike)
 rounds used      = roundsCompleted − phaseBudget.startRound
 ```
 
-The task count is read again at every decision, so tasks added to the phase raise its allowance.
-
-**Back-test on the longest run, with k = 2.** Phase 1 has 4 tasks, so 9 rounds are allowed and 8
-were used. Phase 2 has 3 tasks, so 7 are allowed and 5 were used. Neither pauses, where the run
-actually paused 6 times. Phase 4 of that run (6 tasks) would have 13 rounds. Phase 1's task of the
-todo repeats this back-test on every loop run in the database whose plan is still on disk, before
-`k = 2` is fixed for the templates.
+**Back-test (19 loop runs whose plan was still on disk, 13 Dec 2026).** Rounds used track the number
+of phases, not tasks: 9 phases of 65 tasks took 10 rounds, 12 phases of 36 tasks took 13, and most
+runs used about one round per phase. A per-task budget (`k × tasks + 1`, as version 1.0 of this
+spec proposed) gave budgets of 27–164 rounds at k = 2 and 15–87 at k = 1 against 0–13 used, so it
+would almost never pause. A flat `r = 3` per phase covers every run except one run's phase that took
+8 rounds, which is the kind of phase this pause is meant to show. The owner chose the flat budget.
 
 ### 4.2 The decision on CONTINUE
 
@@ -126,8 +124,10 @@ When the closing step reports CONTINUE, the engine does the following, in this o
    unchanged source stop the run with `no_progress`, as today.
 2. **Read the progress source and settle the phase.** If the current phase's
    `(position, number, title)` differs from `phaseBudget`'s, or `phaseBudget` is `null`, a new
-   phase starts: `startRound = roundsCompleted` and `granted = 0`. With every task ticked, the phase
-   is Final checks.
+   phase starts with `granted = 0`. The first budget a loop settles counts the closing round
+   (`startRound = roundsCompleted`). A changed phase starts after it (`startRound =
+   roundsCompleted + 1`), because the closing round finished the earlier phase. With every task
+   ticked, the phase is Final checks.
 3. **Overall ceiling.** If `roundsCompleted + 1 ≥ max + extraRounds`, the step stops with
    `limit_reached` and `limit: 'overall'`.
 4. **Phase budget.** If `rounds used + 1 > phase allowance`, the step stops with `limit_reached` and
@@ -148,9 +148,8 @@ integer 0–100: the grants already taken for the current phase). A mismatch is 
 `extraRounds` is today. The validator at `shared/pipeline-definitions.mjs:644–659` reports each bad
 field on its own, as an RFC 9457 problem with `traceId`.
 
-- At a `'phase'` limit, Continue adds `k × (unticked tasks in the current phase) + 1` to
-  `phaseBudget.granted`, read when the owner continues. In Final checks it adds `k + 1`. The button
-  says how many: **Run 5 more rounds**.
+- At a `'phase'` limit, Continue adds `r` to `phaseBudget.granted`. The button says how many:
+  **Run 3 more rounds**.
 - At an `'overall'` limit, Continue grants one round, as today. The button reads **Run one more
   round**.
 - `run-machine.js:267–325` applies the grant to the field that matches the step's `limit`, and
@@ -159,7 +158,7 @@ field on its own, as an RFC 9457 problem with `traceId`.
 ### 4.4 No readable phased plan (a stated rule, not a fallback)
 
 If the progress source is missing or unreadable, or has no `## Phase` sections, a step with
-`roundsPerTask` behaves as a step without it for that decision: `max + extraRounds` alone, with the
+`roundsPerPhase` behaves as a step without it for that decision: `max + extraRounds` alone, with the
 tick guard on, exactly as today. `phaseBudget` keeps its last value and is not used. The read
 failure is logged once per run, as `progressWarnings` already does. The task view says why the
 phase budget is not applied (4.5). If the plan becomes readable later, the next decision starts a
@@ -167,9 +166,9 @@ phase as in 4.2 step 2.
 
 ### 4.5 Task view and phone
 
-- **The run view (`server/pipelines/run-view.js`)** adds `roundsPerTask`, `phaseBudget` (with
+- **The run view (`server/pipelines/run-view.js`)** adds `roundsPerPhase`, `phaseBudget` (with
   `allowance` and `used` computed), `limit`, and `phaseBudgetState`. The state is one of `applied`,
-  `off` (no `roundsPerTask`), `no_plan` or `unreadable`.
+  `off` (no `roundsPerPhase`), `no_plan` or `unreadable`.
 - **The step rail (`describeStepProgress`)** reads `round 2 of 7 in Phase 2 · 10 of 40 overall`
   while a phase budget applies, and today's `round 4 of 8` otherwise.
 - **The limit pause** explains which limit was reached: "Phase 2 used its 7 rounds (3 tasks, 2 per
@@ -180,39 +179,38 @@ phase as in 4.2 step 2.
 
 ### 4.6 Workflow editor
 
-A loop-back step in the builder and in the Settings form gains **Rounds per task (optional)**,
+A loop-back step in the builder and in the Settings form gains **Rounds per phase (optional)**,
 1–10. While it is set, the existing **Maximum rounds** field is labelled **Overall ceiling**. The
-preview text says: "Each phase may use 2 rounds per task, plus one; the run pauses at 40 rounds in
+preview text says: "Each phase may use 3 rounds; the run pauses at 40 rounds in
 all."
 
 ### 4.7 Templates and saved workflows
 
 - **Built-in templates.** The Develop/Test loops of Bug fix, Feature build, Feature from
-  requirements and Feature Build from Spec become `loop(40)` with `roundsPerTask: 2`. Quick change
+  requirements and Feature Build from Spec become `loop(40)` with `roundsPerPhase: 3`. Quick change
   and Troubleshoot keep `loop(3)`.
 - **Saved workflows.** A saved workflow whose loop step still has the built-in's old repeat
-  (`loop_back` to `Develop`, `max: 8`, no `roundsPerTask`) and whose step prompts match the built-in
+  (`loop_back` to `Develop`, `max: 8`, no `roundsPerPhase`) and whose step prompts match the built-in
   is updated once at the next start. This is the same rule the Bug fix prompt migration uses, and
   it is recorded so that it runs once per database. A workflow the owner edited is left as it is.
 - **Runs already started** keep the definition snapshot they started with. A run without
-  `roundsPerTask` behaves exactly as today, including the one-round Continue.
+  `roundsPerPhase` behaves exactly as today, including the one-round Continue.
 
 ## 5. Acceptance
 
-1. A definition with `roundsPerTask` on a non-loop step, outside 1–10, or with `max <
-   roundsPerTask + 1` is refused on that field. Definitions without it are unchanged.
-2. With `k = 2` and a phase of 3 tasks, the 7th round's CONTINUE pauses with `limit: 'phase'`
-   instead of starting an 8th, no round pauses earlier, and a new phase resets the count.
-3. Continue at a phase limit with 2 unticked tasks grants 5 rounds: the next 5 rounds run, and
-   the 5th one's CONTINUE pauses again. A stale `phaseGranted` is refused with 409.
+1. A definition with `roundsPerPhase` on a non-loop step, outside 1–10, or with `max <
+   roundsPerPhase` is refused on that field. Definitions without it are unchanged.
+2. With `r = 3`, a phase's 3rd round's CONTINUE pauses with `limit: 'phase'` instead of
+   starting a 4th, no round pauses earlier, and a new phase resets the count.
+3. Continue at a phase limit grants 3 rounds: the next 3 rounds run, and the 3rd one's CONTINUE
+   pauses again. A stale `phaseGranted` is refused with 409.
 4. Identical REPAIR findings on an unchanged source stop the run in a granted round.
 5. Two repair rounds without a new tick do not stop a run whose phase budget applies. They do stop a
-   run without `roundsPerTask`, as today.
+   run without `roundsPerPhase`, as today.
 6. A missing, unreadable or phaseless plan behaves exactly as today, and the view says which.
 7. After a backend restart, an interrupted run resumes with the same `phaseBudget`.
 8. Hydrating a stored run with a malformed `phaseBudget` field throws naming the run and the field.
-9. The back-test of 4.1 over the database's loop runs is recorded in the todo, and `k` is set from
-   it.
+9. The back-test of 4.1 is recorded in the todo, and the templates use `r = 3`.
 
 ## 6. Touchpoints
 

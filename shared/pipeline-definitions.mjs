@@ -261,9 +261,9 @@ export function validateAgentBody(body, { revisionRequired = false } = {}) {
 const REPEAT_FIELDS = {
   once: ['mode'],
   until_complete: ['mode', 'max'],
-  loop_back: ['mode', 'to', 'max'],
+  loop_back: ['mode', 'to', 'max', 'roundsPerPhase'],
 };
-const REPEAT_KNOWN = ['mode', 'to', 'max'];
+const REPEAT_KNOWN = ['mode', 'to', 'max', 'roundsPerPhase'];
 
 function validateRepeat(errors, prefix, repeat) {
   if (!isPlainObject(repeat)) {
@@ -284,6 +284,68 @@ function validateRepeat(errors, prefix, repeat) {
   if (allowed.includes('max') && (!Number.isInteger(repeat.max) || repeat.max < 1 || repeat.max > 100)) {
     add(errors, `${prefix}.repeat.max`, 'Use a whole number from 1 to 100');
   }
+  if (!Object.hasOwn(repeat, 'roundsPerPhase') || !allowed.includes('roundsPerPhase')) return;
+  if (!isRoundsPerPhase(repeat.roundsPerPhase)) {
+    add(errors, `${prefix}.repeat.roundsPerPhase`, 'Use a whole number from 1 to 10');
+  } else if (Number.isInteger(repeat.max) && repeat.max < repeat.roundsPerPhase) {
+    add(errors, `${prefix}.repeat.max`, `Allow at least the ${repeat.roundsPerPhase} rounds of one phase`);
+  }
+}
+
+export const MAX_ROUNDS_PER_PHASE = 10;
+export const isRoundsPerPhase = value => Number.isInteger(value) && value >= 1 && value <= MAX_ROUNDS_PER_PHASE;
+/** A loop repeat's rounds per phase as a spread: `{ roundsPerPhase }` when it has one, else `{}`. */
+export const roundsPerPhaseOf = repeat => (Object.hasOwn(repeat, 'roundsPerPhase') ? { roundsPerPhase: repeat.roundsPerPhase } : {});
+
+const PHASE_BUDGET_FIELDS = ['position', 'number', 'title', 'startRound', 'granted'];
+const FINAL_CHECKS = Object.freeze({ position: 0, number: 0, title: 'Final checks' });
+const wholeAtLeast = (value, min) => Number.isSafeInteger(value) && value >= min;
+
+/**
+ * The path of the field of a loop step's persisted phase budget that breaks its invariants
+ * (`phaseBudget.title`, or `phaseBudget` for a value that is not an object), or null when it
+ * is null or whole.
+ */
+export function phaseBudgetProblem(value) {
+  if (value === null) return null;
+  if (!isPlainObject(value)) return 'phaseBudget';
+  const unknown = Object.keys(value).find(key => !PHASE_BUDGET_FIELDS.includes(key));
+  if (unknown !== undefined) return `phaseBudget.${unknown}`;
+  // Final checks is position 0 and number 0; a phase of the plan is position 1 or later.
+  if (!wholeAtLeast(value.position, 0)) return 'phaseBudget.position';
+  if (!wholeAtLeast(value.number, 0)) return 'phaseBudget.number';
+  if (typeof value.title !== 'string' || value.title.length > 120) return 'phaseBudget.title';
+  if (!wholeAtLeast(value.startRound, 0)) return 'phaseBudget.startRound';
+  if (!wholeAtLeast(value.granted, 0) || value.granted > 100) return 'phaseBudget.granted';
+  return null;
+}
+
+/**
+ * The budget for the phase a loop is in, read as the round after `roundsCompleted` rounds closes.
+ * `phase` is the plan's current phase ({ position, number, title }), or null once every task is
+ * ticked (Final checks). The same phase keeps its budget and grants. When the phase changed, the
+ * closing round finished the earlier phase, so the new budget starts with the next round; the
+ * first budget a loop settles includes the closing round.
+ */
+export function settlePhaseBudget(held, phase, roundsCompleted) {
+  const current = phase === null ? FINAL_CHECKS : phase;
+  if (held && held.position === current.position && held.number === current.number && held.title === current.title) return held;
+  return { position: current.position, number: current.number, title: current.title,
+    startRound: held ? roundsCompleted + 1 : roundsCompleted, granted: 0 };
+}
+
+/**
+ * Which limit the round of a loop's closing step that is ending now reaches: 'overall' (the
+ * step's max with the rounds granted at it), 'phase' (the current phase's rounds with the rounds
+ * granted to it, when the step has rounds per phase and a settled budget), or null when another
+ * round may run. The overall ceiling is checked first.
+ */
+export function loopLimitReached(repeat, step) {
+  const rounds = step.roundsCompleted + 1;
+  if (rounds >= repeat.max + (step.extraRounds ?? 0)) return 'overall';
+  const budget = step.phaseBudget ?? null;
+  if (!isRoundsPerPhase(repeat.roundsPerPhase) || budget === null) return null;
+  return rounds - budget.startRound >= repeat.roundsPerPhase + budget.granted ? 'phase' : null;
 }
 
 const nodeNameKey = node => (isPlainObject(node) && typeof node.name === 'string' ? node.name.trim().toLowerCase() : '');
@@ -506,7 +568,7 @@ export function liveAgentChangeTiming(status, definitions, progress, current, in
     && candidate.repeat.mode === 'loop_back'
     && candidate.repeat.toStepIndex <= index
     && ((status === 'limit_paused' && candidateIndex === current)
-      || progress[candidateIndex].roundsCompleted + 1 < candidate.repeat.max + (progress[candidateIndex].extraRounds ?? 0)));
+      || loopLimitReached(candidate.repeat, progress[candidateIndex]) === null));
   return canRevisit ? 'round' : null;
 }
 
@@ -641,8 +703,8 @@ export function validateRunApproveBody(body) {
 export function validateRunContinueBody(body) {
   const errors = [];
   if (body === undefined) return errors;
-  if (!rejectUnknown(errors, body, ['stepIndex', 'roundsCompleted', 'extraRounds'])) return errors;
-  const { stepIndex, roundsCompleted, extraRounds } = body;
+  if (!rejectUnknown(errors, body, ['stepIndex', 'roundsCompleted', 'extraRounds', 'phaseGranted'])) return errors;
+  const { stepIndex, roundsCompleted, extraRounds, phaseGranted } = body;
   if (stepIndex !== undefined && (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex > 32)) {
     add(errors, 'stepIndex', 'Use the index of the paused step, 0–32');
   }
@@ -657,6 +719,12 @@ export function validateRunContinueBody(body) {
     add(errors, 'extraRounds', 'Use the grants already taken at the paused step, 0–100');
   } else if (extraRounds !== undefined && stepIndex === undefined) {
     add(errors, 'extraRounds', 'Send the grants taken with the paused step and its completed rounds');
+  }
+  // Rounds already granted to a phase tell two phase pauses of the same step and rounds apart.
+  if (phaseGranted !== undefined && (!Number.isInteger(phaseGranted) || phaseGranted < 0 || phaseGranted > 100)) {
+    add(errors, 'phaseGranted', 'Use the rounds already granted to the paused phase, 0–100');
+  } else if (phaseGranted !== undefined && stepIndex === undefined) {
+    add(errors, 'phaseGranted', 'Send the phase grants with the paused step and its completed rounds');
   }
   return errors;
 }

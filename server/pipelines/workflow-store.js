@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { validateWorkflowBody, isProgressFileTemplate, isUuid, loopTargetIndex, WORKFLOW_KINDS, DESCRIPTION_MAX } from '../../shared/pipeline-definitions.mjs';
+import { validateWorkflowBody, isProgressFileTemplate, isUuid, loopTargetIndex, WORKFLOW_KINDS, DESCRIPTION_MAX, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { WORKFLOW_TEMPLATES, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS } from '../../shared/workflow-templates.mjs';
 import { canonicalDefinition } from '../../shared/workflow-changes.mjs';
 import { isUuidV4 } from '../../shared/workflow-package.mjs';
@@ -198,7 +198,7 @@ function normalizeRepeat(nodes, index) {
   if (repeat.mode === 'once') return { mode: 'once' };
   if (repeat.mode === 'until_complete') return { mode: 'until_complete', max: repeat.max };
   // A loop is stored under the name of the node it returns to, as that node is stored.
-  return { mode: 'loop_back', to: nodes[loopTargetIndex(nodes, index)].name.trim(), max: repeat.max };
+  return { mode: 'loop_back', to: nodes[loopTargetIndex(nodes, index)].name.trim(), max: repeat.max, ...roundsPerPhaseOf(repeat) };
 }
 
 /**

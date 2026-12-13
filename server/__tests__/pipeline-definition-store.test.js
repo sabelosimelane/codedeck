@@ -361,6 +361,17 @@ describe('pipeline workflow store', () => {
     expect(workflows.get(created.id).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20 });
   });
 
+  it('keeps a loop\'s rounds per phase', () => {
+    const { agents, workflows } = setup();
+    const agent = agents.create(validAgent);
+    const created = workflows.create({
+      name: 'Feature',
+      agentsDecide: false,
+      nodes: [node(agent.id), { ...node(agent.id), name: 'Test', repeat: { mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3 } }],
+    });
+    expect(workflows.get(created.id).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3 });
+  });
+
   it('adds the column to a database created before it; those workflows left decisions to the owner', () => {
     const db = new Database(':memory:');
     databases.push(db);

@@ -2,6 +2,7 @@
  * Pure reducer for pipeline run / step statuses (Spec §5) and owner-action
  * flags (Spec §8.8).
  */
+import { phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
 
 const STOPPABLE = new Set(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted']);
 const RESUMABLE = new Set(['interrupted', 'stopped', 'error']);
@@ -199,6 +200,8 @@ function applyLoopBack(run, event) {
   if (!Number.isInteger(toStepIndex) || toStepIndex < 0 || toStepIndex >= run.currentStepIndex) {
     throw new Error('loop_back event: toStepIndex must be the index of an earlier step');
   }
+  if (Object.hasOwn(event, 'phaseBudget')) step.phaseBudget = checkedPhaseBudget(event);
+  step.limit = null;
   step.roundsCompleted += 1;
   addWorkedTime(step, event.at);
   for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) {
@@ -212,10 +215,23 @@ function applyLoopBack(run, event) {
   return run;
 }
 
+function checkedPhaseBudget(event) {
+  const problem = phaseBudgetProblem(event.phaseBudget);
+  if (problem !== null) throw new Error(`${event.type} event: ${problem} is invalid`);
+  return event.phaseBudget === null ? null : { ...event.phaseBudget };
+}
+
 function applyLimitReached(run, event) {
   if (run.status !== 'running') illegal(run.status, event.type);
   const step = currentStep(run);
   if (step.status !== 'running') illegal(`step:${step.status}`, event.type);
+  const loops = run.definition?.steps[run.currentStepIndex]?.repeat?.mode === 'loop_back';
+  if ((loops || Object.hasOwn(event, 'limit')) && !['phase', 'overall'].includes(event.limit)) {
+    throw new Error('limit_reached event: limit must be phase or overall');
+  }
+  if (Object.hasOwn(event, 'phaseBudget')) step.phaseBudget = checkedPhaseBudget(event);
+  step.limit = event.limit ?? null;
+  if (step.limit === 'phase' && !step.phaseBudget) throw new Error('limit_reached event: a phase limit needs a phase budget');
   addWorkedTime(step, event.at);
   step.status = 'limit_reached';
   finishStep(step, event.at);
@@ -259,16 +275,25 @@ function applyStop(run, event) {
   return run;
 }
 
+/**
+ * Whether a Continue grant names the pause on screen: its step and completed rounds, the grants
+ * already taken there (which tell two pauses of an until_complete step apart) and, at a phase
+ * limit, the rounds already granted to the phase, which such a grant must name.
+ */
+export function grantNamesPause(grant, run) {
+  const step = run.steps[run.currentStepIndex];
+  const extraMatches = grant?.extraRounds === undefined || grant.extraRounds === (step.extraRounds ?? 0);
+  const phaseMatches = step.limit === 'phase'
+    ? grant?.phaseGranted === step.phaseBudget.granted
+    : grant?.phaseGranted === undefined || grant.phaseGranted === (step.phaseBudget?.granted ?? 0);
+  return Number.isInteger(grant?.stepIndex) && Number.isInteger(grant?.roundsCompleted) && extraMatches && phaseMatches
+    && grant.stepIndex === run.currentStepIndex && grant.roundsCompleted === step.roundsCompleted;
+}
+
 function checkGrant(run, event) {
   const { grant } = event;
   if (grant === undefined) return;
-  const step = currentStep(run);
-  // Rounds alone do not tell two pauses of an until_complete step apart; grants taken do.
-  const extraMatches = grant?.extraRounds === undefined || grant.extraRounds === (step.extraRounds ?? 0);
-  if (!Number.isInteger(grant?.stepIndex) || !Number.isInteger(grant?.roundsCompleted) || !extraMatches
-    || grant.stepIndex !== run.currentStepIndex || grant.roundsCompleted !== step.roundsCompleted) {
-    throw new Error('continue event: the grant names a pause that is no longer current');
-  }
+  if (!grantNamesPause(grant, run)) throw new Error('continue event: the grant names a pause that is no longer current');
 }
 
 /**
@@ -283,8 +308,12 @@ function applyContinue(run, event) {
   const step = currentStep(run);
   if (step.status !== 'limit_reached') illegal(`step:${step.status}`, event.type);
   checkGrant(run, event);
-  const extraRounds = (step.extraRounds ?? 0) + 1;
   const repeat = run.definition?.steps[run.currentStepIndex]?.repeat;
+  // At a phase limit the phase gets its rounds again; at any other limit the step gets one more.
+  const phaseGrant = step.limit === 'phase';
+  if (phaseGrant && !Number.isInteger(repeat?.roundsPerPhase)) throw new Error('continue event: a phase limit needs rounds per phase');
+  const extraRounds = (step.extraRounds ?? 0) + (phaseGrant ? 0 : 1);
+  const phaseBudget = phaseGrant ? { ...step.phaseBudget, granted: step.phaseBudget.granted + repeat.roundsPerPhase } : (step.phaseBudget ?? null);
   // At a pass limit the step has run every pass it was allowed; the granted attempt starts after them.
   const passesRun = repeat?.mode === 'until_complete' ? repeat.max + (step.extraRounds ?? 0) : 0;
   if (applyQueuedAgent(run, run.currentStepIndex)) {
@@ -297,6 +326,10 @@ function applyContinue(run, event) {
     if (repeat?.mode === 'loop_back') next.roundsCompleted += 1;
     next.iteration = passesRun;
     next.extraRounds = extraRounds;
+    if (repeat?.mode === 'loop_back') {
+      next.phaseBudget = phaseBudget;
+      next.limit = null;
+    }
     next.startedAt = event.at;
     next.finishedAt = null;
     return run;
@@ -307,8 +340,10 @@ function applyContinue(run, event) {
       throw new Error('continue event: a loop grants its configured target only');
     }
     step.extraRounds = extraRounds;
+    step.phaseBudget = phaseBudget;
+    step.limit = null;
     // The capped round ended with work left, like a loop-back: count it, so the raised
-    // cap allows exactly one more round.
+    // cap allows exactly one more round (or, at a phase limit, the phase's rounds again).
     step.roundsCompleted += 1;
     for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) {
       const looped = run.steps[index];

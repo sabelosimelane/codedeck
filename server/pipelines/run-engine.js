@@ -11,7 +11,7 @@ import { WORKFLOW_TEMPLATES, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PRO
  * Status transitions go through run-machine.applyEvent — never inside notify.
  */
 
-import { applyEvent, computeActions, progressForAgent } from './run-machine.js';
+import { applyEvent, computeActions, grantNamesPause, progressForAgent } from './run-machine.js';
 import { findPassSignal } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
@@ -19,7 +19,7 @@ import { buildStepGuidance } from './step-guidance.js';
 import { planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
-import { ACCEPT_RECOMMENDATIONS_ANSWER, liveAgentChangeTiming, NO_PROGRESS_ROUNDS, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
+import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 
 // A run keeps the definition it started with, so a run begun before Bug fix was phased still verifies.
@@ -91,16 +91,18 @@ const ACTIVE_RUN_STATUSES = new Set(['pending', 'running', 'needs_input', 'limit
  */
 function checkGrantMatches(run, grant) {
   if (grant === undefined) return;
-  const paused = run.steps[run.currentStepIndex];
-  // Rounds alone do not tell two pauses of an until_complete step apart; grants taken do.
-  const extraMatches = grant?.extraRounds === undefined || grant.extraRounds === (paused.extraRounds ?? 0);
-  if (!Number.isInteger(grant?.stepIndex) || !Number.isInteger(grant?.roundsCompleted) || !extraMatches
-    || grant.stepIndex !== run.currentStepIndex || grant.roundsCompleted !== paused.roundsCompleted) {
+  if (!grantNamesPause(grant, run)) {
     const err = new Error('That pause is no longer current. Review the run before trying again.');
     err.code = 'ACTION_REFUSED';
     throw err;
   }
 }
+/** A plan's current phase as the progress reader names it, or null once every task is ticked. */
+function isLoopPhase(phase) {
+  return phase === null || (typeof phase === 'object' && Number.isSafeInteger(phase.position) && phase.position >= 1
+    && Number.isSafeInteger(phase.number) && phase.number >= 0 && typeof phase.title === 'string' && phase.title.length <= 120);
+}
+
 /** A grant raises the step's allowance by one round or pass, which may not pass one hundred. */
 function checkGrantRoom(run) {
   const repeat = run.definition.steps[run.currentStepIndex]?.repeat;
@@ -110,7 +112,12 @@ function checkGrantRoom(run) {
     err.code = 'ACTION_REFUSED';
     throw err;
   }
-  if (repeat?.mode === 'loop_back' && (paused.extraRounds ?? 0) + 1 > 100) {
+  if (repeat?.mode === 'loop_back' && paused.limit === 'phase' && paused.phaseBudget.granted + repeat.roundsPerPhase > 100) {
+    const err = new Error('This phase has run the most extra rounds a workflow step may run (100). Stop the run instead.');
+    err.code = 'ACTION_REFUSED';
+    throw err;
+  }
+  if (repeat?.mode === 'loop_back' && paused.limit !== 'phase' && (paused.extraRounds ?? 0) + 1 > 100) {
     const err = new Error('This step has run the most extra rounds a workflow step may run (100). Stop the run instead.');
     err.code = 'ACTION_REFUSED';
     throw err;
@@ -488,6 +495,31 @@ export function createRunEngine({
     const handle = getHandle(runId);
     handle.transitions = handle.transitions.then(task, task);
     return handle.transitions;
+  }
+
+  /**
+   * The loop's progress source as the progress-count reader gives it: task totals and, when
+   * `needPhase`, the current phase ({ position, number, title }, or null once all is ticked).
+   * A read that fails or breaks that shape is warned once per run and counts as unreadable.
+   */
+  async function readLoopProgress(runId, current, needPhase) {
+    try {
+      const progress = await readProgressCount(current);
+      if (progress !== null && (!Number.isSafeInteger(progress?.tasksDone) || progress.tasksDone < 0
+        || !Number.isSafeInteger(progress?.tasksTotal) || progress.tasksTotal < 0 || progress.tasksDone > progress.tasksTotal)) {
+        throw new TypeError('readProgressCount must return null or valid task totals');
+      }
+      if (needPhase && progress !== null && !isLoopPhase(progress.phase)) {
+        throw new TypeError('readProgressCount must name the current phase, or null once every task is ticked');
+      }
+      return { progress, readFailed: false };
+    } catch (error) {
+      if (!progressWarnings.has(runId)) {
+        progressWarnings.add(runId);
+        console.warn(`[pipeline-progress-guard] run=${runId} read failed: ${error?.message || error}`);
+      }
+      return { progress: null, readFailed: true };
+    }
   }
 
   function persistTransition(runId, event) {
@@ -1232,8 +1264,18 @@ export function createRunEngine({
       if (repeat?.mode === 'once') {
         if (requiresClosingEvidence(current)) throw new Error('Closing Test requires a COMPLETE signal after successful verification.');
         persistTransition(runId, { type: current.definition.steps[current.currentStepIndex]?.approval ? 'approval_requested' : 'step_complete', at: now() });
-      } else if (repeat?.mode === 'loop_back'
-        && current.steps[current.currentStepIndex].roundsCompleted + 1 < repeat.max + (current.steps[current.currentStepIndex].extraRounds ?? 0)) {
+      } else if (repeat?.mode === 'loop_back') {
+        const closing = current.steps[current.currentStepIndex];
+        const phased = isRoundsPerPhase(repeat.roundsPerPhase);
+        // A loop with rounds per phase reads its plan before deciding: the phase it is in sets
+        // the budget. Without a readable phased plan only the overall ceiling applies.
+        const phasedRead = phased ? await readLoopProgress(runId, current, true) : null;
+        const phaseBudget = phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
+        const limit = loopLimitReached(repeat, { ...closing, phaseBudget });
+        if (limit !== null) {
+          persistTransition(runId, { type: 'limit_reached', repairKey: await repairKeyForCap(), limit, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
+          return { terminal: true };
+        }
         let repairKey;
         if (current.definition.notesDir && ['Test','Review & Test'].includes(current.definition.steps[current.currentStepIndex].name) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
@@ -1250,39 +1292,31 @@ export function createRunEngine({
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
-        let progress = null;
-        let readFailed = false;
-        try {
-          progress = await readProgressCount(current);
-          if (progress !== null && (!Number.isSafeInteger(progress?.tasksDone) || progress.tasksDone < 0
-            || !Number.isSafeInteger(progress?.tasksTotal) || progress.tasksTotal < 0 || progress.tasksDone > progress.tasksTotal)) {
-            throw new TypeError('readProgressCount must return null or valid task totals');
-          }
-        } catch (error) {
-          readFailed = true;
-          if (!progressWarnings.has(runId)) {
-            progressWarnings.add(runId);
-            console.warn(`[pipeline-progress-guard] run=${runId} read failed: ${error?.message || error}`);
-          }
-          progress = null;
-        }
-        if (progress === null) {
-          if (handle.lastTasksDone !== null || readFailed || current.definition.notesDir === null) {
-            handle.lastTasksDone = null;
-            handle.roundsWithoutProgress = 0;
-          } else if (handle.untrackedLoopStarted) {
-            handle.roundsWithoutProgress += 1;
-          } else {
-            handle.untrackedLoopStarted = true;
-          }
-        } else {
+        if (phaseBudget) {
+          // The phase budget bounds rounds without a new tick; the tick guard stands down.
+          handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
-          if (handle.lastTasksDone !== null) {
-            handle.roundsWithoutProgress = progress.tasksDone > handle.lastTasksDone ? 0 : handle.roundsWithoutProgress + 1;
+          handle.roundsWithoutProgress = 0;
+        } else {
+          const { progress, readFailed } = phasedRead ?? await readLoopProgress(runId, current, false);
+          if (progress === null) {
+            if (handle.lastTasksDone !== null || readFailed || current.definition.notesDir === null) {
+              handle.lastTasksDone = null;
+              handle.roundsWithoutProgress = 0;
+            } else if (handle.untrackedLoopStarted) {
+              handle.roundsWithoutProgress += 1;
+            } else {
+              handle.untrackedLoopStarted = true;
+            }
+          } else {
+            handle.untrackedLoopStarted = false;
+            if (handle.lastTasksDone !== null) {
+              handle.roundsWithoutProgress = progress.tasksDone > handle.lastTasksDone ? 0 : handle.roundsWithoutProgress + 1;
+            }
+            handle.lastTasksDone = progress.tasksDone;
           }
-          handle.lastTasksDone = progress.tasksDone;
         }
-        persistTransition(runId, { type: 'loop_back', toStepIndex: repeat.toStepIndex, repairKey, at: now() });
+        persistTransition(runId, { type: 'loop_back', toStepIndex: repeat.toStepIndex, repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
         if (handle.roundsWithoutProgress >= NO_PROGRESS_ROUNDS) {
           persistTransition(runId, { type: 'stop', reason: 'no_progress', at: now() });
           handle.lastTasksDone = null;

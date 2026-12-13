@@ -761,6 +761,14 @@ describe('liveAgentChangeTiming', () => {
     expect(liveAgentChangeTiming('running', definitions, running, 2, 1)).toBeNull();
   });
 
+  it('refuses a looped step once a running loop has used its phase budget', () => {
+    const phased = definitions.map((definition, index) => index === 2
+      ? { ...definition, repeat: { ...definition.repeat, max: 40, roundsPerPhase: 3 } } : definition);
+    const phaseBudget = { position: 2, number: 2, title: 'Build', startRound: 4, granted: 0 };
+    expect(liveAgentChangeTiming('running', phased, progress({ status: 'running', roundsCompleted: 5, phaseBudget }), 2, 1)).toBe('round');
+    expect(liveAgentChangeTiming('running', phased, progress({ status: 'running', roundsCompleted: 6, phaseBudget }), 2, 1)).toBeNull();
+  });
+
   it('refuses a step before the loop target even at a limit pause', () => {
     expect(liveAgentChangeTiming('limit_paused', definitions, progress({ roundsCompleted: 9, extraRounds: 2 }), 2, 0)).toBeNull();
   });

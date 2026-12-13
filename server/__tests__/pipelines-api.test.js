@@ -2043,6 +2043,34 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       expect(ctx.engine.continue).toHaveBeenCalledWith(id, { stepIndex: 1, roundsCompleted: 0, extraRounds: 0 });
     });
 
+    it('forwards the phase grants already taken with the pause', async () => {
+      const ctx = await setup();
+      const id = await pausedRun(ctx);
+      ctx.engine.continue = vi.fn(async () => ctx.runStore.get(id));
+      const ok = await request(ctx.app).post(`${base}/runs/${id}/continue`).send({ stepIndex: 1, roundsCompleted: 0, extraRounds: 0, phaseGranted: 3 });
+      expect(ok.status).toBe(200);
+      expect(ctx.engine.continue).toHaveBeenCalledWith(id, { stepIndex: 1, roundsCompleted: 0, extraRounds: 0, phaseGranted: 3 });
+    });
+
+    it('names a malformed phase grant on its own field', async () => {
+      const ctx = await setup();
+      const id = await pausedRun(ctx);
+      ctx.engine.continue = vi.fn(async () => ctx.runStore.get(id));
+      for (const [body, message] of [
+        [{ stepIndex: 1, roundsCompleted: 0, phaseGranted: -1 }, 'Use the rounds already granted to the paused phase, 0–100'],
+        [{ stepIndex: 1, roundsCompleted: 0, phaseGranted: 101 }, 'Use the rounds already granted to the paused phase, 0–100'],
+        [{ stepIndex: 1, roundsCompleted: 0, phaseGranted: '3' }, 'Use the rounds already granted to the paused phase, 0–100'],
+        [{ phaseGranted: 0 }, 'Send the phase grants with the paused step and its completed rounds'],
+      ]) {
+        const response = await request(ctx.app).post(`${base}/runs/${id}/continue`).send(body);
+        expect(response.status).toBe(400);
+        expect(response.body.traceId).toBeTruthy();
+        expect(JSON.stringify(response.body)).toContain('phaseGranted');
+        expect(JSON.stringify(response.body)).toContain(message);
+      }
+      expect(ctx.engine.continue).not.toHaveBeenCalled();
+    });
+
     it('rejects malformed grants with a problem 400 and never calls the engine', async () => {
       const ctx = await setup();
       const id = await pausedRun(ctx);
@@ -2310,6 +2338,24 @@ describe('pipelines API — worktrees', () => {
     expect(started.status).toBe(201);
     expect(started.body.steps.map(s => s.kind)).toEqual(['node', 'node']);
     expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 5 });
+  });
+
+  it('carries rounds per phase into the run it starts', async () => {
+    const ctx = await setupWorktrees();
+    const agent = ctx.agentStore.create(agentBody());
+    staff(ctx, agent);
+    const workflow = ctx.workflowStore.create({
+      name: 'Build',
+      agentsDecide: true,
+      nodes: [
+        node(agent.id, { name: 'Develop' }),
+        node(agent.id, { name: 'Test', prompt: 'test it', repeat: { mode: 'loop_back', to: 'Develop', max: 12, roundsPerPhase: 3 } }),
+      ],
+    });
+    const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow));
+    expect(started.status).toBe(201);
+    expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 12, roundsPerPhase: 3 });
+    expect(ctx.runStore.get(started.body.id).definition.steps[1].repeat.roundsPerPhase).toBe(3);
   });
 
   it('returns 404 when the path is not one of the project worktrees', async () => {

@@ -41,6 +41,13 @@ describe('saved workflow templates', () => {
     expect(store.create({ name: 'Bare', agentsDecide: false, nodes: [{ name: 'A', role: 'Developer', prompt: 'p', repeat: { mode: 'once' } }] })).toMatchObject({ kind: 'other', description: '' });
   });
 
+  it('keeps a loop\'s rounds per phase in a template', () => {
+    const { store } = setup();
+    const nodes = body().nodes.map((item, index) => (index === 2 ? { ...item, repeat: { ...item.repeat, roundsPerPhase: 2 } } : item));
+    const saved = store.create(body({ nodes }));
+    expect(store.get(saved.id).nodes[2].repeat).toEqual({ mode: 'loop_back', to: 'develop', max: 3, roundsPerPhase: 2 });
+  });
+
   it('refuses agents, invalid definitions and a taken name', () => {
     const { store } = setup();
     store.create(body());

@@ -55,6 +55,18 @@ export function parsePhaseProgress(markdown) {
     tasksTotal: phases.reduce((sum, phase) => sum + phase.total, 0) };
 }
 
+/**
+ * What a loop's progress guard and phase budget read from a run's progress: the task totals
+ * and the current phase ({ position, number, title }, or null once every task is ticked), or
+ * null when the plan is missing, unreadable or has no phases.
+ */
+export function loopProgressCount(progress) {
+  if (progress === null || !(progress.phaseCount > 0) || !['in_progress', 'all_done'].includes(progress.status)) return null;
+  const phase = progress.status === 'all_done' ? null
+    : { position: progress.phase.position, number: progress.phase.number, title: progress.phase.title };
+  return { tasksDone: progress.tasksDone, tasksTotal: progress.tasksTotal, phase };
+}
+
 const inside = (root, target) => target !== root && !path.relative(root, target).startsWith('..' + path.sep) && path.relative(root, target) !== '..' && !path.isAbsolute(path.relative(root, target));
 
 export async function inspectProgressFile({ worktreePath, progressFile, fs = defaultFs } = {}) {

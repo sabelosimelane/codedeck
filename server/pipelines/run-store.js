@@ -2,7 +2,7 @@ import { createRunAudit } from './run-audit.js';
 import { checkedAssignment, createTeamAttribution } from './team-attribution.js';
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
 import { randomUUID } from 'node:crypto';
-import { isUuid, isProgressFilePath } from '../../shared/pipeline-definitions.mjs';
+import { isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
 
@@ -74,9 +74,9 @@ function isPlainObject(value) {
 const REPEAT_FIELDS = {
   once: ['mode'],
   until_complete: ['mode', 'max'],
-  loop_back: ['mode', 'toStepIndex', 'max'],
+  loop_back: ['mode', 'toStepIndex', 'max', 'roundsPerPhase'],
 };
-const REPEAT_KNOWN = ['mode', 'toStepIndex', 'max'];
+const REPEAT_KNOWN = ['mode', 'toStepIndex', 'max', 'roundsPerPhase'];
 
 function validateRepeat(id, prefix, repeat, index) {
   if (!isPlainObject(repeat)) fieldError(id, prefix, 'must be an object');
@@ -94,8 +94,9 @@ function validateRepeat(id, prefix, repeat, index) {
   if (!Number.isInteger(repeat.max) || repeat.max < 1 || repeat.max > 100) {
     fieldError(id, `${prefix}.max`, 'must be 1–100');
   }
+  if (Object.hasOwn(repeat, 'roundsPerPhase') && !isRoundsPerPhase(repeat.roundsPerPhase)) fieldError(id, `${prefix}.roundsPerPhase`, 'must be an integer 1–10');
   return repeat.mode === 'loop_back'
-    ? { mode: 'loop_back', toStepIndex: repeat.toStepIndex, max: repeat.max }
+    ? { mode: 'loop_back', toStepIndex: repeat.toStepIndex, max: repeat.max, ...roundsPerPhaseOf(repeat) }
     : { mode: 'until_complete', max: repeat.max };
 }
 
@@ -264,7 +265,7 @@ function validateStepProgress(id, index, step, project) {
   const prefix = `steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending'].includes(key)) {
+    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
   }
@@ -291,6 +292,16 @@ function validateStepProgress(id, index, step, project) {
   if (!Number.isInteger(extraRounds) || extraRounds < 0 || extraRounds > 100) {
     fieldError(id, `${prefix}.extraRounds`, 'must be an integer 0–100');
   }
+  // The current phase's round budget of a loop step with rounds per phase, and which limit the
+  // step stopped at. Rows stored before phase budgets have neither and are upgraded to null.
+  const phaseBudget = Object.hasOwn(step, 'phaseBudget') ? step.phaseBudget : null;
+  const budgetProblem = phaseBudgetProblem(phaseBudget);
+  if (budgetProblem !== null) {
+    fieldError(id, `${prefix}.${budgetProblem}`, 'invalid');
+  }
+  const limit = Object.hasOwn(step, 'limit') ? step.limit : null;
+  if (![null, 'phase', 'overall'].includes(limit)) fieldError(id, `${prefix}.limit`, 'must be null, phase or overall');
+  if (limit === 'phase' && phaseBudget === null) fieldError(id, `${prefix}.limit`, 'phase needs a phase budget');
   // The time the step has worked over all its starts, in milliseconds; see addWorkedTime in run-machine.js.
   if (!Number.isInteger(step.elapsedMs) || step.elapsedMs < 0) {
     fieldError(id, `${prefix}.elapsedMs`, 'must be an integer ≥ 0');
@@ -314,6 +325,8 @@ function validateStepProgress(id, index, step, project) {
     startedAt: requireIso(id, `${prefix}.startedAt`, step.startedAt, { allowNull: true }),
     finishedAt: requireIso(id, `${prefix}.finishedAt`, step.finishedAt, { allowNull: true }),
     elapsedMs: step.elapsedMs,
+    phaseBudget: phaseBudget === null ? null : { ...phaseBudget },
+    limit,
     ...(Object.hasOwn(step, 'quotaBlocked') && {
       quotaBlocked: requireString(id, `${prefix}.quotaBlocked`, step.quotaBlocked, { max: 256 }),
     }),
@@ -365,6 +378,9 @@ function validateRunRecord(id, record) {
   steps.forEach((step, index) => {
     const { repeat } = definition.steps[index];
     const granted = step.extraRounds ?? 0;
+    if (step.phaseBudget !== null && !Object.hasOwn(repeat, 'roundsPerPhase')) {
+      fieldError(id, `steps[${index}].phaseBudget`, 'must be null for a step without rounds per phase');
+    }
     if (repeat.mode === 'once') {
       if (step.roundsCompleted !== 0) fieldError(id, `steps[${index}].roundsCompleted`, 'must be 0 for a step that does not loop back');
       if (granted !== 0) fieldError(id, `steps[${index}].extraRounds`, 'must be 0 for a step that runs once');
@@ -678,15 +694,15 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
       if (!isPlainObject(definition)) fieldError(row.id, 'definition', 'must be an object');
       if (!Array.isArray(steps)) fieldError(row.id, 'steps', 'must be an array');
       const lacksRounds = step => isPlainObject(step) && !Object.hasOwn(step, 'roundsCompleted');
-      const lacksGrant = step => isPlainObject(step) && !Object.hasOwn(step, 'extraRounds');
+      const lacksLoopAllowance = step => isPlainObject(step) && (!Object.hasOwn(step, 'extraRounds') || !Object.hasOwn(step, 'phaseBudget') || !Object.hasOwn(step, 'limit'));
       const lacksDecide = !Object.hasOwn(definition, 'agentsDecide');
       const lacksProgress = !Object.hasOwn(definition, 'progressFile');
       const lacksNotes = !Object.hasOwn(definition, 'notesDir');
       const lacksFlags = step => isPlainObject(step) && (!Object.hasOwn(step, 'readOnly') || !Object.hasOwn(step, 'approval') || !Object.hasOwn(step, 'role') || !Object.hasOwn(step, 'askOwner'));
-      if (!lacksDecide && !lacksProgress && !lacksNotes && !steps.some(lacksRounds) && !steps.some(lacksGrant) && !definition.steps?.some(lacksFlags)) continue;
+      if (!lacksDecide && !lacksProgress && !lacksNotes && !steps.some(lacksRounds) && !steps.some(lacksLoopAllowance) && !definition.steps?.some(lacksFlags)) continue;
       save.run(
         JSON.stringify({ ...definition, ...(lacksDecide ? { agentsDecide: false } : {}), ...(lacksProgress ? { progressFile: null } : {}), ...(lacksNotes ? { notesDir: null } : {}), steps: definition.steps?.map(step => isPlainObject(step) ? { ...step, ...(!Object.hasOwn(step, 'readOnly') ? { readOnly: false } : {}), ...(!Object.hasOwn(step, 'approval') ? { approval: false } : {}), ...(!Object.hasOwn(step, 'role') ? { role: '' } : {}), ...(!Object.hasOwn(step, 'askOwner') ? { askOwner: false } : {}) } : step) }),
-        JSON.stringify(steps.map(step => (!isPlainObject(step) ? step : { ...(lacksRounds(step) ? { roundsCompleted: 0 } : {}), ...step, ...(lacksGrant(step) ? { extraRounds: 0 } : {}) }))),
+        JSON.stringify(steps.map(step => (!isPlainObject(step) ? step : { ...(lacksRounds(step) ? { roundsCompleted: 0 } : {}), ...step, ...(!Object.hasOwn(step, 'extraRounds') ? { extraRounds: 0 } : {}), ...(!Object.hasOwn(step, 'phaseBudget') ? { phaseBudget: null } : {}), ...(!Object.hasOwn(step, 'limit') ? { limit: null } : {}) }))),
         row.id,
       );
     }

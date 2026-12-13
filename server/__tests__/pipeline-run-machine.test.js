@@ -874,3 +874,81 @@ describe('applyEvent continue — one more bounded round (limit recovery)', () =
     expect(next.steps[2]).toMatchObject({ status: 'launching', extraRounds: 1, roundsCompleted: 8 });
   });
 });
+
+describe('applyEvent — phase budgets of a loop with rounds per phase', () => {
+  const agent = { id: 'agent-1', name: 'codex', launchCommand: 'codex', resetCommand: '/clear' };
+  const phasedDef = (testExtra = {}) => ({
+    steps: [
+      { name: 'Develop', repeat: { mode: 'once' }, agent },
+      { name: 'Test', repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }, agent, ...testExtra },
+    ],
+  });
+  const budget = (over = {}) => ({ position: 2, number: 2, title: 'Build', startRound: 4, granted: 0, ...over });
+  const runningTest = (testOverrides = {}) => run({
+    status: 'running', currentStepIndex: 1, definition: phasedDef(),
+    steps: [step({ status: 'complete', attempt: 1 }), step({ status: 'running', attempt: 1, iteration: 1, roundsCompleted: 5, extraRounds: 0, phaseBudget: budget(), limit: null, startedAt: AT, ...testOverrides })],
+  });
+  const pausedAt = (limit, testOverrides = {}) => run({
+    status: 'limit_paused', currentStepIndex: 1, definition: phasedDef(),
+    steps: [step({ status: 'pending', attempt: 1 }), step({ status: 'limit_reached', attempt: 1, iteration: 1, roundsCompleted: 6, extraRounds: 0, phaseBudget: budget(), limit, startedAt: AT, finishedAt: AT, ...testOverrides })],
+  });
+
+  it('stores the settled phase budget with a loop back', () => {
+    const settled = budget({ position: 3, number: 3, title: 'Report', startRound: 5 });
+    const next = applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, phaseBudget: settled, at: AT });
+    expect(next.steps[1]).toMatchObject({ roundsCompleted: 6, phaseBudget: settled, limit: null });
+  });
+
+  it('keeps the budget when a loop back carries none', () => {
+    const next = applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, at: AT });
+    expect(next.steps[1].phaseBudget).toEqual(budget());
+  });
+
+  it('refuses a malformed phase budget on a loop back', () => {
+    expect(() => applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, phaseBudget: budget({ granted: -1 }), at: AT }))
+      .toThrow('loop_back event: phaseBudget.granted');
+  });
+
+  it('records which limit a pause reached, with the budget it was settled to', () => {
+    const settled = budget({ startRound: 3 });
+    const next = applyEvent(runningTest(), { type: 'limit_reached', limit: 'phase', phaseBudget: settled, at: AT });
+    expect(next.steps[1]).toMatchObject({ status: 'limit_reached', limit: 'phase', phaseBudget: settled });
+    expect(applyEvent(runningTest(), { type: 'limit_reached', limit: 'overall', at: AT }).steps[1].limit).toBe('overall');
+    expect(() => applyEvent(runningTest(), { type: 'limit_reached', limit: 'round', at: AT })).toThrow('limit_reached event: limit');
+  });
+
+  it('refuses a pause of a loop step that does not say which limit it reached', () => {
+    expect(() => applyEvent(runningTest(), { type: 'limit_reached', at: AT })).toThrow('limit_reached event: limit');
+  });
+
+  it('refuses a grant at a phase limit that does not name the phase grants taken', () => {
+    expect(() => applyEvent(pausedAt('phase'), { type: 'continue', at: AT, grant: { stepIndex: 1, roundsCompleted: 6 } })).toThrow(/pause/i);
+    expect(applyEvent(pausedAt('overall'), { type: 'continue', at: AT, grant: { stepIndex: 1, roundsCompleted: 6 } }).status).toBe('running');
+  });
+
+  it('Continue at a phase limit grants the phase its rounds again, and leaves the overall grants alone', () => {
+    const next = applyEvent(pausedAt('phase'), { type: 'continue', at: AT });
+    expect(next.status).toBe('running');
+    expect(next.currentStepIndex).toBe(0);
+    expect(next.steps[1]).toMatchObject({ roundsCompleted: 7, extraRounds: 0, phaseBudget: budget({ granted: 3 }), limit: null });
+  });
+
+  it('Continue at the overall limit grants one round, as before', () => {
+    const next = applyEvent(pausedAt('overall', { roundsCompleted: 39 }), { type: 'continue', at: AT });
+    expect(next.steps[1]).toMatchObject({ roundsCompleted: 40, extraRounds: 1, phaseBudget: budget(), limit: null });
+  });
+
+  it('binds a grant to the phase grants already taken', () => {
+    const paused = pausedAt('phase', { phaseBudget: budget({ granted: 3 }) });
+    expect(() => applyEvent(paused, { type: 'continue', at: AT, grant: { stepIndex: 1, roundsCompleted: 6, phaseGranted: 0 } })).toThrow(/pause/i);
+    expect(applyEvent(paused, { type: 'continue', at: AT, grant: { stepIndex: 1, roundsCompleted: 6, phaseGranted: 3 } }).steps[1].phaseBudget.granted).toBe(6);
+  });
+
+  it('gives a queued replacement the phase grant too', () => {
+    const replacement = { id: 'agent-2', name: 'relay', launchCommand: 'relay' };
+    const paused = pausedAt('phase');
+    paused.definition = phasedDef({ nextAgent: replacement });
+    const next = applyEvent(paused, { type: 'continue', at: AT });
+    expect(next.steps[1]).toMatchObject({ status: 'launching', roundsCompleted: 7, extraRounds: 0, phaseBudget: budget({ granted: 3 }), limit: null });
+  });
+});

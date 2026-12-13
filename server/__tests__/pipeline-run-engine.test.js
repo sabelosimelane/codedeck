@@ -3683,6 +3683,119 @@ describe('createRunEngine — a loop of steps', () => {
     // Develop round 2 runs in a fresh terminal (no reset); Test returns to its own (reset).
     expect(script.starts.map(start => start.resetFirst)).toEqual([false, false, false, true, false]);
   });
+
+  describe('phase budgets (rounds per phase)', () => {
+    const phased = (roundsPerPhase, max = 40) => definition({
+      steps: [defStep('Develop'), defStep('Test', { mode: 'loop_back', toStepIndex: 0, max, roundsPerPhase }), defStep('Review')],
+    });
+    const phase = (position, title = `Phase ${position}`) => ({ position, number: position, title });
+    const reader = (phases, tasksDone = () => 1) => {
+      let call = 0;
+      return vi.fn(async () => {
+        const index = Math.min(call, phases.length - 1);
+        call += 1;
+        return phases[index] === 'none' ? null : { tasksDone: tasksDone(index), tasksTotal: 20, phase: phases[index] };
+      });
+    };
+
+    it('pauses at the phase limit and records the budget it settled', async () => {
+      const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
+      expect(run.status).toBe('limit_paused');
+      expect(run.steps[1]).toMatchObject({ status: 'limit_reached', roundsCompleted: 1, limit: 'phase',
+        phaseBudget: { position: 1, number: 1, title: 'Phase 1', startRound: 0, granted: 0 } });
+    });
+
+    it('starts a new phase budget when the plan moves to the next phase', async () => {
+      const { run } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1), phase(2)]) } });
+      expect(run.status).toBe('limit_paused');
+      // Round 2 finished Phase 1; Phase 2 has its own two rounds, 3 and 4.
+      expect(run.steps[1]).toMatchObject({ roundsCompleted: 3, limit: 'phase', phaseBudget: { position: 2, startRound: 2, granted: 0 } });
+    });
+
+    it('counts a fully ticked plan as Final checks', async () => {
+      const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([null]) } });
+      expect(run.steps[1]).toMatchObject({ limit: 'phase', phaseBudget: { position: 0, number: 0, title: 'Final checks' } });
+    });
+
+    it('does not stop for rounds without a new tick while a phase budget applies', async () => {
+      const { run } = await runLoop(Array(10).fill('continue'), { definition: phased(4), overrides: { readProgressCount: reader([phase(1)]) } });
+      expect(run).toMatchObject({ status: 'limit_paused', stopReason: null });
+      expect(run.steps[1]).toMatchObject({ roundsCompleted: 3, limit: 'phase' });
+    });
+
+    it('reaches the overall ceiling before the phase budget', async () => {
+      const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(3, 3), overrides: { readProgressCount: reader([phase(1), phase(2), phase(3)]) } });
+      expect(run.steps[1]).toMatchObject({ roundsCompleted: 2, limit: 'overall' });
+    });
+
+    it('without a readable phased plan limits by the overall ceiling and keeps the tick guard', async () => {
+      const paused = await runLoop(Array(6).fill('continue'), { definition: phased(2, 3), overrides: { readProgressCount: reader(['none']) } });
+      expect(paused.run.steps[1]).toMatchObject({ status: 'limit_reached', roundsCompleted: 2, limit: 'overall', phaseBudget: null });
+      const stalled = await runLoop(Array(8).fill('continue'), { definition: phased(2, 9),
+        overrides: { readProgressCount: vi.fn(async () => ({ tasksDone: 2, tasksTotal: 5, phase: null })) } });
+      expect(stalled.run.steps[1].phaseBudget).not.toBeNull();
+      const unphased = await runLoop(Array(8).fill('continue'), { max: 9,
+        overrides: { readProgressCount: vi.fn(async () => ({ tasksDone: 2, tasksTotal: 5, phase: phase(1) })) } });
+      expect(unphased.run).toMatchObject({ status: 'stopped', stopReason: 'no_progress' });
+    });
+
+    it('treats a reader result without a phase as unreadable for a phased loop', async () => {
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(2, 3),
+          overrides: { readProgressCount: vi.fn(async () => ({ tasksDone: 1, tasksTotal: 5 })) } });
+        expect(run.steps[1]).toMatchObject({ limit: 'overall', phaseBudget: null });
+        expect(warning.mock.calls.some(call => String(call[0]).startsWith('[pipeline-progress-guard]'))).toBe(true);
+      } finally { warning.mockRestore(); }
+    });
+
+    it('Continue at a phase limit runs the phase rounds again, then pauses at the phase limit', async () => {
+      const { ctx, script, run } = await runLoop(Array(4).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
+      expect(run.steps[1]).toMatchObject({ roundsCompleted: 1, limit: 'phase' });
+      script.createWorkflow.mockImplementation(scriptedWorkflow(Array(8).fill('continue')).createWorkflow);
+      await ctx.engine.continue(run.id, { stepIndex: 1, roundsCompleted: 1, phaseGranted: 0 });
+      for (let i = 0; i < 8; i += 1) await vi.advanceTimersByTimeAsync(1100);
+      const after = ctx.runStore.get(run.id);
+      expect(after.status).toBe('limit_paused');
+      expect(after.steps[1]).toMatchObject({ roundsCompleted: 3, extraRounds: 0, limit: 'phase', phaseBudget: { startRound: 0, granted: 2 } });
+    });
+
+    it('stops a granted round whose repair findings repeat on unchanged sources', async () => {
+      let attempt = 0;
+      const def = { ...phased(2), notesDir: '.codedeck/runs/abcdef12' };
+      const extras = { engineExtras: {
+        prepareNotes: vi.fn(), fingerprintSources: async () => 'a'.repeat(64),
+        readNote: async ({ stepIndex }) => ({ status: 'present', content: stepIndex === 1 ? `REPAIR ${++attempt} AC2 | Detector.kt | chord fails` : '# Changed' }),
+      } };
+      const { ctx, script, run } = await runLoop(Array(4).fill('continue'), { definition: def, overrides: { ...extras, readProgressCount: reader([phase(1)]) } });
+      expect(run.steps[1]).toMatchObject({ limit: 'phase', roundsCompleted: 1 });
+      script.createWorkflow.mockImplementation(scriptedWorkflow(Array(8).fill('continue')).createWorkflow);
+      await ctx.engine.continue(run.id, { stepIndex: 1, roundsCompleted: 1, phaseGranted: 0 });
+      for (let i = 0; i < 8; i += 1) await vi.advanceTimersByTimeAsync(1100);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'stopped', stopReason: 'no_progress' });
+    });
+
+    it('refuses a Continue bound to phase grants that are no longer current', async () => {
+      const { ctx, run } = await runLoop(Array(4).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
+      await expect(ctx.engine.continue(run.id, { stepIndex: 1, roundsCompleted: 1, phaseGranted: 2 })).rejects.toMatchObject({ code: 'ACTION_REFUSED' });
+      expect(ctx.runStore.get(run.id).status).toBe('limit_paused');
+    });
+
+    it('keeps the phase budget across a backend restart', async () => {
+      const folder = mkdtempSync(path.join(tmpdir(), 'phase-budget-'));
+      try {
+        const databasePath = path.join(folder, 'runs.db');
+        const first = await runLoop(Array(4).fill('continue'), { definition: phased(2), overrides: { databasePath, readProgressCount: reader([phase(1)]) } });
+        expect(first.run.steps[1]).toMatchObject({ roundsCompleted: 1, limit: 'phase' });
+        const script = scriptedWorkflow(Array(8).fill('continue'));
+        const restarted = setupEngine({ databasePath, createWorkflow: script.createWorkflow, readProgressCount: reader([phase(1)]) });
+        expect(restarted.runStore.get(first.run.id).steps[1].phaseBudget).toEqual({ position: 1, number: 1, title: 'Phase 1', startRound: 0, granted: 0 });
+        await restarted.engine.continue(first.run.id, { stepIndex: 1, roundsCompleted: 1, phaseGranted: 0 });
+        for (let i = 0; i < 8; i += 1) await vi.advanceTimersByTimeAsync(1100);
+        expect(restarted.runStore.get(first.run.id).steps[1]).toMatchObject({ roundsCompleted: 3, limit: 'phase', phaseBudget: { granted: 2 } });
+      } finally { rmSync(folder, { recursive: true, force: true }); }
+    });
+  });
 });
 
 describe('createRunEngine — agents decide', () => {

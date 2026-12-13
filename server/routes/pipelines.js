@@ -35,6 +35,7 @@ import {
   isProgressFilePath,
   isUuid,
   loopTargetIndex,
+  roundsPerPhaseOf,
 } from '../../shared/pipeline-definitions.mjs';
 import { AGENT_PRESETS, launchCommandAtEffort, parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { defaultNamingProviders } from '../../shared/naming-providers.mjs';
@@ -287,7 +288,7 @@ function buildDefinitionSnapshot({
     const { repeat } = activeNodes[index];
     if (repeat.mode === 'once') return { mode: 'once' };
     if (repeat.mode === 'until_complete') return { mode: 'until_complete', max: repeat.max };
-    return { mode: 'loop_back', toStepIndex: firstNodeStep + loopTargetIndex(activeNodes, index), max: repeat.max };
+    return { mode: 'loop_back', toStepIndex: firstNodeStep + loopTargetIndex(activeNodes, index), max: repeat.max, ...roundsPerPhaseOf(repeat) };
   };
 
   const missingRoles = missingTeamRoles(activeNodes, team);
@@ -1129,7 +1130,7 @@ export function createPipelinesRouter(deps) {
         agent: { name: 'not chosen yet' },
         readOnly: node.readOnly === true,
         askOwner: node.askOwner === true,
-        repeat: node.repeat.mode === 'loop_back' ? { mode: 'loop_back', toStepIndex: loopTargetIndex(nodes, index), max: node.repeat.max } : node.repeat,
+        repeat: node.repeat.mode === 'loop_back' ? { mode: 'loop_back', toStepIndex: loopTargetIndex(nodes, index), max: node.repeat.max, ...roundsPerPhaseOf(node.repeat) } : node.repeat,
       })),
     };
     const node = nodes[body.nodeIndex];
@@ -2109,7 +2110,8 @@ export function createPipelinesRouter(deps) {
     // No grant: a client from before pause-bound grants still means the current pause.
     const grant = req.body === undefined || Object.keys(req.body).length === 0 ? undefined
       : { stepIndex: req.body.stepIndex, roundsCompleted: req.body.roundsCompleted,
-        ...(req.body.extraRounds === undefined ? {} : { extraRounds: req.body.extraRounds }) };
+        ...(req.body.extraRounds === undefined ? {} : { extraRounds: req.body.extraRounds }),
+        ...(req.body.phaseGranted === undefined ? {} : { phaseGranted: req.body.phaseGranted }) };
     await runOwnerAction(req, res, 'continue', grant);
   }));
 
