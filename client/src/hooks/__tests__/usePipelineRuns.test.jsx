@@ -436,7 +436,7 @@ describe('usePipelineRuns', () => {
     });
   });
 
-  it('forwards host and skipSync when starting a workflow run on a remote host', async () => {
+  it('forwards host, skipSync and the move of Main\'s changes when starting a workflow run on a remote host', async () => {
     const created = { id: 'r10', workflowName: 'Build', status: 'pending', project: 'Demo', host: 'devbox' };
     global.fetch = vi.fn(async (url, options) => {
       if (options?.method === 'POST' && String(url).endsWith('/runs')) return okRun(created, 201);
@@ -453,6 +453,7 @@ describe('usePipelineRuns', () => {
         newTask: {},
         host: 'devbox',
         skipSync: true,
+        moveMainChanges: true,
       });
     });
 
@@ -465,6 +466,7 @@ describe('usePipelineRuns', () => {
       newTask: {},
       host: 'devbox',
       skipSync: true,
+      moveMainChanges: true,
     });
   });
 

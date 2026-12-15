@@ -55,6 +55,7 @@ import {
 } from '../pipelines/attachment-publisher.js';
 import os from 'node:os';
 import { createRunProgressReader, isProgressFileInWorktree } from '../pipelines/run-progress.js';
+import { applyMainChanges, clearMainChanges, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
 import { feedbackPath } from '../pipelines/run-notes.js';
 import { buildStepGuidance } from '../pipelines/step-guidance.js';
 import { buildPrompt as buildPassPrompt } from '../terminal-workflow.js';
@@ -68,6 +69,7 @@ import {
   remove as defaultRemoveWorktree,
   hasCommittedFile,
   findFileOnUpstream,
+  runGit,
   readCommittedFile,
   buildSetupPromptForRepositories,
 } from '../pipelines/run-worktree.js';
@@ -400,6 +402,9 @@ function mapEngineActionError(err) {
  * @param {typeof defaultCreateWorktree} [deps.createWorktree] — creates an attached selector-free run's checkout
  * @param {typeof defaultRemoveWorktree} [deps.removeWorktree] — removes that checkout when its reservation is closed
  */
+
+/** How many of Main's uncommitted paths a run plan lists; the rest are counted. */
+const UNCOMMITTED_LISTED = 50;
 
 const commits = count => `${count} commit${count === 1 ? '' : 's'}`;
 
@@ -1275,7 +1280,7 @@ export function createPipelinesRouter(deps) {
     const inputError = validateRunInputField(input, { mode: inputMode });
     if (inputError) throw fieldError('input', inputError);
 
-    const nothing = { progressFile: null, input, foundIn: null, problem: null, repositories: null };
+    const nothing = { progressFile: null, input, foundIn: null, problem: null, repositories: null, uncommitted: null };
     const template = workflow.progressFile;
     if (template === null) return res.json(nothing);
     // The two ways an input names the progress file: as the part that replaces {input}, or as the file's whole path.
@@ -1296,9 +1301,24 @@ export function createPipelinesRouter(deps) {
       }
       if (found) break;
     }
-    if (!found) return res.json({ ...nothing, progressFile: readings[0].file, input: readings[0].input });
+    if (!found) {
+      // Written in Main and never committed: a new task can take it along with Main's other uncommitted changes.
+      const hostFs = tools ? tools.fs : fs.promises;
+      for (const reading of readings) {
+        for (const checkout of checkouts) {
+          if (await isProgressFileInWorktree({ worktreePath: checkout.path, progressFile: reading.file, fs: hostFs })) {
+            const paths = await listMainChanges({ repoPath: checkout.path, execFile: hostExecFile });
+            // A todo Git ignores would not move with the changes.
+            if (!paths.includes(reading.file)) continue;
+            return res.json({ ...nothing, progressFile: reading.file, input: reading.input,
+              uncommitted: { repository: checkout.repository, paths: paths.slice(0, UNCOMMITTED_LISTED), more: Math.max(0, paths.length - UNCOMMITTED_LISTED) } });
+          }
+        }
+      }
+      return res.json({ ...nothing, progressFile: readings[0].file, input: readings[0].input });
+    }
 
-    const plan = { progressFile: found.file, input: found.input, foundIn: found.checkout.repository, problem: null, repositories: null };
+    const plan = { progressFile: found.file, input: found.input, foundIn: found.checkout.repository, problem: null, repositories: null, uncommitted: null };
     const header = parseTodoRepositories(await readCommittedFile({ repoPath: found.checkout.path, file: found.file, execFile: hostExecFile }));
     if (!header.found) return res.json(plan);
     if (header.problem !== null) return res.json({ ...plan, problem: header.problem });
@@ -1514,7 +1534,9 @@ export function createPipelinesRouter(deps) {
     const several = otherRepositories.length > 0;
 
     // Automatic `git pull --ff-only` before starting a workflow run (unless skipped or targeting an existing task).
-    if (tools && project.autoSync !== false && !body.skipSync && !inTask) {
+    // Moving Main's uncommitted changes needs the task cut from the commit they were made on, so nothing is pulled.
+    const moveMain = body.moveMainChanges === true;
+    if (tools && project.autoSync !== false && !body.skipSync && !moveMain && !inTask) {
       let targetRepoPaths = [{ repository: ownName, repoPath: location.path }];
       if (forNewTask) {
         const askedRepos = body.newTask.repositories;
@@ -1700,9 +1722,13 @@ export function createPipelinesRouter(deps) {
 
     if (definition.progressFile !== null) {
       // The progress file is read in the worktree the run works in: a new one copies the commit of its repository's checkout.
+      // Changes moved from Main go with the task, so its todo may be one of Main's files rather than committed.
       const present = file => (useExisting
         ? isProgressFileInWorktree({ worktreePath: names.worktreePath, progressFile: file, fs: runFs })
-        : hasCommittedFile({ repoPath: checkoutPath, progressFile: file, execFile: runExecFile }));
+        : moveMain
+          // A retry whose task was already made has the changes in that task, and Main is clear of them.
+          ? isProgressFileInWorktree({ worktreePath: task ? names.worktreePath : checkoutPath, progressFile: file, fs: runFs })
+          : hasCommittedFile({ repoPath: checkoutPath, progressFile: file, execFile: runExecFile }));
       if (!(await present(definition.progressFile))) {
         // The owner may have typed the file's whole path, not only the part that replaces {input}.
         // Read that way the progress file is the input itself, and the run starts with the part.
@@ -1710,6 +1736,16 @@ export function createPipelinesRouter(deps) {
         const whole = part !== null && isProgressFilePath(body.input, 512) ? body.input : null;
         if (whole === null || !(await present(whole))) {
           const missing = whole === null ? `${definition.progressFile} is not` : `Neither ${definition.progressFile} nor ${whole} is`;
+          // A todo written in Main and never committed would go with the task if Main's changes moved.
+          let onlyInMain = null;
+          if (!useExisting && !moveMain) {
+            for (const file of whole === null ? [definition.progressFile] : [definition.progressFile, whole]) {
+              if (await isProgressFileInWorktree({ worktreePath: checkoutPath, progressFile: file, fs: runFs })) { onlyInMain = file; break; }
+            }
+          }
+          if (onlyInMain !== null) {
+            throw fieldError('input', `${missing} in ${several ? startRepository : 'this repository'} at its current commit: ${whole === null ? 'it is' : `${onlyInMain} is`} only in Main's uncommitted files. Move Main's uncommitted changes into the new task, or commit it first.`);
+          }
           // A todo committed elsewhere and pushed is on the upstream (as last fetched) when Main has not caught up with it.
           let onUpstream = null;
           if (!useExisting) {
@@ -1740,6 +1776,26 @@ export function createPipelinesRouter(deps) {
       reservation.placement = requestStore.setPlacement(body.requestId, { worktreePath: names.worktreePath, homePath, startRepository },
         { from: PROVISIONING_STATES.RESERVED }).placement;
     }
+    // Main's changes are recorded before the task exists: the task must start from the commit they were made on.
+    let moved = null;
+    if (taskPlan && moveMain) {
+      const first = taskPlan.worktrees[0];
+      try {
+        moved = await snapshotMainChanges({ repoPath: checkoutPath, execFile: runExecFile });
+      } catch (err) {
+        throw new PipelineError(`Main's uncommitted changes could not be read: ${String(err?.message || err)}`, 409);
+      }
+      // The todo must be one of the changes that move: one Git ignores stays in Main.
+      if (definition.progressFile !== null && !moved.paths.includes(definition.progressFile) && !(await hasCommittedFile({ repoPath: checkoutPath, progressFile: definition.progressFile, execFile: runExecFile }))) {
+        throw new PipelineError(`${definition.progressFile} is ignored by Git in ${startRepository}, so it would not move with Main's uncommitted changes. Commit it, or stop ignoring it.`, 409);
+      }
+      if (first.startBranch !== null && first.startBranch !== undefined) {
+        const tip = (await runGit(runExecFile, ['-C', checkoutPath, 'rev-parse', '--verify', `refs/heads/${first.startBranch}^{commit}`])).stdout.trim();
+        if (tip !== moved.parent) {
+          throw new PipelineError(`Main of ${startRepository} is not at the latest commit of ${first.startBranch}, which the task starts from, so its uncommitted changes cannot move into it. Put Main on ${first.startBranch}, or commit the changes.`, 409);
+        }
+      }
+    }
     // Only now is the task's worktree created.
     if (taskPlan) {
       requestStore.setTaskId(body.requestId, taskPlan.id);
@@ -1749,6 +1805,20 @@ export function createPipelinesRouter(deps) {
       } catch (err) {
         if (!Number.isInteger(err?.status)) throw err;
         throw new PipelineError(err.message, err.status);
+      }
+    }
+    if (moved) {
+      // The task holds the changes first; Main is cleared only once it does, and only if it is still as recorded.
+      const worktreeOf = task.worktrees?.find(entry => entry.repository === startRepository)?.worktreePath ?? task.worktreePath;
+      try {
+        await applyMainChanges({ worktreePath: worktreeOf, snapshot: moved, execFile: runExecFile });
+      } catch (err) {
+        throw new PipelineError(`The task "${task.title}" was made, but Main's uncommitted changes could not be moved into it: ${String(err?.message || err)}. Nothing was removed from Main.`, 409);
+      }
+      try {
+        await clearMainChanges({ repoPath: checkoutPath, snapshot: moved, execFile: runExecFile });
+      } catch (err) {
+        throw new PipelineError(`Main's uncommitted changes are in the task "${task.title}", but could not be removed from Main: ${String(err?.message || err)}. The run was not started; start it in that task.`, 409);
       }
     }
 

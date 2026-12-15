@@ -1,3 +1,21 @@
+## [2026-12-15] - Move Main's uncommitted changes into a new task when its todo is only there
+
+### Executive Summary
+* A run for a new task whose todo was written in Main and not yet committed is no longer simply refused. The Run workflow dialog says so as you type, and Start asks whether to move Main's uncommitted changes into the new task, listing them. **Move and start** makes the task, puts every uncommitted change of that repository's Main into it as its first commit ("Uncommitted changes moved from Main"), leaves Main clean and starts the run. **Keep them in Main** starts nothing.
+* Nothing is pulled first (the task starts from the commit the changes were made on) and nothing is pushed. Files Git ignores stay in Main. In a project with several repositories only the Main of the repository the run starts in is moved.
+* A run whose todo is on Main's upstream but not in Main (committed in an earlier change) already says which branch to pull or merge; this covers the todo that is not committed at all.
+
+### Technical Details
+* `server/tasks/main-changes.js` — lists Main's uncommitted paths, records them as a commit on HEAD through a temporary index (refusing when Git does not use it, so Main's own index is never rewritten), fast-forwards the task's worktree to it, and clears Main only when it is still exactly as recorded.
+* `server/routes/pipelines.js` — `POST /runs` takes `moveMainChanges: true` (new task only; validated in `shared/pipeline-definitions.mjs`): skips the pull, checks the todo is among the moved paths, refuses a task cut from a branch Main is not at, and on a retry reads the todo from the task already made. `POST /run-plans` returns `uncommitted: {repository, paths, more}` or `null`.
+* Client: `parseRunPlan` validates `uncommitted`; `startRun` in `pipelinesApi.js` and `usePipelineRuns.js` forwards the field; `RunWorkflowDialog.jsx` shows the note and the move prompt, now also in a project with one repository.
+* `README.md`, `docs/steering/api-standards.md` and `docs/steering/structure.md` describe the move.
+
+### Tests and Verification
+* New: 9 live Git tests of the move (untracked, changed, deleted, staged and ignored files; a runner that drops the environment), 9 API tests (move, refusal, ignored todo, base-branch mismatch, retry after the move, `run-plans`, validation), and client tests for the record, the API client, the hook and the dialog.
+* Server: the pipelines API and move tests passed (405). The wider run of every suite touching run start passed except one eval-queue test that timed out under load and passes alone on this branch and on the base commit. Client: 363 targeted tests passed and the client build succeeded.
+* Not checked in a browser yet.
+
 ## [2026-12-11] - Show how reliably each agent takes its workflow prompts
 
 ### Executive Summary

@@ -65,6 +65,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const hostOption = explicitHost ? { host: explicitHost } : undefined;
   const [syncConflict, setSyncConflict] = useState(null);
   const [syncProceeding, setSyncProceeding] = useState(false);
+  // Asking whether Main's uncommitted changes, which hold the todo, go with the new task.
+  const [movePrompt, setMovePrompt] = useState(false);
   const [workflows, setWorkflows] = useState([]);
   const [teams, setTeams] = useState([]);
   const [agents, setAgents] = useState([]);
@@ -235,7 +237,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !brokenLoop && missing.length === 0 && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
 
   // The todo is looked up for a new task of a workflow that reads a Progress file, in a project with several repositories.
-  const wantsPlan = !loading && !error && !inputError && several && where === NEW_TASK && Boolean(selectedWorkflow?.progressFile) && input.trim().length > 0;
+  // A project with one repository asks too: its todo may be only in Main's uncommitted files.
+  const wantsPlan = !loading && !error && !inputError && where === NEW_TASK && Boolean(selectedWorkflow?.progressFile) && input.trim().length > 0;
   useEffect(() => {
     setPlan(null);
     setPlanFailure(null);
@@ -251,7 +254,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         }, { signal: controller.signal }));
         if (controller.signal.aborted) return;
         setPlan(next);
-        if (next.repositories !== null) {
+        if (several && next.repositories !== null) {
           setIncluded(new Set(next.repositories.filter(entry => entry.role === 'minor' && entry.listed).map(entry => entry.repository)));
           setExtras(new Set(next.repositories.filter(startable).map(entry => entry.repository)));
         }
@@ -263,7 +266,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     return () => { controller.abort(); clearTimeout(timer); };
   }, [wantsPlan, workflowId, input, projectName, planDelay]);
 
-  const planned = where === NEW_TASK && plan?.repositories ? plan.repositories : [];
+  const planned = where === NEW_TASK && several && plan?.repositories ? plan.repositories : [];
+  // The todo is only in Main's uncommitted files, in the repository the new task starts in: Start offers to move them.
+  const moveOffer = where === NEW_TASK && plan?.uncommitted && (start === null ? !several : start.name === plan.uncommitted.repository) ? plan.uncommitted : null;
   // The other repositories that have a todo of their own, and the ones of them that get a run when Start is pressed.
   const otherTodos = planned.filter(entry => entry.role === 'todo' && entry.repository !== start?.name);
   const extraRuns = otherTodos.filter(entry => startable(entry) && extras.has(entry.repository));
@@ -272,7 +277,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     : entry.input === null ? `${entry.todo} does not fit this workflow's Progress file, ${selectedWorkflow.progressFile}.`
       : `${entry.todo} is not committed in ${entry.repository}.`);
 
-  function draftSubmission() {
+  function draftSubmission({ moveMain = false } = {}) {
     const requestId = nextRequestId.current ?? newRequestId();
     nextRequestId.current = undefined;
     return {
@@ -285,6 +290,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         ...(where === EXISTING_WORKTREE ? {} : where === NEW_TASK ? {
           newTask: { ...(typedTitle ? { title: typedTitle } : {}), ...(start ? { repositories: [start.name, ...alsoIncluded] } : {}), ...(typedBase ? { baseBranch: typedBase } : {}) },
           ...(start ? { startIn: start.name } : {}),
+          // Main is dirty by definition, and the task must start from the commit the changes were made on: no pull.
+          ...(moveMain ? { moveMainChanges: true, skipSync: true } : {}),
         }
           : where === OPEN_TASK ? { taskId: chosenTask.id, ...(start ? { startIn: start.name } : {}) }
             : { worktreePath: chosenWorktree.path }),
@@ -296,10 +303,15 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     };
   }
 
-  const handleStart = async () => {
+  const handleStart = async ({ moveMain = false } = {}) => {
     if (!canStart || busy.current) return;
+    if (submission === null && moveOffer && !moveMain) {
+      setMovePrompt(true);
+      return;
+    }
+    setMovePrompt(false);
     busy.current = true;
-    let attempt = submission ?? draftSubmission();
+    let attempt = submission ?? draftSubmission({ moveMain });
     setStarting(true);
     setStartFailure(null);
     try {
@@ -398,7 +410,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
       footer={ready && <>
         <Button onClick={onClose} disabled={starting || Boolean(submission?.primary)}>{submission && !submission.primary ? 'Done' : 'Cancel'}</Button>
         {reservation && <Button onClick={closeReservation} disabled={starting}>Close failed start</Button>}
-        <Button variant="primary" onClick={handleStart} disabled={!canStart}>{starting ? 'Starting…' : submission?.primary ? 'Retry start' : submission ? 'Retry remaining runs' : 'Start'}</Button>
+        <Button variant="primary" onClick={() => handleStart()} disabled={!canStart}>{starting ? 'Starting…' : submission?.primary ? 'Retry start' : submission ? 'Retry remaining runs' : 'Start'}</Button>
       </>}>
       {loading && <span className="ui-field-hint" role="status">Loading…</span>}
       {error && <Note tone="danger" role="alert">{error}</Note>}
@@ -545,6 +557,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                   {!startable(entry) && <span className="ui-field-hint">{whyNot(entry)}</span>}
                 </React.Fragment>
               ))}
+              {moveOffer && <Note tone="warning">{`${plan.progressFile} is not committed in ${moveOffer.repository}: it is only in Main's uncommitted files. Start will offer to move them into the new task.`}</Note>}
               {where === NEW_TASK && plan?.repositories && <span className="ui-field-hint">{`From the Repositories line of ${plan.progressFile}.`}</span>}
               {where === NEW_TASK && plan && plan.repositories === null && plan.problem === null && plan.foundIn !== null && <span className="ui-field-hint">{`${plan.progressFile} is in ${plan.foundIn}.`}</span>}
               {where === NEW_TASK && plan?.problem && <Note tone="warning">{`The Repositories line of ${plan.progressFile} was not used: ${plan.problem}`}</Note>}
@@ -558,7 +571,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 {where === MAIN && !mainElsewhere && <span>Runs directly in Main, with no copy of its own and no Setup step.</span>}
                 {mainElsewhere && <span>{`Runs directly in the checkout of ${start.name}, with no copy of its own and no Setup step. It changes that repository only.`}</span>}
               </Note>
-              {where === NEW_TASK && preflight?.dirty && <Note tone="warning">Uncommitted changes in Main will not be in the task.</Note>}
+              {where === NEW_TASK && preflight?.dirty && !moveOffer && <Note tone="warning">Uncommitted changes in Main will not be in the task.</Note>}
               {where !== NEW_TASK && chosenWorktree?.dirty && <Note tone="warning">There are uncommitted changes here.</Note>}
               {where === OPEN_TASK && chosenWorktree && !chosenWorktree.selectable && chosenWorktree.reason && <Note tone="warning">{chosenWorktree.reason.message}</Note>}
             </Field>
@@ -570,6 +583,19 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             </Note>
           )}
         </fieldset>
+      )}
+      {movePrompt && moveOffer && (
+        <Dialog title="Move Main's changes into the new task?" closeLabel="Close without moving" onClose={() => setMovePrompt(false)}
+          subtitle={`${plan.progressFile} is only in Main's uncommitted files in ${moveOffer.repository}. Moving takes every uncommitted change there into the new task, as its first commit, and leaves Main clean. Nothing is pulled first, and files Git ignores stay in Main.`}
+          footer={<>
+            <Button onClick={() => setMovePrompt(false)}>Keep them in Main</Button>
+            <Button variant="primary" onClick={() => handleStart({ moveMain: true })}>Move and start</Button>
+          </>}>
+          <ul style={{ margin: 0, paddingLeft: 18, fontFamily: 'var(--font-mono)', fontSize: 12, color: 'var(--text-secondary)' }}>
+            {moveOffer.paths.map(file => <li key={file}>{file}</li>)}
+            {moveOffer.more > 0 && <li>{`and ${moveOffer.more} more`}</li>}
+          </ul>
+        </Dialog>
       )}
       {syncConflict && (
         <SyncConflictDialog

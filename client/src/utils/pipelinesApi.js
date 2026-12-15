@@ -420,7 +420,7 @@ export function getRun(runId, { signal } = {}) {
  * task) or `worktreePath` (an existing working tree, such as Main). `startIn` names the repository
  * of the task the run starts in, for a project with several.
  */
-export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, disabledSteps, host, skipSync, files = [] }, { signal } = {}) {
+export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, disabledSteps, host, skipSync, moveMainChanges, files = [] }, { signal } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Workflow files must be an array');
   const fields = {
     requestId, workflowId, project, input, teamId, stepOverrides,
@@ -431,6 +431,7 @@ export function startRun({ requestId, workflowId, project, input, worktreePath, 
     ...(startIn === undefined ? {} : { startIn }),
     ...(host === undefined ? {} : { host }),
     ...(skipSync === undefined ? {} : { skipSync }),
+    ...(moveMainChanges === undefined ? {} : { moveMainChanges }),
   };
   if (files.length === 0) return request('/runs', { method: 'POST', body: fields, signal });
   const body = new FormData();

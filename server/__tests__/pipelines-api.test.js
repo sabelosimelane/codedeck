@@ -13,7 +13,7 @@ import { createAgentStore } from '../pipelines/agent-store.js';
 import { createWorkflowStore } from '../pipelines/workflow-store.js';
 import { createSettingsStore } from '../pipelines/settings-store.js';
 import { createRunStore } from '../pipelines/run-store.js';
-import { createRequestStore } from '../pipelines/request-store.js';
+import { createRequestStore, serializeStartParams } from '../pipelines/request-store.js';
 import { createTaskStore } from '../tasks/task-store.js';
 import { createTaskService, TaskError } from '../tasks/task-service.js';
 import { createReviewStore } from '../pipelines/review-store.js';
@@ -572,6 +572,136 @@ describe('pipelines API — progress file start boundary', () => {
     const body = { requestId: 'progress-boundary', workflowId: workflow.id, project: 'Demo', input: 'feature' };
     return { ctx, workflow, body };
   }
+
+  describe('a new task whose todo is only in Main\'s files', () => {
+    /** A repository on main whose todo and spec were written in Main but never committed. */
+    function repoWithUncommittedTodo() {
+      const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cd-move-main-')));
+      cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+      const home = path.join(root, 'backend');
+      mkdirSync(home);
+      const git = (...args) => execFileSync('git', ['-C', home, ...args], { encoding: 'utf8' }).trim();
+      git('init', '-b', 'main');
+      git('config', 'user.email', 'test@example.test');
+      git('config', 'user.name', 'Test');
+      writeFileSync(path.join(home, 'README.md'), 'base');
+      git('add', 'README.md');
+      git('commit', '-m', 'base');
+      mkdirSync(path.join(home, 'docs/specifications'), { recursive: true });
+      writeFileSync(path.join(home, 'docs/todo.md'), '# todo');
+      writeFileSync(path.join(home, 'docs/specifications/feature.md'), '# spec');
+      writeFileSync(path.join(home, 'README.md'), 'base, edited');
+      return { home, git, head: git('rev-parse', 'HEAD') };
+    }
+
+    it('moves Main\'s uncommitted changes into the task as its first commit, then starts the run', async () => {
+      const repo = repoWithUncommittedTodo();
+      const { ctx, body } = await ready({ repo: repo.home });
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, newTask: {}, moveMainChanges: true });
+      expect(response.status).toBe(201);
+      const task = ctx.taskStore.get(response.body.taskId);
+      const inTask = (...args) => execFileSync('git', ['-C', task.worktreePath, ...args], { encoding: 'utf8' }).trim();
+      expect(inTask('log', '-1', '--format=%s')).toBe('Uncommitted changes moved from Main');
+      expect(inTask('rev-parse', 'HEAD~1')).toBe(repo.head);
+      expect(inTask('status', '--porcelain')).toBe('');
+      expect(readFileSync(path.join(task.worktreePath, 'docs/todo.md'), 'utf8')).toBe('# todo');
+      expect(readFileSync(path.join(task.worktreePath, 'README.md'), 'utf8')).toBe('base, edited');
+      // The task still starts from Main's commit, so the moved commit is the task's own work.
+      expect(task.baseCommit).toBe(repo.head);
+      expect(repo.git('status', '--porcelain')).toBe('');
+      expect(repo.git('rev-parse', 'HEAD')).toBe(repo.head);
+      expect(ctx.runStore.get(response.body.id).definition.progressFile).toBe('docs/todo.md');
+    });
+
+    it('finds the todo in the task on a retry of a start whose move already happened', async () => {
+      const repo = repoWithUncommittedTodo();
+      const { ctx, body } = await ready({ repo: repo.home });
+      // What a start that failed after the move leaves: its task, holding Main's changes, and a clean Main.
+      const task = await ctx.taskService.create({ project: 'Demo', title: 'Account ownership' });
+      repo.git('stash', 'push', '--include-untracked', '--quiet', '-m', 'moved-by-test');
+      execFileSync('git', ['-C', task.worktreePath, 'stash', 'pop', '--quiet'], { encoding: 'utf8' });
+      execFileSync('git', ['-C', task.worktreePath, 'add', '-A'], { encoding: 'utf8' });
+      execFileSync('git', ['-C', task.worktreePath, 'commit', '-q', '-m', 'Uncommitted changes moved from Main'], { encoding: 'utf8' });
+      const start = { ...body, teamId: createTeamStore(ctx.db).list()[0].id, newTask: {}, moveMainChanges: true };
+      const requests = createRequestStore(ctx.db);
+      requests.reserve(start.requestId, serializeStartParams(start));
+      requests.setTaskId(start.requestId, task.id);
+
+      const response = await request(ctx.app).post(`${base}/runs`).send(start);
+      expect(response.status).toBe(201);
+      expect(response.body.taskId).toBe(task.id);
+      expect(ctx.runStore.get(response.body.id).worktreePath).toBe(task.worktreePath);
+    });
+
+    it('refuses without the move, saying the todo is only in Main\'s files and leaving Main as it is', async () => {
+      const repo = repoWithUncommittedTodo();
+      const { ctx, body } = await ready({ repo: repo.home });
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, newTask: {} });
+      expect(response.status).toBe(400);
+      expect(response.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in this repository at its current commit: it is only in Main\'s uncommitted files. Move Main\'s uncommitted changes into the new task, or commit it first.' }]);
+      expect(ctx.taskStore.list()).toEqual([]);
+      expect(repo.git('status', '--porcelain', '--untracked-files=all').split('\n').map(line => line.trim())).toEqual(['M README.md', '?? docs/specifications/feature.md', '?? docs/todo.md']);
+    });
+
+    it('refuses the move, making no task and leaving Main as it is, when Main is not where the base branch is', async () => {
+      const repo = repoWithUncommittedTodo();
+      repo.git('branch', 'develop');
+      repo.git('commit', '--allow-empty', '-m', 'only on main');
+      const { ctx, body } = await ready({ repo: repo.home });
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, newTask: { baseBranch: 'develop' }, moveMainChanges: true });
+      expect(response.status).toBe(409);
+      expect(response.body.message).toBe('Main of backend is not at the latest commit of develop, which the task starts from, so its uncommitted changes cannot move into it. Put Main on develop, or commit the changes.');
+      expect(ctx.taskStore.list()).toEqual([]);
+      expect(repo.git('status', '--porcelain', '--untracked-files=all').split('\n').map(line => line.trim())).toEqual(['M README.md', '?? docs/specifications/feature.md', '?? docs/todo.md']);
+    });
+
+    it('tells the Run dialog, before Start, that the todo is only in Main\'s files and what would move', async () => {
+      const repo = repoWithUncommittedTodo();
+      const { ctx, workflow } = await ready({ repo: repo.home });
+      const response = await request(ctx.app).post(`${base}/run-plans`).send({ workflowId: workflow.id, project: 'Demo', input: 'feature' });
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({
+        progressFile: 'docs/todo.md', input: 'feature', foundIn: null, problem: null, repositories: null,
+        uncommitted: { repository: 'backend', paths: ['README.md', 'docs/specifications/feature.md', 'docs/todo.md'], more: 0 },
+      });
+    });
+
+    it('says nothing about Main\'s files when the todo is committed', async () => {
+      const repo = repoWithUncommittedTodo();
+      repo.git('add', 'docs/todo.md');
+      repo.git('commit', '-m', 'todo');
+      const { ctx, workflow } = await ready({ repo: repo.home });
+      const response = await request(ctx.app).post(`${base}/run-plans`).send({ workflowId: workflow.id, project: 'Demo', input: 'feature' });
+      expect(response.body).toMatchObject({ foundIn: 'backend', uncommitted: null });
+    });
+
+    it('neither offers nor makes the move when Git ignores the todo, since it would not go with the task', async () => {
+      const repo = repoWithUncommittedTodo();
+      writeFileSync(path.join(repo.home, '.git/info/exclude'), 'docs/todo.md\n');
+      const { ctx, body, workflow } = await ready({ repo: repo.home });
+      const plan = await request(ctx.app).post(`${base}/run-plans`).send({ workflowId: workflow.id, project: 'Demo', input: 'feature' });
+      expect(plan.body).toMatchObject({ foundIn: null, uncommitted: null });
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, newTask: {}, moveMainChanges: true });
+      expect(response.status).toBe(409);
+      expect(response.body.message).toBe('docs/todo.md is ignored by Git in backend, so it would not move with Main\'s uncommitted changes. Commit it, or stop ignoring it.');
+      expect(ctx.taskStore.list()).toEqual([]);
+      expect(existsSync(path.join(repo.home, 'docs/todo.md'))).toBe(true);
+    });
+
+    it('accepts the move only for a new task', async () => {
+      const { ctx, body } = await ready();
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, moveMainChanges: true });
+      expect(response.status).toBe(400);
+      expect(response.body.errors).toContainEqual({ field: 'moveMainChanges', message: 'Moving Main\'s uncommitted changes is only for a new task' });
+    });
+
+    it('rejects a move flag that is not true or false', async () => {
+      const { ctx, body } = await ready();
+      const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, newTask: {}, moveMainChanges: 'yes' });
+      expect(response.status).toBe(400);
+      expect(response.body.errors).toContainEqual({ field: 'moveMainChanges', message: 'Use true or false' });
+    });
+  });
 
   it('starts in an adopted task whose progress file is only untracked', async () => {
     const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cd-adopt-run-')));
@@ -3994,7 +4124,7 @@ describe('pipelines API — runs across the repositories of a project', () => {
       const ctx = await setupPlan(FILES);
       const response = await ctx.plan('todos/tag.md');
       expect(response.status).toBe(200);
-      expect(response.body).toEqual({
+      expect(response.body).toEqual({ uncommitted: null,
         progressFile: 'docs/todos/tag.md',
         input: 'todos/tag.md',
         foundIn: 'codedeck',
@@ -4024,7 +4154,7 @@ describe('pipelines API — runs across the repositories of a project', () => {
       const ctx = await setupPlan(FILES, 'docs/todos/tag.md');
       const response = await ctx.plan('First paragraph.\r\n\rSecond paragraph.  ');
       expect(response.status).toBe(200);
-      expect(response.body).toEqual({
+      expect(response.body).toEqual({ uncommitted: null,
         progressFile: 'docs/todos/tag.md',
         input: 'First paragraph.\n\nSecond paragraph.  ',
         foundIn: 'codedeck',
@@ -4047,17 +4177,17 @@ describe('pipelines API — runs across the repositories of a project', () => {
 
     it('answers with nothing to read when there is no such file, no line, or no Progress file', async () => {
       const ctx = await setupPlan({ [PROJECT.path]: { 'docs/todos/plain.md': '# Plain\n\n## Phase 1\n- [ ] One\n' } });
-      expect((await ctx.plan('todos/absent.md')).body).toEqual({ progressFile: 'docs/todos/absent.md', input: 'todos/absent.md', foundIn: null, problem: null, repositories: null });
-      expect((await ctx.plan('todos/plain.md')).body).toEqual({ progressFile: 'docs/todos/plain.md', input: 'todos/plain.md', foundIn: 'codedeck', problem: null, repositories: null });
+      expect((await ctx.plan('todos/absent.md')).body).toEqual({ progressFile: 'docs/todos/absent.md', input: 'todos/absent.md', foundIn: null, problem: null, repositories: null, uncommitted: null });
+      expect((await ctx.plan('todos/plain.md')).body).toEqual({ progressFile: 'docs/todos/plain.md', input: 'todos/plain.md', foundIn: 'codedeck', problem: null, repositories: null, uncommitted: null });
       // An input that does not complete the path of a .md file names no file to look for, and Git is not asked.
       ctx.execFile.mockClear();
       for (const input of ['fix the login', '../outside.md', '/Users/me/todo.md', 'todos/tag']) {
-        expect((await ctx.plan(input)).body).toEqual({ progressFile: null, input, foundIn: null, problem: null, repositories: null });
+        expect((await ctx.plan(input)).body).toEqual({ progressFile: null, input, foundIn: null, problem: null, repositories: null, uncommitted: null });
       }
       expect(ctx.execFile).not.toHaveBeenCalled();
 
       const none = await setupPlan(FILES, null);
-      expect((await none.plan('todos/tag.md')).body).toEqual({ progressFile: null, input: 'todos/tag.md', foundIn: null, problem: null, repositories: null });
+      expect((await none.plan('todos/tag.md')).body).toEqual({ progressFile: null, input: 'todos/tag.md', foundIn: null, problem: null, repositories: null, uncommitted: null });
       expect(none.execFile).not.toHaveBeenCalled();
     });
 
@@ -4066,7 +4196,7 @@ describe('pipelines API — runs across the repositories of a project', () => {
         'docs/todos/bad.md': '# Bad\n\n**Repositories**: codedeck (major)\n',
         'docs/todos/moved.md': '# Moved\n\n**Repositories**: mobile-app (this todo), codedeck (minor)\n',
       } });
-      expect((await ctx.plan('todos/bad.md')).body).toEqual({ progressFile: 'docs/todos/bad.md', input: 'todos/bad.md', foundIn: 'codedeck', repositories: null,
+      expect((await ctx.plan('todos/bad.md')).body).toEqual({ uncommitted: null, progressFile: 'docs/todos/bad.md', input: 'todos/bad.md', foundIn: 'codedeck', repositories: null,
         problem: 'codedeck (major): use this todo, minor, or the path of a .md file inside that repository' });
       expect((await ctx.plan('todos/moved.md')).body).toMatchObject({ foundIn: 'codedeck', repositories: null,
         problem: 'The Repositories line says this todo belongs to mobile-app, but it is in codedeck.' });
@@ -4107,7 +4237,7 @@ describe('pipelines API — runs across the repositories of a project', () => {
       for (const input of ["todos/x.md'; DROP TABLE tasks; --", '<script>alert(1)</script>.md', 'todos/$(touch x).md', '-rf.md']) {
         const response = await ctx.plan(input);
         expect(response.status).toBe(200);
-        expect(response.body).toMatchObject({ foundIn: null, repositories: null });
+        expect(response.body).toMatchObject({ foundIn: null, repositories: null, uncommitted: null });
         expect(response.headers['content-type']).toMatch(/application\/json/);
       }
       // Whatever was asked, Git was only ever given a path after `--` or after `HEAD:`.

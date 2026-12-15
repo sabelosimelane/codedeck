@@ -159,6 +159,14 @@ describe('pipelinesApi', () => {
     expect(bodies).toEqual([{ ...fields, worktreePath: '/git/worktrees/demo-feature' }, fields]);
   });
 
+  it('sends the move of Main\'s uncommitted changes only when asked', async () => {
+    global.fetch = vi.fn(async () => jsonResponse({ id: 'r1' }, { status: 201 }));
+    const fields = { requestId: 'req-1', workflowId: '11111111-1111-1111-1111-111111111111', project: 'Demo', input: 'x', newTask: {} };
+    await startRun({ ...fields, moveMainChanges: true, skipSync: true });
+    await startRun(fields);
+    expect(global.fetch.mock.calls.map(([, options]) => JSON.parse(options.body))).toEqual([{ ...fields, moveMainChanges: true, skipSync: true }, fields]);
+  });
+
   it('asks what a run would work from', async () => {
     const plan = { progressFile: null, input: 'x', foundIn: null, problem: null, repositories: null };
     global.fetch = vi.fn(async () => jsonResponse(plan));

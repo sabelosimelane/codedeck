@@ -89,9 +89,9 @@ export function planTaskFolder({ taskId, title, ownHomePath, repositories } = {}
 }
 
 /** Invoke injected execFile with argv arrays; supports callback-style and promise-returning fakes. */
-export function runGit(execFile, args, { timeout = GIT_TIMEOUT_MS } = {}) {
+export function runGit(execFile, args, { timeout = GIT_TIMEOUT_MS, env } = {}) {
   if (typeof execFile !== 'function') throw new Error('execFile is required');
-  const options = { timeout, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 };
+  const options = { timeout, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024, ...(env === undefined ? {} : { env }) };
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (err, stdout, stderr) => {

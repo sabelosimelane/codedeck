@@ -249,6 +249,19 @@ starts with Setup, which must leave that copy clean before the workflow's nodes 
 begin; uncommitted changes in Main are not in it. A run in an open task or in Main
 uses the place as it is: there is no Setup step and no setup agent is needed.
 
+**A todo written in Main and not committed yet.** When the todo a new task's run reads is only in
+Main's uncommitted files (you wrote the specification and the todo and want to start on them now),
+the Run workflow dialog says so as you type, and **Start** asks whether to move Main's uncommitted
+changes into the new task. It lists them. **Move and start** takes every uncommitted change of
+that repository's Main (new, changed and deleted files; files Git ignores stay) into the task as its
+first commit, "Uncommitted changes moved from Main", and leaves Main clean; the run then starts.
+Nothing is pulled first, because the task must start from the commit the changes were made on, and
+nothing is pushed: the work, the specification and the todo leave with the task's own branch, by a
+merge or a pull request. Main is cleared only once the task holds the changes, and not at all if a
+file in Main changed in the meantime. **Keep them in Main** starts nothing. In a project with
+several repositories this is offered for the repository the run starts in. A new task cut from a
+base branch that Main is not at cannot take Main's changes, and the start says so.
+
 **Testing is the agents' job.** Setup does more than install: it runs one quick test, starts the
 app from the task's copy on free ports and stops it, finds out how a test user signs in and which
 emulators, simulators and browsers the machine has, and writes all of it to `environment.md` in

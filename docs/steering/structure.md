@@ -55,6 +55,7 @@ codedeck/
 │   │   ├── task-service.js   # Plans and creates tasks; discovers and adopts existing Git worktrees; opens terminals; renames
 │   │   ├── task-landing.js   # Live Git status and commit, merge, pull request and close; nothing forced
 │   │   ├── task-changes.js   # What was merged: a merged task with the note its run's last step wrote; nothing stored
+│   │   ├── main-changes.js   # Moves Main's uncommitted changes into a new task as its first commit, then clears Main
 │   │   ├── task-terminals.js # Closes a finished task's terminals: those opened in it and those its runs used
 │   │   ├── task-naming.js    # Names a task started without a title from its run's first step note, with the session-naming CLI
 │   │   └── task-adoption.js  # At startup, worktrees already in use become tasks

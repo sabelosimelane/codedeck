@@ -274,8 +274,9 @@ describe('parseWorktree', () => {
 describe('parseRunPlan', () => {
   const entry = (patch = {}) => ({ repository: 'mobile-app', role: 'todo', todo: 'docs/todos/phone.md', input: 'todos/phone.md', listed: true, present: true, ...patch });
   const plan = (patch = {}) => ({ progressFile: 'docs/todos/tag.md', input: 'todos/tag.md', foundIn: 'backend', problem: null,
-    repositories: [{ repository: 'backend', role: 'this', todo: null, input: null, listed: true, present: null }, entry(), { repository: 'frontend', role: 'minor', todo: null, input: null, listed: false, present: null }], ...patch });
-  const empty = { progressFile: null, input: 'fix the login', foundIn: null, problem: null, repositories: null };
+    repositories: [{ repository: 'backend', role: 'this', todo: null, input: null, listed: true, present: null }, entry(), { repository: 'frontend', role: 'minor', todo: null, input: null, listed: false, present: null }], uncommitted: null, ...patch });
+  const empty = { progressFile: null, input: 'fix the login', foundIn: null, problem: null, repositories: null, uncommitted: null };
+  const uncommitted = (patch = {}) => ({ repository: 'backend', paths: ['README.md', 'docs/todos/tag.md'], more: 0, ...patch });
 
   it('returns the plan with only the fields it knows', () => {
     expect(parseRunPlan({ ...plan(), extra: 1 })).toEqual(plan());
@@ -296,6 +297,7 @@ describe('parseRunPlan', () => {
     ['foundIn', ''], ['foundIn', 7], ['foundIn', undefined],
     ['problem', ''], ['problem', undefined],
     ['repositories', undefined], ['repositories', 'backend'],
+    ['uncommitted', undefined], ['uncommitted', 'backend'], ['uncommitted', []],
   ])('refuses an invalid %s (%j)', (field, value) => {
     expect(() => parseRunPlan(plan({ [field]: value }))).toThrow(`Invalid run plan field ${field}`);
   });
@@ -309,6 +311,23 @@ describe('parseRunPlan', () => {
     ['present', 'yes'], ['present', undefined],
   ])('refuses a repository with an invalid %s (%j)', (field, value) => {
     expect(() => parseRunPlan(plan({ repositories: [entry({ [field]: value })] }))).toThrow(`Invalid run plan field repositories[0].${field}`);
+  });
+
+  it('returns where a todo only in Main\'s files is, and Main\'s uncommitted paths', () => {
+    const written = plan({ foundIn: null, repositories: null, uncommitted: { ...uncommitted({ more: 3 }), extra: 1 } });
+    expect(parseRunPlan(written).uncommitted).toEqual(uncommitted({ more: 3 }));
+  });
+
+  it.each([
+    ['repository', ''], ['repository', undefined],
+    ['paths', undefined], ['paths', []], ['paths', ['']], ['paths', [7]],
+    ['more', -1], ['more', 1.5], ['more', undefined],
+  ])('refuses uncommitted changes with an invalid %s (%j)', (field, value) => {
+    expect(() => parseRunPlan(plan({ foundIn: null, repositories: null, uncommitted: uncommitted({ [field]: value }) }))).toThrow(`Invalid run plan field uncommitted.${field}`);
+  });
+
+  it('refuses uncommitted changes beside a todo that was found committed', () => {
+    expect(() => parseRunPlan(plan({ uncommitted: uncommitted() }))).toThrow('Invalid run plan field uncommitted');
   });
 
   it('refuses a repository whose todo does not go with its role', () => {

@@ -594,12 +594,17 @@ export function validateTeamChange(body) {
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'host', 'skipSync'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'host', 'skipSync', 'moveMainChanges'])) return errors;
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');
   }
   if (body.skipSync !== undefined && typeof body.skipSync !== 'boolean') {
     add(errors, 'skipSync', 'Use true or false');
+  }
+  if (body.moveMainChanges !== undefined && typeof body.moveMainChanges !== 'boolean') {
+    add(errors, 'moveMainChanges', 'Use true or false');
+  } else if (body.moveMainChanges === true && body.newTask === undefined) {
+    add(errors, 'moveMainChanges', "Moving Main's uncommitted changes is only for a new task");
   }
   if (body.disabledSteps !== undefined) {
     if (!Array.isArray(body.disabledSteps) || body.disabledSteps.length > 32) {

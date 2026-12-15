@@ -257,7 +257,17 @@ export function parseRunPlan(record) {
     if (entry.present !== null && typeof entry.present !== 'boolean') throw bad(`${at}.present`);
     return { repository: entry.repository, role: entry.role, todo: entry.todo, input: entry.input, listed: entry.listed, present: entry.present };
   });
-  return { progressFile, input, foundIn, problem, repositories };
+  // A todo written in Main and never committed: where it is, and the uncommitted paths that would move with it.
+  if (record.uncommitted !== null && !isObject(record.uncommitted)) throw bad('uncommitted');
+  if (record.uncommitted !== null && foundIn !== null) throw bad('uncommitted');
+  const uncommitted = record.uncommitted === null ? null : (() => {
+    const { repository, paths, more } = record.uncommitted;
+    if (!isText(repository)) throw bad('uncommitted.repository');
+    if (!Array.isArray(paths) || paths.length === 0 || !paths.every(isText)) throw bad('uncommitted.paths');
+    if (!Number.isInteger(more) || more < 0) throw bad('uncommitted.more');
+    return { repository, paths: [...paths], more };
+  })();
+  return { progressFile, input, foundIn, problem, repositories, uncommitted };
 }
 
 /** The GET /preflight response for a project. */
