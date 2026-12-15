@@ -689,7 +689,7 @@ describe('workflow progress file persistence', () => {
 
     expect(reopened.applyBuiltinUpdates({ log: () => {} })).toEqual({ updated: [current.name] });
     const updated = reopened.get(created.id);
-    expect(updated.source.version).toBe(2);
+    expect(updated.source.version).toBe(version);
     expect(updated.nodes.find(item => item.name === stepName).prompt).toContain(focusedVerification);
   });
 
