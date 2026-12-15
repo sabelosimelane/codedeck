@@ -375,7 +375,7 @@ describe('workflow templates', () => {
       { name: 'Develop', role: 'Developer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'Review', role: 'Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'UX verification and fixes', role: 'UX Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
-      { name: 'Test', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 8 }, readOnly: false, approval: false, askOwner: false },
+      { name: 'Test', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40, roundsPerPhase: 3 }, readOnly: false, approval: false, askOwner: false },
     ]);
     const byName = Object.fromEntries(template.nodes.map(node => [node.name, node.prompt]));
     // Every step works from the todo file the run was started with, which is also where its progress is read.

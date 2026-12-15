@@ -12,8 +12,8 @@
     "hash": "e31f2a8fd4737f06003b1e03df5096ff444c4b74972781762e6d33c81c9876e8"
   },
   "feature-build-from-spec": {
-    "version": 4,
-    "hash": "b7b7d32e10e391dc063dda82f34293ae854784818f209e58bb91bffedc54ce9e"
+    "version": 5,
+    "hash": "f833a39ec379c3482a8467b0dca456f93157669c50510a179ec08dd3dd0c06c2"
   },
   "feature-from-requirements": {
     "version": 4,
