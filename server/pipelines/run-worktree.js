@@ -158,6 +158,33 @@ export async function findFileOnUpstream({ repoPath, progressFile, execFile } = 
   return behind > 0 ? { branch, upstream, ahead, behind } : null;
 }
 
+/**
+ * The Markdown files whose `**Spec**:` line names `spec`: as committed at HEAD (`committed`), or as
+ * the working tree has them, untracked files included. Paths inside the repository, sorted.
+ */
+export async function findTodosNamingSpec({ repoPath, spec, committed, execFile } = {}) {
+  if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');
+  if (!isProgressFilePath(spec, 512)) throw new TypeError('spec must be the path of a .md file inside the repository');
+  if (typeof committed !== 'boolean') throw new TypeError('committed must be a boolean');
+  let stdout;
+  try {
+    ({ stdout } = await runGit(execFile, ['-C', repoPath, 'grep', '-z', '-n', '-I', '-F', '-e', spec, ...(committed ? ['HEAD'] : ['--untracked']), '--', '*.md']));
+  } catch (err) {
+    // git grep exits 1, saying nothing, when no line matches.
+    if (err?.code === 1 && !String(err.stderr ?? '').trim()) return [];
+    throw err;
+  }
+  const todos = new Set();
+  for (const line of stdout.split('\n')) {
+    if (!line) continue;
+    const [name, , text] = line.split('\0');
+    if (text === undefined) throw new Error(`git grep reported "${line.slice(0, 200)}", not a file, a line number and a line`);
+    const file = committed ? name.replace(/^HEAD:/, '') : name;
+    if (file !== spec && /^\*\*Spec\*\*\s*:/.test(text.trim())) todos.add(file);
+  }
+  return [...todos].sort();
+}
+
 /** The text of a Markdown file as it is at HEAD in `repoPath`. The caller has checked that it is there. */
 export async function readCommittedFile({ repoPath, file, execFile } = {}) {
   if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');

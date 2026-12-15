@@ -14,6 +14,7 @@ import {
   resolveHomeRepoPath,
   hasCommittedFile,
   findFileOnUpstream,
+  findTodosNamingSpec,
 } from '../pipelines/run-worktree.js';
 import { prepare as prepareNotes } from '../pipelines/run-notes.js';
 
@@ -488,5 +489,60 @@ describeLive('findFileOnUpstream', () => {
     } finally {
       rmSync(repos.base, { recursive: true, force: true });
     }
+  });
+});
+
+describeLive('findTodosNamingSpec', () => {
+  const SPEC = 'docs/specifications/rota-export-spec.md';
+  function repoWithSpec() {
+    const base = mkdtempSync(path.join(os.tmpdir(), 'cd-spec-todo-'));
+    const home = path.join(base, 'repo');
+    initRepo(home);
+    mkdirSync(path.join(home, 'docs/specifications'), { recursive: true });
+    mkdirSync(path.join(home, 'docs/todos'));
+    writeFileSync(path.join(home, SPEC), '# Rota export\n\n## 1. Goal\n');
+    writeFileSync(path.join(home, 'docs/todos/rota-export.md'), `# Rota export\n\n**Spec**: \`${SPEC}\`\n\n## Phase 1: Export\n- [ ] Write it\n`);
+    // Mentions the spec, but not as its own spec.
+    writeFileSync(path.join(home, 'docs/todos/other.md'), `# Other\n\n**Spec**: \`docs/specifications/other-spec.md\`\n\nSee ${SPEC} for context.\n`);
+    git(home, ['add', 'docs']);
+    git(home, ['commit', '-m', 'docs']);
+    return { base, home };
+  }
+
+  it('names the committed todo whose **Spec** line is the spec', async () => {
+    const { base, home } = repoWithSpec();
+    try {
+      expect(await findTodosNamingSpec({ repoPath: home, spec: SPEC, committed: true, execFile })).toEqual(['docs/todos/rota-export.md']);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('reads the working tree, untracked todos included, when not reading the commit', async () => {
+    const { base, home } = repoWithSpec();
+    try {
+      writeFileSync(path.join(home, 'docs/todos/rota-export-2.md'), `# Again\n**Spec**: ${SPEC}\n`);
+      expect(await findTodosNamingSpec({ repoPath: home, spec: SPEC, committed: true, execFile })).toEqual(['docs/todos/rota-export.md']);
+      expect(await findTodosNamingSpec({ repoPath: home, spec: SPEC, committed: false, execFile })).toEqual(['docs/todos/rota-export-2.md', 'docs/todos/rota-export.md']);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds nothing when no todo names the spec', async () => {
+    const { base, home } = repoWithSpec();
+    try {
+      expect(await findTodosNamingSpec({ repoPath: home, spec: 'docs/specifications/none.md', committed: true, execFile })).toEqual([]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [{ repoPath: 'relative', spec: SPEC, committed: true }, 'repoPath must be an absolute path'],
+    [{ repoPath: '/tmp/repo', spec: '', committed: true }, 'spec must be the path of a .md file inside the repository'],
+    [{ repoPath: '/tmp/repo', spec: SPEC, committed: 'yes' }, 'committed must be a boolean'],
+  ])('rejects %j', async (options, message) => {
+    await expect(findTodosNamingSpec({ ...options, execFile })).rejects.toThrow(message);
   });
 });

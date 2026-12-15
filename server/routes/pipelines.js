@@ -54,7 +54,7 @@ import {
   removeUnpublishedAttachments as defaultRemoveManagedAttachments,
 } from '../pipelines/attachment-publisher.js';
 import os from 'node:os';
-import { createRunProgressReader, isProgressFileInWorktree } from '../pipelines/run-progress.js';
+import { createRunProgressReader, isProgressFileInWorktree, closingStepNeedsPhases, parsePhaseBreakdown } from '../pipelines/run-progress.js';
 import { applyMainChanges, clearMainChanges, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
 import { feedbackPath } from '../pipelines/run-notes.js';
 import { buildStepGuidance } from '../pipelines/step-guidance.js';
@@ -71,6 +71,7 @@ import {
   findFileOnUpstream,
   runGit,
   readCommittedFile,
+  findTodosNamingSpec,
   buildSetupPromptForRepositories,
 } from '../pipelines/run-worktree.js';
 import { createRunPlaces } from '../pipelines/run-places.js';
@@ -1767,6 +1768,24 @@ export function createPipelinesRouter(deps) {
         input = part;
         definition = snapshot(input);
         if (definition.progressFile !== whole) throw new Error(`pipelines: progress file ${definition.progressFile} does not match the path typed`);
+      }
+
+      // A closing Test step checks every phase of the progress file. When no step before its loop
+      // can write the phases, a file without them (a specification typed for its todo) never finishes.
+      if (closingStepNeedsPhases(definition)) {
+        const folder = useExisting ? names.worktreePath : moveMain ? (task ? names.worktreePath : checkoutPath) : null;
+        const text = folder === null
+          ? await readCommittedFile({ repoPath: checkoutPath, file: definition.progressFile, execFile: runExecFile })
+          : await runFs.readFile(path.join(folder, definition.progressFile), 'utf8');
+        if (parsePhaseBreakdown(text).length === 0) {
+          const todos = await findTodosNamingSpec({ repoPath: folder ?? checkoutPath, spec: definition.progressFile, committed: folder === null, execFile: runExecFile });
+          const typed = todos.map(todo => inputFromProgressFilePath(workflow.progressFile, todo) ?? todo);
+          // Typing another input changes the file only when the template takes one.
+          const instead = todos.length === 0 || !workflow.progressFile.includes('{input}')
+            ? 'Start it with the todo that lists the phases.'
+            : `${todos.join(' and ')} ${todos.length === 1 ? 'names' : 'name'} it as ${todos.length === 1 ? 'its' : 'their'} spec: type ${typed.join(' or ')}.`;
+          throw fieldError('input', `${definition.progressFile} has no "## Phase N" sections, so this run could never finish: its closing Test step checks that every phase's tasks are ticked. ${instead}`);
+        }
       }
     }
 

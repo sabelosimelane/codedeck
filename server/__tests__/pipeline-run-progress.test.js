@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { parsePhaseProgress, createRunProgressReader, resolveRunProgressFile, readRunProgress, isProgressFileInWorktree, createCachedProgressReader, parseSuiteLines, inspectClosingEvidence, loopProgressCount } from '../pipelines/run-progress.js';
+import { parsePhaseProgress, createRunProgressReader, resolveRunProgressFile, readRunProgress, isProgressFileInWorktree, createCachedProgressReader, parseSuiteLines, inspectClosingEvidence, loopProgressCount, closingStepNeedsPhases } from '../pipelines/run-progress.js';
 
 describe('isProgressFileInWorktree preconditions', () => {
   it.each([undefined, '', 'relative', 7])('rejects worktreePath %s', async worktreePath => {
@@ -297,5 +297,31 @@ describe('loopProgressCount', () => {
     expect(loopProgressCount(read({ status: 'unreadable', phaseCount: null, phase: null, tasksDone: null, tasksTotal: null }))).toBeNull();
     expect(loopProgressCount(read({ status: 'missing', phaseCount: null, phase: null }))).toBeNull();
     expect(loopProgressCount(read({ phaseCount: 0 }))).toBeNull();
+  });
+});
+
+describe('closingStepNeedsPhases', () => {
+  const setup = { kind: 'setup', name: 'Setup', repeat: { mode: 'until_complete', max: 3 } };
+  const step = (name, repeat = { mode: 'once' }) => ({ kind: 'node', name, repeat });
+  const definition = (steps, progressFile = 'docs/todos/feature.md') => ({ progressFile, steps });
+  const fromSpec = [setup, step('Develop'), step('Review'), step('Test', { mode: 'loop_back', toStepIndex: 1, max: 8 })];
+
+  it('is true when the closing Test loop is the first thing the run does', () => {
+    expect(closingStepNeedsPhases(definition(fromSpec))).toBe(true);
+    expect(closingStepNeedsPhases(definition([step('Develop'), step('Review & Test', { mode: 'loop_back', toStepIndex: 0, max: 8 })]))).toBe(true);
+  });
+
+  it('is false when a step before the loop could write the phases', () => {
+    expect(closingStepNeedsPhases(definition([setup, step('Plan'), step('Develop'), step('Test', { mode: 'loop_back', toStepIndex: 2, max: 8 })]))).toBe(false);
+  });
+
+  it('is false without a progress file, a closing Test step or a loop', () => {
+    expect(closingStepNeedsPhases(definition(fromSpec, null))).toBe(false);
+    expect(closingStepNeedsPhases(definition([...fromSpec, step('Commit')]))).toBe(false);
+    expect(closingStepNeedsPhases(definition([setup, step('Develop'), step('Test')]))).toBe(false);
+  });
+
+  it.each([null, {}, { progressFile: 'docs/todo.md' }, { progressFile: 7, steps: [] }, { progressFile: 'docs/todo.md', steps: [] }])('rejects the definition %j', value => {
+    expect(() => closingStepNeedsPhases(value)).toThrow(TypeError);
   });
 });

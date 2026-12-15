@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
-import { parseSuiteLines, inspectClosingEvidence } from './run-progress.js';
+import { parseSuiteLines, inspectClosingEvidence, CLOSING_TEST_STEP_NAMES } from './run-progress.js';
 import { execFile } from 'node:child_process';
 import { inspectCommitWorktree as inspectGitWorktree } from './run-worktree.js';
 import { WORKFLOW_TEMPLATES, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS } from '../../shared/workflow-templates.mjs';
@@ -1163,7 +1163,7 @@ export function createRunEngine({
   function requiresClosingEvidence(run) {
     const index = run.currentStepIndex;
     return run.purpose !== 'eval' && run.definition.progressFile !== null && index === run.steps.length - 1
-      && ['Test', 'Review & Test'].includes(run.definition.steps[index].name);
+      && CLOSING_TEST_STEP_NAMES.includes(run.definition.steps[index].name);
   }
 
   async function closingSourceFingerprint(run) {
@@ -1587,7 +1587,7 @@ export function createRunEngine({
       // became ready decides how a leading /skill is written (Codex: $skill).
       let command = applySkillPrefix(defStep.prompt, ready.state.profile?.skillPrefix);
       if (current.definition.notesDir && fingerprintSources) {
-        const closer = current.definition.steps.findIndex((item, index) => ['Test', 'Review & Test'].includes(item.name)
+        const closer = current.definition.steps.findIndex((item, index) => CLOSING_TEST_STEP_NAMES.includes(item.name)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
         const loopTarget = closer < 0 ? -1 : current.definition.steps[closer].repeat.toStepIndex;
         if (stepIndex === loopTarget) {

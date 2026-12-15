@@ -5694,3 +5694,85 @@ it('adds UX verification to a saved Quick change workflow and can omit it from a
   expect(enabled.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
   expect(ctx.runStore.get(enabled.id).definition.steps[3]).toMatchObject({ name: uxStep, readOnly: false, agent: { id: agent.id } });
 });
+
+describe('pipelines API — a closing Test loop needs a progress file with phases', () => {
+  const SPEC = 'docs/specifications/rota-export-spec.md';
+  const TODO = 'docs/todos/rota-export.md';
+
+  /** A repository with a committed spec (no phases) and the committed todo that names it. */
+  function repoWithSpecAndTodo({ todo = true } = {}) {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cd-phases-')));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const home = path.join(root, 'backend');
+    mkdirSync(path.join(home, 'docs/specifications'), { recursive: true });
+    mkdirSync(path.join(home, 'docs/todos'));
+    const git = (...args) => execFileSync('git', ['-C', home, ...args], { encoding: 'utf8' }).trim();
+    git('init', '-b', 'main');
+    git('config', 'user.email', 'test@example.test');
+    git('config', 'user.name', 'Test');
+    writeFileSync(path.join(home, SPEC), '# Rota export\n\n## 1. Goal\n\n## 2. Scope\n');
+    if (todo) writeFileSync(path.join(home, TODO), `# Rota export\n\n**Spec**: \`${SPEC}\`\n\n## Phase 1: Export\n- [ ] Write it\n`);
+    git('add', 'docs');
+    git('commit', '-m', 'docs');
+    return { home };
+  }
+
+  async function ready({ todo, nodes } = {}) {
+    const repo = repoWithSpecAndTodo({ todo });
+    const ctx = await setup({ repo: repo.home });
+    const agent = ctx.agentStore.create(agentBody());
+    staff(ctx, agent);
+    ctx.settingsStore.update({ setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
+    const workflow = ctx.workflowStore.create({ name: 'From spec', agentsDecide: true, progressFile: 'docs/{input}', nodes: nodes ?? [
+      node(agent.id, { name: 'Develop', prompt: 'Build docs/{input}' }),
+      node(agent.id, { name: 'Test', role: 'Tester', prompt: 'Test docs/{input}', repeat: { mode: 'loop_back', to: 'Develop', max: 8 } }),
+    ] });
+    return { ctx, agent, home: repo.home, body: { requestId: 'phases-boundary', workflowId: workflow.id, project: 'Demo' } };
+  }
+
+  it('refuses a spec with no phases and names the todo to type instead', async () => {
+    const { ctx, body } = await ready();
+    const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, input: 'specifications/rota-export-spec.md' });
+    expect(response.status).toBe(400);
+    expect(response.body.errors).toEqual([{ field: 'input', message: `${SPEC} has no "## Phase N" sections, so this run could never finish: its closing Test step checks that every phase's tasks are ticked. ${TODO} names it as its spec: type todos/rota-export.md.` }]);
+    expect(ctx.runStore.list()).toEqual([]);
+    expect(ctx.engine.start).not.toHaveBeenCalled();
+  });
+
+  it('says to start with a phased todo when none names the file', async () => {
+    const { ctx, body } = await ready({ todo: false });
+    const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, input: 'specifications/rota-export-spec.md' });
+    expect(response.status).toBe(400);
+    expect(response.body.errors).toEqual([{ field: 'input', message: `${SPEC} has no "## Phase N" sections, so this run could never finish: its closing Test step checks that every phase's tasks are ticked. Start it with the todo that lists the phases.` }]);
+  });
+
+  it('starts with the todo that has phases', async () => {
+    const { ctx, body } = await ready();
+    const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, input: 'todos/rota-export.md' });
+    expect(response.status).toBe(201);
+    expect(ctx.runStore.get(response.body.id).definition.progressFile).toBe(TODO);
+  });
+
+  it('reads the chosen worktree, untracked todos included, for an existing task', async () => {
+    const { ctx, body, home } = await ready();
+    const tree = path.join(path.dirname(home), 'worktrees', 'backend-rota');
+    mkdirSync(path.dirname(tree));
+    execFileSync('git', ['-C', home, 'worktree', 'add', '-q', '-b', 'feature/rota', tree], { encoding: 'utf8' });
+    writeFileSync(path.join(tree, 'docs/todos/rota-export-2.md'), `# Again\n**Spec**: ${SPEC}\n\n## Phase 1: Export\n- [ ] Write it\n`);
+    const task = await ctx.taskService.adoptWorktree({ project: 'Demo', worktreePath: tree });
+    const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, taskId: task.id, input: 'specifications/rota-export-spec.md' });
+    expect(response.status).toBe(400);
+    expect(response.body.errors).toEqual([{ field: 'input', message: `${SPEC} has no "## Phase N" sections, so this run could never finish: its closing Test step checks that every phase's tasks are ticked. docs/todos/rota-export-2.md and ${TODO} name it as their spec: type todos/rota-export-2.md or todos/rota-export.md.` }]);
+    expect(ctx.runStore.list()).toEqual([]);
+  });
+
+  it('starts on a file without phases when a step before the loop may write them', async () => {
+    const { ctx, body } = await ready({ nodes: [
+      node('unused', { name: 'Plan', prompt: 'Plan docs/{input}' }),
+      node('unused', { name: 'Develop', prompt: 'Build docs/{input}' }),
+      node('unused', { name: 'Test', role: 'Tester', prompt: 'Test docs/{input}', repeat: { mode: 'loop_back', to: 'Develop', max: 8 } }),
+    ] });
+    const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, input: 'specifications/rota-export-spec.md' });
+    expect(response.status).toBe(201);
+  });
+});

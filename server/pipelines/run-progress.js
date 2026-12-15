@@ -45,6 +45,27 @@ export function parsePhaseBreakdown(markdown) {
   return phases;
 }
 
+/** The names of the last step whose COMPLETE the run engine checks against every phase of the progress file. */
+export const CLOSING_TEST_STEP_NAMES = Object.freeze(['Test', 'Review & Test']);
+
+/**
+ * Whether a run of this definition can only finish on a progress file that already has its phases
+ * when it starts: its last step is a closing Test that loops back, and no step but Setup runs before
+ * that loop, so nothing in the run is asked to write the phases.
+ */
+export function closingStepNeedsPhases(definition) {
+  if (definition === null || typeof definition !== 'object' || Array.isArray(definition)) throw new TypeError('closingStepNeedsPhases: definition must be an object');
+  if (definition.progressFile !== null && typeof definition.progressFile !== 'string') throw new TypeError('closingStepNeedsPhases: progressFile must be null or a string');
+  if (!Array.isArray(definition.steps) || definition.steps.length === 0) throw new TypeError('closingStepNeedsPhases: steps must be a non-empty array');
+  if (definition.progressFile === null) return false;
+  const last = definition.steps.at(-1);
+  if (!CLOSING_TEST_STEP_NAMES.includes(last.name) || last.repeat?.mode !== 'loop_back') return false;
+  if (!Number.isInteger(last.repeat.toStepIndex) || last.repeat.toStepIndex < 0 || last.repeat.toStepIndex >= definition.steps.length - 1) {
+    throw new TypeError(`closingStepNeedsPhases: ${last.name} loops back to step ${last.repeat.toStepIndex}, which is not an earlier step`);
+  }
+  return definition.steps.slice(0, last.repeat.toStepIndex).every(step => step.kind === 'setup');
+}
+
 export function parsePhaseProgress(markdown) {
   const phases = parsePhaseBreakdown(markdown);
   const index = phases.findIndex(phase => phase.done < phase.total);
