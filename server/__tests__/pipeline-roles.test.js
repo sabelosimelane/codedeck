@@ -93,6 +93,45 @@ describe('structured roles and migration', () => {
     expect(roleStore.findByName('Thinking partner')).toBeNull();
   });
 
+  it.each([false, true])('adds the separate UX role to an existing catalogue once (existing role: %s)', (hasUxRole) => {
+    const db = new Database(':memory:');
+    try {
+      const roles = createRoleStore(db, { now: NOW });
+      roles.create({ name: 'Reviewer', description: 'Reviews code.' });
+      const existing = hasUxRole ? roles.create({ name: 'UX Reviewer', description: 'Owner description.' }) : null;
+      db.exec(`CREATE TABLE pipeline_role_seed (id INTEGER PRIMARY KEY CHECK (id = 1), seeded_at TEXT NOT NULL)`);
+      db.prepare('INSERT INTO pipeline_role_seed (id, seeded_at) VALUES (1, ?)').run(NOW());
+
+      const migrate = () => migrateRolesAndWorkflows({ db, roleStore: roles, now: NOW });
+      expect(migrate().seededRoles).toEqual(existing ? [] : ['UX Reviewer']);
+      const uxRole = roles.findByName('UX Reviewer');
+      expect(uxRole).toMatchObject({ name: 'UX Reviewer' });
+      if (existing) expect(uxRole).toEqual(existing);
+      expect(roles.list().map(role => role.name)).toEqual(['Reviewer', 'UX Reviewer']);
+
+      roles.remove(uxRole.id);
+      expect(migrate().seededRoles).toEqual([]);
+      expect(roles.findByName('UX Reviewer')).toBeNull();
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    ['not a date', 1, /seeded_at/],
+    [NOW(), 'not a version', /version/],
+  ])('rejects invalid role seed metadata', (seededAt, version, field) => {
+    const db = new Database(':memory:');
+    try {
+      const roleStore = createRoleStore(db, { now: NOW });
+      db.exec('CREATE TABLE pipeline_role_seed (id INTEGER PRIMARY KEY, seeded_at TEXT NOT NULL, version INTEGER NOT NULL)');
+      db.prepare('INSERT INTO pipeline_role_seed VALUES (1, ?, ?)').run(seededAt, version);
+      expect(() => migrateRolesAndWorkflows({ db, roleStore, now: NOW })).toThrow(field);
+    } finally {
+      db.close();
+    }
+  });
+
   it('renames a role atomically across workflows, teams, templates, and saved steps', () => {
     const db = new Database(':memory:');
     const roleStore = createRoleStore(db, { now: NOW });

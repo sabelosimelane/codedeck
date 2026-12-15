@@ -3,10 +3,11 @@
  * and saved steps to reference canonical roles in `pipeline_roles` (with `agentId`
  * stripped from workflow nodes). Also provides transactional role renaming.
  */
-import { BUILT_IN_ROLES } from '../../shared/workflow-templates.mjs';
+import { BUILT_IN_ROLES, UX_REVIEWER_ROLE } from '../../shared/workflow-templates.mjs';
 import { ROLE_MAX } from '../../shared/pipeline-definitions.mjs';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const ROLE_SEED_VERSION = 2;
 
 function tableExists(db, name) {
   return Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
@@ -19,7 +20,7 @@ function fallbackRoleName(nodeName) {
 
 /**
  * Runs once per startup in a single SQLite transaction:
- * 1. Seeds `BUILT_IN_ROLES` once (tracked in `pipeline_role_seed` so deleted roles stay deleted).
+ * 1. Seeds built-in roles at first startup, then only additions for newer seed versions.
  * 2. Strips `agentId` from `pipeline_workflows` nodes, backfills empty `role` from `node.name`,
  *    registers any custom roles already in use across workflows/teams/templates/presets, and
  *    normalizes role casing to the canonical name in `pipeline_roles`.
@@ -36,25 +37,37 @@ export function migrateRolesAndWorkflows({ db, roleStore, now = () => new Date()
   db.exec(`
     CREATE TABLE IF NOT EXISTS pipeline_role_seed (
       id INTEGER PRIMARY KEY CHECK (id = 1),
-      seeded_at TEXT NOT NULL
+      seeded_at TEXT NOT NULL,
+      version INTEGER NOT NULL CHECK (version >= 1)
     );
   `);
 
   return db.transaction(() => {
+    if (!db.prepare('PRAGMA table_info(pipeline_role_seed)').all().some(column => column.name === 'version')) {
+      db.exec('ALTER TABLE pipeline_role_seed ADD COLUMN version INTEGER NOT NULL DEFAULT 1 CHECK (version >= 1)');
+    }
     const seededRoles = [];
     const harvestedRoles = [];
     let migratedWorkflows = 0;
 
-    const seedRow = db.prepare('SELECT seeded_at FROM pipeline_role_seed WHERE id = 1').get();
-    if (!seedRow) {
+    const seedRow = db.prepare('SELECT seeded_at, version FROM pipeline_role_seed WHERE id = 1').get();
+    if (seedRow && (typeof seedRow.seeded_at !== 'string' || !ISO.test(seedRow.seeded_at))) {
+      throw new Error('pipeline_role_seed row 1: seeded_at must be an ISO timestamp');
+    }
+    if (seedRow && (!Number.isSafeInteger(seedRow.version) || seedRow.version < 1)) {
+      throw new Error('pipeline_role_seed row 1: version must be a positive integer');
+    }
+    if (!seedRow || seedRow.version < ROLE_SEED_VERSION) {
       const stamp = now();
       if (typeof stamp !== 'string' || !ISO.test(stamp)) throw new TypeError('role migration: now must return an ISO timestamp');
-      for (const role of BUILT_IN_ROLES) {
+      const roles = seedRow ? [UX_REVIEWER_ROLE] : BUILT_IN_ROLES;
+      for (const role of roles) {
         const existed = Boolean(roleStore.findByName(role.name));
         roleStore.ensureRole(role.name, role.description);
         if (!existed) seededRoles.push(role.name);
       }
-      db.prepare('INSERT INTO pipeline_role_seed (id, seeded_at) VALUES (1, ?)').run(stamp);
+      db.prepare(`INSERT INTO pipeline_role_seed (id, seeded_at, version) VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET version = excluded.version`).run(stamp, ROLE_SEED_VERSION);
     }
 
     const canonicalize = (rawRole, fallbackName = null) => {

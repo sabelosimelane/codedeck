@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { WORKFLOW_TEMPLATES, BUILT_IN_STEPS, buildTemplateDraft } from '../../shared/workflow-templates.mjs';
+import { WORKFLOW_TEMPLATES, BUILT_IN_ROLES, BUILT_IN_STEPS, UX_REVIEWER_ROLE, buildTemplateDraft } from '../../shared/workflow-templates.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateStepPresetBody } from '../../shared/pipeline-definitions.mjs';
@@ -170,17 +170,22 @@ describe('workflow templates', () => {
 
   it('gives the four implementation templates an enabled, writable UX check with compatible roles and a complete prompt', () => {
     const expectedRoles = {
-      'quick-change': 'Tester',
-      'feature-build': 'Reviewer',
-      'feature-build-from-spec': 'Reviewer',
-      'feature-from-requirements': 'Reviewer',
+      'quick-change': 'UX Reviewer',
+      'feature-build': 'UX Reviewer',
+      'feature-build-from-spec': 'UX Reviewer',
+      'feature-from-requirements': 'UX Reviewer',
     };
     const preset = BUILT_IN_STEPS.find(step => step.id === 'ux-verification-and-fixes');
     expect(preset).toBeDefined();
+    expect(BUILT_IN_ROLES).toContainEqual({ name: 'UX Reviewer', description: expect.any(String) });
+    expect(BUILT_IN_ROLES).toContain(UX_REVIEWER_ROLE);
+    expect(Object.isFrozen(UX_REVIEWER_ROLE)).toBe(true);
     const prompts = new Set();
     for (const [id, role] of Object.entries(expectedRoles)) {
       const template = WORKFLOW_TEMPLATES.find(item => item.id === id);
       const ux = template.nodes.find(node => node.name === 'UX verification and fixes');
+      expect(template.nodes.find(node => node.name === (id === 'quick-change' ? 'Review & Test' : 'Review')).role)
+        .toBe(id === 'quick-change' ? 'Tester' : 'Reviewer');
       expect(ux).toMatchObject({ role, readOnly: false, approval: false, askOwner: false, repeat: { mode: 'once' } });
       expect(ux.enabled).not.toBe(false);
       expect(buildTemplateDraft(id).nodes.find(node => node.name === 'UX verification and fixes').enabled).not.toBe(false);
@@ -210,7 +215,7 @@ describe('workflow templates', () => {
     expect(prompts.size).toBe(2);
     expect(WORKFLOW_TEMPLATES.find(item => item.id === TODO_TEMPLATE).nodes.find(node => node.name === 'UX verification and fixes').prompt)
       .toContain('the todo file docs/{input}');
-    expect(preset).toMatchObject({ role: 'Reviewer', readOnly: false, approval: false, askOwner: false });
+    expect(preset).toMatchObject({ role: 'UX Reviewer', readOnly: false, approval: false, askOwner: false });
     expect(preset.enabled).not.toBe(false);
     expect(preset.prompt).toBe(WORKFLOW_TEMPLATES.find(item => item.id === 'feature-build').nodes.find(node => node.name === 'UX verification and fixes').prompt);
     for (const id of ['bug-fix', 'brainstorm-to-spec']) {
@@ -369,7 +374,7 @@ describe('workflow templates', () => {
     expect(template.nodes.map(({ name, role, repeat, readOnly, approval, askOwner }) => ({ name, role, repeat, readOnly, approval, askOwner }))).toEqual([
       { name: 'Develop', role: 'Developer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'Review', role: 'Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
-      { name: 'UX verification and fixes', role: 'Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
+      { name: 'UX verification and fixes', role: 'UX Reviewer', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
       { name: 'Test', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 8 }, readOnly: false, approval: false, askOwner: false },
     ]);
     const byName = Object.fromEntries(template.nodes.map(node => [node.name, node.prompt]));

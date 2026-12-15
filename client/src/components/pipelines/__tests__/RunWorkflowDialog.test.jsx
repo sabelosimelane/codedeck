@@ -955,9 +955,11 @@ it('allows disabling a step for a single run from Step assignments', async () =>
 
 it.each([false, true])('launches Quick change with UX verification enabled: %s', async (enabled) => {
   const draft = buildTemplateDraft('quick-change');
+  const members = ['Analyst', 'Developer', 'Tester', 'Committer'].map(role => ({ role, agentId: agents[1].id }));
+  if (enabled) members.push({ role: 'UX Reviewer', agentId: agents[2].id });
   mockApi({
     workflows: [{ ...stamp, ...draft, id: workflows[0].id, source: localSource }],
-    teams: [{ ...team, members: ['Analyst', 'Developer', 'Tester', 'Committer'].map(role => ({ role, agentId: agents[1].id })) }],
+    teams: [{ ...team, members }],
   });
   const { onStart } = await renderDialog();
   fireEvent.click(screen.getByText('Step assignments'));
@@ -965,18 +967,21 @@ it.each([false, true])('launches Quick change with UX verification enabled: %s',
   const toggle = screen.getByLabelText(`Run ${name}`);
   const agent = screen.getByLabelText(`${name} agent`);
   expect(toggle.checked).toBe(true);
+  if (!enabled) expect(screen.getByText(/No team covers all required roles/).textContent).toContain('UX Reviewer');
   fireEvent.click(toggle);
   expect(toggle.checked).toBe(false);
   expect(agent.disabled).toBe(true);
   if (enabled) {
     fireEvent.click(toggle);
     expect(toggle.checked).toBe(true);
-    fireEvent.change(agent, { target: { value: agents[2].id } });
+    expect(agent.selectedOptions[0].textContent).toBe('Use Trial');
+    expect(screen.getByLabelText('Review & Test agent').selectedOptions[0].textContent).toBe('Use Team dev');
+    fireEvent.change(agent, { target: { value: agents[0].id } });
   }
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Improve the search form' } });
   fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
   const [body] = onStart.mock.calls[0];
   expect(body.disabledSteps).toEqual(enabled ? undefined : [name]);
-  expect(body.stepOverrides).toEqual(enabled ? { [name]: { agentId: agents[2].id, effort: null } } : undefined);
+  expect(body.stepOverrides).toEqual(enabled ? { [name]: { agentId: agents[0].id, effort: null } } : undefined);
 });

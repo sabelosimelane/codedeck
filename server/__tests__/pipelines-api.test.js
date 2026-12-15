@@ -5667,14 +5667,15 @@ it('omits disabled workflow stages and per-run disabledSteps while keeping loop 
   }).expect(400);
 });
 
-it('adds UX verification to a saved Quick change workflow and can omit it from a single run', async () => {
+it('assigns the UX and code review steps independently after a Quick change update and allows skipping UX', async () => {
   const ctx = await setup();
   const { agent } = await seedReady(ctx);
+  const uxAgent = ctx.agentStore.create(agentBody({ name: 'UX specialist', launchCommand: 'review-tool --model visual' }));
   const uxStep = 'UX verification and fixes';
   const draft = buildTemplateDraft('quick-change');
-  const previous = { ...draft, nodes: draft.nodes.filter(step => step.name !== uxStep) };
+  const previous = { ...draft, nodes: draft.nodes.map(step => step.name === uxStep ? { ...step, role: 'Tester' } : step) };
   const workflow = ctx.workflowStore.create(previous, {
-    source: { kind: 'builtin', id: 'quick-change', version: 2, base: previous, updatedAt: null },
+    source: { kind: 'builtin', id: 'quick-change', version: 3, base: previous, updatedAt: null },
   });
   const team = createTeamStore(ctx.db).create({
     name: 'Quick change team',
@@ -5683,16 +5684,23 @@ it('adds UX verification to a saved Quick change workflow and can omit it from a
   expect(ctx.workflowStore.applyBuiltinUpdates({ log: vi.fn() })).toEqual({ updated: ['Quick change'] });
 
   const body = { workflowId: workflow.id, teamId: team.id, project: 'Demo', input: 'Improve search suggestions' };
-  const start = async (requestId, options = {}) => (await request(ctx.app).post(`${base}/runs`)
-    .send({ ...body, requestId, ...options }).expect(201)).body;
-  const skipped = await start('skip-ux', { disabledSteps: [uxStep] });
-  expect(skipped.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', 'Review & Test', 'Commit']);
-  expect(skipped.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
+  const start = (requestId, options = {}) => request(ctx.app).post(`${base}/runs`).send({ ...body, requestId, ...options });
+  const missing = await start('missing-ux-role').expect(400);
+  expect(missing.body.errors).toContainEqual({ field: 'teamId', message: expect.stringContaining('UX Reviewer') });
+  const skipped = await start('skip-ux', { disabledSteps: [uxStep] }).expect(201);
+  expect(skipped.body.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', 'Review & Test', 'Commit']);
+  expect(skipped.body.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
 
-  const enabled = await start('include-ux');
+  const staffed = createTeamStore(ctx.db).create({
+    name: 'Team with UX review',
+    members: [...team.members, { role: 'UX Reviewer', agentId: uxAgent.id }],
+  });
+  const { body: enabled } = await start('include-ux', { teamId: staffed.id }).expect(201);
   expect(enabled.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', uxStep, 'Review & Test', 'Commit']);
   expect(enabled.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
-  expect(ctx.runStore.get(enabled.id).definition.steps[3]).toMatchObject({ name: uxStep, readOnly: false, agent: { id: agent.id } });
+  const [, , , ux, review] = ctx.runStore.get(enabled.id).definition.steps;
+  expect(ux).toMatchObject({ name: uxStep, role: 'UX Reviewer', readOnly: false, agent: { id: uxAgent.id, launchCommand: uxAgent.launchCommand } });
+  expect(review).toMatchObject({ name: 'Review & Test', role: 'Tester', agent: { id: agent.id, launchCommand: agent.launchCommand } });
 });
 
 describe('pipelines API — a closing Test loop needs a progress file with phases', () => {
