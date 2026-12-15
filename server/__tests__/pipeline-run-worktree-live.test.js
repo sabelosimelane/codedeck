@@ -13,6 +13,7 @@ import {
   remove,
   resolveHomeRepoPath,
   hasCommittedFile,
+  findFileOnUpstream,
 } from '../pipelines/run-worktree.js';
 import { prepare as prepareNotes } from '../pipelines/run-notes.js';
 
@@ -388,6 +389,104 @@ describeLive('pipeline run-worktree live', () => {
       expect(await readWorktreeChanges({ worktreePath: broken, execFile })).toEqual({ readable: false });
     } finally {
       rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describeLive('findFileOnUpstream', () => {
+  // A clone of a bare remote: `ours` is the checkout the run would start from, `theirs` pushes to the remote.
+  function clones() {
+    const base = mkdtempSync(path.join(os.tmpdir(), 'cd-upstream-file-'));
+    const remote = path.join(base, 'remote.git');
+    execFileSync('git', ['init', '--bare', '-b', 'main', remote], { stdio: 'pipe' });
+    const ours = path.join(base, 'ours');
+    initRepo(ours);
+    git(ours, ['branch', '-M', 'main']);
+    git(ours, ['remote', 'add', 'origin', remote]);
+    git(ours, ['push', '-u', 'origin', 'main']);
+    const theirs = path.join(base, 'theirs');
+    execFileSync('git', ['clone', remote, theirs], { stdio: 'pipe' });
+    git(theirs, ['config', 'user.email', 'pipeline@test.local']);
+    git(theirs, ['config', 'user.name', 'Pipeline Test']);
+    return { base, ours, theirs };
+  }
+  function commitFile(repo, file, message) {
+    mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
+    writeFileSync(path.join(repo, file), `# ${message}\n`);
+    git(repo, ['add', file]);
+    git(repo, ['commit', '-m', message]);
+  }
+  function pushTodoFromElsewhere({ ours, theirs }) {
+    commitFile(theirs, 'docs/todos/plan.md', 'todo');
+    git(theirs, ['push']);
+    git(ours, ['fetch']);
+  }
+
+  it('names the upstream and how far apart the branches are when the file is only on a diverged upstream', async () => {
+    const repos = clones();
+    try {
+      pushTodoFromElsewhere(repos);
+      commitFile(repos.ours, 'notes.md', 'local work');
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/plan.md', execFile }))
+        .resolves.toEqual({ branch: 'main', upstream: 'origin/main', ahead: 1, behind: 1 });
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('names the upstream when the branch is only behind it', async () => {
+    const repos = clones();
+    try {
+      pushTodoFromElsewhere(repos);
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/plan.md', execFile }))
+        .resolves.toEqual({ branch: 'main', upstream: 'origin/main', ahead: 0, behind: 1 });
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds nothing when the upstream does not have the file either', async () => {
+    const repos = clones();
+    try {
+      pushTodoFromElsewhere(repos);
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/other.md', execFile })).resolves.toBeNull();
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds nothing when the branch has no upstream', async () => {
+    const repos = clones();
+    try {
+      pushTodoFromElsewhere(repos);
+      git(repos.ours, ['checkout', '-b', 'local-only']);
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/plan.md', execFile })).resolves.toBeNull();
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds nothing when the upstream is gone from the remote', async () => {
+    const repos = clones();
+    try {
+      git(repos.ours, ['checkout', '-b', 'topic']);
+      git(repos.ours, ['push', '-u', 'origin', 'topic']);
+      git(repos.theirs, ['push', 'origin', '--delete', 'topic']);
+      git(repos.ours, ['fetch', '--prune']);
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/plan.md', execFile })).resolves.toBeNull();
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('finds nothing on a detached HEAD', async () => {
+    const repos = clones();
+    try {
+      pushTodoFromElsewhere(repos);
+      git(repos.ours, ['checkout', '--detach']);
+      await expect(findFileOnUpstream({ repoPath: repos.ours, progressFile: 'docs/todos/plan.md', execFile })).resolves.toBeNull();
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
     }
   });
 });

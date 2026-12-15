@@ -67,6 +67,7 @@ import {
   create as defaultCreateWorktree,
   remove as defaultRemoveWorktree,
   hasCommittedFile,
+  findFileOnUpstream,
   readCommittedFile,
   buildSetupPromptForRepositories,
 } from '../pipelines/run-worktree.js';
@@ -399,6 +400,17 @@ function mapEngineActionError(err) {
  * @param {typeof defaultCreateWorktree} [deps.createWorktree] — creates an attached selector-free run's checkout
  * @param {typeof defaultRemoveWorktree} [deps.removeWorktree] — removes that checkout when its reservation is closed
  */
+
+const commits = count => `${count} commit${count === 1 ? '' : 's'}`;
+
+/** What to do when the progress file is on the upstream of the branch the run would start from, and not at HEAD. */
+function upstreamAdvice({ file, branch, upstream, ahead, behind }, single) {
+  const subject = single ? 'It' : file;
+  return ahead > 0
+    ? `${subject} is on ${upstream}, which ${branch} has diverged from (${commits(ahead)} ahead, ${behind} behind): merge or rebase ${upstream} into ${branch}, then start the run again.`
+    : `${subject} is on ${upstream}, which ${branch} is ${commits(behind)} behind: pull ${upstream} into ${branch}, then start the run again.`;
+}
+
 export function createPipelinesRouter(deps) {
   const {
     db = null,
@@ -1698,11 +1710,22 @@ export function createPipelinesRouter(deps) {
         const whole = part !== null && isProgressFilePath(body.input, 512) ? body.input : null;
         if (whole === null || !(await present(whole))) {
           const missing = whole === null ? `${definition.progressFile} is not` : `Neither ${definition.progressFile} nor ${whole} is`;
+          // A todo committed elsewhere and pushed is on the upstream (as last fetched) when Main has not caught up with it.
+          let onUpstream = null;
+          if (!useExisting) {
+            for (const file of whole === null ? [definition.progressFile] : [definition.progressFile, whole]) {
+              const found = await findFileOnUpstream({ repoPath: checkoutPath, progressFile: file, execFile: runExecFile });
+              if (found) { onUpstream = { file, ...found }; break; }
+            }
+          }
+          const where = several ? startRepository : 'this repository';
           const message = useExisting
             ? `${missing} in the chosen worktree. Add it there, or choose the worktree that contains it.`
-            : several
-              ? `${missing} in ${startRepository} at its current commit. Commit it there, or start the run in the repository that contains it.`
-              : `${missing} in this repository at its current commit. Commit it, or start the run from the project that contains it.`;
+            : onUpstream
+              ? `${missing} in ${where} at its current commit. ${upstreamAdvice(onUpstream, whole === null)}`
+              : several
+                ? `${missing} in ${startRepository} at its current commit. Commit it there, or start the run in the repository that contains it.`
+                : `${missing} in this repository at its current commit. Commit it, or start the run from the project that contains it.`;
           throw fieldError('input', message);
         }
         input = part;

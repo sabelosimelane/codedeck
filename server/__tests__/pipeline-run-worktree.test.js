@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildSetupPrompt, buildSetupPromptForRepositories, create, hasCommittedFile, listDirtyPaths, listWorktrees, planNames, preflight, readCommittedFile, readWorktreeChanges, remove } from '../pipelines/run-worktree.js';
+import { buildSetupPrompt, buildSetupPromptForRepositories, create, findFileOnUpstream, hasCommittedFile, listDirtyPaths, listWorktrees, planNames, preflight, readCommittedFile, readWorktreeChanges, remove } from '../pipelines/run-worktree.js';
 
 const RUN_ID = '0d9e4b1a-1111-4111-8111-111111111111';
 const HOME = '/Users/me/git/codedeck';
@@ -19,6 +19,24 @@ describe('hasCommittedFile preconditions', () => {
     const execFile = vi.fn((_cmd, args, _options, callback) => callback(null, '100644 blob abc\tdocs/todo.md\0', ''));
     await expect(hasCommittedFile({ repoPath: '/linked', progressFile: 'docs/todo.md', execFile })).resolves.toBe(true);
     expect(execFile.mock.calls[0][1]).toEqual(['-C', '/linked', 'ls-tree', '-z', 'HEAD', '--', 'docs/todo.md']);
+  });
+});
+
+describe('findFileOnUpstream preconditions', () => {
+  const execFile = vi.fn();
+  it.each([undefined, '', 'relative', 7])('rejects repoPath %s', async repoPath => {
+    await expect(findFileOnUpstream({ repoPath, progressFile: 'docs/todo.md', execFile })).rejects.toThrow('repoPath must be an absolute path');
+  });
+  it.each([undefined, '', 7])('rejects progressFile %s', async progressFile => {
+    await expect(findFileOnUpstream({ repoPath: HOME, progressFile, execFile })).rejects.toThrow('progressFile must be a non-empty string');
+  });
+  it('rejects an absent git runner', async () => {
+    await expect(findFileOnUpstream({ repoPath: HOME, progressFile: 'docs/todo.md' })).rejects.toThrow('execFile is required');
+  });
+  it('fails loudly on a count git did not report as two numbers', async () => {
+    const answers = { 'rev-parse': 'main\n', 'for-each-ref': 'origin/main\0\n', 'ls-tree': '100644 blob abc\tdocs/todo.md\0', 'rev-list': 'garbage\n' };
+    const execFile = vi.fn((_cmd, args, _options, callback) => callback(null, answers[args[2]], ''));
+    await expect(findFileOnUpstream({ repoPath: HOME, progressFile: 'docs/todo.md', execFile })).rejects.toThrow('git rev-list reported "garbage" for main...origin/main, not two counts');
   });
 });
 

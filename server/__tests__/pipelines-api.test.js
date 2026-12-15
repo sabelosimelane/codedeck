@@ -620,18 +620,65 @@ describe('pipelines API — progress file start boundary', () => {
     ['blob', 201], ['missing', 400], ['untracked', 400], ['tree', 400],
   ])('checks the linked project commit for a %s path before storing a new run', async (kind, status) => {
     const execFile = vi.fn((_command, args, _options, callback) => {
+      // A refused file is then looked for on the upstream: this branch tracks none.
+      if (args[2] === 'rev-parse') { callback(null, 'main\n', ''); return; }
+      if (args[2] === 'for-each-ref') { callback(null, '\0\n', ''); return; }
       expect(args).toEqual(['-C', PROJECT.path, 'ls-tree', '-z', 'HEAD', '--', 'docs/todo.md']);
       callback(null, kind === 'blob' ? '100644 blob abc\tdocs/todo.md\0' : kind === 'tree' ? '040000 tree abc\tdocs/todo.md\0' : '', '');
     });
     const { ctx, body } = await ready({ routerDeps: { execFile } });
     const result = await request(ctx.app).post(`${base}/runs`).send(body);
     expect(result.status).toBe(status);
-    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(execFile.mock.calls.filter(([, args]) => args.includes('ls-tree'))).toHaveLength(1);
     if (status === 400) {
       expect(result.body.errors).toContainEqual({ field: 'input', message: 'docs/todo.md is not in this repository at its current commit. Commit it, or start the run from the project that contains it.' });
       expect(ctx.runStore.list()).toHaveLength(0);
       expect(ctx.scheduled).toHaveLength(0);
     }
+  });
+
+  describe('a progress file missing at the current commit but on the upstream branch', () => {
+    // HEAD lacks the todo; origin/main, as last fetched, has it and commits main lacks.
+    const upstreamHas = (files, counts) => vi.fn((_command, args, _options, callback) => {
+      const [command] = args.slice(2);
+      if (command === 'rev-parse') return callback(null, 'main\n', '');
+      if (command === 'for-each-ref') return callback(null, 'origin/main\0\n', '');
+      if (command === 'rev-list') return callback(null, `${counts}\n`, '');
+      const file = args.at(-1);
+      const ref = args[4];
+      return callback(null, ref === 'origin/main' && files.includes(file) ? `100644 blob abc\t${file}\0` : '', '');
+    });
+
+    it('says the todo is on the upstream main has diverged from, and how to bring it in', async () => {
+      const { ctx, body } = await ready({ routerDeps: { execFile: upstreamHas(['docs/todo.md'], '1\t3') } });
+      const result = await request(ctx.app).post(`${base}/runs`).send(body);
+      expect(result.status).toBe(400);
+      expect(result.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in this repository at its current commit. It is on origin/main, which main has diverged from (1 commit ahead, 3 behind): merge or rebase origin/main into main, then start the run again.' }]);
+      expect(ctx.runStore.list()).toEqual([]);
+    });
+
+    it('says to pull when main is only behind the upstream', async () => {
+      const { ctx, body } = await ready({ routerDeps: { execFile: upstreamHas(['docs/todo.md'], '0\t1') } });
+      const result = await request(ctx.app).post(`${base}/runs`).send(body);
+      expect(result.status).toBe(400);
+      expect(result.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in this repository at its current commit. It is on origin/main, which main is 1 commit behind: pull origin/main into main, then start the run again.' }]);
+    });
+
+    it('names the reading that is on the upstream when the input was typed as a whole path', async () => {
+      const execFile = upstreamHas(['docs/todos/tag-pings.md'], '2\t4');
+      const { ctx, body } = await ready({ routerDeps: { execFile } });
+      const workflow = ctx.workflowStore.create({ name: 'Templated', agentsDecide: false, progressFile: 'docs/{input}', nodes: [node(ctx.agentStore.list()[0].id, { prompt: 'Work on {input}' })] });
+      const result = await request(ctx.app).post(`${base}/runs`).send({ ...body, workflowId: workflow.id, input: 'docs/todos/tag-pings.md' });
+      expect(result.status).toBe(400);
+      expect(result.body.errors).toEqual([{ field: 'input', message: 'Neither docs/docs/todos/tag-pings.md nor docs/todos/tag-pings.md is in this repository at its current commit. docs/todos/tag-pings.md is on origin/main, which main has diverged from (2 commits ahead, 4 behind): merge or rebase origin/main into main, then start the run again.' }]);
+    });
+
+    it('keeps the plain refusal when the upstream lacks the todo too', async () => {
+      const { ctx, body } = await ready({ routerDeps: { execFile: upstreamHas([], '1\t3') } });
+      const result = await request(ctx.app).post(`${base}/runs`).send(body);
+      expect(result.status).toBe(400);
+      expect(result.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in this repository at its current commit. Commit it, or start the run from the project that contains it.' }]);
+    });
   });
 
   describe('an input typed as the whole path of the progress file', () => {
@@ -641,7 +688,7 @@ describe('pipelines API — progress file start boundary', () => {
     });
     const templated = (ctx, progressFile = 'docs/{input}') => ctx.workflowStore.create({ name: 'Templated', agentsDecide: false, progressFile,
       nodes: [node(ctx.agentStore.list()[0].id, { prompt: 'Work through docs/{input} now' })] });
-    const looked = execFile => execFile.mock.calls.map(([, args]) => args.at(-1));
+    const looked = execFile => execFile.mock.calls.filter(([, args]) => args.includes('ls-tree')).map(([, args]) => args.at(-1));
 
     it('starts the run with the part that replaces {input}, in its prompts and its progress file', async () => {
       const execFile = committed(['docs/todos/tag-pings.md']);
@@ -4217,8 +4264,12 @@ describe('pipelines API — runs across the repositories of a project', () => {
   it('looks for the progress file of a new task in the repository the run starts in, and names that repository when it is missing', async () => {
     let ctx;
     const execFile = vi.fn((_command, args, _options, callback) => {
+      expect(args.slice(0, 2)).toEqual(['-C', MOBILE]);
+      // Then looked for on the upstream of mobile-app's branch, which tracks none.
+      if (args[2] === 'rev-parse') return callback(null, 'main\n', '');
+      if (args[2] === 'for-each-ref') return callback(null, '\0\n', '');
       expect(args).toEqual(['-C', MOBILE, 'ls-tree', '-z', 'HEAD', '--', 'docs/todo.md']);
-      callback(null, '', '');
+      return callback(null, '', '');
     });
     ctx = await setupRepositories({ taskService: planning(() => ctx), routerDeps: { execFile } });
     const agent = ctx.agentStore.list()[0];
@@ -4226,7 +4277,25 @@ describe('pipelines API — runs across the repositories of a project', () => {
     const refused = await request(ctx.app).post(`${base}/runs`).send(ctx.body({ workflowId: workflow.id, newTask: {}, startIn: 'mobile-app' }));
     expect(refused.status).toBe(400);
     expect(refused.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in mobile-app at its current commit. Commit it there, or start the run in the repository that contains it.' }]);
-    expect(execFile).toHaveBeenCalledTimes(1);
+    expect(execFile.mock.calls.filter(([, args]) => args.includes('ls-tree'))).toHaveLength(1);
+    expect(ctx.taskStore.list()).toEqual([]);
+  });
+
+  it('names the repository the run starts in when its todo is only on that repository\'s upstream', async () => {
+    let ctx;
+    const execFile = vi.fn((_command, args, _options, callback) => {
+      expect(args.slice(0, 2)).toEqual(['-C', MOBILE]);
+      if (args[2] === 'rev-parse') return callback(null, 'develop\n', '');
+      if (args[2] === 'for-each-ref') return callback(null, 'origin/develop\0\n', '');
+      if (args[2] === 'rev-list') return callback(null, '0\t2\n', '');
+      return callback(null, args[4] === 'origin/develop' ? '100644 blob abc\tdocs/todo.md\0' : '', '');
+    });
+    ctx = await setupRepositories({ taskService: planning(() => ctx), routerDeps: { execFile } });
+    const agent = ctx.agentStore.list()[0];
+    const workflow = ctx.workflowStore.create({ name: 'Progress', agentsDecide: false, progressFile: 'docs/todo.md', nodes: [node(agent.id, { prompt: 'Work' })] });
+    const refused = await request(ctx.app).post(`${base}/runs`).send(ctx.body({ workflowId: workflow.id, newTask: {}, startIn: 'mobile-app' }));
+    expect(refused.status).toBe(400);
+    expect(refused.body.errors).toEqual([{ field: 'input', message: 'docs/todo.md is not in mobile-app at its current commit. It is on origin/develop, which develop is 2 commits behind: pull origin/develop into develop, then start the run again.' }]);
     expect(ctx.taskStore.list()).toEqual([]);
   });
 

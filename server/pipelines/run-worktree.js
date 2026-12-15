@@ -134,6 +134,30 @@ export async function hasCommittedFile({ repoPath, progressFile, execFile } = {}
   return stdout.split('\0').some(entry => entry.split('\t')[1] === progressFile && /^100(?:644|755) blob /.test(entry));
 }
 
+/**
+ * Where a file missing at HEAD can be found instead: the upstream of the branch `repoPath` is on,
+ * as last fetched (nothing is fetched here), when that upstream has the file and commits HEAD lacks.
+ * Returns `{ branch, upstream, ahead, behind }`, or null when HEAD is detached, the branch tracks
+ * nothing or a branch gone from the remote, the upstream lacks the file, or it has nothing HEAD lacks.
+ */
+export async function findFileOnUpstream({ repoPath, progressFile, execFile } = {}) {
+  if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');
+  if (typeof progressFile !== 'string' || !progressFile) throw new TypeError('progressFile must be a non-empty string');
+  const git = async (...args) => (await runGit(execFile, ['-C', repoPath, ...args])).stdout;
+  const branch = (await git('rev-parse', '--abbrev-ref', 'HEAD')).trim();
+  if (!branch || branch === 'HEAD') return null;
+  const [upstream, track = ''] = (await git('for-each-ref', '--format=%(upstream:short)%00%(upstream:track)', `refs/heads/${branch}`)).trim().split('\0');
+  if (!upstream || track.includes('gone')) return null;
+  const listed = await git('ls-tree', '-z', upstream, '--', progressFile);
+  if (!listed.split('\0').some(entry => entry.split('\t')[1] === progressFile && /^100(?:644|755) blob /.test(entry))) return null;
+  const counted = (await git('rev-list', '--left-right', '--count', `HEAD...${upstream}`)).trim();
+  const match = /^(\d+)\s+(\d+)$/.exec(counted);
+  if (!match) throw new Error(`git rev-list reported "${counted}" for ${branch}...${upstream}, not two counts`);
+  const ahead = Number(match[1]);
+  const behind = Number(match[2]);
+  return behind > 0 ? { branch, upstream, ahead, behind } : null;
+}
+
 /** The text of a Markdown file as it is at HEAD in `repoPath`. The caller has checked that it is there. */
 export async function readCommittedFile({ repoPath, file, execFile } = {}) {
   if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');
