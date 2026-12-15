@@ -617,7 +617,7 @@ describe('pipelines API — progress file start boundary', () => {
       const repo = repoWithUncommittedTodo();
       const { ctx, body } = await ready({ repo: repo.home });
       // What a start that failed after the move leaves: its task, holding Main's changes, and a clean Main.
-      const task = await ctx.taskService.create({ project: 'Demo', title: 'Account ownership' });
+      const task = await ctx.taskService.create({ project: 'Demo', title: 'Rota export' });
       repo.git('stash', 'push', '--include-untracked', '--quiet', '-m', 'moved-by-test');
       execFileSync('git', ['-C', task.worktreePath, 'stash', 'pop', '--quiet'], { encoding: 'utf8' });
       execFileSync('git', ['-C', task.worktreePath, 'add', '-A'], { encoding: 'utf8' });

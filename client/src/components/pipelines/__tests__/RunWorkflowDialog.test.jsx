@@ -788,15 +788,15 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
   });
 
   describe('a todo that is only in Main\'s uncommitted files', () => {
-    const ONLY_IN_MAIN = { progressFile: 'docs/todos/account.md', input: 'todos/account.md', foundIn: null, problem: null, repositories: null,
-      uncommitted: { repository: 'backend', paths: ['README.md', 'docs/specifications/account.md', 'docs/todos/account.md'], more: 2 } };
+    const ONLY_IN_MAIN = { progressFile: 'docs/todos/rota.md', input: 'todos/rota.md', foundIn: null, problem: null, repositories: null,
+      uncommitted: { repository: 'backend', paths: ['README.md', 'docs/specifications/rota.md', 'docs/todos/rota.md'], more: 2 } };
     const prompt = () => screen.queryByRole('dialog', { name: 'Move Main\'s changes into the new task?' });
 
     it('says so before Start, asks on Start, and moves Main\'s changes into the new task on yes', async () => {
-      mockPlans({ 'todos/account.md': ONLY_IN_MAIN });
+      mockPlans({ 'todos/rota.md': ONLY_IN_MAIN });
       const { onStart, onClose } = await renderPlanned();
-      type('todos/account.md');
-      await waitFor(() => expect(screen.getByText('docs/todos/account.md is not committed in backend: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
+      type('todos/rota.md');
+      await waitFor(() => expect(screen.getByText('docs/todos/rota.md is not committed in backend: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
       expect(screen.queryByText('Uncommitted changes in Main will not be in the task.')).toBeNull();
 
       fireEvent.click(startButton());
@@ -807,13 +807,13 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
 
       fireEvent.click(within(prompt()).getByRole('button', { name: 'Move and start' }));
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-      expect(calls(onStart)).toEqual([[{ workflowId: TEMPLATED[0].id, teamId: team.id, input: 'todos/account.md', newTask: { repositories: ['backend'] }, startIn: 'backend', moveMainChanges: true, skipSync: true }, undefined]]);
+      expect(calls(onStart)).toEqual([[{ workflowId: TEMPLATED[0].id, teamId: team.id, input: 'todos/rota.md', newTask: { repositories: ['backend'] }, startIn: 'backend', moveMainChanges: true, skipSync: true }, undefined]]);
     });
 
     it('starts nothing when the owner keeps the changes in Main', async () => {
-      mockPlans({ 'todos/account.md': ONLY_IN_MAIN });
+      mockPlans({ 'todos/rota.md': ONLY_IN_MAIN });
       const { onStart } = await renderPlanned();
-      type('todos/account.md');
+      type('todos/rota.md');
       await waitFor(() => expect(screen.getByText(/only in Main's uncommitted files/)).toBeTruthy());
       fireEvent.click(startButton());
       await waitFor(() => expect(prompt()).toBeTruthy());
@@ -823,21 +823,21 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     });
 
     it('offers the move in a project with one repository too', async () => {
-      mockPlans({ 'todos/account.md': { ...ONLY_IN_MAIN, uncommitted: { repository: 'demo', paths: ['docs/todos/account.md'], more: 0 } } });
+      mockPlans({ 'todos/rota.md': { ...ONLY_IN_MAIN, uncommitted: { repository: 'demo', paths: ['docs/todos/rota.md'], more: 0 } } });
       const { onStart, onClose } = await renderPlanned({ repositories: [] });
-      type('todos/account.md');
-      await waitFor(() => expect(screen.getByText('docs/todos/account.md is not committed in demo: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
+      type('todos/rota.md');
+      await waitFor(() => expect(screen.getByText('docs/todos/rota.md is not committed in demo: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
       fireEvent.click(startButton());
       await waitFor(() => expect(prompt()).toBeTruthy());
       fireEvent.click(within(prompt()).getByRole('button', { name: 'Move and start' }));
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-      expect(calls(onStart)).toEqual([[{ workflowId: TEMPLATED[0].id, teamId: team.id, input: 'todos/account.md', newTask: {}, moveMainChanges: true, skipSync: true }, undefined]]);
+      expect(calls(onStart)).toEqual([[{ workflowId: TEMPLATED[0].id, teamId: team.id, input: 'todos/rota.md', newTask: {}, moveMainChanges: true, skipSync: true }, undefined]]);
     });
 
     it('offers nothing when the run starts in another repository than the one holding the changes', async () => {
-      mockPlans({ 'todos/account.md': ONLY_IN_MAIN });
+      mockPlans({ 'todos/rota.md': ONLY_IN_MAIN });
       const { onStart } = await renderPlanned();
-      type('todos/account.md');
+      type('todos/rota.md');
       await waitFor(() => expect(screen.getByText(/only in Main's uncommitted files/)).toBeTruthy());
       fireEvent.change(startIn(), { target: { value: 'frontend' } });
       expect(screen.queryByText(/only in Main's uncommitted files/)).toBeNull();

@@ -40,14 +40,14 @@ function setup() {
   write(main, '.gitignore', '.env.local\n');
   git(main, ['add', '.']);
   git(main, ['commit', '-m', 'init']);
-  git(main, ['worktree', 'add', '-b', 'task/account-ownership', task]);
+  git(main, ['worktree', 'add', '-b', 'task/rota-export', task]);
   return { base, main, task, head: git(main, ['rev-parse', 'HEAD']) };
 }
 
 /** Untracked spec and todo, a modified README, a deleted file, a staged new file, and an ignored local file. */
 function makeChanges(main) {
-  write(main, 'docs/specifications/account-ownership-spec.md', '# spec\n');
-  write(main, 'docs/todos/account-ownership.md', '# todo\n');
+  write(main, 'docs/specifications/rota-export-spec.md', '# spec\n');
+  write(main, 'docs/todos/rota-export.md', '# todo\n');
   write(main, 'README.md', '# app\nmore\n');
   rmSync(path.join(main, 'old.md'));
   write(main, 'src/staged.js', 'export {};\n');
@@ -61,7 +61,7 @@ describeLive('moving Main\'s uncommitted changes into a task', () => {
     try {
       makeChanges(repos.main);
       await expect(listMainChanges({ repoPath: repos.main, execFile })).resolves.toEqual([
-        'README.md', 'docs/specifications/account-ownership-spec.md', 'docs/todos/account-ownership.md', 'old.md', 'src/staged.js',
+        'README.md', 'docs/specifications/rota-export-spec.md', 'docs/todos/rota-export.md', 'old.md', 'src/staged.js',
       ]);
     } finally {
       rmSync(repos.base, { recursive: true, force: true });
@@ -77,7 +77,7 @@ describeLive('moving Main\'s uncommitted changes into a task', () => {
       expect(snapshot.parent).toBe(repos.head);
       expect(git(repos.main, ['rev-parse', `${snapshot.commit}^`])).toBe(repos.head);
       expect(git(repos.main, ['diff', '--name-status', repos.head, snapshot.commit]).split('\n')).toEqual([
-        'M\tREADME.md', 'A\tdocs/specifications/account-ownership-spec.md', 'A\tdocs/todos/account-ownership.md', 'D\told.md', 'A\tsrc/staged.js',
+        'M\tREADME.md', 'A\tdocs/specifications/rota-export-spec.md', 'A\tdocs/todos/rota-export.md', 'D\told.md', 'A\tsrc/staged.js',
       ]);
       expect(git(repos.main, ['log', '-1', '--format=%s', snapshot.commit])).toBe('Uncommitted changes moved from Main');
       // Main's branch, index and files are as they were.
@@ -95,13 +95,13 @@ describeLive('moving Main\'s uncommitted changes into a task', () => {
       const snapshot = await snapshotMainChanges({ repoPath: repos.main, execFile });
       await applyMainChanges({ worktreePath: repos.task, snapshot, execFile });
       expect(git(repos.task, ['rev-parse', 'HEAD'])).toBe(snapshot.commit);
-      expect(readFileSync(path.join(repos.task, 'docs/todos/account-ownership.md'), 'utf8')).toBe('# todo\n');
+      expect(readFileSync(path.join(repos.task, 'docs/todos/rota-export.md'), 'utf8')).toBe('# todo\n');
       expect(git(repos.task, ['status', '--porcelain'])).toBe('');
 
       await clearMainChanges({ repoPath: repos.main, snapshot, execFile });
       expect(git(repos.main, ['status', '--porcelain'])).toBe('');
       expect(git(repos.main, ['rev-parse', 'HEAD'])).toBe(repos.head);
-      expect(existsSync(path.join(repos.main, 'docs/todos/account-ownership.md'))).toBe(false);
+      expect(existsSync(path.join(repos.main, 'docs/todos/rota-export.md'))).toBe(false);
       expect(readFileSync(path.join(repos.main, 'README.md'), 'utf8')).toBe('# app\n');
       expect(readFileSync(path.join(repos.main, '.env.local'), 'utf8')).toBe('LOCAL=1\n');
     } finally {
@@ -158,10 +158,10 @@ describeLive('moving Main\'s uncommitted changes into a task', () => {
     try {
       makeChanges(repos.main);
       const snapshot = await snapshotMainChanges({ repoPath: repos.main, execFile });
-      write(repos.main, 'docs/todos/account-ownership.md', '# todo\nedited since\n');
+      write(repos.main, 'docs/todos/rota-export.md', '# todo\nedited since\n');
       await expect(clearMainChanges({ repoPath: repos.main, snapshot, execFile }))
         .rejects.toThrow('Main changed while its changes were being moved; nothing was removed from Main');
-      expect(readFileSync(path.join(repos.main, 'docs/todos/account-ownership.md'), 'utf8')).toBe('# todo\nedited since\n');
+      expect(readFileSync(path.join(repos.main, 'docs/todos/rota-export.md'), 'utf8')).toBe('# todo\nedited since\n');
       expect(readFileSync(path.join(repos.main, 'README.md'), 'utf8')).toBe('# app\nmore\n');
     } finally {
       rmSync(repos.base, { recursive: true, force: true });
