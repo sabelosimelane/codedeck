@@ -330,3 +330,14 @@ describe('closure ledger', () => {
     } finally { db.close(); }
   });
 });
+
+it.each([{findings:null}, ...['location','severity','check','consequence'].map(key=>({findings:[
+  {location:'a:1',severity:'high',check:'run',consequence:'lost',[key]:' '},
+]}))])('rejects malformed reconciliation findings %j', ({findings}) => {
+  const {runStore, qualityStore} = setupDb();
+  const run = makeRun(runStore);
+  expect(()=>qualityStore.appendEvent({
+    runId:run.id,snapshotId:qualityStore.latestSnapshot(run.id).id,kind:'reconciliation',actor:'agent:Review',dedupeKey:'final',
+    body:{version:1,stepIndex:1,attempt:1,pass:1,candidateDigest:DIGEST_A,findings},
+  })).toThrow(/findings/);
+});

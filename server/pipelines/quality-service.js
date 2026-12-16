@@ -1,3 +1,4 @@
+import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 import { createHash } from 'node:crypto';
 import { discoverDependencies } from './dependency-discovery.js';
 import { extractRequirements, compareRequirementSets } from './quality-requirements.js';
@@ -287,9 +288,20 @@ export async function summarizeRunQuality({
   // Fold check and finding events chronologically
   const latestCheckById = new Map();
   const latestFindingByKey = new Map();
+  const reviews = effectiveReviewEvents(allEvents);
+  const openReviews = new Map();
   for (const ev of allEvents) {
+    if (reviews.has(ev)) {
+      ev.body.findings.forEach((finding, index) => {
+        if (['critical', 'high'].includes(finding.severity))
+          openReviews.set(reviewCheckId(ev.body, index), ev.body.candidateDigest);
+      });
+    }
     if (ev.kind === 'check' && ev.body?.checkId) {
       latestCheckById.set(ev.body.checkId, ev);
+      if (ev.body.protocol === 'test-v1' && ev.body.outcome === 'pass' &&
+          ev.body.candidateDigest === candidate?.manifestDigest && ev.snapshotId === latestSnapshot?.id &&
+          ev.body.snapshotDigest === latestSnapshot.digest) openReviews.delete(ev.body.checkId);
     } else if (ev.kind === 'finding') {
       const key = ev.body?.findingKey ?? ev.body?.key ?? ev.id;
       latestFindingByKey.set(key, ev);
@@ -412,7 +424,7 @@ export async function summarizeRunQuality({
       : null,
     blockers: {
       pendingDependencies: pendingCriticalDeps.length,
-      openHighFindings: openHighFindings.length,
+      openHighFindings: openHighFindings.length + openReviews.size,
       failedChecks: failedCount,
       staleChecks: staleCount,
       omissions: diff.omissions.length,
@@ -427,7 +439,7 @@ export async function summarizeRunQuality({
 
 /**
  * The review steps of a run as the owner sees them (Spec §7): the scope of each one's latest
- * attempt, whether it was independent and why not, its first-judgement findings, whether it was
+ * attempt, whether it was independent and why not, its latest findings, whether it was
  * reconciled, and whether the candidate has changed since it was judged (null when unknown).
  */
 async function summarizeReview(events, reviewCandidate) {
@@ -441,6 +453,8 @@ async function summarizeReview(events, reviewCandidate) {
     const b = ev.body;
     const of = (kind) => events.findLast((e) => e.kind === kind && e.body.stepIndex === b.stepIndex && e.body.attempt === b.attempt) ?? null;
     const initial = of('initial_review');
+    const revised = events.findLast(e => e.kind === 'reconciliation' && e.body.stepIndex === b.stepIndex &&
+      e.body.attempt === b.attempt && e.body.candidateDigest === b.candidateDigest && Array.isArray(e.body.findings));
     return {
       stepIndex: b.stepIndex,
       stepName: b.stepName,
@@ -456,7 +470,7 @@ async function summarizeReview(events, reviewCandidate) {
       candidateDigest: b.candidateDigest,
       initialRecorded: initial !== null,
       reconciled: of('reconciliation') !== null,
-      findings: initial ? initial.body.findings : [],
+      findings: revised?.body.findings ?? initial?.body.findings ?? [],
       invalidated: b.independent && currentDigest !== null ? currentDigest !== b.candidateDigest : null,
     };
   });

@@ -662,6 +662,32 @@ describe('pipelines API — progress file start boundary', () => {
       return { home, git, head: git('rev-parse', 'HEAD') };
     }
 
+    it('uses the pinned review base for the entire existing-worktree comparison and rejects stale or invalid ranges', async () => {
+      const {home, git, head: original} = repoWithUncommittedTodo();
+      git('add', '.');
+      git('commit', '-m', 'feature');
+      const tip = git('rev-parse', 'HEAD');
+      const ctx = await setup({repo: home});
+      await seedReady(ctx);
+      const workflow = ctx.workflowStore.create(buildTemplateDraft('review-only'));
+      const intent = {requestId:'pinned-review', workflowId: workflow.id, project:'Demo', worktreePath:home, teamId:fixtureTeams.get(ctx.app)};
+      const preview = input => request(ctx.app).post(base+'/runs/preflight').send({intent:{...intent,input},decisions:[],additions:[]});
+      for (const input of [tip+'..'+tip, original+'..'+original, 'd'.repeat(40)+'..'+tip, original+'..'+tip+' and '+original+'..'+tip]) {
+        const rejected = await preview(input);
+        expect(rejected.status).toBe(400);
+        expect(rejected.body.errors[0].field).toBe('input');
+      }
+      expect((await preview(original+'..'+tip)).status).toBe(200);
+      const input = 'Review the feature at '+tip+' against main at '+original+'. A local dependency is at 1234567.';
+      const check = await preview(input);
+      expect(check.status).toBe(200);
+      const start = await request(ctx.app).post(base+'/runs').send({...intent,input,preflight:{digest:check.body.digest,decisions:[],additions:[]}});
+      expect(start.status, JSON.stringify(start.body.errors)).toBe(201);
+      const run = ctx.runStore.get(start.body.id);
+      expect(run.baseCommit).toBe(original);
+      expect(ctx.runStore.quality.listSnapshots(run.id)[0].body.lineage.originalBases).toEqual({backend:original});
+    });
+
     it('previews fixed documents and rejects edits in an already dirty checkout before moving anything', async () => {
       const repo = repoWithUncommittedTodo();
       const {ctx,body} = await ready({repo:repo.home});

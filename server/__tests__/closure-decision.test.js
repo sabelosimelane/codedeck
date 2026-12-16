@@ -153,3 +153,14 @@ it('does not silently discard a malformed finding or waive a failure using an in
   expect(()=>decide([...review,check()],amended({dependencies:[{id:'dep',critical:true,available:false}],
     decisions:[{id:'dep',action:'defer',reason:'unavailable'}]}))).toThrow(/closure/);
 });
+
+it('uses the final review findings for closure, keeping legacy markers and other attempts independent', () => {
+  const first = event('initial_review',{...stage,findings:[{severity:'high',check:'old'}]});
+  const update = event('reconciliation',{...stage,findings:[{severity:'critical',check:'current'}]});
+  const clear = event('reconciliation',{...stage,findings:[]});
+  const ids = (...events) => requiredCheckIds(snapshot,[review[0],first,...events]);
+  expect(ids(review[2])).toEqual(['A','old']);
+  expect(ids(update)).toEqual(['A','current']);
+  expect(ids(update,clear)).toEqual(['A']);
+  expect(ids(update,event('reconciliation',{...clear.body,attempt:2}))).toEqual(['A','current']);
+});

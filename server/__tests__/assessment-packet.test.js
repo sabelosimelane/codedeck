@@ -1,3 +1,4 @@
+import { qualityExcerpts } from '../pipelines/learning-signals.js';
 import { it, expect } from 'vitest';
 import { assessmentPacket, validateChunk, reconcileChunks } from '../pipelines/assessment-packet.js';
 const candidateDigest = 'a'.repeat(64);
@@ -318,4 +319,18 @@ it('distinguishes missing legacy requirements from a malformed persisted list', 
 it('does not count a newer candidate or an absent snapshot as proof for an archived check', () => {
   const b = packet([pass, closed], [{ ...snapshot, id: 'replacement' }]);
   expect(() => validateChunk(b, 0, response(b))).toThrow();
+});
+
+it('uses revised high findings for assessment, including an empty final list', () => {
+  const body = {stepIndex:1,attempt:1,candidateDigest};
+  const findings = (kind, check) => ({kind,snapshotId:'s',body:{...body,findings:check?[{severity:'high',check}]:[]}});
+  const events = [findings('initial_review','old'),findings('reconciliation','new')];
+  expect(packet(events).open).toEqual(['new']);
+  expect(packet([...events,findings('reconciliation',null)]).open).toEqual([]);
+});
+
+it('surfaces reconciled evidence to learning even when later records fill the tail', () => {
+  const sources = [{id:'event:1',text:JSON.stringify({kind:'reconciliation',body:{findings:[]}})},
+    {id:'event:2',text:'tail'}, {id:'event:3',text:'tail'}];
+  expect(qualityExcerpts({packet:{sources}}).map(s=>s.id)).toContain('event:1');
 });

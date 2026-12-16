@@ -1,3 +1,4 @@
+import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
 import { isActualCriterion } from '../../shared/scoring/team.mjs';
@@ -134,6 +135,7 @@ export function assessmentPacket(histories) {
         }
       }
     }
+    const reviews = effectiveReviewEvents(events);
     for (const record of events) {
       const { kind, body, snapshotId } = record;
       const observation = kind === 'check' && body.protocol === 'test-v1' ? body.proof.observed : null;
@@ -143,14 +145,10 @@ export function assessmentPacket(histories) {
       );
       if (kind === 'finding' && ['critical', 'high'].includes(body.severity))
         open.add(body.findingKey ?? body.key ?? body.checkId ?? record.id);
-      if (kind === 'initial_review')
+      if (reviews.has(record))
         body.findings.forEach((finding, i) => {
           if (['critical', 'high'].includes(finding.severity))
-            open.add(
-              /^[\w.#-]{1,64}$/.test(finding.check)
-                ? finding.check
-                : 'review-' + body.stepIndex + '-' + body.attempt + '-' + (i + 1),
-            );
+            open.add(reviewCheckId(body, i));
         });
       if (kind === 'check' && text(body.checkId)) {
         if (['fail', 'failed'].includes(body.outcome)) open.add(body.checkId);

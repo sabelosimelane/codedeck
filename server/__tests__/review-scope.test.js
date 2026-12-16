@@ -135,7 +135,7 @@ describe('parseInitialReview', () => {
 
 describe('parseReconciliation', () => {
   it('needs a RECONCILED line for this attempt', () => {
-    expect(parseReconciliation('x\nRECONCILED 2\n', { attempt: 2 })).toEqual({ ok: true });
+    expect(parseReconciliation('x\nRECONCILED 2\nNO FINDINGS\n', { attempt: 2 })).toEqual({ ok: true, findings: [] });
     expect(parseReconciliation('RECONCILED 1', { attempt: 2 })).toMatchObject({ ok: false });
     expect(parseReconciliation(null, { attempt: 2 })).toMatchObject({ ok: false });
   });
@@ -203,4 +203,11 @@ describe('validateReviewEventBody', () => {
 it('does not grant review from a display name', () => {
   expect(reviewCapabilityFor([{kind:'node',name:'Review & Test',role:'Developer'}],0)).toBeNull();
   expect(reviewCapabilityFor([{kind:'node',name:'Contrôle',role:'Tester',repeat:{mode:'loop_back'}}],0)).toBe('combined');
+});
+
+it('rejects missing, malformed or contradictory reconciled records and captures explicit resolution', () => {
+  for (const line of ['','FINDING bad','FINDING high | a | b | c\nNO FINDINGS','FINDING high | a | b | ']) {
+    expect(parseReconciliation('RECONCILED 3\n'+line,{attempt:3}).ok).toBe(false);
+  }
+  expect(parseReconciliation('RECONCILED 3\nNO FINDINGS',{attempt:3})).toEqual({ok:true,findings:[]});
 });

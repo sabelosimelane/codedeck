@@ -151,7 +151,7 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     writeFileSync(path.join(dir, initialReviewPath(run.definition, 1)), `INITIAL 1 ${digest}\nNO FINDINGS\n`);
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false, followUp: true, correction: expect.stringContaining(`${NOTES}/README.md`) });
     // Part two: reconciliation.
-    writeFileSync(path.join(dir, NOTES, '01-review.md'), 'Agreed with Develop after checking.\nRECONCILED 1\n');
+    writeFileSync(path.join(dir, NOTES, '01-review.md'), 'Agreed with Develop after checking.\nRECONCILED 1\nNO FINDINGS\n');
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
     expect(ctx.runStore.quality.readRunHistory(run.id).events.map(e => e.kind)).toEqual(['scope', 'initial_review', 'reconciliation']);
 
@@ -308,7 +308,7 @@ describe('Phase 4 through the engine', () => {
     writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nNO FINDINGS\n');
     expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
     expect(checks()).toHaveLength(0);
-    write(proof,'RECONCILED 1');
+    write(proof,'RECONCILED 1\nNO FINDINGS');
     expect(await confirm('COMPLETE')).toMatchObject({ok:true});
     expect(checks()).toHaveLength(1);
   });
@@ -332,7 +332,7 @@ describe('Phase 4 through the engine', () => {
       writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nNO FINDINGS\n');
       expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
     }
-    write(item,combined ? 'RECONCILED 1' : '');
+    write(item,combined ? 'RECONCILED 1\nNO FINDINGS' : '');
     expect(await confirm('COMPLETE')).toMatchObject({ok:true});
     const state = () => ctx.runStore.get(run.id);
     const decisions = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body);

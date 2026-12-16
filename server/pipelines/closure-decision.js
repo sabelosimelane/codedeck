@@ -1,3 +1,4 @@
+import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 // Input events are in journal order. The store has validated test-v1 proofs and
 // review bodies on hydration. Legacy positive claims cannot verify a candidate.
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -44,12 +45,13 @@ function obligations(snapshot, events) {
 
   const findings = new Map();
   const cases = new Map();
-  events.forEach(({kind,body,id}, position) => {
-    if (kind === 'initial_review') {
+  const reviews = effectiveReviewEvents(events);
+  events.forEach((event, position) => {
+    const {kind,body,id} = event;
+    if (reviews.has(event)) {
       body.findings.forEach((finding, i) => {
         if (!blocking(finding)) return;
-        const key = /^[\w.#-]{1,64}$/.test(finding.check) ? finding.check : `review-${body.stepIndex}-${body.attempt}-${i+1}`;
-        findings.set(key,position);
+        findings.set(reviewCheckId(body, i), position);
       });
     } else if (kind === 'finding') {
       const key = body.findingKey ?? body.key ?? body.checkId ?? id;

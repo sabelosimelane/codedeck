@@ -1677,6 +1677,7 @@ export function createRunEngine({
         if (handle.stopped) return;
       }
       const independentReview = review?.independent === true;
+      if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (independentReview) command = `${review.brief}\n\n${command}`;
       if (current.definition.notesDir && fingerprintSources) {
         const closer = current.definition.steps.findIndex((item, index) => isVerificationStep(current.definition, item)
@@ -2415,7 +2416,7 @@ export function createRunEngine({
           // Restore only the pinned protocol. A fresh baseline after a restart
           // must never silently bless a different candidate from the one sent.
           if (isDelivery(run) && defStep.commitCapability) await requireExit(run,'commit');
-          if (run.definition.closureCapability && (defStep.testCapability || defStep.reviewCapability)) {
+          if (run.definition.closureCapability && (defStep.testCapability || defStep.reviewCapability || reviewProtocol?.appliesTo(run, stepIndex))) {
             const testPass = defStep.testCapability ? await prepareTest({
               run, stepIndex, attempt:step.attempt, store:runStore.quality, readStepNote, ...verificationInputs(run),
             }) : null;

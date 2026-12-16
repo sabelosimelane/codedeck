@@ -359,3 +359,32 @@ describe('A14 released requests and quality boundaries', () => {
     } finally { db.close(); }
   });
 });
+
+it('projects the latest revised findings and blocker count, retaining the original review history', async () => {
+  const repo = await initRepo();
+  const { app, runStore, db } = setupApp(repo);
+  try {
+    const run = seedRun(runStore, repo);
+    const snapshotId = runStore.quality.latestSnapshot(run.id).id;
+    const common = {version:1, stepIndex:0, attempt:1, candidateDigest:'a'.repeat(64)};
+    const add = (kind, fields, dedupeKey = kind) => runStore.quality.appendEvent({
+      runId:run.id,snapshotId,kind,actor:kind==='scope'?'server':'agent:Review',dedupeKey,body:{...common,...fields},
+    });
+    const get = async () => (await request(app).get(BASE+'/runs/'+run.id+'/quality').expect(200)).body;
+    const high = {severity:'high',location:'a:1',consequence:'stale value',check:'replay'};
+    const medium = {...high,severity:'medium',location:'b:3'};
+    add('scope',{stepName:'Review',capability:'independent',scope:'whole_change',reason:'unphased',completionBlocked:false,phase:null,openPhases:0,context:'fresh',independent:true});
+    add('initial_review',{pass:1,findings:[]});
+    add('reconciliation',{pass:1});
+    expect((await get()).review.steps[0].findings).toEqual([]);
+    add('reconciliation',{pass:2,findings:[high,medium]},'revised');
+    const updated = await get();
+    expect(updated.review.steps[0].findings).toEqual([high,medium]);
+    expect(updated.blockers.openHighFindings).toBe(1);
+    add('reconciliation',{pass:3,findings:[]},'report');
+    const cleared = await get();
+    expect(cleared.review.steps[0].findings).toEqual([]);
+    expect(cleared.blockers.openHighFindings).toBe(0);
+    expect(cleared.evidenceRevision.totalEvents).toBe(5);
+  } finally { db.close(); }
+});

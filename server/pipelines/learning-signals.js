@@ -41,7 +41,7 @@ export function qualityExcerpts(quality) {
   if (!quality) return [];
   const records = quality.packet.sources.filter((s) => s.id !== 'request');
   const important = records.filter((s) =>
-    /"kind":"(?:finding|initial_review|closure)"|"outcome":"fail"|"action":"defer"/.test(s.text),
+    /"kind":"(?:finding|initial_review|reconciliation|closure)"|"outcome":"fail"|"action":"defer"/.test(s.text),
   );
   const selected = new Set([...important.slice(-8), ...records.slice(-2)]);
   return [...selected].map((s) => ({ id: s.id, text: excerpt(s.text, 800) }));

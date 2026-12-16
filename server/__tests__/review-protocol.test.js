@@ -120,7 +120,7 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
     // Reconciliation is required before the signal stands.
     await write(`${NOTES}/01-review.md`, 'Review note without the line');
     expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' })).toMatchObject({ ok: false, reason: expect.stringMatching(/RECONCILED 1/) });
-    await write(`${NOTES}/01-review.md`, 'Kept the ordering finding: the Test note did not exercise ordering.\nRECONCILED 1\n');
+    await write(`${NOTES}/01-review.md`, 'Kept the ordering finding: the Test note did not exercise ordering.\nRECONCILED 1\nFINDING high | src/app.js:1 | lists oldest first | list two saved items and expect the newer first\n');
     expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' })).toBeNull();
     const [reconciled] = events(qualityStore, run.id, 'reconciliation');
     expect(reconciled.seq).toBeGreaterThan(initial.seq);
@@ -275,4 +275,40 @@ describe('review protocol preconditions', () => {
     expect(prepared.brief).toContain('file exceeds 1 MiB');
     expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ reason: 'plan_unreadable', planDetail: 'file exceeds 1 MiB' });
   });
+});
+
+it('pins the standalone request, requires boundary evidence and tracks discoveries through final confirmation', async () => {
+  const {protocol, qualityStore, run} = setup();
+  run.definition.closureCapability = 'report-v1';
+  run.definition.steps[2] = node('Report', 'Reviewer', {readOnly: true});
+  run.input = 'Review the selected revision against its parent';
+  await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+  const review = {run, stepIndex:1, attempt:1, pass:1, signal:'CONTINUE', context:'fresh'};
+  const {brief, candidateDigest} = await protocol.prepare(review);
+  expect(brief).toContain(run.input);
+  expect(brief).toMatch(/below.*at.*above/i);
+  const file = initialReviewPath(run.definition,1);
+  const initial = 'INITIAL 1 '+candidateDigest+'\nNO FINDINGS\n';
+  for (const bad of ['', 'BOUNDARY cap | below | at | above', 'BOUNDARY cap | below | at | above | ', 'NO BOUNDARIES | ']) {
+    await write(file,initial+bad);
+    expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringMatching(/BOUNDARY/)});
+  }
+  await write(file,initial+'BOUNDARY pages.js:3 | 9 accepted | 10 accepted | 11 rejected | bypass verified');
+  expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('FINDING')});
+  await write(NOTES+'/01-review.md','RECONCILED 1\nprose alone');
+  expect(await protocol.confirm(review)).toMatchObject({ok:false});
+  await write(NOTES+'/01-review.md','RECONCILED 1\nFINDING high | a:1 | wrong total | recalculate');
+  expect(await protocol.confirm(review)).toBeNull();
+  expect(events(qualityStore,run.id,'reconciliation')[0].body.findings[0].severity).toBe('high');
+  const report = {...review,stepIndex:2,signal:'COMPLETE'};
+  expect(protocol.appliesTo(run,2)).toBe(true);
+  expect((await protocol.prepare(report)).reportBrief).toContain('REPORTED 1');
+  await write(NOTES+'/02-report.md','REPORTED 1\nFINDING invalid');
+  expect(await protocol.confirm(report)).toMatchObject({ok:false});
+  await write(NOTES+'/02-report.md','REPORTED 1\nFINDING medium | a:1 | wrong total | recalculate');
+  expect(await protocol.confirm(report)).toBeNull();
+  expect(await protocol.confirm(report)).toBeNull();
+  const records = events(qualityStore,run.id,'reconciliation');
+  expect(records).toHaveLength(2);
+  expect(records[1].body.findings[0].severity).toBe('medium');
 });

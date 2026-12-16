@@ -13,6 +13,7 @@ import {
   parseInitialReview,
   parseReconciliation,
   composeIndependentBrief,
+  composeReportBrief,
   composeReconciliationBrief,
 } from './review-scope.js';
 import { notePath, initialReviewPath } from './run-notes.js';
@@ -110,10 +111,16 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
   const latestOf = (events, kind, stepIndex, attempt) => events.findLast(event => event.kind === kind
     && event.body.stepIndex === stepIndex && (attempt === undefined || event.body.attempt === attempt)) ?? null;
 
+  function isReport(run, index) {
+    const {steps, closureCapability} = run.definition;
+    return closureCapability === 'report-v1' && index === steps.length - 1
+      && !steps[index].reviewCapability && steps[index].role?.toLowerCase() === 'reviewer';
+  }
+
   /** Only a pinned capability, on a local work run with notes and a launch snapshot. */
   function appliesTo(run, stepIndex) {
     const step = run?.definition?.steps?.[stepIndex];
-    if (!qualityStore || !step?.reviewCapability || step.kind !== 'node') return false;
+    if (!qualityStore || step?.kind !== 'node' || (!step.reviewCapability && !isReport(run,stepIndex))) return false;
     if (run.purpose === 'eval' || (run.host && run.host !== 'local') || run.definition.notesDir === null) return false;
     return qualityStore.latestSnapshot(run.id) !== null;
   }
@@ -124,6 +131,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     if (context !== 'fresh' && context !== 'reused') throw new TypeError('review protocol: context must be fresh or reused');
     const step = run.definition.steps[stepIndex];
     const { snapshots, events } = history(run.id);
+    if (isReport(run, stepIndex)) return {independent:false, reportBrief:composeReportBrief(attempt)};
     const previous = latestOf(events, 'scope', stepIndex);
     const scope = selectReviewScope({ plan: await readPlan(run), previousScope: previous?.body.scope ?? null });
     let candidate = null;
@@ -154,6 +162,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const decisions = ownerDecisions(snapshot.body, events);
     const brief = composeIndependentBrief({
       stepName: step.name, scope, attempt,
+      ...(run.definition.closureCapability === 'report-v1' ? {request:run.input} : {}),
       requirements,
       decisions,
       candidate,
@@ -171,6 +180,21 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     if (!SIGNALS.has(signal)) throw new Error(`review protocol: cannot confirm signal ${signal}`);
     if (!appliesTo(run, stepIndex)) return null;
     const { snapshots, events } = history(run.id);
+    if (isReport(run, stepIndex)) {
+      const index = run.definition.steps.findIndex(step => step.reviewCapability);
+      const reviewed = latestOf(events, 'scope', index, run.steps[index].attempt);
+      if (!reviewed?.body.independent) return null;
+      const note = readStatus(await readStepNote(run, stepIndex), 'the final report');
+      const parsed = note.problem ? {ok:false, missing:note.problem} : parseReconciliation(note.content, {attempt, report:true});
+      if (!parsed.ok) return {ok:false, reason:parsed.missing, correction:composeReportBrief(attempt), followUp:true};
+      // Keep both judgements. The report may drop or reclassify a finding after checking the evidence.
+      qualityStore.appendEvent({
+        runId:run.id, snapshotId:reviewed.snapshotId, kind:'reconciliation', actor:agentActor(run.definition.steps[stepIndex].name),
+        dedupeKey:`report:${stepIndex}:${attempt}:${pass}`,
+        body:{version:1, stepIndex:index, attempt:reviewed.body.attempt, pass, candidateDigest:reviewed.body.candidateDigest, findings:parsed.findings},
+      });
+      return null;
+    }
     const scope = latestOf(events, 'scope', stepIndex, attempt);
     if (!scope?.body.independent) return null;
     const step = run.definition.steps[stepIndex];
@@ -185,7 +209,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     }
     if (!latestOf(events, 'initial_review', stepIndex, attempt)) {
       const read = readStatus(await readInitial(run, stepIndex), `the first judgement file ${initialFile}`);
-      const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, { attempt, candidateDigest });
+      const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, { attempt, candidateDigest, requireBoundaries:run.definition.closureCapability === 'report-v1' });
       if (!parsed.ok) {
         // Protocol messages are staged follow-ups: they never take the pass's one correction.
         return {
@@ -222,7 +246,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       qualityStore.appendEvent({
         runId: run.id, snapshotId, kind: 'reconciliation', actor: agentActor(step.name),
         dedupeKey: `reconciliation:${stepIndex}:${attempt}`,
-        body: { version: 1, stepIndex, attempt, pass, candidateDigest },
+        body: { version: 1, stepIndex, attempt, pass, candidateDigest, findings: parsed.findings },
       });
     }
     return null;

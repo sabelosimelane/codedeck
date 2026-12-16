@@ -71,7 +71,7 @@ export function closingReviewRoute({ reviewStepIndex, candidateDigest, reviewedD
 }
 
 /** The first judgement: `INITIAL <attempt> <candidate digest>`, then FINDING lines or NO FINDINGS. */
-export function parseInitialReview(content, { attempt, candidateDigest }) {
+export function parseInitialReview(content, { attempt, candidateDigest, requireBoundaries = false }) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseInitialReview: attempt must be a positive integer');
   if (typeof candidateDigest !== 'string' || !SHA256.test(candidateDigest)) throw new TypeError('parseInitialReview: candidateDigest must be a SHA-256 digest');
   const header = `INITIAL ${attempt} ${candidateDigest}`;
@@ -81,10 +81,27 @@ export function parseInitialReview(content, { attempt, candidateDigest }) {
   const match = first.match(/^INITIAL (\d+) ([a-f0-9]{64})$/);
   if (!match || Number(match[1]) !== attempt) return { ok: false, missing: `its first line must be ${header}` };
   if (match[2] !== candidateDigest) return { ok: false, missing: `it judges another candidate; the current candidate is ${candidateDigest}, so its first line must be ${header}` };
+  if (requireBoundaries) {
+    const checks = lines.filter(line => /^BOUNDARY\b/.test(line));
+    const exclusions = lines.filter(line => line.startsWith('NO BOUNDARIES'));
+    const invalid = checks.some(line => {
+      const fields = line.slice('BOUNDARY'.length).split('|');
+      return fields.length !== 5 || fields.some(field => !field.trim());
+    });
+    if (invalid || (checks.length ? exclusions.length > 0 :
+      exclusions.length !== 1 || !/^NO BOUNDARIES \| [^|]+$/.test(exclusions[0]))) {
+      return { ok: false, missing: boundaryInstructions };
+    }
+  }
+  return parseFindings(lines.slice(1));
+}
+
+function parseFindings(lines) {
   const findings = [];
   let none = false;
-  for (const line of lines.slice(1)) {
+  for (const line of lines) {
     if (line === 'NO FINDINGS') { none = true; continue; }
+    if (line === 'FINDING') return {ok:false, missing: findingInstructions};
     if (!line.startsWith('FINDING ')) continue;
     const [head, location, consequence, check, ...rest] = line.slice('FINDING '.length).split('|').map(part => part.trim());
     if (!FINDING_SEVERITIES.includes(head) || !location || !consequence || !check || rest.length > 0) {
@@ -97,10 +114,19 @@ export function parseInitialReview(content, { attempt, candidateDigest }) {
   return { ok: true, findings };
 }
 
-export function parseReconciliation(content, { attempt }) {
+const findingInstructions = 'List the full current set, including newly discovered issues, one plain line per finding: FINDING <critical|high|medium|low> | <location> | <consequence> | <falsifying check>. Use exactly three separators. If none remain, write NO FINDINGS on its own line and explain any removals. Keep the human-readable explanation and fixes alongside the records.';
+const boundaryInstructions = 'Inventory limits in the changed behaviour and its dependencies. For each, exercise or trace inputs immediately below, at and above the limit across applicable modes, including paths that should bypass validation. Check the order of guards. Record actual outcomes and cite code or a probe, one plain line per limit: BOUNDARY <location and limit> | <below> | <at> | <above> | <alternate path result>. If no limits apply, write NO BOUNDARIES | <scope-based justification>.';
+
+export function parseReconciliation(content, { attempt, report = false }) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseReconciliation: attempt must be a positive integer');
-  if (typeof content === 'string' && content.split(/\r?\n/).some(line => line.trim() === `RECONCILED ${attempt}`)) return { ok: true };
-  return { ok: false, missing: `the note has no line RECONCILED ${attempt}` };
+  const header = (report ? 'REPORTED ' : 'RECONCILED ') + attempt;
+  const lines = typeof content === 'string' ? content.split(/\r?\n/).map(line => line.trim()) : [];
+  if (!lines.includes(header)) return {ok:false, missing:'the note has no line ' + header};
+  return parseFindings(lines);
+}
+
+export function composeReportBrief(attempt) {
+  return 'In the final report include a plain line REPORTED ' + attempt + '. ' + findingInstructions;
 }
 
 const SCOPE_TEXT = {
@@ -115,13 +141,18 @@ const SCOPE_TEXT = {
  * decisions, and the base and current tree, ahead of the step's own instructions. Earlier notes
  * are withheld until the first judgement is written.
  */
-export function composeIndependentBrief({ stepName, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
+export function composeIndependentBrief({ stepName, request, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
   if (scope?.scope !== 'whole_change') throw new TypeError('composeIndependentBrief: an independent brief is for whole-change scope');
   if (!Array.isArray(requirements) || !Array.isArray(decisions)) throw new TypeError('composeIndependentBrief: requirements and decisions must be lists');
   if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest) || !Array.isArray(candidate.repositories)) throw new TypeError('composeIndependentBrief: candidate needs a digest and its repositories');
   const lines = [
     `Independent ${stepName}. Review ${SCOPE_TEXT[scope.reason](scope.phase)}. This overrides any narrower scope in the instructions below.`,
     'Judge the complete change yourself against the requirements below, every participating repository, the consumer contracts it touches and the original user journeys. For each material concern give its location, its impact and a check that would show it false. Ask whether state used to authorise an action is still valid at the moment of that action.',
+    ...(request === undefined ? [] : [
+      'Original owner request (scope only): ' + JSON.stringify(request),
+      'Verify the requested range and inventory changed paths before judging it. If the comparison is empty or inconsistent, resolve it against the request or ask for clarification instead of returning a clean verdict.',
+      boundaryInstructions,
+    ]),
     requirements.length > 0
       ? `Original requirements:\n${requirements.map(req => `- ${req.id}: ${String(req.excerpt ?? '').slice(0, 400)}`).join('\n')}`
       : 'No requirements were captured for this run: judge against the request and record that the requirement set is unknown.',
@@ -137,7 +168,7 @@ export function composeIndependentBrief({ stepName, scope, requirements, decisio
 
 /** The second part, sent once the first judgement is recorded: the earlier notes, to reconcile. */
 export function composeReconciliationBrief({ notesDir, notePath, attempt }) {
-  return `CodeDeck recorded your first judgement. Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}, then give your signal again.`;
+  return `CodeDeck recorded your first judgement. Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}. ${findingInstructions} Then give your signal again.`;
 }
 
 function fail(kind, errors) {
@@ -174,10 +205,10 @@ export function validateReviewEventBody(kind, body) {
     else if (body.independent && (body.context !== 'fresh' || body.scope !== 'whole_change')) errors.push('independent requires a fresh context at whole-change scope');
   } else {
     if (!Number.isSafeInteger(body.pass) || body.pass < 1) errors.push('pass must be a positive integer');
-    if (kind === 'initial_review') {
+    if (kind === 'initial_review' || Object.hasOwn(body, 'findings')) {
       if (!Array.isArray(body.findings)) errors.push('findings must be a list');
       else body.findings.forEach((finding, index) => {
-        if (!FINDING_SEVERITIES.includes(finding?.severity) || ['location', 'consequence', 'check'].some(key => typeof finding?.[key] !== 'string' || !finding[key])) {
+        if (!FINDING_SEVERITIES.includes(finding?.severity) || ['location', 'consequence', 'check'].some(key => typeof finding?.[key] !== 'string' || !finding[key].trim())) {
           errors.push(`findings[${index}] needs a severity, location, consequence and check`);
         }
       });

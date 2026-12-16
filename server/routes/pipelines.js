@@ -125,6 +125,28 @@ class PipelineError extends Error {
   }
 }
 
+// Only explicit Git ranges pin the base of a standalone review. Resolve object
+// IDs in the selected repository, never pass free-form request text to Git.
+async function pinnedReviewBase(input, root, head, execFile) {
+  const ranges = [
+    ...Array.from(input.matchAll(/\b([a-f0-9]{7,64})\.\.([a-f0-9]{7,64})\b/gi), ([, base, tip]) => ({base, tip})),
+    ...Array.from(input.matchAll(/\b([a-f0-9]{7,64})\s+against\s+(?:[\w./-]+\s+at\s+)?([a-f0-9]{7,64})\b/gi), ([, tip, base]) => ({base, tip})),
+  ];
+  if (!ranges.length) return null;
+  if (ranges.length !== 1) throw fieldError('input', 'Specify a single review range for this checkout.');
+  const git = async (...args) => (await runGit(execFile, ['--no-optional-locks', '-C', root, ...args])).stdout.trim();
+  let base, tip;
+  try {
+    base = await git('rev-parse', '--verify', ranges[0].base + '^{commit}');
+    tip = await git('rev-parse', '--verify', ranges[0].tip + '^{commit}');
+  } catch {
+    throw fieldError('input', 'Both review commits must resolve unambiguously in the selected checkout.');
+  }
+  if (tip !== head) throw fieldError('input', 'The requested review tip must match the selected checkout HEAD.');
+  if (base === tip) throw fieldError('input', 'Specify different base and tip commits for a review range.');
+  return base;
+}
+
 function fieldError(field, message) {
   return new PipelineError('One or more fields failed validation.', 400, [{ field, message }]);
 }
@@ -1682,6 +1704,10 @@ export function createPipelinesRouter(deps) {
       } catch {
         throw new PipelineError('Cannot inspect the selected checkout. Refresh the dependency preview.', 503);
       }
+      if (body.worktreePath && workflowCapabilities(enabled, body.verificationRoles, workflow.nodes).closureCapability === 'report-v1') {
+        const base = await pinnedReviewBase(body.input, body.worktreePath, identity.revisions[0].head, runExecFile);
+        if (base) identity.reviewBase = base;
+      }
       let lineage = null;
       if (task) {
         const priorRuns = runStore.list()
@@ -1704,7 +1730,7 @@ export function createPipelinesRouter(deps) {
         roots.forEach((rootPath, idx) => {
           const checkout = checkouts.find(c => c.path === rootPath);
           const repoName = checkout?.repository ?? path.basename(rootPath);
-          const head = identity.revisions[idx]?.head;
+          const head = identity.reviewBase ?? identity.revisions[idx]?.head;
           if (repoName && head) originalBases[repoName] = head;
         });
         lineage = { taskId: null, predecessorRunIds: [], originalBases };
@@ -2049,7 +2075,7 @@ export function createPipelinesRouter(deps) {
 
     let worktreeState = taskPlan || worktree ? 'external' : 'not_created';
     // A task owns its worktree, so to the run it is one that already existed: never removed by the run.
-    let baseCommit = forNewTask ? task.baseCommit : worktree ? worktree.head : null;
+    let baseCommit = reviewed.body.identity.reviewBase ?? (forNewTask ? task.baseCommit : worktree ? worktree.head : null);
     let attachments = [];
     if (publication) {
       // The engine creates a selector-free run's checkout when it starts; an attached run needs it before publication.
