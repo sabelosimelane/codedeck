@@ -6,7 +6,7 @@ import { parseTestProofs, PROOF_GUIDANCE } from './test-proof.js';
 import { isContractEvidence } from './dependency-discovery.js';
 import { requiredCheckIds } from './closure-decision.js';
 import { repairFindings } from './repair-evidence.js';
-import { selectReviewScope } from './review-scope.js';
+import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions } from './review-scope.js';
 
 const rules = [
   ['contract', /contract|schema|payload|consumer|validator|serializ|\.proto\b|graphql|api\b/i],
@@ -87,11 +87,23 @@ function testBrief(header, risks, snapshot, plan) {
   ].join('\n');
 }
 
-async function checkEvidence(proofs, repositories, fs, host) {
-  const read = createSafeDocReader({ roots: repositories.map(repo => repo.worktreePath), host, fs,
+export function evidenceReader(run, repositories, fs) {
+  const read = createSafeDocReader({ roots: repositories.map(repo => repo.worktreePath), host:run.host, fs,
+    runEvidence:{notesDir:run.definition.notesDir, root:run.worktreePath},
     label:'evidence', allowedExtRe:/\.(?:[cm]?[jt]sx?|md|json|ya?ml|proto|graphql|toml|xml|java|kt|go|py|rs|txt|log|rb|cs|sh)$/i });
+  const reads = new Map();
+  return path => {
+    if (!reads.has(path)) reads.set(path,read(path));
+    return reads.get(path);
+  };
+}
+
+async function checkEvidence(proofs, repositories, fs, run) {
+  const read = evidenceReader(run,repositories,fs);
+  const digests = new Map();
   for (const proof of proofs) {
     const evidence = await read(proof.evidence);
+    if (proof.evidence.startsWith('.codedeck/')) digests.set(proof.checkId,evidence.source.digest);
     if (!evidence.text.trim()) throw new Error('Empty evidence for ' + proof.checkId);
     if (proof.contract) {
       const { source } = proof.contract;
@@ -107,6 +119,37 @@ async function checkEvidence(proofs, repositories, fs, host) {
         throw new Error('Baseline evidence does not match the recorded base, check, failure, procedure and environment');
     }
   }
+  return digests;
+}
+
+const retryRisks = new Map([['local','retry-before'],['service','retry-before'],['resume','retry-after']]);
+const retryInstructions = [
+  'Exercise each retry entry independently with a non-default choice and a control. Check reconstructed inputs, current support, defaults and side effects at the actual consumer.',
+  'RETRY local | <retry-before checkId> for client resend without a server acknowledgement.',
+  'RETRY service | <retry-before checkId> for a received request interrupted before durable state is complete.',
+  'RETRY resume | <retry-after checkId> for recovery with saved state.',
+  'Use those two-field lines with distinct pass/fail PROOF IDs. For an absent path use NO RETRY <kind> | <scope-based reason>. Use NEEDS_INPUT for essential blocked checks.',
+].join('\n');
+
+function validateCoverage(note, proofs) {
+  const lines = note.split(/\r?\n/).map(line=>line.trim());
+  const problem = traceProblem(lines) || boundaryProblem(lines);
+  if (problem) throw new Error(problem);
+  const remaining = new Set(retryRisks.keys());
+  const used = new Set();
+  for (const line of lines.filter(s=>/^(?:NO )?RETRY\b/.test(s))) {
+    const match = /^(NO )?RETRY (\w+)\s*\|\s*([^|]+)$/.exec(line);
+    if (!match || !match[3].trim() || !remaining.delete(match[2])) throw new Error('Missing, duplicate or invalid RETRY record');
+    if (match[1]) continue;
+    const id = match[3].trim();
+    if (used.has(id)) throw new Error('Use distinct RETRY proofs');
+    used.add(id);
+    const proof = proofs.find(p=>p.checkId===id);
+    const risk = retryRisks.get(match[2]);
+    if (proof?.risk !== risk || !['pass','fail'].includes(proof.outcome))
+      throw new Error('RETRY '+match[2]+' needs a focused '+risk+' proof');
+  }
+  if (remaining.size) throw new Error('Missing RETRY '+[...remaining].join(', RETRY '));
 }
 
 function decline(reason) {
@@ -147,13 +190,18 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
     'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
+    'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
+    ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
+    retryInstructions,
+    'Use '+run.definition.notesDir+'/evidence/ for your own immutable results or probes. Cite the full project-relative file in evidence. Keep the file unchanged through closure. Cite an existing test only if it reproduces the claimed behaviour.',
     'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Defer repairs and final suites until reconciliation.',
   ].join('\n');
 
-  function record(proofs, pass, digest, kind) {
+  function record(proofs, pass, digest, kind, digests) {
     store.appendChecks(proofs.map(proof => {
       const body = {protocol:'test-v1', stepIndex, attempt, pass, candidateDigest:digest,
         snapshotDigest:snapshot.digest, checkId:proof.checkId, outcome:proof.outcome, proof};
+      if (digests.has(proof.checkId)) body.evidenceDigest = digests.get(proof.checkId);
       const hash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
       return {runId:run.id, snapshotId:snapshot.id, kind, actor, body, dedupeKey:(kind === 'check' ? 'test-v1' : kind)+':'+hash};
     }));
@@ -177,14 +225,15 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
       if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header))
         throw new Error('Missing '+header+' in '+initialFile);
       const proofs = parseTestProofs(note.content);
+      if (delivery) validateCoverage(note.content, proofs);
       if (!proofs.some(p=>p.risk !== 'suite' && ['pass','fail'].includes(p.outcome)))
         throw new Error('Independent Test needs a focused pass or failure');
       if (proofs.some(p=>p.repair)) throw new Error('Defer test repairs until reconciliation');
       const candidate = await buildManifest(run);
       if (!candidate.complete || candidate.manifestDigest !== before.manifestDigest ||
           store.latestSnapshot(run.id)?.id !== snapshot.id) throw new Error('Test inputs changed before independent evidence was recorded. Resume on the current candidate');
-      await checkEvidence(proofs, candidate.repositories, fs, run.host);
-      record(proofs,pass,candidate.manifestDigest,'initial_test');
+      const digests = await checkEvidence(proofs, candidate.repositories, fs, run);
+      record(proofs,pass,candidate.manifestDigest,'initial_test',digests);
     } catch (error) {
       return {ok:false,followUp:true,reason:error.message,correction:error.message+'. '+firstBrief};
     }
@@ -196,7 +245,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header)) return decline('Expected ' + header);
     const candidate = await buildManifest(run);
     if (!candidate.complete) return decline('Test candidate has missing inputs');
-    let proofs;
+    let proofs, digests;
     try {
       proofs = parseTestProofs(note.content);
       if (delivery) {
@@ -210,12 +259,15 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
         }
       }
       validateTestChanges(before.repositories, candidate.repositories, proofs, step.readOnly, snapshot.body.lockedTests);
-      await checkEvidence(proofs, candidate.repositories, fs, run.host);
+      digests = await checkEvidence(proofs, candidate.repositories, fs, run);
+      if (delivery) for (const {body} of initialClaims()) {
+        if (body.evidenceDigest !== digests.get(body.checkId)) return decline('Evidence changed for '+body.checkId);
+      }
     } catch (error) {
       return decline(error.message);
     }
     if (store.latestSnapshot(run.id)?.id !== snapshot.id) return decline('Requirements changed during Test');
-    record(proofs,pass,candidate.manifestDigest,'check');
+    record(proofs,pass,candidate.manifestDigest,'check',digests);
     const failures = proofs.filter(p => p.outcome === 'fail');
     if (failures.length) {
       if (signal !== 'CONTINUE') return decline('Use CONTINUE with matching REPAIR lines for behavioural failures');

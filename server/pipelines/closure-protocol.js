@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { evidenceReader } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
 import { parseSuiteLines } from './run-progress.js';
 import { repairFindings } from './repair-evidence.js';
@@ -60,7 +61,7 @@ function ancestryFor(manifest) {
 
 // Take the history after the filesystem reads, so negative results arriving during
 // inspection are included. Never reuse an old transition verdict as evidence.
-export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage }) {
+export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs }) {
   const stepIndex = run.currentStepIndex;
   const attempt = run.steps[stepIndex].attempt;
   const steps = run.definition.steps;
@@ -78,7 +79,22 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
   const decision = decideClosure({snapshot, events, candidateDigest, testIndex,
     reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete});
-  const problem = noteProblem(run,testIndex,noteStore,events,manifest);
+  let problem = noteProblem(run,testIndex,noteStore,events,manifest);
+  if (!problem) {
+    const latest = new Map(events.filter(e=>e.kind==='check').map(e=>[e.body.checkId,e.body]));
+    let read;
+    for (const body of latest.values()) {
+      if (!body.evidenceDigest || body.stepIndex !== testIndex || body.candidateDigest !== candidateDigest) continue;
+      read ??= evidenceReader(run,manifest.repositories,fs);
+      try {
+        if ((await read(body.proof.evidence)).source.digest === body.evidenceDigest) continue;
+      } catch {
+        // Missing or unsafe evidence cannot substantiate a previous result.
+      }
+      problem = 'Evidence changed or unavailable for '+body.checkId;
+      break;
+    }
+  }
   if (problem) {
     decision.status = 'blocked';
     decision.route ??= 'test';

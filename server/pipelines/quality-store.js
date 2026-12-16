@@ -98,7 +98,10 @@ function parseSnapshotRow(row) {
 // Earlier checks contain no structured claim. Keep them readable without upgrading their evidence.
 function validateCheck(kind, body, actor, snapshotDigest) {
   if (kind !== 'initial_test' && (kind !== 'check' || (!Object.hasOwn(body, 'proof') && !Object.hasOwn(body, 'protocol')))) return;
-  if (body.protocol !== 'test-v1' || Object.keys(body).length !== 9 || !actor?.startsWith('agent:')) {
+  const artifact = typeof body.proof?.evidence === 'string' && body.proof.evidence.startsWith('.codedeck/');
+  if (artifact && (typeof body.evidenceDigest !== 'string' || !SHA256_RE.test(body.evidenceDigest)))
+    throw new TypeError('PROOF invalid evidence digest');
+  if (body.protocol !== 'test-v1' || Object.keys(body).length !== (artifact ? 10 : 9) || !actor?.startsWith('agent:')) {
     throw new TypeError('PROOF expected a test-v1 agent check');
   }
   for (const field of ['stepIndex', 'attempt', 'pass']) {

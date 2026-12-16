@@ -106,6 +106,26 @@ it('retains test-only changes and rejects behaviour edits', () => {
 it('preserves duplicate requirement suffixes through a repair', async () => {
   const {repairFindings} = await import('../pipelines/repair-evidence.js');
   const {PROOF_GUIDANCE,parseTestProofs} = await import('../pipelines/test-proof.js');
-  expect(parseTestProofs(PROOF_GUIDANCE.replace('A04.report','AC1#2'))[0].checkId).toBe('AC1#2');
+  expect(parseTestProofs(PROOF_GUIDANCE.replace('sample.units','AC1#2'))[0].checkId).toBe('AC1#2');
   expect(repairFindings('REPAIR 1 AC1#2 | app.js | stale',1)).toEqual(['AC1#2 | app.js | stale']);
+});
+
+it('permits run note paths only as evidence', () => {
+  const evidence = '.codedeck/runs/012aef89/evidence/test.json';
+  expect(parseTestProofs(line({ ...proof, evidence }))[0].evidence).toBe(evidence);
+  expect(() => validateTestProof({ ...proof, contract: { ...contract, source: evidence } })).toThrow('contract.source');
+  expect(() => validateTestProof({ ...suite, repair: { ...repair, path: evidence + '.test.ts' } })).toThrow('repair.path');
+});
+it.each(['.codedeck/runs/012aef89/../file.json', '.codedeck/runs/012aef89/.hidden.json',
+  '.codedeck/runs/012aef89/evidence/secret.json', '.codedeck/runs/012aef89/',
+  '.codedeck/runs/012aef89/report.env.json', '.codedeck/runs/012aef89',
+  '.codedeck/runs/012aef89x/file.json', '.codedeck/runs/abcdefgx/file.json'])(
+  'rejects malformed run references %#', evidence => {
+    expect(() => validateTestProof({ ...suite, evidence })).toThrow('evidence');
+  },
+);
+
+it('distinguishes generated evidence from a contract source using a neutral example',()=>{
+  expect(PROOF_GUIDANCE).toContain('contract.source must be an independent repository file');
+  expect(parseTestProofs(PROOF_GUIDANCE)[0].scenario).not.toMatch(/report|actions/i);
 });

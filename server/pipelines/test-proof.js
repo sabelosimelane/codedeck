@@ -28,9 +28,11 @@ function text(value, field) {
 
 function reference(value, field) {
   text(value, field);
-  requireField(value.length <= 512 && value.split('/').every(part =>
+  // The evidence reader binds a run-relative reference to the current run and worktree.
+  const relative = field === 'evidence' ? value.replace(/^\.codedeck\/runs\/[a-f0-9]{8}\//, '') : value;
+  requireField(value.length <= 512 && relative.split('/').every(part =>
     /^[A-Za-z0-9_@-][A-Za-z0-9_@. -]*$/.test(part) && part === part.trim() &&
-    !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),
+    !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),
   field, 'be a safe project-relative file path');
 }
 
@@ -125,9 +127,9 @@ export function parseTestProofs(note) {
 export const PROOF_GUIDANCE = [
   'Write one PROOF line per case. Use a unique checkId of 1–64 letters, digits, dots, underscores or hyphens for each scenario. Replace every example value with actual evidence.',
   'Choose risk from ' + RISKS.join(', ') + '. Choose outcome from ' + OUTCOMES.join(', ') + '.',
-  'Use safe repository-relative paths for evidence and contract.source. Never include secrets. Give every non-pass a disposition.',
+  'Use safe repository-relative paths. Only evidence may point into the current run folder. contract.source must be an independent repository file outside run notes. Never include secrets. Give every non-pass a disposition.',
   'Use contract only for contract cases. Compare both controls with the pinned consumer. Use local or round-trip for level.',
   'Use null for inapplicable contract, baseline and repair fields. For baseline include {base,checkId,environment,failure} with the full base commit and identical observed failure.',
   'For changes to unlocked tests include repair {path,before,after}. Route behaviour defects back for repair.',
-  'PROOF {"checkId":"A04.report","risk":"contract","scenario":"Send report and actions","assertion":"Consumer accepts both","expectedFailure":"Unknown field refused","observed":"Valid accepted, unexpected field refused","outcome":"pass","procedure":"Run consumer validation with both payloads","evidence":"results/consumer.json","disposition":null,"contract":{"version":"2","source":"spec/schema.json","level":"local","validAccepted":true,"invalidRefused":true,"mockDifference":"Fake allows unknown keys"},"baseline":null,"repair":null}',
+  'PROOF {"checkId":"sample.units","risk":"contract","scenario":"Submit a measurement with units","assertion":"Consumer accepts supported units","expectedFailure":"Invalid unit refused","observed":"Valid accepted, unexpected field refused","outcome":"pass","procedure":"Run consumer validation with both payloads","evidence":"results/consumer.json","disposition":null,"contract":{"version":"2","source":"spec/schema.json","level":"local","validAccepted":true,"invalidRefused":true,"mockDifference":"Fake allows unknown keys"},"baseline":null,"repair":null}',
 ].join('\n');

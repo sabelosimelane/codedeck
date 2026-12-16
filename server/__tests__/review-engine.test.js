@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import fs from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
@@ -231,8 +232,9 @@ describe('Phase 4 through the engine', () => {
     function write(item,extra = '') {
       writeFileSync(file,header+'\nPROOF '+JSON.stringify(item)+'\n'+extra);
     }
-    function first(item = proof, finding = 'NO FINDINGS') {
-      const lines = combined ? [request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0],finding,coverage] : [];
+    function first(item = proof, finding = 'NO FINDINGS', matrix = coverage) {
+      const lines = combined ? [request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0],finding] : [];
+      lines.push(matrix);
       lines.push(header,'PROOF '+JSON.stringify(item));
       writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),lines.join('\n'));
     }
@@ -335,7 +337,50 @@ describe('Phase 4 through the engine', () => {
   });
 
   const coverage = ['NO BOUNDARIES | no limits','NO TRACE state | static output',
-    'NO TRACE handoff | single module','NO TRACE recovery | no persistent operation'].join('\n');
+    'NO TRACE handoff | single module','NO TRACE recovery | no persistent operation',
+    'NO RETRY local | no client','NO RETRY service | no network','NO RETRY resume | no saved request'].join('\n');
+
+  it('withholds reconciliation until independent traces, mode boundaries and separate retry proofs exist',async()=>{
+    const {first,confirm,request} = await launch(false,{delivery:true});
+    for(const [line,pattern] of [['NO TRACE state',/TRACE/],['NO BOUNDARIES',/BOUNDARY/],['NO RETRY local',/RETRY local/],['NO RETRY service',/RETRY service/],['NO RETRY resume',/RETRY resume/]]){
+      first(proof,'NO FINDINGS',coverage.split('\n').filter(x=>!x.startsWith(line)).join('\n'));
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(pattern)});
+    }
+    expect(request.command).toContain('disabled EXECUTED');
+    expect(request.command).toContain('RETRY local');
+    const matrix = coverage.replace('NO RETRY local | no client','RETRY local | AC-1');
+    first(proof,'NO FINDINGS',matrix);
+    expect(await confirm('COMPLETE')).toMatchObject({reason:expect.stringMatching(/retry-before/)});
+    const item={...proof,risk:'retry-before'};
+    first(item,'NO FINDINGS',matrix.replace('NO RETRY service | no network','RETRY service | AC-1'));
+    expect(await confirm('COMPLETE')).toMatchObject({reason:expect.stringMatching(/distinct/)});
+    first(item,'NO FINDINGS',matrix);
+    expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+  });
+
+  it('pins run evidence bytes through initial Test, reconciliation and completion',async()=>{
+    const {request,first,confirm,write,ctx,run,checks} = await launch(false,{delivery:true});
+    const evidence=NOTES+'/probe.json';
+    const file=path.join(dir,evidence);
+    const item={...proof,evidence};
+    writeFileSync(file,'{"count":1}');
+    first(item);
+    expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+    const digest=createHash('sha256').update('{"count":1}').digest('hex');
+    expect(ctx.runStore.quality.listEvents(run.id).find(e=>e.kind==='initial_test').body.evidenceDigest).toBe(digest);
+    write(item);
+    writeFileSync(file,'{"count":2}');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/evidence changed/i)});
+    expect(checks()).toHaveLength(0);
+    writeFileSync(file,'{"count":1}');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks()[0].body.evidenceDigest).toBe(digest);
+    writeFileSync(file,'{"count":3}');
+    ctx.started().notify({status:'complete',iteration:1});
+    await vi.waitFor(()=>expect(ctx.runStore.quality.listEvents(run.id).find(e=>e.kind==='closure')?.body)
+      .toMatchObject({status:'blocked',route:'test',reasons:expect.arrayContaining([expect.stringMatching(/evidence changed/i)])}));
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
+  });
 
   it('records independent Test before revealing prior conclusions and rejects substituted proof',async()=>{
     const {ctx,run,request,first,confirm,write,checks} = await launch(false,{delivery:true});

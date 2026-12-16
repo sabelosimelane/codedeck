@@ -15,6 +15,7 @@ export function createSafeDocReader({
   host,
   fs,
   label = 'document',
+  runEvidence,
   allowedExtRe = /\.(md|json|ya?ml|proto|graphql|toml|xml|[cm]?[tj]s)$/i,
 }) {
   const cap = label.charAt(0).toUpperCase() + label.slice(1);
@@ -26,19 +27,28 @@ export function createSafeDocReader({
   ) {
     invalid(`Expected absolute ${label} roots`);
   }
+  const { notesDir, root: evidenceRoot } = runEvidence ?? {};
+  if (runEvidence !== undefined && (
+    label !== 'evidence' || !roots.includes(evidenceRoot) ||
+    typeof notesDir !== 'string' || !/^\.codedeck\/runs\/[a-f0-9]{8}$/.test(notesDir)
+  )) invalid('Invalid run evidence scope');
   if (host === 'local' && fs === undefined) fs = localFs;
   if (!fs || !['lstat', 'realpath', 'readFile'].every((key) => typeof fs[key] === 'function')) {
     invalid(`${cap} filesystem unavailable`, 503);
   }
 
   return async function read(relative, optional = false) {
+    // Exempt only the exact run prefix from hidden-name validation. Inspect
+    // every path component, including .codedeck, from the authorised root.
+    const scoped = runEvidence !== undefined && typeof relative === 'string' && relative.startsWith(notesDir + '/');
+    const suffix = scoped ? relative.slice(notesDir.length + 1) : relative;
     if (
       typeof relative !== 'string' ||
       !relative ||
       relative.length > 512 ||
       /[\\\x00-\x1f]/.test(relative) ||
       path.isAbsolute(relative) ||
-      relative.split('/').some((part) => !part || part === '.' || part === '..' || part.startsWith('.')) ||
+      suffix.split('/').some((part) => !part || part.startsWith('.')) ||
       SECRET_PATH_RE.test(relative) ||
       !allowedExtRe.test(relative)
     ) {
@@ -46,6 +56,7 @@ export function createSafeDocReader({
     }
 
     for (const [index, root] of roots.entries()) {
+      if (scoped && root !== evidenceRoot) continue;
       let current = root;
       let stat;
       try {

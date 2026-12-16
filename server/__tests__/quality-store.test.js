@@ -297,6 +297,10 @@ it.each(['check','initial_test'])('rejects malformed %s envelopes on append and 
       {candidateDigest:'bad'},{snapshotDigest:DIGEST_A},{proof:{...proof,observed:''}}]) {
       expect(() => store.appendEvent({...entry,body:{...body,...patch}})).toThrow(/PROOF/);
     }
+    const artifact={...proof,evidence:'.codedeck/runs/abcdef12/results.json'};
+    for (const patch of [{proof:artifact},{proof:artifact,evidenceDigest:null},{proof:artifact,evidenceDigest:'bad'},{evidenceDigest:DIGEST_A}]) {
+      expect(() => store.appendEvent({...entry,body:{...body,...patch}})).toThrow(/PROOF/);
+    }
     expect(() => store.appendChecks([entry,{...entry,dedupeKey:'b',body:{...body,attempt:0}}])).toThrow();
     expect(store.listEvents(runId)).toHaveLength(0);
     store.appendChecks([entry]);
