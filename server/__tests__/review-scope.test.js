@@ -217,7 +217,21 @@ describe('standalone behavioural evidence', () => {
     ['INITIAL 1 '+DIGEST,'NO FINDINGS','NO BOUNDARIES | no limits',...records].join('\n'),
     {attempt:1,candidateDigest:DIGEST,requireBoundaries:true,requireTraces:true});
   const excluded = ['state','recovery','handoff'].map(kind => 'NO TRACE '+kind+' | docs-only spelling change');
-  const trace = 'TRACE state | cart.js:8 | empty | add one | one | one';
+  const base = 'TRACE state | cart.js:8 | empty | add one | one | one';
+  const trace = base+' | EXECUTED | node --test cart.test.js | count=0 | count=1';
+  it('requires a local counterexample or an explicit feasibility or impact justification for each state path', () => {
+    const blocked = base+' | BLOCKED | device absent | driver requires hardware | count unknown';
+    const minor = base+' | MINOR | ephemeral display only';
+    for (const line of [trace,blocked,minor]) {
+      expect(parse([line,...excluded.slice(1)]).ok).toBe(true);
+      for (let i=1;i<line.split('|').length;i++) {
+        const parts=line.split('|'); parts[i]=' ';
+        expect(parse([parts.join('|'),...excluded.slice(1)]).ok).toBe(false);
+      }
+    }
+    for (const line of [base,base+' | STATIC | looks fine',trace+' | extra',base+' | BLOCKED | no access'])
+      expect(parse([trace,line,...excluded.slice(1)]).ok).toBe(false);
+  });
   it('accepts justified exclusions and multiple paths', () => {
     expect(parse(excluded).ok).toBe(true);
     expect(parse([trace,trace.replace('add one','restore one'),...excluded.slice(1)]).ok).toBe(true);

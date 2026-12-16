@@ -201,15 +201,15 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const candidateDigest = scope.body.candidateDigest;
     const initialFile = initialReviewPath(run.definition, stepIndex);
     const snapshotId = snapshots.at(-1).id;
+    const standalone = run.definition.closureCapability === 'report-v1';
     function reconciliationBrief() {
       const checks = step.testCapability && run.definition.closureCapability === 'delivery-v1'
         ? '\nRequired check IDs: ' + requiredCheckIds(snapshots.at(-1), history(run.id).events).join(', ')
         : '';
-      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt }) + checks;
+      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: standalone }) + checks;
     }
     if (!latestOf(events, 'initial_review', stepIndex, attempt)) {
       const read = readStatus(await readInitial(run, stepIndex), `the first judgement file ${initialFile}`);
-      const standalone = run.definition.closureCapability === 'report-v1';
       const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, {
         attempt, candidateDigest, requireBoundaries: standalone, requireTraces: standalone,
       });
@@ -236,7 +236,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     }
     if (!latestOf(events, 'reconciliation', stepIndex, attempt)) {
       const note = readStatus(await readStepNote(run, stepIndex), 'the step note');
-      const parsed = note.problem ? { ok: false, missing: note.problem } : parseReconciliation(note.content, { attempt });
+      const parsed = note.problem ? { ok: false, missing: note.problem } : parseReconciliation(note.content, { attempt, requireState: standalone });
       if (!parsed.ok) {
         // After a restart the second part may never have reached the agent: the pass types it once.
         return {

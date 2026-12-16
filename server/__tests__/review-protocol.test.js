@@ -297,13 +297,18 @@ it('pins the standalone request, requires boundary evidence and tracks discoveri
   await write(file,bounded);
   expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringContaining('TRACE')});
   for (const kind of ['state','recovery','handoff']) expect(brief).toContain('TRACE '+kind);
-  await write(file,bounded+'TRACE state | pages.js:4 | page 1 | advance | page 2 | page 2\n'+
+  expect(brief).toContain('EXECUTED');
+  const state = 'TRACE state | pages.js:4 | page 1 | advance | page 2 | page 2 | EXECUTED | node --test pages.js | 1 | 2';
+  await write(file,bounded+state+'\n'+
     'NO TRACE recovery | no writes or retry surface in pagination\n'+
     'TRACE handoff | pages.js:5 | page 2 | render | second page | second page');
   expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('FINDING')});
   await write(NOTES+'/01-review.md','RECONCILED 1\nprose alone');
   expect(await protocol.confirm(review)).toMatchObject({ok:false});
-  await write(NOTES+'/01-review.md','RECONCILED 1\nFINDING high | a:1 | wrong total | recalculate');
+  const reconciled = 'RECONCILED 1\nFINDING high | a:1 | wrong total | recalculate';
+  await write(NOTES+'/01-review.md',reconciled);
+  expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('EXECUTED')});
+  await write(NOTES+'/01-review.md',reconciled+'\n'+state);
   expect(await protocol.confirm(review)).toBeNull();
   expect(events(qualityStore,run.id,'reconciliation')[0].body.findings[0].severity).toBe('high');
   const report = {...review,stepIndex:2,signal:'COMPLETE'};
