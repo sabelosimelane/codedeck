@@ -1065,18 +1065,23 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     window.addEventListener('pageshow', handlePageShow);
 
     // Handle resize
-    let selectionGeometry = { width: containerRef.current.clientWidth, height: containerRef.current.clientHeight };
+    const observedContainer = containerRef.current;
+    let observing = true;
+    let selectionGeometry = { width: observedContainer.clientWidth, height: observedContainer.clientHeight };
     const resizeObserver = new ResizeObserver(() => {
-      const next = { width: containerRef.current.clientWidth, height: containerRef.current.clientHeight };
+      if (!observing || containerRef.current !== observedContainer) return;
+      const next = { width: observedContainer.clientWidth, height: observedContainer.clientHeight };
       if (next.width !== selectionGeometry.width || next.height !== selectionGeometry.height) {
         selection.release('Selection ended because the terminal size changed.');
       }
       selectionGeometry = next;
       syncTerminalViewport();
     });
-    resizeObserver.observe(containerRef.current);
+    resizeObserver.observe(observedContainer);
 
     return () => {
+      observing = false;
+      resizeObserver.disconnect();
       mountedRef.current = false;
       stopMomentum();
       clearTimeout(connectTimer);
@@ -1106,7 +1111,6 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       document.fonts?.removeEventListener?.('loadingdone', scheduleFontMeasurementSync);
       containerRef.current?.removeEventListener('wheel', handleWheel);
       containerRef.current?.removeEventListener('paste', handleNativePaste, true);
-      resizeObserver.disconnect();
       if (wsRef.current) wsRef.current.close();
       term.dispose();
     };

@@ -180,6 +180,12 @@ describe('Terminal explicit copy integration', () => {
     fireEvent.keyDown(viewport, { key: 'Escape' });
     expect(mocks.term.write.mock.calls.filter(([data]) => data !== '').map(([data]) => data)).toEqual(['snapshot', 'replay', 'live']);
   });
+  it('ignores a queued resize delivered after the terminal unmounts', () => {
+    const { unmount } = mountTerminal();
+    const queuedResize = resizeCallback;
+    unmount();
+    expect(() => queuedResize()).not.toThrow();
+  });
   it('cancels selection visibly on actual resize and flushes held output', () => {
     mountTerminal(); connectSocket();
     const viewport = mocks.term.open.mock.calls[0][0];
