@@ -245,3 +245,26 @@ describe('standalone behavioural evidence', () => {
     })]) expect(parse([bad,...excluded.slice(1)]).ok).toBe(false);
   });
 });
+
+describe('boundary execution by mode', () => {
+  const parse = (...records) => parseInitialReview(
+    ['INITIAL 1 '+DIGEST,'NO FINDINGS',...records].join('\n'),
+    {attempt:1,candidateDigest:DIGEST,requireBoundaries:true});
+  const matrix = 'BOUNDARY quota.js:7 limit 10 | node probe Q | default EXECUTED 9 ok;10 ok;11 denied | enabled EXECUTED ok;ok;deny | disabled EXECUTED ok;ok;ok | explicit BLOCKED device missing | bypass NA no other routes';
+  it('accepts mixed evidence and justified infeasibility', () => {
+    expect(parse(matrix).ok).toBe(true);
+    expect(parse(matrix.replaceAll(/EXECUTED [^|]+/g,'BLOCKED unavailable device ')).ok).toBe(true);
+    expect(parse('NO BOUNDARIES | spelling only').ok).toBe(true);
+  });
+  it('rejects a static summary, missing or duplicate modes and incomplete outcomes', () => {
+    for (const bad of ['BOUNDARY quota | below | at | above | checked',
+      matrix.replace('disabled','enabled'),matrix.replace('ok;ok;ok','ok;ok'),matrix.replace('ok;ok;ok','ok; ;ok'),
+      matrix.replace('ok;ok;ok','a;b;c;d'),matrix.replace('device missing',''),matrix.replace('no other routes',''),
+      matrix.replace('disabled EXECUTED','disabled STATIC'),matrix.replaceAll(/(EXECUTED|BLOCKED) [^|]+/g,'NA irrelevant '),
+      ...matrix.split('|').map((_,i,parts)=>{parts[i]=i?' ':'BOUNDARY ';return parts.join('|')})]) {
+      expect(parse(matrix,bad).ok,bad).toBe(false);
+    }
+    expect(parse('BOUNDARY quota | below | at | above | checked').ok).toBe(false);
+    expect(parse(matrix,'NO BOUNDARIES | none').ok).toBe(false);
+  });
+});

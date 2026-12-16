@@ -12,7 +12,7 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
-import { initialReviewPath } from '../pipelines/run-notes.js';
+import { initialReviewPath, readNote } from '../pipelines/run-notes.js';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 const NOTES = '.codedeck/runs/abcdef12';
@@ -32,8 +32,14 @@ beforeEach(() => {
   execFileSync('git', ['-C', dir, 'commit', '-m', 'init'], { env: gitEnv });
 });
 const engines = [];
+const pendingNotes = new Set();
 afterEach(async () => {
   for (const { engine, runStore } of engines.splice(0)) for (const run of runStore.list()) if (computeActions(run).stop) await engine.stop(run.id);
+  // Completion is published before the final note sweep finishes using SQLite.
+  while (pendingNotes.size) {
+    await Promise.all([...pendingNotes]);
+    await new Promise(resolve => setImmediate(resolve));
+  }
   databases.splice(0).forEach(db => db.close());
   rmSync(dir, { recursive: true, force: true });
   vi.useRealTimers();
@@ -66,6 +72,11 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
     decisionStore: createDecisionStore(db),
     answerStore: createAnswerStore(db),
     noteStore: createNoteStore(db),
+    readNote(options) {
+      const pending = readNote(options).finally(() => pendingNotes.delete(pending));
+      pendingNotes.add(pending);
+      return pending;
+    },
     reviewStore: createReviewStore(db),
     writeBrief: vi.fn(async () => `${NOTES}/brief.md`),
     prepareNotes: vi.fn(async () => {

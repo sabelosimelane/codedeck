@@ -242,7 +242,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
         return {
           ok: false,
           reason: `${step.name} has not reconciled its first judgement with the earlier notes: ${parsed.missing}`,
-          correction: reconciliationBrief(),
+          correction: parsed.missing + '. ' + reconciliationBrief(),
           followUp: true,
         };
       }

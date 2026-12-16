@@ -82,16 +82,8 @@ export function parseInitialReview(content, { attempt, candidateDigest, requireB
   if (!match || Number(match[1]) !== attempt) return { ok: false, missing: `its first line must be ${header}` };
   if (match[2] !== candidateDigest) return { ok: false, missing: `it judges another candidate; the current candidate is ${candidateDigest}, so its first line must be ${header}` };
   if (requireBoundaries) {
-    const checks = lines.filter(line => /^BOUNDARY\b/.test(line));
-    const exclusions = lines.filter(line => line.startsWith('NO BOUNDARIES'));
-    const invalid = checks.some(line => {
-      const fields = line.slice('BOUNDARY'.length).split('|');
-      return fields.length !== 5 || fields.some(field => !field.trim());
-    });
-    if (invalid || (checks.length ? exclusions.length > 0 :
-      exclusions.length !== 1 || !/^NO BOUNDARIES \| [^|]+$/.test(exclusions[0]))) {
-      return { ok: false, missing: boundaryInstructions };
-    }
+    const problem = boundaryProblem(lines);
+    if (problem) return { ok: false, missing: problem + '. ' + boundaryInstructions };
   }
   if (requireTraces) {
     const problem = traceProblem(lines);
@@ -158,7 +150,43 @@ function parseFindings(lines) {
 }
 
 const findingInstructions = 'List the full current set, including newly discovered issues, one plain line per finding: FINDING <critical|high|medium|low> | <location> | <consequence> | <falsifying check>. Use exactly three separators. If none remain, write NO FINDINGS on its own line and explain any removals. Keep the human-readable explanation and fixes alongside the records.';
-const boundaryInstructions = 'Inventory limits in the changed behaviour and its dependencies. For each, exercise or trace inputs immediately below, at and above the limit across applicable modes, including paths that should bypass validation. Check the order of guards. Record actual outcomes and cite code or a probe, one plain line per limit: BOUNDARY <location and limit> | <below> | <at> | <above> | <alternate path result>. If no limits apply, write NO BOUNDARIES | <scope-based justification>.';
+const boundaryModes = ['default', 'enabled', 'disabled', 'explicit', 'bypass'];
+const boundaryInstructions = [
+  'Inventory limits in the changed behaviour and dependencies. For each consequential limit, run safe local counterexamples immediately below, at and above it through the real entry point. Vary only the bounded input within each mode. Include modes expected to skip the work even when a guard runs before mode resolution. Check actual outcomes against expected behaviour and promote material mismatches to FINDING lines.',
+  'Cover default, enabled, disabled, explicitly selected and other bypass paths separately. Use additional rows for distinct consumers or variants. Batch related checks in reproducible probes and include setup in the notes. Apply the same safety and isolation rules as for state probes. Trace minor limits separately in prose.',
+  'One plain line per limit and consumer: BOUNDARY <location and limit> | <command or named probe with invocation in notes, or isolation obstacle> | '+boundaryModes.map(mode => mode+' EXECUTED <below>;<at>;<above>').join(' | '),
+  'Use exactly two semicolons per executed triple. Replace EXECUTED and its triple for an individual mode with BLOCKED <specific reason local isolation is infeasible> or NA <why mode does not apply>, retaining the mode name. Blocked cases remain unverified. If no consequential limits apply, write NO BOUNDARIES | <scope-based justification>.',
+].join('\n');
+
+function boundaryProblem(lines) {
+  const rows = lines.filter(line => /^BOUNDARY\b/.test(line));
+  const exclusions = lines.filter(line => line.startsWith('NO BOUNDARIES'));
+  if (!rows.length) {
+    return exclusions.length === 1 && /^NO BOUNDARIES \| [^|]+$/.test(exclusions[0])
+      ? null : 'missing BOUNDARY evidence or justification';
+  }
+  if (exclusions.length) return 'conflicting BOUNDARY evidence';
+  for (const row of rows) {
+    const [limit, probe, ...cells] = row.slice('BOUNDARY'.length).split('|').map(field => field.trim());
+    if (!limit || !probe || cells.length !== boundaryModes.length) return 'incomplete BOUNDARY row for '+limit;
+    const pending = new Set(boundaryModes);
+    let applicable = false;
+    for (const cell of cells) {
+      const match = /^(\w+) (EXECUTED|BLOCKED|NA) (.+)$/.exec(cell);
+      if (!match || !pending.delete(match[1])) return 'invalid or duplicate BOUNDARY mode for '+limit;
+      const [, mode, status, evidence] = match;
+      if (status !== 'NA') applicable = true;
+      if (status === 'EXECUTED') {
+        const outcomes = evidence.split(';');
+        if (outcomes.length !== 3 || outcomes.some(value => !value.trim())) {
+          return 'incomplete BOUNDARY outcomes for '+limit+' in '+mode;
+        }
+      }
+    }
+    if (!applicable) return 'no applicable BOUNDARY mode for '+limit;
+  }
+  return null;
+}
 
 export function parseReconciliation(content, { attempt, report = false, requireState = false }) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseReconciliation: attempt must be a positive integer');
@@ -166,7 +194,7 @@ export function parseReconciliation(content, { attempt, report = false, requireS
   const lines = typeof content === 'string' ? content.split(/\r?\n/).map(line => line.trim()) : [];
   if (!lines.includes(header)) return {ok:false, missing:'the note has no line ' + header};
   if (requireState) {
-    const problem = traceProblem(lines, ['state']);
+    const problem = traceProblem(lines, ['state']) ?? boundaryProblem(lines);
     if (problem) return {ok:false, missing:problem};
   }
   return parseFindings(lines);
@@ -217,7 +245,7 @@ export function composeIndependentBrief({ stepName, request, scope, requirements
 /** The second part, sent once the first judgement is recorded: the earlier notes, to reconcile. */
 export function composeReconciliationBrief({ notesDir, notePath, attempt, requireState = false }) {
   const evidence = requireState
-    ? ' Carry forward TRACE state evidence (or justified NO TRACE state) and cover newly identified transitions too. ' + stateInstructions
+    ? ' Carry forward TRACE state evidence (or justified NO TRACE state) and cover newly identified transitions too. ' + stateInstructions + '\nCarry forward the boundary records and check any newly discovered limits. ' + boundaryInstructions
     : '';
   return `CodeDeck recorded your first judgement. Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}. ${findingInstructions}${evidence} Then give your signal again.`;
 }

@@ -293,7 +293,9 @@ it('pins the standalone request, requires boundary evidence and tracks discoveri
     await write(file,initial+bad);
     expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringMatching(/BOUNDARY/)});
   }
-  const bounded = initial+'BOUNDARY pages.js:3 | 9 accepted | 10 accepted | 11 rejected | bypass verified\n';
+  const matrix = 'BOUNDARY pages.js:3 cap 10 | node --test pages.js | default EXECUTED pass; pass; reject | enabled NA single mode | disabled NA always active | explicit NA no selection | bypass EXECUTED pass; pass; pass';
+  expect(brief).toContain('disabled');
+  const bounded = initial+matrix+'\n';
   await write(file,bounded);
   expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringContaining('TRACE')});
   for (const kind of ['state','recovery','handoff']) expect(brief).toContain('TRACE '+kind);
@@ -309,6 +311,8 @@ it('pins the standalone request, requires boundary evidence and tracks discoveri
   await write(NOTES+'/01-review.md',reconciled);
   expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('EXECUTED')});
   await write(NOTES+'/01-review.md',reconciled+'\n'+state);
+  expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('BOUNDARY')});
+  await write(NOTES+'/01-review.md',reconciled+'\n'+state+'\n'+matrix);
   expect(await protocol.confirm(review)).toBeNull();
   expect(events(qualityStore,run.id,'reconciliation')[0].body.findings[0].severity).toBe('high');
   const report = {...review,stepIndex:2,signal:'COMPLETE'};
