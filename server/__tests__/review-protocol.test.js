@@ -293,7 +293,13 @@ it('pins the standalone request, requires boundary evidence and tracks discoveri
     await write(file,initial+bad);
     expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringMatching(/BOUNDARY/)});
   }
-  await write(file,initial+'BOUNDARY pages.js:3 | 9 accepted | 10 accepted | 11 rejected | bypass verified');
+  const bounded = initial+'BOUNDARY pages.js:3 | 9 accepted | 10 accepted | 11 rejected | bypass verified\n';
+  await write(file,bounded);
+  expect(await protocol.confirm(review)).toMatchObject({ok:false,reason:expect.stringContaining('TRACE')});
+  for (const kind of ['state','recovery','handoff']) expect(brief).toContain('TRACE '+kind);
+  await write(file,bounded+'TRACE state | pages.js:4 | page 1 | advance | page 2 | page 2\n'+
+    'NO TRACE recovery | no writes or retry surface in pagination\n'+
+    'TRACE handoff | pages.js:5 | page 2 | render | second page | second page');
   expect(await protocol.confirm(review)).toMatchObject({ok:false,correction:expect.stringContaining('FINDING')});
   await write(NOTES+'/01-review.md','RECONCILED 1\nprose alone');
   expect(await protocol.confirm(review)).toMatchObject({ok:false});

@@ -209,7 +209,10 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     }
     if (!latestOf(events, 'initial_review', stepIndex, attempt)) {
       const read = readStatus(await readInitial(run, stepIndex), `the first judgement file ${initialFile}`);
-      const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, { attempt, candidateDigest, requireBoundaries:run.definition.closureCapability === 'report-v1' });
+      const standalone = run.definition.closureCapability === 'report-v1';
+      const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, {
+        attempt, candidateDigest, requireBoundaries: standalone, requireTraces: standalone,
+      });
       if (!parsed.ok) {
         // Protocol messages are staged follow-ups: they never take the pass's one correction.
         return {

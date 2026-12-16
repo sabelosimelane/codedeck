@@ -211,3 +211,23 @@ it('rejects missing, malformed or contradictory reconciled records and captures 
   }
   expect(parseReconciliation('RECONCILED 3\nNO FINDINGS',{attempt:3})).toEqual({ok:true,findings:[]});
 });
+
+describe('standalone behavioural evidence', () => {
+  const parse = records => parseInitialReview(
+    ['INITIAL 1 '+DIGEST,'NO FINDINGS','NO BOUNDARIES | no limits',...records].join('\n'),
+    {attempt:1,candidateDigest:DIGEST,requireBoundaries:true,requireTraces:true});
+  const excluded = ['state','recovery','handoff'].map(kind => 'NO TRACE '+kind+' | docs-only spelling change');
+  const trace = 'TRACE state | cart.js:8 | empty | add one | one | one';
+  it('accepts justified exclusions and multiple paths', () => {
+    expect(parse(excluded).ok).toBe(true);
+    expect(parse([trace,trace.replace('add one','restore one'),...excluded.slice(1)]).ok).toBe(true);
+  });
+  it('rejects absent, unknown, contradictory and malformed records', () => {
+    for (const missing of excluded) expect(parse(excluded.filter(line => line !== missing)).ok).toBe(false);
+    for (const bad of [trace,excluded[0],'NO TRACE other | reason','TRACE other | a | b | c | d | e'])
+      expect(parse([...excluded,bad]).ok).toBe(false);
+    for (const bad of ['NO TRACE state | ',trace+' | extra', ...trace.split('|').map((_,i,parts) => {
+      parts[i]=' ';return parts.join('|');
+    })]) expect(parse([bad,...excluded.slice(1)]).ok).toBe(false);
+  });
+});

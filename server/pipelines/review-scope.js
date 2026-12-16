@@ -71,7 +71,7 @@ export function closingReviewRoute({ reviewStepIndex, candidateDigest, reviewedD
 }
 
 /** The first judgement: `INITIAL <attempt> <candidate digest>`, then FINDING lines or NO FINDINGS. */
-export function parseInitialReview(content, { attempt, candidateDigest, requireBoundaries = false }) {
+export function parseInitialReview(content, { attempt, candidateDigest, requireBoundaries = false, requireTraces = false }) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseInitialReview: attempt must be a positive integer');
   if (typeof candidateDigest !== 'string' || !SHA256.test(candidateDigest)) throw new TypeError('parseInitialReview: candidateDigest must be a SHA-256 digest');
   const header = `INITIAL ${attempt} ${candidateDigest}`;
@@ -93,7 +93,37 @@ export function parseInitialReview(content, { attempt, candidateDigest, requireB
       return { ok: false, missing: boundaryInstructions };
     }
   }
+  if (requireTraces) {
+    const problem = traceProblem(lines);
+    if (problem) return { ok: false, missing: problem + '. ' + traceInstructions };
+  }
   return parseFindings(lines.slice(1));
+}
+
+const traceKinds = ['state', 'recovery', 'handoff'];
+const traceInstructions = [
+  'Map each changed user journey from entry point to observable result. For each applicable journey, trace concrete values through the real consumers before enumerating numeric limits. Distinguish static traces from executed probes. Promote each material mismatch to a FINDING.',
+  'TRACE state — change, replace or cancel a prior input after an intermediate result exists. Follow both versions into subsequent decisions, aggregates and side effects. Which version actually governs the outcome?',
+  'TRACE recovery — fail before and after each persistence boundary. Follow each client and service retry or resume path separately. Compare the reconstructed request, user intent, defaults and side effects with the original.',
+  'TRACE handoff — follow non-default inputs across producers, transport contracts, storage and readers to the final output. Check rejected, omitted and transformed values.',
+  'In the initial note use plain lines: TRACE <kind> | <file:line or probe> | <starting values> | <event sequence> | <expected> | <observed>. Cover state, recovery and handoff separately. Only for an entirely inapplicable kind write NO TRACE <kind> | <scope-based reason>.',
+].join('\n');
+
+function traceProblem(lines) {
+  const covered = new Set();
+  const excluded = new Set();
+  for (const line of lines) {
+    if (!/^(?:NO )?TRACE\b/.test(line)) continue;
+    const [label, ...fields] = line.split('|').map(field => field.trim());
+    const match = /^(NO )?TRACE (\w+)$/.exec(label);
+    if (!match || !traceKinds.includes(match[2])) return 'unknown TRACE kind';
+    const [, skip, kind] = match;
+    if (fields.length !== (skip ? 1 : 5) || fields.some(field => !field)) return 'incomplete ' + label;
+    if (excluded.has(kind) || (skip && covered.has(kind))) return 'conflicting evidence for TRACE ' + kind;
+    (skip ? excluded : covered).add(kind);
+  }
+  const missing = traceKinds.filter(kind => !covered.has(kind) && !excluded.has(kind));
+  return missing.length ? 'missing TRACE evidence for ' + missing.join(', ') : null;
 }
 
 function parseFindings(lines) {
@@ -151,6 +181,7 @@ export function composeIndependentBrief({ stepName, request, scope, requirements
     ...(request === undefined ? [] : [
       'Original owner request (scope only): ' + JSON.stringify(request),
       'Verify the requested range and inventory changed paths before judging it. If the comparison is empty or inconsistent, resolve it against the request or ask for clarification instead of returning a clean verdict.',
+      traceInstructions,
       boundaryInstructions,
     ]),
     requirements.length > 0
