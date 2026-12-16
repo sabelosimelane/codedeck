@@ -23,10 +23,14 @@ async function readDirEntriesLocal(dir) {
 
 async function readDirEntriesRemote(runner, dir) {
   const { stdout } = await runner.run('ls', ['-1pA', dir]);
+  if (typeof stdout !== 'string') throw new Error('Invalid remote listing output');
   const lines = stdout.split('\n').filter(Boolean);
   return lines.map(line => {
     const isDirectory = line.endsWith('/');
     const name = isDirectory ? line.slice(0, -1) : line;
+    if (!name || name === '.' || name === '..' || /[\0/]/.test(name)) {
+      throw new Error('Invalid remote listing entry');
+    }
     return { name, isDirectory };
   });
 }

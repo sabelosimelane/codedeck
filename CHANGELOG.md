@@ -1,3 +1,50 @@
+# Changelog
+
+## [2026-12-16] - Browse, paste and open files on remote project hosts
+
+### Executive Summary
+* CodeDeck now keeps file operations on the host selected for a project. The sidebar shows where each remote project lives. If a file transfer fails, CodeDeck explains the failure and leaves the terminal input alone.
+
+### Technical Details
+* **✨ New Feature:**
+  * `client/src/components/DirectoryBrowser.jsx` — show host availability and ignore stale directory listings.
+  * `client/src/components/SettingsPanel.jsx` — keep local settings paths on this machine.
+  * `client/src/components/FileTree.jsx` — reset navigation when the project's host or root changes.
+  * `client/src/components/FileBrowserPanel.jsx` — load the selected host's files and open them in its editor.
+  * `client/src/components/PreviewPage.jsx` — refresh previews when the host changes.
+  * `client/src/components/Sidebar.jsx` — show remote host badges in compact and expanded views.
+  * `client/src/components/Terminal.jsx` — paste quoted paths after successful transfers to the pane's host.
+  * `client/src/App.jsx` — pass the chosen host to the editor action.
+* **🔌 API/Interface:**
+  * `server/routes/file-browsing.js` — route directory, tree and preview reads by host and preserve local desktop behavior.
+  * `server/routes/file-actions.js` — copy remote uploads and launch VS Code Remote SSH while retaining local editor commands and aliases.
+  * `server/routes/file-problem.js` — return traceable errors without exposing private paths.
+* **🛠️ Codebase:**
+  * `server/index.js` — register shared file routes behind access checks.
+  * `server/file-preview.js` — validate remote size and content before rendering.
+  * `server/file-tree.js` — reject malformed remote listings.
+  * `client/src/utils/fileResponses.js` — validate directory entries, previews and errors.
+  * `client/src/utils/openEditor.js` — share editor requests and display launch failures.
+  * `README.md` — explain SSH setup, host selection and editor requirements.
+  * `docs/steering/product.md` — describe host selection and file operations.
+  * `docs/steering/structure.md` — locate file routes and client helpers.
+  * `docs/steering/tech.md` — document transport and editor behavior.
+  * `docs/todos/2026-07-06-195021-remote-host-connectors.md` — record completed phases and verification.
+* **🧪 Tests:**
+  * `client/src/App.test.jsx` — verify editor actions and errors.
+  * `client/src/components/__tests__/DirectoryBrowserStacking.test.jsx` — check picker failures and feedback.
+  * `client/src/components/__tests__/RemoteBrowsing.test.jsx` — exercise host changes and invalid responses.
+  * `client/src/components/__tests__/SettingsPanelTabs.test.jsx` — verify local settings selection.
+  * `client/src/components/__tests__/Sidebar.test.jsx` — check remote badges in both layouts.
+  * `client/src/components/__tests__/TerminalFileDrop.test.jsx` — cover failed copies and host changes during uploads.
+  * `server/__tests__/file-browsing.test.js` — check routing, pagination and local compatibility.
+  * `server/__tests__/file-preview.test.js` — exercise remote preview failures.
+  * `server/__tests__/file-tree.test.js` — reject invalid remote entries.
+  * `server/__tests__/local-connectors.test.js` — replay desktop requests without configured hosts.
+  * `server/__tests__/open-file.test.js` — verify editor arguments and failure details.
+  * `server/__tests__/remote-host-journey.test.js` — exercise outage, recovery, paste and editor launch.
+  * `server/__tests__/upload.test.js` — verify saved bytes, destination and copy failures.
+
 ## [2026-12-15] - Move Main's uncommitted changes into a new task when its todo is only there
 
 ### Executive Summary
@@ -152,8 +199,6 @@
   * `server/__tests__/fixtures/quota-screens.js` — supported and rejected CLI screen fixtures.
 * **📝 Specification:**
   * `docs/specifications/2026-11-24-172650-run-step-agents-and-role-fallbacks-spec.md` — full requirements, boundaries, persistence, recovery, error and acceptance design.
-# Changelog
-
 ## [2026-11-25] - Dismiss blocked task tabs and finish tasks safely
 
 ### Executive Summary

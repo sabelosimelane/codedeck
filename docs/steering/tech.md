@@ -24,6 +24,14 @@
 - **vitest** (4.1.x): test runner for server-side unit tests. Config at `server/vitest.config.js`.
 - **supertest** (7.2.x): HTTP assertion library for API integration tests.
 
+## Remote hosts
+
+The server uses the system OpenSSH client for remote access. SSH key authentication must work in batch mode. The connection test checks SSH and remote tmux separately.
+
+`createCommandRunner` in `server/command-runner.js` selects local process and filesystem operations or an SSH runner. The SSH runner quotes each remote argument and shares a bounded ControlMaster connection for one-shot SSH commands and SCP transfers. Interactive PTYs use dedicated SSH connections. Remote terminal sessions persist in tmux on the target.
+
+Remote file opens run the local VS Code CLI with the Remote-SSH extension. The server passes the configured SSH target and remote path to `code`.
+
 ## Development Setup
 
 Prerequisites: Node.js 22+, npm 10+, and `tmux` for terminal sessions.

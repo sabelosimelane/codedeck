@@ -106,8 +106,8 @@ import Terminal from '../Terminal';
 // No helper needed — WsMock constructor assigns mocks.ws directly
 
 /** Mount Terminal and connect WebSocket. */
-function mountAndConnect() {
-  const result = render(<Terminal sessionId="s1" cwd="/tmp" isVisible={true} />);
+function mountAndConnect(host) {
+  const result = render(<Terminal sessionId="s1" cwd="/tmp" host={host} isVisible={true} />);
   vi.advanceTimersByTime(16);
   mocks.ws.readyState = 1;
   mocks.ws.onopen?.();
@@ -169,6 +169,88 @@ describe('Terminal file drag-and-drop and paste', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     global.fetch = originalFetch;
+  });
+
+  describe('pane uploads', () => {
+    const path = '/tmp/codedeck-drops/123-screen.png';
+    const success = { ok: true, json: async () => ({ path, host: 'devbox' }) };
+
+    async function transfer(container, kind, files = [createFile('screen.png')]) {
+      const event = new Event(kind, { bubbles: true, cancelable: true });
+      const paste = kind === 'paste';
+      Object.defineProperty(event, paste ? 'clipboardData' : 'dataTransfer', { value: { files } });
+      (paste ? getPasteTarget(container) : container.firstChild).dispatchEvent(event);
+      await flushAsync();
+    }
+
+    it.each([null, {}, { error: 1 }, { error: 'Failed', detail: [] }])('reports malformed upload errors %#', async body => {
+      global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => body });
+      await transfer(mountAndConnect().container, 'drop');
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'Invalid upload error response' });
+      expect(mocks.ws.send).not.toHaveBeenCalled();
+    });
+
+    it('stops a batch if the pane changes host while copying', async () => {
+      let finish;
+      global.fetch = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+      const { container, rerender } = mountAndConnect('devbox');
+      await transfer(container, 'paste', [createFile('one.png'), createFile('two.png')]);
+      rerender(<Terminal sessionId="s1" cwd="/tmp" host="other" isVisible />);
+      finish(success);
+      await flushAsync();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(mocks.ws.send).not.toHaveBeenCalled();
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: expect.stringMatching(/host changed/i) });
+    });
+
+    it.each(['paste', 'drop'])('routes %s to the current pane host after session metadata arrives', async kind => {
+      global.fetch = vi.fn().mockResolvedValue(success);
+      const { container, rerender } = mountAndConnect();
+      rerender(<Terminal sessionId="s1" cwd="/tmp" host="devbox" isVisible />);
+      await transfer(container, kind);
+      const [url, { method, body }] = global.fetch.mock.calls[0];
+      expect([url, method, body.get('host'), body.get('file').name])
+        .toEqual(['/api/upload', 'POST', 'devbox', 'screen.png']);
+      expect(mocks.ws.send).toHaveBeenCalledWith(
+        JSON.stringify({ type: 'input', data: `"${path}"`, controlRevision: 1 })
+      );
+    });
+
+    it.each([null, '', ' devbox', 12, 'a'.repeat(65), 'LOCAL'])('rejects invalid pane host %s before uploading', async host => {
+      global.fetch = vi.fn().mockResolvedValue(success);
+      await transfer(mountAndConnect(host).container, 'drop');
+      expect(global.fetch).not.toHaveBeenCalled();
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'Invalid terminal upload host' });
+    });
+
+    it.each([
+      { path }, { path, host: 'other' }, { host: 'devbox' }, { host: 'devbox', path: 1 },
+      { host: 'devbox', path: '/tmp/codedeck-drops/123-$(id)' }, { host: 'devbox', path: '/tmp/123-screen.png' },
+    ])('rejects malformed success %# without injection', async result => {
+      global.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => result });
+      await transfer(mountAndConnect('devbox').container, 'paste');
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: expect.stringMatching(/Invalid upload response/) });
+      expect(mocks.ws.send).not.toHaveBeenCalled();
+    });
+
+    it.each([{ host: 'other' }, { error: null }, { detail: ' ' }])('rejects malformed 502 %#', async fields => {
+      global.fetch = vi.fn().mockResolvedValue({
+        ok: false, status: 502,
+        json: async () => ({ host: 'devbox', error: 'upload to host failed', detail: 'Disk full', ...fields }),
+      });
+      await transfer(mountAndConnect('devbox').container, 'drop');
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'Invalid upload response for remote copy failure' });
+      expect(mocks.ws.send).not.toHaveBeenCalled();
+    });
+
+    it('reports a 502 and injects no paths if the second copy fails', async () => {
+      global.fetch = vi.fn().mockResolvedValueOnce(success).mockResolvedValueOnce({
+        ok: false, status: 502, json: async () => ({ host: 'devbox', error: 'upload to host failed', detail: 'Disk full' }),
+      });
+      await transfer(mountAndConnect('devbox').container, 'drop', [createFile('a.png'), createFile('b.png')]);
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'Disk full' });
+      expect(mocks.ws.send).not.toHaveBeenCalled();
+    });
   });
 
   describe('drag-and-drop', () => {
@@ -361,7 +443,7 @@ describe('Terminal file drag-and-drop and paste', () => {
       });
     });
 
-    it('shows generic error when upload response has no error field', async () => {
+    it('reports malformed upload JSON without exposing the response', async () => {
       global.fetch = vi.fn().mockResolvedValue({
         ok: false,
         status: 500,
@@ -382,7 +464,7 @@ describe('Terminal file drag-and-drop and paste', () => {
 
       expect(mocks.showToast).toHaveBeenCalledWith({
         type: 'error',
-        message: 'Failed to upload file',
+        message: 'Invalid upload response JSON',
       });
     });
   });

@@ -47,6 +47,17 @@ npm install
 
 Open `http://localhost:43000` in your browser.
 
+## Remote hosts
+
+1. Set up SSH key authentication for the account running the CodeDeck server. For example, if your SSH alias is `devbox`, verify that `ssh -o BatchMode=yes devbox true` exits successfully without a password or passphrase prompt. Install `tmux` on the remote machine for durable terminals.
+2. Open **Settings → Hosts**. Enter a display name, an SSH target (a `~/.ssh/config` alias or `user@host`) and optionally an absolute workspace folder such as `/home/dev/git`. Choose **Add host**.
+3. Select **Test connection** beside the host. Check both SSH connectivity and remote tmux availability.
+4. Choose the host in the directory browser when adding a project. For an existing project, open **Hosts & sync…** in its sidebar menu to manage locations.
+
+The sidebar shows a badge for remote projects. File browsing and preview use the selected host. Pasting or dropping a file into a remote terminal copies it to `/tmp/codedeck-drops` on that host and inserts the remote path.
+
+To open remote files in VS Code, install the **Remote - SSH** extension and make the `code` CLI available to the CodeDeck server. Remote opens use `code --remote ssh-remote+<target> <path>` (Remote-SSH) even if you configured a different local editor.
+
 ## Usage
 
 1. Click **+** in the sidebar to add a project (give it a name and the absolute path).

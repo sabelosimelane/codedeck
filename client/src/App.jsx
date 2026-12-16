@@ -1,3 +1,4 @@
+import { openEditor } from './utils/openEditor';
 import { EvalBatchesContext, useEvalBatches } from './hooks/useEvalBatches';
 import { usePipelineRunCounts } from './hooks/usePipelineRunCounts';
 import { useAssistantActivity } from './hooks/useAssistantActivity';
@@ -493,22 +494,7 @@ function AppContent() {
     }
   };
 
-  const openFile = async (filePath, explicitHost) => {
-    try {
-      const host = explicitHost || activeProject?.host || 'local';
-      const res = await fetch('/api/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath, host }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast({ type: 'error', message: err.error || 'Failed to open file' });
-      }
-    } catch {
-      showToast({ type: 'error', message: 'Server unreachable' });
-    }
-  };
+  const openFile = (filePath, explicitHost = activeProject?.host) => openEditor(filePath, explicitHost, showToast);
 
   const activeProjects = projects.filter(p => !p.shelved && !p.waiting);
   const waitingProjects = projects

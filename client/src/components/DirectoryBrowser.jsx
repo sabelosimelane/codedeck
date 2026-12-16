@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { useToast } from './ToastContext';
+import { validateEntries } from '../utils/fileResponses';
 import { Button, IconButton } from './ui/index.jsx';
 import {
   Folder,
@@ -24,32 +26,58 @@ export default function DirectoryBrowser({ onSelect, onCancel, initialPath, init
   
   const [hosts, setHosts] = useState([]);
   const [selectedHost, setSelectedHost] = useState(initialHost || host || 'local');
-  const [isChangingHost, setIsChangingHost] = useState(false);
+  const [hostsError, setHostsError] = useState('');
+  const { showToast } = useToast();
+  const requestId = useRef(0);
+  const startingHost = initialHost || host || 'local';
 
   const debounceRef = useRef(null);
 
   useEffect(() => {
+    let cancelled = false;
     fetch('/api/hosts')
-      .then(r => r.json())
-      .then(data => setHosts(data || []))
-      .catch(err => console.error('Failed to load hosts:', err));
-  }, []);
+      .then(r => {
+        if (!r.ok) throw new Error('Failed to load hosts');
+        return r.json();
+      })
+      .then(data => {
+        if (cancelled) return;
+        if (!Array.isArray(data)) throw new Error('Expected hosts array');
+        setHosts(data.map((item, index) => {
+          const { name, reachability } = item ?? {};
+          if (typeof name !== 'string' || !name.trim() || name.length > 64) {
+            throw new Error(`Invalid hosts[${index}].name`);
+          }
+          if (!['reachable', 'unknown', 'failing', 'unreachable'].includes(reachability)) {
+            throw new Error(`Invalid hosts[${index}].reachability`);
+          }
+          return { name, reachability };
+        }));
+      })
+      .catch(err => {
+        if (cancelled) return;
+        setHostsError(err.message);
+        showToast({ type: 'error', message: err.message });
+      });
+    return () => { cancelled = true; };
+  }, [showToast]);
 
   // Fetch entries from backend — never touches pathInput
-  const fetchEntries = useCallback(async (dir, filter, host = selectedHost) => {
+  const fetchEntries = useCallback(async (dir, filter) => {
+    const id = ++requestId.current;
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams();
       if (dir) params.set('path', dir);
       if (filter) params.set('filter', filter);
-      if (host !== 'local') params.set('host', host);
+      if (selectedHost !== 'local') params.set('host', selectedHost);
       
       const qs = params.toString();
       const url = qs ? `/api/browse?${qs}` : '/api/browse';
       const res = await fetch(url);
       const text = await res.text();
-      if (!text) return;
+      if (id !== requestId.current) return;
       const data = JSON.parse(text);
       if (!res.ok) {
         if (res.status === 503) {
@@ -57,28 +85,38 @@ export default function DirectoryBrowser({ onSelect, onCancel, initialPath, init
         }
         throw new Error(data.error || 'Failed to browse');
       }
+      if (typeof data?.current !== 'string' || !data.current.trim()) throw new Error('Invalid current directory');
+      if (data.parent !== null && (typeof data.parent !== 'string' || !data.parent.trim())) {
+        throw new Error('Invalid parent directory');
+      }
+      validateEntries(data.entries, false);
       setCurrent(data.current);
       setParent(data.parent);
       setEntries(data.entries);
       return data;
     } catch (err) {
-      setError(err.message);
+      if (id === requestId.current) {
+        setError(err.message);
+        showToast({ type: 'error', message: err.message });
+      }
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [selectedHost]);
+  }, [selectedHost, showToast]);
 
   // Full navigation — updates pathInput (used by buttons, Enter, init)
-  const browse = useCallback(async (dir, host = selectedHost) => {
-    const data = await fetchEntries(dir, undefined, host);
+  const browse = useCallback(async (dir) => {
+    const data = await fetchEntries(dir);
     if (data) setPathInput(data.current);
-  }, [fetchEntries, selectedHost]);
+  }, [fetchEntries]);
 
   useEffect(() => {
-    if (!isChangingHost) {
-      browse(initialPath || undefined);
-    }
-  }, [browse, initialPath, isChangingHost]);
+    browse(selectedHost === startingHost ? initialPath : undefined);
+    return () => {
+      clearTimeout(debounceRef.current);
+      requestId.current++;
+    };
+  }, [browse, initialPath, selectedHost, startingHost]);
 
   // Debounced handler — reacts to typing, never overwrites the input
   const handlePathInputChange = (value) => {
@@ -102,11 +140,10 @@ export default function DirectoryBrowser({ onSelect, onCancel, initialPath, init
   const handleHostChange = (e) => {
     const newHost = e.target.value;
     setSelectedHost(newHost);
-    setIsChangingHost(true);
+    setParent(null);
     setPathInput('');
     setCurrent('');
     setEntries([]);
-    browse('', newHost).finally(() => setIsChangingHost(false));
   };
 
   const dirs = entries.filter(e => e.type === 'dir');
@@ -133,17 +170,18 @@ export default function DirectoryBrowser({ onSelect, onCancel, initialPath, init
           </IconButton>
         </div>
 
+        {hostsError && <div role="alert">{hostsError}</div>}
         {/* Path bar */}
         <div style={pathBarStyle}>
           <select 
             value={selectedHost} 
             onChange={handleHostChange}
             style={hostSelectStyle}
+            disabled={Boolean(host)}
             title="Select Host"
           >
-            <option value="local">local</option>
             {hosts.map(h => (
-              <option key={h.name} value={h.name}>{h.name}</option>
+              <option key={h.name} value={h.name}>{h.name} ({h.reachability})</option>
             ))}
           </select>
           <div style={{ width: 1, height: 16, background: 'var(--border)', margin: '0 4px' }} />
@@ -303,6 +341,7 @@ export default function DirectoryBrowser({ onSelect, onCancel, initialPath, init
               Cancel
             </Button>
             <Button variant="primary"
+              disabled={!current || loading || Boolean(error)}
               onClick={() => onSelect(current, selectedHost)}
               title="Select folder"
             >

@@ -205,6 +205,17 @@ describe('Sidebar', () => {
     vi.restoreAllMocks();
   });
 
+  it.each([true, false])('shows host badges only for remote projects (compact=%s)', isCompact => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    const view = renderSidebar({ isCompact, activeProjects: [
+      { name: 'Remote', path: '/srv/app', host: 'devbox' },
+      { name: 'Local', path: '/tmp/app', host: 'local' },
+      { name: 'Legacy', path: '/tmp/legacy' },
+    ] });
+    expect(view.getByTitle('Host devbox').textContent).toBe('devbox');
+    expect(view.getAllByTitle(/^Host /)).toHaveLength(1);
+  });
+
   it.each(['active', 'waiting', 'shelved'])('keeps remote %s project names on their own line above host details', section => {
     global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
     const project = { name: 'CodeDeck', path: '/tmp/codedeck', host: 'media-server.example.ts.net' };

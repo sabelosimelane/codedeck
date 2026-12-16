@@ -111,3 +111,17 @@ describe('readTree', () => {
     ]);
   });
 });
+
+it('limits remote recursion and skips ignored folders before descending', async () => {
+  const paths = [];
+  const runner = { kind: 'remote', async run(cmd, args) {
+    paths.push(args[1]);
+    return { stdout: 'node_modules/\n.git/\nsrc/\n' };
+  } };
+  expect(await readTree(runner, '/work', 0, 1)).toEqual([{ path: '/work/src', type: 'dir', name: 'src', children: [] }]);
+  expect(paths).toEqual(['/work']);
+});
+
+it.each([null, 1, '../escape', './', 'a/b', '/'])('rejects invalid listing %s', async stdout => {
+  await expect(readTree({ kind: 'remote', run: async () => ({ stdout }) }, '/work')).rejects.toThrow(/listing/);
+});

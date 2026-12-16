@@ -61,22 +61,15 @@ async function readFilePreviewRemote(runner, filePath, { maxBytes = MAX_PREVIEW_
   // Check if it's a file
   try {
     await runner.run('test', ['-f', filePath]);
-  } catch {
-    throw new Error('not a file');
+  } catch (error) {
+    if (error.code === 1) throw new Error('not a file');
+    throw error;
   }
 
-  // Get file size
-  let size = 0;
-  try {
-    const { stdout } = await runner.run('wc', ['-c', filePath]);
-    // wc -c outputs "   123 /path/to/file"
-    const match = stdout.trim().match(/^(\d+)/);
-    if (match) {
-      size = parseInt(match[1], 10);
-    }
-  } catch {
-    // If wc fails, size is 0
-  }
+  const count = await runner.run('wc', ['-c', filePath]);
+  const match = typeof count.stdout === 'string' && count.stdout.match(/^\s*(\d+)(?:\s|$)/);
+  if (!match || !Number.isSafeInteger(Number(match[1]))) throw new Error('Invalid remote file size');
+  const size = Number(match[1]);
 
   // Read contents up to maxBytes + 1
   const { stdout } = await runner.run('head', ['-c', String(maxBytes + 1), filePath]);
@@ -84,6 +77,7 @@ async function readFilePreviewRemote(runner, filePath, { maxBytes = MAX_PREVIEW_
   // Actually, runner.run uses utf8 encoding by default. If the file is binary,
   // Node's execFile tries to decode it as utf8 which might replace invalid chars with \uFFFD.
   // But we just need to see if there are null bytes. \u0000 is preserved in utf8.
+  if (typeof stdout !== 'string') throw new Error('Invalid remote file content');
   const isBinary = stdout.indexOf('\0') !== -1;
   const bytesRead = Buffer.byteLength(stdout, 'utf8');
 

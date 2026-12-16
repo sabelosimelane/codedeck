@@ -1,3 +1,5 @@
+import { readFileResponse, validateEntries } from '../utils/fileResponses';
+import { openEditor } from '../utils/openEditor';
 import React, { useEffect, useState, useRef } from 'react';
 import { IconButton } from './ui/index.jsx';
 import { ChevronRight, ChevronDown, ExternalLink, File, Folder, FolderOpen, X } from 'lucide-react';
@@ -108,6 +110,7 @@ function TreeNode({ node, expandedPaths, onOpenFile, onPreviewFile, onToggleDir,
 
 export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
   const [tree, setTree] = useState([]);
+  const [error, setError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [expandedPaths, setExpandedPaths] = useState(() => new Set());
   const [contextMenu, setContextMenu] = useState(null);
@@ -115,22 +118,26 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
   const { showToast } = useToast();
 
   useEffect(() => {
+    let cancelled = false;
     setLoading(true);
+    setError(null);
     fetch(`/api/files?root=${encodeURIComponent(project.path)}&host=${encodeURIComponent(project.host || 'local')}`)
-      .then(r => {
-        if (!r.ok) throw new Error('Failed to load files');
-        return r.json();
-      })
+      .then(readFileResponse)
       .then(data => {
-        setTree(data);
+        if (cancelled) return;
+        setTree(validateEntries(data));
         setExpandedPaths(new Set());
         setLoading(false);
       })
-      .catch(() => {
-        showToast({ type: 'error', message: 'Failed to load file tree' });
+      .catch(err => {
+        if (cancelled) return;
+        setTree([]);
+        setError(err.message);
+        showToast({ type: 'error', message: err.message });
         setLoading(false);
       });
-  }, [project.path, showToast]);
+    return () => { cancelled = true; };
+  }, [project.path, project.host, showToast]);
 
   // Escape key dismisses
   useEffect(() => {
@@ -148,21 +155,7 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
     }
   };
 
-  const handleFileClick = async (filePath) => {
-    try {
-      const res = await fetch('/api/open', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filePath, host: project.host || 'local' }),
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        showToast({ type: 'error', message: err.error || 'Failed to open file' });
-      }
-    } catch {
-      showToast({ type: 'error', message: 'Server unreachable' });
-    }
-  };
+  const handleFileClick = (filePath) => openEditor(filePath, project.host, showToast);
 
   const handleToggleDir = (dirPath) => {
     setExpandedPaths(prev => {
@@ -232,6 +225,8 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
               <div style={spinnerStyle} />
               <span>Loading...</span>
             </div>
+          ) : error ? (
+            <div style={emptyStyle}>{error}</div>
           ) : tree.length === 0 ? (
             <div style={emptyStyle}>No files found</div>
           ) : (

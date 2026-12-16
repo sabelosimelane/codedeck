@@ -208,6 +208,15 @@ codedeck/
 - NEVER document `node server/index.js` as the normal startup path — the supported backend dev entrypoint is `cd server && npm run dev`
 - ALWAYS use the existing CSS custom properties for colors — no hardcoded hex values in components (except in the theme definition itself)
 
+## Remote hosts
+
+- `client/src/components/HostsSection.jsx` manages hosts in Settings. `ProjectLocationsDialog.jsx` manages project locations and sync.
+- `server/routes/hosts.js` handles host configuration and connection tests. `server/host-service.js` validates changes to the SQLite `hosts` config array. The built-in local host is implicit.
+- `server/command-runner.js` supplies local and SSH runners. `server/host-tools.js` binds commands and filesystem helpers to a host via `host-exec.js` and `host-fs.js`.
+- `server/host-runtime-resolver.js` resolves terminal runtimes. `server/terminal-session-host-store.js` tracks session hosts and `server/host-reachability.js` tracks availability.
+- `server/routes/file-browsing.js` handles directory listings, trees and previews with `server/file-tree.js` and `server/file-preview.js`. `server/routes/file-actions.js` handles uploads and editor launches. Both route modules use `server/routes/file-problem.js` for errors. The client validates listings and previews in `client/src/utils/fileResponses.js`.
+- `client/src/utils/openEditor.js` sends editor requests from the client.
+
 ## Agent session history API
 
 `GET /api/agent-sessions` lists local project conversations from Claude Code, Codex, Cursor agent, and Antigravity. Optional `project`, `cli`, and `q` filters use exact project/CLI matches and a case-insensitive title/prompt substring. Zero-based `page` defaults to 0; `size` defaults to 20 and is limited to 100. The only sort is `-updatedAt`, with CLI and conversation UUID as stable ties. The response has `data`, `page`, and per-CLI `sources` availability. A named remote project returns 409; unknown projects return 404.

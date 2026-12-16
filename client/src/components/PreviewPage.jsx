@@ -1,3 +1,5 @@
+import { readFileResponse, validatePreview } from '../utils/fileResponses';
+import { useToast } from './ToastContext';
 import React, { useEffect, useRef, useState } from 'react';
 import { Copy, Download, ExternalLink, FileCode2, Minus, Plus, RefreshCw, X } from 'lucide-react';
 import mermaid from 'mermaid';
@@ -25,6 +27,7 @@ function getMermaidSvgMetrics(svg) {
 }
 
 export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
+  const { showToast } = useToast();
   const [preview, setPreview] = useState({ state: 'loading' });
   const [lightboxZoom, setLightboxZoom] = useState(1);
   const [activeMermaid, setActiveMermaid] = useState(null);
@@ -63,7 +66,7 @@ export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
     panStateRef.current = null;
     lightboxZoomRef.current = 1;
     pendingLightboxScrollRef.current = null;
-  }, [filePath]);
+  }, [filePath, host]);
 
   useEffect(() => {
     let cancelled = false;
@@ -71,11 +74,7 @@ export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
     const loadPreview = async () => {
       try {
         const res = await fetch(`/api/file-preview?filePath=${encodeURIComponent(filePath)}&host=${encodeURIComponent(host)}`);
-        const data = await res.json().catch(() => ({}));
-
-        if (!res.ok) {
-          throw new Error(data.error || 'Failed to load file preview');
-        }
+        const data = validatePreview(await readFileResponse(res), filePath);
 
         if (!cancelled) {
           setPreview({ state: 'ready', ...data });
@@ -83,6 +82,7 @@ export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
       } catch (error) {
         if (!cancelled) {
           setPreview({ state: 'error', message: error.message });
+          showToast({ type: 'error', message: error.message });
         }
       }
     };
@@ -93,7 +93,7 @@ export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
     return () => {
       cancelled = true;
     };
-  }, [filePath]);
+  }, [filePath, host, showToast]);
 
   useEffect(() => {
     if (preview.state === 'ready' && (preview.format === 'markdown' || preview.format === 'mermaid')) {
@@ -382,7 +382,7 @@ export default function PreviewPage({ filePath, host = 'local', onOpenFile }) {
               : 'Preparing preview'}
           </div>
           {preview.state === 'ready' && (
-            <div style={metaPillStyle}>{Math.max(1, Math.ceil((preview.size || 0) / 1024))} KB</div>
+            <div style={metaPillStyle}>{Math.max(1, Math.ceil(preview.size / 1024))} KB</div>
           )}
           {preview.state === 'ready' && preview.truncated && (
             <div style={warningPillStyle}>Preview trimmed to first 256 KB</div>

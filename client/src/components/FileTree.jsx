@@ -1,3 +1,5 @@
+import { readFileResponse, validateEntries } from '../utils/fileResponses';
+import { useToast } from './ToastContext';
 import React, { useEffect, useState } from 'react';
 import { ChevronRight, ChevronDown, ExternalLink, File, Folder, FolderSearch } from 'lucide-react';
 import FileContextMenu from './FileContextMenu';
@@ -117,7 +119,13 @@ function TreeNode({ node, expandedPaths, onOpenFile, onPreviewFile, onToggleDir,
   );
 }
 
-export default function FileTree({ root, host, onOpenFile, onPreviewFile, width = 260 }) {
+export default function FileTree(props) {
+  // A project change must reset the browsed directory before any fetch can run.
+  return <ProjectFileTree key={JSON.stringify([props.host, props.root])} {...props} />;
+}
+
+function ProjectFileTree({ root, host, onOpenFile, onPreviewFile, width = 260 }) {
+  const { showToast } = useToast();
   const [tree, setTree] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -127,35 +135,27 @@ export default function FileTree({ root, host, onOpenFile, onPreviewFile, width 
   const [showBrowser, setShowBrowser] = useState(false);
 
   useEffect(() => {
-    setCurrentRoot(root);
-  }, [root]);
-
-  useEffect(() => {
     if (!currentRoot) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
     fetch(`/api/files?root=${encodeURIComponent(currentRoot)}&host=${encodeURIComponent(host || 'local')}`)
-      .then(async r => {
-        const data = await r.json().catch(() => null);
+      .then(readFileResponse)
+      .then(data => {
         if (cancelled) return;
-        if (!r.ok) {
-          setTree([]);
-          setError(data?.error || 'Failed to load directory');
-        } else {
-          setTree(Array.isArray(data) ? data : []);
-          setExpandedPaths(new Set());
-        }
+        setTree(validateEntries(data));
+        setExpandedPaths(new Set());
         setLoading(false);
       })
       .catch(err => {
         if (cancelled) return;
         setTree([]);
-        setError(err.message || 'Failed to load directory');
+        setError(err.message);
+        showToast({ type: 'error', message: err.message });
         setLoading(false);
       });
     return () => { cancelled = true; };
-  }, [currentRoot]);
+  }, [currentRoot, host, showToast]);
 
   const breadcrumb = buildBreadcrumb(currentRoot);
 
@@ -300,6 +300,7 @@ export default function FileTree({ root, host, onOpenFile, onPreviewFile, width 
       )}
       {showBrowser && (
         <DirectoryBrowser
+          host={host || 'local'}
           initialPath={currentRoot}
           onSelect={(picked) => { setCurrentRoot(picked); setShowBrowser(false); }}
           onCancel={() => setShowBrowser(false)}

@@ -1,80 +1,82 @@
-import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
-import fs from 'fs/promises';
-import path from 'path';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
 import request from 'supertest';
-import multer from 'multer';
-
-const UPLOAD_DIR = '/tmp/codedeck-drops-test';
-const UPLOAD_MAX_SIZE = 20 * 1024 * 1024;
-
-function sanitizeFilename(name) {
-  return name.replace(/[^a-zA-Z0-9._-]/g, '_');
-}
-
-function createApp() {
-  const app = express();
-
-  const upload = multer({
-    storage: multer.diskStorage({
-      destination: async (_req, _file, cb) => {
-        try {
-          await fs.mkdir(UPLOAD_DIR, { recursive: true });
-          cb(null, UPLOAD_DIR);
-        } catch (err) {
-          cb(err);
-        }
-      },
-      filename: (_req, file, cb) => {
-        const sanitized = sanitizeFilename(file.originalname);
-        cb(null, `${Date.now()}-${sanitized}`);
-      },
-    }),
-    limits: { fileSize: UPLOAD_MAX_SIZE },
-  });
-
-  app.post('/api/upload', (req, res) => {
-    upload.single('file')(req, res, (err) => {
-      if (err) {
-        if (err.code === 'LIMIT_FILE_SIZE') {
-          return res.status(413).json({ error: 'File too large (max 20MB)' });
-        }
-        return res.status(500).json({ error: 'Failed to save file', detail: err.message });
-      }
-      if (!req.file) {
-        return res.status(400).json({ error: 'No file provided' });
-      }
-      res.status(201).json({ path: req.file.path });
-    });
-  });
-
-  return app;
-}
+import { createSshRunner } from '../command-runner.js';
+import { createFileActions, sanitizeFilename } from '../routes/file-actions.js';
 
 describe('POST /api/upload', () => {
-  let app;
-
+  let app, uploadDir, execFile, fail;
   beforeEach(async () => {
-    app = await loopbackTestServer(createApp());
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'upload-test-'));
+    uploadDir = path.join(root, 'drops');
+    fail = null;
+    execFile = vi.fn((cmd, args, options, done) => {
+      if (fail === cmd) done(Object.assign(new Error('private stderr'), { code: 1 }));
+      else done(null, { stdout: '', stderr: '' });
+    });
+    const api = express();
+    api.use(createFileActions({
+      uploadDir, loadHosts: () => [{ name: 'box', sshTarget: 'test-box' }],
+      createRunner: host => createSshRunner(host, { socketDir: root, execFile }),
+    }));
+    app = await loopbackTestServer(api);
   });
 
-  afterEach(async () => {
-    // Clean up uploaded files
-    try {
-      const files = await fs.readdir(UPLOAD_DIR);
-      await Promise.all(files.map(f => fs.unlink(path.join(UPLOAD_DIR, f))));
-    } catch {
-      // Directory may not exist yet
-    }
+  function upload(host = 'box') {
+    return request(app).post('/api/upload').field('host', host).attach('file', Buffer.from('abc'), 'my pic.png');
+  }
+
+  it('creates the directory before copying the saved bytes to the selected host', async () => {
+    const { body } = await upload().expect(201);
+    expect(body.host).toBe('box');
+    expect(body.path).toMatch(/^\/tmp\/codedeck-drops\/\d+-my_pic\.png$/);
+    const local = path.join(uploadDir, path.basename(body.path));
+    expect(await fs.readFile(local, 'utf8')).toBe('abc');
+    const [mkdir, copy] = execFile.mock.calls;
+    expect(execFile.mock.calls.map(([cmd]) => cmd)).toEqual(['ssh','scp']);
+    expect(mkdir[1].slice(-3)).toEqual(['--', 'test-box', "'mkdir' '-p' '/tmp/codedeck-drops'"]);
+    expect(copy[1].slice(-3)).toEqual(['--', local, 'test-box:' + body.path]);
+    expect(copy[2].timeout).toBeGreaterThan(0);
   });
 
-  afterAll(async () => {
+  it.each(['ssh', 'scp'])('does not return the saved local path after failed %s', async cmd => {
+    fail = cmd;
+    const res = await upload().expect(502);
+    expect(res.body).toMatchObject({ error:'upload to host failed', host:'box', detail:expect.any(String), traceId:expect.any(String) });
+    expect(res.body).not.toHaveProperty('path', expect.stringContaining(uploadDir));
+    expect(res.text).not.toContain('private stderr');
+    expect(execFile).toHaveBeenCalledTimes(cmd === 'ssh' ? 1 : 2);
+  });
+
+  it.each([['',400], [['local','box'],400], ['missing',404], ['a'.repeat(65),400]])('rejects invalid destination %j', async (host, status) => {
+    const res = await upload(host).expect(status);
+    expect(res.type).toBe('application/problem+json');
+    if (status === 400) expect(res.body.errors[0].field).toBe('host');
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('keeps concurrent same-name uploads distinct even in the same millisecond', async () => {
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1800000000000);
     try {
-      await fs.rm(UPLOAD_DIR, { recursive: true, force: true });
-    } catch {
-      // Ignore
-    }
+      const uploads = await Promise.all([upload().expect(201), upload().expect(201)]);
+      expect(uploads[0].body.path).not.toBe(uploads[1].body.path);
+    } finally { now.mockRestore(); }
+  });
+
+  it('refuses broken multipart input before copying', async () => {
+    const res = await request(app).post('/api/upload').set('Content-Type', 'multipart/form-data').send('bad').expect(400);
+    expect(res.body.errors[0].field).toBe('file');
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it.each([[-1,201],[0,413],[1,413]])('preserves the multer limit at 20 MiB plus %i bytes', async (offset, status) => {
+    await request(app).post('/api/upload').field('host', 'box')
+      .attach('file', Buffer.alloc(20 * 1024 * 1024 + offset), 'boundary.bin').expect(status);
+    expect(execFile).toHaveBeenCalledTimes(status === 201 ? 2 : 0);
   });
 
   it('uploads a valid file and returns 201 with path', async () => {
@@ -83,7 +85,9 @@ describe('POST /api/upload', () => {
       .attach('file', Buffer.from('hello world'), 'test.txt');
 
     expect(res.status).toBe(201);
-    expect(res.body.path).toMatch(/^\/tmp\/codedeck-drops-test\/\d+-test\.txt$/);
+    expect(path.dirname(res.body.path)).toBe(uploadDir);
+    expect(path.basename(res.body.path)).toMatch(/^\d+-test\.txt$/);
+    expect(execFile).not.toHaveBeenCalled();
 
     // Verify file was actually written
     const content = await fs.readFile(res.body.path, 'utf-8');
@@ -106,7 +110,7 @@ describe('POST /api/upload', () => {
       .send();
 
     expect(res.status).toBe(400);
-    expect(res.body).toEqual({ error: 'No file provided' });
+    expect(res.body).toMatchObject({ error: 'No file provided' });
   });
 
   it('returns 413 when file exceeds 20MB', async () => {
@@ -116,7 +120,7 @@ describe('POST /api/upload', () => {
       .attach('file', bigBuffer, 'huge.bin');
 
     expect(res.status).toBe(413);
-    expect(res.body).toEqual({ error: 'File too large (max 20MB)' });
+    expect(res.body).toMatchObject({ error: 'File too large (max 20MB)' });
   });
 
   it('sanitizes filenames — replaces unsafe characters with underscore', async () => {
@@ -139,13 +143,6 @@ describe('POST /api/upload', () => {
   });
 
   it('creates the upload directory on demand', async () => {
-    // Remove the directory first
-    try {
-      await fs.rm(UPLOAD_DIR, { recursive: true, force: true });
-    } catch {
-      // May not exist
-    }
-
     const res = await request(app)
       .post('/api/upload')
       .attach('file', Buffer.from('test'), 'auto-dir.txt');
@@ -153,7 +150,7 @@ describe('POST /api/upload', () => {
     expect(res.status).toBe(201);
 
     // Directory should now exist
-    const stat = await fs.stat(UPLOAD_DIR);
+    const stat = await fs.stat(uploadDir);
     expect(stat.isDirectory()).toBe(true);
   });
 });

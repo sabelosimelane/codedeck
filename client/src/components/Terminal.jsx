@@ -46,6 +46,9 @@ function openLinkInNewTab(url) {
 const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', isVisible, isActivePane = true, runtimeType = 'pty', instanceUrl = null, incarnationId = null, claimOnOpen = false, mobile = false, readOnly = false }, ref) {
   const containerRef = useRef(null);
   const wsRef = useRef(null);
+  // Native paste and drop handlers outlive the initial session metadata.
+  const uploadHostRef = useRef(host);
+  useEffect(() => { uploadHostRef.current = host; }, [host]);
   useEffect(() => {
     if (mobile) return undefined;
     const onActivity = () => reportDesktopActivity(wsRef.current, document.visibilityState);
@@ -123,15 +126,32 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
 
   // Upload a file to the backend and return the saved path
   async function uploadFile(file, host) {
+    if (typeof host !== 'string' || !host || host.trim() !== host || host.length > 64 ||
+        (host !== 'local' && host.toLowerCase() === 'local')) {
+      throw new Error('Invalid terminal upload host');
+    }
     const formData = new FormData();
     formData.append('file', file);
-    formData.append('host', host || 'local');
+    formData.append('host', host);
     const res = await fetch('/api/upload', { method: 'POST', body: formData });
+    const data = await res.json().catch(() => { throw new Error('Invalid upload response JSON'); });
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}));
-      throw new Error(body.detail || body.error || 'Failed to upload file');
+      const copyFailed = res.status === 502 && host !== 'local';
+      const invalidDetail = (copyFailed || data?.detail !== undefined)
+        && (typeof data?.detail !== 'string' || !data.detail.trim());
+      if (typeof data?.error !== 'string' || !data.error.trim() || invalidDetail ||
+          (copyFailed && data.host !== host)) {
+        throw new Error(copyFailed ? 'Invalid upload response for remote copy failure' : 'Invalid upload error response');
+      }
+      throw new Error(data.detail ?? data.error);
     }
-    const data = await res.json();
+    if (host !== 'local' && data?.host !== host) {
+      throw new Error('Invalid upload response host');
+    }
+    // Only inject paths matching the server's timestamp and sanitized filename.
+    if (typeof data?.path !== 'string' || !/^\/tmp\/codedeck-drops\/\d+-[a-zA-Z0-9._-]+$/.test(data.path)) {
+      throw new Error('Invalid upload response path');
+    }
     return data.path;
   }
 
@@ -150,13 +170,15 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       }
     }
 
+    const uploadHost = uploadHostRef.current;
     const paths = [];
     for (const file of files) {
       try {
-        const path = await uploadFile(file, host);
-        if (path) {
-          paths.push(`"${path}"`);
+        const path = await uploadFile(file, uploadHost);
+        if (uploadHostRef.current !== uploadHost) {
+          throw new Error('Terminal host changed during upload. No paths were pasted.');
         }
+        paths.push(`"${path}"`);
       } catch (err) {
         showToast({ type: 'error', message: err.message });
         return;

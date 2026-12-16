@@ -95,3 +95,22 @@ describe('readFilePreview', () => {
     });
   });
 });
+
+it.each(['test', 'wc', 'head'])('preserves transport failure at %s', async stage => {
+  const failure = Object.assign(new Error('offline'), { code: 255 });
+  const runner = { kind: 'remote', async run(cmd) {
+    if (cmd === stage) throw failure;
+    return { stdout: '1' };
+  } };
+  await expect(readFilePreview(runner, '/file')).rejects.toBe(failure);
+});
+
+it.each([null, '', 'bogus', '12junk', '99999999999999999999'])('rejects malformed wc output %s', async stdout => {
+  const runner = { kind: 'remote', run: async () => ({ stdout }) };
+  await expect(readFilePreview(runner, '/file')).rejects.toThrow(/size/);
+});
+
+it('rejects malformed head response', async () => {
+  const runner = { kind: 'remote', run: async cmd => ({ stdout: cmd === 'head' ? null : '2' }) };
+  await expect(readFilePreview(runner, '/file')).rejects.toThrow(/content/);
+});

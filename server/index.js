@@ -8,12 +8,10 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import { createServer } from 'http';
 import fs from 'fs/promises';
-import { existsSync } from 'fs';
 import path from 'path';
-import { spawn as spawnProcess, execFile, execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
 import * as fsSync from 'node:fs';
 import os from 'node:os';
-import multer from 'multer';
 import db from './db.js';
 import {
   handleWsConnection,
@@ -84,9 +82,8 @@ import { allocateTerminalSessionId } from './terminal-session-service.js';
 import { listTerminalSessions } from './terminal-session-status-service.js';
 import { createTerminalStatusCache } from './terminal-session-status-cache.js';
 import { pruneTerminalSessions, pruneRemoteTerminalSessions } from './session-gc.js';
-import { readTree } from './file-tree.js';
-import { readFilePreview } from './file-preview.js';
-import { resolveEditorCommand } from './editor-command.js';
+import { registerFileBrowsing } from './routes/file-browsing.js';
+import { createFileActions } from './routes/file-actions.js';
 import { normalizeProjects, getProjectLocation, listProjectHosts, LOCAL_HOST, normalizeHostName } from './project-config.js';
 import { createTerminalSessionHostStore } from './terminal-session-host-store.js';
 import { syncProjectLocation } from './git-sync-service.js';
@@ -174,6 +171,11 @@ const privateAccess = createPrivateAccess({
   localOrigins: ['http://localhost:43000', 'http://127.0.0.1:43000', `http://localhost:${process.env.PORT || 43001}`, `http://127.0.0.1:${process.env.PORT || 43001}`],
 });
 app.use(privateAccess.middleware);
+app.use(createFileActions({
+  loadHosts,
+  createRunner: createReachabilityAwareRunner,
+  editorCommand: () => getConfig('editorCommand'),
+}));
 // Naming and terminal waiting own their parsers so malformed bodies also use their Problem Details handlers.
 app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) ? next() : express.json()(req, res, next));
 
@@ -251,15 +253,6 @@ const {
   getReachability: hostReachability.getReachability,
   createRuntime: (host) => createHostTerminalRuntime(createReachabilityAwareRunner(host), host.name),
 });
-
-function openFileWithCommand(filePath, commandParts) {
-  const [command, ...args] = commandParts;
-  const child = spawnProcess(command, [...args, filePath], {
-    detached: true,
-    stdio: 'ignore',
-  });
-  child.unref();
-}
 
 // -------------------------------------------------------------------
 // REST API: Hosts (remote host connectors)
@@ -348,286 +341,7 @@ app.get('/api/system/resources', async (req, res) => {
 // -------------------------------------------------------------------
 // REST API: File tree
 // -------------------------------------------------------------------
-app.get('/api/files', async (req, res) => {
-  const { root } = req.query;
-  if (!root) return res.status(400).json({ error: 'invalid root' });
-  
-  const hostName = typeof req.query.host === 'string' ? req.query.host : 'local';
-  const host = hostName !== 'local' ? findHostByName(loadHosts(), hostName) : null;
-  if (hostName !== 'local' && !host) return res.status(404).json({ error: 'unknown host' });
-
-  const runner = createReachabilityAwareRunner(host);
-
-  try {
-    const tree = await readTree(runner, root);
-    res.json(tree);
-  } catch (error) {
-    if (isTransportFailure(error)) {
-      return res.status(503).json({ error: 'host unreachable', detail: error.message, host: hostName });
-    }
-    res.status(500).json({ error: error.message });
-  }
-});
-
-app.get('/api/file-preview', async (req, res) => {
-  const filePath = typeof req.query.filePath === 'string' ? req.query.filePath : '';
-  if (!filePath) return res.status(400).json({ error: 'invalid path' });
-
-  const hostName = typeof req.query.host === 'string' ? req.query.host : 'local';
-  const host = hostName !== 'local' ? findHostByName(loadHosts(), hostName) : null;
-  if (hostName !== 'local' && !host) return res.status(404).json({ error: 'unknown host' });
-
-  const runner = createReachabilityAwareRunner(host);
-
-  try {
-    const preview = await readFilePreview(runner, filePath);
-    res.json({
-      ...preview,
-      path: filePath,
-      name: path.basename(filePath),
-      extension: path.extname(filePath),
-    });
-  } catch (error) {
-    if (isTransportFailure(error)) {
-      return res.status(503).json({ error: 'host unreachable', detail: error.message, host: hostName });
-    }
-    const status = error.message === 'not a file' ? 400 : 500;
-    res.status(status).json({ error: status === 400 ? 'invalid path' : error.message });
-  }
-});
-
-// -------------------------------------------------------------------
-// REST API: File upload (drag-and-drop / paste support)
-// -------------------------------------------------------------------
-const UPLOAD_DIR = '/tmp/codedeck-drops';
-const UPLOAD_MAX_SIZE = 20 * 1024 * 1024; // 20MB
-
-function sanitizeFilename(name) {
-  return name.replace(/[^a-zA-Z0-9._-]/g, '_');
-}
-
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: async (_req, _file, cb) => {
-      try {
-        await fs.mkdir(UPLOAD_DIR, { recursive: true });
-        cb(null, UPLOAD_DIR);
-      } catch (err) {
-        cb(err);
-      }
-    },
-    filename: (_req, file, cb) => {
-      const sanitized = sanitizeFilename(file.originalname);
-      cb(null, `${Date.now()}-${sanitized}`);
-    },
-  }),
-  limits: { fileSize: UPLOAD_MAX_SIZE },
-});
-
-app.post('/api/upload', (req, res) => {
-  upload.single('file')(req, res, async (err) => {
-    if (err) {
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({ error: 'File too large (max 20MB)' });
-      }
-      return res.status(500).json({ error: 'Failed to save file', detail: err.message });
-    }
-    if (!req.file) {
-      return res.status(400).json({ error: 'No file provided' });
-    }
-
-    const hostName = typeof req.body?.host === 'string' ? req.body.host : 'local';
-    if (hostName === 'local') {
-      return res.status(201).json({ path: req.file.path });
-    }
-
-    const host = findHostByName(loadHosts(), hostName);
-    if (!host) {
-      return res.status(404).json({ error: 'unknown host' });
-    }
-
-    const runner = createReachabilityAwareRunner(host);
-    const remoteDir = '/tmp/codedeck-drops';
-    const remotePath = `${remoteDir}/${path.basename(req.file.path)}`;
-
-    try {
-      await runner.run('mkdir', ['-p', remoteDir]);
-      await runner.copyTo(req.file.path, remotePath);
-      res.status(201).json({ path: remotePath });
-    } catch (error) {
-      if (isTransportFailure(error)) {
-        return res.status(502).json({ error: 'upload to host failed', detail: error.message, host: hostName });
-      }
-      res.status(502).json({ error: 'upload to host failed', detail: error.message });
-    }
-  });
-});
-
-// -------------------------------------------------------------------
-// REST API: Browse filesystem (for directory picker)
-// -------------------------------------------------------------------
-app.get('/api/browse', async (req, res) => {
-  const hostName = typeof req.query.host === 'string' ? req.query.host : 'local';
-  const host = hostName !== 'local' ? findHostByName(loadHosts(), hostName) : null;
-  if (hostName !== 'local' && !host) return res.status(404).json({ error: 'unknown host' });
-
-  const runner = createReachabilityAwareRunner(host);
-  const filter = (req.query.filter || '').toLowerCase();
-
-  let dir = req.query.path;
-
-  try {
-    if (!dir) {
-      if (runner.kind === 'local') {
-        dir = process.env.HOME || '/';
-      } else {
-        const { stdout } = await runner.run('pwd');
-        dir = stdout.trim() || '/';
-      }
-    }
-
-    if (runner.kind === 'local') {
-      if (!existsSync(dir)) return res.status(400).json({ error: 'path does not exist' });
-      const stat = await fs.stat(dir);
-      if (!stat.isDirectory()) return res.status(400).json({ error: 'not a directory' });
-
-      const entries = await fs.readdir(dir, { withFileTypes: true });
-      const result = [];
-
-      for (const entry of entries) {
-        if (entry.name.startsWith('.')) continue;
-        if (filter && !entry.name.toLowerCase().includes(filter)) continue;
-        const fullPath = path.join(dir, entry.name);
-        result.push({
-          name: entry.name,
-          type: entry.isDirectory() ? 'dir' : 'file',
-          path: fullPath,
-        });
-      }
-
-      result.sort((a, b) => {
-        if (a.type === b.type) return a.name.localeCompare(b.name);
-        return a.type === 'dir' ? -1 : 1;
-      });
-
-      return res.json({
-        current: dir,
-        parent: path.dirname(dir) !== dir ? path.dirname(dir) : null,
-        entries: result,
-      });
-    }
-
-    // Remote handling
-    try {
-      await runner.run('test', ['-d', dir]);
-    } catch {
-      return res.status(400).json({ error: 'path does not exist or not a directory' });
-    }
-
-    const { stdout } = await runner.run('ls', ['-1pA', dir]);
-    const lines = stdout.split('\n').filter(Boolean);
-    const result = [];
-
-    for (const line of lines) {
-      const isDirectory = line.endsWith('/');
-      const name = isDirectory ? line.slice(0, -1) : line;
-      if (name.startsWith('.')) continue;
-      if (filter && !name.toLowerCase().includes(filter)) continue;
-      const fullPath = `${dir}${dir.endsWith('/') ? '' : '/'}${name}`;
-      result.push({
-        name,
-        type: isDirectory ? 'dir' : 'file',
-        path: fullPath,
-      });
-    }
-
-    result.sort((a, b) => {
-      if (a.type === b.type) return a.name.localeCompare(b.name);
-      return a.type === 'dir' ? -1 : 1;
-    });
-
-    const dirParts = dir.split('/').filter(Boolean);
-    let parent = null;
-    if (dir === '/') parent = null;
-    else if (dirParts.length === 1) parent = '/';
-    else parent = '/' + dirParts.slice(0, -1).join('/');
-
-    res.json({
-      current: dir,
-      parent,
-      entries: result,
-    });
-  } catch (err) {
-    if (isTransportFailure(err)) {
-      return res.status(503).json({ error: 'host unreachable', detail: err.message, host: hostName });
-    }
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// Open a file in the configured editor. Defaults to VS Code.
-app.post('/api/open', (req, res) => {
-  const { filePath } = req.body;
-  if (!filePath) return res.status(400).json({ error: 'invalid path' });
-
-  const hostName = typeof req.body?.host === 'string' ? req.body.host : 'local';
-
-  if (hostName === 'local') {
-    if (!existsSync(filePath)) return res.status(400).json({ error: 'invalid path' });
-    try {
-      openFileWithCommand(filePath, resolveEditorCommand(getConfig('editorCommand')));
-    } catch (error) {
-      return res.status(500).json({ error: error.message });
-    }
-    return res.json({ ok: true });
-  }
-
-  const host = findHostByName(loadHosts(), hostName);
-  if (!host) {
-    return res.status(404).json({ error: 'unknown host' });
-  }
-
-  try {
-    const remoteCommand = `code --remote "ssh-remote+${host.sshTarget}"`;
-    openFileWithCommand(filePath, resolveEditorCommand(remoteCommand));
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json({ ok: true });
-});
-
-// Open specifically in VS Code
-app.post('/api/open-vscode', (req, res) => {
-  const { filePath } = req.body;
-  if (!filePath) return res.status(400).json({ error: 'invalid path' });
-
-  const hostName = typeof req.body?.host === 'string' ? req.body.host : 'local';
-
-  if (hostName === 'local') {
-    if (!existsSync(filePath)) return res.status(400).json({ error: 'invalid path' });
-    try {
-      openFileWithCommand(filePath, resolveEditorCommand('code -r'));
-    } catch (error) {
-      return res.status(500).json({ error: error.message });
-    }
-    return res.json({ ok: true });
-  }
-
-  const host = findHostByName(loadHosts(), hostName);
-  if (!host) {
-    return res.status(404).json({ error: 'unknown host' });
-  }
-
-  try {
-    const remoteCommand = `code --remote "ssh-remote+${host.sshTarget}"`;
-    openFileWithCommand(filePath, resolveEditorCommand(remoteCommand));
-  } catch (error) {
-    return res.status(500).json({ error: error.message });
-  }
-
-  res.json({ ok: true });
-});
+registerFileBrowsing(app, { loadHosts, createRunner: createReachabilityAwareRunner });
 
 // -------------------------------------------------------------------
 // REST API: Terminal session allocation (backend authoritative)

@@ -436,6 +436,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
       {/* Nested DirectoryBrowser */}
       {showBrowser && (
         <DirectoryBrowser
+          host="local"
           initialPath={defaultPath || undefined}
           onSelect={handleBrowseSelect}
           onCancel={() => setShowBrowser(false)}

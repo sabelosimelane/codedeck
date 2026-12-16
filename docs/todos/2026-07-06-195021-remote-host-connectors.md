@@ -1,9 +1,9 @@
 # Remote Host Connectors
 
 **Spec**: `docs/specifications/2026-07-06-195021-remote-host-connectors-spec.md`
-**Status**: In Progress
+**Status**: Complete
+**Last completed**: Phase 6: Final Verification + Cleanup
 **Created**: 2026-07-06
-**Last completed**: Phase 3A: SSH Connection Pressure + Attachment Lifecycle Hardening
 
 ## Phase 0: Command Runner Foundation
 > The primitive everything else rides on: per-host command runner with local and SSH implementations. Highest-risk piece (quoting, timeouts, ControlMaster) — front-loaded.
@@ -79,12 +79,12 @@
 > **Outputs:** host selector in add-project flow; remote file tree + preview
 > **Closed when:** "Files, browse" acceptance criteria pass; response shapes unchanged from local
 
-- [ ] `/api/browse` accepts `host` param; remote listing via runner (POSIX one-liner) producing existing entry shape; unknown host → 404 (Spec §8.7, §6.2)
-- [ ] File tree (`server/file-tree.js` path) and file preview resolve project host and read via runner; keep depth limit + skip list semantics (Spec §6.2)
-- [ ] Project create validates path existence on selected host; unreachable host → 503, never created unvalidated (Spec §8.7)
-- [ ] Unit tests — remote listing/tree output parsing to existing shapes; error mapping
-- [ ] Integration tests — supertest browse/tree/preview with fake runner; shape parity assertions vs local responses (Spec §9)
-- [ ] Frontend: DirectoryBrowser host selector (default local, reachability indicators); FileBrowserPanel/FileTree work unchanged against host-aware endpoints (Spec §8.7)
+- [x] `/api/browse` accepts `host` param; remote listing via runner (POSIX one-liner) producing existing entry shape; unknown host → 404 (Spec §8.7, §6.2)
+- [x] File tree (`server/file-tree.js` path) and file preview resolve project host and read via runner; keep depth limit + skip list semantics (Spec §6.2)
+- [x] Project create validates path existence on selected host; unreachable host → 503, never created unvalidated (Spec §8.7)
+- [x] Unit tests — remote listing/tree output parsing to existing shapes; error mapping
+- [x] Integration tests — supertest browse/tree/preview with fake runner; shape parity assertions vs local responses (Spec §9)
+- [x] Frontend: DirectoryBrowser host selector (default local, reachability indicators); FileBrowserPanel/FileTree work unchanged against host-aware endpoints (Spec §8.7)
 
 ## Phase 5: Remote Upload Paste + Open-in-Editor + Host Badges
 > Last-mile capabilities: screenshot paste lands on the remote host, click-to-open uses VS Code Remote-SSH, sidebar shows where each project lives.
@@ -92,20 +92,20 @@
 > **Outputs:** remote-path injection for paste; `code --remote` launching; host badges
 > **Closed when:** "upload, editor" acceptance criteria pass; badges render from payloads
 
-- [ ] `/api/upload` host resolution: local save → `copyTo` host `/tmp/codedeck-drops/` (mkdir -p on demand) → return remote path + host; scp failure → 502 + toast, no injection (Spec §8.5, §7)
-- [ ] Terminal paste/drop flow passes the pane's project host; injected quoted path is the returned (possibly remote) path (Spec §8.5)
-- [ ] `/api/open-file`: remote projects launch local `code --remote ssh-remote+<sshTarget> <path>`; local keeps `editorCommand`; launch failure → error toast with detail (Spec §8.6)
-- [ ] Sidebar host badge on remote project rows (none for local) (Spec §8.8)
-- [ ] Integration tests — upload copyTo argv assertion + remote path response + 502 path; open-file spawn argv assertion for both local and remote (Spec §9)
+- [x] `/api/upload` host resolution: local save → `copyTo` host `/tmp/codedeck-drops/` (mkdir -p on demand) → return remote path + host; scp failure → 502 + toast, no injection (Spec §8.5, §7)
+- [x] Terminal paste/drop flow passes the pane's project host; injected quoted path is the returned (possibly remote) path (Spec §8.5)
+- [x] `/api/open-file`: remote projects launch local `code --remote ssh-remote+<sshTarget> <path>`; local keeps `editorCommand`; launch failure → error toast with detail (Spec §8.6)
+- [x] Sidebar host badge on remote project rows (none for local) (Spec §8.8)
+- [x] Integration tests — upload copyTo argv assertion + remote path response + 502 path; open-file spawn argv assertion for both local and remote (Spec §9)
 
 ## Phase 6: Final Verification + Cleanup
 > Local verification only — everything checkable inside this repo with its own tests and tooling.
 
-- [ ] Run full server test suite (`cd server && npx vitest --maxWorkers=1`) — regression across all phases
-- [ ] Cross-phase integration test: fake-SSH host end-to-end — create host → add remote project → spawn terminal → simulate host failure (grey state, fast 503s) → recover (snapshot reseed) → paste upload → open-file argv
-- [ ] Verify local-only workflow is behaviorally unchanged (no host configured: all existing endpoints, payload shapes, and ws flows identical)
-- [ ] Code review pass — no silent catches, all new fetches have res.ok + toasts, no sync SSH calls, `index.js` route-size check (~400-line rule → extract `server/routes/hosts.js` if exceeded)
-- [ ] Update documentation — README (hosts setup, SSH key predicate, Remote-SSH note), `docs/steering/product.md`/`tech.md`/`structure.md` (host entity, runner, new files)
+- [x] Run full server test suite (`cd server && npx vitest --maxWorkers=1`) — regression across all phases
+- [x] Cross-phase integration test: fake-SSH host end-to-end — create host → add remote project → spawn terminal → simulate host failure (grey state, fast 503s) → recover (snapshot reseed) → paste upload → open-file argv
+- [x] Verify local-only workflow is behaviorally unchanged (no host configured: all existing endpoints, payload shapes, and ws flows identical)
+- [x] Code review pass — no silent catches, all new fetches have res.ok + toasts, no sync SSH calls, `index.js` route-size check (~400-line rule → extract `server/routes/hosts.js` if exceeded)
+- [x] Update documentation — README (hosts setup, SSH key predicate, Remote-SSH note), `docs/steering/product.md`/`tech.md`/`structure.md` (host entity, runner, new files)
 
 ---
 
@@ -214,3 +214,54 @@
 - Shared SSH limiter keyed by `controlPath\0sshTarget` only (no longer fragmented by max), resolved per call, self-evicts when idle; `detachTmuxClient` logs `pty.kill()` failures; deleted the host runtime's dead `getSessionExecutionStateAsync` (the cache always uses `getSessionStatusAsync` for host entries).
 **Not changed (judged by-design)**: the 8-command one-shot bound stays (Spec §5; the status cache's own 4-refresh cap prevents poll saturation of the limiter); interactive PTYs stay off the ControlMaster (Spec §5 deviation above — MaxStartups pressure when restoring >10 panes at once is the accepted trade-off).
 **Tests**: server 429 pass (24 files), client 168 pass (29 files); new regression tests for the detach races, handshake-gated input flush, detached-status polling, and no-fallback capacity propagation.
+
+### Session — 2026-12-16 (Phase 4)
+**Completed**: Phase 4: Remote File Browsing (Directory Browser, Tree, Preview)
+**Key files**: server/routes/file-browsing.js, server/index.js, server/file-tree.js, server/file-preview.js, client/src/components/{DirectoryBrowser,FileTree,FileBrowserPanel,PreviewPage}.jsx.
+**Red**: 13 initial unit failures, 13 HTTP failures after extraction. SSH errors became invalid paths or zero-byte sizes. Client tests caught stale listings and a request for the previous project root on the next host.
+**Green**: Node 22.22.0, vitest run --maxWorkers=1 in each workspace. Server file-tree + file-preview 23, file-browsing 25, projects-routes 29. Client RemoteBrowsing 10, DirectoryBrowserStacking 1, ProjectLocationsDialog 3.
+**Verification**: client build passed with chunk warning. Headless Chrome picker with mocked HTTP selected box/remote from local. No real SSH or full suite.
+**Next**: Phase 5: Remote Upload Paste + Open-in-Editor + Host Badges. Preflight existing implementations before changes.
+
+### Deviations
+- Existing handlers in index.js already serve all three routes, but importing index starts the server. Extract their registration to test the production paths with injected runners. Keep legacy responses for unchanged callers per §9 and API compatibility §6. Expose paged lists on explicit collection queries pending a separate client migration.
+
+### Session — 2026-12-16 (Phase 5)
+**Completed**: Phase 5: Remote Upload Paste + Open-in-Editor + Host Badges
+**Key files**: server/index.js, server/routes/{file-actions,file-problem}.js, server/__tests__/{upload,open-file}.test.js, client/src/components/{Terminal,Sidebar,FileBrowserPanel}.jsx, client/src/App.jsx, client/src/utils/openEditor.js.
+**Red**: 28 failures against extracted handlers. Frontend tests caught stale paste/drop host, missing compact badge and lost editor details. Changing host during copy issued a second upload. Malformed multipart and oversized JSON returned 500.
+**Green**: Node 22.22.0, vitest run --maxWorkers=1. Server upload/open-file 51, file-browsing 25, editor-command 3, filtered hosts-routes 2. Client TerminalFileDrop 28, RemoteBrowsing 10, Sidebar 19, App 24.
+**Verification**: build passed with chunk warning. Chrome with mocked HTTP confirmed compact and expanded remote-only badges, editor host/path and launch error toast. No live SSH, actual editor launch or full suite.
+**Quirks**: SSH runner tested through injected execFile. A remote VS Code CLI must exit successfully. Long-lived local editors need only spawn. The unchanged Multer limit rejects files at exactly 20 MiB. Upload timestamps advance monotonically within the running server to separate concurrent drops.
+**Next**: Phase 6: Final Verification + Cleanup. Run the regression suite, cross-phase fake SSH and local parity checks, review and update docs.
+
+### Deviations
+- Existing clients use /api/open and /api/open-vscode. Keep both alongside the specified /api/open-file and share the handler. Extract the real routes for Supertest since importing index.js launches the desktop server.
+
+### Session — 2026-12-16 (Phase 6)
+**Progress**: Cross-phase integration, review/fixes and documentation done. Last completed remains Phase 5.
+**Key files**: server/__tests__/{local-connectors,remote-host-journey}.test.js, client/src/utils/fileResponses.js, client/src/components/{DirectoryBrowser,FileTree,FileBrowserPanel,PreviewPage,SettingsPanel,Terminal}.jsx.
+**Server**: Node 22.22.0, vitest run --maxWorkers=1. Unchanged ws-handler and terminal-runtime 168 passed. Local-connectors passed with no configured hosts. Remote-host-journey passed including fast 503 without SSH, new snapshot, control claim, quoted upload path on the recovered PTY only, and editor argv. Real routers and runtime with simulated transports.
+**Review**: Host CRUD already extracted at server/index.js:260. Index still 1,309 lines, 286 fewer than base. SSH runs asynchronously. Scoped review fixed invalid file data, toast handling and the path-only Settings picker. No unrelated route rewrites.
+**Client**: Seven red settings/directory assertions, malformed tree/preview and five upload error cases reproduced. Green 68 RemoteBrowsing/App/DirectoryBrowserStacking, 24 DirectoryBrowserStacking/SettingsPanelTabs/ProjectLocationsDialog (7 shared), 32 TerminalFileDrop. Chrome checked blocked selection, inline error and toast, editor payload and failure. Build passed with chunk warning. git diff --check clean.
+**Next**: feature-test full server regression and local compatibility review. No live SSH or editor required by §9. No dev-loop state file.
+
+### Deviations
+- Phase 6 requests the full server suite, but the invoked feature-dev contract (Test Execution) explicitly prohibits that sweep here. Keep that item open for feature-test. The fast cross-phase test uses in-process fakes and loopback HTTP.
+- Local-only successful HTTP shapes match the no-host fixture, including legacy editor aliases. Error payloads are not byte-identical to the base. Global API standards require Problem Details and trace IDs on changed endpoints. Keep the strict parity item open for verification of that exception. No existing success field was removed.
+
+### Feature test — 2026-12-16 — Phase 5 and Phase 6 verification
+
+**Scope** — Phase 5 remains the last completed phase. All five Phase 5 items have automated coverage (§§7, 8.5, 8.6, 8.8, 9). Upload and editor routing, errors and side effects are covered in upload, open-file and command-runner tests. TerminalFileDrop, RemoteBrowsing and Sidebar cover paste/drop, failure feedback and badges. The local-connectors and remote-host-journey tests exercise local and simulated SSH paths. No new persistence schema. No live SSH, key use or VS Code launch required.
+**Build and tests** — Node 22.22.0, client npm run build passed with a chunk warning. Vitest run --maxWorkers=1 passed 53 targeted server and 160 targeted client tests. Full client suite passed 2535/2535 across 126 files.
+**Boot and API** — Isolated working copy and HEAD 52c87d56 archive, separate disposable homes, Vite port/proxy changes only. Managed ./server.sh start on 45760/45761 and 45762/45763. SQLite and desktop loopback, no account login. Vite ready and CodeDeck server running markers present. Local upload 201 with matching bytes, blank host 400, absent host 404, simulated SSH mkdir failure 502 with host, detail and trace. Editor with stub executable 200 local and remote, missing path 400, unknown host 404. No server exceptions after API/UI. Both stopped with ./server.sh stop using its force-stop path. No listeners left on those ports.
+**Browser** — Playwright 1200×1223. Remote-only badges expanded and compact, unreachable indication, editor host and filePath with failure detail, screenshot paste and failed drop verified. Both multipart requests targeted devbox. Exactly one quoted input reached the simulated socket, and the failed drop showed the error. The initial fixture lacked repositories and was corrected. The nonstandard Vite origin returned 403 for real terminal allocation, so browser terminal allocation, WS and remote file actions used fixtures. Reload with valid fixtures showed zero console errors. Browser proof is simulated, with separate real router/runtime coverage.
+**Local compatibility** — Matching canonical JSON for successful browse, files and file-preview samples. GET /api/browse?path= returned 200 and home on HEAD, 400 on candidate. GET /api/file-preview with a missing local file returned 503 on HEAD, 400 on candidate. See server/routes/file-browsing.js:66–80. These differences extend beyond the Problem Details envelope. Keep parity open pending a decision on empty paths and the legacy missing-file status. No application changes in this test pass.
+**Server regression** — Full vitest run --maxWorkers=1 passed 5364, skipped 3 opt-in Muse canaries, failed 0 (413.47s). No circuit breaker activations. git diff --check clean.
+**Verdict** — Phase 5 FULLY TESTED under the specified simulated transport contract. Phase 6 NEEDS FIXES for strict local parity. 48/49 complete.
+
+### Phase 6 follow-up — 2026-12-16 — Local compatibility
+
+**Resolved** — Both local differences identified above now match the baseline. An empty local browse path opens home. A missing local preview preserves the legacy 503, host local and error "host unreachable". This message does not establish an actual host outage. Problem Details still adds trace metadata and a sanitized detail in place of the raw filesystem error. Compatibility here covers observed behavior and legacy fields, with that documented error-format exception.
+
+**Evidence** — file-browsing.test.js went from 4 failed and 26 passed to 30 passed. Local-connectors, remote-host-journey, file-tree, file-preview, ws-handler and terminal-runtime passed 193 tests with --maxWorkers=1. Both paths initially returned 400 on the isolated server. After the change, omitted and explicit local hosts returned 200 for empty browse (including paging), 503 with matching trace header for a missing file and 200 for an existing file. Four invalid requests returned 400 with field errors. Playwright displayed the fixture contents and the legacy missing-file error. No backend exceptions. Full suites above predate this scoped server fix. No client or transport changes.

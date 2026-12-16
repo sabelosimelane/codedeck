@@ -9,7 +9,7 @@ const { showToast, namingSave, namingRevert } = vi.hoisted(() => ({
 }));
 
 vi.mock('../ToastContext', () => ({ useToast: () => ({ showToast }) }));
-vi.mock('../DirectoryBrowser', () => ({ default: () => null }));
+vi.mock('../DirectoryBrowser', () => ({ default: ({ host }) => <div data-testid="picker" data-host={host} /> }));
 vi.mock('../HostsSection', () => ({
   default: ({ onDirtyChange }) => (
     <div data-testid="hosts-panel">
@@ -192,4 +192,10 @@ describe('SettingsPanel tabs', () => {
     fireEvent.click(screen.getByTestId('settings-overlay'));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it('locks the path-only default folder preference to the local machine', async () => {
+  await renderPanel();
+  fireEvent.click(screen.getByTitle('Browse'));
+  expect(screen.getByTestId('picker').dataset.host).toBe('local');
 });

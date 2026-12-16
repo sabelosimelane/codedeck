@@ -19,3 +19,25 @@ describe('DirectoryBrowser stacking', () => {
     expect(Number(overlay.style.zIndex)).toBeGreaterThan(dialogLayer);
   });
 });
+
+const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
+vi.mock('../ToastContext', () => ({ useToast: () => ({ showToast }) }));
+
+const hosts = [{ name: 'local', reachability: 'reachable' }];
+const listing = { current: '/tmp', parent: '/', entries: [] };
+
+it.each([
+  ['hosts', () => Response.json({}, { status: 500 }), 'Failed to load hosts'],
+  ['browse', () => Response.json({ error: 'offline' }, { status: 503 }), 'offline'],
+  ['browse', () => Response.json({ ...listing, current: '' }), 'current'],
+  ['browse', () => Response.json({ ...listing, parent: 3 }), 'parent'],
+  ['browse', () => Response.json({ ...listing, entries: null }), 'entries'],
+  ['browse', () => Response.json({ ...listing, entries: [{ name: 'dir', path: '/tmp/dir', type: 'other' }] }), 'type'],
+])('surfaces invalid %s responses to the user (%#)', async (route, response, reason) => {
+  showToast.mockClear();
+  vi.stubGlobal('fetch', async url => url === '/api/' + route ? response() : Response.json(url === '/api/hosts' ? hosts : listing));
+  render(<DirectoryBrowser />);
+  await vi.waitFor(() => expect(showToast).toHaveBeenCalledWith({
+    type: 'error', message: expect.stringMatching(new RegExp(reason, 'i')),
+  }), { timeout: 350 });
+});

@@ -76,7 +76,7 @@ vi.mock('./components/PaneDivider', () => ({
 }));
 
 vi.mock('./components/PreviewPage', () => ({
-  default: () => null,
+  default: ({ filePath, onOpenFile }) => <button title="Open in editor" onClick={() => onOpenFile(filePath)} />,
 }));
 
 vi.mock('./components/ToastContext', () => ({
@@ -154,6 +154,45 @@ describe('App polling', () => {
     vi.useRealTimers();
     global.fetch = originalFetch;
     vi.restoreAllMocks();
+  });
+
+  it.each([['', '/repo/file', 'host'], ['box', null, 'filePath']])('rejects invalid editor host %j or path %j', async (host, path, field) => {
+    global.fetch = vi.fn();
+    const { openEditor } = await import('./utils/openEditor');
+    await openEditor(path, host, mocks.showToast);
+    expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'Invalid editor ' + field });
+    expect(global.fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['preview', 'box', { error: 'launch', detail: 'Remote-SSH missing' }, 'Remote-SSH missing'],
+    ['preview', 'local', { error: 'editor unavailable' }, 'editor unavailable'],
+    ['panel', 'box', { message: 'code missing' }, 'code missing'],
+    ['panel', 'local', { detail: 'command missing' }, 'command missing'],
+    ['panel', 'box', { detail: {} }, 'Invalid editor error field detail'],
+    ['panel', 'box', { error: null }, 'Invalid editor error field error'],
+    ['panel', 'box', { message: '' }, 'Invalid editor error field message'],
+    ['panel', 'box', {}, 'Missing editor error detail'],
+  ])('opens editor from %s on %s and reports %j', async (source, host, error, message) => {
+    const filePath = '/repo/file';
+    global.fetch = vi.fn(async url => {
+      if (url.startsWith('/api/open')) return Response.json(error, { status: 500 });
+      if (url.startsWith('/api/files')) return okJson([{ type: 'file', name: 'file', path: filePath }]);
+      return okJson([]);
+    });
+    if (source === 'preview') {
+      window.history.replaceState({}, '', '/?preview=/repo/file&host=' + host);
+      render(<App />);
+    } else {
+      const { default: Panel } = await vi.importActual('./components/FileBrowserPanel');
+      render(<Panel project={{ name: 'Project', path: '/repo', host: host === 'local' ? undefined : host }} />);
+    }
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { fireEvent.click(screen.getByTitle('Open in editor')); });
+    expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message });
+    expect(global.fetch).toHaveBeenCalledWith('/api/open-file', expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ filePath, host }),
+    }));
   });
 
   it('dismisses only the selected project task and restores it across polls, a failed reload, and reopening', async () => {

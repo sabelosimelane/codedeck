@@ -98,7 +98,7 @@ function renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError }
       </span>
       {isHostUnreachable && (
         <span style={{
-          flexShrink: 0,
+          overflowWrap: 'anywhere',
           fontFamily: 'var(--font-mono)',
           fontSize: 10,
           color: 'var(--warning)',
@@ -752,7 +752,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                   {renderOpenRunCount(project.name, openRunCounts)}
                   {renderAssistantActivity(project.name, assistantActivity)}
                 </div>
-                {!isCompact && renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
+                {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
 
                 {!isCompact && !isRenaming && (
                   <div className="project-inline-actions">
