@@ -131,25 +131,42 @@ const retryInstructions = [
   'Use those two-field lines with distinct pass/fail PROOF IDs. For an absent path use NO RETRY <kind> | <scope-based reason>. Use NEEDS_INPUT for essential blocked checks.',
 ].join('\n');
 
+const supportRisks = new Map(['withdrawn','superseded','invalidated'].map(kind=>[kind,'current-support']));
+const supportInstructions = [
+  'For each changed decision, follow supporting inputs through revisions to the final action. Exercise the actual consumer with unchanged support as a control, then change only the decisive input after initial acceptance. Check both old and new outcomes and side effects. Provider availability alone cannot prove decision correctness.',
+  'SUPPORT withdrawn | <checkId> remove backing without replacement.',
+  'SUPPORT superseded | <checkId> replace backing with a different choice or version.',
+  'SUPPORT invalidated | <checkId> retain backing but invalidate a prerequisite or its eligibility.',
+  'Write only the two fields per line. Link distinct current-support pass/fail PROOFs with observed control and changed results. For an absent transition use NO SUPPORT <kind> | <scope-based reason>. Use NEEDS_INPUT for blocked essential checks.',
+].join('\n');
+
 function validateCoverage(note, proofs) {
   const lines = note.split(/\r?\n/).map(line=>line.trim());
   const problem = traceProblem(lines) || boundaryProblem(lines);
   if (problem) throw new Error(problem);
-  const remaining = new Set(retryRisks.keys());
+  validateCaseLinks(lines, proofs, 'RETRY', retryRisks);
+  validateCaseLinks(lines, proofs, 'SUPPORT', supportRisks);
+}
+
+function validateCaseLinks(lines, proofs, label, risks) {
+  const remaining = new Set(risks.keys());
   const used = new Set();
-  for (const line of lines.filter(s=>/^(?:NO )?RETRY\b/.test(s))) {
-    const match = /^(NO )?RETRY (\w+)\s*\|\s*([^|]+)$/.exec(line);
-    if (!match || !match[3].trim() || !remaining.delete(match[2])) throw new Error('Missing, duplicate or invalid RETRY record');
-    if (match[1]) continue;
-    const id = match[3].trim();
-    if (used.has(id)) throw new Error('Use distinct RETRY proofs');
+  for (const line of lines) {
+    const fields = /^(NO )?(RETRY|SUPPORT)\b(.*)$/.exec(line);
+    if (!fields || fields[2] !== label) continue;
+    const match = /^ (\w+)\s*\|\s*([^|]+)$/.exec(fields[3]);
+    if (!match || !match[2].trim() || !remaining.delete(match[1]))
+      throw new Error('Missing, duplicate or invalid '+label+' record');
+    if (fields[1]) continue;
+    const id = match[2].trim();
+    if (used.has(id)) throw new Error('Use distinct '+label+' proofs');
     used.add(id);
     const proof = proofs.find(p=>p.checkId===id);
-    const risk = retryRisks.get(match[2]);
+    const risk = risks.get(match[1]);
     if (proof?.risk !== risk || !['pass','fail'].includes(proof.outcome))
-      throw new Error('RETRY '+match[2]+' needs a focused '+risk+' proof');
+      throw new Error(label+' '+match[1]+' needs a focused '+risk+' proof');
   }
-  if (remaining.size) throw new Error('Missing RETRY '+[...remaining].join(', RETRY '));
+  if (remaining.size) throw new Error('Missing '+label+' '+[...remaining].join(', '+label+' '));
 }
 
 function decline(reason) {
@@ -193,6 +210,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
     ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
     retryInstructions,
+    supportInstructions,
     'Use '+run.definition.notesDir+'/evidence/ for your own immutable results or probes. Cite the full project-relative file in evidence. Keep the file unchanged through closure. Cite an existing test only if it reproduces the claimed behaviour.',
     'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Leave the final note untouched until CodeDeck requests reconciliation. Defer repairs and final suites until then.',
   ].join('\n');

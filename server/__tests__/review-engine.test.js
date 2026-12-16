@@ -338,7 +338,8 @@ describe('Phase 4 through the engine', () => {
 
   const coverage = ['NO BOUNDARIES | no limits','NO TRACE state | static output',
     'NO TRACE handoff | single module','NO TRACE recovery | no persistent operation',
-    'NO RETRY local | no client','NO RETRY service | no network','NO RETRY resume | no saved request'].join('\n');
+    'NO RETRY local | no client','NO RETRY service | no network','NO RETRY resume | no saved request',
+    'NO SUPPORT withdrawn | no decision','NO SUPPORT superseded | no decision','NO SUPPORT invalidated | no decision'].join('\n');
 
   it('withholds reconciliation until independent traces, mode boundaries and separate retry proofs exist',async()=>{
     const {first,confirm,request} = await launch(false,{delivery:true});
@@ -356,6 +357,28 @@ describe('Phase 4 through the engine', () => {
     expect(await confirm('COMPLETE')).toMatchObject({reason:expect.stringMatching(/distinct/)});
     first(item,'NO FINDINGS',matrix);
     expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+  });
+
+  it('requires separate evidence for every decision support change before revealing Review',async()=>{
+    const {first,confirm,request,run,ctx} = await launch(false,{delivery:true});
+    const kinds=['withdrawn','superseded','invalidated'];
+    const items=kinds.map(checkId=>({...proof,checkId,risk:'current-support'}));
+    const matrix=coverage.split('NO SUPPORT')[0]+kinds.map(k=>'SUPPORT '+k+' | '+k).join('\n');
+    const submit=async(lines,extra=items.slice(1))=>{
+      first(items[0],'NO FINDINGS',[lines,...extra.map(p=>'PROOF '+JSON.stringify(p))].join('\n'));
+      return confirm('COMPLETE');
+    };
+    for (const kind of kinds) {
+      expect(await submit(matrix.replace('SUPPORT '+kind+' | '+kind,''))).toMatchObject({ok:false,reason:expect.stringContaining(kind)});
+      expect(request.command).toContain('SUPPORT '+kind);
+    }
+    for (const bad of ['SUPPORT withdrawn | superseded','SUPPORT withdrawn | missing','NO SUPPORT withdrawn | ', 'SUPPORT unknown | withdrawn', 'NO SUPPORT withdrawn | absent\nSUPPORT withdrawn | withdrawn']) {
+      expect(await submit(matrix.replace('SUPPORT withdrawn | withdrawn',bad))).toMatchObject({ok:false});
+    }
+    expect(await submit(matrix,[{...items[1],risk:'recovery'},items[2]])).toMatchObject({ok:false});
+    expect(await submit(matrix,[{...items[1],outcome:'excluded',disposition:'not applicable'},items[2]])).toMatchObject({ok:false});
+    expect(ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='initial_test')).toHaveLength(0);
+    expect(await submit(matrix)).toMatchObject({recorded:true});
   });
 
   it('does not accept a prewritten copy when the first Test signal is seen again',async()=>{
