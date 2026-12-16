@@ -384,3 +384,10 @@ Git command of its own.
   and socket frame, `AssistantPanel.jsx` holds the open state and flags header, and
   `AssistantChat.jsx` renders the transcript and proposal cards and toasts every decision.
 
+
+## Workflow verification and learning
+
+- `server/pipelines/launch-review.js` combines dependency discovery, requirements and source identity for the run preview. `server/routes/pipelines.js` rechecks the selection during launch and binds the snapshot to the run. A repeated accepted request resolves through the existing reservation.
+- `shared/workflow-capabilities.mjs` maps closing responsibilities. `server/pipelines/review-protocol.js`, `test-protocol.js` and `closure-protocol.js` record evidence for the existing steps. `closure-decision.js` evaluates blockers and deferrals. `client/src/components/tasks/RunQualityPanel.jsx` displays the decision and its source records.
+- `server/pipelines/team-observations.js` and `assessment-progress.js` resume delivery reviews by signature and pinned rubric. `improvements.js` schedules workflow reviews and accounts for model calls. `quality-links.js` projects confirmed defects once per origin and finding key. The journal preserves earlier decisions.
+- `server/pipelines/reviewer-benchmarks.js` compares current and proposed rubrics using the independent cases in `benchmark-scoring.js`. Keep labels out of reviewer inputs and benchmark costs out of ordinary delivery metrics. [Acceptance map](../guidelines/testing.md#workflow-verification-and-learning).

@@ -8,6 +8,7 @@ import Trial from './TeamTrial';
 
 function Scorecard({ card, inspect }) {
   const { score } = card;
+  const { requirements } = score;
   const metric = score.metrics;
   return (
     <section aria-label={card.name + ' scorecard'}>
@@ -85,6 +86,24 @@ function Scorecard({ card, inspect }) {
         {score.failed} failed · {score.stopped} stopped · {score.interrupted} interrupted · {score.unfinished}{' '}
         unfinished · {score.mixed} mixed assignments
       </p>
+      {card.asAssessed && (
+        <p>
+          Originally met {card.asAssessed.met} of {card.asAssessed.met + card.asAssessed.missed} verified deliveries
+          {' · '}{card.asAssessed.unverified} unverified
+        </p>
+      )}
+      {requirements && (
+        <>
+          <p>
+            {requirements.met} of {requirements.total} requirements met · {requirements.missed} missed ·{' '}
+            {requirements.unverified} unverified
+          </p>
+          <p>
+            {requirements.completeDeliveries} of {score.delivered} deliveries have complete requirements ·{' '}
+            {score.met + score.missed} of {score.delivered} deliveries verified
+          </p>
+        </>
+      )}
       {score.roles.length > 0 && (
         <details>
           <summary>Active time by role</summary>
@@ -142,6 +161,7 @@ function RunList({ selection, open, close, version }) {
           </button>{' '}
           {day(row.at)} · {row.status} · {row.verdict} · {duration(row.activeMs)} active
           {row.mixed && ' · Mixed assignments'}
+          {row.assessment && ' · Assessment ' + row.assessment.status}
         </p>
       ))}
     </section>

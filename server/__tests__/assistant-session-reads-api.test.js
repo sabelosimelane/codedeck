@@ -5,6 +5,7 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import express from 'express';
 import request from 'supertest';
+import { loopbackTestServer } from './helpers/loopback-test-server.js';
 import { createConversationStore } from '../assistant/conversation-store.js';
 import { createSessionTokens } from '../assistant/session-tokens.js';
 import { createAssistantRouter } from '../routes/assistant.js';
@@ -116,7 +117,7 @@ async function setup() {
     agentStore: { get: id => AGENTS.get(id) ?? null },
   }));
 
-  return { app, session, sessionTokens };
+  return { app: await loopbackTestServer(app), session, sessionTokens };
 }
 
 describe('assistant session token read routes', () => {

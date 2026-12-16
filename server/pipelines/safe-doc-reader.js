@@ -1,0 +1,95 @@
+import localFs from 'node:fs/promises';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+
+const sha256 = (data) => createHash('sha256').update(data).digest('hex');
+
+export const SECRET_PATH_RE = /(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.)/i;
+
+function invalid(message, status = 400) {
+  throw Object.assign(new Error(message), { status });
+}
+
+export function createSafeDocReader({
+  roots,
+  host,
+  fs,
+  label = 'document',
+  allowedExtRe = /\.(md|json|ya?ml|proto|graphql|toml|xml|[cm]?[tj]s)$/i,
+}) {
+  const cap = label.charAt(0).toUpperCase() + label.slice(1);
+  if (typeof host !== 'string' || !host.trim()) invalid(`Expected ${label} host`);
+  if (
+    !Array.isArray(roots) ||
+    roots.length === 0 ||
+    roots.some((root) => typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0'))
+  ) {
+    invalid(`Expected absolute ${label} roots`);
+  }
+  if (host === 'local' && fs === undefined) fs = localFs;
+  if (!fs || !['lstat', 'realpath', 'readFile'].every((key) => typeof fs[key] === 'function')) {
+    invalid(`${cap} filesystem unavailable`, 503);
+  }
+
+  return async function read(relative, optional = false) {
+    if (
+      typeof relative !== 'string' ||
+      !relative ||
+      relative.length > 512 ||
+      /[\\\x00-\x1f]/.test(relative) ||
+      path.isAbsolute(relative) ||
+      relative.split('/').some((part) => !part || part === '.' || part === '..' || part.startsWith('.')) ||
+      SECRET_PATH_RE.test(relative) ||
+      !allowedExtRe.test(relative)
+    ) {
+      invalid(`Unsafe ${label} file reference`);
+    }
+
+    for (const [index, root] of roots.entries()) {
+      let current = root;
+      let stat;
+      try {
+        for (const segment of relative.split('/')) {
+          current = path.join(current, segment);
+          stat = await fs.lstat(current);
+          if (stat.isSymbolicLink()) invalid(`${cap} path contains a symlink`);
+        }
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        if (error.status) throw error;
+        invalid(`Cannot inspect ${label} file`, 503);
+      }
+
+      if (!stat.isFile() || stat.nlink !== 1 || !Number.isSafeInteger(stat.size) || stat.size > 1_048_576) {
+        invalid(`Expected a single regular ${label} file of at most 1 MiB`);
+      }
+
+      let bytes;
+      try {
+        const canonical = await fs.realpath(root);
+        if ((await fs.realpath(current)) !== path.join(canonical, relative)) {
+          invalid(`${cap} file outside authorised root`);
+        }
+        bytes = await fs.readFile(current);
+      } catch (error) {
+        if (error.status) throw error;
+        invalid(`Cannot read ${label} file`, 503);
+      }
+
+      if (!Buffer.isBuffer(bytes) || bytes.length !== stat.size) {
+        invalid(`${cap} file changed during inspection`, 409);
+      }
+      const text = bytes.toString('utf8');
+      if (text.includes('\0') || text.includes('\ufffd')) {
+        invalid(`Expected UTF-8 ${label} text`);
+      }
+      return {
+        text,
+        source: { path: roots.length > 1 ? `${index}/${relative}` : relative, digest: sha256(bytes) },
+      };
+    }
+
+    if (!optional) invalid(`Required ${label} file missing: ${relative}`);
+    return null;
+  };
+}

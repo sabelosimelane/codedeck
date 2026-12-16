@@ -548,7 +548,7 @@ describe('workflow progress file persistence', () => {
     expect(() => workflows.get(created.id)).toThrow('progress_file');
   });
 
-  it('upgrades unmodified stock Review/Clarify/Requirements prompts and caps untracked loop max at 3 while keeping custom prompts', () => {
+  it('preserves saved stock and custom prompts and the configured loop cap on reopen', () => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const oldReview = 'Review all feature changes on this branch (both uncommitted changes and any commits since the base commit) against plan.md and the specification named in the Specify note. Fix every defect and record findings and fixes.';
@@ -565,10 +565,7 @@ describe('workflow progress file persistence', () => {
       ],
     });
     const reopened = createWorkflowStore(db).get(created.id);
-    expect(reopened.nodes[1].prompt).toMatch(/On a repeat pass, read your previous Review and Test notes/);
-    expect(reopened.nodes[1].prompt).toMatch(/do not run broad test suites that the Test step will run next/);
-    expect(reopened.nodes[2].prompt).toBe(customReview);
-    expect(reopened.nodes[3].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 3 });
+    expect(reopened.nodes).toEqual(created.nodes);
   });
 
   function savedBugFix(workflows, agentId, overrides = {}) {
@@ -586,14 +583,12 @@ describe('workflow progress file persistence', () => {
     });
   }
 
-  it('brings an unmodified saved Bug fix to phased plans, whole-phase rounds and 8 Test rounds', () => {
+  it('preserves unphased saved Bug fix steps and budget until owner adoption', () => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const created = savedBugFix(workflows, agent.id);
     const reopened = createWorkflowStore(db).get(created.id);
-    const stock = WORKFLOW_TEMPLATES.find(template => template.id === 'bug-fix').nodes;
-    expect(reopened.nodes.map(item => item.prompt)).toEqual(stock.map(item => item.prompt));
-    expect(reopened.nodes.find(item => item.name === 'Test').repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 8 });
+    expect(reopened.nodes).toEqual(created.nodes);
   });
 
   it('leaves a saved Bug fix alone when the owner changed any of its phased steps, so Develop never expects a plan Specify does not write', () => {
@@ -608,7 +603,7 @@ describe('workflow progress file persistence', () => {
     expect(byName.Test.repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 3 });
   });
 
-  it.each([...STOCK_BEFORE_OWNER_CHECKS.previous, ...STOCK_BEFORE_OWNER_CHECKS.older].map(entry => [`${entry.template} / ${entry.node}`, entry]))('brings an unmodified built-in %s prompt to the one that leaves only owner-only checks to the owner', (_label, entry) => {
+  it.each([...STOCK_BEFORE_OWNER_CHECKS.previous, ...STOCK_BEFORE_OWNER_CHECKS.older].map(entry => [`${entry.template} / ${entry.node}`, entry]))('preserves previous %s and edited prompts on reopen', (_label, entry) => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const custom = `${entry.previous} And one thing of my own.`;
@@ -625,12 +620,12 @@ describe('workflow progress file persistence', () => {
     const expected = entry.template === 'bug-fix' ? (PREVIOUS_BUG_FIX_PROMPTS[entry.node] ?? current) : current;
     expect(expected).not.toBe(entry.previous);
     const reopened = createWorkflowStore(db).get(created.id);
-    expect(reopened.nodes[0].prompt).toBe(expected);
+    expect(reopened.nodes[0].prompt).toBe(entry.previous);
     // A prompt the owner changed is theirs.
     expect(reopened.nodes[1].prompt).toBe(custom);
   });
 
-  it.each(STOCK_BEFORE_TEST_GAP_REPAIR.previous.map(entry => [`${entry.template} / ${entry.node}`, entry]))('brings an unmodified built-in %s prompt to the one where a test-only gap costs no round', (_label, entry) => {
+  it.each(STOCK_BEFORE_TEST_GAP_REPAIR.previous.map(entry => [`${entry.template} / ${entry.node}`, entry]))('preserves previous %s and edited prompts on reopen', (_label, entry) => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const custom = `${entry.previous} And one thing of my own.`;
@@ -645,7 +640,7 @@ describe('workflow progress file persistence', () => {
     const current = WORKFLOW_TEMPLATES.find(template => template.id === entry.template).nodes.find(item => item.name === entry.node).prompt;
     expect(current).not.toBe(entry.previous);
     const reopened = createWorkflowStore(db).get(created.id);
-    expect(reopened.nodes[0].prompt).toBe(current);
+    expect(reopened.nodes[0].prompt).toBe(entry.previous);
     // A prompt the owner changed is theirs.
     expect(reopened.nodes[1].prompt).toBe(custom);
   });
@@ -657,7 +652,7 @@ describe('workflow progress file persistence', () => {
     ['troubleshoot', 'Verify'],
   ];
 
-  it.each(verificationSteps)('upgrades the last stock %s / %s prompt in a local copy', (templateId, stepName) => {
+  it.each(verificationSteps)('preserves the last stock %s / %s prompt in a local copy', (templateId, stepName) => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const current = WORKFLOW_TEMPLATES.find(template => template.id === templateId).nodes.find(item => item.name === stepName).prompt;
@@ -674,7 +669,7 @@ describe('workflow progress file persistence', () => {
     });
 
     const reopened = createWorkflowStore(db).get(created.id);
-    expect(reopened.nodes.map(item => item.prompt)).toEqual([current, edited]);
+    expect(reopened.nodes.map(item => item.prompt)).toEqual([previous, edited]);
   });
 
   it.each(verificationSteps)('takes %s / %s through the versioned update for an unchanged linked copy', (templateId, stepName) => {
@@ -702,7 +697,7 @@ describe('workflow progress file persistence', () => {
     expect(() => createWorkflowStore(db)).toThrow(`pipeline_workflows row ${created.id} field source_kind`);
   });
 
-  it('folds unmodified stock Specify + Plan in Feature from requirements and persists disabled nodes', () => {
+  it('keeps separate Specify and Plan, original budget and disabled nodes', () => {
     const { db, agents, workflows } = setup();
     const agent = agents.create(validAgent);
     const oldSpecify = 'Read the Requirements note. Write the specification for {input} as a Markdown file beside the specifications this project already keeps, following their conventions; if it keeps none, put the file in its docs folder. Cover the behaviour in each case, the rules and their edge cases, changes to data and interfaces, what must stay the same, what is out of scope, and acceptance checks that can be tested. Change no code. In your run note give the path of the file, summarise the specification, and list every decision you made that the requirements did not settle.';
@@ -721,9 +716,6 @@ describe('workflow progress file persistence', () => {
     });
     expect(created.nodes[0].enabled).toBe(false);
     const reopened = createWorkflowStore(db).get(created.id);
-    expect(reopened.nodes.map(n => n.name)).toEqual(['Requirements', 'Specify', 'Develop', 'Test']);
-    expect(reopened.nodes[0].enabled).toBe(false);
-    expect(reopened.nodes[1].prompt).toMatch(/Then write plan\.md in the run notes folder/);
-    expect(reopened.nodes[3].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 8 });
+    expect(reopened.nodes).toEqual(created.nodes);
   });
 });

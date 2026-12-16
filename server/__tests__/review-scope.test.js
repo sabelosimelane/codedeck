@@ -1,0 +1,206 @@
+import { describe, it, expect } from 'vitest';
+import {
+  reviewCapabilityFor,
+  selectReviewScope,
+  closingReviewRoute,
+  parseInitialReview,
+  parseReconciliation,
+  composeIndependentBrief,
+  composeReconciliationBrief,
+  validateReviewEventBody,
+} from '../pipelines/review-scope.js';
+
+const DIGEST = 'a'.repeat(64);
+const OTHER = 'b'.repeat(64);
+const phases = (...pairs) => pairs.map(([done, total], i) => ({ number: i + 1, title: `P${i + 1}`, done, total }));
+
+describe('reviewCapabilityFor (pinned at launch)', () => {
+  const steps = [
+    { kind: 'node', name: 'Develop', role: 'Developer' },
+    { kind: 'node', name: 'Review', role: 'Reviewer' },
+    { kind: 'node', name: 'Report', role: 'Reviewer' },
+    { kind: 'node', name: 'Review & Test', role: 'Tester' },
+    { kind: 'node', name: 'Test', role: 'Tester' },
+    { kind: 'setup', name: 'Setup', role: '' },
+  ];
+  it('marks the first Reviewer step independent', () => expect(reviewCapabilityFor(steps, 1)).toBe('independent'));
+  it('leaves a later Reviewer step (Report reconfirms findings) without the capability', () => expect(reviewCapabilityFor(steps, 2)).toBeNull());
+  it('marks the combined Review & Test step combined', () => expect(reviewCapabilityFor([{ ...steps[3], repeat:{mode:'loop_back'} }], 0)).toBe('combined'));
+  it('gives Test, Develop and Setup nothing', () => {
+    expect(reviewCapabilityFor(steps, 4)).toBeNull();
+    expect(reviewCapabilityFor(steps, 0)).toBeNull();
+    expect(reviewCapabilityFor(steps, 5)).toBeNull();
+  });
+  it('matches the role without regard to case', () => expect(reviewCapabilityFor([{ kind: 'node', name: 'Audit', role: ' reviewer ' }], 0)).toBe('independent'));
+  it('rejects an index outside the steps', () => expect(() => reviewCapabilityFor(steps, 9)).toThrow(/stepIndex/));
+  it('rejects steps that are not a list', () => expect(() => reviewCapabilityFor(null, 0)).toThrow(/steps/));
+});
+
+describe('selectReviewScope (Spec §5.1)', () => {
+  it('uses phase scope while more than one phase is open (early phase)', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([1, 2], [0, 3], [0, 1]) } }))
+      .toEqual({ scope: 'phase', reason: 'phases_remaining', completionBlocked: false, phase: { number: 1, title: 'P1' }, openPhases: 3 });
+  });
+  it('uses whole-change scope when the current work could finish the last outstanding phase', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([2, 2], [1, 3]) } }))
+      .toEqual({ scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: { number: 2, title: 'P2' }, openPhases: 1 });
+  });
+  it('counts open phases rather than position: a ticked later phase does not keep phase scope', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([0, 2], [3, 3]) } }).scope).toBe('whole_change');
+  });
+  it('uses whole-change scope once every task is ticked', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: false, phases: phases([2, 2], [1, 1]) } }))
+      .toMatchObject({ scope: 'whole_change', reason: 'all_ticked', phase: null, openPhases: 0 });
+  });
+  it('uses whole-change scope for an unphased fix (absent optional plan)', () => {
+    expect(selectReviewScope({ plan: { status: 'absent', required: false, phases: [] } }))
+      .toEqual({ scope: 'whole_change', reason: 'unphased', completionBlocked: false, phase: null, openPhases: 0 });
+  });
+  it('treats an optional plan without phases as unphased', () => {
+    expect(selectReviewScope({ plan: { status: 'no_phases', required: false, phases: [] } }).reason).toBe('unphased');
+  });
+  it('blocks a completion claim when a required plan is missing, unreadable or has no phases', () => {
+    for (const status of ['absent', 'unreadable', 'no_phases']) {
+      expect(selectReviewScope({ plan: { status, required: true, phases: [] } }))
+        .toMatchObject({ scope: 'whole_change', reason: 'plan_unreadable', completionBlocked: true });
+    }
+  });
+  it('carries the reason a plan could not be read', () => {
+    expect(selectReviewScope({ plan: { status: 'unreadable', required: true, phases: [], detail: 'EACCES' } }).planDetail).toBe('EACCES');
+  });
+  it('blocks a completion claim when an optional plan exists but cannot be read', () => {
+    expect(selectReviewScope({ plan: { status: 'unreadable', required: false, phases: [] } }))
+      .toMatchObject({ reason: 'plan_unreadable', completionBlocked: true });
+  });
+  it('recomputes to phase scope when an earlier phase is reopened after a whole-change review', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([1, 2], [0, 1]) }, previousScope: 'whole_change' }))
+      .toMatchObject({ scope: 'phase', reason: 'reopened', phase: { number: 1, title: 'P1' } });
+  });
+  it('rejects an unknown plan status, a non-boolean required, bad phases and an unknown previous scope', () => {
+    expect(() => selectReviewScope({ plan: { status: 'odd', required: true, phases: [] } })).toThrow(/plan.status/);
+    expect(() => selectReviewScope({ plan: { status: 'absent', required: 'yes', phases: [] } })).toThrow(/plan.required/);
+    expect(() => selectReviewScope({ plan: { status: 'phased', required: true, phases: [{ number: 1, title: 'x', done: 3, total: 2 }] } })).toThrow(/plan.phases\[0\]/);
+    expect(() => selectReviewScope({ plan: { status: 'phased', required: true, phases: [] } })).toThrow(/plan.phases/);
+    expect(() => selectReviewScope({ plan: { status: 'absent', required: false, phases: [] }, previousScope: 'all' })).toThrow(/previousScope/);
+    expect(() => selectReviewScope({})).toThrow(/plan/);
+  });
+});
+
+describe('closingReviewRoute (Spec §5.1: Test closes the last task without a whole-change review)', () => {
+  it('routes once to the review step when no whole-change review covers the candidate', () => {
+    expect(closingReviewRoute({ reviewStepIndex: 1, candidateDigest: DIGEST, reviewedDigests: [], routedDigests: [] }))
+      .toEqual({ route: true, stepIndex: 1, reason: 'no_whole_change_review' });
+  });
+  it('does not route when a whole-change review covers the candidate', () => {
+    expect(closingReviewRoute({ reviewStepIndex: 1, candidateDigest: DIGEST, reviewedDigests: [DIGEST], routedDigests: [] }).route).toBe(false);
+  });
+  it('does not route twice for the same candidate', () => {
+    expect(closingReviewRoute({ reviewStepIndex: 1, candidateDigest: DIGEST, reviewedDigests: [OTHER], routedDigests: [DIGEST] }))
+      .toEqual({ route: false, stepIndex: null, reason: 'already_routed' });
+  });
+  it('does not route a workflow without an independent review step', () => {
+    expect(closingReviewRoute({ reviewStepIndex: null, candidateDigest: DIGEST, reviewedDigests: [], routedDigests: [] }).reason).toBe('no_review_step');
+  });
+  it('rejects a malformed digest', () => {
+    expect(() => closingReviewRoute({ reviewStepIndex: 1, candidateDigest: 'x', reviewedDigests: [], routedDigests: [] })).toThrow(/candidateDigest/);
+  });
+});
+
+describe('parseInitialReview', () => {
+  const content = `INITIAL 2 ${DIGEST}\nFINDING high | src/api.js:40 | refuses a valid report | post a report with an extra field and expect 400\nnotes after`;
+  it('reads the attempt-bound header and each finding', () => {
+    expect(parseInitialReview(content, { attempt: 2, candidateDigest: DIGEST })).toEqual({
+      ok: true,
+      findings: [{ severity: 'high', location: 'src/api.js:40', consequence: 'refuses a valid report', check: 'post a report with an extra field and expect 400' }],
+    });
+  });
+  it('accepts NO FINDINGS', () => {
+    expect(parseInitialReview(`INITIAL 1 ${DIGEST}\nNO FINDINGS`, { attempt: 1, candidateDigest: DIGEST })).toEqual({ ok: true, findings: [] });
+  });
+  it('refuses a header for another attempt or candidate', () => {
+    expect(parseInitialReview(content, { attempt: 3, candidateDigest: DIGEST })).toMatchObject({ ok: false, missing: expect.stringMatching(/INITIAL 3/) });
+    expect(parseInitialReview(content, { attempt: 2, candidateDigest: OTHER })).toMatchObject({ ok: false, missing: expect.stringMatching(/candidate/) });
+  });
+  it('refuses a finding without location, consequence or falsifying check, and an unknown severity', () => {
+    expect(parseInitialReview(`INITIAL 1 ${DIGEST}\nFINDING high | a.js | x`, { attempt: 1, candidateDigest: DIGEST })).toMatchObject({ ok: false });
+    expect(parseInitialReview(`INITIAL 1 ${DIGEST}\nFINDING grave | a.js | x | y`, { attempt: 1, candidateDigest: DIGEST })).toMatchObject({ ok: false });
+  });
+  it('refuses a judgement with neither findings nor NO FINDINGS', () => {
+    expect(parseInitialReview(`INITIAL 1 ${DIGEST}\n`, { attempt: 1, candidateDigest: DIGEST })).toMatchObject({ ok: false });
+  });
+  it('refuses missing content', () => {
+    expect(parseInitialReview(null, { attempt: 1, candidateDigest: DIGEST })).toMatchObject({ ok: false });
+  });
+});
+
+describe('parseReconciliation', () => {
+  it('needs a RECONCILED line for this attempt', () => {
+    expect(parseReconciliation('x\nRECONCILED 2\n', { attempt: 2 })).toEqual({ ok: true });
+    expect(parseReconciliation('RECONCILED 1', { attempt: 2 })).toMatchObject({ ok: false });
+    expect(parseReconciliation(null, { attempt: 2 })).toMatchObject({ ok: false });
+  });
+});
+
+describe('composed briefs', () => {
+  const brief = composeIndependentBrief({
+    stepName: 'Review',
+    scope: { scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: { number: 2, title: 'P2' }, openPhases: 1 },
+    requirements: [{ id: 'R1', excerpt: 'Reports are saved' }],
+    decisions: [{ id: 'D1', action: 'defer', reason: 'consumer offline' }],
+    candidate: { digest: DIGEST, repositories: [{ repository: 'app', baseCommit: 'c'.repeat(40), headCommit: 'd'.repeat(40) }] },
+    initialPath: '.codedeck/runs/12345678/02-review.initial.md',
+    attempt: 1,
+    notesDir: '.codedeck/runs/12345678',
+  });
+  it('states scope, requirements, decisions and the base and current tree before anything else', () => {
+    expect(brief).toMatch(/whole change/i);
+    expect(brief).toContain('R1');
+    expect(brief).toContain('Reports are saved');
+    expect(brief).toContain('D1');
+    expect(brief).toContain('c'.repeat(40));
+    expect(brief).toContain(`INITIAL 1 ${DIGEST}`);
+  });
+  it('withholds earlier notes until the first judgement is written', () => {
+    expect(brief).toMatch(/do not read/i);
+    expect(brief).not.toMatch(/README\.md before you start/);
+  });
+  it('says when no requirements were captured instead of inventing them', () => {
+    const empty = composeIndependentBrief({ stepName: 'Review', scope: { scope: 'whole_change', reason: 'unphased', completionBlocked: false, phase: null, openPhases: 0 }, requirements: [], decisions: [], candidate: { digest: DIGEST, repositories: [] }, initialPath: '.codedeck/runs/12345678/02-review.initial.md', attempt: 1, notesDir: '.codedeck/runs/12345678' });
+    expect(empty).toMatch(/no requirements were captured/i);
+  });
+  it('reconciliation brief releases the earlier notes and asks for RECONCILED', () => {
+    const text = composeReconciliationBrief({ notesDir: '.codedeck/runs/12345678', notePath: '.codedeck/runs/12345678/02-review.md', attempt: 1 });
+    expect(text).toContain('.codedeck/runs/12345678/README.md');
+    expect(text).toContain('RECONCILED 1');
+    expect(text).toMatch(/mock assumptions/);
+    expect(text).toMatch(/owner decisions/);
+  });
+});
+
+describe('validateReviewEventBody', () => {
+  const scope = { version: 1, stepIndex: 1, stepName: 'Review', attempt: 1, capability: 'independent', scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: null, openPhases: 1, candidateDigest: DIGEST, context: 'fresh', independent: true };
+  it('accepts a complete scope body', () => expect(validateReviewEventBody('scope', scope)).toBe(scope));
+  it('names every invalid field', () => {
+    expect(() => validateReviewEventBody('scope', { ...scope, scope: 'all', context: 'warm', independent: 'y' })).toThrow(/scope.*context.*independent/s);
+  });
+  it('refuses an independent label on a reused context', () => {
+    expect(() => validateReviewEventBody('scope', { ...scope, context: 'reused', independent: true })).toThrow(/independent/);
+  });
+  it('validates initial_review findings and candidate digest', () => {
+    const body = { version: 1, stepIndex: 1, attempt: 1, pass: 1, candidateDigest: DIGEST, findings: [{ severity: 'low', location: 'a', consequence: 'b', check: 'c' }] };
+    expect(validateReviewEventBody('initial_review', body)).toBe(body);
+    expect(() => validateReviewEventBody('initial_review', { ...body, candidateDigest: 'x' })).toThrow(/candidateDigest/);
+    expect(() => validateReviewEventBody('initial_review', { ...body, findings: [{ severity: 'low' }] })).toThrow(/findings\[0\]/);
+  });
+  it('validates reconciliation', () => {
+    const body = { version: 1, stepIndex: 1, attempt: 1, pass: 1, candidateDigest: DIGEST };
+    expect(validateReviewEventBody('reconciliation', body)).toBe(body);
+    expect(() => validateReviewEventBody('reconciliation', { ...body, pass: 0 })).toThrow(/pass/);
+  });
+  it('passes other kinds through untouched', () => expect(validateReviewEventBody('check', { a: 1 })).toEqual({ a: 1 }));
+});
+
+it('does not grant review from a display name', () => {
+  expect(reviewCapabilityFor([{kind:'node',name:'Review & Test',role:'Developer'}],0)).toBeNull();
+  expect(reviewCapabilityFor([{kind:'node',name:'Contrôle',role:'Tester',repeat:{mode:'loop_back'}}],0)).toBe('combined');
+});

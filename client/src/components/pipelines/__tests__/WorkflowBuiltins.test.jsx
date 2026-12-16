@@ -6,7 +6,7 @@ const toast = vi.hoisted(() => vi.fn());
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 vi.mock('lucide-react', () => {
   const Icon = () => null;
-  return { ArrowDown: Icon, ArrowUp: Icon, Copy: Icon, Pencil: Icon, Plus: Icon, Trash2: Icon, Upload: Icon };
+  return { X: Icon, ArrowDown: Icon, ArrowUp: Icon, Copy: Icon, Pencil: Icon, Plus: Icon, Trash2: Icon, Upload: Icon };
 });
 
 import WorkflowList from '../WorkflowList';
@@ -143,5 +143,95 @@ describe('built-in badges', () => {
     ], builtIns: [] });
     await waitFor(() => expect(screen.getByText('Updated to version 2')).toBeTruthy());
     expect(screen.getByText('Built-in no longer shipped')).toBeTruthy();
+  });
+});
+
+describe('A09 built-in update', () => {
+  const row = workflow({source: builtinSource({latestVersion: 2, updateAvailable: true})});
+  const change = {field: 'Test prompt', before: 'Check once', after: 'Check the final candidate'};
+  const preview = {revision: 1, version: 2, digest: 'a'.repeat(64), conflict: null, changes: [change]};
+  function open(data, receipt = {revision: 2, version: 2}) {
+    const posts = [];
+    stubFetch(async (url, options) => {
+      if (url.includes('/builtin-workflows')) return emptyPage();
+      expect(url).toBe('/api/pipelines/workflows/' + row.id + '/builtin-update');
+      if (options.method === 'POST') {
+        posts.push(JSON.parse(options.body));
+        return jsonResponse(receipt);
+      }
+      return jsonResponse(data);
+    });
+    const onChanged = vi.fn();
+    render(<WorkflowList workflows={[row]} onChanged={onChanged} onDirtyChange={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', {name:'Review update'}));
+    return {posts, onChanged};
+  }
+  it.each([null, 'Edited prompt'])('keeps keyboard focus in the update preview and restores it on Cancel (conflict %s)', async conflict => {
+    const {posts} = open({...preview, conflict});
+    const dialog = await screen.findByRole('dialog');
+    const close = screen.getByRole('button', {name: 'Close'});
+    const cancel = screen.getByRole('button', {name: 'Cancel'});
+    const last = conflict ? cancel : screen.getByRole('button', {name: 'Apply update'});
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    close.focus();
+    fireEvent.keyDown(close, {key: 'Tab', shiftKey: true});
+    expect(document.activeElement).toBe(last);
+    fireEvent.keyDown(last, {key: 'Tab'});
+    expect(document.activeElement).toBe(close);
+    fireEvent.click(cancel);
+    expect(document.activeElement).toBe(screen.getByRole('button', {name: 'Review update'}));
+    expect(posts).toEqual([]);
+  });
+  it('consumes Escape before it can close the enclosing workflow builder', async () => {
+    const closeBuilder = vi.fn();
+    window.addEventListener('keydown', closeBuilder);
+    try {
+      open(preview);
+      await screen.findByRole('dialog');
+      fireEvent.keyDown(document.activeElement, {key: 'Escape'});
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(closeBuilder).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', closeBuilder);
+    }
+  });
+  it.each(['Escape', 'Close'])('returns focus to Review update after %s', async action => {
+    open(preview);
+    await screen.findByRole('dialog');
+    if (action === 'Escape') fireEvent.keyDown(document.activeElement, {key: 'Escape'});
+    else fireEvent.click(screen.getByRole('button', {name: 'Close'}));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole('button', {name: 'Review update'}));
+  });
+  it('shows the diff before sending only the reviewed digest on explicit confirmation', async () => {
+    const {posts,onChanged}=open(preview);
+    await screen.findByText(change.field);
+    expect(screen.getByText(change.before)).toBeTruthy();
+    expect(screen.getByText(change.after)).toBeTruthy();
+    expect(posts).toEqual([]);
+    fireEvent.click(screen.getByRole('button',{name:'Apply update'}));
+    await waitFor(()=>expect(onChanged).toHaveBeenCalledOnce());
+    expect(posts).toEqual([{digest:preview.digest}]);
+  });
+  it('keeps conflicting edits and allows cancelling', async()=>{
+    const {posts}=open({...preview,conflict:'Edited prompt'});
+    await screen.findByText('Edited prompt');
+    expect(screen.getByRole('button',{name:'Apply update'}).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button',{name:'Cancel'}));
+    expect(posts).toEqual([]);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it.each([{revision:2},{version:3},{digest:'bad'},{conflict:false},{changes:null},
+    ...Object.keys(change).map(k=>({changes:[{...change,[k]:null}]}))])('rejects a malformed or stale preview %j',async patch=>{
+    open({...preview,...patch});
+    await waitFor(()=>expect(toast).toHaveBeenCalledWith(expect.objectContaining({type:'error'})));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+  it.each([{revision:1,version:2},{revision:2,version:null}])('rejects malformed confirmation %j',async receipt=>{
+    const {onChanged}=open({...preview,changes:[]},receipt);
+    await screen.findByText('Only the built-in version changes.');
+    fireEvent.click(screen.getByRole('button',{name:'Apply update'}));
+    await waitFor(()=>expect(toast).toHaveBeenCalledWith(expect.objectContaining({type:'error'})));
+    expect(onChanged).not.toHaveBeenCalled();
   });
 });

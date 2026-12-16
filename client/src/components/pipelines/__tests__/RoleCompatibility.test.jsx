@@ -102,7 +102,8 @@ describe('RunWorkflowDialog team role compatibility', () => {
       if (target.includes('/agents')) return json({ data: AGENTS, page: { hasNextPage: false } });
       if (target.includes('/teams')) return json({ data: teams, page: { hasNextPage: false } });
       if (target.includes('/workflows')) return json({ data: [BRAINSTORM], page: { hasNextPage: false } });
-      if (target.includes('/preflight')) return json({ project: 'Demo', eligible: true, reasons: [], dirty: false, branch: 'main', head: HEAD });
+      if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
+    if (target.includes('/preflight')) return json({ project: 'Demo', eligible: true, reasons: [], dirty: false, branch: 'main', head: HEAD });
       if (target.includes('/tasks/worktree-candidates')) return json({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
       if (target.includes('/worktrees')) return json({ data: [{ path: '/git/demo', name: 'demo', branch: 'main', head: HEAD, current: true, dirty: false, selectable: true, reason: null }], page: { hasNextPage: false } });
       throw new Error(`unexpected request ${target}`);
@@ -123,8 +124,9 @@ describe('RunWorkflowDialog team role compatibility', () => {
     // Disabling Brainstorm leaves only Planner + Committer, which Dev Team covers!
     fireEvent.click(screen.getByRole('checkbox', { name: 'Run Brainstorm' }));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Team' }).value).toBe(DEV_TEAM.id));
-    expect(screen.getByRole('button', { name: 'Start' }).disabled).toBe(false);
+    await waitFor(()=>expect(screen.getByRole('button', { name: 'Start' }).disabled).toBe(false));
 
+    await waitFor(()=>expect(screen.getByRole('button', { name: 'Start' }).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({
       teamId: DEV_TEAM.id,
@@ -141,6 +143,7 @@ describe('RunWorkflowDialog team role compatibility', () => {
     expect(screen.getByRole('option', { name: /Dev Team — missing: Thinking partner/ }).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'New idea' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Specify agent' }), { target: { value: AGENTS[1].id } });
+    await waitFor(()=>expect(screen.getByRole('button', { name: 'Start' }).disabled).toBe(false));
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
 
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({

@@ -13,6 +13,7 @@ import { describeAuditIntervals, describeLimitPause, describeRunCompletion, desc
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
+import RunQualityPanel from './RunQualityPanel.jsx';
 import '../pipelines/pipeline-runs.css';
 import './task-view.css';
 import { formatPhasePosition } from '../../utils/phaseLabel';
@@ -290,6 +291,7 @@ export default function TaskView({
           </div>
         </div>
         {progress && <div title={run.progress.file} className="pipeline-run-progress"><span className={progress.tone === 'plain' ? 'pipeline-run-progress-phase' : `pipeline-run-${progress.tone}`}>{progress.text}</span>{progress.detail && <span className="pipeline-run-muted">{` · ${progress.detail}`}</span>}</div>}
+        <RunQualityPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} />
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">
             <span className="pipeline-run-limit-words">{pause.words}</span>

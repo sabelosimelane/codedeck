@@ -91,6 +91,13 @@ async function setup() {
     engine: { start: vi.fn(async () => {}) },
     closeRunTerminals: vi.fn(async () => ({ closed: [], notClosed: [] })),
     preflight: vi.fn(async () => ({ eligible: true, reasons: [], branch: 'main', head: HEAD, dirty: false })),
+    // Keep dependency discovery inside the same synthetic, manifest-free checkout.
+    sourceIdentity: async () => ({ head: HEAD, changes: 'b'.repeat(64) }),
+    dependencyFs: {
+      async lstat() { throw Object.assign(new Error('No checkout files'), { code: 'ENOENT' }); },
+      async realpath(file) { return file; },
+      async readFile() { throw new Error('Unexpected read from empty checkout'); },
+    },
     listWorktrees: vi.fn(async () => [{ path: '/tmp/demo', name: 'demo', branch: 'main', head: HEAD, current: true, dirty: false, missing: false }]),
     readWorktreeChanges: vi.fn(async () => ({ readable: true, dirty: false })),
     planNames: vi.fn(({ runId }) => ({ shortId: 'abc', slug: 'w', homeRepoPath: '/tmp/demo', worktreePath: `/tmp/wt-${runId}`, branch: 'b' })),

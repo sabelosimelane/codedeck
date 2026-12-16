@@ -19,6 +19,7 @@ import {
   updateWorkflow,
   listWorktrees,
   preflightProject,
+  previewDependencies,
   resumeRun,
   planRun,
   startRun,
@@ -29,6 +30,7 @@ import {
   listRunDecisions,
   listRunNotes,
 } from '../pipelinesApi';
+import * as pipelinesApi from '../pipelinesApi';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 
@@ -385,4 +387,47 @@ it('continueRun sends the pause the owner saw', async () => {
   await expect(continueRun('r1', { stepIndex: 1, roundsCompleted: 7, extraRounds: 1 })).resolves.toEqual(run);
   expect(global.fetch).toHaveBeenCalledWith('/api/pipelines/runs/r1/continue',
     expect.objectContaining({ method: 'POST', body: JSON.stringify({ stepIndex: 1, roundsCompleted: 7, extraRounds: 1 }) }));
+});
+
+it.each(['digest','ready','pendingCount','data','page','currentPage','size','hasNextPage','totalPages','totalElements','id','label','source','critical','available','check','reason'])('rejects a missing preview field %s',async field=>{
+  const row = {id:'aa',label:'Schema',source:'task',critical:true,available:true,check:'Check',reason:'Local'};
+  const page = {currentPage:0,size:20,totalPages:1,totalElements:1,hasNextPage:false};
+  const result = {digest:'b'.repeat(64),ready:true,pendingCount:0,data:[row],page};
+  delete row[field]; delete page[field]; delete result[field];
+  global.fetch=vi.fn(async()=>jsonResponse(result));
+  await expect(previewDependencies({})).rejects.toThrow(/Invalid dependency/);
+});
+it('binds dependency preview in both start formats', async()=>{
+  const preflight = {digest:'a'.repeat(64),decisions:[],additions:[]};
+  global.fetch=vi.fn(async()=>jsonResponse({}));
+  await startRun({preflight});
+  await startRun({preflight,files:[new File(['x'],'report.txt')]});
+  expect(JSON.parse(global.fetch.mock.calls[0][1].body).preflight).toEqual(preflight);
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body.get('run')).preflight).toEqual(preflight);
+});
+
+describe('getRunQuality review block', () => {
+  const step = {
+    stepIndex: 1, stepName: 'Review', attempt: 1, capability: 'independent', scope: 'whole_change', reason: 'last_phase',
+    completionBlocked: false, phase: { number: 2, title: 'Export' }, independent: true, context: 'fresh', limitation: null,
+    candidateDigest: 'a'.repeat(64), initialRecorded: true, reconciled: false, invalidated: false,
+    findings: [{ severity: 'low', location: 'src/a.js:1', consequence: 'c', check: 'k' }],
+  };
+  it('passes a well-formed review block through', async () => {
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [step] } }));
+    await expect(pipelinesApi.getRunQuality('r1')).resolves.toMatchObject({ review: { steps: [step] } });
+  });
+  it.each([
+    ['an unknown scope reason', { reason: 'guess' }, /steps\[0\]\.reason/],
+    ['a non-independent whole-change review without its limitation', { independent: false, limitation: null }, /steps\[0\]\.limitation/],
+    ['a finding without a check', { findings: [{ severity: 'low', location: 'x', consequence: 'c' }] }, /steps\[0\]\.findings\[0\]/],
+    ['invalidation that is not true, false or null', { invalidated: 'yes' }, /steps\[0\]\.invalidated/],
+  ])('rejects %s, naming the field', async (_label, change, field) => {
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [{ ...step, ...change }] } }));
+    await expect(pipelinesApi.getRunQuality('r1')).rejects.toThrow(field);
+  });
+  it('rejects a response without the review block', async () => {
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1' }));
+    await expect(pipelinesApi.getRunQuality('r1')).rejects.toThrow(/review/);
+  });
 });

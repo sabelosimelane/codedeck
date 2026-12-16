@@ -204,6 +204,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let prematureReported = false;
   // A check that declines with a correction has it typed to the agent once per pass.
   let correctionSent = false;
+  // The last staged follow-up typed in this pass: the same text is never typed twice.
+  let lastFollowUp = null;
   // Why the check last declined this pass's signal: the reason a handoff timeout gives.
   let lastDecline = null;
   let replaying = false;
@@ -290,6 +292,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     confirmAgainAt = 0;
     prematureReported = false;
     correctionSent = false;
+    lastFollowUp = null;
     lastDecline = null;
     unrecognisedIdentifier = null;
     leftoverIdentifiers = new Set();
@@ -385,13 +388,13 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   // check runs is not lost; a redraw of the same text is not checked again for a while.
   // The agent is told what to fix and goes back to work: it is given the handoff idle time
   // to do so, and is not asked for its disposition while it reads the correction.
-  function sendCorrection(reason, correction) {
+  function sendCorrection(reason, correction, kind = 'evidence_correction') {
     workObserved = true;
     rawOutput = '';
     clearTimeout(enterTimer);
     handoffDeadline = Date.now() + timeouts().handoffIdleMs;
     armHandoffDeadline();
-    audit?.('evidence_correction', reason.slice(0, 2000));
+    audit?.(kind, reason.slice(0, 2000));
     publish();
     pasteAndSubmit(buildCorrectionPrompt(correction, identifier));
   }
@@ -419,9 +422,22 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
       confirmAgainAt = Date.now() + CONFIRM_AGAIN_MS;
       lastDecline = answer.reason.slice(0, 2000);
+      if (answer.followUp !== undefined && (answer.followUp !== true || typeof answer.correction !== 'string' || !answer.correction.trim())) {
+        finish('error', 'Workflow confirmSignal followUp must be true and come with its text as correction.');
+        return;
+      }
       if (answer.correction !== undefined) {
         if (typeof answer.correction !== 'string' || !answer.correction.trim()) {
           finish('error', 'Workflow confirmSignal must give a correction as text.');
+          return;
+        }
+        // A staged follow-up (the second part of a review handoff) is not a correction: it does
+        // not use up the one correction the pass may still need. Its sender sends it once.
+        if (answer.followUp === true) {
+          if (answer.correction !== lastFollowUp) {
+            lastFollowUp = answer.correction;
+            sendCorrection(answer.reason, answer.correction, 'review_handoff');
+          }
           return;
         }
         if (!correctionSent) {
@@ -488,17 +504,18 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Workflow reattach options must be an object.');
       for (const field of Object.keys(options)) {
-        if (!['beforePass', 'beforeDispatch'].includes(field)) throw new Error('Workflow reattach contains an unknown option.');
+        if (!['beforePass', 'beforeDispatch', 'confirmSignal'].includes(field)) throw new Error('Workflow reattach contains an unknown option.');
       }
       if (options.beforePass !== undefined && typeof options.beforePass !== 'function') throw new Error('Workflow beforePass must be a function.');
       if (options.beforeDispatch !== undefined && typeof options.beforeDispatch !== 'function') throw new Error('Workflow beforeDispatch must be a function.');
+      if (options.confirmSignal !== undefined && typeof options.confirmSignal !== 'function') throw new Error('Workflow confirmSignal must be a function.');
       if (ACTIVE.has(status)) throw new Error('A workflow is already running in this terminal.');
 
       cancelTimers();
       request = { ...savedState.request };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
-      confirmSignal = null;
+      confirmSignal = options.confirmSignal ?? null;
       requests.set(request.requestId, request);
       error = null;
       limitReached = false;

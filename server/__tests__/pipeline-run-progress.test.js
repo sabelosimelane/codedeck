@@ -308,6 +308,8 @@ describe('closingStepNeedsPhases', () => {
 
   it('is true when the closing Test loop is the first thing the run does', () => {
     expect(closingStepNeedsPhases(definition(fromSpec))).toBe(true);
+    const renamed = {...definition([...fromSpec.slice(0,-1), {...fromSpec.at(-1), name:'Contrôle',testCapability:'test-v1',suiteCapability:'changed-repositories-v1'}]), closureCapability:'delivery-v1'};
+    expect(closingStepNeedsPhases(renamed)).toBe(true);
     expect(closingStepNeedsPhases(definition([step('Develop'), step('Review & Test', { mode: 'loop_back', toStepIndex: 0, max: 8 })]))).toBe(true);
   });
 

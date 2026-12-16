@@ -1,3 +1,4 @@
+import { validateBenchmark } from '../../../utils/benchmarkResponse';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Clock3, ListChecks, ScanSearch, RefreshCw } from 'lucide-react';
 import {
@@ -21,6 +22,7 @@ import {
   validateOutcome,
 } from '../../../../../shared/workflow-improvements.mjs';
 import ImprovementProposal, { duration } from './ImprovementProposal';
+import ImprovementsLinks from './ImprovementsLinks';
 import TeamImprovements from './TeamImprovements';
 import RunWorkflowDialog from '../RunWorkflowDialog';
 import { parseAgent } from '../../../utils/pipelineRecords';
@@ -193,7 +195,48 @@ function StepTable({ rows, drill }) {
     </section>
   );
 }
-function Evidence({ id, onClose }) {
+const assessmentNames = {
+  waiting: 'Waiting', scheduled: 'Scheduled', deferred: 'Deferred', running: 'Running',
+  failed: 'Failed', ineligible: 'Ineligible', superseded: 'Superseded',
+  assessed: 'Assessed · no proposal', proposed: 'Proposal produced',
+};
+function Assessments({ rows, openRun }) {
+  const groups = Object.groupBy(rows, (r) =>
+    JSON.stringify([r.project, r.learning?.taskId ?? null, r.learning?.taskId ? null : r.id]),
+  );
+  return (
+    <section>
+      <h3>Workflow reviews by task</h3>
+      <div className="imp-assessments">
+        {Object.entries(groups).map(([key, runs]) => {
+          const task = runs[0].learning?.taskId;
+          const title = runs[0].project + ' · ' + (task ? 'Task ' + task.slice(0, 8) : 'Unlinked run');
+          return (
+            <div role="group" aria-label={title} key={key}>
+              <h4>{title}</h4>
+              {runs.map(({ id, name, revision, status, learning, assessment }) => (
+                <div key={id} className="imp-assessment">
+                  <button onClick={(e) => openRun(id, e.currentTarget)}>
+                    {name} · r{revision} · {status} · {id.slice(0, 8)}
+                  </button>
+                  <div>
+                    <strong>{assessment ? assessmentNames[assessment.status] : 'Assessment unknown'}</strong>
+                    {assessment && <p>{assessment.reason}</p>}
+                    {assessment?.nextAt && (
+                      <p>Next eligible <time dateTime={assessment.nextAt}>{new Date(assessment.nextAt).toLocaleString()}</time></p>
+                    )}
+                    {learning?.repeated > 0 && <p>Unchanged repeats · {learning.repeated}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+function Evidence({ id, onClose, workflow, revision, onSaved }) {
   const [detail, setDetail] = useState(null),
     [label, setLabel] = useState(''),
     [message, setMessage] = useState(''),
@@ -211,18 +254,28 @@ function Evidence({ id, onClose }) {
   }, [id]);
   return (
     <section className="imp-evidence">
-      <button className="imp-right" onClick={onClose}>
+      <button autoFocus className="imp-right" onClick={onClose}>
         Close evidence
       </button>
       <h3>Run evidence</h3>
       <code>{id}</code>
+      {!detail && !message && <p role="status">Loading evidence…</p>}
       {detail && (
         <>
           <p>{detail.request}</p>
+          <ImprovementsLinks id={id} workflow={workflow} revision={revision} onSaved={onSaved} />
           {detail.finding && (
             <blockquote>
               {flagNames[detail.finding.label]} · {detail.finding.quote}
             </blockquote>
+          )}
+          {detail.quality?.length > 0 && (
+            <details>
+              <summary>Verification records ({detail.quality.length})</summary>
+              {detail.quality.map((entry) => (
+                <div key={entry.id}><b>{entry.id}</b><pre>{entry.text}</pre></div>
+              ))}
+            </details>
           )}
           {detail.steps.map((s, i) => (
             <details key={i}>
@@ -381,7 +434,10 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
       try {
         const [rows, proposals, calls, worker] = await improvementDashboard(query, c.signal);
         rows.forEach(validateOutcome);
-        proposals.forEach(validateProposal);
+        proposals.forEach((p) => {
+          validateProposal(p);
+          if (p.evaluation) validateBenchmark(p.evaluation);
+        });
         calls.forEach(validateCall);
         validateReviewerStatus(worker);
         if (!c.signal.aborted) {
@@ -406,6 +462,15 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
   useEffect(() => {
     if (drill || source) drawer.current?.scrollIntoView?.({ block: 'nearest' });
   }, [drill, source]);
+  const evidenceTrigger = useRef(null);
+  const openRun = (id, trigger) => {
+    evidenceTrigger.current = trigger;
+    setSource(id);
+  };
+  const closeRun = () => {
+    setSource(null);
+    evidenceTrigger.current?.focus();
+  };
   const openDrill = (title, rows) => {
     setSource(null);
     setDrill({ title, rows });
@@ -471,7 +536,7 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
     <ImprovementProposal
       key={p.id}
       proposal={p}
-      openRun={setSource}
+      openRun={openRun}
       action={(suffix, body) => action(p.id, suffix, body)}
       actionError={actionError?.proposalId === p.id ? actionError.message : null}
       workflow={workflows.find((w) => w.id === p.workflowId)}
@@ -565,14 +630,15 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
                     {drill.title} · {drill.rows.length}
                   </h3>
                   {drill.rows.map((r) => (
-                    <button key={r.id} onClick={() => setSource(r.id)}>
+                    <button key={r.id} onClick={(e) => openRun(r.id, e.currentTarget)}>
                       {r.project} · {r.name} · r{r.revision} · {r.id.slice(0, 8)}
                     </button>
                   ))}
                 </section>
               )}
-              {source && <Evidence key={source} id={source} onClose={() => setSource(null)} />}
+              {source && <Evidence key={source} id={source} onClose={closeRun} workflow={workflow} revision={revision} onSaved={() => setVersion(v => v + 1)} />}
             </div>
+            {rows.length > 0 && <Assessments rows={rows} openRun={openRun} />}
             <Trends rows={rows} drill={openDrill} />
             {rows.length > 0 && <StepTable rows={rows} drill={openDrill} />}
             <section ref={proposalsPanel}>

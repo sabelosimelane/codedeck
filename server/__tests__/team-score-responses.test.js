@@ -172,3 +172,31 @@ it.each([
 ])('%s rejects out-of-domain values', (key, sample) =>
   expect(() => teamScoreResponse[key](sample())).toThrow(/Invalid/),
 );
+
+const assessment = {
+  coverageComplete: false, originalVerdict: 'missed', policyVersion: 2, assessmentReason: 'Missing document',
+  status: 'incomplete', chunksComplete: 1, chunksTotal: 2,
+};
+const requirements = {total: 2, met: 1, missed: 0, unverified: 1, completeDeliveries: 1};
+it('accepts current delivery and score projections and structured citations', () => {
+  teamScoreResponse.runs([{...run, assessment}]);
+  teamScoreResponse.detail({...detail, assessment, sources:[...sources,
+    {id:'requirement:1',text:'Change the font'}, {id:'event:2',text:'Font changed'}, {id:'signal:3',text:'Skipped'}],
+    criteria:[{...criteria[0], source:'requirement:1',proof:[{source:'event:2',quote:'Font changed'}],evidenceRefs:['event:2']}]});
+  teamScoreResponse.scorecards([{...card,score:{...before,requirements}}]);
+});
+it.each([...Object.keys(assessment).map(key=>[key,null]), ['originalVerdict','invalid'],['chunksComplete',3],['chunksTotal',-1],['assessmentReason',' '],['policyVersion',0]].filter(([key,val])=>key!=='originalVerdict'||val!==null))('rejects invalid assessment %s', (key,value)=>{
+  const invalid={...assessment,[key]:value};
+  expect(()=>teamScoreResponse.detail({...detail,assessment:invalid})).toThrow(/assessment/);
+  expect(()=>teamScoreResponse.runs([{...run,assessment:invalid}])).toThrow(/assessment/);
+});
+it.each([...Object.keys(requirements).map(key=>[key,-1]),['total',3],['completeDeliveries',4]])('rejects invalid requirement counts %s',(key,value)=>{
+  expect(()=>teamScoreResponse.scorecards([{...card,score:{...before,requirements:{...requirements,[key]:value}}}])).toThrow(/requirements/);
+});
+it.each(['policyVersion','assessmentReason','coverageComplete'])('checks assessment revision %s',key=>{
+  expect(()=>teamScoreResponse.history([{...history,[key]:null}])).toThrow(new RegExp(key));
+});
+it.each(['met','missed','unverified'])('validates original delivery count %s against the cohort',key=>{
+ const baseline={met:before.delivered,missed:0,unverified:0};
+ for(const value of [-1,undefined,before.delivered+1])expect(()=>teamScoreResponse.scorecards([{...card,asAssessed:{...baseline,[key]:value}}])).toThrow();
+});

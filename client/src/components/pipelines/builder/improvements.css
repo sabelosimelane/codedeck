@@ -362,3 +362,65 @@
   display: grid;
   gap: 4px;
 }
+.imp-assessments {
+  max-height: 24rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  padding: 4px;
+}
+.imp-assessments h4 {
+  padding-block: 12px 6px;
+  border-top: 1px solid var(--border);
+}
+.imp-assessment {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  align-items: start;
+  justify-items: start;
+  gap: 8px;
+  padding-block: 8px;
+}
+.imp-assessment button {
+  text-align: left;
+}
+.imp-evidence code {
+  overflow-wrap: anywhere;
+}
+
+.imp-link-history {
+  display: grid;
+  gap: 10px;
+  margin-block: 12px;
+  justify-items: start;
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.imp-link-history details,
+.imp-link-history form {
+  width: 100%;
+}
+.imp-link-history fieldset {
+  min-inline-size: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+}
+.imp-link-history legend {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.imp-link-history label {
+  min-width: 0;
+  display: grid;
+  gap: 5px;
+}
+.imp-link-history label:has([type=checkbox]), .imp-link-history .imp-actions {
+  display: block;
+  grid-column: 1 / -1;
+}
+.imp-link-history button[aria-pressed=true] {
+  border-color: var(--accent);
+}

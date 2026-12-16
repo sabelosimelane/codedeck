@@ -155,7 +155,7 @@ describe('bounded team role trials', () => {
       project: 'Multiple projects',
       from: { model: 'm1', effort: 'high' },
       to: { model: 'm1', effort: 'medium' },
-      policyVersion: 1,
+      policyVersion: 2,
     });
     expect(new Set(p.baselineIds)).toEqual(new Set(f.rows.slice(0, 3).map((r) => r.id)));
     expect(p.counterevidence).toMatch(/2 projects/);
@@ -423,4 +423,29 @@ it('holds trial replay assignments during an eval and resumes assigning when it 
   expect(f.trials.reserve(measured)).toMatchObject({ trialId: trial.id });
   expect(f.db.prepare('SELECT run_id FROM team_trial_assignments').all()).toEqual([{ run_id: measured.runId }]);
   f.db.close();
+});
+
+it('A11 keeps incomplete requirements visible across baseline freeze, revisions and trial restarts', () => {
+  const f = fixture();
+  f.rows[0].coverageComplete = false;
+  const p = f.start();
+  f.fill(p);
+  const result = () => f.service().list()[0].comparison;
+  expect(result().before.unverified).toBe(1);
+  f.rows[0].coverageComplete = true;
+  expect(result().before.unverified).toBe(0);
+  f.rows[0] = f.sample({id:f.rows[0].id,deliverySignature:'a'.repeat(64)});
+  expect(result().before.unverified).toBe(1);
+  f.rows[3].coverageComplete = false;
+  expect(result().after.unverified).toBe(1);
+  expect(result().verdict).toBe('inconclusive');
+});
+
+it('A11 rejects unsupported archived trial methodology and malformed coverage', () => {
+  const f = fixture();
+  f.start();
+  f.db.prepare("UPDATE team_trials SET draft=json_set(draft,'$.policyVersion',88)").run();
+  expect(() => f.trials.list()).toThrow(/policyVersion/);
+  f.db.prepare("UPDATE team_trials SET draft=json_set(draft,'$.policyVersion',2,'$.baseline[0].coverageComplete',5)").run();
+  expect(() => f.trials.list()).toThrow(/coverageComplete/);
 });

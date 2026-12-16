@@ -26,7 +26,7 @@ export function repairFindings(note, attempt) {
     const [rawId, rawLocation = '', ...rest] = line.slice(prefix.length).split('|');
     const rawReason = rest.join('|');
     const id = rawId.trim();
-    if (!/^[\w.-]{1,64}$/.test(id)) throw new Error('Repair finding requires a check id');
+    if (!/^(?=.{1,64}$)[\w.-]+(?:#[1-9]\d*)?$/.test(id)) throw new Error('Repair finding requires a check id');
     const location = checkField(id, 'path', rawLocation, MAX_REPAIR_PATH);
     if (!location) throw new Error(`Repair finding ${id} requires a file path`);
     const reason = checkField(id, 'reason', rawReason, MAX_REPAIR_REASON);

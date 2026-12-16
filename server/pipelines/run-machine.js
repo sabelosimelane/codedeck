@@ -197,7 +197,9 @@ function applyLoopBack(run, event) {
   const step = currentStep(run);
   if (step.status !== 'running') illegal(`step:${step.status}`, event.type);
   const { toStepIndex } = event;
-  if (!Number.isInteger(toStepIndex) || toStepIndex < 0 || toStepIndex >= run.currentStepIndex) {
+  const retryTest = event.retryTest === true && run.definition?.closureCapability === 'delivery-v1'
+    && run.definition.steps[run.currentStepIndex].testCapability === 'test-v1';
+  if (!Number.isInteger(toStepIndex) || toStepIndex < 0 || toStepIndex > run.currentStepIndex || (toStepIndex === run.currentStepIndex && !retryTest)) {
     throw new Error('loop_back event: toStepIndex must be the index of an earlier step');
   }
   if (Object.hasOwn(event, 'phaseBudget')) step.phaseBudget = checkedPhaseBudget(event);

@@ -1,0 +1,272 @@
+import { describe, it, expect } from 'vitest';
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import {
+  buildCandidateManifest,
+  evaluateEvidenceApplicability,
+} from '../pipelines/candidate-manifest.js';
+
+const execFile = promisify(execFileCb);
+
+async function git(cwd, ...args) {
+  const { stdout } = await execFile('git', ['-C', cwd, ...args], {
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  });
+  return stdout.trim();
+}
+
+async function initRepo(prefix) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  await git(dir, 'init', '-b', 'main');
+  await fs.writeFile(path.join(dir, 'app.js'), 'export const v = 1;\n');
+  await fs.writeFile(path.join(dir, 'app.test.js'), 'test("v", () => {});\n');
+  await fs.writeFile(path.join(dir, 'docs-todo.md'), '## Phase 1\n- [ ] Task A\n');
+  await git(dir, 'add', '.');
+  await git(dir, 'commit', '-m', 'init');
+  const baseCommit = await git(dir, 'rev-parse', 'HEAD');
+  return { dir, baseCommit };
+}
+
+describe('candidate-manifest', () => {
+  it('captures deterministic multi-repo manifest, excludes logs, separates progress markers, and skips secrets', async () => {
+    const repoA = await initRepo('manifest-a-');
+    const repoB = await initRepo('manifest-b-');
+
+    await fs.writeFile(path.join(repoA.dir, 'app.js'), 'export const v = 2;\n');
+    await fs.mkdir(path.join(repoA.dir, '.codedeck/runs/abcd1234'), { recursive: true });
+    await fs.writeFile(path.join(repoA.dir, '.codedeck/runs/abcd1234/execution.log'), 'noisy log 1');
+    await fs.writeFile(path.join(repoA.dir, '.env.local'), 'SECRET=topsecret');
+    await fs.writeFile(path.join(repoB.dir, 'new-fixture.json'), '{"ok":true}\n');
+
+    const m1 = await buildCandidateManifest({
+      repositories: [
+        { repository: 'repo-a', worktreePath: repoA.dir, baseCommit: repoA.baseCommit, progressFile: 'docs-todo.md' },
+        { repository: 'repo-b', worktreePath: repoB.dir, baseCommit: repoB.baseCommit, progressFile: null },
+      ],
+    });
+
+    expect(m1.complete).toBe(true);
+    expect(m1.repositories).toHaveLength(2);
+    expect(m1.manifestDigest).toMatch(/^[a-f0-9]{64}$/);
+    const aEntry = m1.repositories.find(r => r.repository === 'repo-a');
+    expect(aEntry.unstagedFiles.map(f => f.path)).toContain('app.js');
+    expect(aEntry.untrackedFiles.map(f => f.path)).not.toContain('.codedeck/runs/abcd1234/execution.log');
+    expect(aEntry.untrackedFiles.map(f => f.path)).not.toContain('.env.local');
+    expect(aEntry.acceptanceDigest).toMatch(/^[a-f0-9]{64}$/);
+
+    // Changing only an execution log does not change manifestDigest
+    await fs.writeFile(path.join(repoA.dir, '.codedeck/runs/abcd1234/execution.log'), 'noisy log 2');
+    const m2 = await buildCandidateManifest({
+      repositories: [
+        { repository: 'repo-a', worktreePath: repoA.dir, baseCommit: repoA.baseCommit, progressFile: 'docs-todo.md' },
+        { repository: 'repo-b', worktreePath: repoB.dir, baseCommit: repoB.baseCommit, progressFile: null },
+      ],
+    });
+    expect(m2.manifestDigest).toBe(m1.manifestDigest);
+
+    // Ticking a checkbox in progressFile changes acceptanceDigest but keeps source input hashes distinct
+    await fs.writeFile(path.join(repoA.dir, 'docs-todo.md'), '## Phase 1\n- [x] Task A\n');
+    const m3 = await buildCandidateManifest({
+      repositories: [
+        { repository: 'repo-a', worktreePath: repoA.dir, baseCommit: repoA.baseCommit, progressFile: 'docs-todo.md' },
+        { repository: 'repo-b', worktreePath: repoB.dir, baseCommit: repoB.baseCommit, progressFile: null },
+      ],
+    });
+    expect(m3.repositories.find(r => r.repository === 'repo-a').acceptanceDigest).not.toBe(aEntry.acceptanceDigest);
+    expect(m3.repositories.find(r => r.repository === 'repo-a').sourceDigest).toBe(aEntry.sourceDigest);
+  });
+
+  it('detects inherited uncommitted work and separates upstream-only commits after rebase', async () => {
+    const repo = await initRepo('manifest-rebase-');
+    // Feature branch commit
+    await git(repo.dir, 'checkout', '-b', 'feature/x');
+    await fs.writeFile(path.join(repo.dir, 'app.js'), 'export const v = 2;\n');
+    await git(repo.dir, 'add', 'app.js');
+    await git(repo.dir, 'commit', '-m', 'feature work');
+
+    // Upstream advances on main
+    await git(repo.dir, 'checkout', 'main');
+    await fs.writeFile(path.join(repo.dir, 'upstream.js'), 'export const u = 1;\n');
+    await git(repo.dir, 'add', 'upstream.js');
+    await git(repo.dir, 'commit', '-m', 'upstream change');
+    const newBase = await git(repo.dir, 'rev-parse', 'HEAD');
+
+    // Rebase feature branch onto new main
+    await git(repo.dir, 'checkout', 'feature/x');
+    await git(repo.dir, 'rebase', 'main');
+    // Add uncommitted work inherited by a later run
+    await fs.writeFile(path.join(repo.dir, 'wip.js'), 'export const wip = true;\n');
+
+    const manifest = await buildCandidateManifest({
+      repositories: [
+        {
+          repository: 'app',
+          worktreePath: repo.dir,
+          baseCommit: newBase,
+          originalBaseCommit: repo.baseCommit,
+          priorRunBaseCommit: repo.baseCommit,
+        },
+      ],
+    });
+
+    const entry = manifest.repositories[0];
+    expect(entry.originalBaseCommit).toBe(repo.baseCommit);
+    expect(entry.baseCommit).toBe(newBase);
+    expect(entry.baseChanged).toBe(true);
+    expect(entry.upstreamOnlyCommits.length).toBeGreaterThanOrEqual(1);
+    expect(entry.inheritedUncommitted).toBe(true);
+    expect(entry.untrackedFiles.map(f => f.path)).toContain('wip.js');
+  });
+
+  it('evaluates evidence applicability and invalidates stale checks on edited source, test, rebase, or missing inputs', () => {
+    const baseManifest = {
+      complete: true,
+      manifestDigest: 'a'.repeat(64),
+      repositories: [
+        {
+          repository: 'app',
+          baseCommit: '1'.repeat(40),
+          originalBaseCommit: '1'.repeat(40),
+          baseChanged: false,
+          sourceDigest: 'b'.repeat(64),
+          testDigest: 'c'.repeat(64),
+          contractDigest: 'd'.repeat(64),
+        },
+      ],
+    };
+    const evidence = {
+      checkId: 'AC-1',
+      candidateDigest: baseManifest.manifestDigest,
+      snapshotDigest: 'e'.repeat(64),
+      repositoryDigests: {
+        app: {
+          baseCommit: '1'.repeat(40),
+          sourceDigest: 'b'.repeat(64),
+          testDigest: 'c'.repeat(64),
+          contractDigest: 'd'.repeat(64),
+        },
+      },
+    };
+    const snapshot = { digest: 'e'.repeat(64) };
+
+    expect(evaluateEvidenceApplicability(evidence, baseManifest, snapshot)).toEqual({
+      applicable: true,
+      staleReasons: [],
+    });
+
+    // Edited test file invalidates proof even with identical sourceDigest
+    const testEdited = {
+      ...baseManifest,
+      manifestDigest: '9'.repeat(64),
+      repositories: [{ ...baseManifest.repositories[0], testDigest: 'f'.repeat(64) }],
+    };
+    const resTest = evaluateEvidenceApplicability(evidence, testEdited, snapshot);
+    expect(resTest.applicable).toBe(false);
+    expect(resTest.staleReasons).toContain('test_changed');
+
+    // Rebased base invalidates proof
+    const rebased = {
+      ...baseManifest,
+      manifestDigest: '8'.repeat(64),
+      repositories: [{ ...baseManifest.repositories[0], baseCommit: '2'.repeat(40), baseChanged: true }],
+    };
+    const resRebase = evaluateEvidenceApplicability(evidence, rebased, snapshot);
+    expect(resRebase.applicable).toBe(false);
+    expect(resRebase.staleReasons).toContain('base_rebased');
+
+    // Missing required input prevents reuse
+    const incomplete = { ...baseManifest, complete: false, missingInputs: ['contracts/schema.json'] };
+    const resIncomplete = evaluateEvidenceApplicability(evidence, incomplete, snapshot);
+    expect(resIncomplete.applicable).toBe(false);
+    expect(resIncomplete.staleReasons).toContain('missing_input');
+  });
+});
+
+it('binds acceptance text before and after commit, with stable identity for unchanged inputs', async () => {
+  const {dir,baseCommit} = await initRepo('closure-');
+  const inspect = () => buildCandidateManifest({repositories:[{repository:'app',worktreePath:dir,baseCommit,progressFile:'docs-todo.md'}]});
+  const first = await inspect();
+  await fs.writeFile(path.join(dir,'docs-todo.md'),'## Phase 1\n- [x] Task B\n');
+  const second = await inspect();
+  expect(second.manifestDigest).not.toBe(first.manifestDigest);
+  await git(dir,'commit','-am','accepted');
+  expect((await inspect()).manifestDigest).toBe(second.manifestDigest);
+});
+
+describe('opt-in generated release notes', () => {
+  const note = 'docs/releases/2026-12-16-110525-test-note.md';
+  const entry = '## [2026-12-16] - Save retry selection\n\nPreserve the requested mode.\n';
+  const old = '## Earlier release\nOriginal details.\n';
+  async function setup({existing = true, priorNote = false} = {}) {
+    const {dir} = await initRepo('release-notes-');
+    const write = (file, body) => fs.writeFile(path.join(dir,file),body);
+    await fs.mkdir(path.join(dir,'docs/releases'),{recursive:true});
+    if (existing) await write('CHANGELOG.md',old);
+    if (priorNote) await write(note,'original note\n');
+    if (existing || priorNote) {
+      await git(dir,'add','.');
+      await git(dir,'commit','-m','prior release');
+    }
+    const baseCommit = await git(dir,'rev-parse','HEAD');
+    const inspect = (releaseNotes = true, requiredInputs = []) => buildCandidateManifest({releaseNotes,
+      repositories:[{repository:'app',worktreePath:dir,baseCommit,requiredInputs}]});
+    return {dir,write,inspect,initial:await inspect()};
+  }
+
+  it('preserves the same identity for only an exact dated note and prepend before and after commit',async()=>{
+    const {dir,write,inspect,initial} = await setup();
+    await write(note,entry);
+    await write('CHANGELOG.md',entry+'\n'+old);
+    expect((await inspect(false)).manifestDigest).not.toBe(initial.manifestDigest);
+    const current = await inspect();
+    expect(current.manifestDigest).toBe(initial.manifestDigest);
+    expect(current.repositories[0].untrackedFiles.map(f=>f.path)).toContain(note);
+    await git(dir,'add','.');
+    await git(dir,'commit','-m','release');
+    expect((await inspect()).manifestDigest).toBe(initial.manifestDigest);
+    await write('app.js','unexpected hook edit');
+    expect((await inspect()).manifestDigest).not.toBe(initial.manifestDigest);
+  });
+
+  it.each([true,false])('preserves append or first changelog, but still binds explicit inputs (prior=%s)',async existing=>{
+    const {write,inspect,initial} = await setup({existing});
+    await write(note,entry);
+    await write('CHANGELOG.md',(existing ? old : '')+entry);
+    expect((await inspect()).manifestDigest).toBe(initial.manifestDigest);
+    expect((await inspect(true,[note])).manifestDigest).not.toBe(initial.manifestDigest);
+    expect((await inspect(true,['CHANGELOG.md'])).manifestDigest).not.toBe(initial.manifestDigest);
+  });
+
+  it.each([
+    [note, entry, entry+old+'changed',false],
+    [note, entry, entry+'extra\n'+old,false],
+    [note, '  ', '  '+old,false],
+    [note, entry, entry+old,true],
+    [note.replace('12-16','12-17'),entry,entry+old,false],
+    [note.replace('110525','250525'),entry,entry+old,false],
+    [note.replace('test-note',''),entry,entry+old,false],
+    [note, '2026-12-16\n', '2026-12-16\n'+old,false],
+  ])('keeps nonconforming pair %s %s %s %s',async (file,body,log,priorNote)=>{
+    const {write,inspect,initial} = await setup({priorNote});
+    await write(file,body);
+    await write('CHANGELOG.md',log);
+    expect((await inspect()).manifestDigest).not.toBe(initial.manifestDigest);
+  });
+  it('rejects malformed policy and refuses multiple release additions',async()=>{
+    const {write,inspect,initial} = await setup();
+    await expect(inspect('yes')).rejects.toThrow(/releaseNotes/);
+    await write(note,entry);
+    await write(note.replace('110525','110526'),entry);
+    await write('CHANGELOG.md',entry+old);
+    expect((await inspect()).manifestDigest).not.toBe(initial.manifestDigest);
+  });
+});

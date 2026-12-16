@@ -3,6 +3,7 @@ import CircuitBreaker from 'opossum';
 import { createTeamTrials } from './pipelines/team-trials.js';
 import { createTeamObservations } from './pipelines/team-observations.js';
 import { createReviewCycle } from './pipelines/team-review-cycle.js';
+import { createQualityLinks } from './pipelines/quality-links.js';
 import { createImprovements } from './pipelines/improvements.js';
 import express from 'express';
 import { WebSocketServer } from 'ws';
@@ -837,10 +838,9 @@ if (roleMigration.migratedWorkflows) console.log(`[pipelines] migrated ${roleMig
 const seededWorkflows = seedBuiltInWorkflows({ db, workflows: pipelineWorkflowStore });
 if (seededWorkflows.seeded.length) console.log(`[pipelines] saved the built-in workflows for this new install: ${seededWorkflows.seeded.join(', ')}`);
 // Workflows saved before sources were remembered link to the built-in they were copied from (§5.4),
-// then unchanged linked workflows take a newer shipped version without being asked (§5.2).
+// then the owner can review a newer shipped version in the workflow builder.
 const linkedSources = pipelineWorkflowStore.linkBuiltinSources();
 if (linkedSources.linked.length) console.log(`[pipelines] linked existing workflows to built-ins: ${linkedSources.linked.join(', ')}`);
-pipelineWorkflowStore.applyBuiltinUpdates();
 const pipelineRunStore = createRunStore(db, { interruptOnStart: false });
 const pipelineRequestStore = createRequestStore(db);
 pipelineRunStoreForMobile = pipelineRunStore;
@@ -852,7 +852,15 @@ const reviewModel = new CircuitBreaker((settings, packet) => namingCli.review(se
   timeout: 185000, resetTimeout: 180000, volumeThreshold: 3, errorThresholdPercentage: 60, capacity: 1,
 });
 for (const event of ['open', 'halfOpen', 'close']) reviewModel.on(event, () => console.info('[workflow-review] model circuit ' + event));
+const qualityLinks = createQualityLinks({
+  db, runs: pipelineRunStore,
+  onChange(change) {
+    teamObservations.linkChanged(change);
+    improvements.linkChanged(change);
+  },
+});
 const improvements = createImprovements({
+  links: qualityLinks,
   db, tasks: taskStore, runs: pipelineRunStore, workflows: pipelineWorkflowStore, notes: pipelineNoteStore, answers: pipelineAnswerStore,
   decisions: pipelineDecisionStore, reviews: pipelineReviewStore, settings: () => namingStore.settings(), agentStore: pipelineAgentStore,
   generate: (settings, packet) => reviewModel.fire(settings, packet).catch((err) => {
@@ -862,6 +870,7 @@ const improvements = createImprovements({
   }),
 });
 const teamObservations = createTeamObservations({
+  links: qualityLinks,
   db, runs: pipelineRunStore, teams: pipelineTeamStore, notes: pipelineNoteStore, answers: pipelineAnswerStore,
   reviews: pipelineReviewStore, improvements,
 });
@@ -906,6 +915,7 @@ async function readPipelineProgress(run) {
 }
 
 const pipelineRunEngine = createRunEngine({
+  resolveHostTools,
   runStore: pipelineRunStore,
   onNoteWritten: note => {
     taskNaming.noteWritten(note).catch(error => console.warn(`[task-naming] run=${note.runId} error=${error?.message || error}`));
@@ -1114,6 +1124,7 @@ app.use(createEvalsRouter({
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
 const pipelinesRouter = createPipelinesRouter({
+  links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,
   improvements,

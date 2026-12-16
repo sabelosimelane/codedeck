@@ -594,7 +594,7 @@ export function validateTeamChange(body) {
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'host', 'skipSync', 'moveMainChanges'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges'])) return errors;
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');
   }
@@ -605,6 +605,16 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
     add(errors, 'moveMainChanges', 'Use true or false');
   } else if (body.moveMainChanges === true && body.newTask === undefined) {
     add(errors, 'moveMainChanges', "Moving Main's uncommitted changes is only for a new task");
+  }
+  if (body.verificationRoles !== undefined) {
+    if (!isPlainObject(body.verificationRoles) || Object.keys(body.verificationRoles).length > 32) {
+      add(errors, 'verificationRoles', 'Map up to 32 steps to verification roles');
+    } else {
+      for (const [name, capability] of Object.entries(body.verificationRoles)) {
+        requireSingleLine(errors, 'verificationRoles', name, { min: 1, max: 64, label: 'Step name' });
+        if (!['review-v1','commit-v1'].includes(capability)) add(errors, 'verificationRoles', 'Unknown verification role');
+      }
+    }
   }
   if (body.disabledSteps !== undefined) {
     if (!Array.isArray(body.disabledSteps) || body.disabledSteps.length > 32) {

@@ -84,6 +84,45 @@ function validRun(overrides = {}) {
   };
 }
 
+describe('quality-snapshot capture on run creation', () => {
+  const digest = 'a'.repeat(64);
+  const body = { version: 1, decisions: [{ id: 'report', action: 'defer' }] };
+
+  it('preserves legacy runs without inventing proof and makes the first snapshot immutable', () => {
+    const { db, store } = setup();
+    store.create(validRun());
+    createRunStore(db, { interruptOnStart: false });
+    const run = store.create(validRun({ requestId: 'req-2', qualitySnapshot: { digest, body } }));
+    expect(db.prepare('SELECT * FROM quality_snapshots').all()).toEqual([{
+      id: expect.stringMatching(/^[a-f0-9-]{36}$/),
+      run_id: run.id, ordinal: 1, digest, body: JSON.stringify(body), created_at: run.createdAt,
+    }]);
+    expect(() => db.prepare('UPDATE quality_snapshots SET ordinal = 2').run()).toThrow(/immutable/);
+    expect(() => db.prepare('DELETE FROM quality_snapshots').run()).toThrow(/immutable/);
+    db.prepare('DELETE FROM pipeline_runs WHERE id=?').run(run.id);
+    expect(db.prepare('SELECT * FROM quality_snapshots').all()).toEqual([]);
+  });
+
+  it('rolls back run and audit when the snapshot cannot be saved', () => {
+    const { db, store } = setup();
+    db.exec("CREATE TRIGGER reject_snapshot BEFORE INSERT ON quality_snapshots BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+    expect(() => store.create(validRun({ qualitySnapshot: { digest, body } }))).toThrow(/blocked/);
+    expect(store.list()).toEqual([]);
+    expect(db.prepare('SELECT * FROM pipeline_run_audit').all()).toEqual([]);
+  });
+
+  it.each([
+    null, [], { body }, { digest }, { digest: 1, body }, { digest: 'A'.repeat(64), body },
+    { digest: 'a'.repeat(63), body }, { digest, body, extra: false }, { digest, body: null },
+    { digest, body: [] }, { digest, body: {} }, { digest, body: { dropped: undefined } },
+    { digest, body: { converted: Infinity } }, { digest, body: { unencodable: 1n } },
+  ])('refuses invalid envelope %# without creating a run', qualitySnapshot => {
+    const { store } = setup();
+    expect(() => store.create(validRun({ qualitySnapshot }))).toThrow(/qualitySnapshot/);
+    expect(store.list()).toEqual([]);
+  });
+});
+
 describe('pipeline run store', () => {
   it('includes workspace trust for Cursor presets captured in earlier run snapshots', () => {
     const { store, db } = setup();
@@ -99,6 +138,41 @@ describe('pipeline run store', () => {
     const invalid = { ...run.definition, steps: [{ ...run.definition.steps[0], name: 'Commit', inspectCleanCommit: marker }, run.definition.steps[0]] };
     db.prepare('UPDATE pipeline_runs SET definition = ?, steps = ? WHERE id = ?').run(JSON.stringify(invalid), JSON.stringify([step(), step()]), run.id);
     expect(() => store.get(run.id)).toThrow(/inspectCleanCommit/);
+  });
+
+  it('keeps a review capability pinned at launch and rejects an unknown or misplaced one on hydration (Spec §5.2)', () => {
+    const { store, db } = setup();
+    const run = store.create(validRun());
+    const pinned = { ...run.definition, steps: [{ ...run.definition.steps[0], role: 'Reviewer', reviewCapability: 'independent' }] };
+    db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(pinned), run.id);
+    expect(store.get(run.id).definition.steps[0].reviewCapability).toBe('independent');
+    for (const bad of ['always', true, null]) {
+      const invalid = { ...run.definition, steps: [{ ...run.definition.steps[0], reviewCapability: bad }] };
+      db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(invalid), run.id);
+      expect(() => store.get(run.id)).toThrow(/reviewCapability/);
+    }
+  });
+
+  it('rejects invalid closure mappings and commit versions', () => {
+    const {store,db} = setup();
+    const run = store.create(validRun());
+    for (const invalid of ['unknown',null,true,'delivery-v1']) {
+      for (const change of [{closureCapability:invalid},{steps:[{...run.definition.steps[0],suiteCapability:invalid}]},{steps:[{...run.definition.steps[0],commitCapability:invalid}]}]) {
+        db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify({...run.definition,...change}),run.id);
+        expect(()=>store.get(run.id)).toThrow(/Capability/);
+      }
+    }
+  });
+
+  it('hydrates a pinned test capability and refuses unsupported versions', () => {
+    const {store, db} = setup();
+    const run = store.create(validRun());
+    for (const testCapability of ['test-v1', 'always', false, null]) {
+      const definition = {...run.definition,steps:[{...run.definition.steps[0],role:'Tester',testCapability}]};
+      db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(definition),run.id);
+      if (testCapability === 'test-v1') expect(store.get(run.id).definition.steps[0].testCapability).toBe(testCapability);
+      else expect(() => store.get(run.id)).toThrow(/testCapability/);
+    }
   });
 
   it('stores a step whose limit the owner accepted', () => {

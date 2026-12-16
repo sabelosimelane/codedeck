@@ -48,6 +48,12 @@ export function parsePhaseBreakdown(markdown) {
 /** The names of the last step whose COMPLETE the run engine checks against every phase of the progress file. */
 export const CLOSING_TEST_STEP_NAMES = Object.freeze(['Test', 'Review & Test']);
 
+export function isVerificationStep(definition, step) {
+  return definition.closureCapability === 'delivery-v1'
+    ? step.testCapability === 'test-v1'
+    : CLOSING_TEST_STEP_NAMES.includes(step.name);
+}
+
 /**
  * Whether a run of this definition can only finish on a progress file that already has its phases
  * when it starts: its last step is a closing Test that loops back, and no step but Setup runs before
@@ -59,7 +65,7 @@ export function closingStepNeedsPhases(definition) {
   if (!Array.isArray(definition.steps) || definition.steps.length === 0) throw new TypeError('closingStepNeedsPhases: steps must be a non-empty array');
   if (definition.progressFile === null) return false;
   const last = definition.steps.at(-1);
-  if (!CLOSING_TEST_STEP_NAMES.includes(last.name) || last.repeat?.mode !== 'loop_back') return false;
+  if (!isVerificationStep(definition, last) || last.repeat?.mode !== 'loop_back') return false;
   if (!Number.isInteger(last.repeat.toStepIndex) || last.repeat.toStepIndex < 0 || last.repeat.toStepIndex >= definition.steps.length - 1) {
     throw new TypeError(`closingStepNeedsPhases: ${last.name} loops back to step ${last.repeat.toStepIndex}, which is not an earlier step`);
   }
@@ -295,4 +301,32 @@ export async function readRunProgress({ run, workflowProgressFile, progressReade
   if (progress.tasksTotal !== null && (!Number.isSafeInteger(progress.tasksTotal) || progress.tasksTotal < 0)) throw new TypeError('progressReader result.tasksTotal must be null or a nonnegative integer');
   if (source.optional && ['missing', 'no_phases'].includes(progress.status)) return null;
   return progress;
+}
+
+/**
+ * Every phase of a run's plan, for review scope (Spec §5.1): its required progress file, or the
+ * optional plan.md in its notes. `absent` is a plan that does not exist, told apart from one that
+ * cannot be read, which names why in `detail`; a required plan's absence is reported, not taken
+ * for unphased work.
+ */
+export async function readRunPlanBreakdown({ run, fs = defaultFs } = {}) {
+  if (typeof run?.worktreePath !== 'string' || !path.isAbsolute(run.worktreePath)) throw new TypeError('readRunPlanBreakdown: run.worktreePath must be an absolute path');
+  const source = resolveRunProgressFile({ definitionProgressFile: run.definition?.progressFile ?? null, workflowProgressFile: null, input: run.input, notesDir: run.definition?.notesDir ?? null });
+  const required = source !== null && !source.optional;
+  const answer = (status, phases = []) => ({ status, required, phases });
+  const unreadable = detail => ({ ...answer('unreadable'), detail: String(detail).slice(0, 200) });
+  if (source === null) return answer('absent');
+  let presence;
+  try { presence = await inspectProgressFile({ worktreePath: run.worktreePath, progressFile: source.file, fs }); }
+  catch (error) { return unreadable(error?.code ?? error?.message ?? 'inspection failed'); }
+  if (presence === 'missing') return answer('absent');
+  if (presence !== 'present') return unreadable(presence);
+  let markdown;
+  try {
+    const target = path.resolve(run.worktreePath, source.file);
+    if ((await fs.stat(target)).size > LIMIT) return unreadable('file exceeds 1 MiB');
+    markdown = await fs.readFile(target, 'utf8');
+  } catch (error) { return unreadable(error?.code ?? error?.message ?? 'read failed'); }
+  const phases = parsePhaseBreakdown(markdown);
+  return phases.length === 0 ? answer('no_phases') : answer('phased', phases);
 }

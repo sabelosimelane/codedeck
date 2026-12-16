@@ -1,3 +1,6 @@
+import { escapeMetrics } from '../pipelines/escape-metrics.js';
+import { linkErrors } from '../../shared/quality-links.mjs';
+import { scoreTeam } from '../../shared/scoring/team.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { classifications } from '../../shared/workflow-improvements.mjs';
 import { paginate } from './collection-query.js';
@@ -5,8 +8,11 @@ import { paginate } from './collection-query.js';
 export function mountImprovements({
   router,
   service,
+  teamScoring,
+  links,
   route,
   parseCollectionQuery,
+  queryFor,
   fieldError,
   PipelineError,
 }) {
@@ -43,6 +49,207 @@ export function mountImprovements({
     },
     ...['from', 'to'].map((name) => ({ name, parse: (v) => date(v, name) })),
   ];
+  const qualityPath = base + '/quality';
+  const linkPath = qualityPath + '/links';
+  const ownerBrowser = (req) => Boolean(req.get('Origin')) && req.get('Sec-Fetch-Site') === 'same-origin';
+  const runFilter = (name) => ({
+    name,
+    parse(value) {
+      if (!isUuid(value)) throw fieldError(name, 'Use a run UUID');
+      return value;
+    },
+  });
+  router.get(
+    qualityPath + '/benchmarks',
+    route((req, res) => {
+      const query = queryFor(req, {
+        sortFields: ['id'],
+        defaultSort: 'id,asc',
+        filters: [
+          {
+            name: 'evaluation',
+            parse(value) {
+              if (!isUuid(value)) throw fieldError('evaluation', 'Use an evaluation UUID');
+              return value;
+            },
+          },
+          {
+            name: 'class',
+            parse(value) {
+              if (!['A04', 'A05', 'A06', 'A07', 'unknown', 'control'].includes(value))
+                throw fieldError('class', 'Choose a benchmark class');
+              return value;
+            },
+          },
+        ],
+      });
+      const { evaluation, class: group } = query.filters;
+      if (!evaluation) throw fieldError('evaluation', 'Choose an evaluation');
+      let rows;
+      try {
+        rows = service.benchmarkRows(evaluation);
+      } catch (error) {
+        if (error.status === 404) throw new PipelineError('Evaluation not found.', 404);
+        if (error.status === 503) throw new PipelineError('Evaluation history unavailable.', 503);
+        throw new PipelineError('Could not read evaluation results.', 500);
+      }
+      res.json(paginate(group ? rows.filter((row) => row.class === group) : rows, query));
+    }),
+  );
+  function linkOperation(fn) {
+    if (!links) throw new PipelineError('Finding history unavailable.', 503);
+    try {
+      return fn();
+    } catch (error) {
+      const messages = {
+        400: 'Invalid finding.',
+        404: 'Finding run not found.',
+        409: 'Finding or original evidence changed. Refresh before deciding.',
+        503: 'Finding history unavailable.',
+      };
+      const status = Object.hasOwn(messages, error.status) ? error.status : 500;
+      throw new PipelineError(messages[status] ?? 'Finding operation failed.', status, error.errors);
+    }
+  }
+  router.post(
+    linkPath,
+    route((req, res) => {
+      // The private instance middleware authenticates the owner and checks allowed origins.
+      // Refuse terminal/API submissions without browser provenance, even on loopback.
+      if (!ownerBrowser(req))
+        throw new PipelineError('Use the owner browser to decide a finding.', 403);
+      const errors = linkErrors(req.body);
+      if (Object.hasOwn(req.body ?? {}, 'actor'))
+        errors.push({ field: 'actor', message: 'Owner identity is assigned by the server.' });
+      if (Object.keys(req.query).length)
+        errors.push({ field: 'query', message: 'No query parameters expected' });
+      if (errors.length) throw new PipelineError('Invalid finding link.', 400, errors);
+      const { record, replay } = linkOperation(() => links.write(req.body));
+      res.status(replay ? 200 : 201).json(record);
+    }),
+  );
+  router.get(
+    linkPath,
+    route((req, res) => {
+      const query = queryFor(req, {
+        sortFields: ['createdAt'],
+        defaultSort: 'createdAt,desc',
+        filters: [
+          runFilter('sourceRun'),
+          runFilter('originRun'),
+          {
+            name: 'status',
+            parse(value) {
+              if (!['proposed', 'confirmed', 'rejected', 'retracted'].includes(value))
+                throw fieldError('status', 'Choose a link status');
+              return value;
+            },
+          },
+        ],
+      });
+      const page = paginate(
+        linkOperation(() => links.history()).filter((r) =>
+          Object.entries(query.filters).every(([k, v]) => r[k] === v),
+        ),
+        query,
+      );
+      const gaps = page.data.filter((r) => !links.applicable(r)).map((r) => r.id);
+      res.json({ ...page, gaps });
+    }),
+  );
+  const qualityQuery = {
+    sortFields: ['completedAt'],
+    defaultSort: 'completedAt,desc',
+    filters: [
+      ...filters.slice(0, 2),
+      runFilter('sourceRun'),
+      {
+        name: 'windowDays',
+        parse(value) {
+          if (typeof value !== 'string' || !/^\d+$/.test(value) || Number(value) < 1 || Number(value) > 365)
+            throw fieldError('windowDays', 'Use 1–365 days');
+          return Number(value);
+        },
+      },
+      {
+        name: 'taskId',
+        parse(value) {
+          if (!isUuid(value)) throw fieldError('taskId', 'Use a task UUID');
+          return value;
+        },
+      },
+      {
+        name: 'verdict',
+        parse(value) {
+          if (!['met', 'missed', 'unverified'].includes(value))
+            throw fieldError('verdict', 'Choose met, missed or unverified');
+          return value;
+        },
+      },
+    ],
+  };
+  router.get(
+    qualityPath,
+    route((req, res) => {
+      const query = queryFor(req, qualityQuery);
+      const { sourceRun, windowDays, ...matchFilters } = query.filters;
+      const matches = sourceRun
+        ? new Map(linkOperation(() => links.candidates(sourceRun)).map((m) => [m.originRun, m]))
+        : null;
+      if (typeof teamScoring?.observations !== 'function')
+        throw new PipelineError('Team scoring unavailable.', 503, undefined, { instance: qualityPath });
+      const observations = new Map(teamScoring.observations().map((row) => [row.id, row]));
+      const outcomes = service.outcomes();
+      const rows = outcomes.map((outcome) => {
+        const { id, workflowId, revision, status, at, assessment, learning } = outcome;
+        const team = observations.get(id);
+        // A stopped predecessor can inform workflow review without becoming a delivery.
+        const scored =
+          status === 'complete' && team?.status === status && team.at === at && !team.mixed
+            ? scoreTeam([team])
+            : null;
+        return {
+          id,
+          workflowId,
+          revision,
+          status,
+          completedAt: at,
+          taskId: learning ? learning.taskId : null,
+          assessment,
+          verdict: scored ? (scored.met ? 'met' : scored.missed ? 'missed' : 'unverified') : null,
+          scores: scored ? scored.requirements : null,
+          coverageComplete: scored ? scored.requirements.completeDeliveries === 1 : null,
+          confirmedLinkCount: links ? links.active(id).length : null,
+          ...(matches ? { match: matches.get(id) } : {}),
+        };
+      });
+      const selected = rows.filter(
+        (row) =>
+          (!matches || matches.has(row.id)) &&
+          Object.entries(matchFilters).every(([key, value]) => row[key] === value),
+      );
+      const result = paginate(selected, query);
+      if (windowDays) {
+        const coverage = new Map(selected.map((r) => [r.id, r.coverageComplete === true]));
+        const { workflowId, revision } = matchFilters;
+        const history = linkOperation(() => links.history()).filter((r) => links.applicable(r));
+        result.metrics = escapeMetrics({
+          history,
+          windowDays,
+          asOf: new Date().toISOString(),
+          outcomes: outcomes
+            .filter((r) => coverage.has(r.id) && service.isDelivery(r.id))
+            .map((r) => ({ ...r, coverageComplete: coverage.get(r.id) })),
+          calls: service
+            .calls({ excludeBenchmarks: true })
+            .filter(
+              (r) => (!workflowId || r.workflowId === workflowId) && (!revision || r.revision === revision),
+            ),
+        });
+      }
+      res.json(result);
+    }),
+  );
   for (const resource of ['outcomes', 'proposals', 'calls']) {
     router.get(
       base + '/' + resource,
@@ -75,6 +282,7 @@ export function mountImprovements({
         if (err instanceof PipelineError) throw err;
         if (err.status === 400 && Array.isArray(err.errors))
           throw new PipelineError(err.message, 400, err.errors);
+        if (err.status === 403) throw new PipelineError('Use the owner browser for this decision.', 403);
         if ([404, 409, 503].includes(err.status)) throw new PipelineError(err.message, err.status);
         throw err;
       }
@@ -116,6 +324,7 @@ export function mountImprovements({
     endpoint((req) => {
       if (!req.body || Array.isArray(req.body) || Object.keys(req.body).length)
         throw fieldError('body', 'Send an empty object');
+      if (!ownerBrowser(req)) throw new PipelineError('Use the owner browser to evaluate a reviewer.', 403);
       return service.evaluate(req.params.id);
     }),
   );
@@ -135,7 +344,7 @@ export function mountImprovements({
           : body.reason !== undefined
       )
         throw fieldError('reason', 'A dismissal requires a reason of 1 to 1500 characters');
-      return service.decide(req.params.id, body);
+      return service.decide(req.params.id, body, ownerBrowser(req));
     }),
   );
 }

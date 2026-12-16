@@ -1,0 +1,103 @@
+import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { parseTestProofs } from './test-proof.js';
+import { parseSuiteLines } from './run-progress.js';
+import { repairFindings } from './repair-evidence.js';
+import { decideClosure } from './closure-decision.js';
+
+export function isDelivery(run) {
+  return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
+}
+
+function noteProblem(run, testIndex, noteStore, events, manifest) {
+  const attempt = run.steps[testIndex].attempt;
+  const content = noteStore.lastContent(run.id, testIndex);
+  if (!content) return 'Missing verification note.';
+  const verdicts = content.split(/\r?\n/).map(line => line.trim()).filter(line => /^VERDICT\b/.test(line));
+  if (verdicts.length && (verdicts.length !== 1 || verdicts[0] !== 'VERDICT ' + attempt + ' PASS'))
+    return 'Resolve the latest negative or ambiguous verification verdict.';
+  try {
+    const repairs = repairFindings(content,attempt);
+    if (repairs.length) return 'Resolve outstanding repairs: ' + repairs.map(line=>line.split(' | ')[0]).join(', ');
+    const suites = parseSuiteLines(content);
+    if (suites.some(suite => suite.exitCode !== 0)) return 'Resolve the failing suite in the verification note.';
+    if (run.definition.steps[testIndex].suiteCapability) {
+      for (const repo of manifest.repositories) {
+        const changed = repo.inheritedUncommitted || repo.headCommit !== repo.baseCommit;
+        if (changed && !suites.some(suite => suite.repository === repo.repository))
+          return 'Missing final suite for ' + repo.repository;
+      }
+    }
+    for (const proof of parseTestProofs(content)) {
+      const latest = events.findLast(e => e.kind === 'check' && e.body.checkId === proof.checkId);
+      if (latest?.body.attempt !== attempt || latest.body.stepIndex !== testIndex || !isDeepStrictEqual(latest.body.proof,proof))
+        return 'Verification note differs from recorded proof for ' + proof.checkId;
+    }
+  } catch {
+    return 'Record valid structured verification evidence for this attempt.';
+  }
+  return null;
+}
+
+// The preflight snapshot predates the final commit. Keep a bounded set of
+// positive overlap witnesses from the verified delivery without exposing paths.
+function ancestryFor(manifest) {
+  const ancestry=[];
+  let remaining=384;
+  function hash(value){
+    if(typeof value!=='string' || !value.trim()) throw new TypeError('Invalid closure repository or file');
+    return createHash('sha256').update(value).digest('hex');
+  }
+  for(const repo of manifest.repositories){
+    if(!remaining || ancestry.length===32) break;
+    if(!repo.complete || repo.inheritedUncommitted!==false || !repo.committedFiles.length) continue;
+    const files=repo.committedFiles.slice(0,remaining).map(file=>hash(file.path));
+    ancestry.push({repository:hash(repo.repository),headCommit:repo.headCommit,baseCommit:repo.baseCommit,files});
+    remaining-=files.length;
+  }
+  return ancestry;
+}
+
+// Take the history after the filesystem reads, so negative results arriving during
+// inspection are included. Never reuse an old transition verdict as evidence.
+export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage }) {
+  const stepIndex = run.currentStepIndex;
+  const attempt = run.steps[stepIndex].attempt;
+  const steps = run.definition.steps;
+  const testIndex = steps.findLastIndex(step => step.testCapability === 'test-v1');
+  const reviewIndex = steps.findLastIndex(step => step.reviewCapability);
+  const plan = await readPlan(run);
+  const tasksComplete = plan.status === 'phased'
+    ? plan.phases.every(phase => phase.done === phase.total)
+    : !plan.required && ['no_phases','absent'].includes(plan.status);
+  const manifest = await buildManifest(run);
+  const candidateDigest = manifest.complete && manifest.repositories.every(repo => repo.baseCommit)
+    ? manifest.manifestDigest : null;
+  const { snapshots, events, corruptRecords } = store.readRunHistory(run.id);
+  const snapshot = snapshots.at(-1);
+  if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
+  const decision = decideClosure({snapshot, events, candidateDigest, testIndex,
+    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete});
+  const problem = noteProblem(run,testIndex,noteStore,events,manifest);
+  if (problem) {
+    decision.status = 'blocked';
+    decision.route ??= 'test';
+    decision.reasons.push(problem);
+  }
+  if (stage === 'limit') {
+    decision.status = 'blocked';
+    decision.reasons.push('Round limit reached with work still open.');
+  }
+  const body = {version:1,stepIndex,attempt,stage,candidateDigest,...decision};
+  if(stage==='completion' && decision.status!=='blocked'){
+    const ancestry=ancestryFor(manifest);
+    if(ancestry.length) Object.assign(body,{version:2,ancestry});
+  }
+  const previous = events.findLast(e => e.kind === 'closure');
+  const repeated = previous?.body.status === 'blocked' && previous.body.candidateDigest === candidateDigest &&
+    previous.snapshotId === snapshot.id && previous.body.route === body.route &&
+    JSON.stringify(previous.body.reasons) === JSON.stringify(body.reasons);
+  const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
+  store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
+  return { ...decision, repeated, testIndex, reviewIndex };
+}

@@ -9,7 +9,7 @@ import {
   text,
 } from './engine.mjs';
 
-export const TEAM_POLICY_VERSION = 1;
+export const TEAM_POLICY_VERSION = 2;
 export const TEAM_TRIAL_SIZE = 3;
 const statuses = new Set([
   'pending',
@@ -26,7 +26,20 @@ const terminal = new Set(['interrupted', 'stopped', 'error', 'complete']);
 const duration = (value) => value === null || count(value);
 const uniqueRefs = (refs) => Array.isArray(refs) && refs.every(text) && new Set(refs).size === refs.length;
 
-export function deliveryVerdict(criteria, evidenceRefs) {
+// The archived request may identify a document without supplying its requirements.
+export function isActualCriterion(value) {
+  if (!text(value)) return false;
+  const body = value.trim().replace(/^`(.*)`$/, '$1');
+  if (/^(?:verify the remaining acceptance criteria|remaining coverage|coverage warning|unverified remaining|synthetic coverage|no requirements found)\b/i.test(body)) return false;
+  if (/^(?:#{1,6}\s|[-*]?\s*\[[ x]\]|(?:it|test)\s*\()|\?$/i.test(body)) return false;
+  const file = body.replaceAll('\\', '/').replace(/^[a-z]:\//i, '/').replace(/:\d+(?::\d+)?$/, '');
+  if (/^(?:readme|docs\/.*\.(?:md|txt)|(?:spec|plan|todo) .+\.md)$/i.test(file)) return false;
+  if (/^(?:[\w./-]+\.[a-z][\w-]{0,9}|[\w.-]+\/[\w./-]+)$/i.test(file)) return false;
+  return true;
+}
+
+function assess(criteria, evidenceRefs, coverageComplete, version) {
+  requireField(typeof coverageComplete === 'boolean', 'coverageComplete');
   requireField(uniqueRefs(evidenceRefs), 'evidenceRefs');
   requireField(Array.isArray(criteria), 'criteria');
   const allowed = new Set(evidenceRefs);
@@ -45,11 +58,20 @@ export function deliveryVerdict(criteria, evidenceRefs) {
       'criterion evidence missing ' + item.id,
     );
   }
-  if (criteria.some((item) => item.verdict === 'missed')) return 'missed';
-  return criteria.length && criteria.every((item) => item.verdict === 'met') ? 'met' : 'unverified';
+  const actual = version === 1 ? criteria : criteria.filter(item => isActualCriterion(item.text));
+  const complete = actual.length > 0 && (version === 1 || (coverageComplete &&
+    !criteria.some(item => item.id === 'coverage' && !isActualCriterion(item.text))));
+  const verdict = actual.some(item => item.verdict === 'missed') ? 'missed'
+    : complete && actual.every(item => item.verdict === 'met') ? 'met' : 'unverified';
+  return { criteria: actual, coverageComplete: complete, verdict };
 }
 
-function prepare(row) {
+export function deliveryVerdict(criteria, evidenceRefs, coverageComplete = true, version = TEAM_POLICY_VERSION) {
+  requireField(version === 1 || version === TEAM_POLICY_VERSION, 'delivery.policyVersion');
+  return assess(criteria, evidenceRefs, coverageComplete, version).verdict;
+}
+
+function prepare(row, version = TEAM_POLICY_VERSION) {
   const path = 'observation ' + row.id + ' ';
   requireField(statuses.has(row.status), path + 'status');
   requireField(typeof row.mixed === 'boolean', path + 'mixed');
@@ -60,7 +82,8 @@ function prepare(row) {
     requireField(object(step) && typeof step.role === 'string', path + 'steps[' + index + '].role');
     requireField(duration(step.activeMs), path + 'steps[' + index + '].activeMs');
   });
-  return { ...row, verdict: deliveryVerdict(row.criteria, row.evidenceRefs) };
+  const coverage = Object.hasOwn(row, 'coverageComplete') ? row.coverageComplete : true;
+  return { ...row, ...assess(row.criteria, row.evidenceRefs, coverage, version) };
 }
 
 const delivered = (row) => !row.mixed && row.status === 'complete';
@@ -117,13 +140,27 @@ function roleTimings(rows) {
     .sort((a, b) => (b.activeMs ?? -1) - (a.activeMs ?? -1) || a.role.localeCompare(b.role));
 }
 
-export function scoreTeam(observations) {
-  const rows = observationsFor(teamPolicy, observations);
+function requirementCounts(deliveries) {
+  const counts = { total: 0, met: 0, missed: 0, unverified: 0, completeDeliveries: 0 };
+  for (const row of deliveries) {
+    if (row.coverageComplete) counts.completeDeliveries++;
+    for (const criterion of row.criteria) {
+      counts.total++;
+      counts[criterion.verdict]++;
+    }
+  }
+  return counts;
+}
+
+export function scoreTeam(observations, policyVersion = TEAM_POLICY_VERSION) {
+  requireField(policyVersion === TEAM_POLICY_VERSION || policyVersion === 1, 'trial.policyVersion');
+  const rows = observationsFor({ prepare: row => prepare(row, policyVersion) }, observations);
   const metrics = teamPolicy.registry.score(rows);
   const assigned = rows.filter((row) => !row.mixed);
   const deliveries = assigned.filter(delivered);
   return {
-    policyVersion: TEAM_POLICY_VERSION,
+    policyVersion,
+    ...(policyVersion === 1 ? {} : { requirements: requirementCounts(deliveries) }),
     total: rows.length,
     mixed: rows.length - assigned.length,
     delivered: deliveries.length,
@@ -163,10 +200,9 @@ function trialVerdict(before, after, goal) {
 }
 
 export function compareTeamTrial(before, after, goal = 'speed', policyVersion = TEAM_POLICY_VERSION) {
-  requireField(policyVersion === TEAM_POLICY_VERSION, 'trial.policyVersion');
   requireField(['accuracy', 'speed'].includes(goal), 'trial.goal');
-  const baseline = scoreTeam(before);
-  const trial = scoreTeam(after);
+  const baseline = scoreTeam(before, policyVersion);
+  const trial = scoreTeam(after, policyVersion);
   requireField(!baseline.runIds.some((id) => trial.runIds.includes(id)), 'overlapping trial observation ids');
   return {
     policyVersion,

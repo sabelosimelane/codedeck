@@ -1,0 +1,856 @@
+// CodeDeck SQLite schema, 2026-12-16
+// Baseline from SQLite metadata. Excludes the internal sqlite_sequence table.
+// Only declared foreign keys are drawn. Application-level identifiers can outlive their targets.
+// SQLite partial indexes are quoted as SQL comments to preserve their exact scope.
+// The final section describes proposed additions. This document performs no migrations.
+
+// -- Workspace and terminals --
+
+Table configs {
+  key text [pk]
+  value text [not null]
+}
+
+Table session_attention {
+  session_id text [pk]
+  status text [not null]
+  finished integer [not null]
+  muted integer [not null]
+  activity_at integer [not null]
+}
+
+Table session_naming_settings {
+  id integer [pk]
+  value text [not null]
+
+  checks {
+    `id=1`
+  }
+}
+
+Table terminal_session_hosts {
+  session_id text [pk]
+  project text [not null]
+  host text [not null]
+  repository text
+  created_at text [not null]
+}
+
+Table terminal_session_worktree {
+  session_id text [pk]
+  project text [not null]
+  worktree_path text [not null]
+  created_at text [not null]
+}
+
+Table terminal_titles {
+  session_id text [pk]
+  value text [not null]
+}
+
+Table terminal_waiting {
+  session_id text [pk]
+  waiting_at text [not null]
+}
+
+// -- Mobile companion --
+
+Table mobile_instance {
+  singleton integer [pk]
+  instance_id text [not null]
+
+  checks {
+    `singleton=1`
+  }
+}
+
+Table mobile_devices {
+  installation_id text [pk]
+  token text
+  notifications_enabled integer [not null]
+  permission text [not null]
+  updated_at text [not null]
+}
+
+Table mobile_incarnations {
+  session_id text [pk]
+  incarnation_id text [not null]
+  active integer [not null]
+}
+
+Table mobile_attention_observations {
+  id text [pk]
+  value text [not null]
+}
+
+Table mobile_attention_events {
+  id text [pk]
+  value text [not null]
+}
+
+Table mobile_attention_deliveries {
+  id text [pk]
+  value text [not null]
+}
+
+// -- Assistant --
+
+Table assistant_settings {
+  id integer [pk]
+  value text [not null]
+
+  checks {
+    `id=1`
+  }
+}
+
+Table assistant_settings_migrations {
+  name text [pk]
+}
+
+Table assistant_conversations {
+  id text [pk]
+  project text [not null]
+  state text [not null]
+  created_at text [not null]
+  ended_at text
+  acp_agent_id text
+  acp_session_id text
+
+  checks {
+    `state IN ('current','ended')`
+  }
+
+  // CREATE UNIQUE INDEX assistant_one_current ON assistant_conversations(project) WHERE state='current'
+}
+
+Table assistant_messages {
+  id integer [pk, increment]
+  conversation_id text [not null]
+  role text [not null]
+  content text [not null]
+  tool_name text
+  proposal_id text
+  created_at text [not null]
+
+  checks {
+    `role IN ('owner','agent','tool','notice')`
+  }
+}
+
+Table assistant_proposals {
+  id text [pk]
+  conversation_id text [not null]
+  project text [not null]
+  kind text [not null]
+  payload text [not null]
+  summary text [not null]
+  reason text [not null]
+  state text [not null]
+  result text
+  created_at text [not null]
+  decided_at text
+  finished_at text
+
+  checks {
+    `kind IN ('commit','commit_main','push_main','merge','pull_request','close','new_task','start_run','stop_run','resume_run','continue_run','answer_run','change_team')`
+    `state IN ('pending','approved','declined','done','failed','expired')`
+  }
+
+  indexes {
+    (conversation_id, created_at) [name: 'assistant_proposals_conversation_idx']
+    (project, created_at) [name: 'assistant_proposals_project_idx']
+  }
+}
+
+// -- Tasks --
+
+Table tasks {
+  id text [pk]
+  project text [not null]
+  title text [not null]
+  worktree_path text [not null]
+  branch text [not null]
+  base_branch text
+  base_commit text [not null]
+  state text [not null]
+  pr_url text
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+  finished_at text
+  title_source text [not null, default: 'owner']
+  task_folder text
+  host text [not null, default: 'local']
+}
+
+Table task_worktrees {
+  id text [pk]
+  task_id text [not null]
+  is_first integer [not null]
+  repository text [not null]
+  repository_path text
+  worktree_path text [not null]
+  branch text [not null]
+  base_branch text
+  base_commit text [not null]
+  state text [not null]
+  pr_url text
+  created_at text [not null]
+  updated_at text [not null]
+  finished_at text
+  merged_commit text
+
+  indexes {
+    (task_id, repository) [unique, name: 'task_worktrees_repository']
+    task_id [name: 'task_worktrees_task']
+  }
+
+  // CREATE UNIQUE INDEX task_worktrees_first ON task_worktrees (task_id) WHERE is_first = 1
+  // CREATE UNIQUE INDEX task_worktrees_open_path ON task_worktrees (worktree_path) WHERE state IN ('active', 'pr_open')
+}
+
+// -- Workflow definitions --
+
+Table pipeline_settings {
+  id integer [pk]
+  setup_agent_id text
+  revision integer [not null]
+  default_base_branch text
+  agent_ready_seconds integer [not null, default: 120]
+  reset_settle_seconds integer [not null, default: 15]
+  final_signal_idle_seconds integer [not null, default: 24]
+  lost_prompt_seconds integer [not null, default: 30]
+  stall_warning_minutes integer [not null, default: 15]
+  setup_effort text
+
+  checks {
+    `id = 1`
+  }
+}
+
+Table pipeline_agents {
+  id text [pk]
+  name text [not null]
+  launch_command text [not null]
+  reset_command text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_agents_name_ci']
+  }
+}
+
+Table pipeline_roles {
+  id text [pk]
+  name text [not null]
+  body text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_roles_name_ci']
+  }
+}
+
+Table pipeline_role_seed {
+  id integer [pk]
+  seeded_at text [not null]
+  version integer [not null, default: 1]
+
+  checks {
+    `id = 1`
+    `version >= 1`
+  }
+}
+
+Table pipeline_step_presets {
+  id text [pk]
+  name text [not null]
+  body text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_step_presets_name_ci']
+  }
+}
+
+Table pipeline_teams {
+  id text [pk]
+  name text [not null]
+  body text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_teams_name_ci']
+  }
+}
+
+Table pipeline_workflow_templates {
+  id text [pk]
+  name text [not null]
+  body text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_workflow_templates_name_ci']
+  }
+}
+
+Table pipeline_workflow_seed {
+  id integer [pk]
+  seeded_at text [not null]
+
+  checks {
+    `id = 1`
+  }
+}
+
+Table pipeline_builtin_dismissals {
+  template_id text [pk]
+  dismissed_at text [not null]
+}
+
+Table pipeline_workflow_source_link {
+  id integer [pk]
+  linked_at text [not null]
+
+  checks {
+    `id = 1`
+  }
+}
+
+Table pipeline_workflows {
+  id text [pk]
+  name text [not null]
+  nodes text [not null]
+  revision integer [not null]
+  created_at text [not null]
+  updated_at text [not null]
+  agents_decide integer [not null, default: 0]
+  progress_file text
+  kind text [not null, default: 'other']
+  description text [not null, default: '']
+  source_kind text [not null, default: 'local']
+  source_id text
+  source_version integer
+  source_base text
+  source_updated_at text
+
+  indexes {
+    `lower(name)` [unique, name: 'pipeline_workflows_name_ci']
+  }
+
+  // CREATE UNIQUE INDEX pipeline_workflows_source ON pipeline_workflows (source_kind, source_id) WHERE source_kind <> 'local'
+}
+
+// -- Run history --
+
+Table pipeline_run_requests {
+  request_id text [pk]
+  params text [not null]
+  task_id text
+  created_at text [not null]
+  run_id text
+  provisioning_state text [not null, default: 'reserved']
+  placement text
+}
+
+Table pipeline_runs {
+  id text [pk]
+  request_id text [not null, unique]
+  workflow_id text [not null]
+  project text [not null]
+  input text [not null]
+  status text [not null]
+  stop_reason text
+  current_step_index integer [not null]
+  error text
+  definition text [not null]
+  steps text [not null]
+  home_path text [not null]
+  worktree_path text [not null]
+  worktree_branch text [not null]
+  base_commit text
+  worktree_state text [not null]
+  worktree_detail text
+  created_at text [not null]
+  updated_at text [not null]
+  finished_at text
+  input_request text
+  task_id text
+  attachments text [not null, default: '[]']
+  workflow_state text
+  host text [not null, default: 'local']
+  purpose text [not null, default: 'work']
+}
+
+Table pipeline_run_audit {
+  id integer [pk]
+  runId text [not null]
+  stepIndex integer [not null]
+  attempt integer [not null]
+  pass integer [not null]
+  host text [not null]
+  worktreePath text [not null]
+  sessionId text
+  agentName text [not null]
+  model text
+  effort text
+  kind text [not null]
+  detail text
+  createdAt text [not null]
+
+  indexes {
+    (runId, stepIndex, id) [name: 'pipeline_audit_run']
+  }
+}
+
+Table pipeline_run_answers {
+  id integer [pk, increment]
+  run_id text [not null]
+  step_index integer [not null]
+  step_name text [not null]
+  pass integer [not null]
+  questions text
+  answer text [not null]
+  created_at text [not null]
+
+  indexes {
+    (run_id, id) [name: 'pipeline_run_answers_run']
+  }
+}
+
+Table pipeline_run_decisions {
+  id integer [pk, increment]
+  run_id text [not null]
+  step_index integer [not null]
+  step_name text [not null]
+  pass integer [not null]
+  questions text [not null]
+  truncated integer [not null]
+  answer text [not null]
+  created_at text [not null]
+
+  indexes {
+    (run_id, id) [name: 'pipeline_run_decisions_run']
+  }
+}
+
+Table pipeline_run_notes {
+  id integer [pk, increment]
+  run_id text [not null]
+  step_index integer [not null]
+  step_name text [not null]
+  attempt integer [not null]
+  pass integer [not null]
+  status text [not null]
+  summary text
+  content text
+  created_at text [not null]
+
+  indexes {
+    (run_id, id) [name: 'pipeline_run_notes_run']
+  }
+}
+
+Table pipeline_run_reviews {
+  id integer [pk, increment]
+  run_id text [not null]
+  step_index integer [not null]
+  step_name text [not null]
+  attempt integer [not null]
+  verdict text [not null]
+  comment text
+  created_at text [not null]
+
+  checks {
+    `verdict IN ('approved', 'sent_back')`
+  }
+
+  indexes {
+    (run_id, id) [name: 'pipeline_run_reviews_run']
+  }
+}
+
+// -- Team observations and trials --
+
+Table team_trials {
+  id text [pk]
+  fingerprint text [not null, unique]
+  at text [not null]
+  version integer [not null]
+  state text [not null]
+  draft text [not null]
+  adoption text
+
+  checks {
+    `json_valid(draft)`
+    `json_valid(adoption)`
+  }
+}
+
+Table team_trial_assignments {
+  run_id text [pk]
+  trial_id text [not null]
+  slot integer [not null]
+
+  checks {
+    `slot BETWEEN 1 AND 5`
+  }
+
+  indexes {
+    (trial_id, slot) [unique]
+  }
+}
+
+Table team_run_attribution {
+  run_id text [pk]
+  team_id text
+  team_name text
+  team_revision integer
+  mixed integer [not null]
+  trial_id text
+  workload text [not null]
+  configuration text [not null]
+
+  checks {
+    `mixed IN (0,1)`
+    `json_valid(configuration)`
+  }
+}
+
+Table team_run_attempts {
+  run_id text [not null]
+  step_index integer [not null]
+  attempt integer [not null]
+  assignment text [not null]
+
+  checks {
+    `json_valid(assignment)`
+  }
+
+  indexes {
+    (run_id, step_index, attempt) [pk]
+  }
+}
+
+Table team_assessment_jobs {
+  run text [pk]
+  signature text [not null]
+  token text [not null]
+  next_at text [not null]
+  attempts integer [not null]
+}
+
+Table team_assessment_progress {
+  rubric_revision integer [not null, default: 1]
+  run text [not null]
+  signature text [not null]
+  revision integer [not null]
+  manifest text [not null]
+  total integer [not null]
+  completed integer [not null]
+  status text [not null]
+  reason text [not null]
+
+  indexes {
+    (run, signature, revision) [pk]
+  }
+}
+
+Table team_assessment_chunks {
+  run text [not null]
+  signature text [not null]
+  revision integer [not null]
+  ordinal integer [not null]
+  chunk_id text [not null]
+  response text [not null]
+
+  indexes {
+    (run, signature, revision, ordinal) [pk]
+  }
+}
+
+Table team_delivery_reviews {
+  run text [not null]
+  signature text [not null]
+  revision integer [not null]
+  author text [not null]
+  at text [not null]
+  sources text [not null]
+  criteria text [not null]
+  delivery text
+  source_ids text
+  policy_version integer [not null, default: 1]
+  assessment_reason text [not null, default: 'Historical assessment without source coverage']
+  coverage_complete integer [not null, default: 0]
+
+  indexes {
+    (run, revision) [pk]
+    (run, delivery, revision) [name: 'team_delivery_latest']
+  }
+}
+
+// -- Role evaluations --
+
+Table eval_cases {
+  id text [pk]
+  name text [not null]
+  role text [not null]
+  kind text [not null]
+  project text [not null]
+  repository text [not null]
+  state text [not null]
+  revision integer [not null]
+  manifest text [not null]
+  validation text
+  created_at text [not null]
+  updated_at text [not null]
+
+  indexes {
+    (`role COLLATE NOCASE`, `name COLLATE NOCASE`) [unique, name: 'eval_cases_role_name']
+  }
+}
+
+Table eval_batches {
+  id text [pk]
+  role text [not null]
+  agent_id text [not null]
+  agent_revision integer [not null]
+  profile text [not null]
+  cases text [not null]
+  runs_per_case integer [not null]
+  state text [not null]
+  created_at text [not null]
+  finished_at text
+}
+
+Table eval_runs {
+  id text [pk]
+  batch_id text [not null]
+  case_id text [not null]
+  case_revision integer [not null]
+  ordinal integer [not null]
+  retry_of text
+  state text [not null]
+  reason text
+  pipeline_run_id text
+  active_ms integer
+  results text
+  started_at text
+  finished_at text
+
+  indexes {
+    batch_id [name: 'eval_runs_batch']
+    case_id [name: 'eval_runs_case']
+  }
+}
+
+// -- Workflow improvement --
+
+Table improvement_clock {
+  seq integer [pk]
+  run_id text [not null]
+  step integer [not null]
+  status text [not null]
+  at text [not null]
+  first integer [not null]
+  attempt integer
+
+  indexes {
+    (run_id, seq) [name: 'improvement_clock_run']
+  }
+
+  Note: 'Triggers improvement_run_created and improvement_run_changed log run creation, status and step changes, and changes to the running attempt.'
+}
+
+Table improvement_model {
+  id integer [pk]
+  revision integer [not null]
+  value text [not null]
+
+  checks {
+    `id=1`
+  }
+}
+
+Table improvement_outcomes {
+  id text [pk]
+  at text [not null]
+  value text [not null]
+
+  checks {
+    `json_valid(value)`
+  }
+
+  indexes {
+    at [name: 'improvement_outcomes_at']
+  }
+}
+
+Table improvement_benchmarks {
+  id text [pk, not null]
+  proposal text [not null]
+  body text [not null]
+  checksum text [not null]
+}
+
+Ref: improvement_benchmarks.proposal > improvement_proposals.id [delete: cascade]
+
+Table improvement_rubrics {
+  revision integer [pk]
+  instruction text [not null]
+  delivery text
+}
+
+Table improvement_jobs {
+  id text [pk]
+  workflow text [not null]
+  revision integer [not null]
+  members text [not null]
+  status text [not null]
+  attempts integer [not null, default: 0]
+  next_at text [not null]
+  token text
+  reviewer_revision integer [not null]
+
+  checks {
+    `status IN ('queued','working','done','failed')`
+  }
+}
+
+Table improvement_calls {
+  id text [pk]
+  workflow text [not null]
+  revision integer [not null]
+  at text [not null]
+  model text [not null]
+  status text [not null]
+  cost real
+  lane text [not null, default: 'workflow']
+
+  checks {
+    `cost>=0`
+  }
+}
+
+Table improvement_seen {
+  run text [pk]
+  signature text [not null]
+}
+
+Table improvement_findings {
+  run text [pk]
+  signature text [not null]
+  label text [not null]
+  quote text [not null]
+}
+
+Table improvement_proposals {
+  id text [pk]
+  workflow text [not null]
+  revision integer [not null]
+  draft text [not null]
+  baseline text [not null]
+  created text [not null]
+  status text [not null, default: 'pending']
+  reason text
+  effective_at text
+  effective_revision integer
+  reviewer_revision integer [not null]
+  evaluation text
+}
+
+Table improvement_holdouts {
+  run text [pk]
+  label text [not null]
+  packet text [not null]
+}
+
+// -- Declared foreign keys --
+
+Ref: assistant_messages.conversation_id > assistant_conversations.id [delete: no action]
+Ref: assistant_proposals.conversation_id > assistant_conversations.id [delete: no action]
+Ref: team_trial_assignments.trial_id > team_trials.id [delete: no action]
+Ref: team_run_attribution.run_id > pipeline_runs.id [delete: cascade]
+Ref: team_run_attempts.run_id > pipeline_runs.id [delete: cascade]
+Ref: eval_runs.batch_id > eval_batches.id [delete: cascade]
+
+// -- Proposed workflow evidence --
+// The server enforces run ownership, event ordering and the validity of every JSON field.
+// Use redacted excerpts and references. Never copy credentials or full raw run logs.
+
+Table quality_snapshots {
+  id text [pk, not null]
+  run_id text [not null]
+  ordinal integer [not null]
+  digest text [not null]
+  body text [not null]
+  created_at text [not null]
+
+  indexes {
+    (run_id, ordinal) [unique]
+  }
+
+  Note: 'Proposed. Immutable, versioned requirements for a run.'
+}
+
+Table quality_events {
+  id text [pk, not null]
+  run_id text [not null]
+  snapshot_id text [not null]
+  seq integer [not null]
+  kind text [not null]
+  actor text [not null]
+  dedupe_key text [not null]
+  body text [not null]
+  created_at text [not null]
+
+  indexes {
+    (run_id, seq) [unique]
+    (run_id, dedupe_key) [unique]
+  }
+
+  Note: 'Proposed. Append-only evidence in run order. Each event references a snapshot of the same run.'
+}
+
+Table quality_links {
+  id text [pk, not null]
+  origin_run text [not null]
+  source_run text [not null]
+  finding_key text [not null]
+  revision integer [not null]
+  status text [not null]
+  body text [not null]
+  created_at text [not null]
+
+  indexes {
+    (origin_run, source_run, finding_key, revision) [unique]
+    source_run [name: "quality_links_source"]
+  }
+
+  Note: 'Revision history of a later finding linked to an originating run.'
+}
+
+Ref: quality_snapshots.run_id > pipeline_runs.id [delete: cascade]
+Ref: quality_events.run_id > pipeline_runs.id [delete: cascade]
+Ref: quality_events.snapshot_id > quality_snapshots.id [delete: cascade]
+Ref: quality_links.origin_run > pipeline_runs.id [delete: cascade]
+Ref: quality_links.source_run > pipeline_runs.id [delete: cascade]
+
+Table improvement_review_state {
+  job text [pk, ref: > improvement_jobs.id]
+  progress text
+  disposition text
+  proposal text
+}

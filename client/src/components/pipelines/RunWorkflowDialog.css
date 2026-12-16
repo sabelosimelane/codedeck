@@ -23,3 +23,14 @@
 .workflow-attachment-list { list-style: none; margin: 0; padding: 0; }
 .workflow-attachment-list li { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
 .workflow-attachment-name { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+
+.run-dependencies {
+  min-width: 0;
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.run-dependencies p { margin: 4px 0; color: var(--text-secondary); }
+.run-dependency-actions { display: flex; flex-wrap: wrap; gap: 6px; }

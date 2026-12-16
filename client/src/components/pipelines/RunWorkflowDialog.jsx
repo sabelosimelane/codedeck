@@ -1,3 +1,4 @@
+import { workflowCapabilities, canMapVerification, missingVerification } from '../../../../shared/workflow-capabilities.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { cleanupRun, getPipelineSettings, listTeams, listAgents, listWorkflows, listWorktrees, planRun, preflightProject } from '../../utils/pipelinesApi';
 import { listProjectRepositories } from '../../utils/projectRepositoriesApi.js';
@@ -9,6 +10,7 @@ import { assignedAgentId, BRANCH_NAME_RULE, composePrompt, isBranchName, isProgr
 import { Button, Dialog, Field, Note, SegmentedControl, Select, TextArea, TextInput } from '../ui/index.jsx';
 import { TASK_TITLE_MAX, TaskRepositories, TaskTitleInput } from '../tasks/NewTaskFields.jsx';
 import WorktreeCandidatePicker from '../tasks/WorktreeCandidatePicker.jsx';
+import DependencyPreview from './DependencyPreview';
 import WorkflowAttachments from './WorkflowAttachments';
 import SyncConflictDialog from '../SyncConflictDialog.jsx';
 import { EffortField } from './definitionForm';
@@ -72,6 +74,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [agents, setAgents] = useState([]);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
+  const [verificationRoles, setVerificationRoles] = useState({});
   const [stepEnabledOverrides, setStepEnabledOverrides] = useState({});
   const [workflowId, setWorkflowId] = useState('');
   const [input, setInput] = useState(initialInput);
@@ -112,6 +115,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const nodes = selectedWorkflow?.nodes ?? [];
   const isStepEnabled = node => (Object.hasOwn(stepEnabledOverrides, node.name) ? stepEnabledOverrides[node.name] : node.enabled !== false);
   const activeNodes = nodes.filter(isStepEnabled);
+  const missingVerificationLoop = missingVerification(nodes,activeNodes);
+  const mapped = Object.fromEntries(Object.entries(verificationRoles).filter(([name]) => activeNodes.some(n => n.name === name)));
+  const capabilities = workflowCapabilities(activeNodes, mapped, nodes);
   const disabledStepNames = nodes.filter(node => !isStepEnabled(node)).map(node => node.name);
   const brokenLoop = activeNodes.find((node, index) => node.repeat.mode === 'loop_back' && loopTargetIndex(activeNodes, index) < 0) ?? null;
   const requiredRoles = requiredWorkflowRoles(activeNodes);
@@ -124,6 +130,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const assignment = {
     ...(team && { teamId: team.id }),
     ...(Object.keys(overrides).length > 0 && { stepOverrides: overrides }),
+    ...(Object.keys(mapped).length > 0 && {verificationRoles:mapped}),
     ...(Object.keys(stepEnabledOverrides).length > 0 && { disabledSteps: disabledStepNames }),
   };
 
@@ -233,8 +240,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     ?? (invalidPath ? 'Enter the part of the Markdown path that replaces {input} in the Progress file.' : null);
   const inputRequired = pathInput || activeNodes.some(node => node.prompt.includes('{input}'));
   const locked = starting || submission !== null;
-  const canStart = !starting && !checkingFiles && (submission !== null
-    || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !brokenLoop && missing.length === 0 && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
+  const draftValid = !starting && !checkingFiles && (submission !== null
+    || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !missingVerificationLoop && !brokenLoop && missing.length === 0 && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
 
   // The todo is looked up for a new task of a workflow that reads a Progress file, in a project with several repositories.
   // A project with one repository asks too: its todo may be only in Main's uncommitted files.
@@ -277,9 +284,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     : entry.input === null ? `${entry.todo} does not fit this workflow's Progress file, ${selectedWorkflow.progressFile}.`
       : `${entry.todo} is not committed in ${entry.repository}.`);
 
-  function draftSubmission({ moveMain = false } = {}) {
-    const requestId = nextRequestId.current ?? newRequestId();
-    nextRequestId.current = undefined;
+  function draftSubmission({ moveMain = false, preview = false } = {}) {
+    const requestId = preview ? previewId : nextRequestId.current ?? newRequestId();
+    if (!preview) nextRequestId.current = undefined;
     return {
       primary: {
         ...assignment,
@@ -297,11 +304,22 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             : { worktreePath: chosenWorktree.path }),
         ...(explicitHost ? { host: explicitHost } : {}),
       },
-      extras: extraRuns.map(entry => ({ ...assignment, requestId: newRequestId(), workflowId, input: entry.input,
+      extras: extraRuns.map(entry => ({ ...assignment, requestId: preview ? previewId : newRequestId(), workflowId, input: entry.input,
         ...(explicitHost ? { host: explicitHost } : {}),
         newTask: { repositories: [entry.repository], ...(typedBase ? { baseBranch: typedBase } : {}) }, startIn: entry.repository })),
     };
   }
+
+  const [previewId] = useState(newRequestId);
+  const [checks,setChecks] = useState({});
+  const [generation,setGeneration] = useState(0);
+  const preview = !submission && draftValid ? draftSubmission({moveMain:!!moveOffer,preview:true}) : null;
+  const keys = preview ? [preview.primary,...preview.extras].map(({files,...intent},i) =>
+    JSON.stringify({...intent,project:projectName,...(i===0 && where===EXISTING_WORKTREE ? {worktreePath:candidate.path} : {})})) : [];
+  const scopeKey = JSON.stringify(keys);
+  useEffect(()=>{setChecks({});},[scopeKey]);
+  const record = React.useCallback((key,result)=>setChecks(previous=>({...previous,[key]:result})),[]);
+  const canStart = draftValid && (submission !== null || keys.every(key=>checks[key]));
 
   const handleStart = async ({ moveMain = false } = {}) => {
     if (!canStart || busy.current) return;
@@ -312,6 +330,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     setMovePrompt(false);
     busy.current = true;
     let attempt = submission ?? draftSubmission({ moveMain });
+    if(!submission) {
+      [attempt.primary,...attempt.extras].forEach((request,index)=>{request.preflight=checks[keys[index]];});
+    }
     setStarting(true);
     setStartFailure(null);
     try {
@@ -348,6 +369,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
           setReservation(failedReservation ? reserved : null);
           const definitive = failure?.status >= 400 && failure.status < 500 && failure.status !== 408 && !failedReservation;
           setSubmission(definitive ? null : attempt);
+          if (definitive) setGeneration(n=>n+1);
           setStartFailure(failureText(failure));
           // The worktree is a task now: a retry or a corrected draft goes to that open task, never makes it again.
           if ((attempt.primary.taskId && adoptedTask?.id === attempt.primary.taskId) || where === EXISTING_WORKTREE) {
@@ -430,7 +452,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
           <Field label="Workflow"
             action={<Button variant="link" onClick={() => { onClose(); openWorkflowBuilder(); }}>Edit workflows…</Button>}
             hint={selectedWorkflow?.description || null}>
-            <Select label="Workflow" value={workflowId} onChange={id => { setWorkflowId(id); setOverrides({}); setStepEnabledOverrides({}); }}>
+            <Select label="Workflow" value={workflowId} onChange={id => { setWorkflowId(id); setOverrides({}); setStepEnabledOverrides({}); setVerificationRoles({}); }}>
               {workflows.map(workflow => (
                 <option key={workflow.id} value={workflow.id}>{workflow.kind && workflow.kind !== 'other' ? `${workflow.name} — ${WORKFLOW_KIND_LABELS[workflow.kind]}` : workflow.name}</option>
               ))}
@@ -456,6 +478,14 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                   : `No team covers all required roles (${requiredRoles.join(', ')}). Update a team in Settings → Workflows, or disable steps you do not need.`}
               </Note>
             )}
+            {capabilities.closureCapability === 'delivery-v1' && capabilities.steps.map((step, index) => {
+              const checks = step.reviewCapability === 'combined' ? 'independent review and adverse tests'
+                : step.reviewCapability ? 'independent review' : step.testCapability ? 'adverse tests'
+                : step.commitCapability ? 'recheck evidence before commit' : null;
+              return checks && <Note key={index}>{activeNodes[index].name} — {checks}{step.suiteCapability && ', suites for all changed repositories'}</Note>;
+            })}
+            {capabilities.closureCapability === 'report-v1' && <Note>Read-only review and report. No product verdict.</Note>}
+            {capabilities.closureCapability === 'planning-v1' && <Note>Documentation only. No product verdict.</Note>}
             <details key={workflowId + (team?.id ?? '')}>
               <summary>Step assignments</summary>
               {nodes.map(node => {
@@ -474,6 +504,17 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                     }} />
                     <span>{enabled ? 'Enabled' : 'Disabled'}</span>
                   </label>}>
+                  {enabled && canMapVerification(node) && <Select label={`${node.name} verification role`}
+                    value={Object.hasOwn(mapped,node.name) ? mapped[node.name] : ''}
+                    onChange={value => setVerificationRoles(previous => {
+                      const next = {...previous, [node.name]:value};
+                      if (!value) delete next[node.name];
+                      return next;
+                    })}>
+                    <option value="">No verification role</option>
+                    <option value="review-v1">Independent review</option>
+                    <option value="commit-v1">Commit</option>
+                  </Select>}
                   <Select label={`${node.name} agent`} disabled={!enabled || !team} value={overrides[node.name]?.agentId ?? ''} onChange={value => {
                     setOverrides(current => {
                       // An effort the newly chosen agent's CLI does not offer is dropped, not carried over.
@@ -495,6 +536,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 </Field>;
               })}
             </details>
+            {missingVerificationLoop && <Note tone="warning">Keep a verification loop enabled for this workflow.</Note>}
             {activeNodes.length === 0 && <Note tone="warning">Keep at least one step enabled for this run.</Note>}
             {brokenLoop && <Note tone="warning">{`${brokenLoop.name} loops back to ${brokenLoop.repeat.to}, which is disabled.`}</Note>}
             {team && missing.length > 0 && <Note tone="warning">Choose an agent for {missing.map(node => node.name).join(', ')}.</Note>}
@@ -577,6 +619,10 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             </Field>
           )}
 
+          {keys.map((key,i)=><div key={JSON.stringify([scopeKey,generation,i])}>
+            {keys.length>1 && <strong>{JSON.parse(key).startIn}</strong>}
+            <DependencyPreview intentKey={key} onResult={record}/>
+          </div>)}
           {reasons.length > 0 && (
             <Note tone="danger" role="alert">
               {reasons.map(reason => <span key={reason.code || reason.message}>{reason.message}</span>)}

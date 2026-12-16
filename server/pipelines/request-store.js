@@ -72,7 +72,7 @@ export function reservedAttachmentIdentities(params) {
  * Ordered attachment identities are included only when the start carries files.
  */
 export function serializeStartParams({
-  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, disabledSteps, attachments,
+  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, disabledSteps, verificationRoles, attachments, reviewHash,
 }) {
   let place = { kind: 'new' };
   if (newTask !== undefined) place = { kind: 'newTask', title: newTask.title === undefined ? null : newTask.title.trim(), repositories: newTask.repositories, baseBranch: newTask.baseBranch };
@@ -80,8 +80,10 @@ export function serializeStartParams({
   else if (worktreePath !== undefined) place = { kind: 'worktree', worktreePath };
   const body = { workflowId, project, input, place, startIn, teamId,
     stepOverrides: stepOverrides && Object.fromEntries(Object.keys(stepOverrides).sort().map(name => [name, stepOverrides[name]])),
+    ...(verificationRoles !== undefined && {verificationRoles:Object.fromEntries(Object.entries(verificationRoles).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))}),
     ...(disabledSteps !== undefined ? { disabledSteps: [...disabledSteps].map(name => name.trim()).sort() } : {}),
   };
+  if (reviewHash !== undefined) body.reviewHash = reviewHash;
   const identities = serializeAttachmentIdentities(attachments);
   if (identities !== undefined) body.attachments = identities;
   return JSON.stringify(body);
@@ -124,7 +126,7 @@ function validateParams(requestId, params) {
 
   const body = { requestId, workflowId, project, input };
   const fields = { 'newTask.title': 'place.title', 'newTask.repositories': 'place.repositories', 'newTask.baseBranch': 'place.baseBranch', taskId: 'place.taskId', worktreePath: 'place.worktreePath' };
-  for (const key of ['startIn', 'teamId', 'stepOverrides', 'disabledSteps']) {
+  for (const key of ['startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'verificationRoles']) {
     if (Object.hasOwn(parsed, key)) body[key] = parsed[key];
   }
   switch (place.kind) {
@@ -156,6 +158,10 @@ function validateParams(requestId, params) {
   const [error] = validateRunStartBody(body, { requireTeam: false });
   if (error) fail(requestId, `params.${fields[error.field] ?? error.field}`, error.message);
   if (Object.hasOwn(parsed, 'attachments')) body.attachments = attachments;
+  if (Object.hasOwn(parsed, 'reviewHash')) {
+    if (typeof parsed.reviewHash !== 'string' || !/^[a-f0-9]{64}$/.test(parsed.reviewHash)) fail(requestId, 'params.reviewHash', 'expected SHA-256');
+    body.reviewHash = parsed.reviewHash;
+  }
   if (serializeStartParams(body) !== params) fail(requestId, 'params', 'must use the canonical start parameters');
   return place.kind;
 }

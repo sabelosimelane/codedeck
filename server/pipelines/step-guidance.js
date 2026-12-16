@@ -96,6 +96,12 @@ export function buildStepGuidance(definition, stepIndex, options) {
   if (options.purpose !== undefined && options.purpose !== 'work' && options.purpose !== 'eval') {
     throw new TypeError('step guidance: purpose must be work or eval');
   }
+  if (options.independentReview !== undefined && (typeof options.independentReview !== 'boolean'
+    || (options.independentReview && !['independent', 'combined'].includes(step.reviewCapability)))) {
+    throw new TypeError('step guidance: independentReview must be true or false, and true only on a step with a review capability');
+  }
+  // The first brief of an independent review withholds earlier notes and the repeat instruction (Spec §5.2).
+  const independent = options.independentReview === true;
   const places = requirePlaces(options.places, options.worktreePath);
   // An eval run works in its throw-away eval repository only: the project's own
   // repositories are never named, so a later commit holding the answer stays out of
@@ -125,8 +131,10 @@ export function buildStepGuidance(definition, stepIndex, options) {
     parts.push(`If a repository that is not part of this ${scope} must change, or the files of the task are in none of these places, use NEEDS_INPUT and say what is missing.`);
   }
   if (step.kind === 'node' && definition.notesDir !== null) {
-    parts.push(`Run notes: read ${definition.notesDir}/README.md before you start, and before your final signal write your note to ${notePath(definition, stepIndex)}.`);
-    if (options.attempt !== undefined && options.attempt > 1 && inLoop) {
+    parts.push(independent
+      ? `Before your final signal write your note to ${notePath(definition, stepIndex)}.`
+      : `Run notes: read ${definition.notesDir}/README.md before you start, and before your final signal write your note to ${notePath(definition, stepIndex)}.`);
+    if (!independent && options.attempt !== undefined && options.attempt > 1 && inLoop) {
       parts.push(`Pass ${options.attempt} of ${step.name} in this loop: read your previous note in ${definition.notesDir} and focus on what changed since that pass instead of re-auditing already-verified work.`);
     }
   }

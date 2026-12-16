@@ -1,8 +1,13 @@
+import { workflowCapabilities, canMapVerification, missingVerification } from '../../shared/workflow-capabilities.mjs';
+import { createLocalReviewCandidate, createLocalManifest } from '../pipelines/review-protocol.js';
 import { attributedAgent, workloadKey } from '../pipelines/team-attribution.js';
 import { mountTeamScoring } from './team-scoring.js';
 import { mountImprovements } from './improvements.js';
 import express from 'express';
-import { randomUUID } from 'node:crypto';
+import { choiceErrors, reviewLaunch, sourceIdentity } from '../pipelines/launch-review.js';
+import { QUALITY_EVENT_KINDS } from '../pipelines/quality-store.js';
+import { findTaskLineageRuns, resolveOriginalBases, summarizeRunQuality } from '../pipelines/quality-service.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFile as defaultExecFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -140,6 +145,22 @@ function rejectUnknownQuery(query, allowed) {
 
 const parseCollectionQuery = (query, spec) => parseQuery(query, spec, fieldError);
 
+function queryFor(req, spec) {
+  const errors = [];
+  for (const [field, value] of Object.entries(req.query)) {
+    try {
+      if (['page', 'size'].includes(field) && (typeof value !== 'string' || !/^\d+$/.test(value)))
+        throw fieldError(field, 'Use a whole number');
+      parseCollectionQuery({ [field]: value }, spec);
+    } catch (error) {
+      if (!(error instanceof PipelineError) || error.status !== 400) throw error;
+      errors.push(...error.errors);
+    }
+  }
+  if (errors.length) throw new PipelineError('One or more fields failed validation.', 400, errors);
+  return parseCollectionQuery(req.query, spec);
+}
+
 function pendingStep() {
   return {
     status: 'pending',
@@ -255,6 +276,7 @@ function buildDefinitionSnapshot({
   team,
   stepOverrides,
   disabledSteps,
+  verificationRoles,
   checkouts,
   withSetup,
 }) {
@@ -303,6 +325,8 @@ function buildDefinitionSnapshot({
     });
   }
 
+  // The review capability each step runs with, pinned in the run's definition (Spec §5.2).
+  const capabilities = workflowCapabilities(activeNodes, verificationRoles, workflow.nodes);
   const nodeSteps = activeNodes.map((node, index) => {
     const id = assignedAgentId(node, team, stepOverrides);
     const agent = id && agentStore.get(id);
@@ -323,6 +347,7 @@ function buildDefinitionSnapshot({
       approval: node.approval,
       prompt,
       repeat: repeatSnapshot(index),
+      ...capabilities.steps[index],
       agent: snapshotNodeAgent(agent, source, team, node.role, agentStore, stepOverrides?.[node.name]),
     };
   });
@@ -364,6 +389,7 @@ function buildDefinitionSnapshot({
     inputMode: runInputMode(workflow.progressFile),
     // Labelled with the team only when the team supplied the agent of at least one step.
     team: team && nodeSteps.some(step => step.agent.assignment?.source === 'team') ? { name: team.name, changed: false } : null,
+    ...(capabilities.closureCapability && { closureCapability: capabilities.closureCapability }),
     steps: [...setupSteps, ...nodeSteps],
   };
 }
@@ -460,9 +486,9 @@ export function createPipelinesRouter(deps) {
   if (!agentStore) throw new Error('pipelines router: agentStore is required');
   // Where a run may work and read, for a run in a place that already exists. Built when first asked for, after the dependencies are checked.
   let readRunPlaces = null;
-  const runPlaces = (run) => {
+  const runPlaces = (run, options) => {
     readRunPlaces ??= createRunPlaces({ taskStore, findProject, execFile, resolveHostTools, resolveHomeRepoPath });
-    return readRunPlaces(run);
+    return readRunPlaces(run, options);
   };
   if (!workflowStore) throw new Error('pipelines router: workflowStore is required');
   if (!settingsStore) throw new Error('pipelines router: settingsStore is required');
@@ -499,7 +525,7 @@ export function createPipelinesRouter(deps) {
     mountTeamScoring({ router, service: deps.teamScoring, route, parseCollectionQuery, fieldError, PipelineError });
   }
   if (deps.improvements) {
-    mountImprovements({ router, service: deps.improvements, route, parseCollectionQuery, fieldError, PipelineError });
+    mountImprovements({ router, queryFor, links: deps.links, service: deps.improvements, teamScoring: deps.teamScoring, route, parseCollectionQuery, fieldError, PipelineError });
   }
 
   // --- Agents ---
@@ -877,6 +903,75 @@ export function createPipelinesRouter(deps) {
   const BUILTIN_SORT = ['name'];
   const BUILTIN_STATUS = ['new', 'linked', 'dismissed'];
 
+  const updatePath = BASE + '/workflows/:id/builtin-update';
+  function builtinPreview(req) {
+    const id = req.params.id;
+    const saved = isUuid(id) && workflowStore.get(id);
+    if (!saved) throw new PipelineError('Workflow not found', 404);
+    const { source, revision } = saved;
+    const template = WORKFLOW_TEMPLATES.find((t) => t.id === source.id);
+    if (source.kind !== 'builtin' || !template || template.version <= source.version)
+      throw new PipelineError('No newer built-in version. Refresh workflows.', 409);
+    // A renamed workflow keeps its display name. Compare every other canonical field.
+    const fields = (value) => ({ ...canonicalDefinition(value), name: saved.name });
+    const installed = fields(saved);
+    const target = fields(builtinTemplateDefinition(template));
+    const conflict = !source.base
+      ? 'No saved baseline. Review your copy manually.'
+      : JSON.stringify(installed) !== JSON.stringify(fields(source.base))
+        ? 'This copy was edited. Review the differences and keep your custom settings.'
+        : null;
+    const changes = [];
+    function compare(field, before, after) {
+      if (before === after) return;
+      if (before && after && typeof before === 'object' && typeof after === 'object') {
+        for (const key of new Set([...Object.keys(before), ...Object.keys(after)]))
+          compare(field ? field + '.' + key : key, before[key], after[key]);
+        return;
+      }
+      const display = (v) => (v === undefined ? '(absent)' : typeof v === 'string' ? v : JSON.stringify(v));
+      changes.push({ field, before: display(before), after: display(after) });
+    }
+    compare('', installed, target);
+    const version = template.version;
+    const digest = createHash('sha256')
+      .update(JSON.stringify([id, revision, source, installed, target, version]))
+      .digest('hex');
+    return { template, preview: { revision, version, digest, conflict, changes } };
+  }
+  router.get(
+    updatePath,
+    route((req, res) => {
+      if (Object.keys(req.query).length) throw fieldError('query', 'No query parameters expected');
+      res.json(builtinPreview(req).preview);
+    }),
+  );
+  router.post(
+    updatePath,
+    route((req, res) => {
+      if (!req.get('Origin') || req.get('Sec-Fetch-Site') !== 'same-origin')
+        throw new PipelineError('Review this update in the owner browser.', 403);
+      const errors = [];
+      if (Object.keys(req.query).length)
+        errors.push({ field: 'query', message: 'No query parameters expected' });
+      if (typeof req.body?.digest !== 'string' || !/^[a-f0-9]{64}$/.test(req.body.digest))
+        errors.push({ field: 'digest', message: 'Supply the reviewed update digest' });
+      if (Object.keys(req.body ?? {}).some((key) => key !== 'digest'))
+        errors.push({ field: 'body', message: 'Unexpected update fields' });
+      if (errors.length) throw fieldErrors(errors);
+      const { template, preview } = builtinPreview(req);
+      if (preview.conflict || req.body.digest !== preview.digest)
+        throw new PipelineError('Workflow changed. Review the update again.', 409);
+      const { updated } = workflowStore.applyBuiltinUpdates({
+        templates: [template],
+        expected: { id: req.params.id, revision: preview.revision },
+      });
+      if (updated.length !== 1)
+        throw new PipelineError('Workflow update could not be applied. Refresh workflows.', 409);
+      res.json({ revision: preview.revision + 1, version: preview.version });
+    }),
+  );
+
   function builtinLinkage() {
     const linkedByTemplate = new Map();
     for (const workflow of workflowStore.list()) {
@@ -1249,7 +1344,7 @@ export function createPipelinesRouter(deps) {
         { reasons: blocking, host: location.host },
       );
     }
-    return { settings, location, tools };
+    return { settings, location, tools, check };
   }
 
   /**
@@ -1484,7 +1579,7 @@ export function createPipelinesRouter(deps) {
    * reservation and made ready, and the batch is published there before the run is recorded with
    * its manifest; no run exists until then.
    */
-  async function provisionRun(body, reservation, publication = null) {
+  async function provisionRun(body, reservation, publication = null, preview = null) {
     // A run works in a new worktree of its own, in a worktree named by path, in an existing
     // task, or in a task created for it. Only a worktree CodeDeck has just created gets Setup.
     const inTask = body.taskId !== undefined;
@@ -1506,6 +1601,14 @@ export function createPipelinesRouter(deps) {
     if (Object.keys(body.stepOverrides ?? {}).some(name => !workflow.nodes.some(node => node.name === name))) {
       throw fieldError('stepOverrides', 'An overridden step no longer exists in this workflow');
     }
+    const enabled = workflow.nodes.filter(node => body.disabledSteps === undefined ? node.enabled !== false
+      : !body.disabledSteps.some(name => name.trim().toLowerCase() === node.name.toLowerCase()));
+    for (const name of Object.keys(body.verificationRoles ?? {})) {
+      if (!enabled.some(node => node.name === name && canMapVerification(node)))
+        throw fieldError('verificationRoles', 'Choose an enabled step without a verification role');
+    }
+    if (missingVerification(workflow.nodes, enabled))
+      throw fieldError('disabledSteps', 'Keep a verification loop enabled for this workflow');
     if ((body.disabledSteps ?? []).some(name => !workflow.nodes.some(node => node.name.toLowerCase() === name.trim().toLowerCase()))) {
       throw fieldError('disabledSteps', 'A disabled step no longer exists in this workflow');
     }
@@ -1522,7 +1625,7 @@ export function createPipelinesRouter(deps) {
 
     const requestedHost = task?.host ?? body.host ?? project.defaultHost;
     // A new worktree is prepared by the Setup step, so only that case needs a setup agent.
-    const { settings, location, tools } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
+    const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
     const runExecFile = tools ? tools.execFile : execFile;
     const runFs = tools ? tools.fs : fs.promises;
@@ -1534,10 +1637,100 @@ export function createPipelinesRouter(deps) {
     const checkouts = [{ repository: ownName, path: location.path }, ...otherRepositories.map(entry => ({ repository: entry.name, path: entry.path }))];
     const several = otherRepositories.length > 0;
 
+    async function inspectLaunch(resolved, originalIdentity) {
+      let roots = [location.path];
+      if (task) {
+        roots = task.worktrees.filter(w => OPEN_TASK.has(w.state))
+          .sort((a,b) => Number(b.repository === body.startIn) - Number(a.repository === body.startIn))
+          .map(w => w.worktreePath);
+      } else if (body.worktreePath) {
+        const repo = checkouts.find(c => c.path === body.worktreePath) ?? checkouts[0];
+        if (!resolved) {
+          const entries = await listWorktrees({projectPath:repo.path,execFile:runExecFile});
+          if (!entries.some(w => w.path === body.worktreePath && !w.missing))
+            throw new PipelineError('Worktree not found for this project',404);
+        }
+        roots = [body.worktreePath];
+      } else if (resolved && taskPlan) {
+        roots = taskPlan.worktrees.map(entry => entry.checkoutPath);
+      } else if (forNewTask) {
+        const selected = new Set([body.startIn, ...(body.newTask.repositories ?? [])].filter(Boolean));
+        if (selected.size) roots = [...selected].map(name => {
+          const checkout = checkouts.find(c => c.repository === name);
+          if (!checkout) throw fieldError('newTask.repositories','Choose a repository in this project');
+          return checkout.path;
+        });
+      }
+      const choices = preview ?? body.preflight ?? {decisions:[], additions:[]};
+      const template = workflow.progressFile;
+      const progressFile = resolved ? resolved.progressFile : template !== null
+        ? (inputFromProgressFilePath(template,body.input) !== null ? body.input : composePrompt(template,body.input))
+        : null;
+      const identity = originalIdentity ?? {
+        workflowId:workflow.id, revision:workflow.revision, project:project.name, host:runHost,
+        teamId: team.id, roots,
+        stepOverrides: body.stepOverrides ?? {},
+        disabledSteps: body.disabledSteps ?? [],
+        ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
+        baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
+        startIn:roots.length > 1 ? body.startIn ?? null : null, moveMain:body.moveMainChanges === true,
+        head:check.head, dirty:check.dirty,
+      };
+      try {
+        if (!originalIdentity) identity.revisions = await Promise.all(roots.map(root =>
+          (deps.sourceIdentity ?? sourceIdentity)(root, runExecFile, runFs)));
+      } catch {
+        throw new PipelineError('Cannot inspect the selected checkout. Refresh the dependency preview.', 503);
+      }
+      let lineage = null;
+      if (task) {
+        const priorRuns = runStore.list()
+          .filter(r => r.taskId === task.id && r.project === project.name)
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+        const currentRepos = task.worktrees.filter(w => OPEN_TASK.has(w.state)).map(w => ({
+          repository: w.repository,
+          baseCommit: w.baseCommit,
+        }));
+        const originalBases = runStore.quality
+          ? resolveOriginalBases(priorRuns, runStore.quality, currentRepos)
+          : Object.fromEntries(currentRepos.map(r => [r.repository, r.baseCommit]));
+        lineage = {
+          taskId: task.id,
+          predecessorRunIds: priorRuns.map(r => r.id),
+          originalBases,
+        };
+      } else if (identity.revisions?.length) {
+        const originalBases = {};
+        roots.forEach((rootPath, idx) => {
+          const checkout = checkouts.find(c => c.path === rootPath);
+          const repoName = checkout?.repository ?? path.basename(rootPath);
+          const head = identity.revisions[idx]?.head;
+          if (repoName && head) originalBases[repoName] = head;
+        });
+        lineage = { taskId: null, predecessorRunIds: [], originalBases };
+      }
+      let result;
+      try {
+        result = await reviewLaunch({input:body.input, progressFile, host:runHost, fs:deps.dependencyFs ?? runFs, roots, choices, identity, lineage});
+      } catch (error) {
+        if (error.status === 400) throw fieldError('preflight',error.message);
+        if ([409,503].includes(error.status)) throw new PipelineError(error.message,error.status);
+        throw error;
+      }
+      if (!preview && (result.pendingCount || (body.preflight && body.preflight.digest !== result.digest))) {
+        throw new PipelineError('Review the current dependencies in Run workflow before starting.',409,undefined,
+          {code:'dependency_review_required',preview:BASE+'/runs/preflight',pendingCount:result.pendingCount});
+      }
+      return result;
+    }
+    if (preview) return inspectLaunch();
+    let inspected;
+
     // Automatic `git pull --ff-only` before starting a workflow run (unless skipped or targeting an existing task).
     // Moving Main's uncommitted changes needs the task cut from the commit they were made on, so nothing is pulled.
     const moveMain = body.moveMainChanges === true;
     if (tools && project.autoSync !== false && !body.skipSync && !moveMain && !inTask) {
+      inspected = await inspectLaunch();
       let targetRepoPaths = [{ repository: ownName, repoPath: location.path }];
       if (forNewTask) {
         const askedRepos = body.newTask.repositories;
@@ -1694,6 +1887,7 @@ export function createPipelinesRouter(deps) {
         team,
         stepOverrides: body.stepOverrides,
         disabledSteps: body.disabledSteps,
+        verificationRoles: body.verificationRoles,
         agentStore,
         settings,
         input: forInput,
@@ -1789,6 +1983,9 @@ export function createPipelinesRouter(deps) {
       }
     }
 
+    const reviewed = await inspectLaunch(definition);
+    if ((inspected && inspected.digest !== reviewed.digest) || workflowStore.get(workflow.id)?.revision !== workflow.revision)
+      throw new PipelineError('Workflow or dependencies changed. Refresh Run workflow.',409);
     // Everything that can refuse the run has been checked. An attached start records where it will
     // publish first, so the place is held against other starts and is found again after a failure.
     if (publication) {
@@ -1834,6 +2031,15 @@ export function createPipelinesRouter(deps) {
       } catch (err) {
         throw new PipelineError(`The task "${task.title}" was made, but Main's uncommitted changes could not be moved into it: ${String(err?.message || err)}. Nothing was removed from Main.`, 409);
       }
+    }
+    if (taskPlan) {
+      // The destination has a new path and may have a new commit. Compare the
+      // documents and decisions against the original source before clearing Main.
+      const destination = await inspectLaunch(definition, reviewed.body.identity);
+      if (destination.digest !== reviewed.digest)
+        throw new PipelineError('The task has different dependency files. Review the new task before starting.', 409);
+    }
+    if (moved) {
       try {
         await clearMainChanges({ repoPath: checkoutPath, snapshot: moved, execFile: runExecFile });
       } catch (err) {
@@ -1906,6 +2112,7 @@ export function createPipelinesRouter(deps) {
     let run;
     try {
       run = runStore.create({
+        qualitySnapshot: {digest:reviewed.digest,body:reviewed.body},
         id: runId,
         requestId: body.requestId,
         workflowId: workflow.id,
@@ -1953,6 +2160,24 @@ export function createPipelinesRouter(deps) {
 
     return { run, status: 201 };
   }
+
+  router.post(`${BASE}/runs/preflight`, route(async (req,res) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw fieldError('body','Expected a launch preview');
+    const {intent,...choices} = req.body;
+    if (typeof intent?.input === 'string') intent.input = normalizeRunInput(intent.input);
+    const errors = [...validateRunStartBody(intent), ...choiceErrors(choices,false)];
+    if (errors.length) throw fieldErrors(errors);
+    const query = queryFor(req,{
+      sortFields:['id'], defaultSort:'id,asc',
+      filters:['critical','available'].map(name => ({name,parse(value) {
+        if (!['true','false'].includes(value)) throw fieldError(name,'Use true or false');
+        return value === 'true';
+      }})),
+    });
+    const {digest,pendingCount,body} = await provisionRun(intent,{taskId:null},null,choices);
+    const visible = body.dependencies.filter(d => Object.entries(query.filters).every(([k,v]) => d[k] === v));
+    res.json({digest,ready:pendingCount === 0,pendingCount,...paginate(visible,query)});
+  }));
 
   router.post(`${BASE}/runs`, route(async (req, res) => {
     let staged = null;
@@ -2021,14 +2246,27 @@ export function createPipelinesRouter(deps) {
   async function startRun(req, staged) {
     const body = req.body;
     if (typeof body?.input === 'string') body.input = normalizeRunInput(body.input);
-    const errors = validateRunStartBody(body);
+    const fields = body && typeof body === 'object' && !Array.isArray(body) ? {...body} : body;
+    const errors = [];
+    if (fields && Object.hasOwn(fields,'preflight')) {
+      errors.push(...choiceErrors(fields.preflight,true));
+      delete fields.preflight;
+    }
+    errors.push(...validateRunStartBody(fields));
     if (errors.length) throw fieldErrors(errors);
 
+    // The private instance authenticates the browser. Programmatic launches cannot
+    // supply owner choices even if a caller knows the digest of a valid preview.
+    if (body.preflight?.decisions.length &&
+        (!req.get?.('Origin') || req.get('Sec-Fetch-Site') !== 'same-origin')) {
+      throw new PipelineError('Use the owner browser to confirm dependency decisions.', 403);
+    }
     const { requestId } = body;
     const attachmentIdentities = staged?.files?.length
       ? staged.files.map(file => ({ name: file.name, sizeBytes: file.sizeBytes, digest: file.digest }))
       : undefined;
-    const params = serializeStartParams({ ...body, attachments: attachmentIdentities });
+    const reviewHash = body.preflight && createHash('sha256').update(JSON.stringify(body.preflight)).digest('hex');
+    const params = serializeStartParams({ ...body, reviewHash, attachments: attachmentIdentities });
     let reservation = requestStore.get(requestId);
     const existing = runStore.getByRequestId(requestId);
     if (!reservation && existing) throw reusedRequest();
@@ -2379,6 +2617,124 @@ export function createPipelinesRouter(deps) {
     });
   }));
 
+  router.get(`${BASE}/runs/:id/quality`, route(async (req, res) => {
+    const unknownParams = Object.keys(req.query ?? {});
+    if (unknownParams.length > 0) {
+      throw fieldErrors(unknownParams.map(field => ({ field, message: 'Unknown query parameter' })));
+    }
+    const run = loadRun(req.params.id);
+    const repositories = [];
+    if (run.host === 'local') {
+      const task = run.taskId ? taskStore.get(run.taskId) : null;
+      const candidates = task
+        ? task.worktrees.filter(w => ['active', 'pr_open'].includes(w.state)).map(w => ({
+            repository: w.repository,
+            worktreePath: w.worktreePath,
+            baseCommit: w.baseCommit,
+            progressFile: w.worktreePath === run.worktreePath ? run.definition.progressFile : null,
+          }))
+        : [{
+            repository: run.project,
+            worktreePath: run.worktreePath,
+            baseCommit: run.baseCommit,
+            progressFile: run.definition.progressFile,
+          }];
+      for (const entry of candidates) {
+        if (entry.worktreePath && fs.existsSync(entry.worktreePath)) {
+          repositories.push(entry);
+        }
+      }
+    }
+    // The engine's own candidate builder: a review is judged stale against the identity it recorded.
+    const reviewCandidate = run.host === 'local' ? async () => {
+      try {
+        return await createLocalReviewCandidate({ listRunPlaces: runPlaces })(run);
+      } catch (error) {
+        console.warn(`[pipeline-quality] run=${run.id} review candidate unavailable: ${error?.message || error}`);
+        return { digest: null, repositories: [] };
+      }
+    } : undefined;
+    const summary = await summarizeRunQuality({
+      run,
+      reviewCandidate,
+      ...(run.definition.closureCapability === 'delivery-v1' && {
+        deliveryManifest: () => createLocalManifest({listRunPlaces:runPlaces,qualityStore:runStore.quality})(run),
+      }),
+      allRuns: runStore.list(),
+      qualityStore: runStore.quality,
+      repositories,
+      execFile: deps.execFile ?? defaultExecFile,
+      fs: deps.dependencyFs,
+    });
+    res.json(summary);
+  }));
+
+  router.get(`${BASE}/runs/:id/quality/records`, route((req, res) => {
+    const run = loadRun(req.params.id);
+    const query = queryFor(req, {
+      sortFields: ['seq', 'createdAt'],
+      defaultSort: 'seq,asc',
+      filters: [
+        {
+          name: 'kind',
+          parse: value => {
+            if (typeof value !== 'string' || !QUALITY_EVENT_KINDS.has(value)) {
+              throw fieldError('kind', `Use one of: ${[...QUALITY_EVENT_KINDS].join(', ')}`);
+            }
+            return value;
+          },
+        },
+        {
+          name: 'checkId',
+          parse: value => {
+            if (typeof value !== 'string' || !value.trim() || value.length > 128) {
+              throw fieldError('checkId', 'Use 1–128 characters');
+            }
+            return value.trim();
+          },
+        },
+        {
+          name: 'status',
+          parse: value => {
+            if (typeof value !== 'string' || !value.trim() || value.length > 64) {
+              throw fieldError('status', 'Use 1–64 characters');
+            }
+            return value.trim();
+          },
+        },
+        {
+          name: 'includeLinked',
+          parse: value => {
+            if (value !== 'true' && value !== 'false') {
+              throw fieldError('includeLinked', 'Use true or false');
+            }
+            return value === 'true';
+          },
+        },
+      ],
+    });
+    const includeLinked = query.filters.includeLinked ?? true;
+    const runIds = includeLinked
+      ? findTaskLineageRuns(run, runStore.list()).map(r => r.id)
+      : [run.id];
+    const result = runStore.quality.queryRecords({
+      runIds,
+      filters: {
+        kind: query.filters.kind,
+        checkId: query.filters.checkId,
+        status: query.filters.status,
+      },
+      page: query.page,
+      size: query.size,
+      sort: `${query.field},${query.direction}`,
+    });
+    res.json({
+      data: result.data,
+      page: result.page,
+      corruptRecords: result.corruptRecords,
+    });
+  }));
+
   router.use(BASE, (_req, _res, next) => next(new PipelineError('Pipelines endpoint not found', 404)));
 
   router.use((error, req, res, next) => {
@@ -2419,6 +2775,7 @@ export function createPipelinesRouter(deps) {
       message,
       timestamp: new Date().toISOString(),
       path: req.originalUrl.split('?')[0],
+      ...(req.path.endsWith('/builtin-update') || req.path === BASE+'/runs' || req.path === BASE+'/runs/preflight' || /^\/api\/pipelines\/runs\/[^/]+\/quality(?:\/records)?$/.test(req.path) || req.path.startsWith(BASE+'/improvements/quality') || req.path.startsWith(BASE+'/improvements/proposals/') ? {instance:req.path} : {}),
       traceId,
       ...(fieldErrorsList ? { errors: fieldErrorsList } : {}),
       ...(error instanceof PipelineError && error.extra ? error.extra : {}),

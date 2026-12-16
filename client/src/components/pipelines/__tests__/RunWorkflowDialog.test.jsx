@@ -43,6 +43,7 @@ function mockApi({ preflight = eligible(), worktrees = [HOME, worktree()], candi
     if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch, timeouts: TIMEOUTS, revision: 1 });
     if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? teams : agentList, page: { hasNextPage: false } }) };
     if (target.includes('/workflows')) return json({ data: workflowList, page: { hasNextPage: false } });
+    if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
     if (target.includes('/preflight')) return json(preflight);
     if (target.includes('/tasks/worktree-candidates')) return json({ data: candidates, page: { currentPage: 0, size: 100, totalElements: candidates.length, totalPages: candidates.length ? 1 : 0, hasNextPage: false } });
     if (target.includes('/worktrees')) return json({ data: worktrees, page: { hasNextPage: false } });
@@ -69,6 +70,7 @@ const where = name => screen.getByRole('radio', { name });
 const chosenPlace = () => screen.getAllByRole('radio').find(radio => radio.getAttribute('aria-checked') === 'true').textContent;
 const taskOptions = () => [...screen.getByRole('combobox', { name: 'Task' }).options].map(option => ({ value: option.value, label: option.textContent, disabled: option.disabled }));
 const startButton = () => screen.getByRole('button', { name: 'Start' });
+const waitForPreview = () => waitFor(() => expect(startButton().disabled).toBe(false));
 const requestedWorktrees = () => global.fetch.mock.calls.some(([url]) => String(url).includes('/worktrees'));
 
 afterEach(() => {
@@ -95,6 +97,7 @@ describe('RunWorkflowDialog', () => {
     fireEvent.click(where('An existing worktree'));
     expect(screen.getByRole('option', { name: /mobile-busy/ }).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/todo.md' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ taskId: TASK.id })));
     expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: 'success', message: expect.stringContaining('Spec work') }));
@@ -115,6 +118,7 @@ describe('RunWorkflowDialog', () => {
     const { onClose } = await renderDialog({ tasks: [], onStart });
     fireEvent.click(where('An existing worktree'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'work' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(where('An open task').getAttribute('aria-checked')).toBe('true'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
@@ -142,10 +146,12 @@ describe('RunWorkflowDialog', () => {
     await renderDialog({ tasks: [], onStart });
     fireEvent.click(where('An existing worktree'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/wrong.md' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(where('An open task').getAttribute('aria-checked')).toBe('true'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/right.md' } });
-    fireEvent.click(screen.getByRole('button', { name: /^(Start|Retry start)$/ }));
+    await waitForPreview();
+    fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(2));
     expect(onStart.mock.calls[1][0]).toMatchObject({ taskId: TASK.id, input: 'docs/right.md' });
     expect(global.fetch.mock.calls.filter(([url, options]) => String(url) === '/api/tasks' && options?.method === 'POST')).toHaveLength(1);
@@ -168,6 +174,7 @@ describe('RunWorkflowDialog', () => {
     fireEvent.drop(screen.getByRole('group', { name: 'Drop workflow attachments' }), { dataTransfer: { files: [empty] } });
     await screen.findByRole('button', { name: 'Remove empty.txt' });
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove reference.txt' })[0]);
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ input: draft, files: [second, empty] })));
   });
@@ -185,7 +192,7 @@ describe('RunWorkflowDialog', () => {
       expect(startButton().disabled).toBe(true);
       fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'todo.md' } });
       expect(screen.getByLabelText('Input').tagName).toBe('INPUT');
-      expect(startButton().disabled).toBe(false);
+      await waitForPreview();
     } finally {
       workflows[1].progressFile = null;
     }
@@ -198,6 +205,7 @@ describe('RunWorkflowDialog', () => {
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'My draft' } });
     fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [new File(['x'], 'ref.txt')] } });
     await screen.findByRole('button', { name: 'Remove ref.txt' });
+    await waitForPreview();
     fireEvent.click(startButton());
     const retry = await screen.findByRole('button', { name: 'Retry start' });
     expect(screen.getByLabelText('Input').disabled).toBe(true);
@@ -225,11 +233,13 @@ describe('RunWorkflowDialog', () => {
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Keep this draft' } });
     fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [file] } });
     await screen.findByRole('button', { name: 'Remove ref.txt' });
+    await waitForPreview();
     fireEvent.click(startButton());
     fireEvent.click(await screen.findByRole('button', { name: 'Close failed start' }));
     await waitFor(() => expect(screen.getByLabelText('Input').disabled).toBe(false));
     expect(screen.getByLabelText('Input').value).toBe('Keep this draft');
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Edited\n\ndraft' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(2));
     expect(onStart.mock.calls[1][0]).toMatchObject({ input: 'Edited\n\ndraft', files: [file] });
@@ -276,10 +286,10 @@ describe('RunWorkflowDialog', () => {
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'ship the feature' } });
     expect(screen.getByLabelText('Task title').value).toBe('');
     expect(screen.getByLabelText('Task title').placeholder).toBe('Named from the work once the run starts, or type a title');
-    expect(startButton().disabled).toBe(false);
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith({
-      workflowId: workflows[0].id, teamId: team.id, input: 'ship the feature', requestId: expect.stringMatching(/^[\w-]{1,128}$/),
+      workflowId: workflows[0].id, teamId: team.id, input: 'ship the feature', preflight: expect.objectContaining({digest:"a".repeat(64)}), requestId: expect.stringMatching(/^[\w-]{1,128}$/),
       newTask: {},
     }));
     expect(onClose).toHaveBeenCalled();
@@ -295,6 +305,7 @@ describe('RunWorkflowDialog', () => {
     expect(screen.getByText(/own copy of the project from develop,/)).toBeTruthy();
     fireEvent.change(field, { target: { value: ' release/2.1 ' } });
     expect(screen.getByText(/own copy of the project from release\/2\.1,/)).toBeTruthy();
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ newTask: { baseBranch: 'release/2.1' } })));
   });
@@ -304,6 +315,7 @@ describe('RunWorkflowDialog', () => {
     const { onStart } = await renderDialog();
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'ship the feature' } });
     expect(screen.getByLabelText('Base branch').placeholder).toBe('main (the branch Main is on)');
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ newTask: {} })));
   });
@@ -331,6 +343,7 @@ describe('RunWorkflowDialog', () => {
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'ship the feature' } });
     fireEvent.change(screen.getByLabelText('Task title'), { target: { value: 'Typed' } });
     fireEvent.change(screen.getByLabelText('Task title'), { target: { value: '   ' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ newTask: {} })));
   });
@@ -343,6 +356,7 @@ describe('RunWorkflowDialog', () => {
     expect(screen.getByLabelText('Task title').maxLength).toBe(80);
     fireEvent.change(screen.getByLabelText('Task title'), { target: { value: '  WhatsApp replies ' } });
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/todos/replies.md' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ input: 'docs/todos/replies.md', newTask: { title: 'WhatsApp replies' } })));
     expect(onStart.mock.calls[0][0]).not.toHaveProperty('worktreePath');
@@ -369,7 +383,7 @@ describe('RunWorkflowDialog', () => {
 
     expect(screen.getByText('Uncommitted changes in Main will not be in the task.')).toBeTruthy();
     expect(screen.getByText(/gets its own copy of the project from main/)).toBeTruthy();
-    expect(startButton().disabled).toBe(false);
+    await waitForPreview();
   });
 
   it('offers a new task, the open tasks of this project by title, and Main', async () => {
@@ -411,10 +425,11 @@ describe('RunWorkflowDialog', () => {
     expect(screen.queryByLabelText('Task title')).toBeNull();
     expect(screen.queryByText(/will not be in the task/)).toBeNull();
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/todos/x.md' } });
+    await waitForPreview();
     fireEvent.click(startButton());
 
     await waitFor(() => expect(onStart).toHaveBeenCalledWith({
-      workflowId: workflows[0].id, teamId: team.id, input: 'docs/todos/x.md', requestId: expect.stringMatching(/^[\w-]{1,128}$/), taskId: TASK.id,
+      workflowId: workflows[0].id, teamId: team.id, input: 'docs/todos/x.md', preflight: expect.objectContaining({digest:"a".repeat(64)}), requestId: expect.stringMatching(/^[\w-]{1,128}$/), taskId: TASK.id,
     }));
   });
 
@@ -425,6 +440,7 @@ describe('RunWorkflowDialog', () => {
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     fireEvent.click(where('Main'));
     expect(screen.getByText('Runs directly in Main, with no copy of its own and no Setup step.')).toBeTruthy();
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ worktreePath: '/git/demo' })));
     expect(onStart.mock.calls[0][0]).not.toHaveProperty('newTask');
@@ -441,7 +457,7 @@ describe('RunWorkflowDialog', () => {
     // Asked for an open task, the owner gets the first one that can take a run.
     fireEvent.click(where('An open task'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
-    expect(startButton().disabled).toBe(false);
+    await waitForPreview();
   });
 
   it('shows the task the owner is looking at, and why it cannot take a run, when no open task can', async () => {
@@ -474,7 +490,7 @@ describe('RunWorkflowDialog', () => {
 
     fireEvent.click(where('An open task'));
     expect(screen.queryByText(SETUP_MISSING.message)).toBeNull();
-    expect(startButton().disabled).toBe(false);
+    await waitForPreview();
   });
 
   it('closes and asks for the workflow builder from Edit workflows', async () => {
@@ -498,7 +514,8 @@ describe('RunWorkflowDialog', () => {
       if (target.endsWith('/pipelines/settings')) return { ok: true, json: async () => ({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) };
       if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? [team] : agents, page: { hasNextPage: false } }) };
       if (target.includes('/workflows')) return { ok: true, json: async () => ({ data: workflows, page: { hasNextPage: false } }) };
-      if (target.includes('/preflight')) return { ok: true, json: async () => eligible() };
+      if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
+    if (target.includes('/preflight')) return { ok: true, json: async () => eligible() };
       return { ok: false, status: 500, json: async () => ({ message: 'Pipelines request failed' }) };
     });
     render(<RunWorkflowDialog projectName="Demo" onClose={() => {}} onStart={vi.fn()} />);
@@ -550,7 +567,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
   const startIn = () => screen.getByRole('combobox', { name: 'Start in' });
   const options = select => [...select.options].map(option => ({ label: option.textContent, disabled: option.disabled }));
   const type = value => fireEvent.change(screen.getByRole('textbox', { name: 'Input' }), { target: { value } });
-  const sent = onStart => { const { requestId, ...rest } = onStart.mock.calls[0][0]; expect(requestId).toEqual(expect.any(String)); return rest; };
+  const sent = onStart => { const { requestId, preflight, ...rest } = onStart.mock.calls[0][0]; expect(requestId).toEqual(expect.any(String)); return rest; };
 
   it('starts an adopted worktree in its repository without including other repositories', async () => {
     const candidate = { path: '/git/worktrees/mobile-spec', name: 'mobile-spec', repository: 'mobile-app', own: false,
@@ -567,6 +584,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     const { onStart } = await renderAcross({ tasks: [] });
     fireEvent.click(where('An existing worktree'));
     type('docs/todo.md');
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalled());
     expect(sent(onStart)).toMatchObject({ taskId: TASK.id, startIn: 'mobile-app' });
@@ -599,6 +617,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     expect(screen.getByRole('checkbox', { name: 'mobile-app' }).checked).toBe(true);
     expect(screen.getByRole('checkbox', { name: 'mobile-app' }).disabled).toBe(true);
     fireEvent.click(screen.getByRole('checkbox', { name: 'demo' }));
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(sent(onStart)).toEqual({ workflowId: workflows[0].id, teamId: team.id, input: 'docs/todos/replies.md', newTask: { repositories: ['mobile-app', 'demo'] }, startIn: 'mobile-app' });
@@ -608,6 +627,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     mockRepositories();
     const { onStart } = await renderAcross();
     fireEvent.change(screen.getByRole('textbox', { name: 'Task title' }), { target: { value: 'Replies' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(sent(onStart)).toEqual({ workflowId: workflows[0].id, teamId: team.id, input: '', newTask: { title: 'Replies', repositories: ['demo'] }, startIn: 'demo' });
@@ -620,6 +640,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     expect(options(startIn())).toEqual([{ label: 'mobile-app', disabled: false }, { label: 'demo', disabled: false }]);
     expect(startIn().value).toBe('mobile-app');
     fireEvent.change(startIn(), { target: { value: 'demo' } });
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(sent(onStart)).toEqual({ workflowId: workflows[0].id, teamId: team.id, input: '', taskId: ACROSS.id, startIn: 'demo' });
@@ -629,6 +650,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     mockRepositories();
     const { onStart } = await renderAcross({ defaultTaskId: TASK.id });
     expect(screen.queryByRole('combobox', { name: 'Start in' })).toBeNull();
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(sent(onStart)).toEqual({ workflowId: workflows[0].id, teamId: team.id, input: '', taskId: TASK.id });
@@ -641,6 +663,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
     expect(options(startIn())).toEqual([{ label: 'demo', disabled: false }, { label: 'mobile-app', disabled: false }, { label: 'frontend — This folder is not the top level of a Git working tree.', disabled: true }]);
     fireEvent.change(startIn(), { target: { value: 'mobile-app' } });
     expect(screen.getByText('Runs directly in the checkout of mobile-app, with no copy of its own and no Setup step. It changes that repository only.')).toBeTruthy();
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(sent(onStart)).toEqual({ workflowId: workflows[0].id, teamId: team.id, input: '', worktreePath: '/git/mobile-app' });
@@ -685,7 +708,8 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
       if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? [team] : agents, page: { hasNextPage: false } }) };
       if (target.includes('/workflows')) return json({ data: TEMPLATED, page: { hasNextPage: false } });
-      if (target.includes('/preflight')) return json(eligible());
+      if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
+    if (target.includes('/preflight')) return json(eligible());
       if (target.includes('/tasks/worktree-candidates')) return json({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
       if (target.includes('/worktrees')) return json({ data: [HOME], page: { hasNextPage: false } });
       if (target.includes('/repositories')) return json({ data: REPOSITORIES, page: { hasNextPage: false, totalElements: REPOSITORIES.length } });
@@ -703,7 +727,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
   const type = value => fireEvent.change(screen.getByRole('textbox', { name: 'Input' }), { target: { value } });
   const startIn = () => screen.getByRole('combobox', { name: 'Start in' });
   const box = name => screen.getByRole('checkbox', { name });
-  const calls = onStart => onStart.mock.calls.map(([request, options]) => { const { requestId, ...rest } = request; expect(requestId).toEqual(expect.any(String)); return [rest, options]; });
+  const calls = onStart => onStart.mock.calls.map(([request, options]) => { const { requestId, preflight, ...rest } = request; expect(requestId).toEqual(expect.any(String)); return [rest, options]; });
 
   it('pre-fills where the run starts, what the task includes and the other runs to start, and starts them all on Start', async () => {
     const asked = mockPlans({ 'todos/tag.md': plan() });
@@ -716,6 +740,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     expect(box('mobile-app').checked).toBe(false);
     expect(box('Also start a run in mobile-app with docs/todos/tag-phone.md').checked).toBe(true);
 
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     const ids = onStart.mock.calls.map(([request]) => request.requestId);
@@ -734,6 +759,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     await waitFor(() => expect(box('frontend').checked).toBe(true));
     fireEvent.click(box('frontend'));
     fireEvent.click(box('Also start a run in mobile-app with docs/todos/tag-phone.md'));
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
     expect(calls(onStart)).toEqual([[{ workflowId: TEMPLATED[0].id, teamId: team.id, input: 'todos/tag.md', newTask: { repositories: ['backend'] }, startIn: 'backend' }, undefined]]);
@@ -774,6 +800,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       expect(screen.getByText(reason)).toBeTruthy();
     }
     expect(screen.getByText('The todo names tools, which is not one of this project\'s repositories.')).toBeTruthy();
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
   });
@@ -799,7 +826,8 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       await waitFor(() => expect(screen.getByText('docs/todos/rota.md is not committed in backend: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
       expect(screen.queryByText('Uncommitted changes in Main will not be in the task.')).toBeNull();
 
-      fireEvent.click(startButton());
+      await waitForPreview();
+    fireEvent.click(startButton());
       await waitFor(() => expect(prompt()).toBeTruthy());
       expect(onStart).not.toHaveBeenCalled();
       for (const file of ONLY_IN_MAIN.uncommitted.paths) expect(within(prompt()).getByText(file)).toBeTruthy();
@@ -815,7 +843,8 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       const { onStart } = await renderPlanned();
       type('todos/rota.md');
       await waitFor(() => expect(screen.getByText(/only in Main's uncommitted files/)).toBeTruthy());
-      fireEvent.click(startButton());
+      await waitForPreview();
+    fireEvent.click(startButton());
       await waitFor(() => expect(prompt()).toBeTruthy());
       fireEvent.click(within(prompt()).getByRole('button', { name: 'Keep them in Main' }));
       await waitFor(() => expect(prompt()).toBeNull());
@@ -827,7 +856,8 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       const { onStart, onClose } = await renderPlanned({ repositories: [] });
       type('todos/rota.md');
       await waitFor(() => expect(screen.getByText('docs/todos/rota.md is not committed in demo: it is only in Main\'s uncommitted files. Start will offer to move them into the new task.')).toBeTruthy());
-      fireEvent.click(startButton());
+      await waitForPreview();
+    fireEvent.click(startButton());
       await waitFor(() => expect(prompt()).toBeTruthy());
       fireEvent.click(within(prompt()).getByRole('button', { name: 'Move and start' }));
       await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
@@ -841,7 +871,8 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       await waitFor(() => expect(screen.getByText(/only in Main's uncommitted files/)).toBeTruthy());
       fireEvent.change(startIn(), { target: { value: 'frontend' } });
       expect(screen.queryByText(/only in Main's uncommitted files/)).toBeNull();
-      fireEvent.click(startButton());
+      await waitForPreview();
+    fireEvent.click(startButton());
       await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
       expect(prompt()).toBeNull();
       expect(calls(onStart)[0][0]).not.toHaveProperty('moveMainChanges');
@@ -853,6 +884,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     const { onStart } = await renderPlanned();
     type('todos/tag.md');
     await waitFor(() => expect(screen.getByText('The todo could not be looked up: Workflow runs are only available for local projects.')).toBeTruthy());
+    await waitForPreview();
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledTimes(1));
   });
@@ -863,6 +895,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     const { onClose } = await renderPlanned({ onStart });
     type('todos/tag.md');
     await waitFor(() => expect(box('Also start a run in mobile-app with docs/todos/tag-phone.md').checked).toBe(true));
+    await waitForPreview();
     fireEvent.click(startButton());
     await screen.findByRole('button', { name: 'Retry start' });
     expect(onStart).toHaveBeenCalledTimes(1);
@@ -878,6 +911,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
     const file = new File(['x'], 'ref.txt');
     fireEvent.change(screen.getByLabelText('Attach files'), { target: { files: [file] } });
     await screen.findByRole('button', { name: 'Remove ref.txt' });
+    await waitForPreview();
     fireEvent.click(startButton());
     const retry = await screen.findByRole('button', { name: 'Retry remaining runs' });
     expect(onStart.mock.calls[0][0].files).toEqual([file]);
@@ -921,7 +955,8 @@ it('uses a team and overrides just one of two steps sharing its role', async () 
   expect(screen.getByLabelText('Develop agent').selectedOptions[0].textContent).toContain('Team dev');
   fireEvent.change(screen.getByLabelText('Fix agent'), { target: { value: agents[2].id } });
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
-  fireEvent.click(startButton());
+  await waitForPreview();
+    fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ teamId: team.id, stepOverrides: { Fix: { agentId: agents[2].id, effort: null } } })));
 });
 
@@ -935,7 +970,8 @@ it('chooses an effort for a step overridden with a preset agent', async () => {
   fireEvent.change(screen.getByLabelText('Fix agent'), { target: { value: codex.id } });
   fireEvent.change(screen.getByLabelText('Fix effort'), { target: { value: 'high' } });
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
-  fireEvent.click(startButton());
+  await waitForPreview();
+    fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ stepOverrides: { Fix: { agentId: codex.id, effort: 'high' } } })));
 });
 
@@ -949,7 +985,8 @@ it('allows disabling a step for a single run from Step assignments', async () =>
   expect(toggle.checked).toBe(false);
   expect(screen.getByLabelText('Fix agent').disabled).toBe(true);
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
-  fireEvent.click(startButton());
+  await waitForPreview();
+    fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ disabledSteps: ['Fix'] })));
 });
 
@@ -979,9 +1016,99 @@ it.each([false, true])('launches Quick change with UX verification enabled: %s',
     fireEvent.change(agent, { target: { value: agents[0].id } });
   }
   fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Improve the search form' } });
-  fireEvent.click(startButton());
+  await waitForPreview();
+    fireEvent.click(startButton());
   await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
   const [body] = onStart.mock.calls[0];
   expect(body.disabledSteps).toEqual(enabled ? undefined : [name]);
   expect(body.stepOverrides).toEqual(enabled ? { [name]: { agentId: agents[0].id, effort: null } } : undefined);
+});
+
+it.each(['provide','replace','narrow','defer'])('holds for page two, rechecks and binds %s', async action => {
+  mockApi();
+  const base = global.fetch;
+  const item = { id:'report', label:'Report contract', source:'spec.md', critical:true, available:false, check:'Validate exchange',reason:'Schema missing' };
+  global.fetch = vi.fn(async (url, options) => {
+    if (!url.includes('/runs/preflight')) return base(url, options);
+    const {intent,decisions} = JSON.parse(options.body);
+    expect(intent.project).toBe('Demo');
+    const first = url.includes('page=0');
+    return {ok:true,json:async()=>({digest:'a'.repeat(64),ready:!!decisions.length,pendingCount:decisions.length?0:1,
+      data:first ? Array.from({length:20},(_,i)=>({...item,id:String(i),label:'Other '+i, available:true})): [item],
+      page:{currentPage:first?0:1,size:20,totalPages:2,totalElements:21,hasNextPage:first}})};
+  });
+  const {onStart} = await renderDialog();
+  fireEvent.change(screen.getByLabelText('Input'), { target:{value:'write reports'} });
+  expect(startButton().disabled).toBe(true);
+  const select = await screen.findByLabelText('Decision for Report contract');
+  fireEvent.change(select, {target:{value:action}});
+  fireEvent.change(screen.getByLabelText('Reason for Report contract'),{target:{value:'test reason'}});
+  fireEvent.change(screen.getByLabelText('Evidence or follow-up for Report contract'), {target:{value:'report.json'}});
+  fireEvent.click(screen.getByText('Rescan dependencies'));
+  await waitForPreview();
+  fireEvent.click(screen.getByText('Hold'));
+  expect(onStart).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText('Rescan dependencies'));
+  await waitForPreview();
+  fireEvent.click(startButton());
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'a'.repeat(64),decisions:[{id:'report',action,reason:'test reason',value:'report.json'}], additions:[]}}));
+});
+
+it('lets the owner remove a manually added dependency even if its scan failed', async () => {
+  mockApi();
+  const base = global.fetch;
+  global.fetch = vi.fn(async (url, options) => {
+    if (url.includes('/runs/preflight') && JSON.parse(options.body).additions.length) {
+      return {ok:false,status:400,json:async()=>({message:'Invalid dependency'})};
+    }
+    return base(url,options);
+  });
+  const {onStart}=await renderDialog();
+  fireEvent.change(screen.getByLabelText('Input'), {target:{value:'test draft'}});
+  await waitForPreview();
+  fireEvent.change(screen.getByLabelText('Additional dependency'),{target:{value:'Record schema'}});
+  fireEvent.click(screen.getByText('Add dependency'));
+  await screen.findByText('Invalid dependency');
+  expect(startButton().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button',{name:'Remove Record schema'}));
+  await waitForPreview();
+  expect(onStart).not.toHaveBeenCalled();
+});
+
+it('previews combined evidence before starting a renamed loop', async () => {
+  const nodes = [workflowFields.nodes[0],{...workflowFields.nodes[1],name:'Controle',role:'Tester',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
+  mockApi({workflows:[{...workflows[0],nodes}]});
+  await renderDialog();
+  expect(await screen.findByText(/Controle — independent review and adverse tests/)).toBeTruthy();
+});
+
+it('maps custom verification roles in step assignments', async () => {
+  const nodes = [...workflowFields.nodes,{...workflowFields.nodes[1],name:'Essai',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
+  mockApi({workflows:[{...workflows[0],nodes}]});
+  const {onStart} = await renderDialog();
+  fireEvent.click(screen.getByText('Step assignments'));
+  fireEvent.change(screen.getByLabelText('Fix verification role'),{target:{value:'review-v1'}});
+  expect(screen.getByText('Fix — independent review')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Input'),{target:{value:'check it'}});
+  await waitForPreview();
+  fireEvent.click(startButton());
+  await waitFor(()=>expect(onStart).toHaveBeenCalledWith(expect.objectContaining({verificationRoles:{Fix:'review-v1'}})));
+});
+
+it('shows the owner why disabling the last verification step prevents start', async () => {
+  const nodes = [workflowFields.nodes[0],{...workflowFields.nodes[1],name:'Essai',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
+  mockApi({workflows:[{...workflows[0],nodes}]});
+  await renderDialog();
+  fireEvent.click(screen.getByText('Step assignments'));
+  fireEvent.click(screen.getByLabelText('Run Essai'));
+  expect(screen.getByText(/Keep a verification loop enabled/)).toBeTruthy();
+  expect(startButton().disabled).toBe(true);
+});
+
+it('shows changed repository suite scope on feature workflows', async () => {
+  const nodes = [workflowFields.nodes[0], ...['Reviewer','UX Reviewer'].map(role=>({...workflowFields.nodes[1],name:role,role})),
+    {...workflowFields.nodes[1],name:'Essai',role:'Tester',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
+  mockApi({workflows:[{...workflows[0],nodes}]});
+  await renderDialog();
+  expect(await screen.findByText(/suites for all changed repositories/)).toBeTruthy();
 });

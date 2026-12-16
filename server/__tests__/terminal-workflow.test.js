@@ -886,6 +886,20 @@ describe('terminal workflow — guidance for the pass', () => {
   });
 
   describe('restart recovery (exportState, reattach, replayScreen)', () => {
+    it('restores the verification callback before replaying a signal', async () => {
+      const first = setup();
+      first.workflow.start(request);
+      const saved = first.workflow.exportState();
+      const { workflow } = setup();
+      expect(() => workflow.reattach(saved, {confirmSignal:true})).toThrow(/must be a function/);
+      const confirmSignal = vi.fn(async () => ({ok:false,reason:'Missing record'}));
+      workflow.reattach(saved,{confirmSignal});
+      workflow.output(signal(saved.identifier,'COMPLETE'));
+      await vi.advanceTimersByTimeAsync(1);
+      expect(confirmSignal).toHaveBeenCalledWith(1,'COMPLETE');
+      expect(workflow.snapshot().active).toBe(true);
+    });
+
     it('exports active pass state and reattaches in a fresh workflow without re-sending the prompt', () => {
       const first = setup();
       expect(first.workflow.exportState()).toBeNull();
@@ -1078,6 +1092,70 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     workflow.output(signal(id, 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
     expect(workflow.snapshot().status).toBe('complete');
+  });
+
+  // The independent closing Review hands over in two parts within one pass (Spec §5.2): the
+  // second part is a staged follow-up, audited apart from corrections and not using up the one
+  // correction a closing note may still need.
+  it('types a staged follow-up without using up the correction, and audits it as a review handoff', async () => {
+    const { workflow, write } = setup();
+    const audit = vi.fn();
+    workflow.setAudit(audit);
+    let answer = { ok: false, reason: 'First judgement recorded', correction: 'CodeDeck recorded your first judgement. Now read the notes.', followUp: true };
+    workflow.start(request, { confirmSignal: vi.fn(async () => answer) });
+    const id = token(write);
+    workflow.observeTurn('working', 'Working');
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(write.mock.calls.map(([text]) => text).join('')).toContain('Now read the notes.');
+    expect(audit).toHaveBeenCalledWith('review_handoff', 'First judgement recorded');
+    expect(audit).not.toHaveBeenCalledWith('evidence_correction', expect.anything());
+
+    write.mockClear();
+    answer = { ok: false, reason: 'SUITE line wrong', correction: 'Fix the SUITE line.' };
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(write.mock.calls.map(([text]) => text).join('')).toContain('Fix the SUITE line.');
+    expect(audit).toHaveBeenCalledWith('evidence_correction', 'SUITE line wrong');
+
+    answer = { ok: true };
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(workflow.snapshot().status).toBe('complete');
+  });
+
+  it('types the same follow-up only once per pass, so a redrawn signal cannot paste it again, but types a new one', async () => {
+    const { workflow, write } = setup();
+    const audit = vi.fn();
+    workflow.setAudit(audit);
+    let answer = { ok: false, reason: 'not reconciled', correction: 'Reconcile the notes.', followUp: true };
+    workflow.start(request, { confirmSignal: vi.fn(async () => answer) });
+    const id = token(write);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(write.mock.calls.map(([text]) => text).join('').split('Reconcile the notes.').length - 1).toBe(1);
+    answer = { ok: false, reason: 'wrong digest', correction: 'Use the current digest.', followUp: true };
+    await vi.advanceTimersByTimeAsync(2000);
+    workflow.output(signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(write.mock.calls.map(([text]) => text).join('')).toContain('Use the current digest.');
+    expect(audit.mock.calls.filter(([kind]) => kind === 'review_handoff')).toHaveLength(2);
+  });
+
+  it('rejects a follow-up flag that is not true, and a follow-up without text', async () => {
+    for (const answer of [{ ok: false, reason: 'x', correction: 'y', followUp: 'yes' }, { ok: false, reason: 'x', followUp: true }]) {
+      const { workflow, write } = setup();
+      workflow.start(request, { confirmSignal: vi.fn(async () => answer) });
+      const id = token(write);
+      workflow.output(signal(id, 'COMPLETE'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringMatching(/followUp/) });
+    }
   });
 
   it('ends a pass whose note stays wrong at the handoff deadline, naming why its signal was declined', async () => {

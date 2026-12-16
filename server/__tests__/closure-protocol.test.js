@@ -1,0 +1,136 @@
+import { expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { randomUUID } from 'node:crypto';
+import { createQualityStore } from '../pipelines/quality-store.js';
+import { createQualityLinks } from '../pipelines/quality-links.js';
+import { inspectClosure } from '../pipelines/closure-protocol.js';
+import { validateClosure } from '../../shared/closure-evidence.mjs';
+
+async function deliver() {
+  const db = new Database(':memory:');
+  db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
+  const store = createQualityStore(db);
+  const rows = [];
+  for (let i = 1; i <= 2; i++) {
+    const id = randomUUID();
+    const run = {
+      id,
+      project: 'X',
+      purpose: 'work',
+      taskId: randomUUID(),
+      input: 'New task',
+      status: 'complete',
+      finishedAt: '2026-11-0' + i + 'T00:00:00.000Z',
+      currentStepIndex: 0,
+      steps: [{ attempt: 1 }],
+      definition: { closureCapability: 'delivery-v1', steps: [{ testCapability: 'test-v1' }] },
+    };
+    db.prepare('INSERT INTO pipeline_runs VALUES(?)').run(id);
+    rows.push(run);
+    const snapshot = store.appendSnapshot(id, {
+      digest: 'a'.repeat(64),
+      body: { requirements: [{ id: 'A', applicability: 'optional' }, { id: 'D' }], manifest: null },
+    });
+    store.appendEvent({
+      runId: id,
+      snapshotId: snapshot.id,
+      actor: 'owner',
+      trustedOwner: true,
+      kind: 'disposition',
+      dedupeKey: 'deferred',
+      body: { action: 'defer', requirementId: 'D', reason: 'Await hardware' },
+    });
+    const manifest = {
+      complete: true,
+      manifestDigest: String(i).repeat(64),
+      repositories: [
+        {
+          repository: 'private-name',
+          baseCommit: String(i).repeat(40),
+          headCommit: String(i + 1).repeat(40),
+          complete: true,
+          inheritedUncommitted: false,
+          committedFiles: Array.from({ length: 1000 }, (_, n) => ({ path: 'private-name-' + n })),
+        },
+      ],
+    };
+    const proof = {
+      checkId: 'A',
+      outcome: 'pass',
+      risk: 'boundary',
+      scenario: 'test bounds',
+      assertion: 'pass',
+      expectedFailure: 'exceeds limit',
+      observed: 'passed',
+      procedure: 'test',
+      evidence: 'report.json',
+      disposition: null,
+      contract: null,
+      baseline: null,
+      repair: null,
+    };
+    store.appendEvent({
+      runId: id,
+      snapshotId: snapshot.id,
+      actor: 'agent:Tester',
+      kind: 'check',
+      dedupeKey: 'proof',
+      body: {
+        protocol: 'test-v1',
+        stepIndex: 0,
+        attempt: 1,
+        pass: 1,
+        checkId: 'A',
+        outcome: 'pass',
+        proof,
+        snapshotDigest: snapshot.digest,
+        candidateDigest: manifest.manifestDigest,
+      },
+    });
+    const result = await inspectClosure({
+      run,
+      store,
+      noteStore: { lastContent: () => 'VERDICT 1 PASS\nPROOF ' + JSON.stringify(proof) },
+      buildManifest: () => manifest,
+      readPlan: () => ({ status: 'absent' }),
+      stage: 'completion',
+    });
+    expect(result.status).toBe('deferred');
+  }
+  const links = createQualityLinks({
+    db,
+    runs: { quality: store, list: () => rows, get: (id) => rows.find((r) => r.id === id) },
+  });
+  return { links, rows, body: store.readRunHistory(rows[0].id).events.at(-1).body };
+}
+it('uses completion evidence even with no manifest at preflight and stores bounded opaque identifiers', async () => {
+  const { links, rows, body } = await deliver();
+  expect(links.candidates(rows[1].id)).toEqual([
+    {
+      originRun: rows[0].id,
+      candidateDigest: '1'.repeat(64),
+      reason: expect.stringMatching(/overlap/),
+      checks: ['A'],
+    },
+  ]);
+  expect(JSON.stringify(body)).not.toContain('private-name');
+  expect(JSON.stringify(body).length).toBeLessThan(40000);
+});
+it('validates every recorded ancestry field and preserves historical v1', async () => {
+  const { body } = await deliver();
+  expect(body.version).toBe(2);
+  const { ancestry, ...old } = body;
+  expect(() => validateClosure({ ...old, version: 1 })).not.toThrow();
+  for (const bad of [
+    null,
+    [],
+    [null],
+    Array(33).fill(ancestry[0]),
+    ...['repository', 'headCommit', 'baseCommit', 'files'].map((field) => [
+      { ...ancestry[0], [field]: null },
+    ]),
+    [{ ...ancestry[0], files: ['secret'] }],
+  ]) {
+    expect(() => validateClosure({ ...body, ancestry: bad })).toThrow();
+  }
+});

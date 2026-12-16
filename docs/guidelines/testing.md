@@ -121,3 +121,43 @@ cd client && npx vitest --maxWorkers=1
 4. **Each test is independent** — no shared mutable state between tests. Seed data per test.
 5. **Name tests descriptively**: `returns 400 when project name is missing` not `test1`.
 6. **Run tests before reporting** — don't hand back a failing suite.
+
+## Workflow verification and learning
+
+This index maps the [local acceptance cases](../specifications/2026-12-16-085814-workflow-verification-and-learning-spec.md#9-local-acceptance-cases) to checks. It does not certify a release. Run from the repository root with disposable data and deterministic reviewers. Keep live model calls disabled. The server files below are under `server/__tests__/`, with the suffix `.test.js`.
+
+| ID | Exercise and control | Server test files |
+| --- | --- | --- |
+| A01 | Missing critical contract, owner choices, stale preview, safe launch replay | dependency-discovery, launch-review, pipelines-api |
+| A02 | Original requirements across linked runs, inaccessible or malformed evidence | quality-requirements, quality-a02-integration, quality-store |
+| A03 | Early phase versus independent final Review, reopened work and handoff order | review-scope, review-protocol, review-engine |
+| A04 | Mock accepts the report, pinned consumer rejects it, repaired round trip works | quality-adverse, test-protocol |
+| A05 | Withdrawn support versus continuing independent support | quality-adverse |
+| A06 | Manual retry before and after persistence, changed catalogue | quality-adverse |
+| A07 | Disabled and enabled behaviour at 4,999, 5,000 and 5,001 entries | quality-adverse |
+| A08 | Unresolved findings, repair, exact evidence reuse, direct close and Commit | closure-decision, closure-protocol, review-engine |
+| A09 | Template versions, role mapping, edited copies and launch compatibility | built-in-workflow-versions, workflow-builtin-routes, workflow-changes, pipelines-api |
+| A10 | Urgent cross-revision review, missing reviewer, middle and tail evidence | workflow-improvements, workflow-review-pages |
+| A11 | Met, missed and unverified delivery, mixed attribution, restart and correction | team-scoring-service, team-scoring-engine, team-delivery-evidence |
+| A12 | Two reports of one defect, retraction, restored assessment and cost scope | quality-links, escape-metrics, team-scoring-service, pipelines-api |
+| A13 | Frozen pairs, controls, abstention, false passes, ties and stale adoption | benchmark-scoring, workflow-improvements, pipelines-api |
+| A14 | Decision replay, UI bundle, launch through correction, HTTP and SQLite | quality-timeline, quality-journey, pipelines-quality-api, pipelines-api |
+
+For a focused local check, run these commands sequentially. The bundle test alone does not open a browser.
+
+```sh
+(cd server && ../node_modules/.bin/vitest run --maxWorkers=1 quality-timeline.test.js quality-journey.test.js pipelines-quality-api.test.js)
+(cd server && ../node_modules/.bin/vitest run --maxWorkers=1 pipelines-api.test.js -t 'A12|A13|A14')
+(cd client && ../node_modules/.bin/vitest run --maxWorkers=1 RunWorkflowDialog RunQualityPanel Improvement TaskScreen runsApi)
+```
+
+During release verification, run the full server and client suites sequentially with `--maxWorkers=1` and build the client. For the opt-in journey, install Chrome and make Playwright resolvable or set `PLAYWRIGHT_PACKAGE` to the local package path. Check that both widths actually run. Keep skip counts separate from passing checks.
+
+```sh
+(cd server && ../node_modules/.bin/vitest run --maxWorkers=1)
+(cd client && ../node_modules/.bin/vitest run --maxWorkers=1)
+(cd client && npm run build)
+(cd server && CODEDECK_QUALITY_BROWSER=1 ../node_modules/.bin/vitest run --maxWorkers=1 pipelines-api.test.js -t 'A14 owner browser')
+```
+
+At 390 and 1280 pixels also check keyboard operation and focus after rescan, conflict and correction. Inspect the task's evidence, team coverage, workflow review status and benchmark comparisons. On the phone client replay an existing run and inspect a missing-dependency conflict. Record the source revision, commands, passed, failed and skipped counts, client and browser versions, and any unavailable external checks. An isolated local journey cannot establish provider accuracy or physical device behaviour.

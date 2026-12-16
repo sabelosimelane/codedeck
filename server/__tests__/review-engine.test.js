@@ -1,0 +1,455 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import fs from 'node:fs/promises';
+import { execFile, execFileSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { computeActions } from '../pipelines/run-machine.js';
+import { createRunStore } from '../pipelines/run-store.js';
+import { createRunEngine } from '../pipelines/run-engine.js';
+import { createDecisionStore } from '../pipelines/decision-store.js';
+import { createAnswerStore } from '../pipelines/answer-store.js';
+import { createNoteStore } from '../pipelines/note-store.js';
+import { createReviewStore } from '../pipelines/review-store.js';
+import { initialReviewPath } from '../pipelines/run-notes.js';
+
+const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
+const NOTES = '.codedeck/runs/abcdef12';
+const agent = { id: 'c410a1b2-3456-4789-8abc-def012345678', name: 'codex', launchCommand: 'codex', resetCommand: '/clear' };
+const node = (name, role, extra = {}) => ({ kind: 'node', name, role, askOwner: false, readOnly: false, approval: false, prompt: `${name} the phase just built`, repeat: { mode: 'once' }, agent, ...extra });
+const gitEnv = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+
+let dir;
+const databases = [];
+beforeEach(() => {
+  dir = mkdtempSync(path.join(tmpdir(), 'a03-engine-'));
+  execFileSync('git', ['-C', dir, 'init', '-b', 'main'], { env: gitEnv });
+  mkdirSync(path.join(dir, 'docs'));
+  writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+  writeFileSync(path.join(dir, 'app.js'), 'export const a = 1;\n');
+  execFileSync('git', ['-C', dir, 'add', '.'], { env: gitEnv });
+  execFileSync('git', ['-C', dir, 'commit', '-m', 'init'], { env: gitEnv });
+});
+const engines = [];
+afterEach(async () => {
+  for (const { engine, runStore } of engines.splice(0)) for (const run of runStore.list()) if (computeActions(run).stop) await engine.stop(run.id);
+  databases.splice(0).forEach(db => db.close());
+  rmSync(dir, { recursive: true, force: true });
+  vi.useRealTimers();
+});
+
+function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces } = {}) {
+  if (!databases.includes(db)) databases.push(db);
+  const runStore = createRunStore(db,{interruptOnStart:false});
+  let started = null;
+  const createWorkflow = vi.fn(({notify}) => ({
+    start(request, options) { started = { request, options, notify }; },
+    setAudit() {},
+    stop() {},
+    snapshot: () => ({ status: 'running', active: true, error: null, requestId: started?.request.requestId ?? null, iteration: 1, limitReached: false }),
+    reattach(saved,options) { started = {request:saved.request,options,notify}; },
+    exportState: () => started && ({status:'running',phase:'waiting',pass:1,identifier:'abc',
+      passIdentifiers:['abc'],issuedIdentifiers:['abc'],request:started.request}),
+  }));
+  const engine = createRunEngine({
+    resolveHostTools,
+    runStore,
+    createWorktree: vi.fn(async () => ({ baseCommit: 'a'.repeat(40) })),
+    startSession: vi.fn(async () => 'Demo-1'),
+    attachBackground: vi.fn(() => ({ write() {}, release() {} })),
+    createWorkflow: (...args) => Object.assign(createWorkflow(...args), { readTimeoutsFrom() {} }),
+    classifyReadiness: () => 'ready',
+    readExecutionState: async () => ({ executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '], profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true }),
+    readScreen: async () => [],
+    readProgressCount: async () => null,
+    decisionStore: createDecisionStore(db),
+    answerStore: createAnswerStore(db),
+    noteStore: createNoteStore(db),
+    reviewStore: createReviewStore(db),
+    writeBrief: vi.fn(async () => `${NOTES}/brief.md`),
+    prepareNotes: vi.fn(async () => {
+      if (prevNotes) {
+        mkdirSync(path.join(dir, NOTES), { recursive: true });
+        writeFileSync(path.join(dir, NOTES, '00-develop.md'), 'Develop: all good, Test PASS');
+      }
+    }),
+    terminalAvailable: () => true,
+    setTerminalMuted: () => true,
+    restartAgentTerminal: vi.fn(async () => {}),
+    typeIntoTerminal: vi.fn(async () => {}),
+    inspectTerminal: vi.fn(async () => ({})),
+    terminalInFolder: vi.fn(async () => true),
+    readTimeouts: () => TIMEOUTS,
+    readinessPollMs: 5,
+    launchEnterDelayMs: 1,
+    ...(reviewProtocol ? { reviewProtocol } : {}),
+    ...(fingerprintSources ? { fingerprintSources } : {}),
+    ...(listRunPlaces ? { listRunPlaces } : {}),
+  });
+  engines.push({ engine, runStore });
+  return { db, runStore, engine, started: () => started };
+}
+
+function createRun(runStore, { renamed = false, snapshot = true, capability = 'independent', combined = false, testing = false, delivery = false, commit = false, cap = 3, suite = false, owner = null, sources = [], approval = false, host = 'local' } = {}) {
+  const steps = combined
+    ? [node('Develop', 'Developer'), node('Review & Test', 'Tester', { reviewCapability: 'combined', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } })]
+    : [node('Develop', 'Developer'), node('Review', 'Reviewer', capability ? { reviewCapability: capability } : {})];
+  if (testing) {
+    if (combined) steps[1].testCapability = 'test-v1';
+    else steps[1] = node('Test', 'Tester', {testCapability:'test-v1', repeat:{mode:'loop_back',toStepIndex:0,max:3}});
+  }
+  if (renamed) steps[1].name = "Contrôle";
+  if (suite) steps[1].suiteCapability = 'changed-repositories-v1';
+  if (delivery) steps[1].repeat.max = cap;
+  if (commit) steps.push(node('Commit', 'Committer', {commitCapability:'commit-v1',approval}));
+  const definition = { ...(delivery ? {closureCapability:'delivery-v1'} : {}), workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide: false, progressFile: testing ? null : 'docs/todo.md', notesDir: NOTES, steps };
+  return runStore.create({
+    host, requestId: 'req-1', workflowId: definition.workflowId, project: 'Demo', input: 'docs/todo.md', status: 'pending', stopReason: null,
+    currentStepIndex: 1, error: null, definition,
+    steps: [{ status: 'complete', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0 },
+      ...steps.slice(1).map(() => ({ status: 'pending', sessionId: null, priorSessionIds: [], attempt: 0, iteration: 0, roundsCompleted: 0, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0 }))],
+    homePath: dir, worktreePath: dir, worktreeBranch: 'main', baseCommit: delivery ? execFileSync('git',['-C',dir,'rev-parse','HEAD']).toString().trim() : null, worktreeState: 'external', worktreeDetail: null,
+    inputRequest: null, taskId: null, finishedAt: null,
+    ...(snapshot ? { qualitySnapshot: { digest: 'c'.repeat(64), body: { version: 1, sources, requirements: [{ id: 'AC-1', excerpt: 'Saved items are listed' }],
+      dependencies: owner ? [{id:'external',label:'Remote',critical:true,available:false,check:'test remote'}] : [],
+      decisions: owner === 'defer' ? [{id:'external',action:'defer',value:'Later',reason:'offline'}] : [] } } } : {}),
+  });
+}
+
+describe('A03 through the run engine: the composed prompt and the session lifecycle', () => {
+  it('keeps a combined step\'s own REPAIR format when it reviews independently, withholding only earlier conclusions', async () => {
+    const ctx = setup({ fingerprintSources: vi.fn(async () => 'f'.repeat(64)),
+      listRunPlaces: async r => ({ current: 'app', worktrees: [{ repository: 'app', path: r.worktreePath, baseCommit: null }], readOnly: [] }) });
+    const run = createRun(ctx.runStore, { combined: true });
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => { const r = ctx.runStore.get(run.id); if (r.status === 'error' || r.status === 'failed') throw new Error('RUNERR ' + r.error); expect(ctx.started()).not.toBeNull(); }, { timeout: 3000 });
+    const { request } = ctx.started();
+    expect(request.command.indexOf('Independent Review & Test')).toBe(0);
+    expect(request.command).toContain('Keep each REPAIR line on one line');
+    expect(request.command).toContain('signal CONTINUE with no REPAIR lines');
+    expect(request.command).not.toContain('Read the latest Test findings');
+  });
+
+  it('composes the independent brief ahead of the step prompt, withholds earlier conclusions, and hands over in two parts in one pass', async () => {
+    const ctx = setup();
+    const run = createRun(ctx.runStore);
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
+    const { request, options } = ctx.started();
+    const scope = ctx.runStore.quality.readRunHistory(run.id).events.find(e => e.kind === 'scope');
+    expect(scope.body).toMatchObject({ scope: 'whole_change', reason: 'last_phase', independent: true, context: 'fresh' });
+    const digest = scope.body.candidateDigest;
+    // The brief comes first, the step's own instructions after it.
+    expect(request.command.indexOf(`INITIAL 1 ${digest}`)).toBeGreaterThanOrEqual(0);
+    expect(request.command.indexOf('Independent Review')).toBe(0);
+    expect(request.command.indexOf('Review the phase just built')).toBeGreaterThan(request.command.indexOf('AC-1'));
+    expect(request.guidance).not.toContain('README.md before you start');
+    expect(request.command + request.guidance).not.toContain('Test PASS');
+
+    // Part one: the first judgement is recorded, then the earlier notes are sent in the same pass.
+    writeFileSync(path.join(dir, initialReviewPath(run.definition, 1)), `INITIAL 1 ${digest}\nNO FINDINGS\n`);
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false, followUp: true, correction: expect.stringContaining(`${NOTES}/README.md`) });
+    // Part two: reconciliation.
+    writeFileSync(path.join(dir, NOTES, '01-review.md'), 'Agreed with Develop after checking.\nRECONCILED 1\n');
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
+    expect(ctx.runStore.quality.readRunHistory(run.id).events.map(e => e.kind)).toEqual(['scope', 'initial_review', 'reconciliation']);
+
+    // No extra step, no extra round, no extra attempt.
+    const after = ctx.runStore.get(run.id);
+    expect(after.steps).toHaveLength(2);
+    expect(after.steps[1]).toMatchObject({ attempt: 1, roundsCompleted: 0 });
+  });
+
+  it('keeps phase-scope behaviour on an early phase: README pointer, no brief, no two-part handoff', async () => {
+    writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [ ] save\n## Phase 2: Show\n- [ ] list\n');
+    const ctx = setup();
+    const run = createRun(ctx.runStore);
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
+    const { request, options } = ctx.started();
+    expect(request.command.startsWith('Review the phase just built')).toBe(true);
+    expect(request.guidance).toContain('README.md before you start');
+    writeFileSync(path.join(dir, NOTES, '01-review.md'), 'phase review');
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
+  });
+
+  it('leaves a run started before the capability, or without a launch snapshot, exactly as before', async () => {
+    for (const variant of [{ capability: null }, { snapshot: false }]) {
+      const ctx = setup();
+      const run = createRun(ctx.runStore, variant);
+      ctx.engine.start(run.id);
+      await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
+      expect(ctx.started().request.command.startsWith('Review the phase just built')).toBe(true);
+      expect(ctx.runStore.quality.readRunHistory(run.id).events).toEqual([]);
+    }
+  });
+
+  it('asks the protocol before the other signal checks and passes its answer through', async () => {
+    const reviewProtocol = {
+      appliesTo: vi.fn(() => true),
+      prepare: vi.fn(async () => ({ independent: false, brief: null, scope: { scope: 'phase' } })),
+      confirm: vi.fn(async () => ({ ok: false, reason: 'first judgement missing', correction: 'write it' })),
+    };
+    const ctx = setup({ reviewProtocol });
+    const run = createRun(ctx.runStore);
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
+    expect(reviewProtocol.prepare).toHaveBeenCalledWith(expect.objectContaining({ stepIndex: 1, attempt: 1, context: 'fresh' }));
+    await expect(ctx.started().options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false, reason: 'first judgement missing', correction: 'write it' });
+    expect(reviewProtocol.confirm).toHaveBeenCalledWith(expect.objectContaining({ stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' }));
+  });
+});
+
+describe('Phase 4 through the engine', () => {
+  const proof = {checkId:'AC-1',risk:'recovery',scenario:'Save twice',assertion:'One record',expectedFailure:'Duplicate',
+    observed:'One record',outcome:'pass',procedure:'Run save test',evidence:'app.js',disposition:null,contract:null,baseline:null,repair:null};
+  async function launch(combined = false, params = {}) {
+    writeFileSync(path.join(dir,'.git/info/exclude'), '.codedeck/\n');
+    if (params.suite) writeFileSync(path.join(dir,'app.js'),'changed');
+    const ctx = setup(params.renamed ? {fingerprintSources:async()=> "a".repeat(64)} : {});
+    const run = createRun(ctx.runStore, {testing:true,combined,...params});
+    ctx.engine.start(run.id);
+    await vi.waitFor(()=>expect(ctx.started()).not.toBeNull(),{timeout:3000});
+    const {request,options} = ctx.started();
+    const header = request.command.match(/TEST-PROOF 1 [a-f0-9]{64}/)?.[0];
+    expect(header).toBeTruthy();
+    expect(request.command).toContain('AC-1');
+    expect(request.command).toContain('retry-before');
+    const file = path.join(dir,NOTES,combined?'01-review-test.md':'01-test.md');
+    function write(item,extra = '') {
+      writeFileSync(file,header+'\nPROOF '+JSON.stringify(item)+'\n'+extra);
+    }
+    const checks = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='check');
+    return {ctx,run,write,checks,confirm:signal=>options.confirmSignal(1,signal),file,header,request};
+  }
+  it('rejects generic and stale notes and missing evidence, then journals a check once', async()=>{
+    const {write,checks,confirm,file,header} = await launch();
+    for(const note of ['PASS',header.replace(' 1 ',' 2 ')+'\nPROOF '+JSON.stringify(proof)]) {
+      writeFileSync(file,note);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('TEST-PROOF')});
+    }
+    write({...proof,evidence:'missing.json'});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/evidence/i)});
+    expect(checks()).toEqual([]);
+    write(proof);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks()).toHaveLength(1);
+    expect(checks()[0].body).toMatchObject({proof,stepIndex:1,attempt:1,pass:1,candidateDigest:header.split(' ')[2]});
+  });
+  it('keeps a behavioural failure and requires the matching repair route',async()=>{
+    const {write,checks,confirm} = await launch();
+    const failure = {...proof,outcome:'fail',observed:'Duplicate',disposition:'Repair the save'};
+    write(failure);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('CONTINUE')});
+    expect(checks()[0].body.outcome).toBe('fail');
+    expect(await confirm('CONTINUE')).toMatchObject({ok:false,reason:expect.stringContaining('REPAIR')});
+    write(failure,'REPAIR 1 AC-1 | app.js | Duplicate');
+    expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    expect(checks()).toHaveLength(1);
+  });
+  it('binds documented test-only changes to the repaired candidate',async()=>{
+    const {write,checks,confirm,header} = await launch();
+    writeFileSync(path.join(dir,'app.test.js'),'assert.equal(save(),1)');
+    write({...proof,evidence:'app.test.js',repair:{path:'app.test.js',before:'missing coverage',after:'assertion passes'}});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks()[0].body.candidateDigest).not.toBe(header.split(' ')[2]);
+    writeFileSync(path.join(dir,'app.js'),'changed');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('repair')});
+  });
+  it.each(['{', '{}'])('rejects a claimed contract pass using a broken consumer file %s', async text => {
+    writeFileSync(path.join(dir,'consumer.json'),text);
+    const {write,checks,confirm} = await launch();
+    write({...proof,risk:'contract',contract:{version:'v2',level:'local',source:'consumer.json',
+      validAccepted:true,invalidRefused:true,mockDifference:'Fake accepts unknown fields'}});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/contract/i)});
+    expect(checks()).toEqual([]);
+  });
+
+  it('accepts a nonempty consumer contract', async () => {
+    writeFileSync(path.join(dir,'consumer.json'),'{"type":"object"}');
+    const {write,checks,confirm} = await launch();
+    write({...proof,risk:'contract',contract:{version:'v2',level:'local',source:'consumer.json',
+      validAccepted:true,invalidRefused:true,mockDifference:'Fake accepts unknown fields'}});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks()).toHaveLength(1);
+  });
+
+  it('requires an explanation for each inferred risk and retains the explicit exclusions',async()=>{
+    writeFileSync(path.join(dir,'retry.js'),'export function retry() {}');
+    const {write,checks,confirm} = await launch();
+    write(proof);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('retry-before')});
+    const exclusions = ['retry-before','retry-after','combination'].map(risk =>
+      'PROOF '+JSON.stringify({...proof,checkId:risk,risk,outcome:'excluded',disposition:'Documentation example only'}));
+    write(proof, exclusions.join('\n'));
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks().map(c=>c.body.outcome)).toEqual(['pass','excluded','excluded','excluded']);
+  });
+
+  it('reads remote Test files using the selected host tools', async () => {
+    const tools = {execFile:vi.fn(execFile),fs:{...fs,readFile:vi.fn(fs.readFile)}};
+    const resolveHostTools = vi.fn(() => tools);
+    const ctx = setup({resolveHostTools});
+    const run = createRun(ctx.runStore,{testing:true,host:'worker'});
+    ctx.engine.start(run.id);
+    await vi.waitFor(()=>expect(ctx.started() || ctx.runStore.get(run.id).error).toBeTruthy(),{timeout:2000});
+    expect(resolveHostTools).toHaveBeenCalledWith('worker');
+    expect(tools.execFile).toHaveBeenCalled();
+    expect(tools.fs.readFile).toHaveBeenCalled();
+    expect(ctx.started().request.command).toContain('TEST-PROOF');
+  });
+
+  it('keeps the first judgement separate in combined verification',async()=>{
+    const {run,write,checks,confirm,request} = await launch(true);
+    expect(request.command.startsWith('Independent Review & Test')).toBe(true);
+    const initial = request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0];
+    writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nNO FINDINGS\n');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    expect(checks()).toHaveLength(0);
+    write(proof,'RECONCILED 1');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks()).toHaveLength(1);
+  });
+
+  it('A09 renamed verification retains the repair protocol',async()=>{
+    const {request} = await launch(false,{delivery:true,renamed:true});
+    expect(request.command).toContain('Keep each REPAIR line on one line');
+  });
+
+  it('A09 combined verification names new high findings after independent judgement',async()=>{
+    const {run,request,confirm} = await launch(true,{delivery:true});
+    const initial = request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0];
+    writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nFINDING high | app.js:1 | stale selection | retry with manual choice\n');
+    expect((await confirm('COMPLETE')).correction).toContain('review-1-1-1');
+  });
+
+  async function deliver(params = {}, item = proof, combined = false) {
+    const {ctx,run,write,confirm,request} = await launch(combined,{delivery:true,...params});
+    if (combined) {
+      const initial = request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0];
+      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nNO FINDINGS\n');
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    }
+    write(item,combined ? 'RECONCILED 1' : '');
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    const state = () => ctx.runStore.get(run.id);
+    const decisions = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body);
+    const close = () => ctx.started().notify({status:'complete',iteration:1});
+    return {state,decisions,close,ctx,run,request};
+  }
+
+  it.each([true,false])('A08 direct close reuses exact evidence, combined %s', async combined => {
+    const {state,decisions,close,request} = await deliver({},proof,combined);
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('complete'));
+    expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'verified'});
+    expect(request.command).toContain('Required check IDs: AC-1');
+  });
+  it('A08 routes missing proof back only to Test and charges its budget',async()=>{
+    const {state,decisions,close,ctx,request} = await deliver({commit:true},{...proof,checkId:'other'});
+    close();
+    await vi.waitFor(()=>expect(state().steps[1].roundsCompleted).toBe(1));
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
+    expect(state().currentStepIndex).toBe(1);
+    expect(decisions().at(-1)).toMatchObject({status:'blocked',route:'test'});
+  });
+  it('A08 a stale combined judgement cannot bypass the round limit',async()=>{
+    const {state,decisions,close} = await deliver({cap:1},proof,true);
+    writeFileSync(path.join(dir,'app.js'),'ux changed');
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('limit_paused'));
+    expect(decisions().at(-1)).toMatchObject({stage:'limit',status:'blocked',route:'review'});
+  });
+  it.each([false,true])('A08 rechecks Commit entry and refuses a later mismatch, approval %s',async approval=>{
+    const {ctx,run,state,decisions,close,request} = await deliver({commit:true,approval});
+    close();
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
+    expect(decisions().map(d=>d.stage)).toEqual(['test','commit']);
+    writeFileSync(path.join(dir,NOTES,'02-commit.md'),'Committed');
+    if (approval) {
+      close();
+      await vi.waitFor(()=>expect(state().status).toBe('awaiting_approval'));
+    }
+    writeFileSync(path.join(dir,'app.js'),'changed by hook');
+    if (approval) await expect(ctx.engine.approve(run.id)).rejects.toThrow(/evidence|candidate/i);
+    else close();
+    await vi.waitFor(()=>expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'blocked'}));
+    expect(state().status).not.toBe('complete');
+  });
+  it.each(['VERDICT 1 NEEDS FIXES','SUITE app | npm test | exit 1','REPAIR 1 AC-1 | app.js | wrong value','PASS'])(
+    'A08 refuses a changed or contradictory saved note on recovery: %s',async line=>{
+      const {state,decisions,close,request} = await deliver({cap:1});
+      const file = path.join(dir,NOTES,'01-test.md');
+      const header = request.command.match(/TEST-PROOF 1 [a-f0-9]{64}/)[0];
+      writeFileSync(file,line === 'PASS' ? line : header+'\nPROOF '+JSON.stringify(proof)+'\n'+line);
+      close();
+      await vi.waitFor(()=>expect(state().status).toBe('limit_paused'));
+      expect(decisions().at(-1)).toMatchObject({status:'blocked'});
+    });
+  it('A08 invalidates ignored consumer changes before Commit',async()=>{
+    writeFileSync(path.join(dir,'consumer.json'),'{"type":"object"}');
+    writeFileSync(path.join(dir,'.gitignore'),'consumer.json\n');
+    const {state,decisions,close} = await deliver({cap:1,commit:true,sources:[{path:'consumer.json',digest:'c'.repeat(64)}]});
+    writeFileSync(path.join(dir,'consumer.json'),'{"type":"string"}');
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('limit_paused'));
+    expect(decisions().at(-1)).toMatchObject({route:'test'});
+  });
+  it.each([false,true])('A08 requires every changed repository suite before Commit, exists %s',async present=>{
+    const {state,decisions,close,request} = await deliver({cap:1,suite:true});
+    expect(request.command).toContain('SUITE '+path.basename(dir)+' |');
+    if (present) {
+      const header = request.command.match(/TEST-PROOF 1 [a-f0-9]{64}/)[0];
+      writeFileSync(path.join(dir,NOTES,'01-test.md'),header+'\nPROOF '+JSON.stringify(proof)+'\nSUITE '+path.basename(dir)+' | npm test | exit 0');
+    }
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe(present?'complete':'limit_paused'));
+    expect(decisions().at(-1).status).toBe(present?'verified':'blocked');
+  });
+
+  it('A08 named deferral is explicit at terminal completion',async()=>{
+    const {state,decisions,close} = await deliver({owner:'defer'});
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('complete'));
+    expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'deferred',deferrals:['external']});
+  });
+  it('A08 missing external evidence never burns a repair round',async()=>{
+    const {state,decisions,close} = await deliver({owner:'missing'});
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('error'));
+    expect(decisions().at(-1)).toMatchObject({route:'owner'});
+    expect(state().steps[1].roundsCompleted).toBe(0);
+  });
+  it('A08 allows only matching generated release documentation after Commit', async()=>{
+    const {ctx,state,close,request} = await deliver({commit:true});
+    close();
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
+    mkdirSync(path.join(dir,'docs/releases'));
+    const entry = '2026-12-16 Fixed validation.\n';
+    writeFileSync(path.join(dir,'docs/releases/2026-12-16-102030-fix.md'),entry);
+    writeFileSync(path.join(dir,'CHANGELOG.md'),entry);
+    execFileSync('git',['-C',dir,'add','.'],{env:gitEnv});
+    execFileSync('git',['-C',dir,'commit','-m','Release notes'],{env:gitEnv});
+    writeFileSync(path.join(dir,NOTES,'02-commit.md'),'Committed');
+    close();
+    await vi.waitFor(()=>expect(state().status).toBe('complete'));
+  });
+  it.each([false,true])('A08 restores Test confirmation after restart, changed inputs %s',async changed=>{
+    const {ctx,run,write} = await launch(false,{delivery:true});
+    if (changed) writeFileSync(path.join(dir,'app.js'),'changed during downtime');
+    const restarted = setup({db:ctx.db});
+    const result = await restarted.engine.reconcileOnStartup();
+    if (changed) {
+      expect(result.interrupted).toEqual([run.id]);
+      return;
+    }
+    expect(result.reattached).toEqual([run.id]);
+    write(proof);
+    const {options,notify} = restarted.started();
+    expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+    notify({status:'complete',iteration:1});
+    await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'));
+  });
+});

@@ -1,3 +1,4 @@
+import { validateBenchmarkPage } from './benchmarkResponse';
 import { teamScoreResponse } from '../../../shared/team-score-responses.mjs';
 import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
@@ -56,7 +57,7 @@ async function request(path, { expectedStatus, ...options } = {}) {
   return expectedStatus === 204 ? {} : readBody(response);
 }
 
-async function listAll(path, { signal, query = {} } = {}) {
+async function listAll(path, { signal, query = {}, onPage } = {}) {
   const records = [];
   for (let page = 0; ; page++) {
     const params = new URLSearchParams({ page: String(page), size: '100', ...query });
@@ -64,6 +65,7 @@ async function listAll(path, { signal, query = {} } = {}) {
     if (!Array.isArray(body.data) || typeof body.page?.hasNextPage !== 'boolean') {
       throw new PipelineApiError('Invalid pipelines response');
     }
+    onPage?.(body);
     records.push(...body.data);
     if (!body.page.hasNextPage) return records;
   }
@@ -420,10 +422,11 @@ export function getRun(runId, { signal } = {}) {
  * task) or `worktreePath` (an existing working tree, such as Main). `startIn` names the repository
  * of the task the run starts in, for a project with several.
  */
-export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, disabledSteps, host, skipSync, moveMainChanges, files = [] }, { signal } = {}) {
+export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, disabledSteps, verificationRoles, host, skipSync, moveMainChanges, preflight, files = [] }, { signal } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Workflow files must be an array');
   const fields = {
     requestId, workflowId, project, input, teamId, stepOverrides,
+    ...(verificationRoles !== undefined && {verificationRoles}),
     ...(disabledSteps === undefined ? {} : { disabledSteps }),
     ...(worktreePath === undefined ? {} : { worktreePath }),
     ...(taskId === undefined ? {} : { taskId }),
@@ -431,6 +434,7 @@ export function startRun({ requestId, workflowId, project, input, worktreePath, 
     ...(startIn === undefined ? {} : { startIn }),
     ...(host === undefined ? {} : { host }),
     ...(skipSync === undefined ? {} : { skipSync }),
+    ...(preflight === undefined ? {} : { preflight }),
     ...(moveMainChanges === undefined ? {} : { moveMainChanges }),
   };
   if (files.length === 0) return request('/runs', { method: 'POST', body: fields, signal });
@@ -592,4 +596,141 @@ export function correctDeliveryVerdict(id, body) {
 }
 export function decideTeamTrial(id, body) {
   return request(itemPath('improvements/teams/trials', id) + '/decision', { method: 'POST', body }).then(teamScoreResponse.trial);
+}
+
+/** A launch decision covers all dependency pages of a single preview. */
+export async function previewDependencies(body, signal) {
+  const data = [];
+  const ids = new Set();
+  let first;
+  for (let i=0; ; i++) {
+    const result = await request('/runs/preflight?page=' + i + '&size=20', {method:'POST',body,signal});
+    const page = result?.page;
+    if (!page || page.currentPage !== i || page.size !== 20 ||
+      !Number.isSafeInteger(page.totalElements) || page.totalElements < 0 ||
+      page.totalPages !== Math.ceil(page.totalElements / 20) || page.hasNextPage !== (i+1 < page.totalPages) ||
+      !Number.isSafeInteger(result.pendingCount) || result.pendingCount < 0 || result.pendingCount > page.totalElements ||
+      result.ready !== (result.pendingCount === 0) ||
+      typeof result.digest !== 'string' || !/^[a-f0-9]{64}$/.test(result.digest) ||
+      !Array.isArray(result.data) || result.data.length !== Math.min(20,page.totalElements-i*20)) {
+      throw new PipelineApiError('Invalid dependency preview page');
+    }
+    first ??= result;
+    if (result.digest !== first.digest || page.totalElements !== first.page.totalElements || result.pendingCount !== first.pendingCount)
+      throw new PipelineApiError('Dependencies changed. Rescan before starting.');
+    for (const row of result.data) {
+      if (!['id','label','source','check','reason'].every(k=>typeof row?.[k]==='string' && row[k].trim()) ||
+          typeof row.critical !== 'boolean' || typeof row.available !== 'boolean' || ids.has(row.id))
+        throw new PipelineApiError('Invalid dependency record');
+      ids.add(row.id);
+      data.push(row);
+    }
+    if (!page.hasNextPage) return {digest:first.digest, ready:first.ready, pendingCount:first.pendingCount,data};
+  }
+}
+
+const REVIEW_REASONS = new Set(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable']);
+const FINDING_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
+const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
+
+/** Field errors of one review step of GET /runs/:id/quality (Spec §7); empty when it is well formed. */
+function reviewStepErrors(step, at) {
+  if (step === null || typeof step !== 'object') return [`${at} must be an object`];
+  const errors = [];
+  const check = (ok, field) => { if (!ok) errors.push(`${at}.${field}`); };
+  check(Number.isInteger(step.stepIndex) && step.stepIndex >= 0, 'stepIndex');
+  check(nonEmpty(step.stepName), 'stepName');
+  check(Number.isInteger(step.attempt) && step.attempt >= 1, 'attempt');
+  check(['independent', 'combined'].includes(step.capability), 'capability');
+  check(['phase', 'whole_change'].includes(step.scope), 'scope');
+  check(REVIEW_REASONS.has(step.reason), 'reason');
+  check(typeof step.completionBlocked === 'boolean', 'completionBlocked');
+  check(step.phase === null || (Number.isInteger(step.phase?.number) && typeof step.phase.title === 'string'), 'phase');
+  check(typeof step.independent === 'boolean', 'independent');
+  check(['fresh', 'reused'].includes(step.context), 'context');
+  check(step.scope !== 'whole_change' || step.independent === true ? (step.limitation === null || nonEmpty(step.limitation)) : nonEmpty(step.limitation), 'limitation');
+  check(step.candidateDigest === null || /^[a-f0-9]{64}$/.test(step.candidateDigest), 'candidateDigest');
+  check(typeof step.initialRecorded === 'boolean', 'initialRecorded');
+  check(typeof step.reconciled === 'boolean', 'reconciled');
+  check(step.invalidated === null || typeof step.invalidated === 'boolean', 'invalidated');
+  if (!Array.isArray(step.findings)) errors.push(`${at}.findings`);
+  else step.findings.forEach((finding, index) => {
+    if (!FINDING_SEVERITIES.has(finding?.severity) || !['location', 'consequence', 'check'].every((key) => nonEmpty(finding[key]))) {
+      errors.push(`${at}.findings[${index}]`);
+    }
+  });
+  return errors;
+}
+
+export async function getRunQuality(runId, { signal } = {}) {
+  const quality = await request(`/runs/${encodeURIComponent(runId)}/quality`, { signal });
+  if (!Array.isArray(quality?.review?.steps)) throw new PipelineApiError('Invalid run quality from the pipelines API: review');
+  const errors = quality.review.steps.flatMap((step, index) => reviewStepErrors(step, `review.steps[${index}]`));
+  if (errors.length > 0) throw new PipelineApiError(`Invalid run quality from the pipelines API: ${errors.join(', ')}`);
+  return quality;
+}
+
+export function listRunQualityRecords(runId, { page = 0, size = 20, sort = 'seq,asc', kind, checkId, status, includeLinked = true, signal } = {}) {
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+    sort,
+    includeLinked: includeLinked ? 'true' : 'false',
+  });
+  if (kind) params.set('kind', kind);
+  if (checkId) params.set('checkId', checkId);
+  if (status) params.set('status', status);
+  return request(`/runs/${encodeURIComponent(runId)}/quality/records?${params}`, { signal });
+}
+
+export async function findingHistory(id, filters, signal) {
+  const path = '/improvements/quality';
+  const source = { query: { sourceRun: id }, signal };
+  const summary = new URLSearchParams({ ...filters, windowDays: '30', size: '1' });
+  const gaps = new Set();
+  function onPage(body) {
+    if (!Object.hasOwn(body, 'gaps')) return;
+    if (!Array.isArray(body.gaps) || !body.gaps.every(id => isUuid(id) && body.data.some(row => row.id === id))) {
+      throw new PipelineApiError('Invalid evidence gap');
+    }
+    for (const id of body.gaps) gaps.add(id);
+  }
+  const [matches, outgoing, incoming, report] = await Promise.all([
+    listAll(path, source),
+    listAll(path + '/links', { ...source, onPage }),
+    listAll(path + '/links', { onPage, query: { originRun: id }, signal }),
+    request(path + '?' + summary, {signal}),
+  ]);
+  return { matches, outgoing, incoming, gaps, metrics: report.metrics };
+}
+
+export function benchmarkPage(evaluation, page, filter, signal) {
+  const params = new URLSearchParams({ evaluation, page, size: 20, sort: 'id,asc' });
+  if (filter) params.set('class', filter);
+  return request('/improvements/quality/benchmarks?' + params, { signal })
+    .then(body => validateBenchmarkPage(body, page, filter));
+}
+
+export async function previewBuiltinUpdate(workflow) {
+  const preview = await request(itemPath('workflows', workflow.id) + '/builtin-update');
+  if (!Number.isSafeInteger(preview?.revision) || preview.revision < 1 || preview.revision !== workflow.revision
+    || !Number.isSafeInteger(preview.version) || preview.version !== workflow.source.latestVersion
+    || preview.version <= workflow.source.version
+    || typeof preview.digest !== 'string' || !/^[0-9a-f]{64}$/.test(preview.digest)
+    || !(preview.conflict === null || (typeof preview.conflict === 'string' && preview.conflict.trim()))
+    || !Array.isArray(preview.changes)
+    || !preview.changes.every(change => typeof change?.field === 'string' && change.field.trim()
+      && typeof change.before === 'string' && typeof change.after === 'string')) {
+    throw new PipelineApiError('Invalid or outdated built-in update. Refresh the workflow list.');
+  }
+  return preview;
+}
+
+export async function applyBuiltinUpdate(id, preview) {
+  const receipt = await request(itemPath('workflows', id) + '/builtin-update', {
+    method: 'POST', body: { digest: preview.digest },
+  });
+  if (receipt?.revision !== preview.revision + 1 || receipt.version !== preview.version) {
+    throw new PipelineApiError('Invalid update confirmation. Refresh the workflow list.');
+  }
 }

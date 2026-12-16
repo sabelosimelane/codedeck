@@ -1,3 +1,4 @@
+import ImprovementBenchmark from './ImprovementBenchmark';
 import React, { useState } from 'react';
 import { metricNames } from '../../../../../shared/workflow-improvements.mjs';
 
@@ -7,6 +8,9 @@ export function duration(ms) {
   const seconds = Math.round(ms / 1000);
   return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm ' + (seconds % 60) + 's';
 }
+const layers = {
+  workflow: 'Workflow brief', runner: 'Runner enforcement', reviewer: 'Reviewer rubric', dependency: 'Dependency setup',
+};
 const metricValue = (key, v) =>
   v === null ? 'Unavailable' : key === 'activeMs' ? duration(v) : Number(v.toFixed(2));
 export default function ImprovementProposal({ proposal: p, workflow, action, actionError, openRun, projects, implement, busy }) {
@@ -19,8 +23,8 @@ export default function ImprovementProposal({ proposal: p, workflow, action, act
     <div className="imp-refs">
       <span>{label}</span>
       {ids.map((id) => (
-        <button key={id} onClick={() => openRun(id)}>
-          {id.slice(0, 8)}
+        <button key={id} onClick={(e) => openRun(id, e.currentTarget)}>
+          {id.slice(0, 8)}{p.sourceRevisions?.[id] && ' · r' + p.sourceRevisions[id]}
         </button>
       ))}
     </div>
@@ -36,6 +40,9 @@ export default function ImprovementProposal({ proposal: p, workflow, action, act
       <details open={p.status === 'pending'}>
         <summary>Proposed change and test</summary>
         <dl>
+          {d.layer && <><dt>Area</dt><dd>{layers[d.layer]}</dd></>}
+          {d.behaviour && <><dt>Affected behaviour</dt><dd>{d.behaviour}</dd></>}
+          {d.mechanism && <><dt>Failure mechanism</dt><dd>{d.mechanism}</dd></>}
           <dt>{d.step ? 'Replace the ' + d.step + ' instruction' : 'Change'}</dt>
           <dd>
             <pre>{d.change}</pre>
@@ -50,12 +57,10 @@ export default function ImprovementProposal({ proposal: p, workflow, action, act
           </dd>
         </dl>
       </details>
-      {p.reason && <p>Dismissal reason · {p.reason}</p>}
-      {p.evaluation && (
-        <p>
-          Benchmark {p.evaluation.passed ? 'passed' : 'failed'} · {p.evaluation.count} labelled cases
-        </p>
-      )}
+      {p.reason && (p.status === 'dismissed'
+        ? <p>Dismissal reason · {p.reason}</p>
+        : <p><strong>{p.reason}</strong></p>)}
+      {p.evaluation && <ImprovementBenchmark key={p.evaluation.id} value={p.evaluation} />}
       {actionError && <p role="alert">{actionError}</p>}
       {p.status === 'pending' && stale && (
         <p>
@@ -67,15 +72,18 @@ export default function ImprovementProposal({ proposal: p, workflow, action, act
         <div className="imp-actions">
           {d.kind === 'reviewer' && (
             <button disabled={busy} onClick={() => action('evaluation', {})}>
-              Evaluate candidate
+              Evaluate candidate (4 model calls)
             </button>
           )}
           <button
             className="imp-primary"
-            disabled={busy || stale || (d.kind === 'reviewer' && !p.evaluation?.passed)}
-            onClick={() => action('decision', { action: 'approve' })}
+            disabled={busy || stale || (d.kind === 'reviewer' && (!p.evaluation?.id || p.evaluation.stale || !p.evaluation.passed))}
+            onClick={() => {
+              if (d.kind === 'reviewer' && !window.confirm('Adopt this rubric for both workflow and delivery reviews?')) return;
+              action('decision', { action: 'approve' });
+            }}
           >
-            Approve {d.kind === 'workflow' ? 'workflow edit' : 'proposal'}
+            {d.kind === 'reviewer' ? 'Adopt both rubrics' : d.kind === 'workflow' ? 'Approve workflow edit' : 'Approve proposal'}
           </button>
           <input
             aria-label="Dismissal reason"

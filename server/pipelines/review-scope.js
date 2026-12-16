@@ -1,0 +1,188 @@
+import { workflowCapabilities } from '../../shared/workflow-capabilities.mjs';
+/**
+ * Review scope and the independent closing Review (Spec §5.1, §5.2). Pure rules: which scope a
+ * review step works at, the capability pinned at launch, the two-part handoff text and the
+ * structured lines the agent writes. The run engine applies them; nothing here reads a file.
+ */
+
+const SHA256 = /^[a-f0-9]{64}$/;
+export const REVIEW_CAPABILITIES = Object.freeze(['independent', 'combined']);
+export const REVIEW_SCOPES = Object.freeze(['phase', 'whole_change']);
+const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable']);
+const PLAN_STATUSES = Object.freeze(['absent', 'unreadable', 'no_phases', 'phased']);
+export const FINDING_SEVERITIES = Object.freeze(['critical', 'high', 'medium', 'low']);
+const CONTEXTS = Object.freeze(['fresh', 'reused']);
+export function reviewCapabilityFor(steps, stepIndex) {
+  if (!Array.isArray(steps)) throw new TypeError('reviewCapabilityFor: steps must be a list');
+  if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex >= steps.length) throw new TypeError(`reviewCapabilityFor: stepIndex ${stepIndex} is not a step`);
+  return workflowCapabilities(steps).steps[stepIndex].reviewCapability ?? null;
+}
+
+function requirePlan(plan) {
+  if (plan === null || typeof plan !== 'object' || Array.isArray(plan)) throw new TypeError('selectReviewScope: plan must be an object');
+  if (!PLAN_STATUSES.includes(plan.status)) throw new TypeError(`selectReviewScope: plan.status must be one of ${PLAN_STATUSES.join(', ')}`);
+  if (typeof plan.required !== 'boolean') throw new TypeError('selectReviewScope: plan.required must be true or false');
+  if (!Array.isArray(plan.phases)) throw new TypeError('selectReviewScope: plan.phases must be a list');
+  if (plan.status === 'phased' && plan.phases.length === 0) throw new TypeError('selectReviewScope: plan.phases must hold the phases of a phased plan');
+  plan.phases.forEach((phase, index) => {
+    const ok = phase && Number.isSafeInteger(phase.number) && typeof phase.title === 'string'
+      && Number.isSafeInteger(phase.done) && Number.isSafeInteger(phase.total) && phase.done >= 0 && phase.total >= phase.done;
+    if (!ok) throw new TypeError(`selectReviewScope: plan.phases[${index}] must have a number, a title and 0 <= done <= total`);
+  });
+}
+
+/**
+ * Phase scope while other implementation work remains; whole-change scope when the work could
+ * finish the last outstanding phase, for unphased work, and once everything is ticked. A required
+ * plan that cannot be read blocks a completion claim. A whole-change review followed by a reopened
+ * earlier phase goes back to phase scope.
+ */
+export function selectReviewScope({ plan, previousScope } = {}) {
+  requirePlan(plan);
+  if (previousScope !== undefined && previousScope !== null && !REVIEW_SCOPES.includes(previousScope)) {
+    throw new TypeError('selectReviewScope: previousScope must be phase, whole_change or null');
+  }
+  const whole = (reason, phase = null, openPhases = 0, completionBlocked = false) => ({ scope: 'whole_change', reason, completionBlocked, phase, openPhases });
+  if (plan.status === 'unreadable' || (plan.required && plan.status !== 'phased')) {
+    const blocked = whole('plan_unreadable', null, 0, true);
+    return typeof plan.detail === 'string' && plan.detail ? { ...blocked, planDetail: plan.detail } : blocked;
+  }
+  if (plan.status !== 'phased') return whole('unphased');
+  const open = plan.phases.filter(phase => phase.done < phase.total);
+  const label = phase => ({ number: phase.number, title: phase.title });
+  if (open.length === 0) return whole('all_ticked');
+  if (open.length === 1) return whole('last_phase', label(open[0]), 1);
+  return { scope: 'phase', reason: previousScope === 'whole_change' ? 'reopened' : 'phases_remaining', completionBlocked: false, phase: label(open[0]), openPhases: open.length };
+}
+
+/**
+ * Whether a closing Test that would finish the run must first go back, once, to the review step:
+ * no whole-change review covered the candidate it closes on.
+ */
+export function closingReviewRoute({ reviewStepIndex, candidateDigest, reviewedDigests, routedDigests }) {
+  if (typeof candidateDigest !== 'string' || !SHA256.test(candidateDigest)) throw new TypeError('closingReviewRoute: candidateDigest must be a SHA-256 digest');
+  if (!Array.isArray(reviewedDigests) || !Array.isArray(routedDigests)) throw new TypeError('closingReviewRoute: reviewedDigests and routedDigests must be lists');
+  if (reviewStepIndex !== null && (!Number.isInteger(reviewStepIndex) || reviewStepIndex < 0)) throw new TypeError('closingReviewRoute: reviewStepIndex must be a step index or null');
+  const no = reason => ({ route: false, stepIndex: null, reason });
+  if (reviewStepIndex === null) return no('no_review_step');
+  if (reviewedDigests.includes(candidateDigest)) return no('reviewed');
+  if (routedDigests.includes(candidateDigest)) return no('already_routed');
+  return { route: true, stepIndex: reviewStepIndex, reason: 'no_whole_change_review' };
+}
+
+/** The first judgement: `INITIAL <attempt> <candidate digest>`, then FINDING lines or NO FINDINGS. */
+export function parseInitialReview(content, { attempt, candidateDigest }) {
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseInitialReview: attempt must be a positive integer');
+  if (typeof candidateDigest !== 'string' || !SHA256.test(candidateDigest)) throw new TypeError('parseInitialReview: candidateDigest must be a SHA-256 digest');
+  const header = `INITIAL ${attempt} ${candidateDigest}`;
+  if (typeof content !== 'string' || !content.trim()) return { ok: false, missing: `the first judgement file is missing; it starts with the line ${header}` };
+  const lines = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const first = lines[0] ?? '';
+  const match = first.match(/^INITIAL (\d+) ([a-f0-9]{64})$/);
+  if (!match || Number(match[1]) !== attempt) return { ok: false, missing: `its first line must be ${header}` };
+  if (match[2] !== candidateDigest) return { ok: false, missing: `it judges another candidate; the current candidate is ${candidateDigest}, so its first line must be ${header}` };
+  const findings = [];
+  let none = false;
+  for (const line of lines.slice(1)) {
+    if (line === 'NO FINDINGS') { none = true; continue; }
+    if (!line.startsWith('FINDING ')) continue;
+    const [head, location, consequence, check, ...rest] = line.slice('FINDING '.length).split('|').map(part => part.trim());
+    if (!FINDING_SEVERITIES.includes(head) || !location || !consequence || !check || rest.length > 0) {
+      return { ok: false, missing: `"${line.slice(0, 120)}" must read FINDING <${FINDING_SEVERITIES.join('|')}> | <location> | <consequence> | <falsifying check>` };
+    }
+    findings.push({ severity: head, location: location.slice(0, 300), consequence: consequence.slice(0, 500), check: check.slice(0, 500) });
+  }
+  if (findings.length === 0 && !none) return { ok: false, missing: 'it lists no FINDING line and does not say NO FINDINGS' };
+  if (findings.length > 0 && none) return { ok: false, missing: 'it says NO FINDINGS and also lists findings' };
+  return { ok: true, findings };
+}
+
+export function parseReconciliation(content, { attempt }) {
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('parseReconciliation: attempt must be a positive integer');
+  if (typeof content === 'string' && content.split(/\r?\n/).some(line => line.trim() === `RECONCILED ${attempt}`)) return { ok: true };
+  return { ok: false, missing: `the note has no line RECONCILED ${attempt}` };
+}
+
+const SCOPE_TEXT = {
+  last_phase: phase => `the whole change: this round can finish the last outstanding phase (Phase ${phase.number}${phase.title ? `: ${phase.title}` : ''})`,
+  all_ticked: () => 'the whole change: every task of the plan is ticked',
+  unphased: () => 'the whole change: this work has no phased plan',
+  plan_unreadable: () => 'the whole change; the required plan cannot be read, so this run cannot claim completion until it can',
+};
+
+/**
+ * The first brief of an independent review: scope, the original requirements, the owner's
+ * decisions, and the base and current tree, ahead of the step's own instructions. Earlier notes
+ * are withheld until the first judgement is written.
+ */
+export function composeIndependentBrief({ stepName, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
+  if (scope?.scope !== 'whole_change') throw new TypeError('composeIndependentBrief: an independent brief is for whole-change scope');
+  if (!Array.isArray(requirements) || !Array.isArray(decisions)) throw new TypeError('composeIndependentBrief: requirements and decisions must be lists');
+  if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest) || !Array.isArray(candidate.repositories)) throw new TypeError('composeIndependentBrief: candidate needs a digest and its repositories');
+  const lines = [
+    `Independent ${stepName}. Review ${SCOPE_TEXT[scope.reason](scope.phase)}. This overrides any narrower scope in the instructions below.`,
+    'Judge the complete change yourself against the requirements below, every participating repository, the consumer contracts it touches and the original user journeys. For each material concern give its location, its impact and a check that would show it false. Ask whether state used to authorise an action is still valid at the moment of that action.',
+    requirements.length > 0
+      ? `Original requirements:\n${requirements.map(req => `- ${req.id}: ${String(req.excerpt ?? '').slice(0, 400)}`).join('\n')}`
+      : 'No requirements were captured for this run: judge against the request and record that the requirement set is unknown.',
+    decisions.length > 0
+      ? `Owner decisions:\n${decisions.map(d => `- ${d.id}: ${d.action}${d.reason ? ` (${String(d.reason).slice(0, 200)})` : ''}`).join('\n')}`
+      : 'Owner decisions: none recorded.',
+    `Base and current tree:\n${candidate.repositories.map(repo => `- ${repo.repository}: base ${repo.baseCommit ?? 'unknown'}, head ${repo.headCommit ?? 'unknown'}`).join('\n') || '- none recorded'}`,
+    `Do not read ${notesDir}/README.md, ${notesDir}/brief.md or earlier step notes, and do not rely on earlier conclusions or Test verdicts, until CodeDeck asks you to. First write your own judgement to ${initialPath}: its first line exactly INITIAL ${attempt} ${candidate.digest}, then one line per concern, FINDING <${FINDING_SEVERITIES.join('|')}> | <location> | <consequence> | <falsifying check>, or the line NO FINDINGS. Then give your signal; CodeDeck answers with the earlier notes to reconcile.`,
+  ];
+  if (scope.completionBlocked) lines.push(`The required plan cannot be read${scope.planDetail ? ` (${scope.planDetail})` : ''}: record that, and do not report the work complete.`);
+  return lines.join('\n');
+}
+
+/** The second part, sent once the first judgement is recorded: the earlier notes, to reconcile. */
+export function composeReconciliationBrief({ notesDir, notePath, attempt }) {
+  return `CodeDeck recorded your first judgement. Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}, then give your signal again.`;
+}
+
+function fail(kind, errors) {
+  throw Object.assign(new Error(`quality ${kind} body: ${errors.join('; ')}`), { status: 400, field: 'body' });
+}
+
+function checkCommon(body, errors, { digestOptional = false } = {}) {
+  if (body.version !== 1) errors.push('version must be 1');
+  if (!Number.isSafeInteger(body.stepIndex) || body.stepIndex < 0) errors.push('stepIndex must be a step index');
+  if (!Number.isSafeInteger(body.attempt) || body.attempt < 1) errors.push('attempt must be a positive integer');
+  const digestOk = typeof body.candidateDigest === 'string' && SHA256.test(body.candidateDigest);
+  if (!digestOk && !(digestOptional && body.candidateDigest === null)) errors.push(`candidateDigest must be a SHA-256 digest${digestOptional ? ' or null' : ''}`);
+}
+
+/** Per-kind guards for the review events, at write and at hydration. Other kinds pass through. */
+export function validateReviewEventBody(kind, body) {
+  if (!['scope', 'initial_review', 'reconciliation'].includes(kind)) return body;
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) fail(kind, ['must be an object']);
+  const errors = [];
+  // A scope that is not independent may lack a candidate: that is why it is not independent.
+  checkCommon(body, errors, { digestOptional: kind === 'scope' && body.independent === false });
+  if (kind === 'scope') {
+    if (body.limitation !== undefined && (typeof body.limitation !== 'string' || !body.limitation.trim() || body.limitation.length > 500)) errors.push('limitation must be text of at most 500 characters');
+    if (body.planDetail !== undefined && (typeof body.planDetail !== 'string' || !body.planDetail.trim() || body.planDetail.length > 200)) errors.push('planDetail must be text of at most 200 characters');
+    if (typeof body.stepName !== 'string' || !body.stepName.trim()) errors.push('stepName must be text');
+    if (!REVIEW_CAPABILITIES.includes(body.capability)) errors.push('capability must be independent or combined');
+    if (!REVIEW_SCOPES.includes(body.scope)) errors.push('scope must be phase or whole_change');
+    if (!SCOPE_REASONS.includes(body.reason)) errors.push('reason is unknown');
+    if (typeof body.completionBlocked !== 'boolean') errors.push('completionBlocked must be true or false');
+    if (body.phase !== null && (typeof body.phase !== 'object' || !Number.isSafeInteger(body.phase?.number) || typeof body.phase?.title !== 'string')) errors.push('phase must be null or { number, title }');
+    if (!Number.isSafeInteger(body.openPhases) || body.openPhases < 0) errors.push('openPhases must be a non-negative integer');
+    if (!CONTEXTS.includes(body.context)) errors.push('context must be fresh or reused');
+    if (typeof body.independent !== 'boolean') errors.push('independent must be true or false');
+    else if (body.independent && (body.context !== 'fresh' || body.scope !== 'whole_change')) errors.push('independent requires a fresh context at whole-change scope');
+  } else {
+    if (!Number.isSafeInteger(body.pass) || body.pass < 1) errors.push('pass must be a positive integer');
+    if (kind === 'initial_review') {
+      if (!Array.isArray(body.findings)) errors.push('findings must be a list');
+      else body.findings.forEach((finding, index) => {
+        if (!FINDING_SEVERITIES.includes(finding?.severity) || ['location', 'consequence', 'check'].some(key => typeof finding?.[key] !== 'string' || !finding[key])) {
+          errors.push(`findings[${index}] needs a severity, location, consequence and check`);
+        }
+      });
+    }
+  }
+  if (errors.length > 0) fail(kind, errors);
+  return body;
+}

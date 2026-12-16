@@ -43,6 +43,21 @@ export function feedbackPath(definition, stepIndex) {
   return file === null ? null : file.replace(/\.md$/, '.feedback.md');
 }
 
+/** Where an independent review writes its first judgement, beside its note (Spec §5.2). */
+export function initialReviewPath(definition, stepIndex) {
+  const file = notePath(definition, stepIndex);
+  return file === null ? null : file.replace(/\.md$/, '.initial.md');
+}
+
+export async function readInitialReview({ worktreePath, definition, stepIndex, fs = defaultFs } = {}) {
+  requireWorktree(worktreePath);
+  requireDefinition(definition);
+  requireFs(fs, ['stat', 'lstat', 'realpath', 'open', 'readFile']);
+  const file = initialReviewPath(definition, stepIndex);
+  if (file === null) return { status: 'missing', content: null };
+  return readRunFile(worktreePath, file, fs);
+}
+
 export async function writeFeedback({ worktreePath, definition, stepIndex, reviews, fs = defaultFs } = {}) {
   requireWorktree(worktreePath);
   requireDefinition(definition);

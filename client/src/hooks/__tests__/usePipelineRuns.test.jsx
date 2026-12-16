@@ -417,6 +417,25 @@ describe('usePipelineRuns', () => {
     });
   });
 
+  it('passes custom verification roles when starting a run', async () => {
+    const created = runView({ id: 'r9', status: 'pending', worktree: { ...runView().worktree, path: '/git/worktrees/demo-feature', state: 'external' } });
+    global.fetch = vi.fn(async (url, options) => {
+      if (options?.method === 'POST' && String(url).endsWith('/runs')) return okRun(created, 201);
+      return okList([]);
+    });
+    const { result } = renderHook(() => usePipelineRuns({ projectName: 'Demo', showToast }));
+    await waitFor(() => expect(global.fetch).toHaveBeenCalled());
+
+    await act(async () => {
+      await result.current.startRun({ requestId: 'req-9', workflowId: 'w1', input: 'x', verificationRoles:{Revue:'review-v1'} });
+    });
+
+    const post = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST');
+    expect(JSON.parse(post[1].body)).toEqual({
+      requestId: 'req-9', workflowId: 'w1', project: 'Demo', input: 'x', verificationRoles:{Revue:'review-v1'},
+    });
+  });
+
   it('passes on the repository the run starts in', async () => {
     const created = { id: 'r9', workflowName: 'Build', status: 'pending', project: 'Demo' };
     global.fetch = vi.fn(async (url, options) => {

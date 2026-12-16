@@ -1,0 +1,278 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import Database from 'better-sqlite3';
+import { execFile as execFileCb } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import os from 'node:os';
+import { createRunStore } from '../pipelines/run-store.js';
+import { createQualityStore } from '../pipelines/quality-store.js';
+import { createReviewProtocol, createLocalReviewCandidate } from '../pipelines/review-protocol.js';
+import { readRunPlanBreakdown } from '../pipelines/run-progress.js';
+import { readInitialReview, readNote, initialReviewPath } from '../pipelines/run-notes.js';
+import { summarizeRunQuality } from '../pipelines/quality-service.js';
+
+const execFile = promisify(execFileCb);
+const NOTES = '.codedeck/runs/abcd1234';
+const env = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+const git = async (cwd, ...args) => (await execFile('git', ['-C', cwd, ...args], { env })).stdout.trim();
+
+let dir;
+let baseCommit;
+
+async function write(rel, body) {
+  await fs.mkdir(path.dirname(path.join(dir, rel)), { recursive: true });
+  await fs.writeFile(path.join(dir, rel), body);
+}
+
+beforeEach(async () => {
+  dir = await fs.mkdtemp(path.join(os.tmpdir(), 'a03-'));
+  await git(dir, 'init', '-b', 'main');
+  await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n## Phase 3: Export\n- [ ] csv\n');
+  await write('src/app.js', 'export const save = () => 1;\n');
+  await git(dir, 'add', '.');
+  await git(dir, 'commit', '-m', 'init');
+  baseCommit = await git(dir, 'rev-parse', 'HEAD');
+  // As a run's notes preparation does: Git ignores the notes folder.
+  await write('.codedeck/.gitignore', '*\n');
+});
+afterEach(() => fs.rm(dir, { recursive: true, force: true }));
+
+const agent = { id: randomUUID(), name: 'Agent', launchCommand: 'cmd', resetCommand: '/clear' };
+const node = (name, role, extra = {}) => ({ kind: 'node', name, role, prompt: `Do ${name}`, repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false, agent, ...extra });
+
+function setup({ withSnapshot = true, purpose } = {}) {
+  const db = new Database(':memory:');
+  let tick = 0;
+  const now = () => `2026-12-16T10:00:${String(tick++ % 60).padStart(2, '0')}.000Z`;
+  const runStore = createRunStore(db, { now });
+  const qualityStore = createQualityStore(db, { now });
+  const id = randomUUID();
+  const run = runStore.create({
+    id, requestId: `req-${id.slice(0, 8)}`, workflowId: randomUUID(), project: 'demo', host: 'local', input: 'docs/todo.md',
+    status: 'running', stopReason: null, currentStepIndex: 1, error: null,
+    ...(purpose ? { purpose } : {}),
+    definition: {
+      workflowId: randomUUID(), workflowName: 'Feature', workflowRevision: 1, agentsDecide: true,
+      progressFile: 'docs/todo.md', notesDir: NOTES, inputMode: 'path', team: null,
+      steps: [node('Develop', 'Developer'), node('Review', 'Reviewer', { reviewCapability: 'independent' }), { ...node('Test', 'Tester'), repeat: { mode: 'loop_back', toStepIndex: 0, max: 8 } }],
+    },
+    steps: [0, 1, 2].map(() => ({ status: 'pending', attempt: 1, iteration: 0, roundsCompleted: 0, detail: null, sessionId: null, priorSessionIds: [], startedAt: null, finishedAt: null, elapsedMs: 0 })),
+    homePath: dir, worktreePath: dir, worktreeBranch: 'main', baseCommit, worktreeState: 'external', worktreeDetail: null,
+    inputRequest: null, taskId: null, attachments: [], finishedAt: null,
+    ...(withSnapshot ? { qualitySnapshot: { digest: 'c'.repeat(64), body: { version: 1, requirements: [{ id: 'AC-1', excerpt: 'Saved items are listed newest first' }], decisions: [{ id: 'dep-consumer', action: 'defer', reason: 'consumer offline', value: 'later' }] } } } : {}),
+  });
+  const protocol = createReviewProtocol({
+    qualityStore,
+    readPlan: r => readRunPlanBreakdown({ run: r }),
+    buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }),
+    readInitial: (r, stepIndex) => readInitialReview({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
+    readStepNote: (r, stepIndex) => readNote({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
+  });
+  return { runStore, qualityStore, protocol, run: runStore.get(run.id) };
+}
+
+const events = (qualityStore, runId, kind) => qualityStore.readRunHistory(runId).events.filter(e => e.kind === kind);
+
+const onePlace = async run => ({ current: 'app', worktrees: [{ repository: 'app', path: run.worktreePath, baseCommit: run.baseCommit ?? null }], readOnly: [] });
+
+describe('A03: review scope through an early phase, the last phase, an unphased fix and a late reopen', () => {
+  it('uses phase scope early, sends no independent brief, and records the scope', async () => {
+    const { protocol, qualityStore, run } = setup();
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared).toMatchObject({ scope: { scope: 'phase', reason: 'phases_remaining' }, independent: false, brief: null });
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'phase', independent: false, openPhases: 2 });
+  });
+
+  it('becomes whole-change scope in time: the round that can finish the last phase gets the independent brief', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n## Phase 3: Export\n- [ ] csv\n');
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared.independent).toBe(true);
+    expect(prepared.candidateDigest).toMatch(/^[a-f0-9]{64}$/);
+    // Ordering in the composed brief: scope, requirements, decisions and tree before anything else.
+    const order = ['whole change', 'AC-1', 'dep-consumer', baseCommit, `INITIAL 1 ${prepared.candidateDigest}`].map(text => prepared.brief.indexOf(text));
+    expect(order.every(i => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'whole_change', reason: 'last_phase', independent: true, context: 'fresh', candidateDigest: prepared.candidateDigest });
+  });
+
+  it('records the first judgement before supplying earlier notes, then needs reconciliation, all in one pass', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n');
+    const { candidateDigest } = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    await write(`${NOTES}/02-test.md`, 'Earlier Test verdict: PASS');
+
+    // A signal before the first judgement is declined with what to write.
+    const early = await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' });
+    // Every protocol message is a staged follow-up: it never uses up the pass's one correction.
+    expect(early).toMatchObject({ ok: false, followUp: true, correction: expect.stringContaining(`INITIAL 1 ${candidateDigest}`) });
+    expect(events(qualityStore, run.id, 'initial_review')).toEqual([]);
+
+    await write(initialReviewPath(run.definition, 1), `INITIAL 1 ${candidateDigest}\nFINDING high | src/app.js:1 | lists oldest first | list two saved items and expect the newer first\n`);
+    const handoff = await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' });
+    expect(handoff).toMatchObject({ ok: false, followUp: true, correction: expect.stringContaining(`${NOTES}/README.md`) });
+    const [initial] = events(qualityStore, run.id, 'initial_review');
+    expect(initial.body).toMatchObject({ candidateDigest, findings: [{ severity: 'high', location: 'src/app.js:1' }] });
+    expect(initial.actor).toBe('agent:Review');
+
+    // Reconciliation is required before the signal stands.
+    await write(`${NOTES}/01-review.md`, 'Review note without the line');
+    expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' })).toMatchObject({ ok: false, reason: expect.stringMatching(/RECONCILED 1/) });
+    await write(`${NOTES}/01-review.md`, 'Kept the ordering finding: the Test note did not exercise ordering.\nRECONCILED 1\n');
+    expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' })).toBeNull();
+    const [reconciled] = events(qualityStore, run.id, 'reconciliation');
+    expect(reconciled.seq).toBeGreaterThan(initial.seq);
+    // Recorded in order: scope, first judgement, reconciliation.
+    expect(qualityStore.readRunHistory(run.id).events.map(e => e.kind)).toEqual(['scope', 'initial_review', 'reconciliation']);
+  });
+
+  it('survives a restart: the state comes from SQLite, not memory, and replays send nothing twice', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    const { candidateDigest } = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    await write(initialReviewPath(run.definition, 1), `INITIAL 1 ${candidateDigest}\nNO FINDINGS\n`);
+    expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' })).toMatchObject({ followUp: true });
+    // A new protocol object over the same store, as after a backend restart.
+    const restarted = createReviewProtocol({
+      qualityStore,
+      readPlan: r => readRunPlanBreakdown({ run: r }),
+      buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }),
+      readInitial: (r, i) => readInitialReview({ worktreePath: r.worktreePath, definition: r.definition, stepIndex: i }),
+      readStepNote: (r, i) => readNote({ worktreePath: r.worktreePath, definition: r.definition, stepIndex: i }),
+    });
+    const again = await restarted.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' });
+    // The reconciliation brief is offered again: a terminal reattached after a restart types it once.
+    expect(again).toMatchObject({ ok: false, followUp: true, reason: expect.stringMatching(/RECONCILED 1/) });
+    expect(events(qualityStore, run.id, 'initial_review')).toHaveLength(1);
+  });
+
+  it('an unphased fix (absent optional plan) reviews the whole change', async () => {
+    const { protocol, runStore, run } = setup();
+    const unphased = runStore.update ? run : run;
+    const def = { ...unphased.definition, progressFile: null };
+    const prepared = await protocol.prepare({ run: { ...unphased, definition: def }, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared).toMatchObject({ scope: { scope: 'whole_change', reason: 'unphased' }, independent: true });
+  });
+
+  it('a late reopen after a whole-change review goes back to phase scope', async () => {
+    const { protocol, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+    expect((await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' })).scope.scope).toBe('whole_change');
+    await write('docs/todo.md', '## Phase 1: Store\n- [ ] save\n## Phase 2: Show\n- [ ] list\n');
+    expect((await protocol.prepare({ run, stepIndex: 1, attempt: 2, context: 'fresh' })).scope).toMatchObject({ scope: 'phase', reason: 'reopened' });
+  });
+
+  it('never labels a reused context independent, and says why', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'reused' });
+    expect(prepared).toMatchObject({ independent: false, brief: null, limitation: expect.stringMatching(/context/) });
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ context: 'reused', independent: false });
+  });
+
+  it('a required plan that cannot be read blocks the completion claim and says so in the brief', async () => {
+    const { protocol, run } = setup();
+    await fs.rm(path.join(dir, 'docs/todo.md'));
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared.scope).toMatchObject({ completionBlocked: true, reason: 'plan_unreadable' });
+    expect(prepared.brief).toMatch(/cannot claim completion|do not report the work complete/);
+  });
+
+  it('applies only to a pinned capability on a local work run with notes and a launch snapshot', () => {
+    const { protocol, run } = setup();
+    expect(protocol.appliesTo(run, 1)).toBe(true);
+    expect(protocol.appliesTo(run, 0)).toBe(false);
+    expect(protocol.appliesTo({ ...run, purpose: 'eval' }, 1)).toBe(false);
+    expect(protocol.appliesTo({ ...run, host: 'build-box' }, 1)).toBe(false);
+    expect(protocol.appliesTo({ ...run, definition: { ...run.definition, notesDir: null } }, 1)).toBe(false);
+    const legacy = setup({ withSnapshot: false });
+    expect(legacy.protocol.appliesTo(legacy.run, 1)).toBe(false);
+  });
+});
+
+describe('review scope, findings and invalidation in the run quality view (Spec §7)', () => {
+  it('shows the scope, the first judgement, reconciliation, and invalidates the review once the candidate changes', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    const { candidateDigest } = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    await write(initialReviewPath(run.definition, 1), `INITIAL 1 ${candidateDigest}\nFINDING medium | src/app.js:1 | save returns a constant | save twice and expect two ids\n`);
+    await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' });
+    const reviewCandidate = () => createLocalReviewCandidate({ listRunPlaces: onePlace })(run);
+
+    const before = await summarizeRunQuality({ run, qualityStore, reviewCandidate });
+    expect(before.review).toEqual({ steps: [{
+      stepIndex: 1, stepName: 'Review', attempt: 1, capability: 'independent', scope: 'whole_change', reason: 'all_ticked',
+      completionBlocked: false, phase: null, independent: true, context: 'fresh', limitation: null,
+      candidateDigest, initialRecorded: true, reconciled: false,
+      findings: [{ severity: 'medium', location: 'src/app.js:1', consequence: 'save returns a constant', check: 'save twice and expect two ids' }],
+      invalidated: false,
+    }] });
+    // Unchanged fields of the released view stay as they were.
+    expect(typeof before.scope).toBe('string');
+
+    await write('src/app.js', 'export const save = () => 2;\n');
+    const after = await summarizeRunQuality({ run, qualityStore, reviewCandidate });
+    expect(after.review.steps[0].invalidated).toBe(true);
+  });
+
+  it('says invalidation is unknown when the candidate cannot be identified, and shows nothing for a run without review events', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    expect((await summarizeRunQuality({ run, qualityStore })).review).toEqual({ steps: [] });
+    await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    const view = await summarizeRunQuality({ run, qualityStore, reviewCandidate: async () => ({ digest: null, repositories: [] }) });
+    expect(view.review.steps[0].invalidated).toBeNull();
+  });
+});
+
+describe('review protocol preconditions', () => {
+  it('names why the first judgement could not be read instead of calling it missing', async () => {
+    const { qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    const protocol = createReviewProtocol({
+      qualityStore,
+      readPlan: r => readRunPlanBreakdown({ run: r }),
+      buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }),
+      readInitial: async () => ({ status: 'too_large', content: null }),
+      readStepNote: async () => ({ status: 'missing', content: null }),
+    });
+    await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(await protocol.confirm({ run, stepIndex: 1, attempt: 1, pass: 1, signal: 'COMPLETE' }))
+      .toMatchObject({ ok: false, reason: expect.stringMatching(/too_large/) });
+  });
+
+  it('fails loudly on a launch snapshot whose requirements or decisions are malformed', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    const broken = { ...qualityStore, readRunHistory: id => {
+      const history = qualityStore.readRunHistory(id);
+      return { ...history, snapshots: [{ ...history.snapshots[0], body: { version: 1, requirements: 'none', decisions: [] } }] };
+    } };
+    const strict = createReviewProtocol({ qualityStore: broken, readPlan: r => readRunPlanBreakdown({ run: r }),
+      buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }), readInitial: async () => null, readStepNote: async () => null });
+    await expect(strict.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' })).rejects.toThrow(/snapshot.*requirements/);
+    const noAction = { ...qualityStore, readRunHistory: id => {
+      const history = qualityStore.readRunHistory(id);
+      return { ...history, snapshots: [{ ...history.snapshots[0], body: { version: 1, requirements: [], decisions: [{ id: 'dep-1' }] } }] };
+    } };
+    const strict2 = createReviewProtocol({ qualityStore: noAction, readPlan: r => readRunPlanBreakdown({ run: r }),
+      buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }), readInitial: async () => null, readStepNote: async () => null });
+    await expect(strict2.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' })).rejects.toThrow(/decisions\[0\]\.action/);
+    expect(protocol).toBeTruthy();
+  });
+
+  it('refuses a run whose places list no worktree', async () => {
+    const { run } = setup();
+    await expect(createLocalReviewCandidate({ listRunPlaces: async () => ({ current: 'app', worktrees: [], readOnly: [] }) })(run)).rejects.toThrow(/worktrees/);
+  });
+
+  it('names why the required plan could not be read in the recorded scope and the brief', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1\n' + 'x'.repeat(1_048_600));
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared.brief).toContain('file exceeds 1 MiB');
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ reason: 'plan_unreadable', planDetail: 'file exceeds 1 MiB' });
+  });
+});

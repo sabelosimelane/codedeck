@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Dialog, IconButton, TextInput } from '../ui/index.jsx';
 import { Copy, Pencil, Plus, Trash2, Upload } from 'lucide-react';
-import { addBuiltinWorkflow, createWorkflow, deleteStepPreset, deleteTemplate, deleteWorkflow, dismissBuiltinWorkflow, importWorkflow, listBuiltinWorkflows, previewImport } from '../../utils/pipelinesApi';
+import { previewBuiltinUpdate, applyBuiltinUpdate, addBuiltinWorkflow, createWorkflow, deleteStepPreset, deleteTemplate, deleteWorkflow, dismissBuiltinWorkflow, importWorkflow, listBuiltinWorkflows, previewImport } from '../../utils/pipelinesApi';
 import { parseWorkflow } from '../../utils/pipelineRecords';
 import { requiredWorkflowRoles, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
 import { WORKFLOW_TEMPLATES, buildTemplateDraft } from '../../../../shared/workflow-templates.mjs';
@@ -119,6 +119,68 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
   const [editing, setEditing] = useState(null);
   const [opened, setOpened] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [update, setUpdate] = useState(null);
+  const sectionRef = useRef(null);
+  const updateOpener = useRef(null);
+  useLayoutEffect(() => {
+    if (!update) {
+      if (!busy && updateOpener.current) {
+        updateOpener.current.focus();
+        updateOpener.current = null;
+      }
+      return;
+    }
+    const dialog = sectionRef.current.querySelector('[role="dialog"]');
+    const buttons = dialog.querySelectorAll('button:enabled');
+    const first = buttons[0] ?? dialog;
+    const last = buttons[buttons.length - 1] ?? dialog;
+    // While applying the update all actions are disabled.
+    dialog.tabIndex = -1;
+    first.focus();
+    function handlePreviewKey(event) {
+      // The enclosing workflow builder also listens for Escape on window.
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!busy) setUpdate(null);
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      const boundary = event.shiftKey ? first : last;
+      if (document.activeElement === boundary || !dialog.contains(document.activeElement)) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    }
+    document.addEventListener('keydown', handlePreviewKey, true);
+    return () => document.removeEventListener('keydown', handlePreviewKey, true);
+  }, [update, busy]);
+  const reviewUpdate = async (workflow, opener) => {
+    updateOpener.current = opener;
+    setBusy(true);
+    try {
+      const preview = await previewBuiltinUpdate(workflow);
+      setUpdate({ ...preview, name: workflow.name, id: workflow.id });
+    } catch (failure) {
+      showToast({ type: 'error', message: failureMessage(failure) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  const applyUpdate = async () => {
+    if (busy || !update || update.conflict) return;
+    setBusy(true);
+    try {
+      await applyBuiltinUpdate(update.id, update);
+      showToast({ type: 'success', message: `Updated ${update.name} to version ${update.version}` });
+      await onChanged();
+    } catch (failure) {
+      showToast({ type: 'error', message: failureMessage(failure) });
+    } finally {
+      setUpdate(null);
+      setBusy(false);
+    }
+  };
   const [editorDirty, setEditorDirty] = useState(false);
   const [choosing, setChoosing] = useState(false);
 
@@ -287,7 +349,7 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
   };
 
   return (
-    <section className="pipeline-section" aria-label="Workflows">
+    <section ref={sectionRef} className="pipeline-section" aria-label="Workflows">
       <h3>Workflows</h3>
       <p className="pipeline-hint">
         An ordered line of nodes. Each node runs in its own terminal with its agent; a run starts from Run workflow in the terminal tab bar.
@@ -326,6 +388,9 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
               <span className="pipeline-item-meta">{summary(workflow)}</span>
             </div>
             <div className="pipeline-item-actions ui-item-actions">
+              {workflow.source?.kind === 'builtin' && workflow.source.updateAvailable && (
+                <Button disabled={busy} onClick={event => reviewUpdate(workflow, event.currentTarget)}>Review update</Button>
+              )}
               <IconButton aria-label={`Duplicate workflow ${workflow.name}`} title="Duplicate" disabled={busy} onClick={() => duplicate(workflow)}><Copy size={13} /></IconButton>
               <IconButton aria-label={`Edit workflow ${workflow.name}`} title="Edit" disabled={busy} onClick={() => open(workflow)}>
                 <Pencil size={13} />
@@ -393,6 +458,26 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
           onCancel={close}
           onDirtyChange={reportDirty}
         />
+      )}
+      {update && (
+        <Dialog busy={busy} title={`Update ${update.name} to version ${update.version}`}
+          onClose={() => { if (!busy) setUpdate(null); }}
+          footer={<>
+            <Button disabled={busy} onClick={() => setUpdate(null)}>Cancel</Button>
+            <Button variant="accent" disabled={busy || update.conflict !== null} onClick={applyUpdate}>Apply update</Button>
+          </>}>
+          {update.conflict && <p role="alert">{update.conflict}</p>}
+          {!update.conflict && update.changes.length === 0 && <p>Only the built-in version changes.</p>}
+          {update.changes.map(({ field, before, after }, index) => (
+            <section key={index} style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>
+              <h4>{field}</h4>
+              <dl>
+                <dt>Current</dt><dd>{before}</dd>
+                <dt>Proposed</dt><dd>{after}</dd>
+              </dl>
+            </section>
+          ))}
+        </Dialog>
       )}
       {importing !== null && (
         <ImportPreviewDialog

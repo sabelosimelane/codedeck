@@ -1,7 +1,10 @@
+import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
+import { createQualityStore } from './quality-store.js';
 import { checkedAssignment, createTeamAttribution } from './team-attribution.js';
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
@@ -68,6 +71,28 @@ function requireAbsPath(id, field, value) {
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+// Domain fields are checked at preflight. Reject a lossy JSON conversion at the storage boundary.
+function snapshotBody(id, snapshot) {
+  if (!isPlainObject(snapshot) || Object.keys(snapshot).length !== 2 ||
+      !Object.hasOwn(snapshot, 'body') || !Object.hasOwn(snapshot, 'digest')) {
+    fieldError(id, 'qualitySnapshot', 'expected digest and body');
+  }
+  if (typeof snapshot.digest !== 'string' || !/^[a-f0-9]{64}$/.test(snapshot.digest)) {
+    fieldError(id, 'qualitySnapshot.digest', 'expected SHA-256 hex');
+  }
+  if (!isPlainObject(snapshot.body) || !Object.keys(snapshot.body).length) {
+    fieldError(id, 'qualitySnapshot.body', 'expected a nonempty object');
+  }
+  let json;
+  try {
+    json = JSON.stringify(snapshot.body);
+    if (json && isDeepStrictEqual(JSON.parse(json), snapshot.body)) return json;
+  } catch {
+    fieldError(id, 'qualitySnapshot.body', 'cannot encode as JSON');
+  }
+  fieldError(id, 'qualitySnapshot.body', 'expected lossless JSON');
 }
 
 // A run's snapshot names the step a loop returns to by its index among the run's steps.
@@ -158,7 +183,7 @@ function validateDefinitionStep(id, index, step) {
   const prefix = `definition.steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['kind', 'name', 'role', 'prompt', 'repeat', 'agent', 'readOnly', 'approval', 'askOwner', 'inspectCleanCommit', 'nextAgent'].includes(key)) {
+    if (!['kind', 'name', 'role', 'prompt', 'repeat', 'agent', 'readOnly', 'approval', 'askOwner', 'inspectCleanCommit', 'reviewCapability', 'testCapability', 'suiteCapability', 'commitCapability', 'nextAgent'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
   }
@@ -172,6 +197,19 @@ function validateDefinitionStep(id, index, step) {
     || step.name !== 'Commit' || step.repeat?.mode !== 'once' || step.askOwner || step.readOnly)) {
     fieldError(id, `${prefix}.inspectCleanCommit`, 'must mark a standard commit-only node');
   }
+  // The review capability pinned at launch (Spec §5.2): absent on runs started before it existed.
+  if (Object.hasOwn(step, 'suiteCapability') && (step.suiteCapability !== 'changed-repositories-v1' || step.testCapability !== 'test-v1')) {
+    fieldError(id, `${prefix}.suiteCapability`, 'expected changed-repositories-v1 on a verification step');
+  }
+  if (Object.hasOwn(step, 'commitCapability') && (step.commitCapability !== 'commit-v1' || step.kind !== 'node' || step.repeat?.mode === 'loop_back')) {
+    fieldError(id, `${prefix}.commitCapability`, 'expected commit-v1 on a non-loop node');
+  }
+  if (Object.hasOwn(step, 'testCapability') && (step.testCapability !== 'test-v1' || step.kind !== 'node' || (step.repeat?.mode !== 'loop_back' && step.role !== 'Tester'))) {
+    fieldError(id, `${prefix}.testCapability`, 'expected test-v1 on a verification step');
+  }
+  if (Object.hasOwn(step, 'reviewCapability') && (!REVIEW_CAPABILITIES.includes(step.reviewCapability) || step.kind !== 'node')) {
+    fieldError(id, `${prefix}.reviewCapability`, `must be one of ${REVIEW_CAPABILITIES.join(', ')} on a node`);
+  }
   if (step.kind === 'setup' && (step.readOnly || step.approval || step.askOwner)) fieldError(id, prefix, 'Setup flags must be false');
   // What the step is there to do, as its workflow named it; empty when it named none.
   if (typeof step.role !== 'string' || step.role.length > 32 || SINGLE_LINE.test(step.role)) fieldError(id, `${prefix}.role`, 'must be up to 32 characters on one line');
@@ -184,6 +222,10 @@ function validateDefinitionStep(id, index, step) {
     role: step.role,
     askOwner: step.askOwner,
     ...(step.inspectCleanCommit === true ? { inspectCleanCommit: true } : {}),
+    ...(Object.hasOwn(step, 'suiteCapability') ? {suiteCapability: step.suiteCapability} : {}),
+    ...(Object.hasOwn(step, 'commitCapability') ? {commitCapability: step.commitCapability} : {}),
+    ...(Object.hasOwn(step, 'testCapability') ? { testCapability: step.testCapability } : {}),
+    ...(Object.hasOwn(step, 'reviewCapability') ? { reviewCapability: step.reviewCapability } : {}),
     prompt: requireString(id, `${prefix}.prompt`, step.prompt, { max: 16384, singleLine: false }),
     repeat: validateRepeat(id, `${prefix}.repeat`, step.repeat, index),
     ...(Object.hasOwn(step, 'nextAgent') && { nextAgent: validateDefinitionAgent(id, `${prefix}.nextAgent`, step.nextAgent, step) }),
@@ -210,7 +252,7 @@ function validateTeamLabel(id, team) {
 function validateDefinition(id, definition) {
   if (!isPlainObject(definition)) fieldError(id, 'definition', 'must be an object');
   for (const key of Object.keys(definition)) {
-    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps'].includes(key)) {
+    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability'].includes(key)) {
       fieldError(id, `definition.${key}`, 'unknown field');
     }
   }
@@ -235,10 +277,19 @@ function validateDefinition(id, definition) {
   const misplaced = steps.findIndex((step, index) => step.inspectCleanCommit && (index === 0 || index !== steps.length - 1));
   if (misplaced >= 0) fieldError(id, `definition.steps[${misplaced}].inspectCleanCommit`, 'requires a preceding step and must be last');
   validateLoops(id, steps);
+  if (Object.hasOwn(definition, 'closureCapability')) {
+    const capability = definition.closureCapability;
+    if (!['delivery-v1','report-v1','planning-v1'].includes(capability)
+      || (capability === 'delivery-v1') !== steps.some(step => step.testCapability)
+      || (capability === 'report-v1' && !steps.some(step => step.reviewCapability))) {
+      fieldError(id, 'definition.closureCapability', 'expected a supported closure protocol matching the pinned steps');
+    }
+  }
   return {
     workflowId: definition.workflowId,
     workflowName: definition.workflowName.trim(),
     workflowRevision: definition.workflowRevision,
+    ...(Object.hasOwn(definition, 'closureCapability') && {closureCapability: definition.closureCapability}),
     agentsDecide: definition.agentsDecide,
     progressFile: definition.progressFile,
     notesDir: definition.notesDir,
@@ -648,6 +699,20 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
       workflow_state TEXT,
       host TEXT NOT NULL DEFAULT 'local'
     );
+    CREATE TABLE IF NOT EXISTS quality_snapshots (
+      id TEXT PRIMARY KEY NOT NULL,
+      run_id TEXT NOT NULL REFERENCES pipeline_runs(id) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL CHECK (ordinal > 0),
+      digest TEXT NOT NULL CHECK (length(digest) = 64 AND digest NOT GLOB '*[^0-9a-f]*'),
+      body TEXT NOT NULL CHECK (json_valid(body) AND json_type(body) = 'object'),
+      created_at TEXT NOT NULL,
+      UNIQUE (run_id, ordinal)
+    );
+    CREATE TRIGGER IF NOT EXISTS quality_snapshots_no_update BEFORE UPDATE ON quality_snapshots
+      BEGIN SELECT RAISE(ABORT, 'Quality snapshots are immutable'); END;
+    CREATE TRIGGER IF NOT EXISTS quality_snapshots_no_delete BEFORE DELETE ON quality_snapshots
+      WHEN EXISTS (SELECT 1 FROM pipeline_runs WHERE id = OLD.run_id)
+      BEGIN SELECT RAISE(ABORT, 'Quality snapshots are immutable'); END;
   `);
   // Databases created before input requests have no such column; their runs were not waiting on one.
   if (!db.prepare('PRAGMA table_info(pipeline_runs)').all().some(column => column.name === 'input_request')) {
@@ -826,6 +891,9 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   });
 
   const attribution = createTeamAttribution(db);
+  const quality = createQualityStore(db, { now });
+  const saveSnapshot = db.prepare(`INSERT INTO quality_snapshots(id,run_id,ordinal,digest,body,created_at)
+    VALUES(?,?,1,?,?,?)`);
   const create = db.transaction((input, context) => {
     const id = input?.id === undefined ? randomUUID() : input.id;
     if (!isUuid(id)) throw new Error('pipeline_runs: id must be a UUID');
@@ -840,10 +908,16 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     }
     audit.append(record, {kind:'created',detail:null}, stamp);
     if (origin) attribution.save(id, origin);
+    if (Object.hasOwn(input, 'qualitySnapshot')) {
+      const snapshot = input.qualitySnapshot;
+      const body = snapshotBody(id, snapshot);
+      saveSnapshot.run(randomUUID(), id, snapshot.digest, body, stamp);
+    }
     return get(id);
   });
   return {
     get,
+    quality,
     markInterrupted,
     auditPage: audit.page,
     lastAuditDetail: audit.lastDetail,

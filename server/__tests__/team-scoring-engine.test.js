@@ -1,3 +1,4 @@
+import { isActualCriterion } from '../../shared/scoring/team.mjs';
 import { expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
@@ -48,7 +49,7 @@ it('measures delivered time, accuracy, coverage and separate terminal states', (
     row('manual', { mixed: true }),
   );
   expect(card).toMatchObject({
-    policyVersion: 1,
+    policyVersion: 2,
     total: 10,
     mixed: 1,
     delivered: 5,
@@ -132,7 +133,7 @@ it('compares five independent assignments under one policy, protecting accuracy,
     ).verdict,
   ).toBe('helped');
   expect(() => compare(after, 'effort')).toThrow(/goal/);
-  expect(() => compare(after, 'speed', 2)).toThrow(/version/i);
+  expect(() => compare(after, 'speed', 3)).toThrow(/version/i);
   expect(() => compare(before)).toThrow(/overlap/i);
 });
 
@@ -222,4 +223,54 @@ it('withholds a positive result while either five-run cohort has unverified deli
       'accuracy',
     ).verdict,
   ).toBe('inconclusive');
+});
+
+it.each(['Verify the remaining acceptance criteria','coverage warning','Remaining coverage','docs/todos/report.md','report.md','`email.test.ts`','README.md','src/foo','docs/Feature Plan.md',null,''])('rejects non-criterion %s', text => {
+  expect(isActualCriterion(text)).toBe(false);
+});
+it.each(['Display report.md', 'Check coverage warning on save', 'Accept /files/list', 'Requires v1.2'])('keeps criterion %s', text => {
+  expect(isActualCriterion(text)).toBe(true);
+});
+
+it('A11 keeps missing scope separate from verdicts and ignores synthetic rows', () => {
+  const unknown = {...criterion('unverified'), id:'coverage', text:'Verify the remaining acceptance criteria'};
+  const path = {...criterion('missed'), id:'file', text:'docs/specifications/plan.md'};
+  expect(deliveryVerdict([criterion()], ['check'], false)).toBe('unverified');
+  expect(deliveryVerdict([criterion('missed')], ['check'], false)).toBe('missed');
+  expect(deliveryVerdict([path], ['check'])).toBe('unverified');
+  expect(deliveryVerdict([criterion(),unknown], ['check'])).toBe('unverified');
+  expect(deliveryVerdict([criterion(),path], ['check'])).toBe('met');
+  const result = scoreTeam([
+    row('a',{coverageComplete:false}),
+    row('b',{criteria:[criterion('missed'),unknown]}),
+    row('c',{criteria:[criterion(),path]}),
+    row('d',{criteria:[criterion('unverified')]}),
+    row('e',{mixed:true}), row('f',{status:'stopped'}), row('g',{criteria:[]}),
+  ]);
+  expect(result.requirements).toEqual({total:4,met:2,missed:1,unverified:1,completeDeliveries:2});
+  expect(result).toMatchObject({met:1,missed:1,unverified:3,delivered:5});
+  expect(result.metrics.accuracy).toMatchObject({value:0.5,eligible:2});
+  expect(result.metrics.verificationCoverage.value).toBe(2/5);
+});
+it.each([null,0,undefined,'true'])('guards supplied coverageComplete %s', coverageComplete=>{
+  expect(()=>scoreTeam([row('a',{coverageComplete})])).toThrow(/coverageComplete/);
+});
+it('replays historical trials with the old verdict policy and shape', ()=>{
+  const input = after.map(r=>({...r,criteria:[{...criterion(),text:'Report.md'}]}));
+  const original = compare(input,'speed',1);
+  expect(original.after).toMatchObject({policyVersion:1,met:3});
+  expect(original.after).not.toHaveProperty('requirements');
+  expect(original.verdict).toBe('helped');
+  expect(compare(input).after).toMatchObject({policyVersion:2,unverified:3});
+});
+
+it.each(['## Acceptance criteria','Is it working?', '- [x] Complete', 'C:\\repo\\docs\\report.md', '/mnt/repo/docs/export.js','README', 'docs/a.md:4','spec with spaces.md', 'test("uploads")', 'it(\'works\')'])('discards non-requirement legacy content %s', value=>{
+  expect(isActualCriterion(value)).toBe(false);
+});
+
+it('keeps historical v1 as-assessed verdicts reproducible even when a filename was scored', ()=>{
+  const archived = [{...criterion(), text:'docs/specifications/work.md'}];
+  expect(deliveryVerdict(archived,['check'],false,1)).toBe('met');
+  expect(deliveryVerdict(archived,['check'],true,2)).toBe('unverified');
+  expect(()=>deliveryVerdict(archived,['check'],true,99)).toThrow(/policyVersion/);
 });

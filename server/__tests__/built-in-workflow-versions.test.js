@@ -27,3 +27,12 @@ describe('built-in workflow versions', () => {
     }
   });
 });
+
+it('versions the eight closure protocols and includes the corresponding instructions', () => {
+  expect(WORKFLOW_TEMPLATES.map(t => t.version)).toEqual([3,5,5,6,5,3,2,2]);
+  for (const template of WORKFLOW_TEMPLATES) {
+    const closing = template.nodes.find(n => n.repeat.mode === 'loop_back') ?? template.nodes.at(-1);
+    expect(closing.prompt).toContain(template.kind === 'review' ? 'report only' :
+      template.id === 'brainstorm-to-spec' ? 'documentation only' : 'candidate evidence');
+  }
+});

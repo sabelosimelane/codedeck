@@ -242,3 +242,23 @@ describe('buildStepGuidance for a task or a project with several repositories', 
     expect(() => buildStepGuidance(def, 0, { worktreePath: `${FOLDER}/mobile-app`, places: value })).toThrow(/step guidance: places/);
   });
 });
+
+describe('buildStepGuidance — independent closing review (Spec §5.2)', () => {
+  const notes = '.codedeck/runs/abcdef12';
+  const def = { ...definition(false, step('Develop'), { ...step('Review'), role: 'Reviewer', reviewCapability: 'independent' }, step('Test', loop(0))), notesDir: notes };
+  it('withholds the README pointer and the repeat instruction, keeping the note path', () => {
+    const guidance = buildStepGuidance(def, 1, { ...OPTIONS, attempt: 2, independentReview: true });
+    expect(guidance).not.toContain('README.md before you start');
+    expect(guidance).not.toContain('re-auditing already-verified work');
+    expect(guidance).toContain(`write your note to ${notes}/01-review.md`);
+  });
+  it('keeps both on a phase-scope pass of the same step', () => {
+    const guidance = buildStepGuidance(def, 1, { ...OPTIONS, attempt: 2 });
+    expect(guidance).toContain('README.md before you start');
+    expect(guidance).toContain('re-auditing already-verified work');
+  });
+  it('rejects a non-boolean independentReview and one on a step without the capability', () => {
+    expect(() => buildStepGuidance(def, 1, { ...OPTIONS, independentReview: 'yes' })).toThrow(/independentReview/);
+    expect(() => buildStepGuidance(def, 0, { ...OPTIONS, independentReview: true })).toThrow(/independentReview/);
+  });
+});

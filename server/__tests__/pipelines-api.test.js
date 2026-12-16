@@ -290,6 +290,16 @@ async function setup(overrides = {}) {
       engine,
       closeRunTerminals,
       preflight: overrides.repo ? undefined : preflight,
+      // Match the fake Git fixture's committed documents in the discovery filesystem.
+      sourceIdentity: overrides.repo ? undefined : async () => ({head:"a".repeat(40), changes:"b".repeat(64)}),
+      dependencyFs: overrides.repo ? undefined : {
+        async lstat(file) {
+          if (file.endsWith('.json')) throw Object.assign(new Error('Missing manifest'), {code:'ENOENT'});
+          return {isSymbolicLink:()=>false, isFile:()=>true, nlink:1, size:4};
+        },
+        async realpath(file) { return file; },
+        async readFile() { return Buffer.from('demo'); },
+      },
       planNames,
       resolveHomeRepoPath: overrides.repo ? undefined : resolveHomeRepoPath,
       scheduleStart,
@@ -508,7 +518,11 @@ describe('pipelines API — run notes', () => {
     ['bug-fix', null], ['troubleshoot', null], ['feature-build', null], ['feature-from-requirements', null],
     ['bug-fix', 'Also write release notes.'],
   ])('does not mark Commit as inspectCleanCommit so release notes and changelog are always written (%s, %s)', async (id, extra) => {
-    const ctx = await setup();
+    const execFile = vi.fn((_command, args, _options, callback) => {
+      expect(args[2]).toBe('ls-tree');
+      callback(null, '100644 blob abc\tdocs/Report.md\0', '');
+    });
+    const ctx = await setup(id === 'feature-build-from-spec' ? {routerDeps:{execFile}} : {});
     await seedReady(ctx);
     const draft = buildTemplateDraft(id);
     if (extra) draft.nodes.at(-1).prompt += ' ' + extra;
@@ -517,6 +531,60 @@ describe('pipelines API — run notes', () => {
     expect(response.status).toBe(201);
     const commit = ctx.runStore.get(response.body.id).definition.steps.at(-1);
     expect(commit.inspectCleanCommit).toBeUndefined();
+  });
+
+  it.each([
+    ['feature-build', { Review: 'independent' }],
+    ['quick-change', { 'Review & Test': 'combined' }],
+    ['review-only', { Review: 'independent' }],
+  ])('pins the review capability of %s at launch, never on Report or Test (Spec §5.2)', async (id, expected) => {
+    const ctx = await setup();
+    await seedReady(ctx);
+    const workflow = ctx.workflowStore.create(buildTemplateDraft(id));
+    const response = await request(ctx.app).post(`${base}/runs`).send({ requestId: `cap-${id}`, workflowId: workflow.id, project: 'Demo', input: 'Watch' });
+    expect(response.status).toBe(201);
+    const pinned = Object.fromEntries(ctx.runStore.get(response.body.id).definition.steps
+      .filter(step => step.reviewCapability).map(step => [step.name, step.reviewCapability]));
+    expect(pinned).toEqual(expected);
+  });
+
+  it.each([
+    ['feature-build', ['Test']], ['quick-change', ['Review & Test']], ['troubleshoot', ['Verify']],
+    ['review-only', []], ['bug-fix', ['Test']],
+  ])('pins adverse testing only to verification in %s', async (id, expected) => {
+    const ctx = await setup();
+    await seedReady(ctx);
+    const workflow = ctx.workflowStore.create(buildTemplateDraft(id));
+    const start = await request(ctx.app).post(base+'/runs').send({requestId:'proof-'+id,workflowId:workflow.id,project:'Demo',input:'Report'});
+    expect(start.status).toBe(201);
+    const steps = ctx.runStore.get(start.body.id).definition.steps;
+    expect(steps.filter(s => s.testCapability === 'test-v1').map(s => s.name)).toEqual(expected);
+  });
+
+  it.each(['bug-fix','quick-change','feature-build','feature-from-requirements','feature-build-from-spec','troubleshoot','review-only','brainstorm-to-spec'])('pins A09 responsibilities in %s across display renames', async id => {
+    const execFile = vi.fn((_command, args, _options, callback) => {
+      if (args[2] === 'cat-file') {
+        expect(args.slice(3)).toEqual(['blob','HEAD:docs/Report.md']);
+        return callback(null, '## Phase 1: Report\n- [ ] Build report\n', '');
+      }
+      expect(args[2]).toBe('ls-tree');
+      callback(null, '100644 blob abc\tdocs/Report.md\0', '');
+    });
+    const ctx = await setup(id === 'feature-build-from-spec' ? {routerDeps:{execFile}} : {});
+    await seedReady(ctx);
+    const draft = buildTemplateDraft(id);
+    const closer = draft.nodes.find(n => n.repeat.mode === 'loop_back');
+    if (closer) closer.name = 'Contrôle';
+    const workflow = ctx.workflowStore.create(draft);
+    const start = await request(ctx.app).post(base+'/runs').send({requestId:'a09-'+id,workflowId:workflow.id,project:'Demo',input:'Report.md',...(id==='feature-build' && {disabledSteps:['UX verification and fixes']})});
+    expect(start.status, JSON.stringify(start.body.errors)).toBe(201);
+    if (id === 'feature-build-from-spec') expect(execFile.mock.calls.some(([,args])=>args[2] === 'cat-file')).toBe(true);
+    const {steps,closureCapability} = ctx.runStore.get(start.body.id).definition;
+    expect(closureCapability).toBe(id==='review-only'?'report-v1':id==='brainstorm-to-spec'?'planning-v1':'delivery-v1');
+    expect(steps.filter(s=>s.commitCapability==='commit-v1')).toHaveLength(['review-only','feature-build-from-spec'].includes(id)?0:1);
+    if (closer) expect(steps.find(s=>s.name==='Contrôle').testCapability).toBe('test-v1');
+    expect(steps.filter(s=>s.suiteCapability==='changed-repositories-v1')).toHaveLength(id.startsWith('feature-')?1:0);
+    if (id==='quick-change') expect(steps.find(s=>s.name==='Contrôle').reviewCapability).toBe('combined');
   });
 
   it('creates a notes directory and exposes a paged notes list and latest step note', async () => {
@@ -593,6 +661,39 @@ describe('pipelines API — progress file start boundary', () => {
       writeFileSync(path.join(home, 'README.md'), 'base, edited');
       return { home, git, head: git('rev-parse', 'HEAD') };
     }
+
+    it('previews fixed documents and rejects edits in an already dirty checkout before moving anything', async () => {
+      const repo = repoWithUncommittedTodo();
+      const {ctx,body} = await ready({repo:repo.home});
+      const intent = {...body,teamId:fixtureTeams.get(ctx.app),newTask:{},moveMainChanges:true};
+      const preview = () => request(ctx.app).post(base+'/runs/preflight').send({intent,decisions:[],additions:[]});
+      writeFileSync(path.join(repo.home,'docs/todo.md'),'Critical dependency: device');
+      expect((await preview()).body.pendingCount).toBe(1);
+      writeFileSync(path.join(repo.home,'docs/todo.md'),'# todo');
+      const clean = await preview();
+      expect(clean.body.ready).toBe(true);
+      writeFileSync(path.join(repo.home,'README.md'),'different local changes');
+      const changed = await preview();
+      expect(changed.body.digest).not.toBe(clean.body.digest);
+      const start = digest => request(ctx.app).post(base+'/runs').send({...intent,preflight:{digest,decisions:[],additions:[]}});
+      expect((await start(clean.body.digest)).status).toBe(409);
+      expect(ctx.scheduled).toEqual([]);
+      expect(repo.git('status','--porcelain')).toContain('README.md');
+      expect((await start(changed.body.digest)).status).toBe(201);
+    });
+
+    it('withholds dispatch when the reviewed contract stays behind during a move', async () => {
+      const repo = repoWithUncommittedTodo();
+      writeFileSync(path.join(repo.home, '.git/info/exclude'), 'schema.json\n');
+      writeFileSync(path.join(repo.home, 'schema.json'), '{"type":"object"}');
+      writeFileSync(path.join(repo.home, 'docs/todo.md'), 'Contract: schema.json');
+      const {ctx, body} = await ready({repo:repo.home});
+      const response = await request(ctx.app).post(base+'/runs').send({...body,newTask:{},moveMainChanges:true});
+      expect(response.status).toBe(409);
+      expect(ctx.scheduled).toEqual([]);
+      expect(ctx.runStore.list()).toEqual([]);
+      expect(readFileSync(path.join(repo.home, 'docs/todo.md'), 'utf8')).toBe('Contract: schema.json');
+    });
 
     it('moves Main\'s uncommitted changes into the task as its first commit, then starts the run', async () => {
       const repo = repoWithUncommittedTodo();
@@ -4059,6 +4160,15 @@ describe('pipelines API — runs across the repositories of a project', () => {
   const MOBILE_HOME_WT = { path: MOBILE, head: HEAD_M, branch: 'main', missing: false };
   const MOBILE_TASK_WT = { path: `${FOLDER}/mobile-app`, head: HEAD_M, branch: 'task/replies-7b000000', missing: false };
 
+  it('A14 connects preflight, owner decision, replay and later correction to SQLite', async () => {
+    const { exerciseJourney } = await import('./helpers/quality-journey.js');
+    await exerciseJourney(setupRepositories, TASK_ID);
+  });
+  it.runIf(process.env.CODEDECK_QUALITY_BROWSER === '1').each([390,1280])('A14 owner browser at %i pixels', async width => {
+    const { exerciseJourney } = await import('./helpers/quality-journey.js');
+    await exerciseJourney(setupRepositories, TASK_ID, width);
+  }, 30000);
+
   /** A project whose own repository is known as `codedeck` and that lists `mobile-app`. */
   async function setupRepositories(overrides = {}) {
     const listWorktrees = vi.fn(async ({ projectPath }) => (projectPath === MOBILE ? [MOBILE_HOME_WT, MOBILE_TASK_WT] : [HOME_WT, OWN_TASK_WT]));
@@ -4473,7 +4583,7 @@ it('uses structured errors, validates decision edges and forwards valid owner ac
  expect((await request(app).post(api+'/proposals/'+id+'/decision').send({action:'dismiss',reason:'x'.repeat(1500)})).status).toBe(200);
  expect((await request(app).post(api+'/outcomes/'+id+'/label').send({label:'ordinary'})).body.label).toBe('ordinary');
  expect((await request(app).post(api+'/outcomes/'+id+'/label').send({label:'arbitrary'})).status).toBe(400);
- expect((await request(app).post(api+'/proposals/'+id+'/evaluation').send({})).body.passed).toBe(true);
+ expect((await request(app).post(api+'/proposals/'+id+'/evaluation').set('Origin','http://localhost').set('Sec-Fetch-Site','same-origin').send({})).body.passed).toBe(true);
  expect((await request(app).post(api+'/proposals/'+id+'/evaluation').send({key:'guess'})).status).toBe(400);
  expect((await request(app).put(api+'/model').send({model:'m',provider:'codex',revision:0,effort:null})).status).toBe(200);
  expect((await request(app).put(api+'/model').send({model:'m',provider:'codex',revision:-1,effort:null})).status).toBe(400);
@@ -5782,5 +5892,670 @@ describe('pipelines API — a closing Test loop needs a progress file with phase
     ] });
     const response = await request(ctx.app).post(`${base}/runs`).send({ ...body, input: 'specifications/rota-export-spec.md' });
     expect(response.status).toBe(201);
+  });
+});
+
+describe('dependency preview', () => {
+  async function scenario() {
+    const ctx = await setup();
+    const { team, workflow } = await seedReady(ctx);
+    const intent = { requestId: 'preview-start', project: 'Demo', workflowId: workflow.id, teamId: team.id, input: 'Critical dependency: consumer schema' };
+    const preview = (decisions = [], additions = [], query = '') => request(ctx.app).post(base+'/runs/preflight'+query).send({intent, decisions, additions});
+    return {ctx,intent,preview};
+  }
+  it('A14 reports temporary source unavailability, releases the reservation and recovers on the same request', async () => {
+    let available = false;
+    const ctx = await setup({ routerDeps: {
+      sourceIdentity: async () => {
+        if (!available) throw new Error('private-source-name');
+        return { head: 'a'.repeat(40), changes: 'b'.repeat(64) };
+      },
+    } });
+    const { team, workflow } = await seedReady(ctx);
+    const intent = { requestId: 'a14-recover', project: 'Demo', workflowId: workflow.id, teamId: team.id, input: 'Check totals' };
+    const preview = () => request(ctx.app).post(base + '/runs/preflight').send({ intent, decisions: [], additions: [] });
+    const start = () => request(ctx.app).post(base + '/runs').send(intent);
+    for (const res of [await preview(), await start()]) {
+      expect(res.status).toBe(503);
+      expect(res.body).toMatchObject({ instance: res.body.path, traceId: res.headers['x-trace-id'] });
+      expect(res.text).not.toContain('private-source-name');
+    }
+    expect(ctx.scheduled).toHaveLength(0);
+    expect(ctx.runStore.list()).toHaveLength(0);
+    available = true;
+    expect((await preview()).body.ready).toBe(true);
+    await start().expect(201);
+    await start().expect(200);
+    expect(ctx.scheduled).toHaveLength(1);
+  });
+  it('withholds autonomous programmatic launches until an owner decides', async () => {
+    const {ctx,intent} = await scenario();
+    const agent = ctx.agentStore.list()[0];
+    const workflow = ctx.workflowStore.create({name:'Autonomous',agentsDecide:true,nodes:[node(agent.id)]});
+    await expect(ctx.router().startRun({...intent,workflowId:workflow.id})).rejects.toMatchObject({status:409});
+    expect(ctx.scheduled).toEqual([]);
+    expect(ctx.runStore.list()).toEqual([]);
+  });
+
+  it('blocks unreviewed starts before dispatch and pages across all critical checks', async () => {
+    const {ctx,intent,preview} = await scenario();
+    const response = await preview([], ['device'], '?size=1&page=1');
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({ready:false,pendingCount:2,page:{currentPage:1,totalElements:2}});
+    expect(response.body.data).toHaveLength(1);
+    expect((await request(ctx.app).post(base+'/runs').send(intent)).status).toBe(409);
+    expect(ctx.runStore.list()).toEqual([]);
+    expect(ctx.scheduled).toEqual([]);
+  });
+  it('binds owner choices to the snapshot, refuses stale input and replays exactly once', async () => {
+    const {ctx,intent,preview} = await scenario();
+    const first = await preview();
+    expect(first.status).toBe(200);
+    const decisions = [{id:first.body.data[0].id,action:'defer',reason:'device offline',value:'owner checks later'}];
+    const approved = await preview(decisions);
+    expect(approved.body.ready).toBe(true);
+    const preflight = {digest:approved.body.digest,decisions,additions:[]};
+    const start = body => request(ctx.app).post(base+'/runs').set({Origin:'http://localhost','Sec-Fetch-Site':'same-origin'}).send(body);
+    expect((await start({...intent,requestId:'other-id',input:'changed',preflight})).status).toBe(409);
+    const results = await Promise.all([start({...intent,preflight}),start({...intent,preflight})]);
+    expect(results.map(r=>r.status).sort()).toEqual([200,201]);
+    expect(ctx.scheduled).toHaveLength(1);
+    const snapshot = ctx.db.prepare('SELECT digest,body FROM quality_snapshots').get();
+    expect(snapshot.digest).toBe(preflight.digest);
+    expect(JSON.parse(snapshot.body).decisions).toEqual(decisions);
+    expect((await start({...intent,preflight:{...preflight,decisions:[]}})).status).toBe(409);
+  });
+  it('invalidates a decision when the step assignment changes', async () => {
+    const {ctx, intent, preview} = await scenario();
+    const dependency = (await preview()).body.data[0];
+    const decisions = [{id:dependency.id,action:'replace',reason:'offline',value:'Compare the fixture'}];
+    const {body} = await preview(decisions);
+    const changed = await request(ctx.app).post(base+'/runs').set({Origin:'http://localhost','Sec-Fetch-Site':'same-origin'}).send({
+      ...intent, stepOverrides:{Develop:ctx.agentStore.list()[0].id},
+      preflight:{digest:body.digest, decisions, additions:[]},
+    });
+    expect(changed.status).toBe(409);
+    expect(ctx.scheduled).toEqual([]);
+  });
+  it('reports invalid queries, fields and decisions with a trace',async()=>{
+    const {preview}=await scenario();
+    for(const r of [await preview([],[],'?sort=bad,desc'),await preview([{}]),await preview([],[''])]){
+      expect(r.status).toBe(400);
+      expect(r.body).toMatchObject({traceId:expect.any(String),errors:expect.any(Array)});
+    }
+  });
+});
+
+it('maps custom verification roles without changing assignments and binds them to replay', async () => {
+  const ctx = await setup();
+  const {agent} = await seedReady(ctx);
+  const workflow = ctx.workflowStore.create({name:'Custom evidence',agentsDecide:false,nodes:[
+    node(agent.id),node(agent.id,{name:'Revue'}),node(agent.id,{name:'Essai',repeat:{mode:'loop_back',to:'Develop',max:3}}),node(agent.id,{name:'Valider'})
+  ]});
+  const body = {requestId:'custom-proof',workflowId:workflow.id,project:'Demo',input:'Report'};
+  const start = changes => request(ctx.app).post(base+'/runs').send({...body,...changes});
+  for (const verificationRoles of [null,[],{'':'review-v1'},{Unknown:'review-v1'},{Revue:'skip'},{Essai:'review-v1'}]) {
+    await start({verificationRoles}).expect(400);
+  }
+  const verificationRoles = {Revue:'review-v1',Valider:'commit-v1'};
+  const first = await start({verificationRoles}).expect(201);
+  const def = ctx.runStore.get(first.body.id).definition;
+  expect(def.closureCapability).toBe('delivery-v1');
+  expect(def.steps[2]).toMatchObject({role:'Developer',reviewCapability:'independent'});
+  expect(def.steps[3].testCapability).toBe('test-v1');
+  expect(def.steps[4].commitCapability).toBe('commit-v1');
+  await start({}).expect(409);
+  const implicit = await start({requestId:'implicit'}).expect(201);
+  expect(ctx.runStore.get(implicit.body.id).definition.steps[3]).toMatchObject({reviewCapability:'combined',testCapability:'test-v1'});
+});
+
+it('refuses bypassing a verification loop by disabling it before commit',async()=>{
+  const ctx = await setup();
+  await seedReady(ctx);
+  const workflow = ctx.workflowStore.create(buildTemplateDraft('quick-change'));
+  await request(ctx.app).post(base+'/runs').send({requestId:'skip-proof',workflowId:workflow.id,project:'Demo',input:'Report',disabledSteps:['Review & Test']}).expect(400);
+});
+
+it('refuses to launch a direct delivery with its closing loop disabled',async()=>{
+  const ctx = await setup();
+  await seedReady(ctx);
+  const draft = buildTemplateDraft('quick-change');
+  draft.nodes.pop();
+  const workflow = ctx.workflowStore.create(draft);
+  await request(ctx.app).post(base+'/runs').send({requestId:'skip-direct',workflowId:workflow.id,project:'Demo',input:'Report',disabledSteps:['Review & Test']}).expect(400);
+});
+
+describe('workflow improvement quality summaries', () => {
+  const path = base + '/improvements/quality';
+  const workflowId = randomUUID(), taskId = randomUUID();
+  const at = '2026-12-16T10:00:00.000Z';
+  const assessment = { status: 'waiting', reason: 'Waiting for a batch', proposalId: null, nextAt: null };
+  const row = {
+    workflowId, revision: 1, status: 'complete', at, assessment,
+    learning: { taskId, candidate: null, urgent: [], repeated: 0 },
+    finding: { quote: 'PRIVATE' },
+  };
+  it('pages across revisions, excludes private notes and scores only the delivered work', async () => {
+    const ids = [randomUUID(), randomUUID(), randomUUID()].sort();
+    const outcomes = [
+      { ...row, id: ids[2], revision: 2, status: 'stopped' },
+      { ...row, id: ids[1] }, { ...row, id: ids[0] },
+    ];
+    const observed = {
+      id: ids[0], at, status: 'complete', mixed: false, activeMs: null, elapsedMs: 3, steps: [],
+      coverageComplete: true, evidenceRefs: ['note:1'],
+      criteria: [{ id: 'check', text: 'PRIVATE outcome', verdict: 'met', evidenceRefs: ['note:1'] }],
+    };
+    const { app } = await setup({ routerDeps: {
+      improvements: { outcomes: () => outcomes },
+      teamScoring: { observations: () => [observed, { ...observed, id: ids[2], status: 'stopped' }] },
+    } });
+    const result = await request(app).get(path).query({ workflowId, taskId, size: 1, sort: 'completedAt,desc' }).expect(200);
+    expect(result.body.page).toEqual({ currentPage: 0, size: 1, totalElements: 3, totalPages: 3, hasNextPage: true });
+    expect(result.body.data).toMatchObject([{ id: ids[0], workflowId, taskId, assessment, completedAt: at,
+      verdict: 'met', coverageComplete: true, scores: { met: 1, total: 1 }, confirmedLinkCount: null }]);
+    expect(result.text).not.toContain('PRIVATE');
+    const last = await request(app).get(path).query({ size: 1, page: 2 }).expect(200);
+    expect(last.body.data).toMatchObject([{ id: ids[2], verdict: null, scores: null, coverageComplete: null }]);
+    expect((await request(app).get(path).query({ revision: 1, verdict: 'met' })).body.data).toEqual(result.body.data);
+    for (const filter of [{ taskId: randomUUID() }, { workflowId: randomUUID() }, { revision: 3 },
+      { verdict: 'missed' }, { page: 100000, size: 100 }, { revision: Number.MAX_SAFE_INTEGER }]) {
+      expect((await request(app).get(path).query(filter).expect(200)).body.data).toEqual([]);
+    }
+  });
+  it('reports all invalid fields in one traced problem without echoing their values', async () => {
+    const { app } = await setup({ routerDeps: { improvements: { outcomes: () => [] } } });
+    for (const invalid of [
+      { workflowId: 'PRIVATE', taskId: '', revision: 0, verdict: '<script>PRIVATE', page: -1, size: 101, sort: 'constructor,asc', other: 'x' },
+      { page: 100001, size: 0, revision: '9007199254740992' },
+      { page: '', size: '1.5', revision: '1e1' },
+      { size: ['1', '2'], sort: 'completedAt,down' },
+    ]) {
+      const res = await request(app).get(path).query(invalid).expect(400);
+      expect(res.body).toMatchObject({ traceId: expect.any(String), status: 400, detail: expect.any(String), instance: path });
+      expect(res.body.errors.map(e => e.field).sort()).toEqual(Object.keys(invalid).sort());
+      expect(res.text).not.toContain('PRIVATE');
+    }
+  });
+  it('returns a safe unavailable problem until team scoring is mounted', async () => {
+    const { app } = await setup({ routerDeps: { improvements: { outcomes: () => [] } } });
+    expect((await request(app).get(path).expect(503)).body.traceId).toBeTruthy();
+  });
+});
+
+describe('A12 quality links API', () => {
+  const quality = base + '/improvements/quality',
+    path = quality + '/links';
+  const originRun = randomUUID(),
+    sourceRun = randomUUID(),
+    workflowId = randomUUID();
+  const body = {
+    action: 'propose',
+    operationId: randomUUID(),
+    originRun,
+    sourceRun,
+    expectedRevision: 0,
+    candidateDigest: 'a'.repeat(64),
+    findingKey: 'schema',
+    checkId: 'R1',
+    reason: 'Later review',
+    proof: 'Reproduced on original',
+    severity: 'high',
+    failure: 'Rejected report',
+    phase: null,
+    risk: null,
+    cause: null,
+    prevention: null,
+  };
+  const at = '2025-01-01T00:00:00.000Z';
+  const record = {
+    ...body,
+    id: body.operationId,
+    createdAt: '2025-01-02T00:00:00.000Z',
+    revision: 1,
+    status: 'proposed',
+  };
+  const matches = [{ originRun, candidateDigest: body.candidateDigest, reason: 'Same task', checks: ['R1'] }];
+  const post = (app) =>
+    request(app).post(path).set('Origin', 'http://localhost:43000').set('Sec-Fetch-Site', 'same-origin');
+  async function fixture() {
+    const links = {
+      write: vi.fn(() => ({ record, replay: false })),
+      active: () => [],
+      history: () => [record],
+      candidates: () => matches,
+      applicable: () => false,
+    };
+    const outcomes = () => [
+      {
+        id: originRun,
+        workflowId,
+        revision: 1,
+        at,
+        elapsedMs: 10,
+        status: 'complete',
+        assessment: { status: 'waiting' },
+        learning: null,
+      },
+    ];
+    const { app } = await setup({
+      routerDeps: {
+        links,
+        improvements: { outcomes, calls: () => [], isDelivery: () => true },
+        teamScoring: { observations: () => [] },
+      },
+    });
+    return { app, links };
+  }
+  it('requires the owner browser path, returns creation or replay, maps conflicts and rejects forged fields', async () => {
+    const { app, links } = await fixture();
+    await request(app).post(path).send(body).expect(403);
+    await post(app).set('Sec-Fetch-Site', 'cross-site').send(body).expect(403);
+    const bad = await post(app)
+      .send({ ...body, actor: 'owner', originRun: 'bad', proof: '', expectedRevision: -1 })
+      .expect(400);
+    expect(bad.body.errors.map((x) => x.field)).toEqual(
+      expect.arrayContaining(['actor', 'originRun', 'proof', 'expectedRevision']),
+    );
+    expect(links.write).not.toHaveBeenCalled();
+    expect((await post(app).send(body).expect(201)).body).toEqual(record);
+    links.write.mockReturnValueOnce({ record, replay: true });
+    await post(app).send(body).expect(200);
+    for (const status of [404, 409, 503, 500]) {
+      links.write.mockImplementationOnce(() => {
+        throw Object.assign(new Error('PRIVATE'), { status });
+      });
+      const res = await post(app).send(body).expect(status);
+      expect(res.body).toMatchObject({ status, traceId: expect.any(String), instance: path });
+      expect(res.text).not.toContain('PRIVATE');
+    }
+  });
+  it('rejects malformed, oversized, null or invalid requests and collects invalid query fields', async () => {
+    const { app, links } = await fixture();
+    for (const payload of ['{', 'null', '[]', '{}']) {
+      const res = await post(app).type('json').send(payload).expect(400);
+      expect(res.body).toMatchObject({
+        instance: path,
+        errors: expect.any(Array),
+        traceId: expect.any(String),
+      });
+    }
+    await post(app)
+      .send({ ...body, proof: 'x'.repeat(530000) })
+      .expect(413);
+    await post(app).query({ actor: 'owner' }).send(body).expect(400);
+    expect(links.write).not.toHaveBeenCalled();
+    const bad = await request(app)
+      .get(path)
+      .query({ sourceRun: '?', originRun: 1, status: 'x', size: 101, page: -1, sort: 'unknown,asc' })
+      .expect(400);
+    expect(bad.body.errors).toHaveLength(6);
+    for (const windowDays of [0, 366, 1.1, 'x'])
+      await request(app).get(quality).query({ windowDays }).expect(400);
+  });
+  it('pages history, matches only eligible origins and reports the sample and observation window', async () => {
+    const { app } = await fixture();
+    const { body: page } = await request(app)
+      .get(path)
+      .query({ sourceRun, originRun, status: 'proposed', size: 1, sort: 'createdAt,asc' })
+      .expect(200);
+    expect(page.gaps).toEqual([record.id]);
+    expect(page).toMatchObject({
+      data: [record],
+      page: { currentPage: 0, totalElements: 1, size: 1, hasNextPage: false },
+    });
+    expect((await request(app).get(path).query({ status: 'confirmed' }).expect(200)).body.data).toEqual([]);
+    const result = await request(app).get(quality).query({ sourceRun }).expect(200);
+    expect(result.body.data[0]).toMatchObject({ match: matches[0], confirmedLinkCount: 0 });
+    for (const windowDays of [1, 365]) {
+      const res = await request(app).get(quality).query({ workflowId, revision: 1, windowDays }).expect(200);
+      expect(res.body.metrics).toMatchObject({ windowDays, deliveries: 1, affected: 0 });
+    }
+  });
+});
+
+it('A12 HTTP preserves both sources, rolls back a failed projection, and counts only the first confirmation', async () => {
+  const { createQualityLinks } = await import('../pipelines/quality-links.js');
+  const path = base + '/improvements/quality';
+  const id = randomUUID(),
+    workflowId = randomUUID(),
+    taskId = randomUUID(),
+    snapshotId = randomUUID();
+  const origin = {
+    id,
+    status: 'complete',
+    finishedAt: '2025-01-01T00:00:00.000Z',
+    taskId,
+    workflowId,
+    purpose: 'work',
+    project: 'X',
+    input: 'deliver',
+    definition: { closureCapability: 'delivery-v1' },
+  };
+  const sources = ['report-v1', 'delivery-v1'].map((closureCapability) => ({
+    ...origin,
+    id: randomUUID(),
+    definition: { closureCapability },
+    finishedAt: '2025-01-02T00:00:00.000Z',
+  }));
+  const db = new Database(':memory:');
+  cleanup.push(() => db.close());
+  db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
+  for (const row of [origin, ...sources]) db.prepare('INSERT INTO pipeline_runs VALUES(?)').run(row.id);
+  const candidateDigest = 'a'.repeat(64);
+  const history = {
+    snapshots: [{ id: snapshotId, body: { requirements: [{ id: 'R1' }] } }],
+    events: [
+      {
+        kind: 'closure',
+        snapshotId,
+        body: { stage: 'completion', status: 'verified', deferrals: [], candidateDigest },
+      },
+    ],
+    corruptRecords: [],
+  };
+  const runs = {
+    list: () => [origin, ...sources],
+    get: (key) => [origin, ...sources].find((r) => r.id === key),
+    quality: { readRunHistory: () => history },
+  };
+  let fail = true;
+  const onChange = vi.fn(() => {
+    if (fail) throw new Error('projection failed');
+  });
+  const links = createQualityLinks({ db, runs, onChange, now: () => '2025-01-03T12:00:00.000Z' });
+  const improvements = {
+    outcomes: () => [
+      {
+        id,
+        workflowId,
+        revision: 1,
+        at: origin.finishedAt,
+        status: 'complete',
+        elapsedMs: 25,
+        assessment: { status: 'waiting' },
+      },
+    ],
+    calls: () => [],
+    isDelivery: () => true,
+  };
+  const { app } = await setup({
+    routerDeps: { links, improvements, teamScoring: { observations: () => [] } },
+  });
+  const write = (i, action, expectedRevision, operationId = randomUUID()) =>
+    request(app)
+      .post(path + '/links')
+      .set('Origin', 'http://localhost:43000')
+      .set('Sec-Fetch-Site', 'same-origin')
+      .send({
+        originRun: id,
+        sourceRun: sources[i].id,
+        operationId,
+        expectedRevision,
+        action,
+        candidateDigest,
+        checkId: 'R1',
+        findingKey: 'schema',
+        reason: 'review',
+        proof: 'original rejected report',
+        severity: 'high',
+        failure: 'report failed',
+        phase: null,
+        risk: null,
+        cause: null,
+        prevention: null,
+      });
+  await write(0, 'propose', 0).expect(201);
+  await write(0, 'confirm', 1).expect(500);
+  expect(links.history()).toHaveLength(1);
+  fail = false;
+  const op = randomUUID();
+  await write(0, 'confirm', 1, op).expect(201);
+  await write(0, 'confirm', 1, op).expect(200);
+  await write(0, 'confirm', 1).expect(409);
+  await write(1, 'propose', 0).expect(201);
+  await write(1, 'confirm', 1).expect(201);
+  const summary = async () => (await request(app).get(path).query({ windowDays: 30 }).expect(200)).body;
+  expect(await summary()).toMatchObject({
+    data: [{ confirmedLinkCount: 1 }],
+    metrics: { deliveries: 1, escapes: 1, affected: 1 },
+  });
+  await write(0, 'retract', 2).expect(201);
+  expect((await summary()).metrics.escapes).toBe(1);
+  await write(1, 'retract', 2).expect(201);
+  expect((await summary()).metrics.escapes).toBe(0);
+  expect(onChange).toHaveBeenCalledTimes(3);
+  expect(
+    (
+      await request(app)
+        .get(path + '/links')
+        .expect(200)
+    ).body.data,
+  ).toHaveLength(6);
+});
+
+describe('A13 reviewer benchmark API', () => {
+  const path = base + '/improvements/quality/benchmarks';
+  const evaluation = randomUUID();
+  const owner = { Origin: 'http://localhost', 'Sec-Fetch-Site': 'same-origin' };
+  const workflow = { expected: 'proofGap', current: 'ordinary', candidate: 'proofGap' };
+  const delivery = { expected: 'missed', current: 'met', candidate: 'missed' };
+  const rows = ['c', 'a', 'b'].map((id) => ({
+    id,
+    class: id === 'b' ? 'control' : 'A04',
+    workflow,
+    delivery,
+    checkId: 'contract',
+    evidence: 'Replayed consumer',
+    rubricVersion: 1,
+    candidateVersion: 2,
+  }));
+  it('paginates by case ID within the selected evaluation and optional class across concurrent reads', async () => {
+    const benchmarkRows = vi.fn(() => rows);
+    const { app } = await setup({ routerDeps: { improvements: { benchmarkRows } } });
+    const [a, b] = await Promise.all(
+      [0, 1].map((page) =>
+        request(app).get(path).query({ evaluation, class: 'A04', size: 1, page }).expect(200),
+      ),
+    );
+    expect(a.body).toEqual({
+      data: [rows[1]],
+      page: { currentPage: 0, size: 1, totalElements: 2, totalPages: 2, hasNextPage: true },
+    });
+    expect(b.body.data).toEqual([rows[0]]);
+    expect(b.body.page.hasNextPage).toBe(false);
+    const all = await request(app).get(path).query({ evaluation, sort: 'id,desc', size: 100 }).expect(200);
+    expect(all.body.data.map((r) => r.id)).toEqual(['c', 'b', 'a']);
+    expect(benchmarkRows).toHaveBeenCalledWith(evaluation);
+    for (const group of ['A05', 'A06', 'A07', 'unknown', 'control']) {
+      const result = await request(app).get(path).query({ evaluation, class: group }).expect(200);
+      expect(result.body.data).toEqual(rows.filter((row) => row.class === group));
+      expect(result.body.page.size).toBe(20);
+    }
+  });
+  it('rejects invalid benchmark queries before accessing history with a traced validation problem', async () => {
+    const benchmarkRows = vi.fn();
+    const { app } = await setup({ routerDeps: { improvements: { benchmarkRows } } });
+    for (const query of [
+      {},
+      { evaluation: '' },
+      { evaluation: [evaluation, evaluation] },
+      { evaluation: 'not-a-uuid' },
+      { evaluation, class: '../../' },
+      { evaluation, class: '' },
+      { evaluation, sort: 'evidence,asc' },
+      { evaluation, page: -1 },
+      { evaluation, size: 101 },
+      { evaluation, extra: 'unknown' },
+    ]) {
+      const result = await request(app).get(path).query(query).expect(400);
+      expect(result.type).toBe('application/problem+json');
+      expect(result.body).toMatchObject({
+        status: 400,
+        instance: path,
+        traceId: expect.any(String),
+        errors: [expect.objectContaining({ field: expect.any(String) })],
+      });
+    }
+    expect(benchmarkRows).not.toHaveBeenCalled();
+  });
+  it('returns safe missing and unavailable problems and permits recovery', async () => {
+    const benchmarkRows = vi.fn(() => []);
+    for (const status of [404, 503])
+      benchmarkRows.mockImplementationOnce(() => {
+        throw Object.assign(new Error('private data'), { status });
+      });
+    const { app } = await setup({ routerDeps: { improvements: { benchmarkRows } } });
+    for (const status of [404, 503]) {
+      const result = await request(app).get(path).query({ evaluation }).expect(status);
+      expect(result.body).toMatchObject({ status, instance: path, traceId: expect.any(String) });
+      expect(result.text).not.toContain('private data');
+    }
+    await request(app).get(path).query({ evaluation }).expect(200);
+  });
+  it('requires owner browser provenance for spending and passes server-derived provenance for adoption', async () => {
+    const evaluate = vi.fn(() => ({ passed: true }));
+    const decide = vi.fn((id, body, trusted) => {
+      if (!trusted) throw Object.assign(new Error('forbidden'), { status: 403 });
+      return { id };
+    });
+    const { app } = await setup({ routerDeps: { improvements: { evaluate, decide } } });
+    const proposal = base + '/improvements/proposals/' + randomUUID();
+    for (const headers of [
+      {},
+      { Origin: owner.Origin },
+      { 'Sec-Fetch-Site': 'same-origin' },
+      { ...owner, 'Sec-Fetch-Site': 'cross-site' },
+    ]) {
+      for (const [action, body] of [
+        ['evaluation', {}],
+        ['decision', { action: 'approve' }],
+      ]) {
+        const instance = proposal + '/' + action;
+        const result = await request(app).post(instance).set(headers).send(body).expect(403);
+        expect(result.body).toMatchObject({ instance, status: 403, traceId: expect.any(String) });
+      }
+    }
+    expect(evaluate).not.toHaveBeenCalled();
+    expect(decide).toHaveBeenCalledWith(expect.any(String), { action: 'approve' }, false);
+    await request(app)
+      .post(proposal + '/evaluation')
+      .set(owner)
+      .send({})
+      .expect(200);
+    await request(app)
+      .post(proposal + '/decision')
+      .set(owner)
+      .send({ action: 'approve' })
+      .expect(200);
+    expect(decide).toHaveBeenLastCalledWith(expect.any(String), { action: 'approve' }, true);
+  });
+});
+
+it('A13 excludes benchmark calls from delivery cost but keeps them visible in accounting', async () => {
+  const calls = vi.fn(() => []);
+  const { app } = await setup({
+    routerDeps: {
+      improvements: { calls, outcomes: () => [] },
+      links: { history: () => [] },
+      teamScoring: { observations: () => [] },
+    },
+  });
+  await request(app)
+    .get(base + '/improvements/quality?windowDays=30')
+    .expect(200);
+  expect(calls).toHaveBeenCalledWith({ excludeBenchmarks: true });
+  await request(app)
+    .get(base + '/improvements/calls')
+    .expect(200);
+  expect(calls).toHaveBeenLastCalledWith();
+});
+
+describe('A09 explicit built-in update', () => {
+  async function fixture(edited = false) {
+    const ctx = await setup();
+    const draft = buildTemplateDraft('quick-change');
+    const previous = {
+      ...draft,
+      nodes: draft.nodes.map((n, i) => (i === 0 ? { ...n, prompt: 'Old instructions' } : n)),
+    };
+    const saved = ctx.workflowStore.create(
+      {
+        ...previous,
+        name: 'My saved copy',
+        description: edited ? 'Owner description' : previous.description,
+      },
+      { source: { kind: 'builtin', id: 'quick-change', version: 1, base: previous, updatedAt: null } },
+    );
+    const path = base + '/workflows/' + saved.id + '/builtin-update';
+    const send = (body) =>
+      request(ctx.app)
+        .post(path)
+        .set('Origin', 'http://localhost')
+        .set('Sec-Fetch-Site', 'same-origin')
+        .send(body);
+    return { ...ctx, path, saved, send };
+  }
+  it('keeps updates out of startup', async () => {
+    const { readFileSync } = await import('node:fs');
+    expect(
+      readFileSync(new URL('../index.js', import.meta.url), 'utf8').includes(
+        'pipelineWorkflowStore.applyBuiltinUpdates(',
+      ),
+    ).toBe(false);
+  });
+  it('shows changed fields and applies only once after owner approval', async () => {
+    const { app, path, send, saved, workflowStore } = await fixture();
+    const { body } = await request(app).get(path).expect(200);
+    expect(body).toMatchObject({
+      revision: saved.revision,
+      version: expect.any(Number),
+      conflict: null,
+      digest: expect.stringMatching(/^[a-f0-9]{64}$/),
+    });
+    expect(body.changes).toContainEqual({
+      field: expect.stringMatching(/prompt/),
+      before: 'Old instructions',
+      after: expect.any(String),
+    });
+    expect(workflowStore.get(saved.id)).toEqual(saved);
+    const decision = { digest: body.digest };
+    await request(app).post(path).send(decision).expect(403);
+    const invalid = await send({ digest: 'bad', other: true }).expect(400);
+    expect(invalid.body).toMatchObject({ instance: path, traceId: expect.any(String) });
+    expect(invalid.body.errors).toHaveLength(2);
+    await send({ digest: 'f'.repeat(64) }).expect(409);
+    const results = await Promise.all([send(decision), send(decision)]);
+    expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(results.find((r) => r.status === 200).body).toEqual({
+      revision: saved.revision + 1,
+      version: body.version,
+    });
+    expect(workflowStore.get(saved.id)).toMatchObject({
+      name: saved.name,
+      revision: saved.revision + 1,
+      source: { version: body.version },
+    });
+  });
+  it('rejects missing workflows, unsupported queries and unknown baselines', async () => {
+    const { app, path, send, saved, db } = await fixture();
+    await request(app)
+      .get(base + '/workflows/invalid/builtin-update')
+      .expect(404);
+    await request(app)
+      .get(path + '?force=true')
+      .expect(400);
+    await send({}).expect(400);
+    db.prepare('UPDATE pipeline_workflows SET source_base=NULL WHERE id=?').run(saved.id);
+    const { body } = await request(app).get(path).expect(200);
+    expect(body.conflict).toMatch(/baseline/i);
+    await send({ digest: body.digest }).expect(409);
+  });
+  it('refuses an edited baseline without overwriting custom settings', async () => {
+    const { app, path, send, saved, workflowStore } = await fixture(true);
+    const { body } = await request(app).get(path).expect(200);
+    expect(body.conflict).toMatch(/edited/i);
+    await send({ digest: body.digest }).expect(409);
+    expect(workflowStore.get(saved.id)).toEqual(saved);
   });
 });

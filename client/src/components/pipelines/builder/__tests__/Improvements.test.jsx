@@ -1,3 +1,4 @@
+import ImprovementProposal from "../ImprovementProposal";
 import React from 'react';
 import { afterEach, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
@@ -137,4 +138,64 @@ it('shows a server rejection on the proposal when the workflow changes after loa
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toBe('Workflow revision changed. Review fresh evidence.');
   expect(approve.closest('article').contains(alert)).toBe(true);
+});
+
+it('groups revisions by task, distinguishes missing and completed reviews and opens linked proof', async () => {
+  const workflowId = '88c09e87-e36c-4e50-9f39-461b9b15783a';
+  const taskId = 'ba1de771-ae74-404e-bffd-25fd03daefc5';
+  const at = new Date().toISOString();
+  const rows = ['deferred', 'assessed', null].map((status, i) => ({
+    id: '6d079853-3e6a-474e-a094-2ff23cf81ea' + i, workflowId, revision: i + 1,
+    name: 'Verify', project: 'Demo', at, createdAt: at, status: i ? 'complete' : 'stopped',
+    flags: [], activeMs: null, waitMs: null, elapsedMs: 10, launches: 1, loops: 1,
+    finalNote: !!i, workload: null,
+    steps: [{ name: 'Test', elapsedMs: 10, activeMs: null, launches: 1, loops: 1 }],
+    ...(status && {
+      learning: { taskId, candidate: null, urgent: [], repeated: i },
+      assessment: { status, reason: i ? 'Review finished' : 'Daily budget exhausted', proposalId: null, nextAt: i ? null : at },
+    }),
+  }));
+  vi.stubGlobal('fetch', vi.fn(async (url) => ({ ok: true, json: async () =>
+    url.endsWith('/status')
+      ? { configured: true, agentId: workflowId, provider: 'codex', model: 'test', effort: null, modelRevision: 1, reviewerRevision: 1, dailyBudget: 10, queued: 1 }
+      : url.endsWith(rows[0].id)
+        ? { id: rows[0].id, request: 'Fix', finding: null, steps: [{ name: 'Test', prompt: '', notes: [] }],
+            ownerAnswers: [], ownerReviews: [], agentDecisions: [], quality: [{ id: 'event:1', text: 'Missing validation' }] }
+        : { data: url.includes('/outcomes') ? rows : [], page: { hasNextPage: false } },
+  })));
+  render(<Improvements workflows={[]} />);
+  const group = await screen.findByRole('group', { name: /Task ba1de771/ });
+  expect(group.textContent).toContain('r1 · stopped');
+  expect(group.textContent).toContain('r2 · complete');
+  expect(group.textContent).toContain('Daily budget exhausted');
+  expect(group.querySelector('time').dateTime).toBe(at);
+  expect(group.textContent).toContain('Assessed · no proposal');
+  expect(screen.getByText('Assessment unknown')).toBeTruthy();
+  const opener = group.querySelector('button');
+  opener.focus();
+  fireEvent.click(opener);
+  expect(await screen.findByText('Missing validation')).toBeTruthy();
+  expect(screen.getByRole('button', {name:'Linked findings'})).toBeTruthy();
+  expect(document.activeElement.textContent).toBe('Close evidence');
+  fireEvent.click(document.activeElement);
+  expect(document.activeElement).toBe(opener);
+});
+
+it('shows historical citation revisions and what caused a dependency issue', () => {
+  const id = '88c09e87-e36c-4e50-9f39-461b9b15783a';
+  render(<ImprovementProposal proposal={{
+    revision: 8, status: 'pending', sourceRevisions: { [id]: 3 },
+    draft: { kind: 'runner', citations: [id], layer: 'dependency', behaviour: 'Rejected report',
+      mechanism: 'Schema mismatch', counterevidence: 'Legacy reports pass' },
+  }} />);
+  expect(screen.getByRole('button', { name: /88c09e87 · r3/ })).toBeTruthy();
+  for (const label of ['Dependency setup', 'Rejected report', 'Schema mismatch', 'Legacy reports pass'])
+    expect(screen.getByText(label)).toBeTruthy();
+});
+
+it.each(['superseded','applied'])('shows a reconsideration notice on a %s proposal',status=>{
+  const reason='Supporting attribution withdrawn. Reconsider this proposal.';
+  render(<ImprovementProposal proposal={{status,reason,draft:{citations:[]}}}/>);
+  expect(screen.getByText(reason)).toBeTruthy();
+  expect(screen.queryByText(/Dismissal reason/)).toBeNull();
 });

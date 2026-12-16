@@ -37,6 +37,10 @@ function VerdictHistory({ runId, version }) {
           <summary>
             Revision {entry.revision} · {entry.author} · {day(entry.at)}
           </summary>
+          {entry.policyVersion && <p>Policy {entry.policyVersion}
+            {entry.coverageComplete !== undefined && (entry.coverageComplete ? ' · Requirements complete' : ' · Requirements incomplete')}
+          </p>}
+          {entry.assessmentReason && <p>{entry.assessmentReason}</p>}
           <Proof items={entry.criteria} />
         </details>
       ))}
@@ -177,6 +181,22 @@ export default function RunEvidence({ id, version, refresh, close }) {
             {run.project} · {run.workflowName} · {run.status}
             {run.mixed && ' · Mixed assignments'}
           </p>
+          {run.mixed && (
+            <p>Excluded from team rankings because assignments changed. Execution attempts show each contribution.</p>
+          )}
+          {run.assessment && (
+            <>
+              <h4>Assessment {run.assessment.status} · Policy {run.assessment.policyVersion}</h4>
+              <p>
+                As assessed · {run.assessment.originalVerdict ?? 'Pending'} · Current · {run.verdict}
+              </p>
+              <p>
+                Requirements {run.assessment.coverageComplete ? 'complete' : 'incomplete'} ·{' '}
+                {run.assessment.chunksComplete} of {run.assessment.chunksTotal} evidence chunks reviewed
+              </p>
+              <p>{run.assessment.assessmentReason}</p>
+            </>
+          )}
           <h4>Original request</h4>
           <pre>{run.request}</pre>
           <h4>Acceptance criteria</h4>

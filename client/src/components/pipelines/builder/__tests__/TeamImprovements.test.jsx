@@ -111,8 +111,8 @@ const trial = {
   adoptedComparison: null,
 };
 const page = (data) => ({ data, page: { hasNextPage: false } });
-function setup({ cards = [card], trials = [trial], failDecision = false, detailStatus = 'complete' } = {}) {
-  let delivery = { ...detail, status: detailStatus };
+function setup({ assessment, cards = [card], trials = [trial], failDecision = false, detailStatus = 'complete' } = {}) {
+  let delivery = { ...detail, status: detailStatus, assessment };
   const fetch = vi.fn(async (url, options) => {
     const path = new URL(url, 'http://localhost').pathname;
     let body = page([]);
@@ -130,7 +130,7 @@ function setup({ cards = [card], trials = [trial], failDecision = false, detailS
       };
     if (path.endsWith('/scorecards')) body = page(cards);
     if (path.endsWith('/trials')) body = page(trials);
-    if (path.endsWith('/runs')) body = page([summary]);
+    if (path.endsWith('/runs')) body = page([{ ...summary, assessment }]);
     if (path.endsWith('/' + runId)) body = delivery;
     if (path.endsWith('/history'))
       body = page([
@@ -141,6 +141,7 @@ function setup({ cards = [card], trials = [trial], failDecision = false, detailS
           revision: 1,
           at: detail.at,
           author: 'reviewer',
+          ...(assessment && {policyVersion: 1, assessmentReason: 'Initial assessment', coverageComplete: true}),
           criteria: detail.criteria,
           sources: detail.sources,
         },
@@ -331,4 +332,28 @@ it('keeps an open correction fenced to the reviewed evidence across refresh', as
         .map(([, o]) => JSON.parse(o.body).revision),
     ).toEqual([1]),
   );
+});
+
+it('separates source coverage, missing proof, mixed attribution and revised outcomes', async () => {
+  const assessment = {policyVersion: 2, assessmentReason: 'Missing document', originalVerdict: 'missed',
+    status: 'incomplete', coverageComplete: false, chunksComplete: 1, chunksTotal: 2};
+  const requirements = {total: 3, met: 1, missed: 1, unverified: 1, completeDeliveries: 0};
+  const { open, setDelivery } = setup({assessment, cards: [{...card, asAssessed:{met:0,missed:1,unverified:0}, score: {...score, requirements}}]});
+  setDelivery({...detail, assessment, verdict: 'unverified'});
+  await open();
+  expect(await screen.findByText(/1 of 3 requirements met · 1 missed · 1 unverified/)).toBeTruthy();
+  expect(screen.getByText(/Originally met 0 of 1 verified deliveries/)).toBeTruthy();
+  expect(screen.getByText(/0 of 1 deliveries have complete requirements/)).toBeTruthy();
+  expect(screen.getByText(/1 of 1 deliveries verified/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/View all 1 runs/}));
+  expect(await screen.findByText(/Assessment incomplete/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:/Example · Bug fix/}));
+  expect(await screen.findByText(/As assessed · missed/)).toBeTruthy();
+  expect(screen.getByText(/Current · unverified/)).toBeTruthy();
+  expect(screen.getByText(/Requirements incomplete · 1 of 2 evidence chunks reviewed/)).toBeTruthy();
+  expect(screen.getByText('Missing document')).toBeTruthy();
+  expect(screen.getByText(/Excluded from team rankings/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button',{name:'Verdict history'}));
+  expect(await screen.findByText(/Policy 1 · Requirements complete/)).toBeTruthy();
+  expect(screen.getByText('Initial assessment')).toBeTruthy();
 });

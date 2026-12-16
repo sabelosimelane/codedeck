@@ -365,3 +365,71 @@ CodeDeck serves these resources under `/api/pipelines/improvements/teams`. List 
 | POST /runs/:id/corrections | Supply the reviewed signature and revision, criterion text, verdict, and reason. A concurrent correction or changed delivery returns 409. |
 | GET /trials | Recommendations, assignment progress, observed results and approval-time results. Filter by teamId and sort by at. |
 | POST /trials/:id/decision | Supply revision and one of start, dismiss, stop, or adopt. Stale decisions return 409. Start enrolls up to five matching future runs. Adoption changes one saved team role. |
+
+## Workflow quality
+
+`GET /api/pipelines/improvements/quality` returns terminal workflow summaries across revisions.
+Filter by `workflowId` and `taskId` (UUID), positive `revision`, and `verdict` (met, missed, unverified).
+Use zero-based `page`, `size` 1–100 (default 20) and `sort=completedAt,desc` (default) or
+`completedAt,asc`. The run ID breaks ties. The response contains `data` and `page`.
+Each summary keeps workflow assessment state separate from team delivery scores. Only matching
+completed, attributable, unmixed team deliveries have requirement counts, coverage and a verdict.
+Other rows return null for these fields. Older records may have a null task ID. Confirmed link
+counts remain null until attribution is available. No note text or review quotes are included.
+Invalid fields return a single traced 400 problem. Unavailable scoring returns 503.
+Controller coverage lives in the workflow improvement quality summaries group in
+`server/__tests__/pipelines-api.test.js`.
+
+### Later findings in Improvements
+
+Under `/api/pipelines/improvements/quality`, GET accepts an optional `sourceRun` UUID to
+restrict summaries to plausible origins and include the reason, candidate digest and eligible checks.
+Optional `windowDays` (1–365) adds metrics across all matching deliveries with a pinned delivery
+capability. Reviewer costs cover calls filtered by workflow and revision, including multi-run reviews.
+
+GET `/links` filters by `sourceRun`, `originRun` (UUIDs) and `status` (proposed, confirmed,
+rejected, retracted). Use the same paging as summaries and sort by createdAt, descending by
+default. The response adds `gaps` with IDs on this page whose evidence no longer applies.
+
+POST `/links` requires the private owner browser with same-origin provenance. Send operationId,
+originRun, sourceRun, findingKey, expectedRevision (starting at zero for that triple), action
+(propose, confirm, reject, retract), reason, proof, candidateDigest, checkId, severity and failure.
+Include phase, risk, cause and prevention as text or null. See `shared/quality-links.mjs`.
+A new revision returns 201 and exact replay returns 200. Correct by rejecting or retracting
+then proposing again. Traced problems cover invalid fields (400), forbidden writes (403),
+missing runs (404), conflicting replay, stale revision or evidence (409), and unavailable
+history (503). HTTP tests are in the A12 cases of `server/__tests__/pipelines-api.test.js`.
+
+### Reviewer benchmark comparisons
+
+GET `/api/pipelines/improvements/quality/benchmarks` requires the evaluation UUID in
+`evaluation`. Optionally filter by `class` (A04, A05, A06, A07, unknown, control).
+Use zero-based page, size 1–100 (default 20), sort by id ascending (default) or descending.
+Each data row contains the check ID, synthetic evidence, rubric revisions and expected,
+current and candidate labels for workflow and delivery. Invalid filters return 400,
+missing evaluations 404 and unavailable history 503 with traced Problem Details.
+
+POST `/api/pipelines/improvements/proposals/:id/evaluation` with an empty JSON object
+requires the owner browser. It spends up to two calls per reviewer within the daily budgets.
+A separate owner approval on the decision route adopts the replacement for both reviewers.
+Missing browser provenance returns 403. A stale result or insufficient budget returns 409.
+See A13 in server/__tests__/pipelines-api.test.js and workflow-improvements.test.js.
+
+### Launch and evidence contracts
+
+Paths here use the `/api/pipelines` prefix. The existing GET `/preflight` checks repository eligibility. Dependency preview uses POST `/runs/preflight`.
+
+| Operation | Request and result |
+| --- | --- |
+| POST `/runs/preflight` | Send the proposed start as `intent` plus `decisions` and `additions` arrays, empty for initial discovery. Filter by `critical` and `available` (true or false), sort by ID with `sort=id,asc` or `id,desc`. The response includes `data`, `page`, `digest`, `ready` and `pendingCount`. Readiness spans all dependencies even on a filtered page. |
+| POST `/runs` | Optional `preflight` contains the reviewed SHA-256 digest and both arrays. An unchanged accepted request returns 200 on replay, a new start 201. Changed request identity, a stale digest or missing critical decision gives 409. Refresh the preview before submitting a changed request with a fresh request ID. Clients can omit preflight when no decision is needed. |
+| GET `/runs/:id/quality` | No query fields. Returns the run summary, linked scope, coverage and current decision. A missing run returns 404. |
+| GET `/runs/:id/quality/records` | Filter by `kind`, `checkId` (1–128 characters), `status` (1–64) and `includeLinked` (true by default). Sort by `seq` (default ascending) or `createdAt` with asc or desc. Returns `data`, `page` and `corruptRecords`. Inspect incomplete evidence before treating a check as verified. |
+
+Both collections use zero-based pages and size 1–100, default 20. Up to 100 distinct addition names (1–500 characters) and 500 decisions are accepted. Each decision has a unique dependency `id`, `action` (provide, replace, narrow or defer), `reason` and `value` (both 1–1000 characters on one line). Invalid fields produce a traced 400 problem. Unavailable checkout inspection returns 503. See `server/__tests__/pipelines-api.test.js` and `server/__tests__/pipelines-quality-api.test.js`.
+
+Launching with owner decisions requires the private same-origin browser. Programmatic callers cannot supply a decision on the owner's behalf. Missing browser provenance returns 403.
+
+### Saved built-in updates
+
+GET `/api/pipelines/workflows/:id/builtin-update` returns a single review document with saved revision, target version, digest, nullable conflict and field differences (field, before, after). A renamed copy keeps its display name. Only an unchanged definition with a recorded baseline may be updated. POST the same path with just the reviewed digest from the owner browser to apply it. Success returns the new revision and version. Neither operation accepts query parameters. Invalid input returns 400, denied writes 403, a missing workflow 404 and stale, conflicting or unavailable updates 409. See the A09 explicit built-in update cases in `server/__tests__/pipelines-api.test.js`.

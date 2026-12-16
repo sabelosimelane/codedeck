@@ -48,8 +48,63 @@ export function classifyEvidence(step, note) {
   }
   return result;
 }
+const urgentReasons = [
+  'proofGap',
+  'highRisk',
+  'contradictedCompletion',
+  'acceptedLimit',
+  'missedReview',
+  'escapedDefect',
+];
+export function validateAssessment(a) {
+  check(
+    a &&
+      [
+        'ineligible',
+        'waiting',
+        'scheduled',
+        'deferred',
+        'running',
+        'failed',
+        'assessed',
+        'proposed',
+        'superseded',
+      ].includes(a.status),
+    'assessment.status',
+  );
+  check(string(a.reason, 512), 'assessment.reason');
+  check(a.nextAt === null || iso(a.nextAt), 'assessment.nextAt');
+  check(a.proposalId === null || isUuid(a.proposalId), 'assessment.proposalId');
+  return a;
+}
+
 export function validateOutcome(r) {
+  validateStoredOutcome(r);
+  check(Object.hasOwn(r, 'learning') === Object.hasOwn(r, 'assessment'), 'workflow learning state');
+  return r;
+}
+export function validateStoredOutcome(r) {
   check(r && typeof r === 'object', 'outcome');
+  if (Object.hasOwn(r, 'escapeKeys')) {
+    const keys=r.escapeKeys;
+    check(Array.isArray(keys) && keys.length>0 && keys.every(key=>typeof key==='string' && /^[a-z0-9][a-z0-9._-]{0,95}$/.test(key)) && new Set(keys).size===keys.length,'escapeKeys');
+  }
+  if (Object.hasOwn(r, 'learning') && !(r.learning === null && r.assessment)) {
+    const v = r.learning;
+    check(v && (v.taskId === null || isUuid(v.taskId)), 'learning.taskId');
+    check(
+      v.candidate === null || (typeof v.candidate === 'string' && /^[a-f0-9]{64}$/.test(v.candidate)),
+      'learning.candidate',
+    );
+    check(
+      Array.isArray(v.urgent) &&
+        v.urgent.every((code) => urgentReasons.includes(code)) &&
+        new Set(v.urgent).size === v.urgent.length,
+      'learning.urgent',
+    );
+    check(count(v.repeated), 'learning.repeated');
+  }
+  if (Object.hasOwn(r, 'assessment')) validateAssessment(r.assessment);
   for (const key of ['id', 'workflowId']) check(isUuid(r[key]), key);
   for (const key of ['name', 'project']) check(string(r[key], 512), key);
   for (const key of ['at', 'createdAt']) check(iso(r[key]), key);
@@ -76,9 +131,19 @@ export function validateOutcome(r) {
 export function runnerBrief(p) {
   return JSON.stringify({ task: p.title, change: p.change, regressionTest: p.test, sourceRuns: p.citations });
 }
-export function validateDraft(p, allowedIds) {
+export function validateDraft(p, allowedIds, requireCause = false) {
   check(p && typeof p === 'object' && !Array.isArray(p), 'proposal');
+  const extra = ['layer', 'behaviour', 'mechanism'];
+  if (requireCause || extra.some((k) => Object.hasOwn(p, k))) {
+    check(
+      ['workflow', 'runner', 'reviewer', 'dependency'].includes(p.layer) &&
+        (p.layer === p.kind || (p.layer === 'dependency' && p.kind === 'runner')),
+      'layer',
+    );
+    for (const k of ['behaviour', 'mechanism']) check(string(p[k], 1500), k);
+  }
   const fields = [
+    ...extra,
     'kind',
     'title',
     'reason',
@@ -149,6 +214,17 @@ export function validateProposal(v) {
   check(iso(v.at), 'proposal date');
   check(['pending', 'approved', 'dismissed', 'applied', 'superseded'].includes(v.status), 'proposal status');
   validateDraft(v.draft, v.draft?.citations ?? []);
+  if (v.draft.layer || Object.hasOwn(v, 'sourceRevisions')) {
+    const revisions = v.sourceRevisions;
+    check(
+      revisions &&
+        typeof revisions === 'object' &&
+        !Array.isArray(revisions) &&
+        Object.keys(revisions).length === v.draft.citations.length &&
+        v.draft.citations.every((id) => count(revisions[id]) && revisions[id] > 0),
+      'sourceRevisions',
+    );
+  }
   check(nullableText(v.reason), 'dismissal reason');
   check(v.effectiveAt === null || iso(v.effectiveAt), 'effectiveAt');
   check(
@@ -189,6 +265,16 @@ export function validatePacket(v) {
         );
       else check(text(record.answer), 'answer');
       if (key === 'ownerAnswers') check(nullableText(record.question), 'owner question');
+    }
+  }
+  if (Object.hasOwn(v, 'quality')) {
+    check(Array.isArray(v.quality) && v.quality.length <= 10, 'quality');
+    for (const item of v.quality) {
+      check(
+        item && typeof item.id === 'string' && /^(event|requirement):[1-9]\d*$/.test(item.id),
+        'quality.id',
+      );
+      check(string(item.text, 800), 'quality.text');
     }
   }
   if (v.finding !== null) validateFinding(v.finding);

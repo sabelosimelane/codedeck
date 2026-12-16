@@ -69,7 +69,8 @@ function readDraft(row) {
   );
   const d = JSON.parse(row.draft);
   for (const k of ['teamId', 'workflowId', 'agentId']) requireField(isUuid(d[k]), k, id);
-  for (const k of ['teamRevision', 'workflowRevision', 'policyVersion']) requireField(revision(d[k]), k, id);
+  requireField([1, TEAM_POLICY_VERSION].includes(d.policyVersion), 'policyVersion', id);
+  for (const k of ['teamRevision', 'workflowRevision']) requireField(revision(d[k]), k, id);
   for (const k of ['teamName', 'role', 'project', 'reason', 'counterevidence', 'success'])
     requireField(text(d[k]), k, id);
   requireField(workloadKey(d.workload) && workloadKey(d.configurationKey), 'workload/configuration', id);
@@ -108,7 +109,7 @@ function readDraft(row) {
       'frozen baseline',
       id,
     );
-    scoreTeam(d.baseline);
+    scoreTeam(d.baseline, d.policyVersion);
   }
   return d;
 }
@@ -147,6 +148,7 @@ function scoringInput(row) {
     activeMs: row.activeMs,
     elapsedMs: row.elapsedMs,
     steps: row.steps.map(({ role, activeMs }) => ({ role, activeMs })),
+    ...(Object.hasOwn(row, 'coverageComplete') && { coverageComplete: row.coverageComplete }),
     criteria: row.criteria.map(({ id, text, verdict, evidenceRefs }) => ({
       id,
       text,
@@ -304,7 +306,13 @@ export function createTeamTrials({
       ? d.baseline.map((frozen) => {
           const current = records.get(frozen.id);
           if (current?.deliverySignature !== frozen.deliverySignature) return frozen;
-          return { ...frozen, criteria: scoringInput(current).criteria, evidenceRefs: current.evidenceRefs };
+          const revised = scoringInput(current);
+          return {
+            ...frozen,
+            criteria: revised.criteria,
+            evidenceRefs: revised.evidenceRefs,
+            ...(Object.hasOwn(revised, 'coverageComplete') && { coverageComplete: revised.coverageComplete }),
+          };
         })
       : d.baselineIds
           .map((id) => records.get(id))

@@ -69,7 +69,13 @@ const metrics = (value, path) => {
   }
   return true;
 };
-const score = fields({
+const optional = (rule) => (value, path) => value === undefined || rule(value, path);
+const requirements = all(
+  fields({ total: count, met: count, missed: count, unverified: count, completeDeliveries: count }),
+  (r) => r.met + r.missed + r.unverified === r.total,
+);
+const score = all(fields({
+  requirements: optional(requirements),
   policyVersion: positive,
   total: count,
   mixed: count,
@@ -85,6 +91,12 @@ const score = fields({
   metrics,
   roles: list(fields({ role: text, activeMs: nullable(duration), runIds: ids() })),
   runIds: ids(),
+}), (s, path) => {
+  if (s.policyVersion === 2 && !s.requirements) throw new TypeError('Missing ' + path + '.requirements');
+  if (s.requirements) {
+    validate(n => n <= s.delivered, s.requirements.completeDeliveries, path + '.requirements.completeDeliveries');
+  }
+  return true;
 });
 const verdict = choice('met', 'missed', 'unverified');
 const sources = list(fields({ id: text, text: string }));
@@ -175,7 +187,8 @@ const reviewReferences = (review, path) => {
   }
   return true;
 };
-const card = fields({
+const card = all(fields({
+  asAssessed: optional(fields({met:count,missed:count,unverified:count})),
   id: hash,
   teamId: isUuid,
   name: text,
@@ -183,8 +196,21 @@ const card = fields({
   trialId: nullable(isUuid),
   configuration: list(assignmentField),
   score,
-});
+}), ({asAssessed:a,score})=>a===undefined || a.met+a.missed+a.unverified===score.delivered);
+const assessment = all(
+  fields({
+    coverageComplete: bool,
+    originalVerdict: nullable(verdict),
+    policyVersion: positive,
+    assessmentReason: text,
+    status: choice('pending','failed','incomplete','assessed','deferred'),
+    chunksComplete: count,
+    chunksTotal: count,
+  }),
+  (a) => a.chunksComplete <= a.chunksTotal,
+);
 const summary = {
+  assessment: optional(assessment),
   id: isUuid,
   cardId: hash,
   teamId: isUuid,
@@ -268,6 +294,9 @@ const history = all(
     runId: isUuid,
     signature: hash,
     at: date,
+    policyVersion: optional(positive),
+    assessmentReason: optional(text),
+    coverageComplete: optional(bool),
     author: choice('reviewer', 'owner'),
     revision: positive,
     criteria,
