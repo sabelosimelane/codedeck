@@ -230,7 +230,7 @@ describe('Phase 4 through the engine', () => {
     expect(request.command).toContain('retry-before');
     const file = path.join(dir,NOTES,combined?'01-review-test.md':'01-test.md');
     function write(item,extra = '') {
-      writeFileSync(file,header+'\nPROOF '+JSON.stringify(item)+'\n'+extra);
+      writeFileSync(file,header+'\nPROOF '+JSON.stringify(item)+'\n'+(params.delivery && !combined ? 'RECONCILED 1\n' : '')+extra);
     }
     function first(item = proof, finding = 'NO FINDINGS', matrix = coverage) {
       const lines = combined ? [request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0],finding] : [];
@@ -356,6 +356,24 @@ describe('Phase 4 through the engine', () => {
     expect(await confirm('COMPLETE')).toMatchObject({reason:expect.stringMatching(/distinct/)});
     first(item,'NO FINDINGS',matrix);
     expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+  });
+
+  it('does not accept a prewritten copy when the first Test signal is seen again',async()=>{
+    const {first,confirm,checks,header,file,write} = await launch(false,{delivery:true});
+    first();
+    const copy=header+'\nPROOF '+JSON.stringify(proof)+'\n'+coverage;
+    writeFileSync(file,copy);
+    const reply=await confirm('COMPLETE');
+    expect(reply.recorded).toBe(true);
+    for (const extra of ['', '\nRECONCILED 2']) {
+      writeFileSync(file,copy+extra);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true,correction:reply.correction});
+      expect(checks()).toHaveLength(0);
+    }
+    expect(reply.correction).toContain('RECONCILED 1');
+    write(proof,'PROOF '+JSON.stringify({...proof,checkId:'added'}));
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    expect(checks().map(e=>e.body.checkId)).toEqual(['AC-1','added']);
   });
 
   it('pins run evidence bytes through initial Test, reconciliation and completion',async()=>{

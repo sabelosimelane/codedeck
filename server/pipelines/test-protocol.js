@@ -194,7 +194,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
     retryInstructions,
     'Use '+run.definition.notesDir+'/evidence/ for your own immutable results or probes. Cite the full project-relative file in evidence. Keep the file unchanged through closure. Cite an existing test only if it reproduces the claimed behaviour.',
-    'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Defer repairs and final suites until reconciliation.',
+    'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Leave the final note untouched until CodeDeck requests reconciliation. Defer repairs and final suites until then.',
   ].join('\n');
 
   function record(proofs, pass, digest, kind, digests) {
@@ -213,9 +213,10 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     return store.readRunHistory(run.id).events.filter(event => event.kind === 'initial_test'
       && event.body.stepIndex === stepIndex && event.body.attempt === attempt);
   }
+  const reconciled = 'RECONCILED '+attempt;
   function reconcile() {
     const ids = requiredCheckIds(snapshot, store.readRunHistory(run.id).events);
-    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
+    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
   }
 
   async function capture(pass) {
@@ -243,6 +244,10 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   async function confirm(pass, signal) {
     const note = await readStepNote(run, stepIndex);
     if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header)) return decline('Expected ' + header);
+    // The first signal can stay visible while Test works on the handoff.
+    if (delivery && !note.content.split(/\r?\n/).includes(reconciled)) {
+      return {ok:false,followUp:true,reason:'Waiting for '+reconciled,correction:reconcile()};
+    }
     const candidate = await buildManifest(run);
     if (!candidate.complete) return decline('Test candidate has missing inputs');
     let proofs, digests;
