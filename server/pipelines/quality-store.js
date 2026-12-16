@@ -14,6 +14,7 @@ export const QUALITY_EVENT_KINDS = new Set([
   'dependency',
   'plan_capture',
   'initial_review',
+  'initial_test',
   'reconciliation',
   'check',
   'finding',
@@ -96,7 +97,7 @@ function parseSnapshotRow(row) {
 
 // Earlier checks contain no structured claim. Keep them readable without upgrading their evidence.
 function validateCheck(kind, body, actor, snapshotDigest) {
-  if (kind !== 'check' || (!Object.hasOwn(body, 'proof') && !Object.hasOwn(body, 'protocol'))) return;
+  if (kind !== 'initial_test' && (kind !== 'check' || (!Object.hasOwn(body, 'proof') && !Object.hasOwn(body, 'protocol')))) return;
   if (body.protocol !== 'test-v1' || Object.keys(body).length !== 9 || !actor?.startsWith('agent:')) {
     throw new TypeError('PROOF expected a test-v1 agent check');
   }
@@ -334,7 +335,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
     appendSnapshot: appendSnapshotTx.immediate,
     appendEvent: appendEventTx.immediate,
     appendChecks: db.transaction(entries => {
-      if (!Array.isArray(entries) || !entries.length || entries.some(e => e?.kind !== 'check' || e.body?.protocol !== 'test-v1')) {
+      if (!Array.isArray(entries) || !entries.length || !['initial_test', 'check'].includes(entries[0]?.kind) || entries.some(e => e?.kind !== entries[0].kind || e.body?.protocol !== 'test-v1')) {
         throw new TypeError('PROOF expected a batch of test-v1 checks');
       }
       return entries.map(entry => appendEventTx(entry));

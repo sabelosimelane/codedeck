@@ -13,11 +13,13 @@ import {
   parseInitialReview,
   parseReconciliation,
   composeIndependentBrief,
+  composePhaseReviewBrief,
   composeReportBrief,
   composeReconciliationBrief,
 } from './review-scope.js';
 import { notePath, initialReviewPath } from './run-notes.js';
 
+const needsReviewEvidence = run => ['report-v1', 'delivery-v1'].includes(run.definition.closureCapability);
 const SIGNALS = new Set(['COMPLETE', 'CONTINUE']);
 
 /** The step's agent as a quality actor: `agent:<step name>` within the store's actor alphabet. */
@@ -156,13 +158,17 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     // Keyed on the whole body: a Resume of the same attempt that sees another plan records a new scope.
     const bodyHash = createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 32);
     qualityStore.appendEvent({ runId: run.id, snapshotId: snapshot.id, kind: 'scope', actor: 'server', dedupeKey: `scope:${stepIndex}:${attempt}:${bodyHash}`, body });
-    if (!independent) return { scope, independent, candidateDigest: null, brief: null, limitation };
+    if (!independent) {
+      const brief = scope.scope === 'phase' && run.definition.closureCapability === 'delivery-v1'
+        ? composePhaseReviewBrief() : null;
+      return { scope, independent, candidateDigest: null, brief, limitation };
+    }
     const requirements = snapshots[0].body.requirements;
     if (!Array.isArray(requirements)) throw new Error(`review protocol: launch snapshot.requirements of run ${run.id} must be a list`);
     const decisions = ownerDecisions(snapshot.body, events);
     const brief = composeIndependentBrief({
       stepName: step.name, scope, attempt,
-      ...(run.definition.closureCapability === 'report-v1' ? {request:run.input} : {}),
+      ...(needsReviewEvidence(run) ? { request: run.input, delivery: run.definition.closureCapability === 'delivery-v1' } : {}),
       requirements,
       decisions,
       candidate,
@@ -201,17 +207,17 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const candidateDigest = scope.body.candidateDigest;
     const initialFile = initialReviewPath(run.definition, stepIndex);
     const snapshotId = snapshots.at(-1).id;
-    const standalone = run.definition.closureCapability === 'report-v1';
+    const requireEvidence = needsReviewEvidence(run);
     function reconciliationBrief() {
       const checks = step.testCapability && run.definition.closureCapability === 'delivery-v1'
-        ? '\nRequired check IDs: ' + requiredCheckIds(snapshots.at(-1), history(run.id).events).join(', ')
+        ? '\nCompare independent results with Developer and Review notes. Verify disputed behaviour. Copy TEST-PROOF and independent PROOF lines unchanged into the final note, adding other checks separately.\nRequired check IDs: ' + requiredCheckIds(snapshots.at(-1), history(run.id).events).join(', ')
         : '';
-      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: standalone }) + checks;
+      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: requireEvidence }) + checks;
     }
     if (!latestOf(events, 'initial_review', stepIndex, attempt)) {
       const read = readStatus(await readInitial(run, stepIndex), `the first judgement file ${initialFile}`);
       const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, {
-        attempt, candidateDigest, requireBoundaries: standalone, requireTraces: standalone,
+        attempt, candidateDigest, requireBoundaries: requireEvidence, requireTraces: requireEvidence,
       });
       if (!parsed.ok) {
         // Protocol messages are staged follow-ups: they never take the pass's one correction.
@@ -236,7 +242,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     }
     if (!latestOf(events, 'reconciliation', stepIndex, attempt)) {
       const note = readStatus(await readStepNote(run, stepIndex), 'the step note');
-      const parsed = note.problem ? { ok: false, missing: note.problem } : parseReconciliation(note.content, { attempt, requireState: standalone });
+      const parsed = note.problem ? { ok: false, missing: note.problem } : parseReconciliation(note.content, { attempt, requireState: requireEvidence });
       if (!parsed.ok) {
         // After a restart the second part may never have reached the agent: the pass types it once.
         return {

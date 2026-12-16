@@ -279,7 +279,7 @@ describe('quality store — review event bodies (Spec §5.2, §8.1)', () => {
   });
 });
 
-it('rejects malformed proof envelopes on append and hydration and rolls back partial batches', () => {
+it.each(['check','initial_test'])('rejects malformed %s envelopes on append and hydration and rolls back partial batches', kind => {
   const {db,runStore,qualityStore:store} = setupDb();
   try {
     const runId = makeRun(runStore).id;
@@ -289,7 +289,7 @@ it('rejects malformed proof envelopes on append and hydration and rolls back par
       contract:null,baseline:null,repair:null};
     const body = {protocol:'test-v1',stepIndex:2,attempt:1,pass:1,candidateDigest:DIGEST_A,
       snapshotDigest:DIGEST_B,checkId:'A1',outcome:'pass',proof};
-    const entry = {runId,snapshotId,kind:'check',actor:'agent:Test',dedupeKey:'a',body};
+    const entry = {runId,snapshotId,kind,actor:'agent:Test',dedupeKey:'a',body};
     for (const field of Object.keys(body)) {
       expect(() => store.appendEvent({...entry,body:{...body,[field]:null}}),field).toThrow(/PROOF/);
     }

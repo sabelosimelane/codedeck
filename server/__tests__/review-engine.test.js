@@ -231,8 +231,13 @@ describe('Phase 4 through the engine', () => {
     function write(item,extra = '') {
       writeFileSync(file,header+'\nPROOF '+JSON.stringify(item)+'\n'+extra);
     }
+    function first(item = proof, finding = 'NO FINDINGS') {
+      const lines = combined ? [request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0],finding,coverage] : [];
+      lines.push(header,'PROOF '+JSON.stringify(item));
+      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),lines.join('\n'));
+    }
     const checks = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='check');
-    return {ctx,run,write,checks,confirm:signal=>options.confirmSignal(1,signal),file,header,request};
+    return {ctx,run,write,first,checks,confirm:signal=>options.confirmSignal(1,signal),file,header,request};
   }
   it('rejects generic and stale notes and missing evidence, then journals a check once', async()=>{
     const {write,checks,confirm,file,header} = await launch();
@@ -329,21 +334,56 @@ describe('Phase 4 through the engine', () => {
     expect(request.command).toContain('Keep each REPAIR line on one line');
   });
 
+  const coverage = ['NO BOUNDARIES | no limits','NO TRACE state | static output',
+    'NO TRACE handoff | single module','NO TRACE recovery | no persistent operation'].join('\n');
+
+  it('records independent Test before revealing prior conclusions and rejects substituted proof',async()=>{
+    const {ctx,run,request,first,confirm,write,checks} = await launch(false,{delivery:true});
+    expect(request.command).toContain('Independent Test');
+    expect(request.command).toContain('Saved items are listed');
+    expect(request.guidance).not.toContain('README.md before you start');
+    expect(request.command).not.toContain('Required check IDs:');
+    write(proof);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    first({...proof,risk:'suite'});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    first({...proof,outcome:'excluded',disposition:'irrelevant'});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    first({...proof,evidence:'missing.js'});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    first();
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true,correction:expect.stringContaining('Required check IDs: AC-1')});
+    expect(checks()).toHaveLength(0);
+    expect(ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='initial_test')).toHaveLength(1);
+    write({...proof,assertion:'different'});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false});
+    write(proof);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+  });
+
+  it('does not let a first failure disappear after reconciliation',async()=>{
+    const {first,confirm,write,checks} = await launch(false,{delivery:true});
+    const failure={...proof,outcome:'fail',observed:'Duplicate',disposition:'repair'};
+    first(failure);
+    expect(await confirm('CONTINUE')).toMatchObject({followUp:true});
+    write(proof);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false});
+    expect(checks()).toHaveLength(0);
+    write(failure,'REPAIR 1 AC-1 | app.js | Duplicate');
+    expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+  });
+
   it('A09 combined verification names new high findings after independent judgement',async()=>{
-    const {run,request,confirm} = await launch(true,{delivery:true});
-    const initial = request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0];
-    writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nFINDING high | app.js:1 | stale selection | retry with manual choice\n');
+    const {first,confirm} = await launch(true,{delivery:true});
+    first(proof,'FINDING high | app.js:1 | stale selection | retry with manual choice');
     expect((await confirm('COMPLETE')).correction).toContain('review-1-1-1');
   });
 
   async function deliver(params = {}, item = proof, combined = false) {
-    const {ctx,run,write,confirm,request} = await launch(combined,{delivery:true,...params});
-    if (combined) {
-      const initial = request.command.match(/INITIAL 1 [a-f0-9]{64}/)[0];
-      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),initial+'\nNO FINDINGS\n');
-      expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
-    }
-    write(item,combined ? 'RECONCILED 1\nNO FINDINGS' : '');
+    const {ctx,run,write,first,confirm,request} = await launch(combined,{delivery:true,...params});
+    first(item);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    write(item,combined ? 'RECONCILED 1\nNO FINDINGS\n'+coverage : '');
     expect(await confirm('COMPLETE')).toMatchObject({ok:true});
     const state = () => ctx.runStore.get(run.id);
     const decisions = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body);
@@ -356,7 +396,7 @@ describe('Phase 4 through the engine', () => {
     close();
     await vi.waitFor(()=>expect(state().status).toBe('complete'));
     expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'verified'});
-    expect(request.command).toContain('Required check IDs: AC-1');
+    expect(request.command).toContain('Acceptance IDs: AC-1');
   });
   it('A08 routes missing proof back only to Test and charges its budget',async()=>{
     const {state,decisions,close,ctx,request} = await deliver({commit:true},{...proof,checkId:'other'});
@@ -448,7 +488,9 @@ describe('Phase 4 through the engine', () => {
     await vi.waitFor(()=>expect(state().status).toBe('complete'));
   });
   it.each([false,true])('A08 restores Test confirmation after restart, changed inputs %s',async changed=>{
-    const {ctx,run,write} = await launch(false,{delivery:true});
+    const {ctx,run,write,first,confirm} = await launch(false,{delivery:true});
+    first();
+    expect(await confirm('COMPLETE')).toMatchObject({followUp:true});
     if (changed) writeFileSync(path.join(dir,'app.js'),'changed during downtime');
     const restarted = setup({db:ctx.db});
     const result = await restarted.engine.reconcileOnStartup();

@@ -103,7 +103,7 @@ const traceInstructions = [
   'TRACE state — change, replace or cancel a prior input after an intermediate result exists. Follow both versions into subsequent decisions, aggregates and side effects. Which version actually governs the outcome?',
   'TRACE recovery — fail before and after each persistence boundary. Follow each client and service retry or resume path separately. Compare the reconstructed request, user intent, defaults and side effects with the original.',
   'TRACE handoff — follow non-default inputs across producers, transport contracts, storage and readers to the final output. Check rejected, omitted and transformed values.',
-  'In the initial note use plain lines: TRACE <kind> | <file:line or probe> | <starting values> | <event sequence> | <expected> | <observed>. Cover state, recovery and handoff separately. Only for an entirely inapplicable kind write NO TRACE <kind> | <scope-based reason>.',
+  'In the review note use plain lines: TRACE <kind> | <file:line or probe> | <starting values> | <event sequence> | <expected> | <observed>. Cover state, recovery and handoff separately. Only for an entirely inapplicable kind write NO TRACE <kind> | <scope-based reason>.',
   stateInstructions,
 ].join('\n');
 
@@ -157,6 +157,14 @@ const boundaryInstructions = [
   'One plain line per limit and consumer: BOUNDARY <location and limit> | <command or named probe with invocation in notes, or isolation obstacle> | '+boundaryModes.map(mode => mode+' EXECUTED <below>;<at>;<above>').join(' | '),
   'Use exactly two semicolons per executed triple. Replace EXECUTED and its triple for an individual mode with BLOCKED <specific reason local isolation is infeasible> or NA <why mode does not apply>, retaining the mode name. Blocked cases remain unverified. If no consequential limits apply, write NO BOUNDARIES | <scope-based justification>.',
 ].join('\n');
+
+export function composePhaseReviewBrief() {
+  return [
+    'Limit these checks to this phase and affected interactions. Record evidence in your existing step note. Reuse verified results only while inputs and conditions match.',
+    traceInstructions,
+    boundaryInstructions,
+  ].join('\n');
+}
 
 function boundaryProblem(lines) {
   const rows = lines.filter(line => /^BOUNDARY\b/.test(line));
@@ -216,7 +224,7 @@ const SCOPE_TEXT = {
  * decisions, and the base and current tree, ahead of the step's own instructions. Earlier notes
  * are withheld until the first judgement is written.
  */
-export function composeIndependentBrief({ stepName, request, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
+export function composeIndependentBrief({ stepName, request, delivery = false, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
   if (scope?.scope !== 'whole_change') throw new TypeError('composeIndependentBrief: an independent brief is for whole-change scope');
   if (!Array.isArray(requirements) || !Array.isArray(decisions)) throw new TypeError('composeIndependentBrief: requirements and decisions must be lists');
   if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest) || !Array.isArray(candidate.repositories)) throw new TypeError('composeIndependentBrief: candidate needs a digest and its repositories');
@@ -225,7 +233,9 @@ export function composeIndependentBrief({ stepName, request, scope, requirements
     'Judge the complete change yourself against the requirements below, every participating repository, the consumer contracts it touches and the original user journeys. For each material concern give its location, its impact and a check that would show it false. Ask whether state used to authorise an action is still valid at the moment of that action.',
     ...(request === undefined ? [] : [
       'Original owner request (scope only): ' + JSON.stringify(request),
-      'Verify the requested range and inventory changed paths before judging it. If the comparison is empty or inconsistent, resolve it against the request or ask for clarification instead of returning a clean verdict.',
+      delivery
+        ? 'Inventory each repository from its base through the current working tree, including committed, staged, unstaged and untracked changes. Equal base and HEAD do not imply an empty change. Investigate any missing or inconsistent scope before judging the work.'
+        : 'Verify the requested range and inventory changed paths before judging it. If the comparison is empty or inconsistent, resolve it against the request or ask for clarification instead of returning a clean verdict.',
       traceInstructions,
       boundaryInstructions,
     ]),

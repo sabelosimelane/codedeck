@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+import { initialReviewPath, notePath, readInitialReview } from './run-notes.js';
 import { createHash } from 'node:crypto';
 import { createSafeDocReader } from './safe-doc-reader.js';
 import { parseTestProofs, PROOF_GUIDANCE } from './test-proof.js';
@@ -118,13 +120,13 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   if (!snapshot) return null;
   const before = await buildManifest(run);
   if (!before.complete) throw new Error('Test candidate has missing inputs');
+  const delivery = run.definition.closureCapability === 'delivery-v1';
   const risks = applicableRisks(snapshot.body, before.repositories);
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
   let brief = testBrief(header, risks, snapshot.body, await readPlan(run));
-  if (run.definition.closureCapability === 'delivery-v1') {
-    const { events } = store.readRunHistory(run.id);
+  if (delivery) {
     brief += '\nVerification snapshot: ' + snapshot.digest;
-    brief += '\nRequired check IDs: ' + requiredCheckIds(snapshot,events).join(', ');
+
     if (step.suiteCapability) {
       brief += '\nOn final closure run each changed repository suite sequentially and record actual commands and exit codes using these forms:';
       for (const repo of before.repositories)
@@ -136,6 +138,59 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     }
   }
 
+  const actor = 'agent:' + step.name.replace(/[^A-Za-z0-9 _-]/g,'').trim().slice(0,32);
+  const initialFile = initialReviewPath(run.definition, stepIndex);
+  const marker = 'Independent Test '+attempt+' '+before.manifestDigest;
+  const firstBrief = [
+    marker,
+    'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
+    'Request: '+JSON.stringify(run.input),
+    'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
+    'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
+    'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Defer repairs and final suites until reconciliation.',
+  ].join('\n');
+
+  function record(proofs, pass, digest, kind) {
+    store.appendChecks(proofs.map(proof => {
+      const body = {protocol:'test-v1', stepIndex, attempt, pass, candidateDigest:digest,
+        snapshotDigest:snapshot.digest, checkId:proof.checkId, outcome:proof.outcome, proof};
+      const hash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
+      return {runId:run.id, snapshotId:snapshot.id, kind, actor, body, dedupeKey:(kind === 'check' ? 'test-v1' : kind)+':'+hash};
+    }));
+  }
+
+  // Initial claims are immutable evidence, never closing checks. On reattachment
+  // use the original journal entries rather than trusting an edited note.
+  function initialClaims() {
+    return store.readRunHistory(run.id).events.filter(event => event.kind === 'initial_test'
+      && event.body.stepIndex === stepIndex && event.body.attempt === attempt);
+  }
+  function reconcile() {
+    const ids = requiredCheckIds(snapshot, store.readRunHistory(run.id).events);
+    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
+  }
+
+  async function capture(pass) {
+    if (initialClaims().length) return null;
+    const note = await readInitialReview({worktreePath:run.worktreePath,definition:run.definition,stepIndex,fs});
+    try {
+      if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header))
+        throw new Error('Missing '+header+' in '+initialFile);
+      const proofs = parseTestProofs(note.content);
+      if (!proofs.some(p=>p.risk !== 'suite' && ['pass','fail'].includes(p.outcome)))
+        throw new Error('Independent Test needs a focused pass or failure');
+      if (proofs.some(p=>p.repair)) throw new Error('Defer test repairs until reconciliation');
+      const candidate = await buildManifest(run);
+      if (!candidate.complete || candidate.manifestDigest !== before.manifestDigest ||
+          store.latestSnapshot(run.id)?.id !== snapshot.id) throw new Error('Test inputs changed before independent evidence was recorded. Resume on the current candidate');
+      await checkEvidence(proofs, candidate.repositories, fs, run.host);
+      record(proofs,pass,candidate.manifestDigest,'initial_test');
+    } catch (error) {
+      return {ok:false,followUp:true,reason:error.message,correction:error.message+'. '+firstBrief};
+    }
+    return {ok:false,followUp:true,recorded:true,reason:'Independent Test evidence recorded',correction:reconcile()};
+  }
+
   async function confirm(pass, signal) {
     const note = await readStepNote(run, stepIndex);
     if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header)) return decline('Expected ' + header);
@@ -144,19 +199,23 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     let proofs;
     try {
       proofs = parseTestProofs(note.content);
+      if (delivery) {
+        const final = new Map(proofs.map(p=>[p.checkId,p]));
+        const initial = initialClaims();
+        if (!initial.length) return decline('Missing independent Test evidence');
+        for (const {body} of initial) {
+          if (body.candidateDigest !== before.manifestDigest || body.snapshotDigest !== snapshot.digest ||
+              !isDeepStrictEqual(body.proof,final.get(body.checkId)))
+            return decline('Preserve independent PROOF '+body.checkId+' from '+initialFile);
+        }
+      }
       validateTestChanges(before.repositories, candidate.repositories, proofs, step.readOnly, snapshot.body.lockedTests);
       await checkEvidence(proofs, candidate.repositories, fs, run.host);
     } catch (error) {
       return decline(error.message);
     }
     if (store.latestSnapshot(run.id)?.id !== snapshot.id) return decline('Requirements changed during Test');
-    const actor = 'agent:' + step.name.replace(/[^A-Za-z0-9 _-]/g,'').trim().slice(0,32);
-    store.appendChecks(proofs.map(proof => {
-      const body = {protocol:'test-v1', stepIndex, attempt, pass, candidateDigest:candidate.manifestDigest,
-        snapshotDigest:snapshot.digest, checkId:proof.checkId, outcome:proof.outcome, proof};
-      const digest = createHash('sha256').update(JSON.stringify(body)).digest('hex');
-      return {runId:run.id, snapshotId:snapshot.id, kind:'check', actor, body, dedupeKey:'test-v1:' + digest};
-    }));
+    record(proofs,pass,candidate.manifestDigest,'check');
     const failures = proofs.filter(p => p.outcome === 'fail');
     if (failures.length) {
       if (signal !== 'CONTINUE') return decline('Use CONTINUE with matching REPAIR lines for behavioural failures');
@@ -170,5 +229,5 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     if (missing.length && signal === 'COMPLETE') return decline('Missing PROOF or reason for exclusion for ' + missing.join(', '));
     return null;
   }
-  return {brief, confirm, header, snapshotDigest:snapshot.digest};
+  return {brief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker} : {})};
 }

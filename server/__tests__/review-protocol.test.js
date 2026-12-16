@@ -66,7 +66,7 @@ function setup({ withSnapshot = true, purpose } = {}) {
   const protocol = createReviewProtocol({
     qualityStore,
     readPlan: r => readRunPlanBreakdown({ run: r }),
-    buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace }),
+    buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace, qualityStore }),
     readInitial: (r, stepIndex) => readInitialReview({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
     readStepNote: (r, stepIndex) => readNote({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
   });
@@ -326,4 +326,45 @@ it('pins the standalone request, requires boundary evidence and tracks discoveri
   const records = events(qualityStore,run.id,'reconciliation');
   expect(records).toHaveLength(2);
   expect(records[1].body.findings[0].severity).toBe('medium');
+});
+
+it.each(['independent', 'combined'])('requires execution evidence for the closing %s delivery review', async capability => {
+  const { protocol, qualityStore, run } = setup();
+  run.definition.closureCapability = 'delivery-v1';
+  run.definition.steps[1].reviewCapability = capability;
+  if (capability === 'combined') run.definition.steps[1].testCapability = 'test-v1';
+  const review = { run, stepIndex: 1, attempt: 1, pass: 1, signal: 'CONTINUE', context: 'fresh' };
+  const phase = await protocol.prepare(review);
+  expect(phase).toMatchObject({ independent: false, scope: { scope: 'phase' } });
+  expect(phase.brief).toContain('this phase');
+  expect(phase.brief).toContain('TRACE recovery');
+  expect(phase.brief).toContain('bypass EXECUTED');
+  await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+  const { brief, candidateDigest } = await protocol.prepare(review);
+  expect(brief).toContain('Original owner request (scope only): "docs/todo.md"');
+  expect(brief).toContain('untracked');
+  expect(brief).toContain('TRACE state');
+  expect(brief).toContain('disabled EXECUTED');
+  const file = initialReviewPath(run.definition, 1);
+  const initial = 'INITIAL 1 '+candidateDigest+'\nNO FINDINGS\n';
+  const matrix = 'BOUNDARY save.js:3 max 2 | node probe | default EXECUTED 1;2;reject | enabled NA always active | disabled NA no switch | explicit NA no selection | bypass NA no other path\n';
+  const traces = 'TRACE state | save.js:3 | A | overwrite | B | B | EXECUTED | node probe | A | B\nNO TRACE recovery | no retry route\nNO TRACE handoff | local only';
+  await write(file, initial);
+  expect(await protocol.confirm(review)).toMatchObject({ ok: false, correction: expect.stringContaining('BOUNDARY') });
+  await write(file, initial+matrix);
+  expect(await protocol.confirm(review)).toMatchObject({ ok: false, correction: expect.stringContaining('TRACE') });
+  expect(events(qualityStore, run.id, 'initial_review')).toHaveLength(0);
+  await write(file, initial+matrix+traces);
+  const result = await protocol.confirm(review);
+  expect(result).toMatchObject({ ok: false, correction: expect.stringContaining('disabled EXECUTED') });
+  if (capability === 'combined') expect(result.correction).toContain('Required check IDs: AC-1');
+  const reconciled = 'RECONCILED 1\nNO FINDINGS\n';
+  await write(NOTES+'/01-review.md', reconciled+traces);
+  expect(await protocol.confirm(review)).toMatchObject({ ok: false, reason: expect.stringContaining('BOUNDARY') });
+  await write(NOTES+'/01-review.md', reconciled+matrix);
+  expect(await protocol.confirm(review)).toMatchObject({ ok: false, reason: expect.stringContaining('TRACE') });
+  expect(events(qualityStore, run.id, 'reconciliation')).toHaveLength(0);
+  await write(NOTES+'/01-review.md', reconciled+matrix+traces);
+  expect(await protocol.confirm(review)).toBeNull();
+  expect(events(qualityStore, run.id, 'reconciliation')).toHaveLength(1);
 });

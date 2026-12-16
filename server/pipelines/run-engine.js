@@ -380,11 +380,14 @@ export function createRunEngine({
     if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new Error(`pipeline run ${runId}: cannot confirm signal ${signal}`);
     const run = runStore.get(runId);
     if (!run) throw new Error(`pipeline run ${runId} no longer exists`);
+    const initial = await testPass?.capture?.(pass);
+    if (initial && !initial.recorded) return initial;
     // An independent review hands over in two parts before its signal stands (Spec §5.2).
     if (reviewProtocol?.appliesTo(run, stepIndex)) {
       const answer = await reviewProtocol.confirm({ run, stepIndex, attempt, pass, signal });
       if (answer) return answer;
     }
+    if (initial) return initial;
     if (testPass) {
       const answer = await testPass.confirm(pass, signal);
       if (answer) return answer;
@@ -1670,6 +1673,8 @@ export function createRunEngine({
       }
       if (handle.stopped) return;
       if (testPass) command += '\n' + testPass.brief;
+      const independentTest = !!testPass?.capture;
+      if (independentTest) command = testPass.firstBrief + '\n\n' + command;
       let review = null;
       if (reviewProtocol?.appliesTo(current, stepIndex)) {
         const fresh = !returning || ready.launched || (typeof agent.resetCommand === 'string' && agent.resetCommand.trim() !== '');
@@ -1678,6 +1683,7 @@ export function createRunEngine({
       }
       const independentReview = review?.independent === true;
       if (review?.reportBrief) command += '\n' + review.reportBrief;
+      if (review?.brief && !independentReview) command += '\n' + review.brief;
       if (independentReview) command = `${review.brief}\n\n${command}`;
       if (current.definition.notesDir && fingerprintSources) {
         const closer = current.definition.steps.findIndex((item, index) => isVerificationStep(current.definition, item)
@@ -1687,7 +1693,7 @@ export function createRunEngine({
           command += '\nProve each acceptance check with a targeted red then green test before ticking it. Leave the full suite to Test.';
         }
         // An independent review gets no earlier conclusions; its own REPAIR format below still applies.
-        if (!independentReview && closer >= 0 && (current.steps[closer].roundsCompleted > 0 || (current.steps[closer].extraRounds ?? 0) > 0)) {
+        if (!independentReview && !independentTest && closer >= 0 && (current.steps[closer].roundsCompleted > 0 || (current.steps[closer].extraRounds ?? 0) > 0)) {
           const evidence = runStore.lastAuditDetailOf(runId, closer, ['loop_back', 'limit_reached']);
           const latest = noteStore.latestByStep(runId).get(closer);
           if (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence) && latest) {
@@ -1749,7 +1755,7 @@ export function createRunEngine({
         attachments: current.attachments,
         attempt,
         purpose: current.purpose,
-        ...(independentReview ? { independentReview: true } : {}),
+        ...(independentReview || independentTest ? { independentReview: true } : {}),
         ...(feedbackFile ? { feedbackPath: feedbackFile } : {}),
         ...(places === undefined ? {} : { places }),
       });
@@ -2422,7 +2428,7 @@ export function createRunEngine({
             }) : null;
             if (defStep.testCapability) {
               const sent = savedState.request.command.split(/\r?\n/);
-              if (!testPass || !sent.includes(testPass.header) || !sent.includes('Verification snapshot: ' + testPass.snapshotDigest))
+              if (!testPass || (testPass.marker && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || !sent.includes('Verification snapshot: ' + testPass.snapshotDigest))
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }
             workflowOptions.confirmSignal = (pass,signal) => confirmStepSignal(run.id,stepIndex,step.attempt,pass,signal,testPass);

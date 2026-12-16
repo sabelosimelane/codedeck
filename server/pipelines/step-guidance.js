@@ -97,10 +97,10 @@ export function buildStepGuidance(definition, stepIndex, options) {
     throw new TypeError('step guidance: purpose must be work or eval');
   }
   if (options.independentReview !== undefined && (typeof options.independentReview !== 'boolean'
-    || (options.independentReview && !['independent', 'combined'].includes(step.reviewCapability)))) {
-    throw new TypeError('step guidance: independentReview must be true or false, and true only on a step with a review capability');
+    || (options.independentReview && step.testCapability !== 'test-v1' && !['independent', 'combined'].includes(step.reviewCapability)))) {
+    throw new TypeError('step guidance: independentReview must be true or false, and true only on a step with a review capability or test-v1');
   }
-  // The first brief of an independent review withholds earlier notes and the repeat instruction (Spec §5.2).
+  // The first brief of an independent review or test withholds earlier notes and the repeat instruction (Spec §5.2).
   const independent = options.independentReview === true;
   const places = requirePlaces(options.places, options.worktreePath);
   // An eval run works in its throw-away eval repository only: the project's own
