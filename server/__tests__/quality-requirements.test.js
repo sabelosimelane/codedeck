@@ -196,3 +196,57 @@ describe('quality-requirements', () => {
     expect(res.requirements[0].excerpt).not.toContain('sk-ant-api03-1234567890abcdef1234567890abcdef');
   });
 });
+
+describe('generated plan inspection', () => {
+  const runId = '1234abcd-3456-4789-8abc-def012345678';
+  const notesDir = '.codedeck/runs/1234abcd';
+  const plan = notesDir + '/plan.md';
+  async function fixture() {
+    const { root, write } = await makeFixture();
+    await write(plan, '- A submitted draft remains visible.');
+    const options = { roots:[root], host:'local', input:'', additionalFiles:[plan],
+      generatedPlan:{ runId, notesDir, root } };
+    return { root, write, options };
+  }
+
+  it('retains phase tasks in generated plan.md even without an acceptance heading', async () => {
+    const { options, write } = await fixture();
+    await write(plan, '## Phase 2: Delivery\n- [ ] Confirm the filter remains selected.');
+    expect((await extractRequirements(options)).requirements).toMatchObject([
+      {phase:2,excerpt:'Confirm the filter remains selected.'},
+    ]);
+  });
+
+  it('opens only the current generated plan under its worktree and rejects unscoped or indirect reads', async () => {
+    const { options, write } = await fixture();
+    const result = await extractRequirements(options);
+    expect(result.sources.map(x=>x.path)).toContain(plan);
+    await expect(extractRequirements({...options,generatedPlan:undefined})).rejects.toThrow(/Unsafe requirement/);
+    for (const other of [notesDir + '/brief.md', '.codedeck/runs/00000000/plan.md', notesDir + '/foo/../plan.md']) {
+      await expect(extractRequirements({...options,additionalFiles:[other]})).rejects.toThrow(/Unsafe requirement/);
+    }
+    await write(plan, 'Spec: .codedeck/runs/1234abcd/brief.md');
+    await expect(extractRequirements(options)).rejects.toThrow(/Unsafe requirement/);
+  });
+
+  it.each([
+    ['runId', null], ['runId','1234abcd'], ['runId','ab12cd34-3456-4789-8abc-def012345678'],
+    ['root',null], ['root','/other'], ['notesDir',null], ['notesDir','.codedeck/runs/00000000']
+  ])('rejects invalid generated plan %s (%s)', async (field,value) => {
+    const {options} = await fixture();
+    await expect(extractRequirements({...options,generatedPlan:{...options.generatedPlan,[field]:value}}))
+      .rejects.toThrow(/Invalid generated plan scope/);
+  });
+
+  it('rejects symlink and hard link plans even within the worktree', async () => {
+    const { root, write, options } = await fixture();
+    await fs.link(path.join(root, plan), path.join(root,'copy.md'));
+    await expect(extractRequirements(options)).rejects.toThrow(/single regular/);
+    const another = await makeFixture();
+    await another.write('file.md', 'safe');
+    await fs.mkdir(path.join(another.root,notesDir), {recursive:true});
+    await fs.symlink(path.join(another.root,'file.md'),path.join(another.root,plan));
+    await expect(extractRequirements({...options,roots:[another.root],generatedPlan:{...options.generatedPlan,root:another.root}}))
+      .rejects.toThrow(/symlink/);
+  });
+});

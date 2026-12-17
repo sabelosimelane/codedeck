@@ -270,3 +270,36 @@ describe('opt-in generated release notes', () => {
     expect((await inspect()).manifestDigest).not.toBe(initial.manifestDigest);
   });
 });
+
+it('permits one clean retry only for commentary in the progress file while preserving exact verification digests', async()=>{
+  const {dir,baseCommit} = await initRepo('progress-retry-');
+  const file = path.join(dir,'docs-todo.md');
+  const original = await fs.readFile(file,'utf8');
+  const summary = '\n## Session notes\nChecked the change locally.\n';
+  const schema = path.join(dir,'schema.json');
+  await fs.writeFile(schema,'{"v":1}');
+  const repositories = [{repository:'app',worktreePath:dir,baseCommit,progressFile:'docs-todo.md',requiredInputs:['docs-todo.md','schema.json']}];
+  const manifest = options => buildCandidateManifest({repositories,...options});
+  const before = await manifest();
+  expect(before.progressRetryDigest).toMatch(/^[a-f0-9]{64}$/);
+  await fs.writeFile(file,original+summary);
+  const next = await manifest();
+  expect(next.progressRetryDigest).toBe(before.progressRetryDigest);
+  expect(next.manifestDigest).not.toBe(before.manifestDigest);
+  expect(next.repositories[0].contractDigest).not.toBe(before.repositories[0].contractDigest);
+  expect(next.repositories[0].acceptanceDigest).not.toBe(before.repositories[0].acceptanceDigest);
+  for(const option of [{environment:{node:'other'}},{checkParameters:{host:'changed'}}])
+    expect((await manifest(option)).progressRetryDigest).not.toBe(before.progressRetryDigest);
+  for(const content of [original.replace('Task A','Task B'),original.replace('[ ]','[x]'),
+    original+summary+'## Phase 2\n- [ ] More',original+summary+'- [ ] New check',
+    original+summary+'Spec: docs/different.md',original+summary+'[Acceptance](change.md)']) {
+    await fs.writeFile(file,content);
+    expect((await manifest()).progressRetryDigest).not.toBe(before.progressRetryDigest);
+  }
+  await fs.writeFile(file,original+summary);
+  await fs.writeFile(schema,'{"v":2}');
+  expect((await manifest()).progressRetryDigest).not.toBe(before.progressRetryDigest);
+  await fs.writeFile(schema,'{"v":1}');
+  await fs.writeFile(path.join(dir,'app.test.js'),'throw Error()');
+  expect((await manifest()).progressRetryDigest).not.toBe(before.progressRetryDigest);
+});

@@ -10,8 +10,10 @@ const FIELDS = [
   'procedure', 'evidence', 'disposition', 'contract', 'baseline', 'repair',
 ];
 
+class ProofError extends TypeError {}
+
 function requireField(valid, field, rule) {
-  if (!valid) throw new TypeError(`PROOF ${field} must ${rule}`);
+  if (!valid) throw new ProofError(`PROOF ${field} must ${rule}`);
 }
 
 function record(value, field, keys) {
@@ -31,6 +33,8 @@ function reference(value, field, checkId) {
   text(value, identity);
   // The evidence reader binds a run-relative reference to the current run and worktree.
   const relative = field === 'evidence' ? value.replace(/^\.codedeck\/runs\/[a-f0-9]{8}\//, '') : value;
+  requireField(relative === value || !/^(?:validate-handoff\.mjs|handoff-(?:request|response|[0-9]+-[0-9]+)\.txt)$/i.test(relative),
+    identity, 'cite independent evidence outside the handoff control files');
   const parts = relative.split('/');
   requireField(parts.every(part => !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),
     identity, 'not reference a sensitive file');
@@ -98,7 +102,7 @@ export function validateTestProof(proof) {
 function parseLine(json) {
   let value;
   try { value = JSON.parse(json); }
-  catch { throw new TypeError('PROOF must have one JSON object on the same line'); }
+  catch { throw new ProofError('PROOF must have one JSON object on the same line'); }
   const objects = [];
   for (const [token] of json.matchAll(/"(?:[^"\\]|\\.)*"\s*:?|[{}]/g)) {
     if (token === '{') objects.push(new Set());
@@ -113,18 +117,32 @@ function parseLine(json) {
   return validateTestProof(value);
 }
 
-export function parseTestProofs(note) {
+// Invalid lines never enter the set used for further diagnostic checks. A
+// nonempty problems list invalidates the entire note, including valid lines.
+export function inspectTestProofs(note) {
   requireField(typeof note === 'string', 'note', 'be text');
   const proofs = [];
+  const problems = [];
   const ids = new Set();
-  for (const line of note.split(/\r?\n/)) {
+  for (const [index, line] of note.split(/\r?\n/).entries()) {
     if (!/^\s*PROOF\b/.test(line)) continue;
-    const proof = parseLine(line.trimStart().slice('PROOF'.length));
-    requireField(!ids.has(proof.checkId), 'checkId', 'be unique within the note');
-    ids.add(proof.checkId);
-    proofs.push(proof);
+    try {
+      const proof = parseLine(line.trimStart().slice('PROOF'.length));
+      requireField(!ids.has(proof.checkId), 'checkId', 'be unique within the note');
+      ids.add(proof.checkId);
+      proofs.push(proof);
+    } catch (error) {
+      if (!(error instanceof ProofError)) throw error;
+      problems.push('line ' + (index + 1) + ': ' + error.message);
+    }
   }
-  requireField(proofs.length, 'note', 'include at least one PROOF line');
+  if (!proofs.length && !problems.length) problems.push('PROOF note must include at least one PROOF line');
+  return { proofs, problems };
+}
+
+export function parseTestProofs(note) {
+  const { proofs, problems } = inspectTestProofs(note);
+  if (problems.length) throw new ProofError(problems[0]);
   return proofs;
 }
 

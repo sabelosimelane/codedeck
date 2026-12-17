@@ -1,8 +1,9 @@
+import { parseSuiteLines } from './run-progress.js';
 import { isDeepStrictEqual } from 'node:util';
 import { initialReviewPath, notePath, readInitialReview } from './run-notes.js';
 import { createHash } from 'node:crypto';
 import { createSafeDocReader } from './safe-doc-reader.js';
-import { parseTestProofs, PROOF_GUIDANCE } from './test-proof.js';
+import { inspectTestProofs, PROOF_GUIDANCE } from './test-proof.js';
 import { isContractEvidence } from './dependency-discovery.js';
 import { requiredCheckIds } from './closure-decision.js';
 import { repairFindings } from './repair-evidence.js';
@@ -42,24 +43,31 @@ export function applicableRisks(snapshot, repositories) {
   return risks;
 }
 
+class TestChangeError extends Error {
+  constructor(action, message) {
+    super(message);
+    this.action = action;
+  }
+}
+
 export function validateTestChanges(before, after, proofs, readOnly, locked = []) {
   const repairs = new Set(proofs.flatMap(p => p.repair ? [p.repair.path] : []));
-  if (before.length !== after.length) throw new Error('Test repository set changed');
+  if (before.length !== after.length) throw new TestChangeError('blocked', 'Test repository set changed');
   for (const repo of after) {
     const original = before.find(item => item.repository === repo.repository);
     if (!original || original.headCommit !== repo.headCommit || original.baseCommit !== repo.baseCommit)
-      throw new Error('Test revision changed during verification');
+      throw new TestChangeError('blocked', 'Test revision changed during verification');
     const previous = files(original);
     const current = files(repo);
     for (const path of new Set([...previous.keys(), ...current.keys()])) {
       if (previous.get(path) === current.get(path)) continue;
-      if (readOnly) throw new Error('Test changed a read-only checkout');
-      if (locked.includes(path)) throw new Error('Test changed a locked test');
+      if (readOnly) throw new TestChangeError('blocked', 'Test changed a read-only checkout');
+      if (locked.includes(path)) throw new TestChangeError('blocked', 'Test changed a locked test');
       if (!current.has(path) || current.get(path) === 'DELETED' || !repairs.delete(path))
-        throw new Error('Test must limit changes to documented test repairs');
+        throw new TestChangeError('blocked', 'Test must limit changes to documented test repairs');
     }
   }
-  if (repairs.size) throw new Error('Test repair does not match the actual changed tests');
+  if (repairs.size) throw new TestChangeError('correct', 'Test repair does not match the actual changed tests');
 }
 
 export function baselineProblem(proof, repositories, receipt) {
@@ -122,33 +130,45 @@ export function evidenceReader(run, repositories, fs) {
   };
 }
 
-async function checkEvidence(proofs, repositories, fs, run) {
+async function checkEvidence(proofs, repositories, fs, run, problems) {
   const read = evidenceReader(run,repositories,fs);
   const digests = new Map();
   for (const proof of proofs) {
-    // The proof parser has already validated and screened both relative paths.
+    // Both paths have passed the proof parser. Inspect them independently so
+    // a bad evidence extension does not hide a bad contract in the same line.
     async function file(field, path) {
       const identity = proof.checkId + ' PROOF.' + field + ' (' + path + ')';
       let doc;
       try { doc = await read(path); }
-      catch (error) { throw new Error(identity + ': ' + error.message, {cause:error}); }
-      if (!doc.text.trim()) throw new Error(identity + ': empty file, cite nonempty evidence');
-      return doc;
+      catch (error) {
+        if (error.status === 409 || error.status === 503)
+          throw new TestChangeError('blocked', identity + ': ' + error.message);
+        if (error.status !== 400) throw error;
+        problems.push(identity + ': ' + error.message);
+        return null;
+      }
+      if (doc.text.trim()) return doc;
+      problems.push(identity + ': empty file, cite nonempty evidence');
+      return null;
     }
     const evidence = await file('evidence', proof.evidence);
-    if (proof.evidence.startsWith('.codedeck/')) digests.set(proof.checkId,evidence.source.digest);
+    if (evidence && proof.evidence.startsWith('.codedeck/')) digests.set(proof.checkId,evidence.source.digest);
     if (proof.contract) {
       const { source } = proof.contract;
-      const { text } = await file('contract.source', source);
-      if (proof.outcome === 'pass' && !isContractEvidence(source, text))
-        throw new Error(proof.checkId + ' PROOF.contract.source (' + source + '): expected an independent contract, JSON must contain a nonempty object or array');
+      const contract = await file('contract.source', source);
+      if (contract && proof.outcome === 'pass' && !isContractEvidence(source, contract.text))
+        problems.push(proof.checkId + ' PROOF.contract.source (' + source + '): expected an independent contract, JSON must contain a nonempty object or array');
     }
-    if (proof.baseline) {
+    if (evidence && proof.baseline) {
       let receipt;
       try { receipt = JSON.parse(evidence.text); }
-      catch { throw new Error('Baseline evidence for ' + proof.checkId + ': expected valid JSON in PROOF.evidence'); }
+      catch (error) {
+        if (!(error instanceof SyntaxError)) throw error;
+        problems.push('Baseline evidence for ' + proof.checkId + ': expected valid JSON in PROOF.evidence');
+        continue;
+      }
       const problem = baselineProblem(proof, repositories, receipt);
-      if (problem) throw new Error(problem);
+      if (problem) problems.push(problem);
     }
   }
   return digests;
@@ -172,37 +192,85 @@ const supportInstructions = [
   'Write only the two fields per line. Link distinct current-support pass/fail PROOFs with observed control and changed results. For an absent transition use NO SUPPORT <kind> | <scope-based reason>. Use NEEDS_INPUT for blocked essential checks.',
 ].join('\n');
 
-function validateCoverage(note, proofs) {
+function validateCoverage(note, proofs, problems) {
   const lines = note.split(/\r?\n/).map(line=>line.trim());
-  const problem = traceProblem(lines) || boundaryProblem(lines);
-  if (problem) throw new Error(problem);
-  validateCaseLinks(lines, proofs, 'RETRY', retryRisks);
-  validateCaseLinks(lines, proofs, 'SUPPORT', supportRisks);
+  const trace = traceProblem(lines);
+  if (trace) problems.push(trace);
+  const boundary = boundaryProblem(lines);
+  // The limit is arbitrary note text. Do not reflect it into another prompt.
+  if (boundary) problems.push(boundary.split(' for ')[0] + '. Check the default, enabled, disabled, explicit and bypass cells.');
+  validateCaseLinks(lines, proofs, 'RETRY', retryRisks, problems);
+  validateCaseLinks(lines, proofs, 'SUPPORT', supportRisks, problems);
 }
 
-function validateCaseLinks(lines, proofs, label, risks) {
+function validateCaseLinks(lines, proofs, label, risks, problems) {
   const remaining = new Set(risks.keys());
   const used = new Set();
-  for (const line of lines) {
+  for (const [index,line] of lines.entries()) {
     const fields = /^(NO )?(RETRY|SUPPORT)\b(.*)$/.exec(line);
     if (!fields || fields[2] !== label) continue;
     const match = /^ (\w+)\s*\|\s*([^|]+)$/.exec(fields[3]);
-    if (!match || !match[2].trim() || !remaining.delete(match[1]))
-      throw new Error('Missing, duplicate or invalid '+label+' record');
+    if (!match || !match[2].trim() || !remaining.delete(match[1])) {
+      problems.push('Missing, duplicate or invalid '+label+' record on line '+(index+1));
+      continue;
+    }
     if (fields[1]) continue;
     const id = match[2].trim();
-    if (used.has(id)) throw new Error('Use distinct '+label+' proofs');
+    if (used.has(id)) problems.push('Use distinct '+label+' proofs on line '+(index+1));
     used.add(id);
     const proof = proofs.find(p=>p.checkId===id);
     const risk = risks.get(match[1]);
-    if (proof?.risk !== risk || !['pass','fail'].includes(proof.outcome))
-      throw new Error(label+' '+match[1]+' needs a focused '+risk+' proof');
+    if (proof?.risk !== risk || !['pass','fail'].includes(proof.outcome)) {
+      const observed = proof ? proof.checkId+' has '+proof.risk+' / '+proof.outcome : 'no matching valid PROOF';
+      problems.push(label+' '+match[1]+' needs a focused '+risk+' proof (pass or fail), '+observed);
+    }
   }
-  if (remaining.size) throw new Error('Missing '+label+' '+[...remaining].join(', '+label+' '));
+  for (const kind of remaining) problems.push('Missing '+label+' '+kind+' | <distinct '+risks.get(kind)+' pass/fail checkId>');
 }
 
-function decline(reason) {
-  return {ok:false, reason, correction:'CodeDeck: ' + reason + '. Correct the current Test note and signal again.'};
+function isDryRun(pass, options) {
+  if (!Number.isSafeInteger(pass) || pass < 1) throw new TypeError('Expected Test pass to be a positive integer');
+  if (options === undefined) return false;
+  if (!options || typeof options !== 'object' || Array.isArray(options) || !Object.hasOwn(options,'dryRun')
+      || Object.keys(options).length !== 1 || typeof options.dryRun !== 'boolean')
+    throw new TypeError('Expected Test options with only a boolean dryRun');
+  return options.dryRun;
+}
+
+// The draft and the final journalled note must satisfy the same close rules.
+export function closingNoteProblem(content, attempt, step, manifest) {
+  const verdicts = content.split(/\r?\n/).map(line => line.trim()).filter(line => /^VERDICT\b/.test(line));
+  if (verdicts.length && (verdicts.length !== 1 || verdicts[0] !== 'VERDICT ' + attempt + ' PASS'))
+    return 'Resolve the latest negative or ambiguous verification verdict.';
+  try {
+    const repairs = repairFindings(content,attempt);
+    if (repairs.length) return 'Resolve outstanding repairs: ' + repairs.map(line=>line.split(' | ')[0]).join(', ');
+    const suites = parseSuiteLines(content);
+    if (suites.some(suite => suite.exitCode !== 0)) return 'Resolve the failing suite in the verification note.';
+    if (step.suiteCapability) {
+      for (const repo of manifest.repositories) {
+        const changed = repo.inheritedUncommitted || repo.headCommit !== repo.baseCommit;
+        if (changed && !suites.some(suite => suite.repository === repo.repository))
+          return 'Missing final suite for ' + repo.repository;
+      }
+    }
+  } catch {
+    return 'Record valid structured verification evidence for this attempt.';
+  }
+  return null;
+}
+
+function decline(stage, file, problems, action = 'correct') {
+  const reason = problems[0];
+  const guide = stage === 'test-initial'
+    ? 'Keep earlier verdicts private until reconciliation. For an absent path give a scope-based NO RETRY or NO SUPPORT reason.'
+    : 'Retain independent proof lines unchanged and route failed checks to Develop with CONTINUE and matching REPAIR lines.';
+  const help = 'Use NEEDS_INPUT for essential checks blocked by missing dependencies or permissions. Never mark skipped checks as passing.';
+  const report = [file, ...problems, guide, help].join('\n');
+  const correction = action === 'correct'
+    ? [reason, 'Correct '+file+' and signal again.', guide, help].join(' ')
+    : reason;
+  return {ok:false, action, stage, reason, report, correction, ...(stage==='test-initial' ? {followUp:true} : {})};
 }
 
 export async function prepareTest({run, stepIndex, attempt, store, buildManifest, readPlan, readStepNote, fs}) {
@@ -271,72 +339,131 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
   }
 
-  async function capture(pass) {
-    if (initialClaims().length) return null;
-    const note = await readInitialReview({worktreePath:run.worktreePath,definition:run.definition,stepIndex,fs});
-    try {
-      if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header))
-        throw new Error('Missing '+header+' in '+initialFile);
-      const proofs = parseTestProofs(note.content);
-      if (delivery) validateCoverage(note.content, proofs);
-      if (!proofs.some(p=>p.risk !== 'suite' && ['pass','fail'].includes(p.outcome)))
-        throw new Error('Independent Test needs a focused pass or failure');
-      if (proofs.some(p=>p.repair)) throw new Error('Defer test repairs until reconciliation');
-      const candidate = await buildManifest(run);
-      if (!candidate.complete || candidate.manifestDigest !== before.manifestDigest ||
-          store.latestSnapshot(run.id)?.id !== snapshot.id) throw new Error('Test inputs changed before independent evidence was recorded. Resume on the current candidate');
-      const digests = await checkEvidence(proofs, candidate.repositories, fs, run);
-      record(proofs,pass,candidate.manifestDigest,'initial_test',digests);
-    } catch (error) {
-      return {ok:false,followUp:true,reason:error.message,correction:error.message+'. '+firstBrief};
-    }
-    return {ok:false,followUp:true,recorded:true,reason:'Independent Test evidence recorded',correction:reconcile()};
+  const finalFile = notePath(run.definition,stepIndex);
+  function declineInitial(problems, action) {
+    return decline('test-initial',initialFile,problems,action);
+  }
+  function declineFinal(problems, action) {
+    return decline('test-final',finalFile,problems,action);
   }
 
-  async function confirm(pass, signal) {
-    const note = await readStepNote(run, stepIndex);
-    if (note.status !== 'present' || !note.content.split(/\r?\n/).includes(header)) return decline('Expected ' + header);
-    // The first signal can stay visible while Test works on the handoff.
-    if (delivery && !note.content.split(/\r?\n/).includes(reconciled)) {
-      return {ok:false,followUp:true,reason:'Waiting for '+reconciled,correction:reconcile()};
-    }
+  function validateCheckout(candidate, proofs) {
+    validateTestChanges(before.repositories, candidate.repositories, proofs, step.readOnly, snapshot.body.lockedTests);
+    // The candidate stores progress outside the source and test file lists.
+    const progress = run.definition.progressFile;
+    if (!progress) return false;
+    const oldPlan = before.repositories.find(r=>r.worktreePath === run.worktreePath)?.acceptanceDigest;
+    const newPlan = candidate.repositories.find(r=>r.worktreePath === run.worktreePath)?.acceptanceDigest;
+    if (oldPlan === newPlan) return false;
+    if (step.readOnly) throw new TestChangeError('blocked','Test changed read-only progress');
+    if (snapshot.body.lockedTests?.includes(progress)) throw new TestChangeError('blocked','Test changed a locked progress file');
+    if (!oldPlan || !newPlan) throw new TestChangeError('blocked','Test progress file disappeared or was replaced');
+    return true;
+  }
+
+  async function capture(pass, options) {
+    const dryRun = isDryRun(pass, options);
+    if (initialClaims().length) return null;
+    const note = await readInitialReview({worktreePath:run.worktreePath,definition:run.definition,stepIndex,fs});
+    if (note.status !== 'present')
+      return declineInitial(['Expected '+initialFile+' ('+note.status+') with '+header],note.status==='unreadable'?'blocked':'correct');
+    const {proofs, problems} = inspectTestProofs(note.content);
+    if (!note.content.split(/\r?\n/).includes(header)) problems.unshift('Missing '+header+' in '+initialFile);
+    validateCoverage(note.content, proofs, problems);
+    if (!proofs.some(p=>p.risk !== 'suite' && ['pass','fail'].includes(p.outcome)))
+      problems.push('Independent Test needs a focused pass or failure');
+    if (proofs.some(p=>p.repair)) problems.push('Defer test repairs until reconciliation');
+
     const candidate = await buildManifest(run);
-    if (!candidate.complete) return decline('Test candidate has missing inputs');
-    let proofs, digests;
+    if (!candidate.complete) return declineInitial(['Test candidate has missing inputs'],'blocked');
+    const latest = store.latestSnapshot(run.id);
+    if (latest?.id !== snapshot.id || latest.digest !== snapshot.digest)
+      return declineInitial(['Requirements changed during Test'],'blocked');
+    let digests;
     try {
-      proofs = parseTestProofs(note.content);
-      if (delivery) {
-        const final = new Map(proofs.map(p=>[p.checkId,p]));
-        const initial = initialClaims();
-        if (!initial.length) return decline('Missing independent Test evidence');
-        for (const {body} of initial) {
-          if (body.candidateDigest !== before.manifestDigest || body.snapshotDigest !== snapshot.digest ||
-              !isDeepStrictEqual(body.proof,final.get(body.checkId)))
-            return decline('Preserve independent PROOF '+body.checkId+' from '+initialFile);
+      // A content digest alone misses revision changes. Check the complete
+      // checkout before allowing an automatic retry or recording evidence.
+      const progressChanged = validateCheckout(candidate, []);
+      if (candidate.manifestDigest !== before.manifestDigest) {
+        if (step.readOnly === false && progressChanged && /^[a-f0-9]{64}$/.test(before.progressRetryDigest)
+            && before.progressRetryDigest === candidate.progressRetryDigest) {
+          return {...declineInitial(['Test progress changed before independent evidence was recorded. Reverify on a fresh attempt.'],'restart'),
+            restartDigest:candidate.manifestDigest, restartSnapshotDigest:snapshot.digest};
         }
+        return declineInitial(['Test inputs changed before independent evidence was recorded. Inspect changes before resuming.'],'blocked');
       }
-      validateTestChanges(before.repositories, candidate.repositories, proofs, step.readOnly, snapshot.body.lockedTests);
-      digests = await checkEvidence(proofs, candidate.repositories, fs, run);
-      if (delivery) for (const {body} of initialClaims()) {
-        if (body.evidenceDigest !== digests.get(body.checkId)) return decline('Evidence changed for '+body.checkId);
-      }
+      digests = await checkEvidence(proofs, candidate.repositories, fs, run, problems);
     } catch (error) {
-      return decline(error.message);
+      if (!(error instanceof TestChangeError)) throw error;
+      return declineInitial([error.message,...problems],error.action);
     }
-    if (store.latestSnapshot(run.id)?.id !== snapshot.id) return decline('Requirements changed during Test');
-    record(proofs,pass,candidate.manifestDigest,'check',digests);
+    if (problems.length) return declineInitial(problems);
+    // The pre-submission check must never reveal prior notes, required IDs or
+    // findings. Only the engine's real signal can open reconciliation.
+    const advance = {ok:false,action:'advance',stage:'test-initial',followUp:true};
+    if (dryRun) return {...advance,reason:'Independent Test evidence ready to submit'};
+    record(proofs,pass,candidate.manifestDigest,'initial_test',digests);
+    return {...advance,recorded:true,reason:'Independent Test evidence recorded',correction:reconcile()};
+  }
+
+  async function confirm(pass, signal, options) {
+    const dryRun = isDryRun(pass, options);
+    if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new TypeError('Expected Test signal COMPLETE or CONTINUE');
+    const note = await readStepNote(run, stepIndex);
+    if (note.status !== 'present')
+      return declineFinal(['Expected '+header+' in '+finalFile+' ('+note.status+')'],note.status==='unreadable'?'blocked':'correct');
+    const {proofs, problems} = inspectTestProofs(note.content);
+    if (!note.content.split(/\r?\n/).includes(header)) problems.unshift('Expected '+header);
+    const initial = delivery ? initialClaims() : [];
+    if (delivery && !initial.length) return declineFinal(['Missing independent Test evidence'],'blocked');
+    if (delivery && !note.content.split(/\r?\n/).includes(reconciled)) {
+      return {ok:false,action:'correct',stage:'test-final',followUp:true,reason:'Waiting for '+reconciled,correction:reconcile()};
+    }
+
+    const candidate = await buildManifest(run);
+    if (!candidate.complete) return declineFinal(['Test candidate has missing inputs'],'blocked');
+    const final = new Map(proofs.map(p=>[p.checkId,p]));
+    for (const {body} of initial) {
+      if (body.candidateDigest !== before.manifestDigest || body.snapshotDigest !== snapshot.digest)
+        return declineFinal(['Original Test inputs changed for '+body.checkId],'blocked');
+      if (!isDeepStrictEqual(body.proof,final.get(body.checkId)))
+        problems.push('Preserve independent PROOF '+body.checkId+' from '+initialFile);
+    }
+    let digests;
+    try {
+      // A malformed proof may contain a documented repair. Only classify
+      // checkout changes when the full set of proof records is usable.
+      if (!problems.length) validateCheckout(candidate, proofs);
+      digests = await checkEvidence(proofs, candidate.repositories, fs, run, problems);
+    } catch (error) {
+      if (!(error instanceof TestChangeError)) throw error;
+      return declineFinal([error.message,...problems],error.action);
+    }
+    for (const {body} of initial) {
+      if (isDeepStrictEqual(body.proof,final.get(body.checkId)) && body.evidenceDigest !== digests.get(body.checkId))
+        return declineFinal(['Evidence changed for '+body.checkId,...problems],'blocked');
+    }
+    const latest = store.latestSnapshot(run.id);
+    if (latest?.id !== snapshot.id || latest.digest !== snapshot.digest) return declineFinal(['Requirements changed during Test'],'blocked');
+    // A valid negative result survives an incorrect closing signal. A dry run
+    // never commits the draft, and no malformed note is partially recorded.
+    if (!dryRun && !problems.length) record(proofs,pass,candidate.manifestDigest,'check',digests);
     const failures = proofs.filter(p => p.outcome === 'fail');
-    if (failures.length) {
-      if (signal !== 'CONTINUE') return decline('Use CONTINUE with matching REPAIR lines for behavioural failures');
-      let repairs;
-      try { repairs = repairFindings(note.content, attempt); }
-      catch (error) { return decline(error.message); }
-      if (failures.some(p => !repairs.some(line => line.startsWith(p.checkId + ' |'))))
-        return decline('Include a matching REPAIR line per failed check');
+    if (failures.length && signal !== 'CONTINUE') problems.push('Use CONTINUE with matching REPAIR lines for behavioural failures');
+    let repairs;
+    try { repairs = repairFindings(note.content, attempt); }
+    catch (error) { problems.push(error.message); }
+    if (repairs) {
+      const unmatched = failures.filter(p=>!repairs.some(line=>line.startsWith(p.checkId+' |')));
+      if (unmatched.length) problems.push('Include a matching REPAIR line per failed check: '+unmatched.map(p=>p.checkId).join(', '));
     }
     const missing = risks.filter(risk => !proofs.some(p => p.risk === risk));
-    if (missing.length && signal === 'COMPLETE') return decline('Missing PROOF or reason for exclusion for ' + missing.join(', '));
-    return null;
+    if (missing.length && signal === 'COMPLETE') problems.push('Missing PROOF or reason for exclusion for '+missing.join(', '));
+    if (delivery && signal === 'COMPLETE' && !problems.length) {
+      const issue = closingNoteProblem(note.content, attempt, step, candidate);
+      if (issue) problems.push(issue + '. Record the actual outcome. For failed checks use CONTINUE with findings.');
+    }
+    return problems.length ? declineFinal(problems) : null;
   }
   return {brief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker} : {})};
 }

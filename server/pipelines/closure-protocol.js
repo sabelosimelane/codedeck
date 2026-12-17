@@ -1,9 +1,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { evidenceReader } from './test-protocol.js';
+import { evidenceReader, closingNoteProblem } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
-import { parseSuiteLines } from './run-progress.js';
-import { repairFindings } from './repair-evidence.js';
 import { decideClosure } from './closure-decision.js';
 
 export function isDelivery(run) {
@@ -14,21 +12,9 @@ function noteProblem(run, testIndex, noteStore, events, manifest) {
   const attempt = run.steps[testIndex].attempt;
   const content = noteStore.lastContent(run.id, testIndex);
   if (!content) return 'Missing verification note.';
-  const verdicts = content.split(/\r?\n/).map(line => line.trim()).filter(line => /^VERDICT\b/.test(line));
-  if (verdicts.length && (verdicts.length !== 1 || verdicts[0] !== 'VERDICT ' + attempt + ' PASS'))
-    return 'Resolve the latest negative or ambiguous verification verdict.';
+  const problem = closingNoteProblem(content, attempt, run.definition.steps[testIndex], manifest);
+  if (problem) return problem;
   try {
-    const repairs = repairFindings(content,attempt);
-    if (repairs.length) return 'Resolve outstanding repairs: ' + repairs.map(line=>line.split(' | ')[0]).join(', ');
-    const suites = parseSuiteLines(content);
-    if (suites.some(suite => suite.exitCode !== 0)) return 'Resolve the failing suite in the verification note.';
-    if (run.definition.steps[testIndex].suiteCapability) {
-      for (const repo of manifest.repositories) {
-        const changed = repo.inheritedUncommitted || repo.headCommit !== repo.baseCommit;
-        if (changed && !suites.some(suite => suite.repository === repo.repository))
-          return 'Missing final suite for ' + repo.repository;
-      }
-    }
     for (const proof of parseTestProofs(content)) {
       const latest = events.findLast(e => e.kind === 'check' && e.body.checkId === proof.checkId);
       if (latest?.body.attempt !== attempt || latest.body.stepIndex !== testIndex || !isDeepStrictEqual(latest.body.proof,proof))

@@ -1,0 +1,35 @@
+import { redactReviewText } from './cli-naming-client.js';
+
+export const safeLine = (value, limit) => typeof value === 'string' && value.trim().length > 0
+  && value.length <= limit && !/[\x00-\x1f\x7f-\x9f]/.test(value);
+
+// Corrective prompts are new submissions in the same pass, not new Test attempts.
+// A changing list of errors must not keep a broken agent busy indefinitely.
+export const MAX_HANDOFF_PROMPTS = 12;
+export const MAX_UNCHANGED_PROMPTS = 2;
+function validateRecovery(state) {
+  if (!state || typeof state !== 'object' || Array.isArray(state)
+    || Object.keys(state).some(key => !['count','repeats','stage','reason','digest'].includes(key)))
+    throw new Error('Workflow handoffRecovery must contain only count, repeats, stage, reason and digest.');
+  if (!Number.isInteger(state.count) || state.count < 1 || state.count > MAX_HANDOFF_PROMPTS)
+    throw new Error('Workflow handoffRecovery.count is out of range.');
+  if (!Number.isInteger(state.repeats) || state.repeats < 1 || state.repeats > Math.min(state.count, MAX_UNCHANGED_PROMPTS))
+    throw new Error('Workflow handoffRecovery.repeats is out of range.');
+  if (typeof state.digest !== 'string' || !/^[0-9a-f]{64}$/.test(state.digest))
+    throw new Error('Workflow handoffRecovery.digest must be a SHA-256 hex string.');
+  if (!safeLine(state.stage, 128)) throw new Error('Workflow handoffRecovery.stage is invalid.');
+  if (!safeLine(state.reason, 2000) || redactReviewText(state.reason) !== state.reason)
+    throw new Error('Workflow handoffRecovery.reason must be sanitized.');
+}
+
+// Both DB hydration and terminal reattachment must check the extended state.
+// A pre-upgrade workflow has neither of these fields.
+export function validateHandoffState(saved) {
+  if (Object.hasOwn(saved, 'handoffRecovery')) validateRecovery(saved.handoffRecovery);
+  if (Object.hasOwn(saved, 'pendingIdentifier')) {
+    const id = saved.pendingIdentifier;
+    if (saved.status !== 'needs_input' || typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-z]+$/.test(id)
+      || !saved.issuedIdentifiers.includes(id) || saved.passIdentifiers.includes(id))
+      throw Object.assign(new Error('pendingIdentifier must be an issued identifier reserved for the owner answer.'), {field:'pendingIdentifier'});
+  }
+}

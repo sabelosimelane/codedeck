@@ -24,6 +24,7 @@ import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttac
 import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 import { stepCapturesPlan, captureGeneratedPlan } from './quality-service.js';
+import { openHandoffChannel } from './handoff-channel.js';
 import { prepareTest } from './test-protocol.js';
 import { createReviewProtocol, createLocalManifest, createLocalReviewCandidate } from './review-protocol.js';
 import { readRunPlanBreakdown } from './run-progress.js';
@@ -376,57 +377,94 @@ export function createRunEngine({
       && (index < run.steps.length - 1 || step.repeat.mode === 'loop_back');
   }
 
-  async function confirmStepSignal(runId, stepIndex, attempt, pass, signal, testPass) {
+  // Previews and submissions use identical gates. Only the real submission may
+  // journal a judgement, open reconciliation or request recovery.
+  async function bindHandoff(run, stepIndex, attempt, testPass, workflow) {
+    const handle = getHandle(run.id);
+    handle.testRetry = null;
+    const notesDir = run.definition.notesDir;
+    const channel = notesDir && resolveHostTools && run.purpose !== 'eval'
+      ? await openHandoffChannel({
+          fs: resolveHostTools(run.host).fs, worktreePath: run.worktreePath, notesDir, stepIndex, attempt,
+          inspectRunners: !!testPass && run.host === 'local',
+        }) : null;
+    const check = async (pass, signal, dryRun) => {
+      const current = runStore.get(run.id);
+      if (!current || handle.workflow !== workflow || current.currentStepIndex !== stepIndex ||
+          current.steps[stepIndex].attempt !== attempt || !['running','needs_input'].includes(current.status))
+        throw new Error('Handoff no longer belongs to the current attempt');
+      return confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
+    };
+    handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
+    return {
+      guidance: channel?.guidance,
+      async submit(pass,signal) {
+        let answer = await check(pass,signal,false);
+        if (!answer.ok && channel) answer = await channel.publish(answer);
+        if (answer.action === 'restart' && answer.stage === 'test-initial' && isDelivery(run)
+            && run.definition.steps[stepIndex].testCapability === 'test-v1'
+            && run.definition.steps[stepIndex].repeat.mode === 'loop_back' && handle.workflow === workflow) {
+          if (![answer.restartDigest,answer.restartSnapshotDigest].every(value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)))
+            throw new Error('Invalid Test progress retry identity');
+          handle.testRetry = {stepIndex,attempt,reason:answer.reason,
+            pin:'Test progress retry '+(attempt+1)+' '+answer.restartDigest+' '+answer.restartSnapshotDigest};
+        }
+        return answer;
+      },
+    };
+  }
+
+  function noteCorrection(reason) {
+    return {ok:false, action:'correct', stage:'note', reason,
+      correction:reason+'. Finish the required note, then submit again. Use NEEDS_INPUT if blocked.'};
+  }
+
+  async function confirmStepSignal(run, stepIndex, attempt, pass, signal, testPass, dryRun) {
+    const runId = run.id;
     if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new Error(`pipeline run ${runId}: cannot confirm signal ${signal}`);
-    const run = runStore.get(runId);
-    if (!run) throw new Error(`pipeline run ${runId} no longer exists`);
-    const initial = await testPass?.capture?.(pass);
-    if (initial && !initial.recorded) return initial;
-    // An independent review hands over in two parts before its signal stands (Spec §5.2).
+    const initial = await testPass?.capture?.(pass,{dryRun});
+    if (initial && initial.action !== 'advance') return initial;
     if (reviewProtocol?.appliesTo(run, stepIndex)) {
-      const answer = await reviewProtocol.confirm({ run, stepIndex, attempt, pass, signal });
+      const answer = await reviewProtocol.confirm({ run, stepIndex, attempt, pass, signal, dryRun });
       if (answer) return answer;
     }
     if (initial) return initial;
     if (testPass) {
-      const answer = await testPass.confirm(pass, signal);
+      const answer = await testPass.confirm(pass, signal, {dryRun});
       if (answer) return answer;
     }
     if (signal === 'COMPLETE' && needsFreshNote(run)) {
       const fresh = await confirmFreshNote(runId, stepIndex, attempt, pass);
-      if (!fresh.ok || !requiresClosingEvidence(run)) return fresh;
-      return confirmClosingForm(run, stepIndex, attempt, pass);
+      if (!fresh.ok) return noteCorrection(fresh.reason);
+      if (!requiresClosingEvidence(run)) return fresh;
+      return confirmClosingForm(run, stepIndex, attempt, dryRun);
     }
     if (!needsHandoffNote(run)) return { ok: true };
-    // A note already there is enough: a rerun after Resume may keep the one it finds.
     const note = await readStepNote(run, stepIndex);
-    if (note.status === 'present') return { ok: true };
-    return { ok: false, reason: `${run.definition.steps[stepIndex].name} gave ${signal} before writing its note ${notePath(run.definition, stepIndex)} (note ${note.status}); waiting for the note and the signal after it` };
+    if (note.status !== 'present')
+      return noteCorrection(`${run.definition.steps[stepIndex].name} gave ${signal} before writing its note ${notePath(run.definition, stepIndex)} (note ${note.status})`);
+    if (!testPass && signal === 'CONTINUE' && isVerificationStep(run.definition, run.definition.steps[stepIndex])) {
+      try { repairFindings(note.content, attempt); }
+      catch (error) { return noteCorrection(error.message); }
+    }
+    return { ok: true };
   }
 
-  // The closing note is judged before its COMPLETE is accepted. A note that is wrong in form (no
-  // verdict, a SUITE line written otherwise, a repository named otherwise) is sent back to the
-  // agent once with what to fix; a corrected note that is still wrong fails the run. What the
-  // work shows (an open task, a failed probe or suite) is left to the checks after acceptance.
-  async function confirmClosingForm(run, stepIndex, attempt, pass) {
+  // Terminal recovery owns duplicate detection. Return the current correction
+  // on each fresh submission. The exit gate independently checks substance.
+  async function confirmClosingForm(run, stepIndex, attempt, dryRun) {
     const note = await readStepNote(run, stepIndex);
     const content = note.status === 'present' ? note.content : '';
     const repos = await changedRepositories(run);
     const result = await closingEvidence(run, { status: 'written', attempt, content }, undefined, repos);
-    if (result.ok || result.kind === 'substance') return { ok: true };
+    if (result.ok) return { ok: true };
+    if (result.kind === 'substance') return dryRun ? {ok:false,action:'blocked',stage:'closure',reason:result.missing} : {ok:true};
     const where = notePath(run.definition, stepIndex);
-    const key = `${stepIndex}:${attempt}:${pass}`;
-    const corrected = getHandle(run.id).closingCorrections;
-    // After its one correction the note is only declined, never failed here: an agent may fix it in
-    // more than one edit while its earlier COMPLETE is still on screen. One that leaves it wrong
-    // ends at the handoff deadline, with this reason.
-    if (corrected.has(key)) return { ok: false, reason: `The closing note ${where} still cannot close this step: ${result.missing}` };
-    corrected.add(key);
     const names = repos.map(repo => repo.repository);
     const lines = names.length > 0
       ? `exactly one line VERDICT ${attempt} PASS and one line per changed repository (${names.join(', ')}): SUITE <repository> | <full-suite command> | exit <code>.`
       : `exactly one line VERDICT ${attempt} PASS; no repository changed, so no SUITE line.`;
-    return { ok: false, reason: result.missing,
+    return { ok: false, action:'correct', stage:'closure', reason: result.missing,
       correction: `CodeDeck: your note ${where} cannot close this step yet: ${result.missing}. A closing note needs ${lines} Replace any earlier VERDICT and SUITE lines instead of adding to them. Record the suite as you ran it on the current files, with its real exit code; if you have not run it on them, run it first. If a check fails, give CONTINUE with your findings instead of COMPLETE.` };
   }
 
@@ -524,8 +562,7 @@ export function createRunEngine({
         workflow: null,
         // The step note as each pass's prompt was submitted, by `${stepIndex}:${attempt}:${pass}`.
         noteBaselines: new Map(),
-        // The passes whose closing note was sent its one correction, by `${stepIndex}:${attempt}:${pass}`.
-        closingCorrections: new Set(),
+        preview: null,
         settleWorkflow: null,
         stopped: false,
         stopRequested: false,
@@ -1024,6 +1061,10 @@ export function createRunEngine({
     while (true) {
       await delay(dialogPollMs, setTimeoutFn);
       if (over()) return;
+      if (handle.preview && workflow.snapshot().status === 'running') {
+        await handle.preview();
+        if (over()) return;
+      }
       const submittedPass = workflow.submittedPass?.() ?? null;
       const state = await readExecutionState(sessionId);
       const readiness = classifyReadiness(state);
@@ -1274,6 +1315,45 @@ export function createRunEngine({
     return inspectClosingEvidence({ note, attempt: note.attempt, progress: read, suites, repos: repos ?? await changedRepositories(run) });
   }
 
+  // Capture on the producer's forward edge, before moving the cursor. A
+  // loop-back may target exactly the same step as Plan did, and a failed
+  // capture must leave Resume on the producer, never its downstream consumer.
+  async function inspectPlanHandoff(run, pass) {
+    const index = run.currentStepIndex;
+    const def = run.definition.steps[index];
+    if (!stepCapturesPlan(def) || run.host !== 'local' || !runStore.quality) return false;
+    const previous = runStore.quality.latestSnapshot(run.id);
+    if (!previous) return false; // Runs launched without a quality snapshot keep their original protocol.
+    const prior = previous.body.capturedAtStep;
+    const attempt = run.steps[index].attempt;
+    const rechecking = prior?.stepIndex === index && prior.attempt === attempt;
+    const notes = run.definition.notesDir;
+    let capture;
+    try {
+      if (!qualityFs && !(await pathExists(run.worktreePath))) throw new Error('The plan worktree is missing');
+      capture = await captureGeneratedPlan({
+        run, qualityStore: runStore.quality, roots: [run.worktreePath], host: run.host, fs: qualityFs,
+        progressFile: run.definition.progressFile, planFiles: notes ? [notes + '/plan.md'] : [],
+        stepIndex: index, stepName: def.name, attempt,
+        pass: rechecking ? prior.pass : pass,
+      });
+    } catch (error) {
+      const failed = new Error('Plan capture failed: ' + String(error?.message || error), {cause: error});
+      if (run.status === 'awaiting_approval') failed.code = 'ACTION_REFUSED';
+      throw failed;
+    }
+    if (getHandle(run.id).stopRequested) throw new Error('Workflow stopped during plan capture');
+    const pending = capture.newCriticalDependencies;
+    if (run.status === 'awaiting_approval' && pending.length) {
+      const labels = pending.map(dep => dep.label).join(', ');
+      const message = 'New critical dependencies require a decision. Send back the plan to resolve: ' + labels;
+      throw Object.assign(new Error(message.slice(0, 2000)), {code:'ACTION_REFUSED'});
+    }
+    // The producer has finished its turn. Use the owner's approval/send-back
+    // surface rather than leaving an unanswerable question on a pending step.
+    return pending.length > 0;
+  }
+
   async function applyWorkflowSnapshot(runId, snapshot, command) {
     if (!runStore.get(runId)) return { terminal: true };
     // The loop moved on, so the agent is past any dialog it was showing.
@@ -1296,10 +1376,11 @@ export function createRunEngine({
       }
       const step = current.definition.steps[current.currentStepIndex];
       const last = current.currentStepIndex === current.steps.length - 1;
+      const needsDecision = await inspectPlanHandoff(current, snapshot.iteration);
       if (step.testCapability || (last && !step.approval))
         blocked = await checkExit(current,last ? 'completion' : 'test');
       if (!blocked) {
-        persistTransition(runId, { type: step.approval ? 'approval_requested' : 'step_complete', at: now() });
+        persistTransition(runId, { type: step.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
         return { terminal: true };
       }
       if (!step.testCapability || blocked.route === 'owner' || blocked.repeated)
@@ -1308,6 +1389,20 @@ export function createRunEngine({
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
 
+    // Only a fresh, controller-validated decision may take this path. A terminal
+    // error or agent-written text alone never authorizes another attempt.
+    const owner = getHandle(runId);
+    const retry = owner.testRetry;
+    if (snapshot.status === 'error' && retry && retry.reason === snapshot.error && !owner.stopRequested
+        && current.status === 'running' && current.currentStepIndex === retry.stepIndex
+        && current.steps[retry.stepIndex].attempt === retry.attempt) {
+      owner.testRetry = null;
+      const previous = runStore.lastAuditDetail(runId,retry.stepIndex,'loop_back');
+      if (previous?.startsWith('Test progress retry '+retry.attempt+' '))
+        throw new Error('Repeated Test progress changes. Resolve the edits before resuming.');
+      blocked = {route:'test',testIndex:retry.stepIndex,reasons:[retry.pin],progressRetry:true};
+      snapshot = {...snapshot,status:'stopped',limitReached:true};
+    }
     if (snapshot.status === 'error') {
       failRun(runId, snapshot.error || 'Workflow error');
       return { terminal: true };
@@ -1324,6 +1419,7 @@ export function createRunEngine({
       // dispatches the current repairs instead of the previous loop's. No progress stop
       // here: the pause itself preserves everything for the owner's decision.
       const repairKeyForCap = async () => {
+        if (blocked?.progressRetry) return blocked.reasons[0];
         if (!(current.definition.notesDir && isVerificationStep(current.definition, closer) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt)))) return undefined;
         const findings = repairFindings(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
@@ -1333,7 +1429,8 @@ export function createRunEngine({
       };
       if (repeat?.mode === 'once') {
         if (requiresClosingEvidence(current)) throw new Error('Closing Test requires a COMPLETE signal after successful verification.');
-        persistTransition(runId, { type: current.definition.steps[current.currentStepIndex]?.approval ? 'approval_requested' : 'step_complete', at: now() });
+        const needsDecision = await inspectPlanHandoff(current, snapshot.iteration);
+        persistTransition(runId, { type: closer.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
       } else if (repeat?.mode === 'loop_back') {
         const closing = current.steps[current.currentStepIndex];
         const phased = isRoundsPerPhase(repeat.roundsPerPhase);
@@ -1348,7 +1445,7 @@ export function createRunEngine({
           return { terminal: true };
         }
         let repairKey;
-        if (current.definition.notesDir && isVerificationStep(current.definition, current.definition.steps[current.currentStepIndex]) && fingerprintSources
+        if (!blocked?.progressRetry && current.definition.notesDir && isVerificationStep(current.definition, current.definition.steps[current.currentStepIndex]) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
           const findings = repairFindings(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
           const fingerprint = await fingerprintSources(current);
@@ -1672,6 +1769,12 @@ export function createRunEngine({
         });
       }
       if (handle.stopped) return;
+      if (testPass && isDelivery(current)) {
+        const pin = runStore.lastAuditDetail(runId,stepIndex,'loop_back');
+        if (pin?.startsWith('Test progress retry '+attempt+' ') &&
+            pin !== 'Test progress retry '+attempt+' '+testPass.header.split(' ').at(-1)+' '+testPass.snapshotDigest)
+          throw new Error('Verification inputs changed before Test retry. Inspect changes before resuming.');
+      }
       if (testPass) command += '\n' + testPass.brief;
       const independentTest = !!testPass?.capture;
       if (independentTest) command = testPass.firstBrief + '\n\n' + command;
@@ -1811,6 +1914,10 @@ export function createRunEngine({
 
       attachAudit(runId, workflow);
       applyWorkflowTimeouts(workflow);
+      const handoff = needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null
+        ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
+      if (handle.stopped) return;
+      if (handoff?.guidance) command += '\n' + handoff.guidance;
       workflow.start({
         requestId,
         command,
@@ -1824,8 +1931,7 @@ export function createRunEngine({
         ...(guidance === undefined ? {} : { guidance }),
       }, {
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
-        ...((needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null)
-          && { confirmSignal: (pass, signal) => confirmStepSignal(runId, stepIndex, attempt, pass, signal, testPass) }),
+        ...(handoff && { confirmSignal: handoff.submit }),
         ...(run.attachments.length > 0 && {
           // A repeat pass drives the agent again: its copies are checked first.
           beforePass: () => verifyAttachments({
@@ -1867,6 +1973,7 @@ export function createRunEngine({
       handle.workflow?.setAudit?.(null);
       handle.attachment = null;
       handle.workflow = null;
+      handle.preview = null;
       handle.dialogPause = false;
     }
 
@@ -1903,46 +2010,6 @@ export function createRunEngine({
     if (after.status === 'running') {
       const nextStep = after.steps[after.currentStepIndex];
       if (nextStep?.status === 'pending') {
-        const finishedIndex = after.currentStepIndex - 1;
-        const finishedDef = finishedIndex >= 0 ? after.definition.steps[finishedIndex] : null;
-        // Only a run with a launch snapshot carries requirements forward; one started without keeps its old protocol.
-        if (runStore.quality && stepCapturesPlan(finishedDef) && after.host === 'local' && runStore.quality.latestSnapshot(after.id) !== null) {
-          const planFiles = after.definition.notesDir ? [`${after.definition.notesDir}/plan.md`] : [];
-          let captured = null;
-          const exists = qualityFs ? true : await pathExists(after.worktreePath);
-          if (exists) {
-            try {
-              captured = await captureGeneratedPlan({
-                run: after,
-                qualityStore: runStore.quality,
-                roots: [after.worktreePath],
-                host: after.host,
-                fs: qualityFs,
-                progressFile: after.definition.progressFile,
-                planFiles,
-                stepIndex: finishedIndex,
-                stepName: finishedDef.name,
-                attempt: after.steps[finishedIndex]?.attempt ?? 1,
-                pass: after.steps[finishedIndex]?.iteration ?? 1,
-              });
-            } catch (err) {
-              failRun(runId, `Plan capture failed: ${String(err?.message || err)}`.slice(0, 2000));
-              return;
-            }
-          }
-          if (captured?.newCriticalDependencies?.length > 0) {
-            const lines = captured.newCriticalDependencies.map((d, i) => `${i + 1}. ${d.label} — ${d.check}`);
-            persistTransition(runId, {
-              type: 'needs_input',
-              inputRequest: {
-                questions: `New critical dependencies discovered in ${finishedDef.name} require an owner decision before ${after.definition.steps[after.currentStepIndex].name}:\n${lines.join('\n')}`,
-                capturedAt: now(),
-              },
-              at: now(),
-            });
-            return;
-          }
-        }
         await runStep(runId);
         return;
       }
@@ -2005,6 +2072,7 @@ export function createRunEngine({
       handle.workflow?.setAudit?.(null);
       handle.attachment = null;
       handle.workflow = null;
+      handle.preview = null;
       handle.dialogPause = false;
     }
 
@@ -2139,6 +2207,7 @@ export function createRunEngine({
       return enqueue(runId, async () => {
         const run = loadActionRun(runId, 'approve');
         const index = run.currentStepIndex;
+        await inspectPlanHandoff(run, run.steps[index].iteration);
         if (index === run.steps.length - 1) await requireExit(run,'completion');
         reviewStore.add({ runId, stepIndex: index, stepName: run.definition.steps[index].name, attempt: run.steps[index].attempt, verdict: 'approved', comment: null });
         persistTransition(runId, { type: 'approve', at: now() });
@@ -2422,16 +2491,17 @@ export function createRunEngine({
           // Restore only the pinned protocol. A fresh baseline after a restart
           // must never silently bless a different candidate from the one sent.
           if (isDelivery(run) && defStep.commitCapability) await requireExit(run,'commit');
-          if (run.definition.closureCapability && (defStep.testCapability || defStep.reviewCapability || reviewProtocol?.appliesTo(run, stepIndex))) {
-            const testPass = defStep.testCapability ? await prepareTest({
+          const sent = savedState.request.command.split(/\r?\n/);
+          const pinnedTest = defStep.testCapability && (run.definition.closureCapability || sent.some(line=>line.startsWith('TEST-PROOF ')));
+          if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run)) {
+            const testPass = pinnedTest ? await prepareTest({
               run, stepIndex, attempt:step.attempt, store:runStore.quality, readStepNote, ...verificationInputs(run),
             }) : null;
-            if (defStep.testCapability) {
-              const sent = savedState.request.command.split(/\r?\n/);
-              if (!testPass || (testPass.marker && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || !sent.includes('Verification snapshot: ' + testPass.snapshotDigest))
+            if (pinnedTest) {
+              if (!testPass || (testPass.capture && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || (isDelivery(run) && !sent.includes('Verification snapshot: ' + testPass.snapshotDigest)))
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }
-            workflowOptions.confirmSignal = (pass,signal) => confirmStepSignal(run.id,stepIndex,step.attempt,pass,signal,testPass);
+            workflowOptions.confirmSignal = (await bindHandoff(run,stepIndex,step.attempt,testPass,workflow)).submit;
           }
           workflow.reattach(savedState, workflowOptions);
         } catch (err) {

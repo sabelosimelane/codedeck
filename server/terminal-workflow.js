@@ -1,4 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { validateHandoffState, safeLine, MAX_HANDOFF_PROMPTS, MAX_UNCHANGED_PROMPTS } from './terminal-handoff-state.js';
+import { redactReviewText } from './cli-naming-client.js';
+import { SECRET_PATH_RE } from './pipelines/safe-doc-reader.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
 
 // needs_input is a paused iteration: it keeps listening for the agent's next signal.
@@ -7,6 +10,16 @@ const QUIET_MS = 1000;
 const SUBMIT_DELAY_MS = 100;
 const MAX_OUTPUT = 65536;
 const MAX_BAD_IDENTIFIER_RETRIES = 1;
+const HANDOFF_ACTIONS = new Set(['correct', 'advance', 'wait', 'blocked', 'restart']);
+function validReportPath(value) {
+  return safeLine(value, 512) && !SECRET_PATH_RE.test(value)
+    && /^(?:\.codedeck\/runs\/[a-f0-9]{8}\/)?[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(value);
+}
+
+function safeReason(value) {
+  return redactReviewText(value.replace(/[\x00-\x1f\x7f-\x9f]/g, ' ')).trim().slice(0, 2000);
+}
+
 // The shape `issueIdentifier` gives: eight hex digits, a dash, a base-36 count. An unknown
 // identifier of another shape is quoted text whose words joined once spaces were removed
 // (`[[CDW: plus iteration identifier plus :COMPLETE]]`), not an attempt at this pass's signal.
@@ -95,7 +108,7 @@ export function buildPrompt(command, identifier, guidance) {
 // The correction may quote the agent's own note: control characters (an ESC that ends the
 // bracketed paste, a carriage return that submits it) are removed before it is typed.
 function buildCorrectionPrompt(correction, identifier) {
-  const text = correction.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim().slice(0, 4000);
+  const text = correction.replace(/[\x00-\x1f\x7f-\x9f]/g, '').trim();
   return `${text} Then emit your final signal again using the iteration identifier ${identifier}. Construct it by joining these parts without spaces: opening [[CDW: ; ${identifier} ; a colon ; your chosen uppercase status (CONTINUE, COMPLETE, or NEEDS_INPUT) ; closing ]] .`;
 }
 
@@ -202,10 +215,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let confirming = false;
   let confirmAgainAt = 0;
   let prematureReported = false;
-  // A check that declines with a correction has it typed to the agent once per pass.
-  let correctionSent = false;
-  // The last staged follow-up typed in this pass: the same text is never typed twice.
-  let lastFollowUp = null;
+  let recovery = null;
   // Why the check last declined this pass's signal: the reason a handoff timeout gives.
   let lastDecline = null;
   let replaying = false;
@@ -291,8 +301,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     confirming = false;
     confirmAgainAt = 0;
     prematureReported = false;
-    correctionSent = false;
-    lastFollowUp = null;
+    recovery = null;
     lastDecline = null;
     unrecognisedIdentifier = null;
     leftoverIdentifiers = new Set();
@@ -334,6 +343,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       askedForInput,
       ...(promptSubmitted && { promptSubmitted }),
       handoffDeadline,
+      ...(pendingIdentifier && { pendingIdentifier }),
+      ...(recovery && { handoffRecovery: { ...recovery } }),
       ...(acceptedSignal && { acceptedSignal }),
     };
   }
@@ -384,18 +395,38 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       startBeforePassReset();
     }
   }
-  // The signal text stays in the buffer meanwhile, so a real signal that arrives while the
-  // check runs is not lost; a redraw of the same text is not checked again for a while.
-  // The agent is told what to fix and goes back to work: it is given the handoff idle time
-  // to do so, and is not asked for its disposition while it reads the correction.
-  function sendCorrection(reason, correction, kind = 'evidence_correction') {
+  // Retire the previous ID before publishing so a redraw, even after reattachment,
+  // can neither close this step nor exhaust the correction budget.
+  function sendCorrection(answer) {
+    const advance = answer.action === 'advance' || (answer.action === undefined && answer.followUp);
+    const stage = answer.stage ?? (advance ? 'handoff' : 'evidence');
+    // A report can shrink even when the first reported problem stays the same.
+    const digest = createHash('sha256').update(answer.report ?? answer.correction).digest('hex');
+    const unchanged = recovery?.stage === stage && recovery.reason === lastDecline && recovery.digest === digest;
+    const repeats = unchanged ? recovery.repeats + 1 : 1;
+    const count = (recovery?.count ?? 0) + 1;
+    if (repeats > MAX_UNCHANGED_PROMPTS || count > MAX_HANDOFF_PROMPTS) {
+      const stop = repeats > MAX_UNCHANGED_PROMPTS ? 'made no progress' : 'reached the correction limit';
+      finish('error', ('Handoff ' + stop + ' during ' + stage + '. ' + lastDecline).slice(0, 2000));
+      return;
+    }
+    recovery = { count, repeats, stage, reason: lastDecline, digest };
+    identifier = issueIdentifier();
+    passIdentifiers = new Set([identifier]);
+    confirmAgainAt = 0;
+    prematureReported = false;
+    badIdentifierRetries = 0;
+    unrecognisedIdentifier = null;
     workObserved = true;
     rawOutput = '';
     clearTimeout(enterTimer);
     handoffDeadline = Date.now() + timeouts().handoffIdleMs;
     armHandoffDeadline();
-    audit?.(kind, reason.slice(0, 2000));
+    audit?.(advance ? 'review_handoff' : 'evidence_correction', lastDecline);
     publish();
+    const correction = answer.reportPath === undefined ? answer.correction
+      : lastDecline.slice(0, 600) + '. Read the complete handoff instructions in ' + answer.reportPath
+        + ' and address them. Use NEEDS_INPUT if essential evidence is blocked.';
     pasteAndSubmit(buildCorrectionPrompt(correction, identifier));
   }
 
@@ -404,7 +435,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     confirming = true;
     const checking = request;
     const checkedPass = pass;
-    const current = () => request === checking && pass === checkedPass && ACTIVE.has(status) && phase === 'waiting';
+    const current = () => request === checking && pass === checkedPass && status === 'running' && phase === 'waiting';
     Promise.resolve().then(() => confirmSignal(checkedPass, signal)).then((answer) => {
       confirming = false;
       if (!current()) return;
@@ -413,6 +444,10 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         return;
       }
       if (answer.ok) {
+        if (answer.action !== undefined && answer.action !== 'accept') {
+          finish('error', 'Workflow confirmSignal approval conflicts with its action.');
+          return;
+        }
         endPass(id, signal);
         return;
       }
@@ -421,34 +456,50 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         return;
       }
       confirmAgainAt = Date.now() + CONFIRM_AGAIN_MS;
-      lastDecline = answer.reason.slice(0, 2000);
+      lastDecline = safeReason(answer.reason);
+      if (!lastDecline) {
+        finish('error', 'Workflow confirmSignal needs a readable reason.');
+        return;
+      }
+      if (answer.action !== undefined && !HANDOFF_ACTIONS.has(answer.action)) {
+        finish('error', 'Workflow confirmSignal action is invalid.');
+        return;
+      }
+      if (answer.stage !== undefined && !safeLine(answer.stage, 128)) {
+        finish('error', 'Workflow confirmSignal stage is invalid.');
+        return;
+      }
+      if (answer.report !== undefined && (typeof answer.report !== 'string' || !answer.report.trim())) {
+        finish('error', 'Workflow confirmSignal report must contain text.');
+        return;
+      }
+      if (answer.reportPath !== undefined && !validReportPath(answer.reportPath)) {
+        finish('error', 'Workflow confirmSignal reportPath must be a safe project-relative file.');
+        return;
+      }
       if (answer.followUp !== undefined && (answer.followUp !== true || typeof answer.correction !== 'string' || !answer.correction.trim())) {
         finish('error', 'Workflow confirmSignal followUp must be true and come with its text as correction.');
         return;
       }
-      if (answer.correction !== undefined) {
-        if (typeof answer.correction !== 'string' || !answer.correction.trim()) {
-          finish('error', 'Workflow confirmSignal must give a correction as text.');
+      if (answer.action === 'blocked' || answer.action === 'restart') {
+        finish('error', lastDecline);
+        return;
+      }
+      if (answer.correction !== undefined || answer.action === 'advance' || answer.action === 'correct') {
+        if (typeof answer.correction !== 'string' || !answer.correction.trim() || answer.action === 'wait') {
+          finish('error', 'Workflow confirmSignal must give a correction as text for a prompt only.');
           return;
         }
-        // A staged follow-up (the second part of a review handoff) is not a correction: it does
-        // not use up the one correction the pass may still need. Its sender sends it once.
-        if (answer.followUp === true) {
-          if (answer.correction !== lastFollowUp) {
-            lastFollowUp = answer.correction;
-            sendCorrection(answer.reason, answer.correction, 'review_handoff');
-          }
+        if (answer.reportPath === undefined && answer.correction.length > GUIDANCE_MAX) {
+          finish('error', 'Handoff correction exceeds ' + GUIDANCE_MAX + ' characters. Supply a complete report before resuming. ' + lastDecline);
           return;
         }
-        if (!correctionSent) {
-          correctionSent = true;
-          sendCorrection(answer.reason, answer.correction);
-          return;
-        }
+        sendCorrection(answer);
+        return;
       }
       if (!prematureReported) {
         prematureReported = true;
-        audit?.('signal_premature', answer.reason.slice(0, 2000));
+        audit?.('signal_premature', lastDecline);
       }
     }, (err) => {
       confirming = false;
@@ -502,6 +553,9 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (!Array.isArray(savedState.issuedIdentifiers) || !savedState.issuedIdentifiers.every(id => typeof id === 'string' && /^[\w-]+$/.test(id))) {
         throw new Error('Workflow reattach issuedIdentifiers must be an array of identifiers.');
       }
+      validateHandoffState(savedState);
+      if (savedState.handoffRecovery && typeof options?.confirmSignal !== 'function')
+        throw new Error('Workflow reattach requires confirmSignal to resume a handoff.');
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Workflow reattach options must be an object.');
       for (const field of Object.keys(options)) {
         if (!['beforePass', 'beforeDispatch', 'confirmSignal'].includes(field)) throw new Error('Workflow reattach contains an unknown option.');
@@ -512,6 +566,11 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (ACTIVE.has(status)) throw new Error('A workflow is already running in this terminal.');
 
       cancelTimers();
+      recovery = savedState.handoffRecovery ? { ...savedState.handoffRecovery } : null;
+      lastDecline = recovery?.reason ?? null;
+      confirming = false;
+      confirmAgainAt = 0;
+      prematureReported = false;
       request = { ...savedState.request };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
@@ -543,7 +602,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (acceptedSignal !== null && (!passIdentifiers.has(acceptedSignal.id)
         || !['CONTINUE','COMPLETE','NEEDS_INPUT'].includes(acceptedSignal.signal)
         || phase !== 'waiting')) throw new Error('Invalid persisted accepted disposition');
-      pendingIdentifier = null;
+      pendingIdentifier = savedState.pendingIdentifier ?? null;
       rawOutput = '';
 
       if (status === 'resetting') {
@@ -608,6 +667,10 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       error = null;
       limitReached = false;
       pass = input.startAfterPass ?? 0;
+      pendingIdentifier = null;
+      recovery = null;
+      lastDecline = null;
+      handoffDeadline = null;
       if (request.resetFirst === true) {
         // The agent in this terminal has context from earlier work: clear it, then start pass 1.
         cancelTimers();
@@ -719,7 +782,10 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         scheduleQuiet(iteration);
         return;
       }
-      if (status === 'running' && handoffDeadline !== null && !replaying && stripVTControlCharacters(data).trim() !== '') {
+      const visible = stripVTControlCharacters(data).trim();
+      const redraw = recovery && visible.replace(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g,
+        (marker, id) => issuedIdentifiers.has(id) && !passIdentifiers.has(id) ? '' : marker).trim() === '';
+      if (status === 'running' && handoffDeadline !== null && !replaying && visible && !redraw) {
         // An agent asked for its signal that is still writing has not finished: the handoff
         // fails only once it has been quiet for the whole idle time.
         handoffDeadline = Date.now() + timeouts().handoffIdleMs;

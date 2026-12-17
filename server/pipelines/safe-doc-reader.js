@@ -1,3 +1,4 @@
+import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import localFs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -16,6 +17,7 @@ export function createSafeDocReader({
   fs,
   label = 'document',
   runEvidence,
+  generatedPlan,
   allowedExtRe = /\.(md|json|ya?ml|proto|graphql|toml|xml|[cm]?[tj]s)$/i,
 }) {
   const cap = label.charAt(0).toUpperCase() + label.slice(1);
@@ -32,6 +34,11 @@ export function createSafeDocReader({
     label !== 'evidence' || !roots.includes(evidenceRoot) ||
     typeof notesDir !== 'string' || !/^\.codedeck\/runs\/[a-f0-9]{8}$/.test(notesDir)
   )) invalid('Invalid run evidence scope');
+  if (generatedPlan !== undefined && (
+    !['requirement', 'dependency'].includes(label) || host !== 'local' ||
+    !isUuid(generatedPlan?.runId) || generatedPlan.root !== roots[0] ||
+    generatedPlan.notesDir !== '.codedeck/runs/' + generatedPlan.runId.slice(0, 8)
+  )) invalid('Invalid generated plan scope');
   if (host === 'local' && fs === undefined) fs = localFs;
   if (!fs || !['lstat', 'realpath', 'readFile'].every((key) => typeof fs[key] === 'function')) {
     invalid(`${cap} filesystem unavailable`, 503);
@@ -41,7 +48,9 @@ export function createSafeDocReader({
     // Exempt only the exact run prefix from hidden-name validation. Inspect
     // every path component, including .codedeck, from the authorised root.
     const scoped = runEvidence !== undefined && typeof relative === 'string' && relative.startsWith(notesDir + '/');
-    const suffix = scoped ? relative.slice(notesDir.length + 1) : relative;
+    // Plan capture gets a single file, never the evidence reader's whole folder.
+    const plan = generatedPlan !== undefined && relative === generatedPlan.notesDir + '/plan.md';
+    const suffix = scoped ? relative.slice(notesDir.length + 1) : plan ? 'plan.md' : relative;
     if (
       typeof relative !== 'string' ||
       !relative ||
@@ -62,7 +71,7 @@ export function createSafeDocReader({
     }
 
     for (const [index, root] of roots.entries()) {
-      if (scoped && root !== evidenceRoot) continue;
+      if ((scoped && root !== evidenceRoot) || (plan && root !== generatedPlan.root)) continue;
       let current = root;
       let stat;
       try {

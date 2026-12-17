@@ -910,6 +910,25 @@ describe('pipeline run store — loops and who decides', () => {
       issuedIdentifiers: ['cc960f63-1', 'cc960f63-2'],
     };
 
+    const recovery = {count:2, repeats:1, stage:'test.initial', reason:'incomplete TRACE recovery', digest:'a'.repeat(64)};
+
+    it('round-trips the sanitized handoff state through a reopened store', () => {
+      const { db, store } = setup();
+      const workflowState = { ...sampleWorkflowState, handoffRecovery: recovery };
+      const run = store.create(validRun({ status:'running', workflowState }));
+      expect(createRunStore(db, { interruptOnStart:false }).get(run.id).workflowState).toEqual(workflowState);
+    });
+
+    it.each([null, {}, {...recovery,digest:null}, {...recovery,count:13}, {...recovery,repeats:3}, {...recovery,stage:null},
+      {...recovery,reason:'api_key=dummy'}, {...recovery,other:1}])('rejects malformed handoff state on write and hydration (%j)', handoffRecovery => {
+      const { db, store } = setup();
+      const run = store.create(validRun({status:'running',workflowState:sampleWorkflowState}));
+      const workflowState = {...sampleWorkflowState,handoffRecovery};
+      expect(() => store.update(run.id,{workflowState})).toThrow(/workflow_state.handoffRecovery/);
+      db.prepare('UPDATE pipeline_runs SET workflow_state = ? WHERE id = ?').run(JSON.stringify(workflowState),run.id);
+      expect(() => store.get(run.id)).toThrow(/workflow_state.handoffRecovery/);
+    });
+
     it('persists workflowState across reopen when interruptOnStart is false and clears it on markInterrupted', () => {
       const { db, store } = setup();
       const created = store.create(validRun({

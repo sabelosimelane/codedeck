@@ -1057,6 +1057,198 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     expect(audit.mock.calls.filter(([kind]) => kind === 'signal_premature')).toHaveLength(1);
   });
 
+  describe('bounded handoff recovery', () => {
+    const reason = 'RETRY local needs a focused retry-before proof';
+    const reportPath = '.codedeck/runs/abcd1234/handoff-report.md';
+    const retry = { ok: false, action: 'correct', stage: 'test.initial', reason, correction: 'Include a passing or failing proof for the resend.', reportPath };
+    async function reply(workflow, disposition = 'CONTINUE') {
+      workflow.output(signal(workflow.signalIdentifier(), disposition));
+      await vi.advanceTimersByTimeAsync(150);
+    }
+
+    it('rejects old submissions, asks again on a fresh failed attempt and accepts only a validated new reply', async () => {
+      const {workflow, write} = setup();
+      const confirmSignal = vi.fn().mockResolvedValueOnce({...retry, correction: 'large brief '.repeat(900)})
+        .mockResolvedValueOnce(retry).mockResolvedValueOnce({ok:true});
+      workflow.start(request, {confirmSignal});
+      const first = workflow.signalIdentifier();
+      await reply(workflow);
+      const second = workflow.signalIdentifier();
+      expect(second).not.toBe(first);
+      const prompt = write.mock.calls.at(-2)[0];
+      expect(prompt).toContain(second);
+      expect(prompt).toContain(reportPath);
+      expect(prompt).toContain(reason);
+      expect(prompt.length).toBeLessThan(1500);
+      await vi.advanceTimersByTimeAsync(3000);
+      workflow.output(signal(first, 'COMPLETE'));
+      workflow.output(signal(first, 'NEEDS_INPUT'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(confirmSignal).toHaveBeenCalledTimes(1);
+      expect(workflow.snapshot().status).toBe('running');
+      await reply(workflow);
+      expect(workflow.signalIdentifier()).not.toBe(second);
+      await reply(workflow, 'COMPLETE');
+      expect(confirmSignal).toHaveBeenCalledTimes(3);
+      expect(workflow.snapshot().status).toBe('complete');
+    });
+
+    it('refuses an unreported oversized correction instead of cutting its requirements off', async () => {
+      const {workflow,write} = setup();
+      workflow.start(request,{confirmSignal:async()=>({ok:false,reason,correction:'a'.repeat(4001)})});
+      await reply(workflow);
+      expect(workflow.snapshot()).toMatchObject({status:'error',error:expect.stringMatching(/4000.*report/)});
+      expect(write.mock.calls.filter(([text])=>text.includes('Then emit'))).toHaveLength(0);
+    });
+
+    it('does not accept a contradictory approval and blocker', async () => {
+      const {workflow} = setup();
+      workflow.start(request,{confirmSignal:async()=>({ok:true,action:'blocked'})});
+      await reply(workflow,'COMPLETE');
+      expect(workflow.snapshot()).toMatchObject({status:'error',error:expect.stringMatching(/action/)});
+    });
+
+    it('refuses to reattach a corrected pass without the original verification callback', async () => {
+      const {workflow} = setup();
+      workflow.start(request,{confirmSignal:async()=>retry});
+      await reply(workflow);
+      const saved = workflow.exportState();
+      const restored = setup().workflow;
+      expect(()=>restored.reattach(saved)).toThrow(/confirmSignal/);
+      expect(restored.snapshot().active).toBe(false);
+    });
+
+    it('retains a new disposition ID for an owner answer waiting to be submitted', async () => {
+      const {workflow} = setup();
+      workflow.start(request,{confirmSignal:async()=>retry});
+      await reply(workflow);
+      await reply(workflow,'NEEDS_INPUT');
+      const answer=workflow.answerText('Proceed');
+      const saved=workflow.exportState();
+      const restored = setup().workflow;
+      restored.reattach(saved,{confirmSignal:async()=>retry});
+      expect(restored.answerText('Proceed')).toBe(answer);
+    });
+
+    it.each([null,'not-an-id','beadbeef-1'])('rejects a malformed or unissued pending answer ID %s', pendingIdentifier => {
+      const {workflow} = setup();
+      workflow.start(request);
+      workflow.output(signal(workflow.signalIdentifier(),'NEEDS_INPUT'));
+      const saved={...workflow.exportState(),pendingIdentifier};
+      expect(()=>setup().workflow.reattach(saved)).toThrow(/pendingIdentifier/);
+    });
+
+    it('allows fresh submissions with the same first issue while other issues are being resolved', async () => {
+      const {workflow} = setup();
+      let remaining = 4;
+      workflow.start(request,{confirmSignal:async()=> remaining
+        ? {...retry,report:reason+'\nAdditional failures: '+remaining--}
+        : {ok:true}});
+      for(let i=0;i<4;i++) await reply(workflow);
+      expect(workflow.snapshot().status).toBe('running');
+      await reply(workflow,'COMPLETE');
+      expect(workflow.snapshot().status).toBe('complete');
+    });
+
+    it('does not carry recovery state or a reserved answer ID to a new workflow in this terminal', async () => {
+      const {workflow} = setup();
+      workflow.start(request,{confirmSignal:async()=>retry});
+      await reply(workflow);
+      await reply(workflow,'NEEDS_INPUT');
+      workflow.answerText('Proceed');
+      workflow.stop();
+      workflow.start({...request,requestId:'new-run',resetFirst:true});
+      expect(workflow.exportState()).not.toHaveProperty('handoffRecovery');
+      expect(workflow.exportState()).not.toHaveProperty('pendingIdentifier');
+    });
+
+    it('preserves the refusal count across restart, distinguishes stale screen from new reply, and stops repeated failures promptly', async () => {
+      const {workflow} = setup();
+      const confirmSignal = vi.fn(async () => retry);
+      workflow.start(request, {confirmSignal});
+      await reply(workflow);
+      const prior = workflow.signalIdentifier();
+      await reply(workflow);
+      const saved = JSON.parse(JSON.stringify(workflow.exportState()));
+      expect(saved.handoffRecovery).toEqual({count:2, repeats:2, stage:'test.initial', reason, digest:expect.stringMatching(/^[a-f0-9]{64}$/)});
+      const restarted = setup().workflow;
+      restarted.reattach(saved, {confirmSignal});
+      expect(restarted.replayScreen(signal(prior, 'CONTINUE'))).toBe(false);
+      expect(restarted.snapshot().status).toBe('running');
+      await reply(restarted);
+      expect(restarted.snapshot()).toMatchObject({status:'error',error:expect.stringMatching(/no progress.*RETRY local/i)});
+    });
+
+    it('does not let changing failures or stages bypass the overall cap', async () => {
+      const {workflow} = setup();
+      let index = 0;
+      workflow.start(request, {confirmSignal: async () => ({...retry, stage: 'check-'+(++index)})});
+      for(let i=0;i<12;i++) await reply(workflow);
+      expect(workflow.snapshot().status).toBe('running');
+      await reply(workflow);
+      expect(workflow.snapshot()).toMatchObject({status:'error',error:expect.stringMatching(/limit.*RETRY local/i)});
+    });
+
+    it('ignores stale live redraws for the idle deadline and keeps the redacted reason after restart', async () => {
+      const {workflow} = setup();
+      const confirmSignal = async () => ({...retry,reason:'bad TRACE \x1b[2Jpassword=dummy'});
+      workflow.start(request, {confirmSignal});
+      const first = workflow.signalIdentifier();
+      await reply(workflow);
+      const saved = workflow.exportState();
+      expect(saved.handoffRecovery.reason).not.toMatch(/dummy|\x1b/);
+      const restarted = setup().workflow;
+      restarted.reattach(saved,{confirmSignal});
+      await vi.advanceTimersByTimeAsync(20000);
+      restarted.output(signal(first,'COMPLETE'));
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(restarted.snapshot()).toMatchObject({status:'error',error:expect.stringMatching(/timed out.*bad TRACE/)});
+    });
+
+    it('preserves NEEDS_INPUT after a stage advance and does not count it as a correction', async () => {
+      const {workflow} = setup();
+      const audit = vi.fn();
+      workflow.setAudit(audit);
+      workflow.start(request, {confirmSignal: async()=>({...retry,action:'advance'})});
+      await reply(workflow);
+      expect(audit).toHaveBeenCalledWith('review_handoff',reason);
+      await reply(workflow,'NEEDS_INPUT');
+      expect(workflow.snapshot().status).toBe('needs_input');
+      expect(workflow.exportState().handoffRecovery.count).toBe(1);
+    });
+
+    it.each(['blocked','restart'])('immediately reports %s instead of requesting changes to evidence', async action => {
+      const {workflow} = setup();
+      workflow.start(request, {confirmSignal: async()=>({ok:false, action, reason:'Test inputs changed'})});
+      await reply(workflow);
+      expect(workflow.snapshot()).toMatchObject({status:'error',error:'Test inputs changed'});
+    });
+
+    it.each([
+      ['report', null], ['report', ''], ['action', 'unknown'], ['stage',''], ['stage',null], ['stage','invalid\r'], ['stage','x'.repeat(129)],
+      ['correction',undefined], ['reportPath','/tmp/file'], ['reportPath','../file'],
+      ['reportPath','evidence/secret.txt'], ['reportPath','.git/index'], ['reportPath',null],
+    ])('rejects invalid confirmation %s (%s)', async (field,value) => {
+      const {workflow} = setup();
+      workflow.start(request,{confirmSignal:async()=>({...retry,[field]:value})});
+      await reply(workflow);
+      expect(workflow.snapshot()).toMatchObject({status:'error',error:expect.stringContaining(field)});
+    });
+
+    it.each([
+      ['digest', null], ['digest','ab'], ['count',0],['count',13],['count',1.1],['stage',''],['stage','\n'],['reason',null],['reason',' \x1b'],
+      ['repeats',0],['repeats',2],['extra','x'],
+    ])('refuses malformed persisted %s (%s) before restoring any state', (field,value) => {
+      const {workflow} = setup();
+      workflow.start(request);
+      const saved = workflow.exportState();
+      saved.handoffRecovery = {count:1,repeats:1,stage:'test.initial',reason,digest:'a'.repeat(64),[field]:value};
+      const restored = setup().workflow;
+      expect(()=>restored.reattach(saved)).toThrow(/handoffRecovery/);
+      expect(restored.snapshot().active).toBe(false);
+    });
+  });
+
   // An agent closed with SUITE … | exit 0 | abc1234, a short hash, and the run failed twice on it
   // without the agent ever being told. The check now answers with a correction to type.
   it('types the correction the check gives once, keeps an idle agent from timing out on it, and completes when confirmed', async () => {
@@ -1075,7 +1267,7 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     await vi.advanceTimersByTimeAsync(1000);
     const typed = write.mock.calls.map(([text]) => text).join('');
     expect(typed).toContain('CodeDeck: your note cannot close this step yet. Fix the SUITE line.');
-    expect(typed).toContain(`identifier ${id}`);
+    expect(typed).toContain(`identifier ${workflow.signalIdentifier()}`);
     expect(typed).not.toContain(signal(id, 'COMPLETE'));
 
     // The agent sits idle reading it: no request for its disposition, and no timeout yet.
@@ -1089,7 +1281,7 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     expect(audit.mock.calls.filter(([kind]) => kind === 'evidence_correction')).toHaveLength(1);
 
     answer = { ok: true };
-    workflow.output(signal(id, 'COMPLETE'));
+    workflow.output(signal(workflow.signalIdentifier(), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
     expect(workflow.snapshot().status).toBe('complete');
   });
@@ -1114,14 +1306,14 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     write.mockClear();
     answer = { ok: false, reason: 'SUITE line wrong', correction: 'Fix the SUITE line.' };
     await vi.advanceTimersByTimeAsync(2000);
-    workflow.output(signal(id, 'COMPLETE'));
+    workflow.output(signal(workflow.signalIdentifier(), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(1000);
     expect(write.mock.calls.map(([text]) => text).join('')).toContain('Fix the SUITE line.');
     expect(audit).toHaveBeenCalledWith('evidence_correction', 'SUITE line wrong');
 
     answer = { ok: true };
     await vi.advanceTimersByTimeAsync(2000);
-    workflow.output(signal(id, 'COMPLETE'));
+    workflow.output(signal(workflow.signalIdentifier(), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
     expect(workflow.snapshot().status).toBe('complete');
   });
@@ -1141,7 +1333,7 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     expect(write.mock.calls.map(([text]) => text).join('').split('Reconcile the notes.').length - 1).toBe(1);
     answer = { ok: false, reason: 'wrong digest', correction: 'Use the current digest.', followUp: true };
     await vi.advanceTimersByTimeAsync(2000);
-    workflow.output(signal(id, 'COMPLETE'));
+    workflow.output(signal(workflow.signalIdentifier(), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(1000);
     expect(write.mock.calls.map(([text]) => text).join('')).toContain('Use the current digest.');
     expect(audit.mock.calls.filter(([kind]) => kind === 'review_handoff')).toHaveLength(2);
@@ -1167,7 +1359,7 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
     await vi.advanceTimersByTimeAsync(0);
     answer = { ok: false, reason: 'The closing note still cannot close this step: missing a final suite for backend' };
     await vi.advanceTimersByTimeAsync(2000);
-    workflow.output(signal(id, 'COMPLETE'));
+    workflow.output(signal(workflow.signalIdentifier(), 'COMPLETE'));
     await vi.advanceTimersByTimeAsync(0);
     expect(workflow.snapshot().status).toBe('running');
     await vi.advanceTimersByTimeAsync(24000);

@@ -50,6 +50,21 @@ async function hashFileIfReadable(root, relPath, fs, capture) {
   }
 }
 
+// Only plain prose in a trailing session-notes section is eligible for
+// automatic retry. Never normalise task marks, requirements or references.
+// This identity can only request a *fresh* Test, never authorise reuse.
+function planIdentity(bytes) {
+  if (bytes.length > 1_048_576) return null;
+  const text = bytes.toString('utf8');
+  if (text.includes('\ufffd') || text.includes('\0')) return null;
+  const [plan, notes, repeated] = text.split(/^## Session notes[ \t]*\r?$/im);
+  if (!/^## Phase \d+/im.test(plan) || !/^\s*[-*+]\s+\[[ xX]\]\s/m.test(plan)) return null;
+  // A repeated section, another heading, Markdown link or structured
+  // directive must remain part of the exact digest and stop the retry.
+  if (repeated !== undefined || (notes !== undefined && !/^[\p{L}\p{N} .,'’!?()\r\n-]*$/u.test(notes))) return null;
+  return sha256(plan.replace(/[\r\n]+$/, ''));
+}
+
 const RELEASE_FILE = /^docs\/releases\/(\d{4}-\d{2}-\d{2})-(?:[01]\d|2[0-3])[0-5]\d[0-5]\d-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/;
 const CHANGELOG = 'CHANGELOG.md';
 
@@ -96,6 +111,8 @@ export async function buildCandidateManifest({
 
   const missingInputs = [];
   const repoEntries = [];
+  const retryEntries = [];
+  let progressCount = 0;
 
   for (const repo of [...repositories].sort((a, b) => String(a.repository).localeCompare(String(b.repository)))) {
     const {
@@ -207,8 +224,10 @@ export async function buildCandidateManifest({
 
     // Separate acceptanceDigest for progressFile so ticking checkboxes does not distort sourceDigest
     let acceptanceDigest = null;
+    let planDigest = null;
     if (normProgress) {
-      const hashed = await hashFileIfReadable(worktreePath, normProgress, fs);
+      progressCount++;
+      const hashed = await hashFileIfReadable(worktreePath, normProgress, fs, bytes => { planDigest = planIdentity(bytes); });
       if (hashed.missing) {
         missingInputs.push(`${repository}:${normProgress}`);
       } else if (hashed.digest) {
@@ -268,6 +287,14 @@ export async function buildCandidateManifest({
       acceptanceDigest,
       complete: true,
     });
+    // Progress can also be present in requiredInputs. Account for that
+    // duplicate without excluding other contracts or a concurrent rewrite.
+    const entry = repoEntries.at(-1);
+    if (!normProgress) retryEntries.push(entry);
+    else if (planDigest && contractItems.every(item=>item.path !== normProgress || item.digest === acceptanceDigest)) {
+      retryEntries.push({...entry, progressFile:normProgress, acceptanceDigest:planDigest,
+        contractDigest:sha256(JSON.stringify(contractItems.map(item=>item.path === normProgress ? {...item,digest:planDigest} : item)))});
+    }
   }
 
   const complete = missingInputs.length === 0 && repoEntries.every((r) => r.complete);
@@ -291,6 +318,8 @@ export async function buildCandidateManifest({
     complete,
     missingInputs,
     manifestDigest: complete ? sha256(JSON.stringify(canonicalPayload)) : null,
+    progressRetryDigest: complete && progressCount === 1 && retryEntries.length === repoEntries.length
+      ? sha256(JSON.stringify({repositories:retryEntries,checkParameters,environment})) : null,
     repositories: repoEntries,
   };
 }

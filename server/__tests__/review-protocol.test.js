@@ -98,6 +98,25 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
     expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'whole_change', reason: 'last_phase', independent: true, context: 'fresh', candidateDigest: prepared.candidateDigest });
   });
 
+  it('previews both review stages without recording judgements or disclosing prior notes',async()=>{
+    const {protocol,qualityStore,run}=setup();
+    await write('docs/todo.md','## Phase 1: Store\n- [x] save\n');
+    const params={run,stepIndex:1,attempt:1,pass:1,signal:'COMPLETE'};
+    const {candidateDigest}=await protocol.prepare({...params,context:'fresh'});
+    expect(await protocol.confirm({...params,dryRun:true})).toMatchObject({action:'correct',stage:'review-initial'});
+    await write(initialReviewPath(run.definition,1),`INITIAL 1 ${candidateDigest}\nNO FINDINGS\n`);
+    const preview=await protocol.confirm({...params,dryRun:true});
+    expect(preview).toMatchObject({action:'advance'});
+    expect(JSON.stringify(preview)).not.toContain('README.md');
+    expect(events(qualityStore, run.id, 'initial_review')).toEqual([]);
+    expect(await protocol.confirm(params)).toMatchObject({action:'advance',followUp:true});
+    await write(`${NOTES}/01-review.md`,'RECONCILED 1\nNO FINDINGS\n');
+    expect(await protocol.confirm({...params,dryRun:true})).toBeNull();
+    expect(events(qualityStore,run.id,'reconciliation')).toEqual([]);
+    await protocol.confirm(params);
+    expect(events(qualityStore,run.id,'reconciliation')).toHaveLength(1);
+  });
+
   it('records the first judgement before supplying earlier notes, then needs reconciliation, all in one pass', async () => {
     const { protocol, qualityStore, run } = setup();
     await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n');

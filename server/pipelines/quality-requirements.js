@@ -45,7 +45,7 @@ function parsePhaseNumber(section) {
   return m ? Number(m[1]) : null;
 }
 
-function extractFromMarkdown(text, source, occurrences, declaredOccurrences) {
+function extractFromMarkdown(text, source, occurrences, declaredOccurrences, generated = false) {
   const requirements = [];
   let section = '';
   let lineNumber = 0;
@@ -86,7 +86,8 @@ function extractFromMarkdown(text, source, occurrences, declaredOccurrences) {
 
     const declared = candidate.match(DECLARED_ID_RE);
     const inAcceptanceSection = ACCEPTANCE_SECTION_RE.test(section);
-    if (!declared && !inAcceptanceSection) continue;
+    const phaseTask = generated && /^phase\s+\d+\b/i.test(section) && /^[-*+]\s+\[[ xX]\]\s+/.test(stripped);
+    if (!declared && !inAcceptanceSection && !phaseTask) continue;
 
     const rawBody = declared ? declared[2].trim() : candidate;
     if (isNoiseItem(rawBody)) continue;
@@ -161,7 +162,10 @@ export async function extractRequirements(options) {
   if (typeof input !== 'string') invalid('Expected request input string');
   if (progressFile !== null && typeof progressFile !== 'string') invalid('Expected progressFile string or null');
 
-  const read = createSafeDocReader({ ...options, label: 'requirement', allowedExtRe: ALLOWED_DOC_EXT_RE });
+  const { generatedPlan, ...ordinary } = options;
+  const read = createSafeDocReader({ ...ordinary, label: 'requirement', allowedExtRe: ALLOWED_DOC_EXT_RE });
+  const readExtra = generatedPlan === undefined ? read :
+    createSafeDocReader({ ...options, label: 'requirement', allowedExtRe: ALLOWED_DOC_EXT_RE });
   const sources = new Map();
   const active = new Set();
   const requirements = [];
@@ -175,7 +179,9 @@ export async function extractRequirements(options) {
     if (sources.has(normalized)) return;
     if (sources.size >= 48) invalid('Too many requirement documents');
 
-    const loaded = await read(normalized, optional);
+    // Only the engine-supplied extra may open its exact generated filename.
+    // Never normalise a traversal into a privileged path or elevate nested links.
+    const loaded = optional ? await readExtra(file, true) : await read(normalized);
     if (!loaded) {
       missingSources.push(normalized);
       return;
@@ -204,7 +210,8 @@ export async function extractRequirements(options) {
     }
 
     if (/\.md$/i.test(normalized)) {
-      requirements.push(...extractFromMarkdown(loaded.text, loaded.source, occurrences, declaredOccurrences));
+      requirements.push(...extractFromMarkdown(loaded.text, loaded.source, occurrences, declaredOccurrences,
+        generatedPlan !== undefined && file === generatedPlan.notesDir + '/plan.md'));
     }
 
     active.delete(normalized);

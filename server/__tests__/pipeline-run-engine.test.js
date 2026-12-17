@@ -483,7 +483,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
 
     audit('prompt_submitted', 'Controller submitted terminal input');
     await vi.advanceTimersByTimeAsync(0);
-    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false, action:'correct', correction:expect.stringContaining('00-test.md'),
       reason: expect.stringMatching(/Test gave COMPLETE before writing its note .codedeck\/runs\/abcdef12\/00-test.md for this pass/) });
 
     note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0`;
@@ -558,25 +558,23 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
       return { done };
     }
 
-    it('answers with one correction giving the whole closing form, keeps declining while the note is wrong, and accepts the corrected note', async () => {
+    it('returns the current error on each fresh submission and accepts only the corrected closing form', async () => {
       const harness = closingHarness();
       const { ctx, run, state } = harness;
       const { done } = await submitted(harness);
       state.note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0 | abc1234';
       const first = await state.options.confirmSignal(1, 'COMPLETE');
-      expect(first).toEqual({ ok: false,
+      expect(first).toMatchObject({ ok: false, action:'correct',stage:'closure',
         reason: expect.stringMatching(/SUITE line for backend must end with "\| exit <code>"/),
         correction: expect.stringMatching(/^CodeDeck: your note \.codedeck\/runs\/abcdef12\/00-test\.md cannot close this step yet: SUITE line for backend must end with /) });
       expect(first.correction).toContain('A closing note needs exactly one line VERDICT 1 PASS and one line per changed repository (backend): SUITE <repository> | <full-suite command> | exit <code>.');
       expect(first.correction).toContain('Replace any earlier VERDICT and SUITE lines instead of adding to them.');
       expect(first.correction).toContain('if you have not run it on them, run it first. If a check fails, give CONTINUE with your findings instead of COMPLETE.');
       expect(first.correction).not.toMatch(/do not rerun/i);
-      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
-        reason: expect.stringMatching(/^The closing note \.codedeck\/runs\/abcdef12\/00-test\.md still cannot close this step: SUITE line for backend/) });
-      // Half corrected: still declined, never failed outright.
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual(first);
       state.note = '# Verified\nVERDICT 1 PASS\nSUITE api | uv run pytest -q | exit 0';
-      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: false,
-        reason: expect.stringMatching(/still cannot close this step: .*missing a final suite for backend/) });
+      await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false,
+        action:'correct', correction:expect.stringContaining('missing a final suite for backend') });
 
       state.note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0';
       await expect(state.options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
@@ -671,7 +669,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     audit('prompt_submitted', 'Controller submitted terminal input');
     await vi.advanceTimersByTimeAsync(0);
 
-    await expect(options.confirmSignal(1, 'CONTINUE')).resolves.toEqual({ ok: false,
+    await expect(options.confirmSignal(1, 'CONTINUE')).resolves.toMatchObject({ ok: false, action:'correct', correction:expect.stringContaining('00-specify.md'),
       reason: expect.stringMatching(/Specify gave CONTINUE before writing its note .codedeck\/runs\/abcdef12\/00-specify.md \(note missing\)/) });
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false });
 
@@ -3296,6 +3294,137 @@ describe('createRunEngine — a loop of steps', () => {
     return { createWorkflow, starts };
   }
 
+  // Regression: the Test → Develop edge was inferred to be Plan → Develop.
+  function planLoop({ approval = false, unsafe = false, critical = false, first = 'complete' } = {}) {
+    const id = 'abc0de12-3456-4789-8abc-def012345678';
+    const notesDir = '.codedeck/runs/abc0de12';
+    const workflow = definition({ notesDir, steps: [
+      { ...defStep('Review'), name: 'Plan', approval }, defStep('Develop'),
+      defStep('Test', { mode: 'loop_back', toStepIndex: 1, max: 3 }),
+    ] });
+    const script = scriptedWorkflow([first, 'complete', 'continue', 'complete', 'complete']);
+    let body = '## Acceptance criteria\n- **AC-1**: Preserve the selected mode on retry.';
+    if (critical) body += '\n- Critical dependency: reviewed API fixture';
+    const plan = '/tmp/worktrees/home-feature-abcd1234/' + notesDir + '/plan.md';
+    const qualityFs = {
+      lstat: async filename => {
+        if (filename !== plan && !plan.startsWith(filename + '/')) throw Object.assign(new Error(), { code: 'ENOENT' });
+        return { isSymbolicLink: () => unsafe && filename.endsWith('/.codedeck'),
+          isFile: () => filename === plan, size: Buffer.byteLength(body), nlink: 1 };
+      },
+      realpath: async file => file,
+      readFile: vi.fn(async () => Buffer.from(body)),
+    };
+    const ctx = setupEngine({ createWorkflow: script.createWorkflow, engineExtras: {
+      qualityFs, prepareNotes: vi.fn(), readNote: async () => ({ status: 'present', content: 'Step complete' }),
+    } });
+    ctx.runStore.create(validRun({ id, definition: workflow,
+      qualitySnapshot: { digest: 'a'.repeat(64), body: { requirements: [], lockedTests: ['locked.js'], requiredSuites:['suite.changed'],
+        dependencies:[{ id:'owner-check', source:'owner', critical:true, available:false, label:'Data feed', check:'Verify feed' }],
+        decisions:[{ id:'owner-check', action:'defer', value:'Live data', reason:'Owner verifies later' }] } } }));
+    return { ...ctx, id, script, replacePlan: text => { body = text; }, get: () => ctx.runStore.get(id), history: () => ctx.runStore.quality.readRunHistory(id) };
+  }
+
+  it.each([[false,'complete'], [false,'continue'], [true,'complete']])(
+    'captures a generated Plan once before dispatch, never on Test loop-back (approval %s, %s)', async (approval, first) => {
+      const ctx = planLoop({ approval, first });
+      const done = ctx.engine.start(ctx.id);
+      await vi.advanceTimersByTimeAsync(8500);
+      await done;
+      if (approval) {
+        expect(ctx.get().status).toBe('awaiting_approval');
+        expect(ctx.script.starts).toHaveLength(1);
+        await ctx.engine.approve(ctx.id);
+        await vi.advanceTimersByTimeAsync(8500);
+      }
+      expect(ctx.get()).toMatchObject({status:'complete', currentStepIndex:2});
+      expect(ctx.script.starts).toHaveLength(5);
+      const { events, snapshots } = ctx.history();
+      expect(events.filter(e => e.kind === 'plan_capture')).toHaveLength(1);
+      expect(snapshots).toHaveLength(2);
+      expect(snapshots[1].body).toMatchObject({
+        capturedAtStep: { stepIndex: 0, stepName: 'Plan', attempt: 1, pass: 1 },
+        requirements: expect.arrayContaining([expect.objectContaining({ id: 'AC-1' })]),
+        lockedTests: ['locked.js'], requiredSuites:['suite.changed'],
+        dependencies:expect.arrayContaining([expect.objectContaining({id:'owner-check'})]),
+      });
+    });
+
+  it('keeps a rejected generated Plan at its source even on Resume', async () => {
+    const ctx = planLoop({ unsafe:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(ctx.get()).toMatchObject({ status:'error', currentStepIndex:0, error:expect.stringMatching(/Plan capture failed: .*symlink/) });
+    await ctx.engine.resume(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(ctx.get()).toMatchObject({ status:'error', currentStepIndex:0, error:expect.stringMatching(/symlink/) });
+    expect(ctx.get().steps[1].attempt).toBe(0);
+    expect(ctx.history().snapshots).toHaveLength(1);
+  });
+
+  it('does not approve a changed plan or proceed on a second click', async () => {
+    const ctx = planLoop({ approval:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    ctx.replacePlan('## Phase 1: Other work\n- [ ] Skip the requested filter.');
+    for (let i = 0; i < 2; i++) {
+      await expect(ctx.engine.approve(ctx.id)).rejects.toMatchObject({
+        code:'ACTION_REFUSED', message:expect.stringMatching(/plan changed/i),
+      });
+    }
+    expect(ctx.history().snapshots).toHaveLength(2);
+    expect(ctx.script.starts).toHaveLength(1);
+  });
+
+  it('holds new critical plan dependencies for the owner before Develop', async () => {
+    const ctx = planLoop({ critical:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    expect(ctx.get()).toMatchObject({ status:'awaiting_approval', currentStepIndex:0 });
+    expect(ctx.script.starts).toHaveLength(1);
+    await expect(ctx.engine.approve(ctx.id)).rejects.toMatchObject({code:'ACTION_REFUSED',message:expect.stringMatching(/reviewed API fixture/)});
+    expect(ctx.get().status).toBe('awaiting_approval');
+    expect(ctx.history().snapshots).toHaveLength(2);
+    expect(ctx.script.starts).toHaveLength(1);
+  });
+
+  it.each(['stale','missing action','missing reason'])('refuses %s owner dispositions at plan approval', async condition => {
+    const ctx = planLoop({ critical:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    const capture = ctx.history().events.find(e => e.kind === 'plan_capture');
+    const dependencyId = capture.body.newCriticalDependencies[0].id;
+    ctx.runStore.quality.appendEvent({
+      runId:ctx.id, snapshotId:condition === 'stale' ? ctx.history().snapshots[0].id : capture.snapshotId,
+      kind:'disposition', actor:'owner', trustedOwner:true, dedupeKey:'owner-dependency',
+      body:{ dependencyId, action:condition === 'missing action' ? null : 'defer',
+        reason:condition === 'missing reason' ? null : 'Separate rollout check' },
+    });
+    await expect(ctx.engine.approve(ctx.id)).rejects.toThrow(/reviewed API fixture|Invalid owner disposition/);
+    expect(ctx.script.starts).toHaveLength(1);
+  });
+
+  it('honours a trusted owner disposition for the pending Plan without rewriting the original capture', async () => {
+    const ctx = planLoop({ critical:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    const capture = ctx.history().events.find(e => e.kind === 'plan_capture');
+    const dependencyId = capture.body.newCriticalDependencies[0].id;
+    ctx.runStore.quality.appendEvent({
+      runId:ctx.id, snapshotId:capture.snapshotId, kind:'disposition', actor:'owner', trustedOwner:true,
+      dedupeKey:'owner-dependency', body:{dependencyId,action:'defer',reason:'Separate rollout check'},
+    });
+    await ctx.engine.approve(ctx.id);
+    await vi.advanceTimersByTimeAsync(8500);
+    expect(ctx.get().status).toBe('complete');
+    expect(ctx.history().events.filter(e => e.kind === 'plan_capture')).toEqual([capture]);
+  });
+
   async function runLoop(outcomes, { max = 3, definition = looping(max), overrides = {} } = {}) {
     const script = scriptedWorkflow([...outcomes]);
     const sessions = [];
@@ -5440,6 +5569,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
     databases.push(db);
     let note = '# earlier round';
     let signalled = false;
+    let id;
     let setup;
     const prompted = () => setup?.writes.some(text => text.includes('Iteration identifier'));
     const corrected = () => setup?.writes.some(text => text.includes('cannot close this step yet'));
@@ -5447,7 +5577,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       readExecutionState: async () => {
         if (!prompted()) return executionState();
         if (!signalled) return executionState({ executionReason: 'agent_working', lines: ['Running the suite...'] });
-        const id = setup.getWorkflow().signalIdentifier();
+        id ??= setup.getWorkflow().signalIdentifier();
         return executionState({ executionReason: 'agent_prompt_idle', lines: ['Note written.', `[[CDW:${id}:COMPLETE]]`, '› '] });
       },
       engineExtras: {
@@ -5475,12 +5605,14 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       note = '# Verified\nVERDICT 1 PASS\nSUITE api | uv run pytest -q | exit 0';
       await vi.advanceTimersByTimeAsync(5000);
       expect(setup.runStore.get(run.id).status).toBe('running');
+      expect(setup.getWorkflow().signalIdentifier()).not.toBe(id);
+      id = setup.getWorkflow().signalIdentifier();
       note = '# Verified\nVERDICT 1 PASS\nSUITE backend | uv run pytest -q | exit 0';
     }
     await vi.advanceTimersByTimeAsync(30000);
     const finished = setup.runStore.get(run.id);
     expect(finished.status).toBe(expected);
-    if (expected === 'error') expect(finished.error).toMatch(/still cannot close this step: SUITE line for backend must end with/);
+    if (expected === 'error') expect(finished.error).toMatch(/declined it: SUITE line for backend must end with/);
     expect(setup.writes.filter(text => text.includes('cannot close this step yet'))).toHaveLength(1);
     const audit = setup.runStore.auditPage(run.id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data;
     expect(audit.filter(entry => entry.kind === 'evidence_correction')).toHaveLength(1);
@@ -5593,6 +5725,34 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
     restarted.getWorkflow().output(`[[CDW:${saved.workflowState.identifier}:CONTINUE]]`);
     await vi.advanceTimersByTimeAsync(100);
     expect(restarted.runStore.get(run.id)).toMatchObject({status:'running', currentStepIndex:0});
+  });
+
+  it('captures a Plan completed on a reattached CLI before its approval', async () => {
+    const db = new Database(':memory:');
+    databases.push(db);
+    const options = {
+      readExecutionState: vi.fn().mockResolvedValueOnce(executionState())
+        .mockResolvedValue(executionState({ executionReason:'agent_working', lines:['Preparing...'] })),
+      engineExtras: { qualityFs: { lstat: async () => { throw Object.assign(new Error(),{code:'ENOENT'}); },
+        realpath:vi.fn(),readFile:vi.fn() } },
+    };
+    const first = realWorkflowSetup(db, options);
+    const def = definition();
+    def.steps[0].name = 'Plan';
+    def.steps[0].approval = true;
+    const run = first.runStore.create(validRun({ definition:def, worktreeState:'present', baseCommit:BASE_COMMIT,
+      qualitySnapshot:{digest:'a'.repeat(64),body:{requirements:[]}} }));
+    first.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1200);
+    const active = first.runStore.get(run.id).workflowState.identifier;
+    const restarted = realWorkflowSetup(db, options);
+    expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
+    restarted.getWorkflow().output(`[[CDW:${active}:COMPLETE]]`);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(restarted.runStore.get(run.id).status).toBe('awaiting_approval');
+    expect(restarted.runStore.quality.latestSnapshot(run.id).body.capturedAtStep).toMatchObject({stepName:'Plan',stepIndex:0,attempt:1,pass:1});
+    await restarted.engine.approve(run.id);
+    expect(restarted.runStore.quality.listSnapshots(run.id)).toHaveLength(2);
   });
 
   it('reattaches to a still-working CLI after backend restart without marking interrupted or resending the prompt', async () => {

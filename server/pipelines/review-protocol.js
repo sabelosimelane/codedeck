@@ -182,7 +182,8 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
    * Null when the protocol has nothing against the signal; otherwise the answer for the loop
    * engine's confirmSignal. The first judgement is recorded before the earlier notes are sent.
    */
-  async function confirm({ run, stepIndex, attempt, pass, signal }) {
+  async function confirm({ run, stepIndex, attempt, pass, signal, dryRun = false }) {
+    if (typeof dryRun !== 'boolean') throw new TypeError('Review dryRun must be boolean');
     if (!SIGNALS.has(signal)) throw new Error(`review protocol: cannot confirm signal ${signal}`);
     if (!appliesTo(run, stepIndex)) return null;
     const { snapshots, events } = history(run.id);
@@ -192,7 +193,8 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       if (!reviewed?.body.independent) return null;
       const note = readStatus(await readStepNote(run, stepIndex), 'the final report');
       const parsed = note.problem ? {ok:false, missing:note.problem} : parseReconciliation(note.content, {attempt, report:true});
-      if (!parsed.ok) return {ok:false, reason:parsed.missing, correction:composeReportBrief(attempt), followUp:true};
+      if (!parsed.ok) return {ok:false, action:'correct', stage:'report', reason:parsed.missing, correction:parsed.missing+'\n'+composeReportBrief(attempt), followUp:true};
+      if (dryRun) return null;
       // Keep both judgements. The report may drop or reclassify a finding after checking the evidence.
       qualityStore.appendEvent({
         runId:run.id, snapshotId:reviewed.snapshotId, kind:'reconciliation', actor:agentActor(run.definition.steps[stepIndex].name),
@@ -222,19 +224,20 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       if (!parsed.ok) {
         // Protocol messages are staged follow-ups: they never take the pass's one correction.
         return {
-          ok: false,
+          ok: false, action: 'correct', stage: 'review-initial',
           reason: `${step.name} gave ${signal} before its first judgement could be recorded: ${parsed.missing}`,
           correction: `CodeDeck: before your signal, write your own first judgement to ${initialFile}: ${parsed.missing}. Do not read earlier notes yet. Then give your signal again.`,
           followUp: true,
         };
       }
+      if (dryRun) return { ok: false, action: 'advance', stage: 'review-initial', reason: 'Independent judgement ready to submit' };
       qualityStore.appendEvent({
         runId: run.id, snapshotId, kind: 'initial_review', actor: agentActor(step.name),
         dedupeKey: `initial_review:${stepIndex}:${attempt}`,
         body: { version: 1, stepIndex, attempt, pass, candidateDigest, findings: parsed.findings },
       });
       return {
-        ok: false,
+        ok: false, action: 'advance', stage: 'review-initial',
         reason: `${step.name}'s first judgement is recorded; the earlier notes were sent for reconciliation`,
         correction: reconciliationBrief(),
         followUp: true,
@@ -246,12 +249,13 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       if (!parsed.ok) {
         // After a restart the second part may never have reached the agent: the pass types it once.
         return {
-          ok: false,
+          ok: false, action: 'correct', stage: 'review-final',
           reason: `${step.name} has not reconciled its first judgement with the earlier notes: ${parsed.missing}`,
           correction: parsed.missing + '. ' + reconciliationBrief(),
           followUp: true,
         };
       }
+      if (dryRun) return null;
       qualityStore.appendEvent({
         runId: run.id, snapshotId, kind: 'reconciliation', actor: agentActor(step.name),
         dedupeKey: `reconciliation:${stepIndex}:${attempt}`,

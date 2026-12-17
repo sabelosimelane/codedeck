@@ -44,17 +44,19 @@ const descriptors = [
 
 export async function discoverDependencies(options) {
   const { input, progressFile } = options;
-  const read = reader(options);
+  const { generatedPlan, ...ordinary } = options;
+  const read = reader(ordinary);
+  const readProgress = generatedPlan === undefined ? read : reader(options);
   if (typeof input !== 'string' || (progressFile !== null && typeof progressFile !== 'string'))
     invalid('Expected request and progress document');
   const sources = new Map();
   const active = new Set();
   const dependencies = [];
-  async function visit(file) {
+  async function visit(file, load = read) {
     if (active.has(file)) invalid('Dependency document cycle');
     if (sources.has(file)) return;
     if (sources.size >= 48) invalid('Too many dependency documents');
-    const { text, source } = await read(file);
+    const { text, source } = await load(file);
     sources.set(file, source);
     active.add(file);
     await inspect(text, file);
@@ -130,10 +132,10 @@ export async function discoverDependencies(options) {
   }
 
   await inspect(input, '');
-  if (progressFile !== null) await visit(progressFile);
+  if (progressFile !== null) await visit(progressFile, readProgress);
   else if (/^(?:docs\/)?(?:todos|specifications|integration)\/[^\n]+\.md$/i.test(input)) await visit(input);
   for (const root of options.roots) {
-    const readDescriptor = reader({ ...options, roots: [root] });
+    const readDescriptor = reader({ ...ordinary, roots: [root] });
     for (const name of descriptors) {
       const doc = await readDescriptor(name, true);
       if (!doc) continue;

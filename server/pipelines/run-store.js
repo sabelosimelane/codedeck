@@ -1,3 +1,4 @@
+import { validateHandoffState } from '../terminal-handoff-state.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
 import { createQualityStore } from './quality-store.js';
@@ -508,6 +509,11 @@ function validateRunRecord(id, record) {
       || !Array.isArray(workflowState.passIdentifiers)
       || !Array.isArray(workflowState.issuedIdentifiers)) {
       fieldError(id, 'workflow_state', 'is malformed');
+    }
+    try {
+      validateHandoffState(workflowState);
+    } catch (err) {
+      fieldError(id, 'workflow_state.' + (err.field ?? 'handoffRecovery'), err.message);
     }
     if (Object.hasOwn(workflowState, 'promptSubmitted') && workflowState.promptSubmitted !== true) {
       fieldError(id, 'workflow_state.promptSubmitted', 'must be true when present');

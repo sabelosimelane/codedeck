@@ -86,8 +86,14 @@ export async function captureGeneratedPlan({
   const priorDepById = new Map(priorDependencies.map((d) => [d.id, d]));
 
   const ownerDispositionEvents = priorEvents
-    .filter((e) => e.kind === 'disposition' && e.actor === 'owner')
-    .map((e) => ({ ...e.body, actor: 'owner' }));
+    .filter((e) => e.kind === 'disposition' && e.actor === 'owner' && e.snapshotId === latestSnapshot?.id)
+    .map((e) => {
+      if (!['provide', 'replace', 'narrow', 'defer', 'remove'].includes(e.body.action) ||
+          typeof e.body.reason !== 'string' || !e.body.reason.trim()) {
+        throw new Error('Invalid owner disposition action or reason for event ' + e.id);
+      }
+      return { ...e.body, actor: 'owner' };
+    });
 
   const ownerScopeDecisions = [
     ...priorDecisions.map((d) => ({ ...d, actor: d.actor ?? 'owner' })),
@@ -95,7 +101,11 @@ export async function captureGeneratedPlan({
   ];
   const decidedDepIds = new Set(ownerScopeDecisions.map((d) => d.id ?? d.dependencyId).filter(Boolean));
 
+  const generatedPlan = planFiles.length && run.definition?.notesDir
+    ? { runId: run.id, notesDir: run.definition.notesDir, root: run.worktreePath }
+    : undefined;
   const extracted = await extractRequirements({
+    generatedPlan,
     host,
     roots,
     fs,
@@ -113,25 +123,21 @@ export async function captureGeneratedPlan({
     progressFile,
   });
 
-  const allDeps = new Map(discovered.dependencies.map((d) => [d.id, d]));
+  // Owner additions do not appear in project files. Carry these explicit
+  // obligations and the original suite/lock policy through each capture.
+  const allDeps = new Map(priorDependencies.filter(d => d.source === 'owner').map(d => [d.id, d]));
+  for (const dep of discovered.dependencies) allDeps.set(dep.id, dep);
   for (const extraFile of planFiles) {
     if (!extraFile || extraFile === progressFile) continue;
-    try {
-      const extraDisc = await discoverDependencies({
-        host,
-        roots,
-        fs,
-        input: '',
-        progressFile: extraFile,
-      });
-      for (const d of extraDisc.dependencies) allDeps.set(d.id, d);
-    } catch (err) {
-      // Optional plan file not created yet is fine; security/cycle/parse errors must surface.
-      if (err?.status === 400 && /Required dependency file missing/i.test(String(err.message))) {
-        continue;
-      }
-      throw err;
-    }
+    if (extracted.coverage.missingSources.includes(extraFile)) continue;
+    const extraDisc = await discoverDependencies({
+      host, roots, fs, input: '', progressFile: extraFile, generatedPlan,
+    });
+    const sourcePath = roots.length === 1 ? extraFile : '0/' + extraFile;
+    const plan = extracted.sources.find(doc => doc.path === sourcePath);
+    if (!plan || extraDisc.sources.find(doc => doc.path === sourcePath)?.digest !== plan.digest)
+      throw new Error('Generated plan changed during dependency inspection');
+    for (const d of extraDisc.dependencies) allDeps.set(d.id, d);
   }
 
   const dependencies = [...allDeps.values()];
@@ -141,7 +147,6 @@ export async function captureGeneratedPlan({
     if (prev && decidedDepIds.has(dep.id) && prev.label === dep.label && prev.check === dep.check) {
       return false;
     }
-    if (decidedDepIds.has(dep.id)) return false;
     return true;
   });
 
@@ -172,19 +177,36 @@ export async function captureGeneratedPlan({
     diff,
     dependencies,
     decisions: priorDecisions,
+    ...(latestSnapshot?.body?.requiredSuites !== undefined && { requiredSuites: latestSnapshot.body.requiredSuites }),
+    ...(latestSnapshot?.body?.lockedTests !== undefined && { lockedTests: latestSnapshot.body.lockedTests }),
     manifest,
     capturedAtStep: { stepIndex, stepName, attempt, pass },
   };
 
   const digest = sha256(nextBody);
-  const snapshot = qualityStore.appendSnapshot(run.id, { digest, body: nextBody });
+  const previousStep = latestSnapshot?.body?.capturedAtStep;
+  if (run.status === 'awaiting_approval' && previousStep?.stepIndex === stepIndex &&
+      previousStep.attempt === attempt && latestSnapshot.digest !== digest) {
+    throw new Error('The plan changed while awaiting approval. Send it back for a new review.');
+  }
+  // An approval rechecks its exact plan before dispatch. Do not duplicate a
+  // snapshot or reuse an event for a different snapshot on this second read.
+  const snapshot = latestSnapshot?.digest === digest ? latestSnapshot :
+    qualityStore.appendSnapshot(run.id, { digest, body: nextBody });
+
+  const dedupeKey = `plan_capture:${stepIndex}:${attempt}:${pass}:${digest.slice(0, 16)}`;
+  // A later owner disposition changes what remains unresolved, not what was
+  // discovered when this plan was captured. Preserve the original audit event.
+  const recorded = priorEvents.find(e => e.kind === 'plan_capture' && e.actor === 'server' &&
+    e.snapshotId === snapshot.id && e.dedupeKey === dedupeKey);
+  if (recorded) return { snapshot, event: recorded, diff, newCriticalDependencies, manifest };
 
   const { event } = qualityStore.appendEvent({
     runId: run.id,
     snapshotId: snapshot.id,
     kind: 'plan_capture',
     actor: 'server',
-    dedupeKey: `plan_capture:${stepIndex}:${attempt}:${pass}:${digest.slice(0, 16)}`,
+    dedupeKey,
     body: {
       version: 1,
       stepIndex,
