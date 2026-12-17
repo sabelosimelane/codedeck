@@ -227,6 +227,8 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   const marker = 'Independent Test '+attempt+' '+before.manifestDigest;
   const firstBrief = [
     marker,
+    'Leave the tracked todo file unchanged throughout Test when task status is unchanged. Put session notes only in the run notes. Even a summary added to the todo invalidates the candidate. Defer any required task changes until reconciliation.',
+    'Recorded baseline commits (use the applicable base, never assume HEAD): ' + JSON.stringify(before.repositories.map(({repository,baseCommit}) => ({repository,baseCommit}))),
     'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),

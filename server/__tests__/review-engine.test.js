@@ -426,6 +426,7 @@ describe('Phase 4 through the engine', () => {
   it('records independent Test before revealing prior conclusions and rejects substituted proof',async()=>{
     const {ctx,run,request,first,confirm,write,checks} = await launch(false,{delivery:true});
     expect(request.command).toContain('Independent Test');
+    expect(request.command).toContain('Leave the tracked todo file unchanged throughout Test');    expect(request.command).toContain('Recorded baseline commits');
     expect(request.command).toContain('Saved items are listed');
     expect(request.guidance).not.toContain('README.md before you start');
     expect(request.command).not.toContain('Required check IDs:');
