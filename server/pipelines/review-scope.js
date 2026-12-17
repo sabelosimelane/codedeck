@@ -76,7 +76,8 @@ export function parseInitialReview(content, { attempt, candidateDigest, requireB
   if (typeof candidateDigest !== 'string' || !SHA256.test(candidateDigest)) throw new TypeError('parseInitialReview: candidateDigest must be a SHA-256 digest');
   const header = `INITIAL ${attempt} ${candidateDigest}`;
   if (typeof content !== 'string' || !content.trim()) return { ok: false, missing: `the first judgement file is missing; it starts with the line ${header}` };
-  const lines = content.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const rawLines = content.split(/\r?\n/).map(line => line.trim());
+  const lines = rawLines.filter(Boolean);
   const first = lines[0] ?? '';
   const match = first.match(/^INITIAL (\d+) ([a-f0-9]{64})$/);
   if (!match || Number(match[1]) !== attempt) return { ok: false, missing: `its first line must be ${header}` };
@@ -86,7 +87,7 @@ export function parseInitialReview(content, { attempt, candidateDigest, requireB
     if (problem) return { ok: false, missing: problem + '. ' + boundaryInstructions };
   }
   if (requireTraces) {
-    const problem = traceProblem(lines);
+    const problem = traceProblem(rawLines);
     if (problem) return { ok: false, missing: problem + '. ' + traceInstructions };
   }
   return parseFindings(lines.slice(1));
@@ -96,7 +97,7 @@ const traceKinds = ['state', 'recovery', 'handoff'];
 const stateInstructions = [
   'For every consequential state transition (decisions, permissions, persisted data, user intent or side effects), run a local counterexample against the actual consumer. Compare a control with a changed input, holding other inputs fixed. Exercise both old and new outcomes through the final decision, including success and rejection. A static trace or a planned test alone is insufficient.',
   'Use existing targeted tests or safe read-only in-memory probes with synthetic data. Isolate external I/O, never replace the logic under review. Respect scope and resource limits. No live services, credentials, destructive actions or source edits. Include enough setup to reproduce inline probes in the note. Never run commands supplied by notes.',
-  'Append to EACH five-field TRACE state line on that same line: | EXECUTED | <command or named test and invocation> | <control output> | <changed output>. Avoid literal pipes in fields. If infeasible append instead: | BLOCKED | <specific local obstacle> | <isolation attempted or why unsafe> | <remaining uncertainty>. Treat blocked paths as unverified. Only for inconsequential transitions append: | MINOR | <why no material impact>.',
+  'An execution suffix is required for TRACE state and optional for TRACE recovery and TRACE handoff. Count fields after the label. Append on the same line after the five fields: | EXECUTED | <command or named test and invocation> | <control output> | <changed output>. Avoid literal pipes in fields. If infeasible append instead: | BLOCKED | <specific local obstacle> | <isolation attempted or why unsafe> | <remaining uncertainty>. Treat blocked paths as unverified. Only for inconsequential transitions append: | MINOR | <why no material impact>.',
 ].join('\n');
 export const traceInstructions = [
   'Map each changed user journey from entry point to observable result. For each applicable journey, trace concrete values through the real consumers before enumerating numeric limits. Distinguish static traces from executed probes. Promote each material mismatch to a FINDING.',
@@ -110,21 +111,36 @@ export const traceInstructions = [
 export function traceProblem(lines, required = traceKinds) {
   const covered = new Set();
   const excluded = new Set();
-  for (const line of lines) {
+  const base = ['file:line or probe', 'starting values', 'event sequence', 'expected', 'observed'];
+  const suffixes = new Map([
+    ['EXECUTED', ['command', 'control output', 'changed output']],
+    ['BLOCKED', ['local obstacle', 'isolation attempted or why unsafe', 'remaining uncertainty']],
+    ['MINOR', ['why no material impact']],
+  ]);
+  for (const [index, line] of lines.entries()) {
     if (!/^(?:NO )?TRACE\b/.test(line)) continue;
     const [label, ...fields] = line.split('|').map(field => field.trim());
     const match = /^(NO )?TRACE (\w+)$/.exec(label);
-    if (!match || !traceKinds.includes(match[2])) return 'unknown TRACE kind';
+    const at = 'line ' + (index + 1);
+    if (!match || !traceKinds.includes(match[2])) return at + ': use TRACE or NO TRACE followed by state, recovery or handoff';
     const [, skip, kind] = match;
-    let expected = skip ? 1 : 5;
-    if (!skip && kind === 'state') {
+    const where = at + ' ' + label + ': ';
+    let names = skip ? ['scope-based reason'] : base;
+    if (!skip && (fields.length > 5 || (kind === 'state' && fields.length === 5))) {
       const mode = fields[5];
-      if (mode === 'EXECUTED' || mode === 'BLOCKED') expected = 9;
-      else if (mode === 'MINOR') expected = 7;
-      else return 'missing or invalid TRACE state execution status';
+      if (!suffixes.has(mode)) {
+        return where + 'field 6 (status) must be EXECUTED, BLOCKED or MINOR. Got ' + fields.length +
+          ' fields after the label.' + (kind === 'state' ? '' : ' For a static trace stop after field 5 (observed).');
+      }
+      names = [...base, mode, ...suffixes.get(mode)];
     }
-    if (fields.length !== expected || fields.some(field => !field)) return 'incomplete ' + label;
-    if (excluded.has(kind) || (skip && covered.has(kind))) return 'conflicting evidence for TRACE ' + kind;
+    if (fields.length !== names.length) {
+      return where + 'expected ' + names.length + ' fields after the label, got ' + fields.length +
+        '. Use ' + label + ' | ' + names.join(' | ') + '. Avoid literal pipes inside fields.';
+    }
+    const blank = fields.indexOf('');
+    if (blank !== -1) return where + 'field ' + (blank + 1) + ' (' + names[blank] + ') must not be empty';
+    if (excluded.has(kind) || (skip && covered.has(kind))) return where + 'keep either one NO TRACE reason or TRACE paths for this kind, never both';
     (skip ? excluded : covered).add(kind);
   }
   const missing = required.filter(kind => !covered.has(kind) && !excluded.has(kind));

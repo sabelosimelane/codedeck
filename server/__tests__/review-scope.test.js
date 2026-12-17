@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   reviewCapabilityFor,
+  traceProblem, traceInstructions,
   selectReviewScope,
   closingReviewRoute,
   parseInitialReview,
@@ -266,5 +267,37 @@ describe('boundary execution by mode', () => {
     }
     expect(parse('BOUNDARY quota | below | at | above | checked').ok).toBe(false);
     expect(parse(matrix,'NO BOUNDARIES | none').ok).toBe(false);
+  });
+});
+
+describe('TRACE evidence corrections', () => {
+  it.each(['recovery', 'handoff'])('accepts optional complete evidence on %s and pinpoints malformed rows', kind => {
+    const base = 'TRACE '+kind+' | probe | before | retry | expected | observed';
+    const check = row => traceProblem(['', base, row], [kind]);
+    for (const suffix of ['', ' | EXECUTED | node probe | control | changed', ' | BLOCKED | device | isolated | unknown', ' | MINOR | display only']) {
+      const row = base+suffix;
+      expect(check(row)).toBeNull();
+      const parts = row.split('|');
+      for (let i=1; i<parts.length; i++) {
+        const broken = [...parts];
+        broken[i] = ' ';
+        expect(check(broken.join('|'))).toContain('field '+i+' ');
+      }
+    }
+    const error = check(base+' | EXECUTED | private-command | ok');
+    expect(error).toContain('line 3');
+    expect(error).toContain('TRACE '+kind);
+    expect(error).toContain('expected 9 fields');
+    expect(error).toContain('got 8');
+    expect(error).toContain('changed output');
+    expect(error).not.toContain('private-command');
+    expect(check(base+' | OTHER')).toMatch(/field 6 .*EXECUTED.*BLOCKED.*MINOR/);
+    expect(check(base+' | MINOR | reason | extra')).toMatch(/expected 7 fields.*got 8.*pipe/);
+    expect(check(base+' | BLOCKED | device')).toContain('remaining uncertainty');
+    expect(traceInstructions).toContain('optional for TRACE recovery and TRACE handoff');
+  });
+  it('preserves physical line numbers in review feedback', () => {
+    const note = 'INITIAL 1 '+DIGEST+'\n\nNO FINDINGS\nTRACE state | a | b | c | d | e';
+    expect(parseInitialReview(note, {attempt:1,candidateDigest:DIGEST,requireTraces:true}).missing).toMatch(/line 4.*field 6 .*EXECUTED/);
   });
 });
