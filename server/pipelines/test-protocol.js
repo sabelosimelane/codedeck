@@ -114,7 +114,7 @@ function testBrief(header, risks, snapshot, plan) {
 export function evidenceReader(run, repositories, fs) {
   const read = createSafeDocReader({ roots: repositories.map(repo => repo.worktreePath), host:run.host, fs,
     runEvidence:{notesDir:run.definition.notesDir, root:run.worktreePath},
-    label:'evidence', allowedExtRe:/\.(?:[cm]?[jt]sx?|md|json|ya?ml|proto|graphql|toml|xml|java|kt|go|py|rs|txt|log|rb|cs|sh)$/i });
+    label:'evidence', allowedExtRe:/\.(?:[cm]?[jt]sx?|md|json|ya?ml|proto|dbml|graphql|toml|xml|java|kt|go|py|rs|txt|log|rb|cs|sh)$/i });
   const reads = new Map();
   return path => {
     if (!reads.has(path)) reads.set(path,read(path));
@@ -126,14 +126,22 @@ async function checkEvidence(proofs, repositories, fs, run) {
   const read = evidenceReader(run,repositories,fs);
   const digests = new Map();
   for (const proof of proofs) {
-    const evidence = await read(proof.evidence);
+    // The proof parser has already validated and screened both relative paths.
+    async function file(field, path) {
+      const identity = proof.checkId + ' PROOF.' + field + ' (' + path + ')';
+      let doc;
+      try { doc = await read(path); }
+      catch (error) { throw new Error(identity + ': ' + error.message, {cause:error}); }
+      if (!doc.text.trim()) throw new Error(identity + ': empty file, cite nonempty evidence');
+      return doc;
+    }
+    const evidence = await file('evidence', proof.evidence);
     if (proof.evidence.startsWith('.codedeck/')) digests.set(proof.checkId,evidence.source.digest);
-    if (!evidence.text.trim()) throw new Error('Empty evidence for ' + proof.checkId);
     if (proof.contract) {
       const { source } = proof.contract;
-      const { text } = await read(source);
-      if (!text.trim() || (proof.outcome === 'pass' && !isContractEvidence(source, text)))
-        throw new Error('Expected a valid independent contract');
+      const { text } = await file('contract.source', source);
+      if (proof.outcome === 'pass' && !isContractEvidence(source, text))
+        throw new Error(proof.checkId + ' PROOF.contract.source (' + source + '): expected an independent contract, JSON must contain a nonempty object or array');
     }
     if (proof.baseline) {
       let receipt;

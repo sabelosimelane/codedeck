@@ -26,22 +26,26 @@ function text(value, field) {
   field, 'be nonempty, single-line, redacted text up to 4096 characters');
 }
 
-function reference(value, field) {
-  text(value, field);
+function reference(value, field, checkId) {
+  const identity = checkId + ' ' + field;
+  text(value, identity);
   // The evidence reader binds a run-relative reference to the current run and worktree.
   const relative = field === 'evidence' ? value.replace(/^\.codedeck\/runs\/[a-f0-9]{8}\//, '') : value;
-  requireField(value.length <= 512 && relative.split('/').every(part =>
-    /^[A-Za-z0-9_@-][A-Za-z0-9_@. -]*$/.test(part) && part === part.trim() &&
-    !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),
-  field, 'be a safe project-relative file path');
+  const parts = relative.split('/');
+  requireField(parts.every(part => !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),
+    identity, 'not reference a sensitive file');
+  requireField(value.length <= 512, identity, 'be at most 512 characters');
+  requireField(parts.every(part =>
+    /^[A-Za-z0-9_@-][A-Za-z0-9_@. -]*$/.test(part) && part === part.trim()),
+    identity, 'be a project-relative file path without dot-prefixed, empty or traversal segments');
 }
 
-function validateContract(item) {
+function validateContract(item, checkId) {
   record(item, 'contract', ['version', 'source', 'level', 'validAccepted', 'invalidRefused', 'mockDifference']);
   text(item.version, 'contract.version');
-  reference(item.source, 'contract.source');
+  reference(item.source, 'contract.source', checkId);
   requireField(!/(?:^|[^a-z])(?:mocks?|fakes?|stubs?|test[-_ ]?doubles?)(?:[^a-z]|$)/i.test(item.source),
-    'contract.source', 'identify an independent contract');
+    checkId + ' contract.source (' + item.source + ')', 'identify an independent contract outside mocks, fakes and stubs');
   requireField(['local', 'round-trip'].includes(item.level), 'contract.level', 'be local or round-trip');
   for (const key of ['validAccepted', 'invalidRefused']) {
     requireField(typeof item[key] === 'boolean', 'contract.' + key, 'be boolean');
@@ -58,12 +62,12 @@ export function validateTestProof(proof) {
   requireField(RISKS.includes(risk), 'risk', 'be one of ' + RISKS.join(', '));
   requireField(OUTCOMES.includes(outcome), 'outcome', 'be one of ' + OUTCOMES.join(', '));
   for (const key of ['scenario', 'assertion', 'expectedFailure', 'observed', 'procedure']) text(proof[key], key);
-  reference(proof.evidence, 'evidence');
+  reference(proof.evidence, 'evidence', checkId);
   if (disposition !== null || outcome !== 'pass') text(disposition, 'disposition');
 
   if (risk !== 'contract') requireField(contract === null, 'contract', 'be null for other risks');
   else if (contract !== null || !['skip', 'excluded'].includes(outcome)) {
-    validateContract(contract);
+    validateContract(contract, checkId);
     if (outcome === 'pass') {
       requireField(contract.validAccepted && contract.invalidRefused, 'contract', 'accept valid and refuse invalid payloads to pass');
     }
@@ -79,7 +83,7 @@ export function validateTestProof(proof) {
 
   if (repair !== null) {
     record(repair, 'repair', ['path', 'before', 'after']);
-    reference(repair.path, 'repair.path');
+    reference(repair.path, 'repair.path', checkId);
     requireField(/(?:\.(?:test|spec)\.[cm]?[jt]sx?|(?:^|\/)test_[^/]+\.py|_test\.(?:go|py)|Test\.(?:java|kt))$/.test(repair.path),
       'repair.path', 'identify a test file');
     text(repair.before, 'repair.before');

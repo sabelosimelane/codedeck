@@ -129,3 +129,17 @@ it('distinguishes generated evidence from a contract source using a neutral exam
   expect(PROOF_GUIDANCE).toContain('contract.source must be an independent repository file');
   expect(parseTestProofs(PROOF_GUIDANCE)[0].scenario).not.toMatch(/report|actions/i);
 });
+
+it('identifies unsafe references by check and field without disclosing sensitive paths', () => {
+  for (const [evidence, reason] of [['dir/secret.json','sensitive'], ['../outside.log','project-relative']]) {
+    const validate = () => validateTestProof({...proof, evidence});
+    expect(validate).toThrow(new RegExp('A04.report.*evidence.*'+reason));
+    expect(validate).not.toThrow(evidence);
+  }
+});
+
+it('screens sensitive directory segments and identifies mock contract paths', () => {
+  expect(() => validateTestProof({...proof, evidence:'private.pem/report.log'})).toThrow(/sensitive/);
+  expect(() => validateTestProof({...proof, contract:{...contract,source:'mocks/contract.dbml'}}))
+    .toThrow(/A04.report.*contract.source.*mocks\/contract.dbml.*independent/);
+});

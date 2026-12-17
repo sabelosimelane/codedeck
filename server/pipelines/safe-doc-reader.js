@@ -49,10 +49,16 @@ export function createSafeDocReader({
       /[\\\x00-\x1f]/.test(relative) ||
       path.isAbsolute(relative) ||
       suffix.split('/').some((part) => !part || part.startsWith('.')) ||
-      SECRET_PATH_RE.test(relative) ||
-      !allowedExtRe.test(relative)
+      SECRET_PATH_RE.test(relative)
     ) {
-      invalid(`Unsafe ${label} file reference`);
+      if (runEvidence && !scoped && typeof relative === 'string' && relative.startsWith('.codedeck/runs/'))
+        invalid(`Unsafe ${label} file reference: use the current run folder ${notesDir}/`);
+      invalid(`Unsafe ${label} file reference: use a non-sensitive relative path without hidden or traversal segments`);
+    }
+    if (!allowedExtRe.test(relative)) {
+      const ext = path.extname(relative);
+      const reason = !ext ? 'missing extension' : 'unsupported extension' + (/^\.[a-z0-9_-]{1,24}$/i.test(ext) ? ' ' + ext : '');
+      invalid(`Unsafe ${label} file reference: ${reason}. Cite a supported text file such as .md or .json`);
     }
 
     for (const [index, root] of roots.entries()) {

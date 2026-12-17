@@ -285,6 +285,38 @@ describe('Phase 4 through the engine', () => {
     expect(checks()).toEqual([]);
   });
 
+  it('accepts DBML evidence and independent DBML contracts through both Test passes', async () => {
+    writeFileSync(path.join(dir,'schema.dbml'),'Table prices { id int }');
+    const {first,write,confirm} = await launch(false,{delivery:true});
+    const item = {...proof, risk:'contract', evidence:'schema.dbml', contract:{
+      version:'v2',level:'local',source:'schema.dbml',validAccepted:true,invalidRefused:true,mockDifference:'Fake accepts unknown fields'}};
+    first(item);
+    expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+    write(item);
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+  });
+
+  it('identifies rejected Test files, check, field and cause in agent corrections', async () => {
+    writeFileSync(path.join(dir,'empty.dbml'),' ');
+    const {first,confirm} = await launch(false,{delivery:true});
+    for (const [evidence, reason] of [
+      ['reports/run.bin','unsupported extension .bin'], ['reports/run','missing extension'],
+      ['.codedeck/runs/ffffffff/check.log','current run'], ['empty.dbml','empty'],
+      ['missing.dbml','missing'],
+    ]) {
+      first({...proof,evidence});
+      const result = await confirm('COMPLETE');
+      expect(result.reason).toContain('AC-1');
+      expect(result.reason).toContain('PROOF.evidence');
+      expect(result.reason).toContain(evidence);
+      expect(result.reason).toContain(reason);
+      expect(result.correction).toContain(result.reason);
+    }
+    first({...proof,risk:'contract',contract:{version:'v2',level:'local',source:'docs/schema.xyz',
+      validAccepted:true,invalidRefused:true,mockDifference:'Fake accepts unknown fields'}});
+    expect((await confirm('COMPLETE')).reason).toMatch(/AC-1.*contract.source.*docs\/schema.xyz.*unsupported extension .xyz/);
+  });
+
   it('accepts a nonempty consumer contract', async () => {
     writeFileSync(path.join(dir,'consumer.json'),'{"type":"object"}');
     const {write,checks,confirm} = await launch();
