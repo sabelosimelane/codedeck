@@ -33,7 +33,7 @@ function reference(value, field, checkId) {
   text(value, identity);
   // The evidence reader binds a run-relative reference to the current run and worktree.
   const relative = field === 'evidence' ? value.replace(/^\.codedeck\/runs\/[a-f0-9]{8}\//, '') : value;
-  requireField(relative === value || !/^(?:validate-handoff\.mjs|handoff-(?:request|response|[0-9]+-[0-9]+)\.txt)$/i.test(relative),
+  requireField(relative === value || !/^(?:validate-handoff\.mjs|handoff-(?:request|response|(?:brief-)?[0-9]+-[0-9]+)\.txt)$/i.test(relative),
     identity, 'cite independent evidence outside the handoff control files');
   const parts = relative.split('/');
   requireField(parts.every(part => !/(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token|\.env\b|\bkeys?\.|\.(?:pem|p12|pfx|key)$)/i.test(part)),

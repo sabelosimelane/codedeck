@@ -212,7 +212,7 @@ it.each([[true,[]],[false,['todo.md']]])('protects read-only and locked progress
   expect(events).toHaveLength(1);
 });
 
-it.each(['validate-handoff.mjs','handoff-0-1.txt','handoff-request.txt','handoff-response.txt'])('rejects controller output %s as evidence of behaviour', async name=>{
+it.each(['validate-handoff.mjs','handoff-0-1.txt','handoff-brief-1-1.txt','handoff-request.txt','handoff-response.txt'])('rejects controller output %s as evidence of behaviour', async name=>{
   const {files,test,initial,events}=await fixture();
   const evidence=dir+'/'+name;
   files.set(evidence,'READY');

@@ -273,7 +273,7 @@ export async function verifiedRunFolder(fs, worktreePath, notesDir, { create = f
 export async function writeHandoffFile(fs, worktreePath, notesDir, name, content) {
   requireWorktree(worktreePath);
   if (typeof notesDir !== 'string' || !NOTES_DIR.test(notesDir)) throw new TypeError('Expected run notesDir');
-  if (typeof name !== 'string' || !/^(?:validate-handoff\.mjs|handoff-(?:response|[0-9]+-[0-9]+)\.txt)$/.test(name))
+  if (typeof name !== 'string' || !/^(?:validate-handoff\.mjs|handoff-(?:response|(?:brief-)?[0-9]+-[0-9]+)\.txt)$/.test(name))
     throw new TypeError('Invalid handoff filename');
   if (typeof content !== 'string' || !content.trim()) throw new TypeError('Expected handoff content');
   if (Buffer.byteLength(content) > 1048576) throw new TypeError('Handoff file exceeds size limit');

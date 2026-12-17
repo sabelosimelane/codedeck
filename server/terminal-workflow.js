@@ -33,6 +33,7 @@ const CURSOR_MOVEMENT_CSI = /\x1b\[\d*(?:;\d*)*[ABCDEFGHf]/g;
 // already worked. `guidance` is one more sentence or two of instruction for every pass.
 // A step's guidance names every repository of its task with its path, so it has room for several.
 export const GUIDANCE_MAX = 4000;
+export const WORKFLOW_COMMAND_MAX = 16384;
 const START_FIELDS = ['requestId', 'command', 'resetCommand', 'maxIterations', 'resetFirst', 'guidance', 'startAfterPass', 'ownerContext'];
 
 function validateStart(request) {
@@ -46,7 +47,7 @@ function validateStart(request) {
     throw new Error(`Workflow guidance must contain 1–${GUIDANCE_MAX} characters on one line without terminal control codes.`);
   }
   if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) throw new Error('Workflow requestId must contain 1–128 letters, digits, underscores or hyphens.');
-  if (typeof command !== 'string' || !command.trim() || command.length > 16384 || /[\x00-\x08\x0b-\x1f\x7f]/.test(command)) throw new Error('Workflow command must contain 1–16384 characters without terminal control codes.');
+  if (typeof command !== 'string' || !command.trim() || command.length > WORKFLOW_COMMAND_MAX || /[\x00-\x08\x0b-\x1f\x7f]/.test(command)) throw new Error('Workflow command must contain 1–16384 characters without terminal control codes.');
   if (typeof resetCommand !== 'string' || !resetCommand.trim() || resetCommand.length > 256 || /[\x00-\x1f\x7f]/.test(resetCommand)) throw new Error('Workflow resetCommand must contain 1–256 characters on one line without terminal control codes.');
   if (maxIterations !== undefined && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 100)) {
     throw new Error('Workflow maxIterations must be an integer from 1 to 100.');

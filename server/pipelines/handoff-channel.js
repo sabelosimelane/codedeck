@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
 import { constants } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -79,9 +80,37 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
   const guidance = hints+'Before submitting a handoff, from the worktree root run node '+notesDir+
     '/validate-handoff.mjs with your proposed status (CONTINUE or COMPLETE) if Node is available. Fix rejected evidence before submitting. READY applies only to this stage. Use NEEDS_INPUT for essential blocked checks. Never substitute a skip for a pass.';
   const request = path.join(worktreePath,notesDir,'handoff-request.txt');
+  // Keep large blind briefs separate from both earlier conclusions and mutable feedback.
+  const briefName = 'handoff-brief-'+scope+'.txt';
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  let briefDigest;
+  async function verifyBrief() {
+    if (briefDigest === undefined) return;
+    const folder = await verifiedRunFolder(fs,worktreePath,notesDir);
+    const handle = await fs.open(path.join(folder,briefName),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1048576) throw new Error('Unsafe independent brief');
+      if (digest(await handle.readFile('utf8')) !== briefDigest) throw new Error('Independent brief changed during verification');
+    } finally { await handle.close(); }
+  }
   let lastNonce, lastRequest;
   return {
     guidance,
+    verifyBrief,
+    async restoreBrief(value) {
+      if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new TypeError('Invalid independent brief digest');
+      briefDigest = value;
+      await verifyBrief();
+    },
+    async pinBrief(text) {
+      if (typeof text !== 'string' || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw new TypeError('Invalid independent brief');
+      await write(briefName,text);
+      briefDigest = digest(text);
+      await verifyBrief();
+      return 'Independent brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
+        ' in full first. All its instructions and requirements apply. Do not read earlier notes, brief.md or verdicts before reconciliation. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
+    },
     async publish(answer) {
       const name = 'handoff-'+scope+'.txt';
       await write(name,describe(answer));

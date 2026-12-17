@@ -90,3 +90,24 @@ it.each(['{malformed example','null','[]','{"dependencies":false}','{"devDepende
   await fs.writeFile(path.join(root,'package.json'),body);
   await expect(openHandoffChannel(opts)).rejects.toThrow(/^Invalid runner manifest package.json$/);
 });
+
+it('rejects unsafe independent brief text and unsafe replacement files',async()=>{
+  const channel=await openHandoffChannel(opts);
+  for (const invalid of [null,' ','unsafe\x1b','a'.repeat(1048577)]) {
+    await expect(channel.pinBrief(invalid)).rejects.toThrow(/brief|size/i);
+  }
+  await channel.pinBrief('original');
+  await channel.verifyBrief();
+  const file=path.join(folder,'handoff-brief-3-2.txt');
+  await fs.link(file,path.join(folder,'other'));
+  await expect(channel.verifyBrief()).rejects.toThrow(/unsafe/i);
+});
+
+it('refuses a malformed saved brief identity or a changed brief on restart',async()=>{
+  const channel=await openHandoffChannel(opts);
+  for (const invalid of ['bad',null,'a'.repeat(63)]) {
+    await expect(channel.restoreBrief(invalid)).rejects.toThrow(/digest/i);
+  }
+  await channel.pinBrief('original');
+  await expect(channel.restoreBrief('b'.repeat(64))).rejects.toThrow(/brief changed/i);
+});

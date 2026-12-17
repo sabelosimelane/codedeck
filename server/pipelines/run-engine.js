@@ -14,7 +14,7 @@ import { VERIFICATION_NOTE_PROMPTS, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICAT
  */
 
 import { applyEvent, computeActions, grantNamesPause, progressForAgent } from './run-machine.js';
-import { findPassSignal } from '../terminal-workflow.js';
+import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
 import { buildStepGuidance } from './step-guidance.js';
@@ -393,11 +393,14 @@ export function createRunEngine({
       if (!current || handle.workflow !== workflow || current.currentStepIndex !== stepIndex ||
           current.steps[stepIndex].attempt !== attempt || !['running','needs_input'].includes(current.status))
         throw new Error('Handoff no longer belongs to the current attempt');
+      await channel?.verifyBrief();
       return confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
     };
     handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
     return {
       guidance: channel?.guidance,
+      pinBrief: channel?.pinBrief,
+      restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
         let answer = await check(pass,signal,false);
         if (!answer.ok && channel) answer = await channel.publish(answer);
@@ -1777,7 +1780,6 @@ export function createRunEngine({
       }
       if (testPass) command += '\n' + testPass.brief;
       const independentTest = !!testPass?.capture;
-      if (independentTest) command = testPass.firstBrief + '\n\n' + command;
       let review = null;
       if (reviewProtocol?.appliesTo(current, stepIndex)) {
         const fresh = !returning || ready.launched || (typeof agent.resetCommand === 'string' && agent.resetCommand.trim() !== '');
@@ -1787,7 +1789,6 @@ export function createRunEngine({
       const independentReview = review?.independent === true;
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
-      if (independentReview) command = `${review.brief}\n\n${command}`;
       if (current.definition.notesDir && fingerprintSources) {
         const closer = current.definition.steps.findIndex((item, index) => isVerificationStep(current.definition, item)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
@@ -1918,6 +1919,17 @@ export function createRunEngine({
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
       if (handoff?.guidance) command += '\n' + handoff.guidance;
+      const independent = [independentReview && review.brief, independentTest && testPass.firstBrief].filter(Boolean).join('\n\n');
+      if (independent) {
+        let prefix = independent;
+        if (handoff?.pinBrief && independent.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {
+          prefix = await handoff.pinBrief(independent);
+          if (handle.stopped) return;
+          // The controller still requires the exact candidate marker on reattach.
+          if (independentTest) prefix += '\n' + testPass.marker;
+        }
+        command = prefix + '\n\n' + command;
+      }
       workflow.start({
         requestId,
         command,
@@ -2501,7 +2513,13 @@ export function createRunEngine({
               if (!testPass || (testPass.capture && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || (isDelivery(run) && !sent.includes('Verification snapshot: ' + testPass.snapshotDigest)))
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }
-            workflowOptions.confirmSignal = (await bindHandoff(run,stepIndex,step.attempt,testPass,workflow)).submit;
+            const handoff = await bindHandoff(run,stepIndex,step.attempt,testPass,workflow);
+            const prefix = 'Independent brief SHA-256: ';
+            if (sent[0].startsWith(prefix)) {
+              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved independent brief');
+              await handoff.restoreBrief(sent[0].slice(prefix.length));
+            }
+            workflowOptions.confirmSignal = handoff.submit;
           }
           workflow.reattach(savedState, workflowOptions);
         } catch (err) {
