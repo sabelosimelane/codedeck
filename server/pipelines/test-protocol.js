@@ -62,11 +62,35 @@ export function validateTestChanges(before, after, proofs, readOnly, locked = []
   if (repairs.size) throw new Error('Test repair does not match the actual changed tests');
 }
 
+export function baselineProblem(proof, repositories, receipt) {
+  const prefix = 'Baseline evidence for ' + proof.checkId + ': ';
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt))
+    return prefix + 'expected a JSON object';
+  const problems = [];
+  if (!repositories.some(repo => repo.baseCommit === proof.baseline.base)) {
+    const bases = repositories.map(repo => repo.baseCommit)
+      .filter(base => typeof base === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base));
+    problems.push('PROOF.baseline.base must match a recorded repository baseCommit' +
+      (bases.length ? ' (' + bases.join(', ') + ')' : ' (none recorded)'));
+  }
+  for (const [field, source, expected] of [
+    ['base', 'PROOF.baseline.base', proof.baseline.base],
+    ['checkId', 'PROOF.checkId', proof.checkId],
+    ['procedure', 'PROOF.procedure', proof.procedure],
+    ['failure', 'PROOF.observed', proof.observed],
+    ['environment', 'PROOF.baseline.environment', proof.baseline.environment],
+    ['candidateEnvironment', 'receipt.environment', receipt.environment],
+  ]) {
+    if (!Object.hasOwn(receipt, field)) problems.push('receipt.' + field + ' is missing (must match ' + source + ')');
+    else if (receipt[field] !== expected) problems.push('receipt.' + field + ' must match ' + source + ' exactly');
+  }
+  if (!problems.length) return null;
+  return prefix + problems.join('. ') +
+    '. Cite the matching JSON receipt in PROOF.evidence or rerun the same procedure on the recorded base and candidate and cite a new receipt. Preserve prior evidence';
+}
+
 export function baselineMatches(proof, repositories, receipt, environment) {
-  return repositories.some(repo => repo.baseCommit === proof.baseline.base)
-    && receipt?.base === proof.baseline.base && receipt.checkId === proof.checkId
-    && receipt.procedure === proof.procedure && receipt.failure === proof.observed
-    && receipt.environment === proof.baseline.environment && receipt.environment === environment;
+  return baselineProblem(proof, repositories, {...receipt, candidateEnvironment:environment}) === null;
 }
 
 function testBrief(header, risks, snapshot, plan) {
@@ -78,7 +102,7 @@ function testBrief(header, risks, snapshot, plan) {
     scope === 'phase' ? 'Target this phase and affected interactions.' :
       'Reconcile the whole change. On feature closure run suites sequentially across changed repositories. Keep targeted workflows scoped. Respect project worker limits.',
     'Preserve stable check IDs. For each failed behaviour use CONTINUE and a matching REPAIR line. Change only unlocked tests. Record skipped and flaky outcomes with reasons.',
-    'For a baseline failure cite a JSON evidence file with base, checkId, procedure, failure, environment and candidateEnvironment. Both environments must match.',
+    'For a baseline failure cite a JSON evidence file with base, checkId, procedure, failure, environment and candidateEnvironment. Use the recorded repository baseCommit. The receipt must match the PROOF exactly, including procedure, failure (observed) and both environments.',
     'Use existing test or evidence files. Record evidence outside product files. Include this exact line in your step note:',
     header,
     'Required risk categories (give an excluded case with a reason when irrelevant): ' + risks.join(', '),
@@ -114,9 +138,9 @@ async function checkEvidence(proofs, repositories, fs, run) {
     if (proof.baseline) {
       let receipt;
       try { receipt = JSON.parse(evidence.text); }
-      catch { throw new Error('Expected JSON baseline evidence'); }
-      if (!baselineMatches(proof, repositories, receipt, receipt?.candidateEnvironment))
-        throw new Error('Baseline evidence does not match the recorded base, check, failure, procedure and environment');
+      catch { throw new Error('Baseline evidence for ' + proof.checkId + ': expected valid JSON in PROOF.evidence'); }
+      const problem = baselineProblem(proof, repositories, receipt);
+      if (problem) throw new Error(problem);
     }
   }
   return digests;
