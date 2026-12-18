@@ -29,6 +29,7 @@
 .task-step-detail-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
 .task-step-records-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
 .task-step-records { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.task-quality-panel { max-height: 40vh; overflow-y: auto; }
 .task-step-records:has([aria-expanded="true"]) { flex-basis: 100%; }
 .task-view button.task-step-records-toggle { align-self: flex-start; }
 .task-quality-deferrals ul { margin: 4px 0 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
