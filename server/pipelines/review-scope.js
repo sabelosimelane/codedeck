@@ -8,6 +8,7 @@ import { workflowCapabilities } from '../../shared/workflow-capabilities.mjs';
 const SHA256 = /^[a-f0-9]{64}$/;
 export const REVIEW_CAPABILITIES = Object.freeze(['independent', 'combined']);
 export const REVIEW_SCOPES = Object.freeze(['phase', 'whole_change']);
+// 'last_phase' is no longer selected; it stays valid because runs recorded scope events with it.
 const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable']);
 const PLAN_STATUSES = Object.freeze(['absent', 'unreadable', 'no_phases', 'phased']);
 export const FINDING_SEVERITIES = Object.freeze(['critical', 'high', 'medium', 'low']);
@@ -32,10 +33,14 @@ function requirePlan(plan) {
 }
 
 /**
- * Phase scope while other implementation work remains; whole-change scope when the work could
- * finish the last outstanding phase, for unphased work, and once everything is ticked. A required
- * plan that cannot be read blocks a completion claim. A whole-change review followed by a reopened
- * earlier phase goes back to phase scope.
+ * Phase scope while any task of the plan is unticked, the last phase included; whole-change scope
+ * for unphased work and once everything is ticked. A required plan that cannot be read blocks a
+ * completion claim. A whole-change review followed by a reopened phase goes back to phase scope.
+ *
+ * The last phase is not whole-change scope by itself: a phase of several tasks takes several
+ * rounds, and each would pay for an independent review of the whole change and a closing Test
+ * while tasks are still unbuilt. Closure still needs a whole-change review of the candidate it
+ * closes on (decideClosure routes a closing Test without one back to Review).
  */
 export function selectReviewScope({ plan, previousScope } = {}) {
   requirePlan(plan);
@@ -51,7 +56,6 @@ export function selectReviewScope({ plan, previousScope } = {}) {
   const open = plan.phases.filter(phase => phase.done < phase.total);
   const label = phase => ({ number: phase.number, title: phase.title });
   if (open.length === 0) return whole('all_ticked');
-  if (open.length === 1) return whole('last_phase', label(open[0]), 1);
   return { scope: 'phase', reason: previousScope === 'whole_change' ? 'reopened' : 'phases_remaining', completionBlocked: false, phase: label(open[0]), openPhases: open.length };
 }
 

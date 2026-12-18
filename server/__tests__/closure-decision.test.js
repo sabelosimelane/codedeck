@@ -34,7 +34,8 @@ describe('closing evidence',()=>{
   });
   it.each([
     ['partial',review.slice(0,2)],['unordered',[review[1],review[0],review[2]]],
-    ['reopened',[...review,review[0]]],['reused',[event('scope',{...review[0].body,independent:false},'server'),...review.slice(1)]],
+    ['reopened',[...review,review[0]]],
+    ['phase scope only',[event('scope',{...stage,scope:'phase',independent:false,completionBlocked:false,context:'fresh'},'server'),...review.slice(1)]],['reused',[event('scope',{...review[0].body,independent:false},'server'),...review.slice(1)]],
     ['mismatched attempt',[...review.slice(0,2),event('reconciliation',{...stage,attempt:2})]],
     ['stale review',[review[0],event('initial_review',{...stage,candidateDigest:stale,findings:[]}),review[2]]],
   ])('requires a fresh whole-change review (%s)',(_,events)=>{

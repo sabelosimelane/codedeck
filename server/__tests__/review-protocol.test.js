@@ -85,9 +85,17 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
     expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'phase', independent: false, openPhases: 2 });
   });
 
-  it('becomes whole-change scope in time: the round that can finish the last phase gets the independent brief', async () => {
+  it('keeps phase scope and sends no independent brief while the last phase still has an unticked task', async () => {
     const { protocol, qualityStore, run } = setup();
-    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n## Phase 3: Export\n- [ ] csv\n');
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n## Phase 3: Export\n- [x] csv\n- [ ] json\n');
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
+    expect(prepared).toMatchObject({ scope: { scope: 'phase', reason: 'phases_remaining', openPhases: 1 }, independent: false, candidateDigest: null });
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'phase', independent: false, openPhases: 1, phase: { number: 3 } });
+  });
+
+  it('becomes whole-change scope once every task is ticked: that round gets the independent brief', async () => {
+    const { protocol, qualityStore, run } = setup();
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n## Phase 3: Export\n- [x] csv\n');
     const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' });
     expect(prepared.independent).toBe(true);
     expect(prepared.candidateDigest).toMatch(/^[a-f0-9]{64}$/);
@@ -95,7 +103,7 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
     const order = ['whole change', 'AC-1', 'dep-consumer', baseCommit, `INITIAL 1 ${prepared.candidateDigest}`].map(text => prepared.brief.indexOf(text));
     expect(order.every(i => i >= 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'whole_change', reason: 'last_phase', independent: true, context: 'fresh', candidateDigest: prepared.candidateDigest });
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'whole_change', reason: 'all_ticked', independent: true, context: 'fresh', candidateDigest: prepared.candidateDigest });
   });
 
   it('previews both review stages without recording judgements or disclosing prior notes',async()=>{
@@ -177,7 +185,7 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
 
   it('a late reopen after a whole-change review goes back to phase scope', async () => {
     const { protocol, run } = setup();
-    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n');
     expect((await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh' })).scope.scope).toBe('whole_change');
     await write('docs/todo.md', '## Phase 1: Store\n- [ ] save\n## Phase 2: Show\n- [ ] list\n');
     expect((await protocol.prepare({ run, stepIndex: 1, attempt: 2, context: 'fresh' })).scope).toMatchObject({ scope: 'phase', reason: 'reopened' });

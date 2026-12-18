@@ -274,8 +274,8 @@ it('only lists outstanding checks after independent capture, preserving failures
   expect(correction).toContain('COMPLETE');
 });
 
-it.each([1,2])('lists unresolved findings and failed checks with %i open phases, deferring unrelated passes only at phase scope',async open=>{
-  const plan={status:'phased',required:true,phases:[{number:1,title:'Save',done:0,total:1},{number:2,title:'Show',done:2-open,total:1}]};
+it.each([0,1,2])('lists unresolved findings and failed checks with %i open phases, deferring unrelated passes while a phase is open',async open=>{
+  const plan={status:'phased',required:true,phases:[{number:1,title:'Save',done:open===0?1:0,total:1},{number:2,title:'Show',done:open===2?0:1,total:1}]};
   const {test,events,manifest}=await fixture({plan});
   historicCheck(events,manifest,{checkId:dst,risk:'combination',outcome:'fail',disposition:'repair'});
   historicCheck(events,manifest,{checkId:'old-green'},'a'.repeat(64));
@@ -283,5 +283,6 @@ it.each([1,2])('lists unresolved findings and failed checks with %i open phases,
   const {correction}=await test.capture(1);
   expect(correction).toContain('unverified-finding');
   expect(correction).toContain(dst+' [combination]');
-  expect(correction.includes('old-green')).toBe(open===1);
+  expect(correction.includes('old-green')).toBe(open===0);
+  expect(correction.includes('Later phases remain')).toBe(open>0);
 });

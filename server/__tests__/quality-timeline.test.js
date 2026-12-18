@@ -30,7 +30,7 @@ function review(candidateDigest, done) {
     title,
     number: i + 1,
     total: 1,
-    done: i === 0 ? done : 0,
+    done,
   }));
   const scope = selectReviewScope({ plan: { status: 'phased', required: true, phases } });
   const step = { stepIndex: 1, attempt: 1, candidateDigest };

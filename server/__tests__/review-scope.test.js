@@ -42,12 +42,17 @@ describe('selectReviewScope (Spec §5.1)', () => {
     expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([1, 2], [0, 3], [0, 1]) } }))
       .toEqual({ scope: 'phase', reason: 'phases_remaining', completionBlocked: false, phase: { number: 1, title: 'P1' }, openPhases: 3 });
   });
-  it('uses whole-change scope when the current work could finish the last outstanding phase', () => {
+  it('keeps phase scope while the last outstanding phase still has unticked tasks', () => {
     expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([2, 2], [1, 3]) } }))
-      .toEqual({ scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: { number: 2, title: 'P2' }, openPhases: 1 });
+      .toEqual({ scope: 'phase', reason: 'phases_remaining', completionBlocked: false, phase: { number: 2, title: 'P2' }, openPhases: 1 });
   });
-  it('counts open phases rather than position: a ticked later phase does not keep phase scope', () => {
-    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([0, 2], [3, 3]) } }).scope).toBe('whole_change');
+  it('keeps phase scope for one open phase whatever its position', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([0, 2], [3, 3]) } }))
+      .toMatchObject({ scope: 'phase', reason: 'phases_remaining', phase: { number: 1, title: 'P1' }, openPhases: 1 });
+  });
+  it('goes back to phase scope when the last phase is reopened after a whole-change review', () => {
+    expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([2, 2], [2, 3]) }, previousScope: 'whole_change' }))
+      .toMatchObject({ scope: 'phase', reason: 'reopened', phase: { number: 2, title: 'P2' }, openPhases: 1 });
   });
   it('uses whole-change scope once every task is ticked', () => {
     expect(selectReviewScope({ plan: { status: 'phased', required: false, phases: phases([2, 2], [1, 1]) } }))

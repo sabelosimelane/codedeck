@@ -29,7 +29,7 @@ beforeEach(() => {
   dir = mkdtempSync(path.join(tmpdir(), 'a03-engine-'));
   execFileSync('git', ['-C', dir, 'init', '-b', 'main'], { env: gitEnv });
   mkdirSync(path.join(dir, 'docs'));
-  writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+  writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n');
   writeFileSync(path.join(dir, 'app.js'), 'export const a = 1;\n');
   execFileSync('git', ['-C', dir, 'add', '.'], { env: gitEnv });
   execFileSync('git', ['-C', dir, 'commit', '-m', 'init'], { env: gitEnv });
@@ -153,7 +153,7 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
     const { request, options } = ctx.started();
     const scope = ctx.runStore.quality.readRunHistory(run.id).events.find(e => e.kind === 'scope');
-    expect(scope.body).toMatchObject({ scope: 'whole_change', reason: 'last_phase', independent: true, context: 'fresh' });
+    expect(scope.body).toMatchObject({ scope: 'whole_change', reason: 'all_ticked', independent: true, context: 'fresh' });
     const digest = scope.body.candidateDigest;
     // The brief comes first, the step's own instructions after it.
     expect(request.command.indexOf(`INITIAL 1 ${digest}`)).toBeGreaterThanOrEqual(0);
