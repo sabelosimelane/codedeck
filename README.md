@@ -371,6 +371,8 @@ and sends the prompt, with nothing to clear. If the agent started again still ta
 nothing, the run fails and says so, instead of showing a step as running that nothing
 works on.
 
+A machine that sleeps (a closed lid) in the middle of a step does not count as the agent going quiet: the final-signal idle time starts again when the machine wakes, so the step carries on and is not failed.
+
 The agent-ready, reset-settle, final-signal idle, lost-prompt and stall-warning times described here are defaults. Owners can change them under Settings → Workflows → Defaults → Advanced.
 
 The launch command itself is checked the same way. When the shell in a step's terminal
