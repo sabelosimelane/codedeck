@@ -293,6 +293,8 @@ export function parseRun(run, index = 0) {
   for (const action of ['stop', 'resume', 'continue', 'cleanup', 'answer', 'approve', 'sendBack']) guard(typeof run.actions[action] === 'boolean', `actions.${action}`);
   const inputRequest = parseInputRequest(run, index);
   // Only a request the agent signalled can be answered from here.
+  // A backend older than this client does not send it; the phone reads such a backend too.
+  guard(run.actions.finish === undefined || typeof run.actions.finish === 'boolean', 'actions.finish');
   guard(run.actions.answer === (run.status === 'needs_input' && inputRequest !== null), 'actions.answer');
   guard(run.actions.approve === (run.status === 'awaiting_approval'), 'actions.approve');
   guard(run.actions.sendBack === (run.status === 'awaiting_approval'), 'actions.sendBack');

@@ -55,6 +55,44 @@ describe('applyEvent — single-step run (Spec §5)', () => {
       expect(() => applyEvent(running, { type: 'stop', reason, ownerChecks: ['req-1'], at: AT })).toThrow(/ownerChecks/);
     }
   });
+  describe('finishing with open items', () => {
+    const closing = { closureCapability: 'delivery-v1', steps: [{ repeat: { mode: 'once' } }, { testCapability: 'test-v1', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } }] };
+    const paused = (overrides = {}, last = {}) => run({ status: 'limit_paused', worktreeState: 'present', currentStepIndex: 1, definition: closing,
+      steps: [step({ status: 'complete', attempt: 1 }), step({ status: 'limit_reached', attempt: 2, sessionId: 'terminal-1', startedAt: AT, finishedAt: AT, ...last })], ...overrides });
+    const stoppedAt = last => paused({ status: 'stopped', stopReason: 'no_progress', finishedAt: AT }, { status: 'stopped', ...last });
+
+    it('is offered only on a delivery run paused at its closing verification step', () => {
+      expect(computeActions(paused()).finish).toBe(true);
+      expect(computeActions(stoppedAt({})).finish).toBe(true);
+      expect(computeActions(stoppedAt({ ownerChecks: ['req-1'] })).finish).toBe(true);
+      expect(computeActions(paused({ status: 'stopped', stopReason: 'user', finishedAt: AT }, { status: 'stopped' })).finish).toBe(true);
+      expect(computeActions(paused({ status: 'stopped', stopReason: 'terminal', finishedAt: AT }, { status: 'stopped' })).finish).toBe(false);
+      expect(computeActions(paused({ status: 'running' }, { status: 'running' })).finish).toBe(false);
+      expect(computeActions(paused({ definition: { ...closing, closureCapability: undefined } })).finish).toBe(false);
+      expect(computeActions(paused({ purpose: 'eval' })).finish).toBe(false);
+      expect(computeActions(paused({ currentStepIndex: 0, steps: [step({ status: 'limit_reached', attempt: 1 }), step()] })).finish).toBe(false);
+      expect(computeActions(run()).finish).toBe(false);
+    });
+    it('completes the run with the step marked as ended at its limit', () => {
+      for (const state of [paused(), stoppedAt({ ownerChecks: ['req-1'] })]) {
+        const done = applyEvent(state, { type: 'finish_open', at: AT });
+        expect(done).toMatchObject({ status: 'complete', stopReason: null, error: null, finishedAt: AT, currentStepIndex: 1 });
+        expect(done.steps[1]).toMatchObject({ status: 'limit_accepted', attempt: 2 });
+        expect(Object.hasOwn(done.steps[1], 'ownerChecks')).toBe(false);
+      }
+    });
+    it('is not offered while a step follows the closing one, which would still be refused its entry', () => {
+      const withCommit = paused({ definition: { ...closing, steps: [...closing.steps, { repeat: { mode: 'once' } }] } });
+      withCommit.steps.push(step());
+      expect(computeActions(withCommit).finish).toBe(false);
+      expect(() => applyEvent(withCommit, { type: 'finish_open', at: AT })).toThrow(/illegal transition/);
+    });
+    it('is refused anywhere else', () => {
+      expect(() => applyEvent(paused({ status: 'running' }, { status: 'running' }), { type: 'finish_open', at: AT })).toThrow(/illegal transition/);
+      expect(() => applyEvent(paused({ status: 'stopped', stopReason: 'terminal', finishedAt: AT }, { status: 'stopped' }), { type: 'finish_open', at: AT })).toThrow(/illegal transition/);
+      expect(() => applyEvent(paused({ purpose: 'eval' }), { type: 'finish_open', at: AT })).toThrow(/illegal transition/);
+    });
+  });
   it('closes a step paused for owner checks without another pass once they are settled', () => {
     const paused = run({ status: 'stopped', stopReason: 'no_progress', worktreeState: 'present', finishedAt: AT,
       steps: [step({ status: 'stopped', attempt: 2, sessionId: 'terminal-1', startedAt: AT, finishedAt: AT, ownerChecks: ['req-1'] })] });

@@ -437,6 +437,38 @@ function applyAgentRestarted(run, event) {
   return run;
 }
 
+/**
+ * Whether the owner may finish the run with its open items: a delivery run halted at its
+ * closing verification step, at a limit, because no further round made progress, or by the
+ * owner's own Stop. Only where that step is the last: a step after it (Commit) is refused its
+ * entry while the closing decision is blocked. No agent and no automatic path can take this exit.
+ */
+function finishOpenAllowed(run) {
+  if (run.purpose === 'eval' || run.definition?.closureCapability !== 'delivery-v1') return false;
+  if (!run.definition.steps?.[run.currentStepIndex]?.testCapability) return false;
+  if (run.currentStepIndex !== run.steps.length - 1) return false;
+  const step = run.steps?.[run.currentStepIndex];
+  if (!step) return false;
+  if (run.status === 'limit_paused') return step.status === 'limit_reached';
+  return run.status === 'stopped' && ['no_progress', 'user'].includes(run.stopReason) && ['stopped', 'limit_reached'].includes(step.status);
+}
+
+/**
+ * The owner finished the run with items still open: the closing step ends as it stood, marked
+ * as ended at its limit so the run never reads as verified, and the run completes.
+ */
+function applyFinishOpen(run, event) {
+  if (!finishOpenAllowed(run)) illegal(run.status, event.type);
+  const step = currentStep(run);
+  delete step.ownerChecks;
+  step.status = 'limit_accepted';
+  run.status = 'complete';
+  run.finishedAt = event.at ?? run.finishedAt ?? null;
+  run.stopReason = null;
+  run.error = null;
+  return run;
+}
+
 function applyResume(run, event) {
   if (!RESUMABLE.has(run.status)) illegal(run.status, event.type);
   if (!RESUME_WORKTREE.has(run.worktreeState)) illegal(`worktree:${run.worktreeState}`, event.type);
@@ -516,6 +548,7 @@ const HANDLERS = {
   continue: applyContinue,
   resume: applyResume,
   owner_checks_settled: applyOwnerChecksSettled,
+  finish_open: applyFinishOpen,
   agent_restarted: applyAgentRestarted,
   agent_switched: applyAgentSwitched,
   quota_takeover: applyQuotaTakeover,
@@ -549,6 +582,7 @@ export function computeActions(run) {
     stop: STOPPABLE.has(status),
     resume: RESUMABLE.has(status) && (RESUME_WORKTREE.has(worktree) || (run.reclaimableTaskWorktree === true && worktree === 'released')),
     continue: status === 'limit_paused',
+    finish: finishOpenAllowed(run),
     cleanup: CLEANUP_STATUS.has(status) && CLEANUP_WORKTREE.has(worktree),
     // Only a request the agent signalled can be answered by typing into its terminal.
     answer: status === 'needs_input' && run.inputRequest !== null,

@@ -207,10 +207,12 @@ function RunTeam({ team }) {
   );
 }
 
+const FINISH_OPEN_CONFIRMATION = 'Finish this run with its open items?\n\nThe run completes as it stands and is shown as ended at its limit, not verified. The open checks and findings stay listed in the run quality panel. No agent gets another pass.';
+
 export default function TaskView({
   title, tooltip, run, openSessionIds, inTask = false, repository = null, children,
   onActivateStep, onOpenTerminal,
-  onStop, onResume, onContinue, onCleanup, onAnswer,
+  onStop, onFinish, onResume, onContinue, onCleanup, onAnswer,
   onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers = async () => ({ answers: [] }), onApprove, onSendBack, onChangeAgent,
 }) {
   if (!run || typeof run !== 'object') throw new Error('task view: run is required');
@@ -302,6 +304,10 @@ export default function TaskView({
             {run.actions?.continue && !pause && <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>Continue</button>}
             {/* Always in view until the run is complete, so it can be found; the backend only takes it from a run that is not working. */}
             {run.status !== 'complete' && <ChangeRunTeam run={run} disabledReason={run.actions?.resume ? null : 'Stop the run to change its team. Steps already done keep their agents.'} />}
+            {run.actions?.finish === true && typeof onFinish === 'function' && (
+              <button type="button" title="Completes the run as it stands. It is shown as ended at its limit, not verified, and the open items stay listed in the run quality panel."
+                onClick={() => { if (window.confirm(FINISH_OPEN_CONFIRMATION)) onFinish(run.id); }}>Finish with open items</button>
+            )}
             {run.actions?.resume && <button type="button" onClick={() => { if (window.confirm(resumeConfirmation(run, current))) onResume(run.id); }} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>}
             {run.actions?.cleanup && (
               <button type="button" onClick={() => { if (window.confirm(cleanupConfirmation(run))) onCleanup(run.id); }} className={status.primaryAction === 'cleanup' ? 'pipeline-run-primary' : undefined}

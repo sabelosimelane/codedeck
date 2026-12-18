@@ -356,6 +356,7 @@ export default function TerminalArea({
   onSessionsAdopted = () => {},
   pipelineRuns = [],
   onStopPipelineRun = () => {},
+  onFinishPipelineRun,
   onResumePipelineRun = () => {},
   onContinuePipelineRun = () => {},
   onCleanupPipelineRun = () => {},
@@ -1462,7 +1463,7 @@ export default function TerminalArea({
       <TaskFrame run={visibleRun} group={groups.find(group => group.key === visibleGroup)}
         openSessionIds={new Set(tabs.flatMap(tab => tab.panes.map(pane => pane.sessionId)))}
         onActivateStep={activatePipelineSession} onOpenTerminal={addTab}
-        onStop={onStopPipelineRun} onResume={onResumePipelineRun} onContinue={onContinuePipelineRun}
+        onStop={onStopPipelineRun} onFinish={onFinishPipelineRun} onResume={onResumePipelineRun} onContinue={onContinuePipelineRun}
         // Close run: the backend closes the terminals the run used. A run that could not be closed answers null, and its tabs stay.
         onCleanup={async runId => { const closed = await onCleanupPipelineRun(runId); if (closed) removeClosedSessions(closed.terminalsClosed); }}
         onAnswer={onAnswerPipelineRun} onLoadNotes={onLoadPipelineRunNotes} onLoadDecisions={onLoadPipelineRunDecisions}

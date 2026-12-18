@@ -15,6 +15,7 @@ import {
   resumeRun as apiResumeRun,
   startRun as apiStartRun,
   stopRun as apiStopRun,
+  finishRun as apiFinishRun,
 } from '../utils/pipelinesApi';
 import { parseAnswerPage, parseDecisionPage, parseNotePage, parseReviewPage, parseInputRequest, parseRunAutonomy } from '../utils/pipelineRunRecords';
 import { describeBlockedCleanup } from '../utils/pipelineWorktreeCleanup';
@@ -232,6 +233,10 @@ export function usePipelineRuns({ projectName, showToast }) {
     (runId) => runAction((run) => `${run.workflowName || 'Workflow'} stopped`, apiStopRun, runId),
     [runAction],
   );
+  const finishRun = useCallback(
+    (runId) => runAction((run) => `${run.workflowName || 'Workflow'} finished with open items`, apiFinishRun, runId),
+    [runAction],
+  );
   const resumeRun = useCallback(
     (runId) => runAction((run) => `${run.workflowName || 'Workflow'} resumed`, apiResumeRun, runId),
     [runAction],
@@ -362,6 +367,7 @@ export function usePipelineRuns({ projectName, showToast }) {
     refresh,
     startRun,
     stopRun,
+    finishRun,
     resumeRun,
     continueRun,
     answerRun,

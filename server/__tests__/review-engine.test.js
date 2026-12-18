@@ -971,6 +971,23 @@ describe('Phase 4 through the engine', () => {
       expect(Object.hasOwn(ctx.runStore.get(run.id).steps[1],'ownerChecks')).toBe(false);
       expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body).toMatchObject({status:'deferred',deferrals:['AC-2']});
     },15000);
+    it('lets the owner finish with the checks still open, never as a verified run',async()=>{
+      const {ctx,run,request}=await paused();
+      expect(computeActions(ctx.runStore.get(run.id)).finish).toBe(true);
+      const finished=await ctx.engine.finish(run.id);
+      expect(finished).toMatchObject({status:'complete',stopReason:null,error:null});
+      expect(finished.steps[1]).toMatchObject({status:'limit_accepted',attempt:1});
+      expect(Object.hasOwn(finished.steps[1],'ownerChecks')).toBe(false);
+      expect(ctx.started().request).toBe(request);
+      expect(audits(ctx,run,'finish_open')).toBe(1);
+      expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body.status).toBe('blocked');
+      await expect(ctx.engine.finish(run.id)).rejects.toMatchObject({code:'ACTION_REFUSED'});
+    },15000);
+    it('refuses to finish a run that is still working',async()=>{
+      const {ctx,run}=await launch(false,{delivery:true,requirements});
+      await expect(ctx.engine.finish(run.id)).rejects.toMatchObject({code:'ACTION_REFUSED'});
+      expect(ctx.runStore.get(run.id).status).toBe('running');
+    },15000);
     it('gives the tester its closing pass on Resume when the pause followed a request for another round',async()=>{
       const {ctx,run,request}=await paused('CONTINUE');
       defer(ctx,run);

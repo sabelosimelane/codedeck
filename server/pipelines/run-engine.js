@@ -2406,6 +2406,26 @@ export function createRunEngine({
     },
 
     /**
+     * The owner finishes a run paused at its closing verification step with items still open.
+     * Nothing is verified by this: the step is marked as ended at its limit and the closing
+     * decision on record stays as it was, so the open items remain listed.
+     */
+    async finish(runId) {
+      loadActionRun(runId, 'finish');
+      return enqueue(runId, async () => {
+        loadActionRun(runId, 'finish');
+        const handle = getHandle(runId);
+        handle.stopped = false;
+        handle.stopRequested = false;
+        handle.lastTasksDone = null;
+        handle.untrackedLoopStarted = false;
+        handle.roundsWithoutProgress = 0;
+        persistTransition(runId, { type: 'finish_open', reason: 'The owner finished the run with items still open', at: now() });
+        return finishComplete(runId);
+      });
+    },
+
+    /**
      * Type the owner's answer into the terminal of an agent that signalled NEEDS_INPUT.
      * Never enqueued behind runStep, which is awaiting that same loop.
      */

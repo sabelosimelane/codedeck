@@ -150,6 +150,7 @@ function AppContent() {
     locallyStartedRunIds,
     startRun,
     stopRun,
+    finishRun,
     resumeRun,
     continueRun,
     answerRun,
@@ -647,6 +648,7 @@ function AppContent() {
             }}
             pipelineRuns={pipelineRuns}
             onStopPipelineRun={stopRun}
+            onFinishPipelineRun={finishRun}
             onResumePipelineRun={resumeRun}
             onContinuePipelineRun={continueRun}
             onCleanupPipelineRun={cleanupRun}

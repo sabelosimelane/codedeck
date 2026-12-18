@@ -704,6 +704,13 @@ export function validateRunAnswerBody(body) {
   return errors;
 }
 
+/** Body of POST /runs/:id/finish: nothing. The owner's click is the whole decision. */
+export function validateRunFinishBody(body) {
+  const errors = [];
+  rejectUnknown(errors, body === undefined ? {} : body, []);
+  return errors;
+}
+
 export function validateRunApproveBody(body) {
   const errors = [];
   rejectUnknown(errors, body === undefined ? {} : body, []);

@@ -1,3 +1,4 @@
+import { applyEvent, computeActions } from '../pipelines/run-machine.js';
 import { buildTemplateDraft } from '../../shared/workflow-templates.mjs';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -177,6 +178,17 @@ async function setup(overrides = {}) {
             : step
         )),
       });
+    }),
+    finish: vi.fn(async (runId) => {
+      const run = runStore.get(runId);
+      if (!run) throw new Error(`pipeline run ${runId}: not found`);
+      if (!computeActions(run).finish) {
+        const err = new Error(`Action finish is not allowed in status ${run.status}`);
+        err.code = 'ACTION_REFUSED';
+        throw err;
+      }
+      const next = applyEvent(run, { type: 'finish_open', at: new Date().toISOString() });
+      return runStore.update(runId, { status: next.status, stopReason: next.stopReason, error: next.error, currentStepIndex: next.currentStepIndex, finishedAt: next.finishedAt, steps: next.steps });
     }),
     continue: vi.fn(async (runId, grant) => {
       const run = runStore.get(runId);
@@ -2082,6 +2094,68 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     expect(refused.status).toBe(409);
   });
 
+  describe('POST /runs/:id/finish', () => {
+    async function pausedAtClosing(ctx, overrides = {}) {
+      const seeded = await seedRun(ctx);
+      const run = ctx.runStore.get(seeded.id);
+      const steps = run.definition.steps.map((step, index) => index === 1
+        ? { ...step, role: 'Tester', testCapability: 'test-v1' } : step);
+      ctx.runStore.update(seeded.id, { definition: { ...run.definition, closureCapability: 'delivery-v1', steps },
+        status: 'limit_paused', worktreeState: 'present', currentStepIndex: 1,
+        steps: [
+          { status: 'complete', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0 },
+          { status: 'limit_reached', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0 },
+        ], ...overrides });
+      return seeded;
+    }
+    it('finishes a run paused at its closing verification step and refuses a second request', async () => {
+      const ctx = await setup();
+      const { id, view } = await pausedAtClosing(ctx);
+      expect((await view()).body.actions.finish).toBe(true);
+      const done = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      expect(done.status).toBe(200);
+      expect(done.body).toMatchObject({ id, status: 'complete', actions: { finish: false } });
+      expect(done.body.steps[1].status).toBe('limit_accepted');
+      const again = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      expect(again.status).toBe(409);
+      expect(again.body).toMatchObject({ status: 409, traceId: expect.any(String), path: expect.stringContaining('/finish') });
+      expect(ctx.engine.finish).toHaveBeenCalledTimes(2);
+    });
+    it('refuses a run that is not paused there, and an unknown run', async () => {
+      const ctx = await setup();
+      const { id, view } = await seedRun(ctx);
+      expect((await view()).body.actions.finish).toBe(false);
+      expect((await request(ctx.app).post(`${base}/runs/${id}/finish`)).status).toBe(409);
+      const missing = await request(ctx.app).post(`${base}/runs/00000000-0000-4000-8000-00000000dead/finish`);
+      expect(missing.status).toBe(404);
+      expect(missing.body.traceId).toEqual(expect.any(String));
+    });
+    it.each([
+      ['an unknown field', { force: true }],
+      ['a script string', { note: '<script>alert(1)</script>' }],
+      ['a null field', { stepIndex: null }],
+      ['an oversized field', { note: 'x'.repeat(5000) }],
+    ])('rejects a body with %s and changes nothing', async (_, body) => {
+      const ctx = await setup();
+      const { id } = await pausedAtClosing(ctx);
+      const response = await request(ctx.app).post(`${base}/runs/${id}/finish`).send(body);
+      expect(response.status).toBe(400);
+      expect(response.body.errors).toEqual([expect.objectContaining({ field: Object.keys(body)[0] })]);
+      expect(JSON.stringify(response.body)).not.toContain('<script>');
+      expect(ctx.engine.finish).not.toHaveBeenCalled();
+      expect(ctx.runStore.get(id).status).toBe('limit_paused');
+    });
+    it('rejects malformed JSON with a problem body and accepts an empty object', async () => {
+      const ctx = await setup();
+      const { id } = await pausedAtClosing(ctx);
+      const broken = await request(ctx.app).post(`${base}/runs/${id}/finish`).set('Content-Type', 'application/json').send('{"force":');
+      expect(broken.status).toBe(400);
+      expect(ctx.runStore.get(id).status).toBe('limit_paused');
+      const ok = await request(ctx.app).post(`${base}/runs/${id}/finish`).send({});
+      expect(ok.status).toBe(200);
+    });
+  });
+
   it('Resume continues an interrupted run and 409s when the worktree is missing', async () => {
     const ctx = await setup();
     const { id } = await seedRun(ctx, {
@@ -2603,7 +2677,7 @@ describe('pipelines API — worktrees', () => {
       path: FEATURE_WT.path, branch: 'feature/x', baseCommit: HEAD_B, state: 'external', detail: null,
     });
     expect(started.body.steps.map(item => [item.kind, item.name])).toEqual([['node', 'Develop']]);
-    expect(started.body.actions).toEqual({ stop: true, resume: false, continue: false, cleanup: false, answer: false, approve: false, sendBack: false });
+    expect(started.body.actions).toEqual({ stop: true, resume: false, continue: false, finish: false, cleanup: false, answer: false, approve: false, sendBack: false });
     const stored = ctx.runStore.get(started.body.id);
     expect(stored.definition.steps.map(item => item.kind)).toEqual(['node']);
     expect(stored.worktreeState).toBe('external');

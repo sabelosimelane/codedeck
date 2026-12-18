@@ -459,6 +459,11 @@ export function stopRun(runId, options) {
   return postAction(runId, 'stop', options);
 }
 
+/** The owner finishes a run paused at its closing verification step with items still open. */
+export function finishRun(runId, options) {
+  return postAction(runId, 'finish', options);
+}
+
 export function resumeRun(runId, options) {
   return postAction(runId, 'resume', options);
 }

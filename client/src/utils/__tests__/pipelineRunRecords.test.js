@@ -50,6 +50,12 @@ it('accepts the checks a stopped step waits on the owner for and rejects a malfo
     expect(() => parseRun(withChecks(bad))).toThrow('ownerChecks');
   }
 });
+it('accepts a finish action from a backend that sends it and rejects one that is not true or false', () => {
+  const run = validRun();
+  expect(parseRun(run).actions.finish).toBeUndefined();
+  expect(parseRun({ ...run, actions: { ...run.actions, finish: false } }).actions.finish).toBe(false);
+  for (const bad of ['yes', 1, null]) expect(() => parseRun({ ...run, actions: { ...run.actions, finish: bad } })).toThrow('actions.finish');
+});
 it('validates approval request and action fields', () => {
   const run = validRun();
   run.status = 'awaiting_approval';

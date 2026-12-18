@@ -31,6 +31,7 @@ import {
   validateRunStartBody,
   validateRunAnswerBody,
   validateRunApproveBody,
+  validateRunFinishBody,
   validateRunContinueBody,
   validateRunSendBackBody,
   validateRunInputField,
@@ -2491,6 +2492,15 @@ export function createPipelinesRouter(deps) {
         ...(req.body.extraRounds === undefined ? {} : { extraRounds: req.body.extraRounds }),
         ...(req.body.phaseGranted === undefined ? {} : { phaseGranted: req.body.phaseGranted }) };
     await runOwnerAction(req, res, 'continue', grant);
+  }));
+
+  // The owner finishes a run paused at its closing verification step with items still open.
+  // Not offered to the assistant or any agent: it is not among the run actions they can propose.
+  router.post(`${BASE}/runs/:id/finish`, route(async (req, res) => {
+    loadRun(req.params.id);
+    const errors = validateRunFinishBody(req.body);
+    if (errors.length > 0) throw fieldErrors(errors);
+    await runOwnerAction(req, res, 'finish');
   }));
 
   router.post(`${BASE}/runs/:id/answer`, route(async (req, res) => {

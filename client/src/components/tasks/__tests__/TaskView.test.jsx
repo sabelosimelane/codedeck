@@ -333,6 +333,27 @@ describe('TaskView', () => {
     expect(screen.getByText(/This loop ran 2 rounds without finishing/)).toBeTruthy();
   });
 
+  it('offers Finish with open items only when the run allows it, and asks before finishing', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const stopped = extra => run({ status: 'stopped', stopReason: 'no_progress', progress: null,
+      actions: { ...run().actions, stop: false, resume: true, cleanup: true, ...extra },
+      steps: run().steps.map(item => (item.index === 1 ? { ...item, status: 'stopped' } : item)) });
+    const onFinish = vi.fn();
+    view({ run: stopped({ finish: true }), onFinish });
+    const button = screen.getByRole('button', { name: 'Finish with open items' });
+    fireEvent.click(button);
+    expect(onFinish).not.toHaveBeenCalled();
+    expect(confirm.mock.calls[0][0]).toContain('not verified');
+    fireEvent.click(button);
+    expect(onFinish).toHaveBeenCalledWith('run-1');
+    cleanup();
+    view({ run: stopped({ finish: false }), onFinish });
+    expect(screen.queryByRole('button', { name: 'Finish with open items' })).toBeNull();
+    cleanup();
+    view({ run: stopped({}), onFinish });
+    expect(screen.queryByRole('button', { name: 'Finish with open items' })).toBeNull();
+  });
+
   it('warns in the header when a step is paused on a terminal dialog rather than a workflow question', () => {
     view({ run: run({ status: 'needs_input', inputRequest: null,
       steps: run().steps.map(item => (item.index === 1 ? { ...item, status: 'needs_input' } : item)) }) });
