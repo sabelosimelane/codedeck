@@ -168,6 +168,23 @@ function applyApprove(run, event) {
   return applyStepComplete(run, event, true);
 }
 
+/**
+ * The closing verification step was paused at its limit, and the engine has since found
+ * nothing left that blocks its exit (the owner deferred what was open, on the same files).
+ * The step completes exactly as it would have on its COMPLETE signal: no round is spent.
+ */
+function applyLimitCleared(run, event) {
+  if (run.status !== 'limit_paused') illegal(run.status, event.type);
+  const step = currentStep(run);
+  if (step.status !== 'limit_reached') illegal(`step:${step.status}`, event.type);
+  if (step.limit !== 'overall') throw new Error('limit_cleared event: only an overall limit can be cleared');
+  checkGrant(run, event);
+  run.status = 'running';
+  step.status = 'running';
+  // The step ended its work when it reached its limit.
+  return applyStepComplete(run, event, true);
+}
+
 function applySendBack(run, event) {
   if (run.status !== 'awaiting_approval') illegal(run.status, event.type);
   const switched = applyQueuedAgent(run, run.currentStepIndex);
@@ -459,6 +476,7 @@ const HANDLERS = {
   send_back: applySendBack,
   loop_back: applyLoopBack,
   limit_reached: applyLimitReached,
+  limit_cleared: applyLimitCleared,
   error: applyError,
   stop: applyStop,
   continue: applyContinue,

@@ -217,7 +217,7 @@ const auditBuckets = {
   input_received: 'Unclassified', work_observed: 'Work observed', disposition_requested: 'Handoff',
   signal_accepted: 'Handoff', needs_input: 'Owner wait', approval_requested: 'Owner wait',
   step_complete: null, loop_back: null, approved: null, approve: null, stop: null, error: null, interrupted: null,
-  limit_reached: 'Owner wait', continue: null, send_back: null,
+  limit_reached: 'Owner wait', continue: null, limit_cleared: null, send_back: null,
 };
 export function describeAuditIntervals(events) {
   const attempts = new Map();

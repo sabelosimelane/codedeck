@@ -952,3 +952,31 @@ describe('applyEvent — phase budgets of a loop with rounds per phase', () => {
     expect(next.steps[1]).toMatchObject({ status: 'launching', roundsCompleted: 7, extraRounds: 0, phaseBudget: budget({ granted: 3 }), limit: null });
   });
 });
+
+describe('limit_cleared: a closing step whose exit nothing blocks any more', () => {
+  const loop = { definition: { steps: [{ name: 'Develop', repeat: { mode: 'once' } }, { name: 'Test', repeat: { mode: 'loop_back', toStepIndex: 0, max: 1 } }] } };
+  const done = step({ status: 'complete', attempt: 1, iteration: 1, startedAt: AT, finishedAt: AT });
+  const paused = (limit, extra = {}) => run({ ...loop, status: 'limit_paused', worktreeState: 'present', currentStepIndex: 1, ...extra,
+    steps: [done, step({ status: 'limit_reached', sessionId: 'terminal-2', attempt: 1, iteration: 1, roundsCompleted: 0, extraRounds: 0, limit, startedAt: AT, finishedAt: AT, elapsedMs: 5000 })] });
+
+  it('completes the last step and the run, spending no round and no further worked time', () => {
+    const next = applyEvent(paused('overall'), { type: 'limit_cleared', at: '2026-11-13T13:00:00.000Z' });
+    expect(next).toMatchObject({ status: 'complete', currentStepIndex: 1, finishedAt: '2026-11-13T13:00:00.000Z', error: null });
+    expect(next.steps[1]).toMatchObject({ status: 'complete', attempt: 1, roundsCompleted: 0, extraRounds: 0, elapsedMs: 5000 });
+  });
+
+  it('moves on to the next step when the closing step is not the last', () => {
+    const state = paused('overall');
+    state.definition.steps.push({ name: 'Commit', repeat: { mode: 'once' } });
+    state.steps.push(step());
+    const next = applyEvent(state, { type: 'limit_cleared', at: AT });
+    expect(next).toMatchObject({ status: 'running', currentStepIndex: 2 });
+    expect(next.steps[1].status).toBe('complete');
+  });
+
+  it('is refused at a phase limit, outside a limit pause, and for a grant that names another pause', () => {
+    expect(() => applyEvent(paused('phase'), { type: 'limit_cleared', at: AT })).toThrow(/only an overall limit/);
+    expect(() => applyEvent(run({ ...loop, status: 'running', currentStepIndex: 1, steps: [done, step({ status: 'running' })] }), { type: 'limit_cleared', at: AT })).toThrow(/illegal/i);
+    expect(() => applyEvent(paused('overall'), { type: 'limit_cleared', grant: { stepIndex: 1, roundsCompleted: 4, extraRounds: 0 }, at: AT })).toThrow(/no longer current/);
+  });
+});

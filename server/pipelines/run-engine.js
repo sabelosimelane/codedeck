@@ -260,6 +260,26 @@ export function createRunEngine({
     return result.status === 'blocked' ? result : null;
   }
 
+  /**
+   * Whether a run paused at its closing verification step's overall limit can leave that step
+   * now, without another round. Only when that pass itself signalled COMPLETE, the step needs no
+   * approval or plan decision, and a fresh inspection of the evidence finds nothing blocking:
+   * every pass is still pinned to the files it was recorded on, so changed files go back to work.
+   */
+  async function limitCleared(run) {
+    const index = run.currentStepIndex;
+    const step = run.definition.steps[index];
+    if (!isDelivery(run) || !step?.testCapability || step.approval || run.steps[index].limit !== 'overall') return false;
+    // A COMPLETE that closure refused is inspected at its own stage before the limit is; a pass
+    // that asked for more work is inspected at the limit only.
+    const attempt = run.steps[index].attempt;
+    const [signalled, limited] = runStore.quality.listEvents(run.id).filter(event => event.kind === 'closure').slice(-2).map(event => event.body);
+    const ofPause = body => body?.stepIndex === index && body.attempt === attempt;
+    if (!ofPause(signalled) || !ofPause(limited) || limited.stage !== 'limit' || !['completion', 'test'].includes(signalled.stage)) return false;
+    if (await inspectPlanHandoff(run, run.steps[index].iteration)) return false;
+    return await checkExit(run, index === run.steps.length - 1 ? 'completion' : 'test') === null;
+  }
+
   async function requireExit(run, stage) {
     const blocked = await checkExit(run, stage);
     if (blocked) throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' '));
@@ -2198,7 +2218,9 @@ export function createRunEngine({
 
     /**
      * Grants the pause on screen exactly one more round (or pass) and resumes the run:
-     * the run always goes back to work, never to complete. A grant names its pause; a
+     * the run goes back to work, never to complete, with one exception: a closing
+     * verification step that signalled COMPLETE and whose exit nothing blocks any more
+     * (limitCleared) is completed without a round. A grant names its pause; a
      * missing grant (from a client that predates pause-bound grants) means the current
      * pause. A grant for any other pause is refused so a duplicate click, a restart, or
      * a stale request cannot spend a second extension.
@@ -2223,8 +2245,12 @@ export function createRunEngine({
         handle.lastTasksDone = null;
         handle.untrackedLoopStarted = false;
         handle.roundsWithoutProgress = 0;
-        persistTransition(runId, { type: 'continue', grant, at: now() });
+        // What blocked the closing step may have been settled while the run was paused (the
+        // owner deferred the checks that were left). Then the step is done and no round is spent.
+        const cleared = await limitCleared(run);
+        persistTransition(runId, { type: cleared ? 'limit_cleared' : 'continue', grant, at: now() });
         const after = runStore.get(runId);
+        if (after.status === 'complete') return finishComplete(runId);
         if (after.status === 'running') {
           // Acknowledge Continue immediately; keep execution on the same chain.
           enqueue(runId, () => runStep(runId)).catch((err) => {

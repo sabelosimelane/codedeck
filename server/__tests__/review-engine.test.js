@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recordOwnerDeferral } from '../pipelines/owner-deferrals.js';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import fs from 'node:fs/promises';
@@ -835,6 +836,63 @@ describe('Phase 4 through the engine', () => {
     close();
     await vi.waitFor(()=>expect(state().status).toBe('complete'));
     expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'deferred',deferrals:['external']});
+  });
+  describe('Continue at the closing Test limit after the owner deferred what was left', () => {
+    const two = [{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Checked on a real phone'}];
+    async function pausedOnOneOpenCheck(params = {}) {
+      const delivered = await deliver({cap:1,requirements:two,...params});
+      delivered.close();
+      await vi.waitFor(()=>expect(delivered.state().status).toBe('limit_paused'));
+      expect(delivered.decisions().at(-1)).toMatchObject({stage:'limit',status:'blocked',route:'test'});
+      expect(delivered.decisions().at(-1).reasons.join(' ')).toContain('AC-2');
+      return delivered;
+    }
+    const defer = ({ctx,run}) => recordOwnerDeferral({qualityStore:ctx.runStore.quality,runId:run.id,checkId:'AC-2',reason:'I check this on my phone after the merge'});
+
+    it('completes the run without another round once nothing blocks closure', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      defer(paused);
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after.status).toBe('complete');
+      expect(paused.state().steps[1]).toMatchObject({status:'complete',roundsCompleted:0});
+      expect(paused.decisions().at(-1)).toMatchObject({stage:'completion',status:'deferred',deferrals:['AC-2']});
+      expect(paused.ctx.started().request).toBe(paused.request);
+    });
+    it('moves on to the next step, not back to Develop, when Test is not the last step', async () => {
+      const paused = await pausedOnOneOpenCheck({commit:true});
+      defer(paused);
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:2});
+      expect(paused.state().steps[1].status).toBe('complete');
+      expect(paused.decisions().at(-1)).toMatchObject({stage:'test',status:'deferred'});
+    });
+    it('still spends the round when closure is blocked', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after.status).toBe('running');
+      expect(after.currentStepIndex).toBe(0);
+      expect(after.steps[1].extraRounds).toBe(1);
+    });
+    it('still spends the round when the files changed after Test proved them', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      defer(paused);
+      writeFileSync(path.join(dir,'app.js'),'changed after the proof');
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+      expect(paused.state().status).not.toBe('complete');
+    });
+    it('still spends the round when the paused pass asked for more work', async () => {
+      const {ctx,run,first,write,confirm} = await launch(false,{delivery:true,cap:1,requirements:two});
+      first();
+      expect(await confirm('CONTINUE')).toMatchObject({ok:false,followUp:true});
+      write(proof);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('limit_paused'));
+      defer({ctx,run});
+      const after = await ctx.engine.continue(run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+    });
   });
   it('A08 missing external evidence never burns a repair round',async()=>{
     const {state,decisions,close} = await deliver({owner:'missing'});
