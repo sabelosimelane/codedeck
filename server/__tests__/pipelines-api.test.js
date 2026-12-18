@@ -26,6 +26,7 @@ import { createTeamObservations } from '../pipelines/team-observations.js';
 import { createTeamTrials } from '../pipelines/team-trials.js';
 import { createImprovements } from '../pipelines/improvements.js';
 import { createPipelinesRouter } from '../routes/pipelines.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { setTaskState, OWN_REPOSITORY } from './helpers/task-state.js';
 import { create as createRunWorktree, planNames as realPlanNames } from '../pipelines/run-worktree.js';
 import { AttachmentPublishError, publishAttachmentBatch } from '../pipelines/attachment-publisher.js';
@@ -97,7 +98,12 @@ async function setup(overrides = {}) {
       worktreeExists: async () => true,
       read: async args => {
         const progress = await originalRead(args);
-        return { ...progress, tasksDone: progress.phase?.tasksDone ?? null, tasksTotal: progress.phase?.tasksTotal ?? null };
+        const phases = progress.phaseCount === null ? null : Array.from({ length: progress.phaseCount }, (_, index) => ({
+          number: index + 1, position: index + 1, title: index === 0 ? progress.phase?.title ?? '' : '',
+          tasksDone: index === 0 ? progress.phase?.tasksDone ?? 0 : 0,
+          tasksTotal: index === 0 ? progress.phase?.tasksTotal ?? 0 : 0,
+        }));
+        return { ...progress, phases, tasksDone: progress.phase?.tasksDone ?? null, tasksTotal: progress.phase?.tasksTotal ?? null };
       },
     } } };
   }
@@ -271,6 +277,7 @@ async function setup(overrides = {}) {
     for (const role of BUILT_IN_ROLES) roleStore.ensureRole(role.name, role.description);
     currentRouter = createPipelinesRouter({
       db,
+      phaseRoundStore: createPhaseRoundStore(db),
       agentStore,
       roleStore,
       workflowStore,
@@ -1541,6 +1548,7 @@ describe('pipelines API — preflight and runs', () => {
     for (const role of BUILT_IN_ROLES) roleStore.ensureRole(role.name, role.description);
     app.use(createPipelinesRouter({
       db,
+      phaseRoundStore: createPhaseRoundStore(db),
       agentStore,
       roleStore,
       workflowStore,
@@ -2267,6 +2275,7 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     const app = express();
     app.use(createPipelinesRouter({
       db: ctx.db,
+      phaseRoundStore: createPhaseRoundStore(ctx.db),
       agentStore: ctx.agentStore,
       roleStore: createRoleStore(ctx.db),
       workflowStore: ctx.workflowStore,
@@ -3376,7 +3385,7 @@ describe('pipelines API — progress file', () => {
   it('shows the current phase from an optional run notes plan', async () => {
     const read = vi.fn(async ({ progressFile }) => ({ file: progressFile, status: 'in_progress', phaseCount: 1, phase: { number: 1, title: 'Build', tasksDone: 0, tasksTotal: 2 } }));
     const { started, view } = await startOptionalPlanRun(read);
-    expect((await view()).body.progress).toEqual({ file: `${started.body.notesDir}/plan.md`, status: 'in_progress', phaseCount: 1, phase: { number: 1, title: 'Build', tasksDone: 0, tasksTotal: 2 }, tasksDone: 0, tasksTotal: 2 });
+    expect((await view()).body.progress).toMatchObject({ file: `${started.body.notesDir}/plan.md`, status: 'in_progress', phaseCount: 1, phase: { number: 1, title: 'Build', tasksDone: 0, tasksTotal: 2 }, tasksDone: 0, tasksTotal: 2 });
   });
 
   it('hides an optional run notes plan without phase sections', async () => {
@@ -3429,7 +3438,7 @@ describe('pipelines API — progress file', () => {
     const updated = await request(ctx.app).put(`${base}/workflows/${workflow.id}`).send({ ...body, progressFile: 'docs/{input}', revision: 1 });
     expect(updated.status).toBe(200);
     const detail = await request(ctx.app).get(`${base}/runs/${valid.body.id}`);
-    expect(detail.body.progress).toEqual({ file: 'docs/todo.md', status: 'in_progress', phaseCount: 1, phase: { number: 1, title: 'Review', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
+    expect(detail.body.progress).toMatchObject({ file: 'docs/todo.md', status: 'in_progress', phaseCount: 1, phase: { number: 1, title: 'Review', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
     const listed = await request(ctx.app).get(`${base}/runs`);
     expect(listed.body.data.find(run => run.id === valid.body.id).progress).toEqual(detail.body.progress);
     expect(ctx.runStore.get(valid.body.id).definition.progressFile).toBeNull();
@@ -3470,7 +3479,7 @@ describe('pipelines API — progress file', () => {
       status = wanted;
       const response = await request(ctx.app).get(`${base}/runs/${started.body.id}`);
       expect(response.status).toBe(200);
-      expect(response.body.progress).toEqual({ file: 'docs/todo.md', status: wanted, phaseCount: wanted === 'all_done' ? 1 : null, phase: null, tasksDone: null, tasksTotal: null });
+      expect(response.body.progress).toMatchObject({ file: 'docs/todo.md', status: wanted, phaseCount: wanted === 'all_done' ? 1 : null, phase: null, tasksDone: null, tasksTotal: null });
     }
     const changed = await request(ctx.app).put(`${base}/workflows/${created.body.id}`).send({ ...body, progressFile: 'docs/changed.md', revision: 1 });
     expect(changed.status).toBe(200);
@@ -3505,7 +3514,7 @@ describe('pipelines API — progress file', () => {
     expect(started.body.progress).toBeNull();
     ctx.runStore.update(started.body.id, { worktreeState: 'present' });
     const detail = await request(ctx.app).get(`${base}/runs/${started.body.id}`);
-    expect(detail.body.progress).toEqual({ file: 'docs/todos/x.md', status: 'in_progress', phaseCount: 2, phase: { number: 1, title: 'Review', tasksDone: 0, tasksTotal: 3 }, tasksDone: 0, tasksTotal: 3 });
+    expect(detail.body.progress).toMatchObject({ file: 'docs/todos/x.md', status: 'in_progress', phaseCount: 2, phase: { number: 1, title: 'Review', tasksDone: 0, tasksTotal: 3 }, tasksDone: 0, tasksTotal: 3 });
     expect((await request(ctx.app).get(`${base}/runs`)).body.data[0].progress).toEqual(detail.body.progress);
     expect(read).toHaveBeenCalled();
     ctx.runStore.update(started.body.id, { worktreeState: 'removed' });

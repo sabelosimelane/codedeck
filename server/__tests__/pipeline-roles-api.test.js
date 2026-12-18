@@ -14,6 +14,7 @@ import { createRoleStore, createTeamStore, createTemplateStore, createStepPreset
 import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createPipelinesRouter } from '../routes/pipelines.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { createNamingStore } from '../session-naming-store.js';
 import { buildLaunchCommand } from '../../shared/agent-presets.mjs';
 import { BUILT_IN_ROLES } from '../../shared/workflow-templates.mjs';
@@ -45,6 +46,7 @@ async function setup() {
   const app = express();
   app.use(createPipelinesRouter({
     db,
+    phaseRoundStore: createPhaseRoundStore(db),
     agentStore,
     namingStore,
     roleStore,

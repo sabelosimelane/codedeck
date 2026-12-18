@@ -180,6 +180,7 @@ export function createRunEngine({
   decisionStore,
   noteStore,
   reviewStore,
+  phaseRoundStore,
   prepareNotes = defaultPrepareNotes,
   readNote = defaultReadNote,
   readGradleReceipts,
@@ -277,6 +278,7 @@ export function createRunEngine({
   if (typeof decisionStore?.add !== 'function') throw new Error('createRunEngine: decisionStore is required');
   if (typeof noteStore?.add !== 'function' || typeof noteStore?.lastContent !== 'function' || typeof noteStore?.hasPass !== 'function' || typeof noteStore?.latestByStep !== 'function') throw new Error('createRunEngine: noteStore is required');
   if (typeof reviewStore?.add !== 'function' || typeof reviewStore?.listSentBack !== 'function') throw new Error('createRunEngine: reviewStore is required');
+  if (typeof phaseRoundStore?.append !== 'function' || typeof phaseRoundStore?.listByRun !== 'function') throw new Error('createRunEngine: phaseRoundStore is required');
   if (typeof prepareNotes !== 'function') throw new Error('createRunEngine: prepareNotes is required');
   if (typeof readNote !== 'function') throw new Error('createRunEngine: readNote is required');
   if (typeof writeFeedback !== 'function') throw new Error('createRunEngine: writeFeedback is required');
@@ -1447,10 +1449,20 @@ export function createRunEngine({
         // the budget. Without a readable phased plan only the overall ceiling applies.
         const phasedRead = phased ? await readLoopProgress(runId, current, true) : null;
         const phaseBudget = phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
+        // The closing round finished the phase whose budget the step held (a phase of the plan has
+        // position 1 or later; Final checks is position 0). Its rounds are recorded only once the
+        // transition that replaces the budget is stored, so a close that fails and runs again
+        // does not record the phase twice.
+        const held = closing.phaseBudget;
+        const finishedPhase = held && held.position > 0 && phaseBudget && phaseBudget !== held
+          ? { runId, stepIndex: current.currentStepIndex, phaseNumber: held.number, phaseTitle: held.title, rounds: closing.roundsCompleted + 1 - held.startRound }
+          : null;
+        const recordFinishedPhase = () => { if (finishedPhase) phaseRoundStore.append(finishedPhase); };
         const limit = loopLimitReached(repeat, { ...closing, phaseBudget });
         if (limit !== null) {
           if (closer.testCapability) await checkExit(current,'limit');
           persistTransition(runId, { type: 'limit_reached', repairKey: await repairKeyForCap(), limit, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
+          recordFinishedPhase();
           return { terminal: true };
         }
         let repairKey;
@@ -1497,6 +1509,7 @@ export function createRunEngine({
           : blocked?.route === 'test' ? blocked.testIndex : repeat.toStepIndex;
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
           repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
+        recordFinishedPhase();
         if (handle.roundsWithoutProgress >= NO_PROGRESS_ROUNDS) {
           persistTransition(runId, { type: 'stop', reason: 'no_progress', at: now() });
           handle.lastTasksDone = null;

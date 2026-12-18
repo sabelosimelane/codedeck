@@ -15,6 +15,7 @@ import { createRoleStore, createTeamStore, createTemplateStore, createStepPreset
 import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createPipelinesRouter } from '../routes/pipelines.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { WORKFLOW_TEMPLATES } from '../../shared/workflow-templates.mjs';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
 
@@ -45,6 +46,7 @@ async function setup() {
   const app = express();
   app.use(createPipelinesRouter({
     ...stores,
+    phaseRoundStore: createPhaseRoundStore(db),
     taskService: {
       plan: vi.fn(async () => { throw new Error('no planning here'); }),
       createPlanned: vi.fn(async () => { throw new Error('no planning here'); }),

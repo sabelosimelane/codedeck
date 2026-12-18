@@ -9,6 +9,7 @@ import os from 'node:os';
 import { execFile as execFileCb } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createPipelinesRouter } from '../routes/pipelines.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { createRunStore } from '../pipelines/run-store.js';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createWorkflowStore } from '../pipelines/workflow-store.js';
@@ -75,6 +76,7 @@ function setupApp(repo) {
   };
 
   const router = createPipelinesRouter({
+    phaseRoundStore: createPhaseRoundStore(db),
     runStore,
     agentStore,
     workflowStore,

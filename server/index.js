@@ -34,6 +34,7 @@ import { createRequestStore } from './pipelines/request-store.js';
 import { attachmentStagingRootFor, reconcileAttachmentStarts } from './pipelines/attachment-reconcile.js';
 import { createDecisionStore } from './pipelines/decision-store.js';
 import { createNoteStore } from './pipelines/note-store.js';
+import { createPhaseRoundStore } from './pipelines/phase-round-store.js';
 import { createReviewStore } from './pipelines/review-store.js';
 import { createAnswerStore } from './pipelines/answer-store.js';
 import { createRoleStore, createTeamStore, createTemplateStore, createStepPresetStore } from './pipelines/library-store.js';
@@ -846,6 +847,7 @@ const pipelineRequestStore = createRequestStore(db);
 pipelineRunStoreForMobile = pipelineRunStore;
 const pipelineDecisionStore = createDecisionStore(db);
 const pipelineNoteStore = createNoteStore(db);
+const pipelinePhaseRoundStore = createPhaseRoundStore(db);
 const pipelineReviewStore = createReviewStore(db);
 const pipelineAnswerStore = createAnswerStore(db);
 const reviewModel = new CircuitBreaker((settings, packet) => namingCli.review(settings, packet), {
@@ -942,6 +944,7 @@ const pipelineRunEngine = createRunEngine({
   decisionStore: pipelineDecisionStore,
   answerStore: pipelineAnswerStore,
   noteStore: pipelineNoteStore,
+  phaseRoundStore: pipelinePhaseRoundStore,
   reviewStore: pipelineReviewStore,
   createWorktree: async (run) => {
     const project = normalizeProjects(loadProjects()).find(candidate => candidate.name === run.project);
@@ -1141,6 +1144,7 @@ const pipelinesRouter = createPipelinesRouter({
   requestStore: pipelineRequestStore,
   decisionStore: pipelineDecisionStore,
   noteStore: pipelineNoteStore,
+  phaseRoundStore: pipelinePhaseRoundStore,
   reviewStore: pipelineReviewStore,
   answerStore: pipelineAnswerStore,
   taskStore,
@@ -1164,7 +1168,7 @@ const pipelinesRouter = createPipelinesRouter({
 app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
 app.use(pipelinesRouter);
 
-const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, progressReader: pipelineProgressReader, resolveHostTools });
+const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, phaseRoundStore: pipelinePhaseRoundStore, progressReader: pipelineProgressReader, resolveHostTools });
 const assistantConversationStore = createConversationStore(db);
 const assistantSettingsStore = createAssistantSettingsStore(db, { agentStore: pipelineAgentStore });
 const assistantProposalStore = createProposalStore(db);

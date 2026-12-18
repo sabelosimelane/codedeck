@@ -17,7 +17,7 @@ describe('createRunViewBuilder', () => {
     };
     const builder = createRunViewBuilder({
       runStore: { list: () => [] }, taskStore: {}, workflowStore: { get: () => ({ progressFile: 'docs/todo.md' }) },
-      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [] },
       progressReader: { read: async () => { throw new Error('the local reader was used for a remote run'); }, worktreeExists: async () => { throw new Error('the local reader was used for a remote run'); } },
       resolveHostTools: () => ({ fs }),
     });
@@ -54,7 +54,7 @@ describe('createRunViewBuilder', () => {
     const current = { ...base, id: 'r2', status: 'error', worktreeState: 'external', createdAt: '2026-01-02T00:00:00.000Z', steps: [step('Demo-33'), step('Demo-14')] };
     const builder = createRunViewBuilder({
       runStore: { list: () => [elsewhere, replaced, current] }, taskStore: { get: () => null }, workflowStore: { get: () => null },
-      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [] },
       progressReader: { read: async () => null, worktreeExists: async () => true },
     });
 

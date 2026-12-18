@@ -170,8 +170,8 @@ function inheritedSessionIdsOf(run, allRuns) {
 }
 
 
-export function createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, progressReader, resolveHostTools } = {}) {
-  for (const [name, value] of Object.entries({ runStore, taskStore, workflowStore, decisionStore, noteStore, progressReader })) {
+export function createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools } = {}) {
+  for (const [name, value] of Object.entries({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader })) {
     if (!value) throw new TypeError(`run view requires ${name}`);
   }
   // Recent answers per remote host are kept for the builder's lifetime; the host's tools are resolved
@@ -192,7 +192,22 @@ export function createRunViewBuilder({ runStore, taskStore, workflowStore, decis
     const viewRun = run.worktreeState === 'released' && canReclaimReleasedTaskRun({ run, taskStore, runStore })
       ? { ...run, reclaimableTaskWorktree: true } : run;
     const inspected = await readRunProgress({ run: viewRun, workflowProgressFile: workflowStore.get(run.workflowId)?.progressFile ?? null, progressReader: readerFor(run.host) });
-    const progress = inspected === null ? null : { file: inspected.file, status: inspected.status, phaseCount: inspected.phaseCount, phase: inspected.phase, tasksDone: inspected.tasksDone, tasksTotal: inspected.tasksTotal };
+    const recorded = new Map();
+    for (const row of phaseRoundStore.listByRun(run.id)) recorded.set(row.phaseNumber, (recorded.get(row.phaseNumber) ?? 0) + row.rounds);
+    const active = new Map();
+    for (let index = 0; index < run.definition.steps.length; index += 1) {
+      const repeat = run.definition.steps[index].repeat;
+      const step = run.steps[index];
+      // Final checks (position 0) is not a phase of the plan, whatever number a plan gives its phases.
+      if (repeat.mode !== 'loop_back' || repeat.roundsPerPhase === undefined || !step.phaseBudget || step.phaseBudget.position === 0) continue;
+      const { number, startRound } = step.phaseBudget;
+      active.set(number, (active.get(number) ?? 0) + step.roundsCompleted + 1 - startRound);
+    }
+    const phases = inspected?.phases == null ? null : inspected.phases.map(phase => {
+      const rounds = (recorded.get(phase.number) ?? 0) + (active.get(phase.number) ?? 0);
+      return { ...phase, rounds: rounds > 0 ? rounds : null };
+    });
+    const progress = inspected === null ? null : { file: inspected.file, status: inspected.status, phaseCount: inspected.phaseCount, phase: inspected.phase, tasksDone: inspected.tasksDone, tasksTotal: inspected.tasksTotal, phases };
     return buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
   };
 }

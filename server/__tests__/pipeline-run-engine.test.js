@@ -24,6 +24,7 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 
@@ -197,6 +198,7 @@ function setupEngine(overrides = {}) {
   const writeBrief = overrides.writeBrief ?? vi.fn(async () => '.codedeck/runs/abcdef12/brief.md');
   const noteStore = overrides.noteStore ?? createNoteStore(db);
   const reviewStore = overrides.reviewStore ?? createReviewStore(db);
+  const phaseRoundStore = overrides.phaseRoundStore ?? createPhaseRoundStore(db);
 
   const engine = createRunEngine({
     runStore,
@@ -213,6 +215,7 @@ function setupEngine(overrides = {}) {
     writeBrief,
     noteStore,
     reviewStore,
+    phaseRoundStore,
     removeWorktree,
     listDirtyPaths,
     pathExists,
@@ -252,6 +255,7 @@ function setupEngine(overrides = {}) {
     writeBrief,
     noteStore,
     reviewStore,
+    phaseRoundStore,
     writes,
     releases,
     getWorkflowNotify: () => workflowNotify,
@@ -3828,22 +3832,67 @@ describe('createRunEngine — a loop of steps', () => {
     };
 
     it('pauses at the phase limit and records the budget it settled', async () => {
-      const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
+      const { run, ctx } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
       expect(run.status).toBe('limit_paused');
       expect(run.steps[1]).toMatchObject({ status: 'limit_reached', roundsCompleted: 1, limit: 'phase',
         phaseBudget: { position: 1, number: 1, title: 'Phase 1', startRound: 0, granted: 0 } });
+      expect(ctx.phaseRoundStore.listByRun(run.id)).toEqual([]);
     });
 
     it('starts a new phase budget when the plan moves to the next phase', async () => {
-      const { run } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1), phase(2)]) } });
+      const { run, ctx } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1), phase(2)]) } });
       expect(run.status).toBe('limit_paused');
       // Round 2 finished Phase 1; Phase 2 has its own two rounds, 3 and 4.
       expect(run.steps[1]).toMatchObject({ roundsCompleted: 3, limit: 'phase', phaseBudget: { position: 2, startRound: 2, granted: 0 } });
+      expect(ctx.phaseRoundStore.listByRun(run.id)).toMatchObject([{ stepIndex: 1, phaseNumber: 1, phaseTitle: 'Phase 1', rounds: 2 }]);
     });
 
     it('counts a fully ticked plan as Final checks', async () => {
-      const { run } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([null]) } });
+      const { run, ctx } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([null]) } });
       expect(run.steps[1]).toMatchObject({ limit: 'phase', phaseBudget: { position: 0, number: 0, title: 'Final checks' } });
+      expect(ctx.phaseRoundStore.listByRun(run.id)).toEqual([]);
+    });
+
+    it('records an untitled phase numbered 0 like any other phase of the plan', async () => {
+      const first = { position: 1, number: 0, title: '' };
+      const { run, ctx } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([first, phase(2)]) } });
+      expect(run.status).toBe('limit_paused');
+      expect(ctx.phaseRoundStore.listByRun(run.id)).toMatchObject([{ stepIndex: 1, phaseNumber: 0, phaseTitle: '', rounds: 2 }]);
+    });
+
+    it('records a finished phase only after the transition that replaces its budget is stored', async () => {
+      // Recorded earlier, a close that fails afterwards and is run again would record the phase twice.
+      const dir = mkdtempSync(path.join(tmpdir(), 'phase-rounds-'));
+      const databasePath = path.join(dir, 'run.db');
+      const probe = [];
+      try {
+        const phaseRoundStore = {
+          listByRun: vi.fn(() => []),
+          append: vi.fn(record => {
+            const reader = new Database(databasePath, { readonly: true });
+            try {
+              const row = reader.prepare('SELECT steps FROM pipeline_runs WHERE id = ?').get(record.runId);
+              probe.push(JSON.parse(row.steps)[record.stepIndex].phaseBudget.number);
+            } finally { reader.close(); }
+          }),
+        };
+        await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { databasePath, phaseRoundStore, readProgressCount: reader([phase(1), phase(2)]) } });
+        expect(phaseRoundStore.append).toHaveBeenCalledOnce();
+        expect(probe).toEqual([2]);
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it('records the completed real phase when entering Final checks', async () => {
+      const { run, ctx } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1), null]) } });
+      expect(ctx.phaseRoundStore.listByRun(run.id)).toMatchObject([{ stepIndex: 1, phaseNumber: 1, phaseTitle: 'Phase 1', rounds: 2 }]);
+    });
+
+    it('fails the run when completed phase persistence fails', async () => {
+      const phaseRoundStore = { append: vi.fn(() => { throw new Error('phase round write failed'); }), listByRun: vi.fn(() => []) };
+      const { run } = await runLoop(Array(8).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1), phase(2)]), phaseRoundStore } });
+      expect(phaseRoundStore.append).toHaveBeenCalledOnce();
+      expect(run.status).toBe('error');
+      expect(run.error).toContain('phase round write failed');
     });
 
     it('does not stop for rounds without a new tick while a phase budget applies', async () => {
@@ -5516,6 +5565,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       writeBrief: vi.fn(async () => null),
       noteStore: createNoteStore(db),
       reviewStore: createReviewStore(db),
+      phaseRoundStore: createPhaseRoundStore(db),
       removeWorktree: vi.fn(async () => ({ ok: true })),
       listDirtyPaths: vi.fn(async () => []),
       pathExists: vi.fn(async () => true),

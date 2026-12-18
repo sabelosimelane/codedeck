@@ -243,6 +243,7 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
 - `server/pipelines/run-terminals.js`: closes the terminals a run's steps used when the owner closes the run (`POST /runs/:id/cleanup`), leaving the ones no longer in the run's worktree and the ones another open run uses.
 - `server/pipelines/run-terminal-muting.js`: pure plan for which of a run's step terminals show live status; `terminal-muting-adapter.js` applies it after the attention tracker observes a session.
 - `server/pipelines/note-store.js`: append-only SQLite copies of step notes and their pass outcomes (`pipeline_run_notes`).
+- `server/pipelines/phase-round-store.js`: append-only SQLite record of rounds spent on completed run phases (`pipeline_run_phase_rounds`).
 - `server/pipelines/review-store.js`: append-only owner approval and send-back reviews (`pipeline_run_reviews`); `run-notes.js` writes their comments to the step feedback file.
 - `server/routes/pipelines.js`: definitions, settings, preflight and owner actions;
   transport validation and RFC 9457 errors. See `api-standards.md` for the contract.

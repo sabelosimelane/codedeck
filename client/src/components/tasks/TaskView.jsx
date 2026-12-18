@@ -6,7 +6,7 @@ import { liveAgentChangeTiming } from '../../../../shared/pipeline-definitions.m
 import ChangeRunAgent from '../pipelines/ChangeRunAgent';
 import ChangeRunTeam from '../pipelines/ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus } from 'lucide-react';
+import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown } from 'lucide-react';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import { describeAuditIntervals, describeLimitPause, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
@@ -30,6 +30,28 @@ function progressLine(progress) {
   if (progress.status === 'no_phases') return { tone: 'warning', text: `No "## Phase N" sections in ${progress.file}`, detail: null };
   if (progress.status === 'missing') return { tone: 'warning', text: `Progress file not found: ${progress.file}`, detail: null };
   return { tone: 'warning', text: `Progress file could not be read: ${progress.file}`, detail: null };
+}
+
+function PhaseProgress({ progress, line }) {
+  const [open, setOpen] = useState(false);
+  if (!line) return null;
+  const content = <><span className={line.tone === 'plain' ? 'pipeline-run-progress-phase' : `pipeline-run-${line.tone}`}>{line.text}</span>{line.detail && <span className="pipeline-run-muted">{` · ${line.detail}`}</span>}</>;
+  if (!progress.phases?.length) return <div title={progress.file} className="pipeline-run-progress">{content}</div>;
+  return <div className="task-phase-progress" title={progress.file}>
+    <button type="button" className="pipeline-run-progress task-phase-toggle" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+      {content}<ChevronDown size={12} aria-hidden="true" />
+    </button>
+    {open && <ul className="task-phase-list" aria-label="Phases">{progress.phases.map(phase => {
+      const status = phase.tasksTotal > 0 && phase.tasksDone === phase.tasksTotal ? 'Done'
+        : phase.tasksDone > 0 || (progress.status === 'in_progress' && phase.position === progress.phase.position) ? 'In progress' : 'Not started';
+      const Icon = status === 'Done' ? CheckCircle2 : status === 'In progress' ? CircleDot : Circle;
+      return <li key={phase.position} className="task-phase-row">
+        <span className="task-phase-name">{`Phase ${phase.number}${phase.title ? `: ${phase.title}` : ''}`}</span>
+        <span className="task-phase-status"><Icon size={12} aria-hidden="true" />{status}</span>
+        <span className="task-phase-count">{`${phase.tasksDone}/${phase.tasksTotal} tasks${phase.rounds === null ? '' : ` · ${phase.rounds} ${phase.rounds === 1 ? 'round' : 'rounds'}`}`}</span>
+      </li>;
+    })}</ul>}
+  </div>;
 }
 
 /** A record list for one step, loaded when opened. `load()` resolves to an array, or null when it failed. */
@@ -290,7 +312,7 @@ export default function TaskView({
             )}
           </div>
         </div>
-        {progress && <div title={run.progress.file} className="pipeline-run-progress"><span className={progress.tone === 'plain' ? 'pipeline-run-progress-phase' : `pipeline-run-${progress.tone}`}>{progress.text}</span>{progress.detail && <span className="pipeline-run-muted">{` · ${progress.detail}`}</span>}</div>}
+        <PhaseProgress key={run.id} progress={run.progress} line={progress} />
         <RunQualityPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} />
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">

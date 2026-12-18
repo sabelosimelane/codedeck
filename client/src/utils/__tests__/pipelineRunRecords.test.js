@@ -102,6 +102,18 @@ it('validates every progress field and status combination', () => {
   expect(() => parseRun({ ...validRun(), progress: undefined })).toThrow('progress');
   expect(() => parseRun({ ...validRun(), worktree: { ...validRun().worktree, state: 'removed' }, progress: good })).toThrow('progress');
 });
+it('normalizes an absent phase list and validates every field of supplied phases', () => {
+  const phase = { number: 1, position: 1, title: 'Start', tasksDone: 1, tasksTotal: 2, rounds: null };
+  const progress = { file: 'docs/todo.md', status: 'in_progress', phaseCount: 1, phase: { number: 1, position: 1, title: 'Start', tasksDone: 1, tasksTotal: 2 }, phases: [phase] };
+  expect(parseRun({ ...validRun(), progress: { ...progress, phases: undefined } }).progress.phases).toBeNull();
+  expect(parseRun({ ...validRun(), progress }).progress.phases).toEqual([phase]);
+  for (const [field, phases] of [
+    ['phases', {}], ['phases', []], ['number', [{ ...phase, number: -1 }]],
+    ['position', [{ ...phase, position: 2 }]], ['title', [{ ...phase, title: null }]],
+    ['tasksDone', [{ ...phase, tasksDone: -1 }]], ['tasksTotal', [{ ...phase, tasksTotal: -1 }]],
+    ['rounds', [{ ...phase, rounds: 0 }]],
+  ]) expect(() => parseRun({ ...validRun(), progress: { ...progress, phases } })).toThrow(field);
+});
 const paths = [
  // inheritedSessionIds is checked where the desktop reads open runs (usePipelineRunCounts): the phone shares parseRun with older instances.
  ...Object.keys(validRun()).filter(k => k !== 'inheritedSessionIds'),

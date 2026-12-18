@@ -52,23 +52,32 @@ describe('resolveRunProgressFile', () => {
 });
 
 describe('parsePhaseProgress', () => {
+  it('returns every phase in document order with its own counts', () => {
+    expect(parsePhaseProgress('## Phase 16: Import\n- [x] a\n## Phase 17: Review\n- [ ] b\n## Phase 18\n')).toMatchObject({
+      phases: [
+        { number: 16, position: 1, title: 'Import', tasksDone: 1, tasksTotal: 1 },
+        { number: 17, position: 2, title: 'Review', tasksDone: 0, tasksTotal: 1 },
+        { number: 18, position: 3, title: '', tasksDone: 0, tasksTotal: 0 },
+      ],
+    });
+  });
   // A todo that continues an earlier one numbers its phases on (16-19): the current phase says where it sits too.
   it('gives the current phase its position among the phases as well as its own number', () => {
     expect(parsePhaseProgress('## Phase 16: Import\n- [x] a\n## Phase 17: Accounts\n- [ ] b\n## Phase 18\n- [ ] c\n## Phase 19\n- [ ] d\n'))
-      .toEqual({ phaseCount: 4, phase: { number: 17, position: 2, title: 'Accounts', tasksDone: 0, tasksTotal: 1 }, tasksDone: 1, tasksTotal: 4 });
+      .toMatchObject({ phaseCount: 4, phase: { number: 17, position: 2, title: 'Accounts', tasksDone: 0, tasksTotal: 1 }, tasksDone: 1, tasksTotal: 4 });
   });
   it('selects the first phase with unticked tasks and counts all phases', () => {
-    expect(parsePhaseProgress('## Phase 1: Done\n- [x] a\n## Session notes\n- [ ] ignore\n## Phase 2 — Review\n### Room\n- [X] a\n- [ ] b\n## Phase 3\n')).toEqual({ phaseCount: 3, phase: { number: 2, position: 2, title: 'Review', tasksDone: 1, tasksTotal: 2 }, tasksDone: 2, tasksTotal: 3 });
+    expect(parsePhaseProgress('## Phase 1: Done\n- [x] a\n## Session notes\n- [ ] ignore\n## Phase 2 — Review\n### Room\n- [X] a\n- [ ] b\n## Phase 3\n')).toMatchObject({ phaseCount: 3, phase: { number: 2, position: 2, title: 'Review', tasksDone: 1, tasksTotal: 2 }, tasksDone: 2, tasksTotal: 3 });
   });
   it('ignores fenced sections and tasks', () => {
-    expect(parsePhaseProgress('```md\n## Phase 1: Fake\n- [ ] fake\n```\n## Phase 2 - Real\n~~~\n- [ ] fake\n~~~\n- [ ] real')).toEqual({ phaseCount: 1, phase: { number: 2, position: 1, title: 'Real', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
+    expect(parsePhaseProgress('```md\n## Phase 1: Fake\n- [ ] fake\n```\n## Phase 2 - Real\n~~~\n- [ ] fake\n~~~\n- [ ] real')).toMatchObject({ phaseCount: 1, phase: { number: 2, position: 1, title: 'Real', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
   });
   it('toggles a fence on either marker and accepts tabs between heading tokens', () => {
-    expect(parsePhaseProgress('```\n## Phase 1: Hidden\n~~~\n##\tPhase\t2: Visible\n- [ ] task')).toEqual({ phaseCount: 1, phase: { number: 2, position: 1, title: 'Visible', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
+    expect(parsePhaseProgress('```\n## Phase 1: Hidden\n~~~\n##\tPhase\t2: Visible\n- [ ] task')).toMatchObject({ phaseCount: 1, phase: { number: 2, position: 1, title: 'Visible', tasksDone: 0, tasksTotal: 1 }, tasksDone: 0, tasksTotal: 1 });
   });
   it('handles all ticked, no phases, separators and long titles', () => {
-    expect(parsePhaseProgress('## Phase 1. Done\n- [x] yes')).toEqual({ phaseCount: 1, phase: null, tasksDone: 1, tasksTotal: 1 });
-    expect(parsePhaseProgress('## Session notes\n- [ ] no')).toEqual({ phaseCount: 0, phase: null, tasksDone: 0, tasksTotal: 0 });
+    expect(parsePhaseProgress('## Phase 1. Done\n- [x] yes')).toMatchObject({ phaseCount: 1, phase: null, tasksDone: 1, tasksTotal: 1 });
+    expect(parsePhaseProgress('## Session notes\n- [ ] no')).toMatchObject({ phaseCount: 0, phase: null, tasksDone: 0, tasksTotal: 0 });
     expect(parsePhaseProgress(`## Phase 9: ${'a'.repeat(125)} ###\n+ [ ] task`).phase.title).toHaveLength(120);
     expect(parsePhaseProgress('## Phase 4\n* [ ] task').phase.title).toBe('');
   });
@@ -76,6 +85,16 @@ describe('parsePhaseProgress', () => {
 });
 
 describe('readRunProgress', () => {
+  it('rejects malformed phase breakdowns from a reader', async () => {
+    const run = { definition: { progressFile: 'todo.md', notesDir: null }, workflowId: 'w', input: 'x', worktreePath: '/tmp', worktreeState: 'present' };
+    const base = { file: 'todo.md', status: 'in_progress', phaseCount: 1, phase: null, tasksDone: 0, tasksTotal: 1 };
+    const read = phases => readRunProgress({ run, workflowProgressFile: null, progressReader: { worktreeExists: async () => true, read: async () => ({ ...base, phases }) } });
+    for (const phases of [undefined, [], [{}], [{ number: 1, position: 2, title: 'One', tasksDone: 0, tasksTotal: 1 }],
+      [{ number: 1, position: 1, title: 'One', tasksDone: 2, tasksTotal: 1 }]]) {
+      await expect(read(phases)).rejects.toThrow(/phases/);
+    }
+    await expect(read([{ number: 1, position: 1, title: 'One', tasksDone: 0, tasksTotal: 1 }])).resolves.toMatchObject({ phases: [{ position: 1 }] });
+  });
   const dirs = [];
   afterEach(async () => { await Promise.all(dirs.splice(0).map(dir => fs.rm(dir, { recursive: true, force: true }))); });
   async function run(progressFile = null, notesDir = null) {
@@ -88,6 +107,14 @@ describe('readRunProgress', () => {
     await fs.writeFile(path.join(item.worktreePath, 'todo.md'), '## Phase 1\n- [x] done\n- [ ] todo\n## Phase 2\n- [x] done');
     expect(await readRunProgress({ run: item, workflowProgressFile: null, progressReader: createRunProgressReader() }))
       .toMatchObject({ file: 'todo.md', status: 'in_progress', tasksDone: 2, tasksTotal: 3 });
+  });
+  it('passes a remote reader phase breakdown through unchanged', async () => {
+    const item = await run('todo.md');
+    item.worktreeState = 'external';
+    const phases = [{ number: 4, position: 1, title: 'Remote', tasksDone: 0, tasksTotal: 1 }];
+    const progress = { file: 'todo.md', status: 'in_progress', phaseCount: 1, phases, phase: phases[0], tasksDone: 0, tasksTotal: 1 };
+    const reader = { worktreeExists: async () => true, read: async () => progress };
+    expect(await readRunProgress({ run: item, workflowProgressFile: null, progressReader: reader })).toBe(progress);
   });
   it('reads the run plan, and returns null without a source', async () => {
     const item = await run(null, '.codedeck/runs/12345678');
@@ -133,7 +160,9 @@ describe('createRunProgressReader', () => {
     [null, 'missing', null],
   ])('reads %s as %s', async (content, status, phaseCount) => {
     const args = await fixture(content);
-    expect(await createRunProgressReader({ fs }).read(args)).toMatchObject({ file: 'todo.md', status, phaseCount });
+    const progress = await createRunProgressReader({ fs }).read(args);
+    expect(progress).toMatchObject({ file: 'todo.md', status, phaseCount });
+    expect(progress.phases).toEqual(phaseCount === null ? null : [{ number: 1, position: 1, title: 'Review', tasksDone: status === 'all_done' ? 1 : 0, tasksTotal: 1 }]);
   });
   it('rejects directories, escapes, symlinks and oversize files', async () => {
     const args = await fixture(null);

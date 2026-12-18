@@ -12,6 +12,11 @@ function ruleBody(selector) {
 }
 
 describe('task view layout', () => {
+  it('caps and scrolls expanded phases', () => {
+    const rule = ruleBody('.task-phase-list');
+    expect(rule).toMatch(/max-height:/);
+    expect(rule).toMatch(/overflow-y:\s*auto;/);
+  });
   // The panel sits in the header above the terminals. A long list of blockers and deferrable
   // checks once grew it until the terminals below were one row high, and an agent CLI cannot
   // be read in one row, so the run's next step failed as "agent did not become ready".

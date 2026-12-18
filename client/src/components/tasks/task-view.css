@@ -104,3 +104,13 @@
 .task-note-list { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 20px; }
 .task-note code { padding: 1px 5px; border-radius: 4px; background: var(--bg-elevated); color: var(--accent); font-family: var(--font-mono); font-size: 12px; }
 .task-note-code { margin: 0; padding: 8px 10px; border-radius: 6px; background: var(--bg-elevated); font-family: var(--font-mono); font-size: 12px; line-height: 1.5; white-space: pre-wrap; }
+.task-phase-progress { font-size: 12px; }
+.task-phase-toggle { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: transparent; color: var(--text-secondary); font: inherit; text-align: left; cursor: pointer; }
+.task-phase-toggle svg { transition: transform 150ms ease; }
+.task-phase-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.task-phase-list { max-height: 240px; overflow-y: auto; margin: 4px 0 0; padding: 0; list-style: none; border: 1px solid var(--border); border-radius: 6px; }
+.task-phase-row { display: flex; align-items: center; gap: 10px; padding: 5px 8px; color: var(--text-secondary); }
+.task-phase-row + .task-phase-row { border-top: 1px solid var(--border); }
+.task-phase-name { flex: 1; color: var(--text-primary); }
+.task-phase-status { display: inline-flex; align-items: center; gap: 4px; color: var(--text-muted); }
+.task-phase-count { font-variant-numeric: tabular-nums; }

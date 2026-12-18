@@ -41,7 +41,7 @@ describe('run view with a phase budget', () => {
   const progressStep = extra => ({ status: 'complete', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, extraRounds: 0, phaseBudget: null, limit: null, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0, ...extra });
   const builder = createRunViewBuilder({
     runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => null },
-    decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() },
+    decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [{ phaseNumber: 1, rounds: 2 }, { phaseNumber: 2, rounds: 3 }] },
     progressReader: { read: async () => null, worktreeExists: async () => true },
   });
   const run = {
@@ -59,11 +59,41 @@ describe('run view with a phase budget', () => {
     expect(view.limitPause).toMatchObject({ limit: 'phase', roundsPerPhase: 3, phaseGranted: 3, phaseTitle: 'Phase 2', phaseAllowance: 6 });
   });
 
+  it('does not count Final checks rounds towards a plan phase numbered 0', async () => {
+    const finalChecks = { position: 0, number: 0, title: 'Final checks', startRound: 4, granted: 0 };
+    const progressBuilder = createRunViewBuilder({
+      runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => ({ progressFile: 'plan.md' }) },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [] },
+      progressReader: { read: async () => ({ file: 'plan.md', status: 'all_done', phaseCount: 1, phase: null, tasksDone: 2, tasksTotal: 2, phases: [
+        { number: 0, position: 1, title: 'Store', tasksDone: 2, tasksTotal: 2 },
+      ] }), worktreeExists: async () => true },
+    });
+    const view = await progressBuilder({ ...run, definition: { ...run.definition, progressFile: 'plan.md' },
+      steps: [run.steps[0], { ...run.steps[1], phaseBudget: finalChecks }] });
+    expect(view.progress.phases.map(phase => phase.rounds)).toEqual([null]);
+  });
+
   it('describes an overall pause without phase fields', async () => {
     const overall = { ...run, steps: [run.steps[0], { ...run.steps[1], limit: 'overall' }],
       definition: { ...run.definition, steps: [run.definition.steps[0], defStep('Test', loop())] } };
     const view = await builder(overall);
     expect(view.limitPause.limit).toBe('overall');
     expect(view.limitPause).not.toHaveProperty('phaseGranted');
+  });
+
+  it('adds recorded and active rounds to each plan phase', async () => {
+    const progressRun = { ...run, definition: { ...run.definition, progressFile: 'plan.md' } };
+    const progressBuilder = createRunViewBuilder({
+      runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => ({ progressFile: 'plan.md' }) },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() },
+      phaseRoundStore: { listByRun: () => [{ phaseNumber: 1, rounds: 2 }, { phaseNumber: 2, rounds: 3 }] },
+      progressReader: { read: async () => ({ file: 'plan.md', status: 'in_progress', phaseCount: 3, phase: { number: 2, position: 2, title: 'Show' }, tasksDone: 2, tasksTotal: 4, phases: [
+        { number: 1, position: 1, title: 'Store', tasksDone: 2, tasksTotal: 2 },
+        { number: 2, position: 2, title: 'Show', tasksDone: 0, tasksTotal: 2 },
+        { number: 3, position: 3, title: 'Check', tasksDone: 0, tasksTotal: 0 },
+      ] }), worktreeExists: async () => true },
+    });
+    const view = await progressBuilder(progressRun);
+    expect(view.progress.phases.map(phase => phase.rounds)).toEqual([2, 6, null]);
   });
 });

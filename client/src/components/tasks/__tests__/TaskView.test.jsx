@@ -381,6 +381,54 @@ describe('TaskView', () => {
     expect(h.onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it('shows a closed phase list and expands statuses, tasks and rounds', () => {
+    const phases = [
+      { number: 1, position: 1, title: 'Start', tasksDone: 2, tasksTotal: 2, rounds: 2 },
+      { number: 2, position: 2, title: 'Build', tasksDone: 1, tasksTotal: 3, rounds: 1 },
+      { number: 3, position: 3, title: 'Finish', tasksDone: 0, tasksTotal: 2, rounds: null },
+    ];
+    view({ run: run({ progress: { file: 'plan.md', status: 'in_progress', phaseCount: 3, phase: phases[1], phases } }) });
+    const toggle = screen.getByRole('button', { name: /Phase 2 of 3: Build.*1\/3 tasks in this phase/i });
+    expect(screen.queryByRole('button', { name: /all phases/i })).toBeNull();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('list', { name: 'Phases' })).toBeNull();
+    fireEvent.click(toggle);
+    const list = screen.getByRole('list', { name: 'Phases' });
+    expect(within(list).getByText(/Phase 1.*Start/)).toBeTruthy();
+    expect(within(list).getByText(/2\/2 tasks.*2 rounds/)).toBeTruthy();
+    expect(within(list).getByText(/1\/3 tasks.*1 round/)).toBeTruthy();
+    expect(list.textContent).toContain('Not started');
+  });
+
+  it('says how each phase stands, counts a later phase with ticked tasks as in progress, and closes again', () => {
+    const phases = [
+      { number: 1, position: 1, title: 'Start', tasksDone: 2, tasksTotal: 2, rounds: 2 },
+      { number: 2, position: 2, title: 'Build', tasksDone: 1, tasksTotal: 3, rounds: null },
+      { number: 3, position: 3, title: 'Check', tasksDone: 1, tasksTotal: 2, rounds: null },
+      { number: 4, position: 4, title: '', tasksDone: 0, tasksTotal: 2, rounds: null },
+    ];
+    view({ run: run({ progress: { file: 'plan.md', status: 'in_progress', phaseCount: 4, phase: phases[1], phases } }) });
+    const toggle = screen.getByRole('button', { name: /Phase 2 of 4: Build/i });
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const rows = within(screen.getByRole('list', { name: 'Phases' })).getAllByRole('listitem').map(row => row.textContent);
+    expect(rows).toEqual([
+      'Phase 1: StartDone2/2 tasks · 2 rounds',
+      'Phase 2: BuildIn progress1/3 tasks',
+      'Phase 3: CheckIn progress1/2 tasks',
+      'Phase 4Not started0/2 tasks',
+    ]);
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('list', { name: 'Phases' })).toBeNull();
+  });
+
+  it('keeps the original progress line when the phase list is empty', () => {
+    view({ run: run({ progress: { file: 'plan.md', status: 'all_done', phaseCount: 1, phase: null, phases: [] } }) });
+    expect(screen.getByText('All 1 phase ticked').tagName).toBe('SPAN');
+    expect(screen.queryByRole('button', { name: /All 1 phase ticked/ })).toBeNull();
+  });
+
   it('refuses malformed input', () => {
     const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(() => render(<TaskView title="x" run={null} openSessionIds={new Set()} />)).toThrow(/run is required/);

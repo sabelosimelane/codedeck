@@ -66,6 +66,19 @@ function parseProgress(run, guard) {
     guard(integer(phase.tasksTotal) && phase.tasksTotal >= 1, 'progress.phase.tasksTotal');
     guard(integer(phase.tasksDone) && phase.tasksDone < phase.tasksTotal, 'progress.phase.tasksDone');
   }
+  const phases = progress.phases === undefined ? null : progress.phases;
+  guard(phases === null || (counted && Array.isArray(phases) && phases.length === progress.phaseCount), 'progress.phases');
+  if (phases !== null) phases.forEach((phase, index) => {
+    const field = name => `progress.phases[${index}].${name}`;
+    guard(object(phase), `progress.phases[${index}]`);
+    guard(integer(phase.number), field('number'));
+    guard(phase.position === index + 1, field('position'));
+    guard(typeof phase.title === 'string' && phase.title.length <= 120, field('title'));
+    guard(integer(phase.tasksDone), field('tasksDone'));
+    guard(integer(phase.tasksTotal) && phase.tasksDone <= phase.tasksTotal, field('tasksTotal'));
+    guard(phase.rounds === null || (integer(phase.rounds) && phase.rounds >= 1), field('rounds'));
+  });
+  progress.phases = phases;
   return progress;
 }
 

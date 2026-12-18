@@ -478,6 +478,7 @@ export function createPipelinesRouter(deps) {
     requestStore,
     decisionStore,
     noteStore,
+    phaseRoundStore,
     reviewStore,
     answerStore,
     teamStore,
@@ -532,7 +533,7 @@ export function createPipelinesRouter(deps) {
   if (typeof closeRunTerminals !== 'function') throw new Error('pipelines router: closeRunTerminals must be a function');
   if (typeof findProject !== 'function') throw new Error('pipelines router: findProject must be a function');
 
-  const asRunView = createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, progressReader, resolveHostTools });
+  const asRunView = createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools });
 
   const router = express.Router();
   const route = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next);

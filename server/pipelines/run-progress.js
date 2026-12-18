@@ -74,10 +74,11 @@ export function closingStepNeedsPhases(definition) {
 
 export function parsePhaseProgress(markdown) {
   const phases = parsePhaseBreakdown(markdown);
+  const breakdown = phases.map((phase, index) => ({ number: phase.number, position: index + 1, title: phase.title, tasksDone: phase.done, tasksTotal: phase.total }));
   const index = phases.findIndex(phase => phase.done < phase.total);
   const current = index === -1 ? null : phases[index];
   // number is the todo's own heading; position is where that phase sits in this todo (1-based).
-  return { phaseCount: phases.length, phase: current ? { number: current.number, position: index + 1, title: current.title, tasksDone: current.done, tasksTotal: current.total } : null,
+  return { phaseCount: phases.length, phases: breakdown, phase: current ? breakdown[index] : null,
     tasksDone: phases.reduce((sum, phase) => sum + phase.done, 0),
     tasksTotal: phases.reduce((sum, phase) => sum + phase.total, 0) };
 }
@@ -120,7 +121,7 @@ export function createRunProgressReader({ fs = defaultFs } = {}) {
   if (!fs || typeof fs.stat !== 'function' || typeof fs.realpath !== 'function' || typeof fs.open !== 'function') throw new TypeError('fs must support stat, realpath and open');
   const cache = new Map();
   const reasons = new Map();
-  const result = (file, status, parsed = null) => ({ file, status, phaseCount: status === 'in_progress' || status === 'all_done' ? parsed.phaseCount : null, phase: status === 'in_progress' ? parsed.phase : null,
+  const result = (file, status, parsed = null) => ({ file, status, phaseCount: status === 'in_progress' || status === 'all_done' ? parsed.phaseCount : null, phases: status === 'in_progress' || status === 'all_done' ? parsed.phases : null, phase: status === 'in_progress' ? parsed.phase : null,
     tasksDone: parsed?.tasksDone ?? null, tasksTotal: parsed?.tasksTotal ?? null });
   const unreadable = (file, key, reason) => {
     if (reasons.get(key) !== reason) console.warn(`[pipeline-progress] ${reason} path=${key}`);
@@ -297,6 +298,19 @@ export async function readRunProgress({ run, workflowProgressFile, progressReade
   if (typeof progress.status !== 'string') throw new TypeError('progressReader result.status must be a string');
   if (progress.phaseCount !== null && (!Number.isSafeInteger(progress.phaseCount) || progress.phaseCount < 0)) throw new TypeError('progressReader result.phaseCount must be null or a nonnegative integer');
   if (progress.phase !== null && typeof progress.phase !== 'object') throw new TypeError('progressReader result.phase must be null or an object');
+  if (progress.phases !== null) {
+    if (!Array.isArray(progress.phases) || progress.phases.length !== progress.phaseCount) throw new TypeError('progressReader result.phases must be null or an array matching phaseCount');
+    progress.phases.forEach((phase, index) => {
+      if (!phase || typeof phase !== 'object' || Array.isArray(phase)) throw new TypeError(`progressReader result.phases[${index}] must be an object`);
+      if (!Number.isSafeInteger(phase.number) || phase.number < 0) throw new TypeError(`progressReader result.phases[${index}].number must be a nonnegative integer`);
+      if (phase.position !== index + 1) throw new TypeError(`progressReader result.phases[${index}].position must equal ${index + 1}`);
+      if (typeof phase.title !== 'string' || phase.title.length > 120) throw new TypeError(`progressReader result.phases[${index}].title must be a string of at most 120 characters`);
+      for (const field of ['tasksDone', 'tasksTotal']) {
+        if (!Number.isSafeInteger(phase[field]) || phase[field] < 0) throw new TypeError(`progressReader result.phases[${index}].${field} must be a nonnegative integer`);
+      }
+      if (phase.tasksDone > phase.tasksTotal) throw new TypeError(`progressReader result.phases[${index}].tasksDone must not exceed tasksTotal`);
+    });
+  }
   if (progress.tasksDone !== null && (!Number.isSafeInteger(progress.tasksDone) || progress.tasksDone < 0)) throw new TypeError('progressReader result.tasksDone must be null or a nonnegative integer');
   if (progress.tasksTotal !== null && (!Number.isSafeInteger(progress.tasksTotal) || progress.tasksTotal < 0)) throw new TypeError('progressReader result.tasksTotal must be null or a nonnegative integer');
   if (source.optional && ['missing', 'no_phases'].includes(progress.status)) return null;
