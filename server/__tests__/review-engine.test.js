@@ -14,6 +14,7 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { createRunProgressReader } from '../pipelines/run-progress.js';
 import { initialReviewPath, notePath, readNote } from '../pipelines/run-notes.js';
 
@@ -80,7 +81,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
       pendingNotes.add(pending);
       return pending;
     },
-    reviewStore: createReviewStore(db),
+    reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
     writeBrief: vi.fn(async () => `${NOTES}/brief.md`),
     prepareNotes: vi.fn(async () => {
       if (prevNotes) {

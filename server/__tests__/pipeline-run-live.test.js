@@ -21,6 +21,7 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import {
   create as createWorktree,
   remove as removeWorktree,
@@ -300,7 +301,7 @@ describeLive('pipeline run live (Phase 3)', () => {
       readProgressCount: async () => null,
       decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
       noteStore: notes,
-      reviewStore: createReviewStore(db),
+      reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       readScreen: async () => [],
       createWorktree: async (run) => createWorktree({
         homePath: run.homePath,
@@ -430,7 +431,7 @@ describeLive('pipeline run live notes', () => {
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
       setTerminalMuted: () => true,
-      readProgressCount: async () => null, decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db), noteStore: notes, reviewStore: createReviewStore(db),
+      readProgressCount: async () => null, decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db), noteStore: notes, reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       createWorktree: async () => { throw new Error('existing worktree must be reused'); },
       startSession: async ({ cwd }) => {
         const sessionId = `codedeck-${++sessionSeq}`;
@@ -576,7 +577,7 @@ describeLive('pipeline run live — an agent that needs input', () => {
       readProgressCount: async () => null,
       decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
       noteStore: createNoteStore(db),
-      reviewStore: createReviewStore(db),
+      reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       readScreen,
       createWorktree: async () => { throw new Error('an existing worktree is never created'); },
       removeWorktree: async () => { throw new Error('an existing worktree is never removed'); },
@@ -852,7 +853,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       ),
       decisionStore: decisions, answerStore: createAnswerStore(db),
       noteStore,
-      reviewStore: createReviewStore(db),
+      reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       readScreen,
       createWorktree: async () => { throw new Error('an existing worktree is never created'); },
       removeWorktree: async () => { throw new Error('an existing worktree is never removed'); },
@@ -1045,7 +1046,7 @@ describeLive('pipeline run live — a dialog shown after the prompt was sent', (
       readProgressCount: async () => null,
       decisionStore: decisions, answerStore: createAnswerStore(db),
       noteStore: createNoteStore(db),
-      reviewStore: createReviewStore(db),
+      reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       readScreen,
       createWorktree: async () => { throw new Error('an existing worktree is never created'); },
       removeWorktree: async () => { throw new Error('an existing worktree is never removed'); },
@@ -1208,7 +1209,7 @@ describeLive('pipeline run live — Resume', () => {
       readProgressCount: async () => null,
       decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
       noteStore: createNoteStore(db),
-      reviewStore: createReviewStore(db),
+      reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       readScreen,
       createWorktree: async () => { throw new Error('an existing worktree is never created'); },
       removeWorktree: async () => { throw new Error('an existing worktree is never removed'); },

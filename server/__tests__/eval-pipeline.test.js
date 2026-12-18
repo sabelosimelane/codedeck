@@ -80,6 +80,7 @@ function setup({ signal = 'CONTINUE', dialog = false, error = null, tookPrompt =
     answerStore: answers,
     noteStore: { add: vi.fn(), lastContent: () => '', hasPass: () => false, latestByStep: () => new Map() },
     reviewStore: { add: vi.fn(), listSentBack: () => [] },
+    phaseRoundStore: { append: vi.fn(), listByRun: () => [] },
     createWorkflow, terminalAvailable: async () => true, setTerminalMuted() {},
     restartAgentTerminal: async () => {}, typeIntoTerminal: async () => {}, inspectTerminal: async () => ({}),
     terminalInFolder: async () => false, readinessPollMs: 1, launchEnterDelayMs: 1, dialogPollMs: 1,

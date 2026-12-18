@@ -73,6 +73,21 @@ describe('run view with a phase budget', () => {
     expect(view.progress.phases.map(phase => phase.rounds)).toEqual([null]);
   });
 
+  it('keeps the rounds of the last phase on a run that completed in it', async () => {
+    // A closing COMPLETE is not a loop-back: the step keeps the budget of the phase it finished in.
+    const progressBuilder = createRunViewBuilder({
+      runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => ({ progressFile: 'plan.md' }) },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [{ phaseNumber: 1, rounds: 4 }] },
+      progressReader: { read: async () => ({ file: 'plan.md', status: 'all_done', phaseCount: 2, phase: null, tasksDone: 4, tasksTotal: 4, phases: [
+        { number: 1, position: 1, title: 'Store', tasksDone: 2, tasksTotal: 2 },
+        { number: 2, position: 2, title: 'Show', tasksDone: 2, tasksTotal: 2 },
+      ] }), worktreeExists: async () => true },
+    });
+    const view = await progressBuilder({ ...run, status: 'complete', definition: { ...run.definition, progressFile: 'plan.md' },
+      steps: [run.steps[0], { ...run.steps[1], status: 'complete', limit: null }] });
+    expect(view.progress.phases.map(phase => phase.rounds)).toEqual([4, 3]);
+  });
+
   it('describes an overall pause without phase fields', async () => {
     const overall = { ...run, steps: [run.steps[0], { ...run.steps[1], limit: 'overall' }],
       definition: { ...run.definition, steps: [run.definition.steps[0], defStep('Test', loop())] } };
