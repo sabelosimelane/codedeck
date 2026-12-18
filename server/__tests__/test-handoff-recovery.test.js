@@ -284,5 +284,5 @@ it.each([0,1,2])('lists unresolved findings and failed checks with %i open phase
   expect(correction).toContain('unverified-finding');
   expect(correction).toContain(dst+' [combination]');
   expect(correction.includes('old-green')).toBe(open===0);
-  expect(correction.includes('Later phases remain')).toBe(open>0);
+  expect(correction.includes('Tasks of the plan are still unticked')).toBe(open>0);
 });

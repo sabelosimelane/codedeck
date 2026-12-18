@@ -362,7 +362,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
       'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
       ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
       'Required check IDs: '+remaining.filter(id=>!cases.get(id)?.failed && (!intermediate || findings.has(id))).map(format).join(', '),
-      ...(intermediate ? ['Later phases remain. Full coverage is checked at closure.'] : []),
+      ...(intermediate ? ['Tasks of the plan are still unticked. Full coverage is checked at closure.'] : []),
     ].join('\n');
   }
 
