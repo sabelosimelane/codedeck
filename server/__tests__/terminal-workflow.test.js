@@ -377,6 +377,27 @@ describe('terminal workflow', () => {
     expect(workflow.snapshot()).toMatchObject({ status: 'resetting', error: null });
   });
 
+  it('gives the handoff a fresh idle time when the machine slept through its deadline', () => {
+    const { workflow, write } = setup();
+    workflow.start(request);
+    const id = token(write);
+    vi.advanceTimersByTime(100);
+    workflow.output(signal(`${id[0] === '1' ? '7' : '1'}${id.slice(1)}`, 'CONTINUE'));
+    vi.advanceTimersByTime(100);
+    workflow.output('one more line\r\n');
+    vi.advanceTimersByTime(10000);
+    // The lid closes for two and a half minutes: the clock moves on, no timer runs and the
+    // agent writes nothing. The deadline's timer then fires long after it was due.
+    vi.setSystemTime(Date.now() + 150000);
+    vi.advanceTimersByTime(14000);
+    expect(workflow.snapshot()).toMatchObject({ status: 'running', error: null });
+    // Awake again, a whole idle time of silence still fails the handoff.
+    vi.advanceTimersByTime(23000);
+    expect(workflow.snapshot()).toMatchObject({ status: 'running', error: null });
+    vi.advanceTimersByTime(1000);
+    expect(workflow.snapshot().error).toMatch(/^Handoff timed out after the agent finished/);
+  });
+
   it('still fails the handoff once the agent asked for its signal stops writing', () => {
     const { workflow, write } = setup();
     workflow.start(request);

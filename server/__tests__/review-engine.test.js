@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { recordOwnerDeferral } from '../pipelines/owner-deferrals.js';
 import { createHash } from 'node:crypto';
 import Database from 'better-sqlite3';
 import fs from 'node:fs/promises';
@@ -49,7 +50,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress } = {}) {
+function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount } = {}) {
   if (!databases.includes(db)) databases.push(db);
   const runStore = createRunStore(db,{interruptOnStart:false});
   let started = null;
@@ -72,7 +73,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
     classifyReadiness: () => 'ready',
     readExecutionState: async () => ({ executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '], profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true }),
     readScreen: async () => [],
-    readProgressCount: async () => null,
+    readProgressCount: readProgressCount ?? (async () => null),
     decisionStore: createDecisionStore(db),
     answerStore: createAnswerStore(db),
     noteStore: createNoteStore(db),
@@ -107,7 +108,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
   return { db, runStore, engine, started: () => started };
 }
 
-function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved items are listed' }], renamed = false, snapshot = true, capability = 'independent', combined = false, testing = false, delivery = false, commit = false, cap = 3, progressFile = null, suite = false, owner = null, sources = [], approval = false, host = 'local' } = {}) {
+function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved items are listed' }], renamed = false, snapshot = true, capability = 'independent', combined = false, testing = false, delivery = false, commit = false, cap = 3, progressFile = null, suite = false, owner = null, sources = [], approval = false, host = 'local', roundsPerPhase = null } = {}) {
   const steps = combined
     ? [node('Develop', 'Developer'), node('Review & Test', 'Tester', { reviewCapability: 'combined', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } })]
     : [node('Develop', 'Developer'), node('Review', 'Reviewer', capability ? { reviewCapability: capability } : {})];
@@ -118,6 +119,7 @@ function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved ite
   if (renamed) steps[1].name = "Contrôle";
   if (suite) steps[1].suiteCapability = 'changed-repositories-v1';
   if (delivery) steps[1].repeat.max = cap;
+  if (roundsPerPhase) steps[1].repeat.roundsPerPhase = roundsPerPhase;
   if (commit) steps.push(node('Commit', 'Committer', {commitCapability:'commit-v1',approval}));
   const definition = { ...(delivery ? {closureCapability:'delivery-v1'} : {}), workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide: false, progressFile: testing ? progressFile : 'docs/todo.md', notesDir: NOTES, steps };
   return runStore.create({
@@ -226,6 +228,7 @@ describe('Phase 4 through the engine', () => {
     const ctx = setup({
       ...(params.renamed ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
       ...(params.channel ? {resolveHostTools:()=>({fs,execFile})} : {}),
+      ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
     });
     const run = createRun(ctx.runStore, {testing:true,combined,...params});
     ctx.engine.start(run.id);
@@ -835,6 +838,78 @@ describe('Phase 4 through the engine', () => {
     close();
     await vi.waitFor(()=>expect(state().status).toBe('complete'));
     expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'deferred',deferrals:['external']});
+  });
+  describe('Continue at the closing Test limit after the owner deferred what was left', () => {
+    const two = [{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Checked on a real phone'}];
+    async function pausedOnOneOpenCheck(params = {}) {
+      const delivered = await deliver({cap:1,requirements:two,...params});
+      delivered.close();
+      await vi.waitFor(()=>expect(delivered.state().status).toBe('limit_paused'));
+      expect(delivered.decisions().at(-1)).toMatchObject({stage:'limit',status:'blocked',route:'test'});
+      expect(delivered.decisions().at(-1).reasons.join(' ')).toContain('AC-2');
+      return delivered;
+    }
+    const defer = ({ctx,run}) => recordOwnerDeferral({qualityStore:ctx.runStore.quality,runId:run.id,checkId:'AC-2',reason:'I check this on my phone after the merge'});
+
+    it('completes the run without another round once nothing blocks closure', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      defer(paused);
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after.status).toBe('complete');
+      expect(paused.state().steps[1]).toMatchObject({status:'complete',roundsCompleted:0});
+      expect(paused.decisions().at(-1)).toMatchObject({stage:'completion',status:'deferred',deferrals:['AC-2']});
+      expect(paused.ctx.started().request).toBe(paused.request);
+    });
+    it('moves on to the next step, not back to Develop, when Test is not the last step', async () => {
+      const paused = await pausedOnOneOpenCheck({commit:true});
+      defer(paused);
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:2});
+      expect(paused.state().steps[1].status).toBe('complete');
+      expect(paused.decisions().at(-1)).toMatchObject({stage:'test',status:'deferred'});
+    });
+    it('completes at a phase limit too, when every task is ticked and nothing blocks closure', async () => {
+      const paused = await pausedOnOneOpenCheck({cap:3,roundsPerPhase:1,readProgressCount:async()=>({tasksDone:2,tasksTotal:2,phase:null})});
+      expect(paused.state().steps[1]).toMatchObject({limit:'phase',phaseBudget:{position:0,granted:0}});
+      defer(paused);
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after.status).toBe('complete');
+      expect(paused.state().steps[1]).toMatchObject({status:'complete',roundsCompleted:0});
+      expect(paused.ctx.started().request).toBe(paused.request);
+    });
+    it('gives a phase its rounds again when closure is still blocked', async () => {
+      const paused = await pausedOnOneOpenCheck({cap:3,roundsPerPhase:1,readProgressCount:async()=>({tasksDone:2,tasksTotal:2,phase:null})});
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+      expect(after.steps[1].phaseBudget.granted).toBe(1);
+    });
+    it('still spends the round when closure is blocked', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after.status).toBe('running');
+      expect(after.currentStepIndex).toBe(0);
+      expect(after.steps[1].extraRounds).toBe(1);
+    });
+    it('still spends the round when the files changed after Test proved them', async () => {
+      const paused = await pausedOnOneOpenCheck();
+      defer(paused);
+      writeFileSync(path.join(dir,'app.js'),'changed after the proof');
+      const after = await paused.ctx.engine.continue(paused.run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+      expect(paused.state().status).not.toBe('complete');
+    });
+    it('still spends the round when the paused pass asked for more work', async () => {
+      const {ctx,run,first,write,confirm} = await launch(false,{delivery:true,cap:1,requirements:two});
+      first();
+      expect(await confirm('CONTINUE')).toMatchObject({ok:false,followUp:true});
+      write(proof);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('limit_paused'));
+      defer({ctx,run});
+      const after = await ctx.engine.continue(run.id);
+      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+    });
   });
   it('A08 missing external evidence never burns a repair round',async()=>{
     const {state,decisions,close} = await deliver({owner:'missing'});

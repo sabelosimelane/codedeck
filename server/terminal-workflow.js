@@ -11,6 +11,8 @@ const SUBMIT_DELAY_MS = 100;
 const MAX_OUTPUT = 65536;
 const MAX_BAD_IDENTIFIER_RETRIES = 1;
 const HANDOFF_ACTIONS = new Set(['correct', 'advance', 'wait', 'blocked', 'restart']);
+// How late a timer may fire and still count as on time. Later than this, the machine slept.
+const SUSPENDED_TIMER_MS = 5000;
 function validReportPath(value) {
   return safeLine(value, 512) && !SECRET_PATH_RE.test(value)
     && /^(?:\.codedeck\/runs\/[a-f0-9]{8}\/)?[\w-][\w.-]*(?:\/[\w-][\w.-]*)*$/.test(value);
@@ -188,9 +190,19 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let audit = null;
   function armHandoffDeadline() {
     clearTimeout(handoffTimer);
-    handoffTimer = setTimeout(() => finish('error', 'Handoff timed out after the agent finished. Check its final disposition before resuming.'
-      + (unrecognisedIdentifier === null ? '' : ` The last signal it gave used identifier ${unrecognisedIdentifier}, not ${identifier}.`)
-      + (lastDecline === null ? '' : ` The last check of its final signal declined it: ${lastDecline}`)), Math.max(0, handoffDeadline - Date.now()));
+    handoffTimer = setTimeout(() => {
+      // A timer that fires long after it was due did not run on time: the machine was asleep
+      // (a closed lid), and so was the agent. That is not the agent being idle, so the idle
+      // time starts again from the moment the machine is awake.
+      if (Date.now() - handoffDeadline > SUSPENDED_TIMER_MS) {
+        handoffDeadline = Date.now() + timeouts().handoffIdleMs;
+        armHandoffDeadline();
+        return;
+      }
+      finish('error', 'Handoff timed out after the agent finished. Check its final disposition before resuming.'
+        + (unrecognisedIdentifier === null ? '' : ` The last signal it gave used identifier ${unrecognisedIdentifier}, not ${identifier}.`)
+        + (lastDecline === null ? '' : ` The last check of its final signal declined it: ${lastDecline}`));
+    }, Math.max(0, handoffDeadline - Date.now()));
   }
   function requestDisposition(seenIdentifier = null) {
     workObserved = true;
