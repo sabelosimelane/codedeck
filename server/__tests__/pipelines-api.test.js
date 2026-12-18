@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import express from 'express';
 import supertest from 'supertest';
-import { existsSync, mkdtempSync, mkdirSync, promises as fsPromises, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdtempSync, mkdirSync, openSync, promises as fsPromises, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -5473,14 +5473,23 @@ describe('pipelines API — attached starts reserve, publish and close', () => {
       } } });
       const abandoned = ctx.post({ worktreePath: ctx.repo }).then(response => response);
       await stop.reached;
-      const inode = statSync(path.join(ctx.repo, published.attachments[0].path)).ino;
+      // Held open, the first copy keeps its inode after it is deleted. Without that a filesystem
+      // such as ext4 gives the same number to the next file, and a new copy looks like the old one.
+      const firstCopy = openSync(path.join(ctx.repo, published.attachments[0].path), 'r');
+      let retried;
+      try {
+        const inode = fstatSync(firstCopy).ino;
 
-      const app = await restart(ctx);
-      expect(readdirSync(path.join(ctx.repo, published.notesDir))).toEqual([]);
-      const retried = await ctx.post({ worktreePath: ctx.repo }, undefined, app);
-      expect(retried.status).toBe(201);
-      expect(retried.body.attachments.map(entry => entry.path)).toEqual(published.attachments.map(entry => entry.path));
-      expect(statSync(path.join(ctx.repo, published.attachments[0].path)).ino).not.toBe(inode);
+        const app = await restart(ctx);
+        expect(readdirSync(path.join(ctx.repo, published.notesDir))).toEqual([]);
+        expect(fstatSync(firstCopy).nlink).toBe(0);
+        retried = await ctx.post({ worktreePath: ctx.repo }, undefined, app);
+        expect(retried.status).toBe(201);
+        expect(retried.body.attachments.map(entry => entry.path)).toEqual(published.attachments.map(entry => entry.path));
+        expect(statSync(path.join(ctx.repo, published.attachments[0].path)).ino).not.toBe(inode);
+      } finally {
+        closeSync(firstCopy);
+      }
       expect(retried.body.attachments.map(entry => ctx.read(ctx.repo, entry))).toEqual(['alpha', 'second a']);
       expect(ctx.runStore.list()).toHaveLength(1);
       ctx.flushStart();

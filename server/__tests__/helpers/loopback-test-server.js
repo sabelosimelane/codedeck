@@ -3,11 +3,16 @@ import { once } from 'node:events';
 import { afterEach } from 'vitest';
 
 const servers = new Set();
+// A test that fails while a request is still open must not take the tests after it down too.
+// Forget the servers before closing them, so one that cannot close is not closed again after
+// every later test, and end the connections a test left open, which `close` alone waits for.
 afterEach(async () => {
-  await Promise.all([...servers].map(server => new Promise((resolve, reject) => {
-    server.close(error => error ? reject(error) : resolve());
-  })));
+  const closing = [...servers];
   servers.clear();
+  await Promise.all(closing.map(server => new Promise((resolve, reject) => {
+    server.close(error => error && error.code !== 'ERR_SERVER_NOT_RUNNING' ? reject(error) : resolve());
+    server.closeAllConnections();
+  })));
 });
 
 // Supertest targets 127.0.0.1 even when its default listener binds IPv6 ::.
