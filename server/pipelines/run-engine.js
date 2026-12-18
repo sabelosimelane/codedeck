@@ -261,7 +261,7 @@ export function createRunEngine({
   }
 
   /**
-   * Whether a run paused at its closing verification step's overall limit can leave that step
+   * Whether a run paused at its closing verification step's limit (overall or a phase's) can leave that step
    * now, without another round. Only when that pass itself signalled COMPLETE, the step needs no
    * approval or plan decision, and a fresh inspection of the evidence finds nothing blocking:
    * every pass is still pinned to the files it was recorded on, so changed files go back to work.
@@ -269,7 +269,7 @@ export function createRunEngine({
   async function limitCleared(run) {
     const index = run.currentStepIndex;
     const step = run.definition.steps[index];
-    if (!isDelivery(run) || !step?.testCapability || step.approval || run.steps[index].limit !== 'overall') return false;
+    if (!isDelivery(run) || !step?.testCapability || step.approval) return false;
     // A COMPLETE that closure refused is inspected at its own stage before the limit is; a pass
     // that asked for more work is inspected at the limit only.
     const attempt = run.steps[index].attempt;

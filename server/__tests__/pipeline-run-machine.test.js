@@ -974,8 +974,17 @@ describe('limit_cleared: a closing step whose exit nothing blocks any more', () 
     expect(next.steps[1].status).toBe('complete');
   });
 
-  it('is refused at a phase limit, outside a limit pause, and for a grant that names another pause', () => {
-    expect(() => applyEvent(paused('phase'), { type: 'limit_cleared', at: AT })).toThrow(/only an overall limit/);
+  it('completes at a phase limit as well, leaving the phase budget as it was', () => {
+    const budget = { position: 0, number: 0, title: 'Final checks', startRound: 0, granted: 0 };
+    const state = paused('phase');
+    state.definition.steps[1].repeat = { mode: 'loop_back', toStepIndex: 0, max: 16, roundsPerPhase: 2 };
+    state.steps[1].phaseBudget = budget;
+    const next = applyEvent(state, { type: 'limit_cleared', grant: { stepIndex: 1, roundsCompleted: 0, phaseGranted: 0 }, at: AT });
+    expect(next.status).toBe('complete');
+    expect(next.steps[1]).toMatchObject({ status: 'complete', roundsCompleted: 0, phaseBudget: budget });
+  });
+
+  it('is refused outside a limit pause, and for a grant that names another pause', () => {
     expect(() => applyEvent(run({ ...loop, status: 'running', currentStepIndex: 1, steps: [done, step({ status: 'running' })] }), { type: 'limit_cleared', at: AT })).toThrow(/illegal/i);
     expect(() => applyEvent(paused('overall'), { type: 'limit_cleared', grant: { stepIndex: 1, roundsCompleted: 4, extraRounds: 0 }, at: AT })).toThrow(/no longer current/);
   });

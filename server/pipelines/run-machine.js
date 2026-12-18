@@ -177,7 +177,6 @@ function applyLimitCleared(run, event) {
   if (run.status !== 'limit_paused') illegal(run.status, event.type);
   const step = currentStep(run);
   if (step.status !== 'limit_reached') illegal(`step:${step.status}`, event.type);
-  if (step.limit !== 'overall') throw new Error('limit_cleared event: only an overall limit can be cleared');
   checkGrant(run, event);
   run.status = 'running';
   step.status = 'running';
