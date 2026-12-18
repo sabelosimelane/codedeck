@@ -23,6 +23,18 @@ function assertPaneId(paneId) {
   if (typeof paneId !== 'string' || !PANE_ID.test(paneId)) throw new Error(`Program status pane id must be a tmux pane id like %12, got ${JSON.stringify(paneId)}`);
 }
 
+/**
+ * The shell command tmux pipes a pane through. The pane's status must end when the pane does, which
+ * the backend sees as its connection closing. OpenBSD netcat as Linux ships it keeps the connection
+ * open after its input ends unless told `-N`; the netcat on macOS closes it by itself and may not know
+ * the flag. So `-N` is tried first: a netcat without it refuses the flag before reading anything, and
+ * the plain one takes over the same input, token included. Should the first fail later, the second
+ * arrives without a token and is turned away.
+ */
+export function pipeCommand(token, socketPath) {
+  return `(echo ${token}; cat) | { nc -N -U '${socketPath}' 2>/dev/null || nc -U '${socketPath}'; }`;
+}
+
 export function createPaneStatusWatcher({ socketPath, runTmux, now = Date.now, log = console, retryMs = 10_000, records = createProgramStatusRecords() }) {
   if (typeof socketPath !== 'string' || !isAbsolute(socketPath)) throw new Error('Program status socket path must be absolute');
   if (!SAFE_SOCKET_PATH.test(socketPath)) throw new Error('Program status socket path has characters other than letters, digits, spaces and _ . / -');
@@ -131,7 +143,7 @@ export function createPaneStatusWatcher({ socketPath, runTmux, now = Date.now, l
       const token = randomBytes(16).toString('hex');
       pending.set(token, { paneId, at: now() });
       piping.set(paneId, token);
-      await runTmux(['pipe-pane', '-t', paneId, `(echo ${token}; cat) | nc -U '${socketPath}'`]);
+      await runTmux(['pipe-pane', '-t', paneId, pipeCommand(token, socketPath)]);
     },
 
     /** The root status the pane's program last reported, or null. */
