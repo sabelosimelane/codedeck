@@ -8,6 +8,7 @@ import {
   buildCandidateManifest,
   evaluateEvidenceApplicability,
 } from '../pipelines/candidate-manifest.js';
+import { validateTestChanges } from '../pipelines/test-protocol.js';
 
 const execFile = promisify(execFileCb);
 
@@ -302,4 +303,63 @@ it('permits one clean retry only for commentary in the progress file while prese
   await fs.writeFile(schema,'{"v":1}');
   await fs.writeFile(path.join(dir,'app.test.js'),'throw Error()');
   expect((await manifest()).progressRetryDigest).not.toBe(before.progressRetryDigest);
+});
+
+describe('test-runner output in an unignored folder', () => {
+  // A browser run deletes and rewrites its whole output folder. A project that does
+  // not git-ignore it used to have every such run read as a change made by Test.
+  async function manifestOf(repo) {
+    return buildCandidateManifest({
+      repositories: [{ repository: 'app', worktreePath: repo.dir, baseCommit: repo.baseCommit, progressFile: null }],
+    });
+  }
+  async function browserRun(dir, results, failures) {
+    await fs.rm(path.join(dir, results), { recursive: true, force: true });
+    for (const name of failures) {
+      await fs.mkdir(path.join(dir, results, name), { recursive: true });
+      await fs.writeFile(path.join(dir, results, name, 'error-context.md'), 'failed: ' + name + '\n');
+    }
+    await fs.writeFile(path.join(dir, results, '.last-run.json'), JSON.stringify({ status: 'failed', failedTests: failures }));
+  }
+
+  it.each(['test-results', 'web/test-results'])('keeps the candidate unchanged when Test reruns the browser suite into %s', async results => {
+    const repo = await initRepo('manifest-artifacts-');
+    await browserRun(repo.dir, results, ['settings-edit', 'pause-timeout']);
+    const before = await manifestOf(repo);
+
+    await browserRun(repo.dir, results, ['pause-timeout', 'pause-retry']);
+    const after = await manifestOf(repo);
+
+    expect(after.manifestDigest).toBe(before.manifestDigest);
+    expect(() => validateTestChanges(before.repositories, after.repositories, [], false)).not.toThrow();
+  });
+
+  it('still blocks an untracked source file that Test adds beside the runner output', async () => {
+    const repo = await initRepo('manifest-artifacts-');
+    await browserRun(repo.dir, 'test-results', ['pause-timeout']);
+    const before = await manifestOf(repo);
+
+    await fs.writeFile(path.join(repo.dir, 'helper.js'), 'export const added = true;\n');
+    const after = await manifestOf(repo);
+
+    expect(after.manifestDigest).not.toBe(before.manifestDigest);
+    expect(() => validateTestChanges(before.repositories, after.repositories, [], false))
+      .toThrow('Test must limit changes to documented test repairs');
+  });
+
+  it('still counts a tracked file inside a folder named test-results', async () => {
+    const repo = await initRepo('manifest-artifacts-');
+    await fs.mkdir(path.join(repo.dir, 'test-results'));
+    await fs.writeFile(path.join(repo.dir, 'test-results/expected.json'), '{"v":1}\n');
+    await git(repo.dir, 'add', '.');
+    await git(repo.dir, 'commit', '-m', 'pin expected results');
+    const before = await manifestOf(repo);
+
+    await fs.writeFile(path.join(repo.dir, 'test-results/expected.json'), '{"v":2}\n');
+    const after = await manifestOf(repo);
+
+    expect(after.manifestDigest).not.toBe(before.manifestDigest);
+    expect(() => validateTestChanges(before.repositories, after.repositories, [], false))
+      .toThrow('Test must limit changes to documented test repairs');
+  });
 });
