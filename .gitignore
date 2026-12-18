@@ -11,7 +11,8 @@ coverage/
 # Personal/local tooling artifacts
 .mcp-bash-config.json
 .playwright-mcp/
-.claude/
+.claude/*
+!.claude/settings.json
 .workflow/
 .tmp/
 .omx/
