@@ -8,6 +8,7 @@ import { createTaskStore } from '../tasks/task-store.js';
 import { createTaskService } from '../tasks/task-service.js';
 import { createTaskLanding, describeRemote } from '../tasks/task-landing.js';
 import { setTaskState } from './helpers/task-state.js';
+import { permissionsDenyReads } from './helpers/file-permissions.js';
 
 const ID = '7a000000-0000-4000-8000-000000000001';
 const cleanups = [];
@@ -665,7 +666,40 @@ describe('task landing — work that ordinary status does not show', () => {
       expect(calls.execFile + calls.readdir).toBeLessThan(25);
     });
 
-    it('is kept when a folder inside it cannot be read, so its contents were never compared', async () => {
+    it('is kept when listing it fails, although every file that was listed is a copy', async () => {
+      // What an unreadable folder does to the comparison, without relying on permissions (root
+      // reads a folder of mode 000): a stand-in find lists everything and then fails.
+      const bin = mkdtempSync(path.join(os.tmpdir(), 'codedeck-failing-find-'));
+      const realFind = execFileSync('sh', ['-c', 'command -v find'], { encoding: 'utf8' }).trim();
+      writeFileSync(path.join(bin, 'find'), `#!/bin/sh\n"${realFind}" "$@"\nexit "$FIND_EXIT"\n`, { mode: 0o755 });
+      let findExit = '1';
+      const fsp = await import('node:fs/promises');
+      const { createHash } = await import('node:crypto');
+      const resolveHostTools = () => ({
+        fs: { lstat: p => fsp.lstat(p), readdir: (p, opts) => fsp.readdir(p, opts), rmdir: p => fsp.rmdir(p) },
+        sha256: async p => createHash('sha256').update(readFileSync(p)).digest('hex'),
+        host: 'local',
+        execFile: (file, args, options, done) => execFile(file, args, {
+          ...options,
+          env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, FIND_EXIT: findExit },
+        }, done),
+        pathExists: async target => existsSync(target),
+      });
+      try {
+        const { wt, repo, landing } = await ignoring({ resolveHostTools });
+        secrets(wt, { 'api.key': 'key-one\n', 'private/token': 'in both\n' });
+        secrets(repo, { 'api.key': 'key-one\n', 'private/token': 'in both\n' });
+
+        expect(codes((await landing.status(ID)).blockers.close)).toEqual(['ignored_files']);
+        // The same stand-in succeeding: the folder is then a copy, so only the failure kept it.
+        findExit = '0';
+        expect((await landing.status(ID)).blockers.close).toEqual([]);
+      } finally {
+        rmSync(bin, { recursive: true, force: true });
+      }
+    });
+
+    it.skipIf(!permissionsDenyReads)('is kept when a folder inside it cannot be read, so its contents were never compared', async () => {
       const { wt, repo, landing } = await ignoring();
       secrets(wt, { 'api.key': 'key-one\n', 'private/token': 'only in the task\n' });
       secrets(repo, { 'api.key': 'key-one\n', 'private/token': 'only in the task\n' });

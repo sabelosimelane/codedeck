@@ -370,8 +370,10 @@ describeLive('pipeline run live (Phase 3)', () => {
       const cwd = execFileSync('tmux', ['display-message', '-p', '-t', `${setupSession}:0`, '#{pane_current_path}'], {
         encoding: 'utf8',
       }).trim();
-      // Session cwd was the worktree while it existed; path may be gone after cleanup.
-      expect(path.basename(path.resolve(cwd))).toBe(path.basename(finished.worktreePath));
+      // Session cwd was the worktree while it existed; path may be gone after cleanup. On Linux
+      // tmux then reports the folder it reads from /proc with " (deleted)" after its name.
+      const sessionCwd = cwd.replace(/ \(deleted\)$/, '');
+      expect(path.basename(path.resolve(sessionCwd))).toBe(path.basename(finished.worktreePath));
     } finally {
       try { execFileSync('tmux', ['kill-server'], { stdio: 'pipe' }); } catch { /* ignore */ }
       if (previousTmp === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = previousTmp;
