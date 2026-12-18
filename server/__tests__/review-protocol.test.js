@@ -63,14 +63,14 @@ function setup({ withSnapshot = true, purpose } = {}) {
     inputRequest: null, taskId: null, attachments: [], finishedAt: null,
     ...(withSnapshot ? { qualitySnapshot: { digest: 'c'.repeat(64), body: { version: 1, requirements: [{ id: 'AC-1', excerpt: 'Saved items are listed newest first' }], decisions: [{ id: 'dep-consumer', action: 'defer', reason: 'consumer offline', value: 'later' }] } } } : {}),
   });
-  const protocol = createReviewProtocol({
+  const startReview = () => createReviewProtocol({
     qualityStore,
     readPlan: r => readRunPlanBreakdown({ run: r }),
     buildCandidate: createLocalReviewCandidate({ listRunPlaces: onePlace, qualityStore }),
     readInitial: (r, stepIndex) => readInitialReview({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
     readStepNote: (r, stepIndex) => readNote({ worktreePath: r.worktreePath, definition: r.definition, stepIndex }),
   });
-  return { runStore, qualityStore, protocol, run: runStore.get(run.id) };
+  return { runStore, qualityStore, protocol: startReview(), startReview, run: runStore.get(run.id) };
 }
 
 const events = (qualityStore, runId, kind) => qualityStore.readRunHistory(runId).events.filter(e => e.kind === kind);
@@ -352,16 +352,19 @@ it.each(['independent', 'combined'])('requires execution evidence for the closin
   run.definition.closureCapability = 'delivery-v1';
   run.definition.steps[1].reviewCapability = capability;
   if (capability === 'combined') run.definition.steps[1].testCapability = 'test-v1';
-  const review = { run, stepIndex: 1, attempt: 1, pass: 1, signal: 'CONTINUE', context: 'fresh' };
+  const review = { reconcileTest: async () => 'Required check IDs: AC-1', run, stepIndex: 1, attempt: 1, pass: 1, signal: 'CONTINUE', context: 'fresh' };
   const phase = await protocol.prepare(review);
   expect(phase).toMatchObject({ independent: false, scope: { scope: 'phase' } });
   expect(phase.brief).toContain('this phase');
+  expect(phase.brief).toContain('Leave the todo and progress file unchanged');
   expect(phase.brief).toContain('TRACE recovery');
   expect(phase.brief).toContain('bypass EXECUTED');
   await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
   const { brief, candidateDigest } = await protocol.prepare(review);
   expect(brief).toContain('Original owner request (scope only): "docs/todo.md"');
   expect(brief).toContain('untracked');
+  expect(brief).toContain('Leave the todo and progress file unchanged');
+  expect(brief).toContain('session notes only in the run folder');
   expect(brief).toContain('TRACE state');
   expect(brief).toContain('disabled EXECUTED');
   const file = initialReviewPath(run.definition, 1);
@@ -374,8 +377,13 @@ it.each(['independent', 'combined'])('requires execution evidence for the closin
   expect(await protocol.confirm(review)).toMatchObject({ ok: false, correction: expect.stringContaining('TRACE') });
   expect(events(qualityStore, run.id, 'initial_review')).toHaveLength(0);
   await write(file, initial+matrix+traces);
+  if (capability === 'combined') {
+    await expect(protocol.confirm({...review,reconcileTest:null})).rejects.toThrow(/requires Test reconciliation/);
+    expect(events(qualityStore,run.id,'initial_review')).toHaveLength(0);
+  }
   const result = await protocol.confirm(review);
   expect(result).toMatchObject({ ok: false, correction: expect.stringContaining('disabled EXECUTED') });
+  expect(result.correction).toContain('Leave the todo and progress file unchanged');
   if (capability === 'combined') expect(result.correction).toContain('Required check IDs: AC-1');
   const reconciled = 'RECONCILED 1\nNO FINDINGS\n';
   await write(NOTES+'/01-review.md', reconciled+traces);
@@ -386,4 +394,63 @@ it.each(['independent', 'combined'])('requires execution evidence for the closin
   await write(NOTES+'/01-review.md', reconciled+matrix+traces);
   expect(await protocol.confirm(review)).toBeNull();
   expect(events(qualityStore, run.id, 'reconciliation')).toHaveLength(1);
+});
+
+describe('trade-relay Review pass 26: session notes written into the tracked todo', () => {
+  const progress = '## Phase 1: Basket exit\n- [x] dispatch\n\n## Session notes\nExisting notes.\n';
+  const appended = '\n### Review pass 26: independent whole-change review\nNo fixes.\n';
+  const evidence = 'NO FINDINGS\nNO BOUNDARIES | no limits\nNO TRACE state | no state\nNO TRACE recovery | no retry\nNO TRACE handoff | no handoff';
+  const params = { stepIndex: 1, attempt: 26, pass: 1, signal: 'COMPLETE', context: 'fresh' };
+
+  it('does not start pinned review with a missing progress digest', async () => {
+    const { qualityStore, run } = setup();
+    run.definition.closureCapability = 'delivery-v1';
+    await write('docs/todo.md', progress);
+    const protocol = createReviewProtocol({
+      qualityStore, readPlan: r => readRunPlanBreakdown({ run: r }),
+      buildCandidate: async () => ({ digest: 'a'.repeat(64), repositories: [] }),
+      readInitial: async () => ({status: 'missing'}), readStepNote: async () => ({status: 'missing'}),
+    });
+    await expect(protocol.prepare({ ...params, run })).rejects.toThrow(/progressDigest/);
+    expect(events(qualityStore, run.id, 'scope')).toEqual([]);
+  });
+
+  it.each(['initial', 'final'])('blocks progress edits before the %s judgement, accepts relocated notes, preserves real fixes', async when => {
+    const { protocol, qualityStore, run, startReview } = setup();
+    run.definition.closureCapability = 'delivery-v1';
+    const review = { ...params, run };
+    await write('docs/todo.md', progress);
+    const { candidateDigest } = await protocol.prepare(review);
+    await write(initialReviewPath(run.definition, 1), 'INITIAL 26 '+candidateDigest+'\n'+evidence);
+    if (when === 'final') {
+      expect(await protocol.confirm(review)).toMatchObject({ action: 'advance' });
+      await write(NOTES+'/01-review.md', 'RECONCILED 26\n'+evidence);
+    }
+    await write('docs/todo.md', progress+appended);
+    // Reattach reads the same pinned progress digest from SQLite.
+    const restarted = startReview();
+    for (const dryRun of [true, false]) {
+      expect(await restarted.confirm({ ...review, dryRun })).toMatchObject({
+        action: 'correct', stage: 'review-'+when, reason: expect.stringMatching(/progress file changed/i),
+        correction: expect.stringContaining('only your own session notes'),
+      });
+    }
+    expect(events(qualityStore, run.id, 'scope').at(-1).body.progressDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(events(qualityStore, run.id, 'initial_review')).toHaveLength(when === 'initial' ? 0 : 1);
+    expect(events(qualityStore, run.id, 'reconciliation')).toEqual([]);
+    expect(await fs.readFile(path.join(dir, 'docs/todo.md'), 'utf8')).toBe(progress+appended);
+    await write('docs/todo.md', progress.replace('[x]', '[ ]'));
+    expect(await protocol.confirm(review)).toMatchObject({ action: 'correct', correction: expect.stringContaining('NEEDS_INPUT') });
+    await write('docs/todo.md', progress);
+    await write(NOTES+'/session.md', appended);
+    if (when === 'initial') {
+      expect(await protocol.confirm(review)).toMatchObject({ action: 'advance' });
+      await write(NOTES+'/01-review.md', 'RECONCILED 26\n'+evidence);
+    }
+    await write('src/app.js', 'export const save = () => 2;\n');
+    expect(await protocol.confirm(review)).toBeNull();
+    const newCandidate = await createLocalReviewCandidate({ listRunPlaces: onePlace, qualityStore })(run);
+    expect(newCandidate.digest).not.toBe(candidateDigest);
+    expect(events(qualityStore, run.id, 'reconciliation').at(-1).body.candidateDigest).toBe(candidateDigest);
+  });
 });

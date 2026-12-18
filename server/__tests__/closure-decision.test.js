@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decideClosure, requiredCheckIds } from '../pipelines/closure-decision.js';
+import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks } from '../pipelines/closure-decision.js';
 
 const digest = 'a'.repeat(64);
 const stale = 'b'.repeat(64);
@@ -53,8 +53,18 @@ describe('closing evidence',()=>{
   it('keeps a failure across changes until specifically repaired',()=>{
     const events=[...review,check('X','fail',{candidateDigest:stale}),check(),check('X','skip'),disposition('X')];
     expect(decide(events).route).toBe('repair');
-    expect(decide([...events,check('X','pass',{proof:{risk:'suite'}})]).route).toBe('repair');
+    expect(decide([...events,check('X','pass',{proof:{risk:'suite'}})])).toMatchObject({status:'blocked',route:'test'});
     expect(decide([...events,check('X')])).toEqual(verified);
+  });
+  it('keeps stale repair evidence with Develop even when the risk also differs',()=>{
+    const history=[...review,check(),check('X','fail'),check('X','pass',{candidateDigest:stale})];
+    expect(decide(history)).toMatchObject({status:'blocked',route:'repair'});
+    for(const staleInput of [{candidateDigest:stale},{snapshotDigest:stale},{stepIndex:9}]){
+      const wrong=check('X','pass',{...staleInput,proof:{risk:'combination'}});
+      expect(decide([...history,wrong])).toMatchObject({status:'blocked',route:'repair'});
+    }
+    expect(decide([...history,check('X','fail')]).route).toBe('repair');
+    expect(decide([...history,check('X')])).toEqual(verified);
   });
   it('keeps prior suite and case obligations when a candidate changes',()=>{
     const events=[...review,check('tests','pass',{candidateDigest:stale,proof:{risk:'suite'}}),check()];
@@ -124,7 +134,7 @@ describe('closing identities',()=>{
   });
   it('never clears a switched risk failure with an earlier category',()=>{
     const events=[...review,check(),check('A','fail',{proof:{risk:'boundary'}})];
-    expect(decide([...events,check()]).route).toBe('repair');
+    expect(decide([...events,check()])).toMatchObject({status:'blocked',route:'test'});
     expect(decide([...events,check('A','pass',{proof:{risk:'boundary'}})])).toEqual(verified);
   });
   it('does not treat an agent as owner or accept a fabricated pass',()=>{
@@ -163,4 +173,121 @@ it('uses the final review findings for closure, keeping legacy markers and other
   expect(ids(update)).toEqual(['A','current']);
   expect(ids(update,clear)).toEqual(['A']);
   expect(ids(update,event('reconciliation',{...clear.body,attempt:2}))).toEqual(['A','current']);
+});
+
+describe('Test evidence shared with closure',()=>{
+  const reusable=(events,overrides={})=>assessChecks({
+    snapshot,events,candidateDigest:digest,testIndex:2,...overrides,
+  }).reusable;
+
+  it('trade-relay 87ab8616 routes the repeated wrong-risk pass to Test, then verifies a fresh matching check',()=>{
+    const id='r14.settle.dst-republish';
+    const events=[...review,check(),check(id,'fail',{attempt:14,candidateDigest:stale,proof:{risk:'combination'}})];
+    expect(decide(events).route).toBe('repair');
+    for(let attempt=22;attempt<=31;attempt++) events.push(check(id,'pass',{attempt}));
+    expect(decide(events)).toMatchObject({status:'blocked',route:'test',
+      reasons:[expect.stringMatching(/r14\.settle\.dst-republish.*combination.*recovery/)]});
+    expect(requiredCheckRisks(snapshot,events)).toEqual(new Map([[id,'combination']]));
+    expect(reusable(events)).toEqual(new Set(['A']));
+    events.push(check(id,'pass',{attempt:32,proof:{risk:'combination'}}));
+    expect(reusable(events)).toEqual(new Set(['A',id]));
+    expect(decide(events)).toEqual(verified);
+  });
+
+  it.each(['combination','recovery'])('never erases a historical failure with a second failed risk followed by %s',risk=>{
+    const events=[...review,check('A','fail',{proof:{risk:'combination'}}),check('A','fail'),check('A','pass',{proof:{risk}})];
+    expect(decide(events)).toMatchObject({status:'blocked',route:'owner',
+      reasons:[expect.stringMatching(/A.*combination.*recovery.*distinct/i)]});
+    expect(requiredCheckRisks(snapshot,events).get('A')).toBe('combination');
+    expect(reusable(events).size).toBe(0);
+  });
+
+  it('retains required suite and contract identities, checks sources, and honours owner procedures',()=>{
+    const options=amended({requiredSuites:['ci'],dependencies:[
+      {id:'api',critical:true,available:true,check:'Compare the consumer contract with the actual payload',label:'schema'},
+      {id:'remote',critical:true,available:false}],
+      decisions:[{id:'remote',action:'replace',value:'verify offline',reason:'offline'}]});
+    const events=[...review,check(),check('ci'),check('api','pass',{proof:{risk:'contract',contract:{source:'old'}}}),check('remote')];
+    expect(requiredCheckRisks(options.snapshot,events)).toEqual(new Map([['ci','suite'],['api','contract']]));
+    expect(reusable(events,options)).toEqual(new Set(['A']));
+    events.push(check('ci','pass',{proof:{risk:'suite'}}),
+      check('api','pass',{proof:{risk:'contract',contract:{source:'schema'}}}),
+      check('remote','pass',{proof:{procedure:'verify offline'}}));
+    expect(reusable(events,options)).toEqual(new Set(['A','ci','api','remote']));
+    expect(decide(events,options)).toEqual(verified);
+  });
+
+  it('does not downgrade an earlier passing suite to an ordinary check',()=>{
+    const events=[...review,check('A','pass',{proof:{risk:'suite'}}),check()];
+    expect(requiredCheckRisks(snapshot,events).get('A')).toBe('suite');
+    expect(reusable(events).size).toBe(0);
+    expect(decide(events)).toMatchObject({status:'blocked',route:'test'});
+  });
+
+  it('requires evidence after blocking findings',()=>{
+    const events=[...review,check(),event('finding',{severity:'high',findingKey:'A'})];
+    expect(reusable(events).size).toBe(0);
+    expect(reusable([...events,check()])).toEqual(new Set(['A']));
+  });
+
+  it.each([{candidateDigest:stale},{snapshotDigest:stale},{stepIndex:5},{protocol:null},{proof:{outcome:'fail'}}])(
+    'does not reuse an earlier pass after a later mismatched claim %j',override=>{
+      expect(reusable([check(),check('A','pass',override)]).size).toBe(0);
+    });
+  it.each([{candidateDigest:'invalid'}, {testIndex:-1}, {snapshot:null}, {events:null}])(
+    'rejects an invalid evidence request %j',override=>{
+      expect(()=>reusable([check()],override)).toThrow(/Invalid closure/);
+    });
+});
+
+it('retains the suite risk when a blocking finding reinstates a deferred suite ID',()=>{
+  const options=amended({requiredSuites:['backend']});
+  const events=[...review,check(),disposition('backend'),event('finding',{severity:'high',findingKey:'backend'}),check('backend')];
+  expect(decide(events,options)).toMatchObject({status:'blocked',route:'test'});
+  expect(requiredCheckRisks(options.snapshot,events).get('backend')).toBe('suite');
+  events.push(check('backend','pass',{proof:{risk:'suite'}}));
+  expect(decide(events,options).status).toBe('deferred');
+});
+
+// Anonymised projections of the journals at the indicated sequence numbers.
+// Keep the obligation counts, adverse outcomes, reviewer and critical risk
+// mismatch. The run-engine tests cover real Git, note validation and routing.
+describe('historical closure checkpoints',()=>{
+  const checkpoints = [
+    {run:'trade-relay 87ab8616 #5219',total:372,valid:371,suites:28,reviewer:2,test:4,missing:['wrong-risk']},
+    {run:'Conduit d443648c #270',total:90,valid:82,suites:12,reviewer:3,test:4,
+      missing:['excluded','skip','skip','skip','baseline','baseline','baseline','skip']},
+    {run:'Sentinel 9addeba3 #215',total:38,valid:29,suites:0,reviewer:1,test:3,missing:Array(9).fill('excluded')},
+  ];
+  it.each(checkpoints)('$run needs fresh review and every outstanding proof',({total,valid,suites,reviewer,test,missing})=>{
+    const ids=Array.from({length:total},(_,i)=>'case-'+i);
+    const required=ids.slice(valid);
+    const scope={...snapshot,body:{requirements:required.map(id=>({id}))}};
+    const record=(id,risk,outcome='pass',candidateDigest=digest)=>check(id,outcome,{stepIndex:test,candidateDigest,proof:{risk}});
+    const events=ids.slice(0,valid).map((id,i)=>record(id,i<suites?'suite':'recovery'));
+    const repairs=missing.map((outcome,i)=>{
+      const id=required[i];
+      if(outcome==='wrong-risk'){
+        events.push(record(id,'combination','fail',stale),record(id,'recovery'));
+        return record(id,'combination');
+      }
+      const risk=outcome==='baseline'?'suite':'current-support';
+      events.push(record(id,risk,outcome));
+      return record(id,risk);
+    });
+    const currentReview=review.map(e=>({...e,body:{...e.body,stepIndex:reviewer}}));
+    const inputs={snapshot:scope,reviewIndex:reviewer,testIndex:test,candidateDigest:digest};
+    expect(assessChecks({...inputs,events}).reusable.size).toBe(valid);
+    expect(requiredCheckIds(scope,events)).toHaveLength(total);
+    expect(decide([...events,...repairs],inputs).route).toBe('review');
+    expect(decide([...events,...currentReview],inputs).status).toBe('blocked');
+    const complete=[...events,...currentReview,...repairs];
+    expect(decide(complete,inputs)).toEqual(verified);
+    expect(decide(complete,{...inputs,tasksComplete:false}).status).toBe('blocked');
+    const {latest}=assessChecks({...inputs,events:complete});
+    for(const id of ids){
+      const changed=record(id,latest.get(id).body.proof.risk,'pass',stale);
+      expect(decide([...complete,changed],inputs).status,id).toBe('blocked');
+    }
+  });
 });

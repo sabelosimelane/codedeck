@@ -9,7 +9,10 @@ export function workflowCapabilities(nodes, verificationRoles = {}, definitionNo
   const role = node => node.kind === 'setup' ? '' : node.role?.trim().toLowerCase();
   const featureSuite = definitionNodes.some(n => role(n) === 'reviewer')
     && definitionNodes.some(n => role(n) === 'ux reviewer');
-  const reviewer = nodes.findIndex(node => role(node) === 'reviewer' || mapped(node) === 'review-v1');
+  // An earlier custom assignment (Plan or Develop in old launches) must never
+  // move the independent checkpoint ahead of a dedicated review step.
+  const dedicated = nodes.findIndex(node => role(node) === 'reviewer');
+  const reviewer = dedicated >= 0 ? dedicated : nodes.findIndex(node => mapped(node) === 'review-v1');
   const steps = nodes.map((node, index) => {
     const result = {};
     if (index === reviewer) result.reviewCapability = 'independent';

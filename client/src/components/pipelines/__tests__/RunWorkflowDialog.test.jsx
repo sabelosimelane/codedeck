@@ -1082,6 +1082,34 @@ it('previews combined evidence before starting a renamed loop', async () => {
   expect(await screen.findByText(/Controle — independent review and adverse tests/)).toBeTruthy();
 });
 
+it('keeps a dedicated reviewer and removes stale verification role overrides on re-enable',async()=>{
+  const nodes=[...workflowFields.nodes,
+    {...workflowFields.nodes[0],name:'Review',role:'Reviewer'},
+    {...workflowFields.nodes[0],name:'Test',role:'Tester',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
+  const members=['Developer','Reviewer','Tester'].map(role=>({role,agentId:agents[1].id}));
+  mockApi({workflows:[{...workflows[0],nodes}],teams:[{...team,members}]});
+  const {onStart}=await renderDialog();
+  fireEvent.click(screen.getByText('Step assignments'));
+  const role = name => screen.getByLabelText(name+' verification role');
+  const reviewOption = name => within(role(name)).queryByRole('option',{name:'Independent review'});
+  expect(screen.getByText('Review — independent review')).toBeTruthy();
+  expect(reviewOption('Develop')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Run Review'));
+  expect(reviewOption('Develop')).toBeTruthy();
+  fireEvent.change(role('Develop'),{target:{value:'review-v1'}});
+  expect(screen.getByText('Develop — independent review')).toBeTruthy();
+  expect(reviewOption('Fix')).toBeNull();
+  fireEvent.click(screen.getByLabelText('Run Review'));
+  expect(screen.getByText('Review — independent review')).toBeTruthy();
+  expect(role('Develop').value).toBe('');
+  expect(reviewOption('Develop')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Input'),{target:{value:'check it'}});
+  await waitForPreview();
+  fireEvent.click(startButton());
+  await waitFor(()=>expect(onStart).toHaveBeenCalled());
+  expect(onStart.mock.calls[0][0].verificationRoles).toBeUndefined();
+});
+
 it('maps custom verification roles in step assignments', async () => {
   const nodes = [...workflowFields.nodes,{...workflowFields.nodes[1],name:'Essai',repeat:{mode:'loop_back',max:3,to:'Develop'}}];
   mockApi({workflows:[{...workflows[0],nodes}]});

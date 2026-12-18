@@ -14,7 +14,8 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
-import { initialReviewPath, readNote } from '../pipelines/run-notes.js';
+import { createRunProgressReader } from '../pipelines/run-progress.js';
+import { initialReviewPath, notePath, readNote } from '../pipelines/run-notes.js';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 const NOTES = '.codedeck/runs/abcdef12';
@@ -47,7 +48,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces } = {}) {
+function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress } = {}) {
   if (!databases.includes(db)) databases.push(db);
   const runStore = createRunStore(db,{interruptOnStart:false});
   let started = null;
@@ -98,6 +99,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
     launchEnterDelayMs: 1,
     ...(reviewProtocol ? { reviewProtocol } : {}),
     ...(fingerprintSources ? { fingerprintSources } : {}),
+    ...(readProgress ? { readProgress } : {}),
     ...(listRunPlaces ? { listRunPlaces } : {}),
   });
   engines.push({ engine, runStore });
@@ -427,6 +429,122 @@ describe('Phase 4 through the engine', () => {
     'NO RETRY local | no client','NO RETRY service | no network','NO RETRY resume | no saved request',
     'NO SUPPORT withdrawn | no decision','NO SUPPORT superseded | no decision','NO SUPPORT invalidated | no decision'].join('\n');
 
+  // Reduced historical definitions, starting at the final review. Only the
+  // terminal/agent is scripted. The run machine, Git and journals are real.
+  it.each(['trade-relay 87ab8616','Conduit d443648c','Sentinel 9addeba3'])('converges with verified evidence for %s',async label=>{
+    const trade = label.startsWith('trade'), conduit = label.startsWith('Conduit');
+    writeFileSync(path.join(dir,'.git/info/exclude'),'.codedeck/\n');
+    writeFileSync(path.join(dir,'docs/todo.md'),'## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n');
+    const reader = createRunProgressReader();
+    const ctx = setup({
+      readProgress:r=>reader.read({worktreePath:dir,progressFile:r.definition.progressFile}),
+      fingerprintSources:async()=>createHash('sha256').update(await fs.readFile(path.join(dir,'app.js'))).digest('hex'),
+      listRunPlaces:async r=>({current:'app',readOnly:[],worktrees:[
+        {repository:'app',path:dir,repositoryPath:dir,branch:'main',baseCommit:r.baseCommit}]}),
+    });
+    const run = createRun(ctx.runStore,{testing:true,delivery:true,progressFile:'docs/todo.md'});
+    const independent = {reviewCapability:'independent'};
+    const steps = [
+      ...(conduit ? [node('Plan','Planner',{...independent,approval:true})] : []),
+      node('Develop','Developer',!trade && !conduit ? independent : {}),
+      node('Review','Reviewer',trade ? independent : {}),
+      ...(!conduit ? [node('UX verification and fixes','UX Reviewer')] : []),
+      node('Test','Tester',{testCapability:'test-v1',suiteCapability:'changed-repositories-v1',
+        repeat:{mode:'loop_back',toStepIndex:conduit?1:0,max:40}}),
+      ...(conduit ? [node('Commit','Committer',{commitCapability:'commit-v1'})] : []),
+    ];
+    const review = steps.findIndex(s=>s.role==='Reviewer'), test = steps.findIndex(s=>s.testCapability);
+    ctx.runStore.update(run.id,{definition:{...run.definition,steps},currentStepIndex:review,
+      steps:steps.map((_,i)=>i<review ? run.steps[0] : {...run.steps[1],attempt:i===test && trade ? 31 : 0})});
+    const store = ctx.runStore.quality, snapshot = store.latestSnapshot(run.id);
+    const dst = 'r14.settle.dst-republish';
+    const wrong = {...proof,checkId:dst};
+    const corrected = {...wrong,risk:'combination',scenario:'Republish while retrying across DST'};
+    const history = Array.from({length:370},(_,i)=>({...proof,checkId:'prior-'+i}));
+    if (trade) {
+      const check = (attempt,item)=>({runId:run.id,snapshotId:snapshot.id,kind:'check',actor:'agent:Test',
+        dedupeKey:'history:'+attempt+':'+item.checkId,body:{protocol:'test-v1',stepIndex:test,attempt,pass:1,
+          candidateDigest:'b'.repeat(64),snapshotDigest:snapshot.digest,checkId:item.checkId,outcome:item.outcome,proof:item}});
+      store.appendChecks([check(14,{...corrected,outcome:'fail',disposition:'repair'}),
+        ...[proof,wrong,...history].map(item=>check(31,item))]);
+    }
+    const state = ()=>ctx.runStore.get(run.id);
+    const decisions = ()=>store.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body);
+    const confirm = ()=>ctx.started().options.confirmSignal(1,'COMPLETE');
+    const write = (contents,initial=false)=>writeFileSync(path.join(dir,
+      (initial?initialReviewPath:notePath)(state().definition,state().currentStepIndex)),contents);
+    const wait = async(previous,index)=>vi.waitFor(()=>{
+      expect(state().error).toBeNull();
+      if(index===null) return expect(state().status).toBe('complete');
+      expect(state().currentStepIndex).toBe(index);
+      expect(ctx.started()).not.toBe(previous);
+    },{timeout:3500});
+    const advance = async index=>{
+      const active = ctx.started();
+      expect(await confirm()).toMatchObject({ok:true});
+      active.notify({status:'complete',iteration:1});
+      await wait(active,index);
+    };
+    if(conduit){
+      ctx.runStore.update(run.id,{status:'error',error:'Previous session stopped',finishedAt:new Date().toISOString(),
+        steps:state().steps.map((step,i)=>i===review ? {...step,status:'failed'} : step)});
+      await ctx.engine.resume(run.id);
+    } else ctx.engine.start(run.id);
+    await wait(null,review);
+    expect(state().definition.steps.filter(s=>s.reviewCapability).map(s=>s.role)).toEqual(['Reviewer']);
+    for(let round=1;round<=(conduit?2:1);round++){
+      const initial = ctx.started().request.command.match(/INITIAL \d+ [0-9a-f]{64}/)[0];
+      write([initial,'NO FINDINGS',coverage].join('\n'),true);
+      expect(await confirm()).toMatchObject({ok:false,followUp:true});
+      write(['RECONCILED '+round,'NO FINDINGS',coverage].join('\n'));
+      if(conduit && round===1) writeFileSync(path.join(dir,'app.js'),'export const a = 2;\n');
+      await advance(review+1);
+      if(!conduit){
+        expect(ctx.started().request.command).toContain('Keep session notes out of the progress file');
+        write('UX review complete');
+        await advance(test);
+      }
+      const header = ctx.started().request.command.match(/TEST-PROOF \d+ [a-f0-9]{64}/)[0];
+      const attempt = state().steps[test].attempt;
+      const line = item=>'PROOF '+JSON.stringify(item);
+      const independentLines = [line(proof)];
+      let matrix = coverage;
+      if(!trade && !conduit){
+        matrix = coverage.replace('NO RETRY local | no client','RETRY local | local');
+        const local = {...proof,checkId:'local',risk:'retry-before'};
+        write([matrix,header,line(proof),line({...local,outcome:'skip',disposition:'unavailable'})].join('\n'),true);
+        expect(await confirm()).toMatchObject({ok:false,reason:expect.stringMatching(/RETRY local/)});
+        expect(store.listEvents(run.id).filter(e=>e.kind==='initial_test')).toHaveLength(0);
+        independentLines.push(line(local));
+      }
+      write([matrix,header,...independentLines].join('\n'),true);
+      const reply = await confirm();
+      expect(reply).toMatchObject({ok:false,followUp:true});
+      execFileSync(process.execPath,['--check','app.js'],{cwd:dir});
+      const finish = extra=>write([header,'RECONCILED '+attempt,...independentLines,...extra.map(line),
+        'VERDICT '+attempt+' PASS','SUITE app | node --check app.js | exit 0'].join('\n'));
+      if(trade){
+        expect(reply.correction).toContain(dst+' [combination]');
+        finish([wrong,...history]);
+        expect(await confirm()).toMatchObject({ok:false,reason:expect.stringContaining('combination')});
+      }
+      finish(trade?[corrected,...history]:[]);
+      if(conduit && round===1){
+        await advance(review);
+        expect(decisions().at(-1)).toMatchObject({status:'blocked',route:'review'});
+      } else await advance(conduit?test+1:null);
+    }
+    if(conduit){
+      expect(decisions().at(-1)).toMatchObject({stage:'commit',status:'verified'});
+      execFileSync('git',['-C',dir,'commit','-am','Verified change'],{env:gitEnv});
+      write('Commit step complete');
+      ctx.started().notify({status:'complete',iteration:1});
+      await wait(ctx.started(),null);
+    }
+    expect(decisions().at(-1)).toMatchObject({stage:'completion',status:'verified'});
+    expect(state().steps[test].roundsCompleted).toBe(conduit?1:0);
+  },20000);
+
   it('previews a combined handoff without journals or premature disclosure and revalidates the actual signal',async()=>{
     const {ctx,run,request,first,confirm,write,checks}=await launch(true,{delivery:true,channel:true});
     expect(request.command).toContain('validate-handoff.mjs');
@@ -608,7 +726,9 @@ describe('Phase 4 through the engine', () => {
   it('A09 combined verification names new high findings after independent judgement',async()=>{
     const {first,confirm} = await launch(true,{delivery:true});
     first(proof,'FINDING high | app.js:1 | stale selection | retry with manual choice');
-    expect((await confirm('COMPLETE')).correction).toContain('review-1-1-1');
+    const {correction} = await confirm('COMPLETE');
+    expect(correction).toContain('review-1-1-1');
+    expect(correction).toContain('For CONTINUE');
   });
 
   async function deliver(params = {}, item = proof, combined = false) {
@@ -637,6 +757,23 @@ describe('Phase 4 through the engine', () => {
     await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
     expect(state().currentStepIndex).toBe(1);
     expect(decisions().at(-1)).toMatchObject({status:'blocked',route:'test'});
+  });
+  it('halts an unchanged missing obligation after one targeted retry',async()=>{
+    const other={...proof,checkId:'other'};
+    const {state,decisions,close,ctx,request} = await deliver({commit:true},other);
+    close();
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
+    const {options,request:retry} = ctx.started();
+    const header=retry.command.match(/TEST-PROOF 2 [a-f0-9]{64}/)[0];
+    const record='PROOF '+JSON.stringify(other);
+    writeFileSync(path.join(dir,initialReviewPath(state().definition,1)),[header,coverage,record].join('\n'));
+    expect((await options.confirmSignal(1,'COMPLETE')).correction).toContain('AC-1');
+    writeFileSync(path.join(dir,NOTES,'01-test.md'),[header,'RECONCILED 2',record].join('\n'));
+    expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+    close();
+    await vi.waitFor(()=>expect(state().error).toMatch(/evidence incomplete.*AC-1/),{timeout:2000});
+    expect(decisions().map(d=>d.route)).toEqual(['test','test']);
+    expect(state().steps[1].roundsCompleted).toBe(1);
   });
   it('A08 a stale combined judgement cannot bypass the round limit',async()=>{
     const {state,decisions,close} = await deliver({cap:1},proof,true);

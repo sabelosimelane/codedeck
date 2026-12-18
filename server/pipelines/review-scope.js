@@ -174,8 +174,11 @@ export const boundaryInstructions = [
   'Use exactly two semicolons per executed triple. Replace EXECUTED and its triple for an individual mode with BLOCKED <specific reason local isolation is infeasible> or NA <why mode does not apply>, retaining the mode name. Blocked cases remain unverified. If no consequential limits apply, write NO BOUNDARIES | <scope-based justification>.',
 ].join('\n');
 
+const progressInstructions = 'Leave the todo and progress file unchanged throughout review. Put session notes only in the run folder, even if earlier instructions tell you to append them to the todo. Defer task changes to Develop.';
+
 export function composePhaseReviewBrief() {
   return [
+    progressInstructions,
     'Limit these checks to this phase and affected interactions. Record evidence in your existing step note. Reuse verified results only while inputs and conditions match.',
     traceInstructions,
     boundaryInstructions,
@@ -246,6 +249,7 @@ export function composeIndependentBrief({ stepName, request, delivery = false, s
   if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest) || !Array.isArray(candidate.repositories)) throw new TypeError('composeIndependentBrief: candidate needs a digest and its repositories');
   const lines = [
     `Independent ${stepName}. Review ${SCOPE_TEXT[scope.reason](scope.phase)}. This overrides any narrower scope in the instructions below.`,
+    ...(delivery ? [progressInstructions] : []),
     'Judge the complete change yourself against the requirements below, every participating repository, the consumer contracts it touches and the original user journeys. For each material concern give its location, its impact and a check that would show it false. Ask whether state used to authorise an action is still valid at the moment of that action.',
     ...(request === undefined ? [] : [
       'Original owner request (scope only): ' + JSON.stringify(request),
@@ -269,19 +273,25 @@ export function composeIndependentBrief({ stepName, request, delivery = false, s
 }
 
 /** The second part, sent once the first judgement is recorded: the earlier notes, to reconcile. */
-export function composeReconciliationBrief({ notesDir, notePath, attempt, requireState = false }) {
+export function composeReconciliationBrief({ notesDir, notePath, attempt, requireState = false, delivery = false }) {
   const evidence = requireState
     ? ' Carry forward TRACE state evidence (or justified NO TRACE state) and cover newly identified transitions too. ' + stateInstructions + '\nCarry forward the boundary records and check any newly discovered limits. ' + boundaryInstructions
     : '';
-  return `CodeDeck recorded your first judgement. Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}. ${findingInstructions}${evidence} Then give your signal again.`;
+  return `CodeDeck recorded your first judgement. ${delivery ? progressInstructions + ' ' : ''}Now read ${notesDir}/README.md, ${notesDir}/brief.md and the earlier step notes in ${notesDir}. Reconcile them with your judgement: prior findings, unresolved checks, intentional choices, mock assumptions, owner decisions and contrary evidence. Keep a concern the notes do not answer with evidence; drop one only with the evidence that answers it. Write your note to ${notePath} with the line RECONCILED ${attempt}. ${findingInstructions}${evidence} Then give your signal again.`;
 }
 
 function fail(kind, errors) {
   throw Object.assign(new Error(`quality ${kind} body: ${errors.join('; ')}`), { status: 400, field: 'body' });
 }
 
-function checkCommon(body, errors, { digestOptional = false } = {}) {
-  if (body.version !== 1) errors.push('version must be 1');
+function checkCommon(body, errors, { digestOptional = false, pinnedProgress = false } = {}) {
+  if (pinnedProgress) {
+    if (typeof body.progressDigest !== 'string' || !SHA256.test(body.progressDigest)) errors.push('progressDigest must be a SHA-256 digest');
+    if (!body.independent || body.capability !== 'independent') errors.push('pinned progress requires an independent review capability');
+  } else {
+    if (body.version !== 1) errors.push('version must be 1');
+    if (Object.hasOwn(body, 'progressDigest')) errors.push('progressDigest requires a version 2 scope');
+  }
   if (!Number.isSafeInteger(body.stepIndex) || body.stepIndex < 0) errors.push('stepIndex must be a step index');
   if (!Number.isSafeInteger(body.attempt) || body.attempt < 1) errors.push('attempt must be a positive integer');
   const digestOk = typeof body.candidateDigest === 'string' && SHA256.test(body.candidateDigest);
@@ -294,7 +304,10 @@ export function validateReviewEventBody(kind, body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) fail(kind, ['must be an object']);
   const errors = [];
   // A scope that is not independent may lack a candidate: that is why it is not independent.
-  checkCommon(body, errors, { digestOptional: kind === 'scope' && body.independent === false });
+  checkCommon(body, errors, {
+    digestOptional: kind === 'scope' && body.independent === false,
+    pinnedProgress: kind === 'scope' && body.version === 2,
+  });
   if (kind === 'scope') {
     if (body.limitation !== undefined && (typeof body.limitation !== 'string' || !body.limitation.trim() || body.limitation.length > 500)) errors.push('limitation must be text of at most 500 characters');
     if (body.planDetail !== undefined && (typeof body.planDetail !== 'string' || !body.planDetail.trim() || body.planDetail.length > 200)) errors.push('planDetail must be text of at most 200 characters');

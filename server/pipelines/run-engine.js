@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { isDelivery, inspectClosure } from './closure-protocol.js';
+import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
@@ -428,7 +428,7 @@ export function createRunEngine({
     const initial = await testPass?.capture?.(pass,{dryRun});
     if (initial && initial.action !== 'advance') return initial;
     if (reviewProtocol?.appliesTo(run, stepIndex)) {
-      const answer = await reviewProtocol.confirm({ run, stepIndex, attempt, pass, signal, dryRun });
+      const answer = await reviewProtocol.confirm({ run, stepIndex, attempt, pass, signal, dryRun, reconcileTest: testPass?.reconcile });
       if (answer) return answer;
     }
     if (initial) return initial;
@@ -625,8 +625,14 @@ export function createRunEngine({
     const current = runStore.get(runId);
     if (!current) throw new Error(`pipeline run ${runId}: not found`);
     const next = applyEvent(current, event);
+    // A fresh prompt can change the pinned role. A live or reattached
+    // session must finish against the prompt it actually received.
+    const launching = next.steps[next.currentStepIndex];
+    const fresh = launching?.status === 'launching' && launching.attempt > current.steps[next.currentStepIndex].attempt;
+    const definition = fresh ? deliveryDefinition(next) : next.definition;
+    const remapped = definition !== next.definition;
     return updateRun(runId, {
-      ...(next.definition !== current.definition && { definition: next.definition }),
+      ...(definition !== current.definition && { definition }),
       status: next.status,
       stopReason: next.stopReason,
       error: next.error,
@@ -635,7 +641,7 @@ export function createRunEngine({
       steps: next.steps,
       inputRequest: next.inputRequest,
       ...((event.type === 'agent_switched' || !['running', 'needs_input'].includes(next.status)) ? { workflowState: null } : {}),
-    }, {kind:event.type, detail:event.repairKey ?? event.error ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
+    }, {kind:event.type, detail:remapped ? 'Restored independent verification to the dedicated reviewer' : event.repairKey ?? event.error ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
   }
 
   function failRun(runId, message) {
@@ -1762,6 +1768,8 @@ export function createRunEngine({
       // Snapshot prompts are already composed once at POST /runs (Spec §4.4). The CLI that
       // became ready decides how a leading /skill is written (Codex: $skill).
       let command = applySkillPrefix(defStep.prompt, ready.state.profile?.skillPrefix);
+      if (isDelivery(current) && current.definition.progressFile && defStep.role?.trim().toLowerCase() === 'ux reviewer')
+        command += '\nKeep session notes out of the progress file. Use only your run note for commentary. Source fixes require fresh review and testing.';
       // A review step works at the scope the plan calls for (Spec §5.1). At whole-change scope in a
       // fresh context its brief comes first and earlier conclusions are withheld (Spec §5.2). The
       // agent starts fresh when it was launched for this step or is reset before the prompt.

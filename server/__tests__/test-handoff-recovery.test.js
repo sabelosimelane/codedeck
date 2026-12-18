@@ -12,7 +12,7 @@ const proof = {checkId:'one',risk:'recovery',scenario:'Recovery probe',assertion
 const line = (fields = {}) => 'PROOF '+JSON.stringify({...proof,...fields});
 const dry = {dryRun:true};
 
-async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTests=[]}={}) {
+async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTests=[],plan={status:'absent',required:false,phases:[]}}={}) {
   const step = {kind:'node',name:'Verify',agent:{name:'tester'},testCapability:'test-v1',readOnly};
   const run = {id:'example',host:'local',worktreePath:'/fixture',input:'x'.repeat(8000),
     definition:{steps:[step],notesDir:dir,progressFile,closureCapability:delivery?'delivery-v1':null}};
@@ -32,7 +32,7 @@ async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTest
   };
   const buildManifest = vi.fn(async()=>manifest);
   const test = await prepareTest({run,stepIndex:0,attempt:1,store,buildManifest,fs,
-    readPlan:async()=>({status:'absent',required:false,phases:[]}),
+    readPlan:async()=>plan,
     readStepNote:async()=>({status:'present',content:files.get(dir+'/00-verify.md')})});
   function initial(lines=[...coverage,line()]) { files.set(dir+'/00-verify.initial.md',[test.header,...lines].join('\n')); }
   function final(lines=[line()]) { files.set(dir+'/00-verify.md',[test.header,'RECONCILED 1',...lines].join('\n')); }
@@ -219,4 +219,69 @@ it.each(['validate-handoff.mjs','handoff-0-1.txt','handoff-brief-1-1.txt','hando
   initial([...coverage,line({evidence})]);
   expect(await test.capture(1)).toMatchObject({ok:false,action:'correct',reason:expect.stringMatching(/handoff/i)});
   expect(events).toEqual([]);
+});
+
+const dst = 'r14.settle.dst-republish';
+function historicCheck(events, manifest, fields, candidateDigest=manifest.manifestDigest) {
+  const item={...proof,...fields};
+  events.push({kind:'check',snapshotId:'snapshot',body:{stepIndex:0,protocol:'test-v1',pass:1,attempt:14,
+    candidateDigest,snapshotDigest:'d'.repeat(64),checkId:item.checkId,outcome:item.outcome,proof:item}});
+}
+
+it('trade-relay 87ab8616 keeps prior failures private, then identifies the exact missing coverage before resubmission',async()=>{
+  const {test,events,manifest,final}=await fixture();
+  historicCheck(events,manifest,{checkId:dst,risk:'combination',outcome:'fail',disposition:'repair'},'b'.repeat(64));
+  historicCheck(events,manifest,{checkId:dst,risk:'recovery'});
+  expect(test.firstBrief).not.toContain(dst);
+  expect(JSON.stringify(await test.capture(1,dry))).not.toContain(dst);
+  const answer=await test.capture(1);
+  expect(answer.correction).toContain(dst+' [combination]');
+  const count=events.length;
+  for (const outcome of ['pass','fail']) {
+    final([line(),line({checkId:dst,risk:'recovery',outcome,disposition:outcome==='fail'?'repair':null})]);
+    for (const options of [dry,undefined]) {
+      expect(await test.confirm(1,'COMPLETE',options)).toMatchObject({action:'correct',
+        report:expect.stringMatching(/r14\.settle\.dst-republish.*combination.*recovery/)});
+      expect(events).toHaveLength(count);
+    }
+  }
+  final([line(),line({checkId:dst,risk:'combination'})]);
+  expect(await test.confirm(1,'COMPLETE')).toBeNull();
+});
+
+it('does not freeze an incompatible independent check ID into the immutable note',async()=>{
+  const {test,events,manifest,initial}=await fixture();
+  historicCheck(events,manifest,{checkId:dst,risk:'combination',outcome:'fail',disposition:'repair'});
+  initial([...coverage,line({checkId:dst})]);
+  const answer=await test.capture(1);
+  expect(answer).toMatchObject({action:'correct',stage:'test-initial'});
+  expect(answer.report).toContain('distinct');
+  expect(answer.report).not.toMatch(/combination|prior failure|outcome.*fail/i);
+  expect(events).toHaveLength(1);
+});
+
+it('only lists outstanding checks after independent capture, preserving failures, stale inputs and missing evidence',async()=>{
+  const {test,events,manifest}=await fixture();
+  historicCheck(events,manifest,{checkId:'verified-on-this-candidate',evidence:'app.js'});
+  historicCheck(events,manifest,{checkId:'previous-candidate'},'a'.repeat(64));
+  historicCheck(events,manifest,{checkId:'artifact-replaced'});
+  events.at(-1).body.evidenceDigest='b'.repeat(64);
+  const {correction}=await test.capture(1);
+  expect(correction).not.toContain('verified-on-this-candidate');
+  expect(correction).toContain('previous-candidate');
+  expect(correction).toContain('artifact-replaced');
+  expect(correction).toContain('CONTINUE');
+  expect(correction).toContain('COMPLETE');
+});
+
+it.each([1,2])('lists unresolved findings and failed checks with %i open phases, deferring unrelated passes only at phase scope',async open=>{
+  const plan={status:'phased',required:true,phases:[{number:1,title:'Save',done:0,total:1},{number:2,title:'Show',done:2-open,total:1}]};
+  const {test,events,manifest}=await fixture({plan});
+  historicCheck(events,manifest,{checkId:dst,risk:'combination',outcome:'fail',disposition:'repair'});
+  historicCheck(events,manifest,{checkId:'old-green'},'a'.repeat(64));
+  events.push({kind:'finding',body:{severity:'high',findingKey:'unverified-finding'}});
+  const {correction}=await test.capture(1);
+  expect(correction).toContain('unverified-finding');
+  expect(correction).toContain(dst+' [combination]');
+  expect(correction.includes('old-green')).toBe(open===1);
 });

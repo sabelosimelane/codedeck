@@ -181,6 +181,18 @@ describe('composed briefs', () => {
 describe('validateReviewEventBody', () => {
   const scope = { version: 1, stepIndex: 1, stepName: 'Review', attempt: 1, capability: 'independent', scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: null, openPhases: 1, candidateDigest: DIGEST, context: 'fresh', independent: true };
   it('accepts a complete scope body', () => expect(validateReviewEventBody('scope', scope)).toBe(scope));
+  it('requires a pinned progress digest on version 2 independent review scopes only', () => {
+    const pinned = { ...scope, version: 2, progressDigest: 'b'.repeat(64) };
+    expect(validateReviewEventBody('scope', pinned)).toBe(pinned);
+    for (const progressDigest of [undefined, null, 23, '', 'g'.repeat(64), 'b'.repeat(63)]) {
+      expect(() => validateReviewEventBody('scope', { ...pinned, progressDigest })).toThrow(/progressDigest/);
+    }
+    expect(() => validateReviewEventBody('scope', { ...scope, version: 2 })).toThrow(/progressDigest/);
+    expect(() => validateReviewEventBody('scope', { ...pinned, version: 1 })).toThrow(/progressDigest/);
+    expect(() => validateReviewEventBody('scope', { ...pinned, independent: false })).toThrow(/independent/);
+    expect(() => validateReviewEventBody('scope', { ...pinned, capability: 'combined' })).toThrow(/capability/);
+    expect(() => validateReviewEventBody('initial_review', { ...pinned, pass: 1, findings: [] })).toThrow(/version/);
+  });
   it('names every invalid field', () => {
     expect(() => validateReviewEventBody('scope', { ...scope, scope: 'all', context: 'warm', independent: 'y' })).toThrow(/scope.*context.*independent/s);
   });

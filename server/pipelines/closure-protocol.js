@@ -8,6 +8,27 @@ export function isDelivery(run) {
   return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
 }
 
+// Legacy saved mappings could take the independent checkpoint out of the
+// repair loop. Preserve custom and combined workflows without a dedicated
+// replacement. Use the same projection at closure, including after reattach.
+export function deliveryDefinition(run) {
+  const {definition} = run;
+  if (!isDelivery(run)) return definition;
+  const {steps} = definition;
+  const assigned = steps.findIndex(step=>step.reviewCapability);
+  if (assigned < 0 || steps[assigned].reviewCapability !== 'independent' ||
+      steps.some((step,i)=>i!==assigned && step.reviewCapability)) return definition;
+  const reviewer = steps.findIndex(step=>step.role?.trim().toLowerCase()==='reviewer');
+  const test = steps.findLastIndex(step=>step.testCapability==='test-v1');
+  if (reviewer<=assigned || reviewer>=test || steps[test].repeat.mode!=='loop_back' ||
+      reviewer<steps[test].repeat.toStepIndex) return definition;
+  const updated = steps.slice();
+  const {reviewCapability,...previous} = steps[assigned];
+  updated[assigned] = previous;
+  updated[reviewer] = {...steps[reviewer],reviewCapability};
+  return {...definition,steps:updated};
+}
+
 function noteProblem(run, testIndex, noteStore, events, manifest) {
   const attempt = run.steps[testIndex].attempt;
   const content = noteStore.lastContent(run.id, testIndex);
@@ -50,7 +71,7 @@ function ancestryFor(manifest) {
 export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs }) {
   const stepIndex = run.currentStepIndex;
   const attempt = run.steps[stepIndex].attempt;
-  const steps = run.definition.steps;
+  const steps = deliveryDefinition(run).steps;
   const testIndex = steps.findLastIndex(step => step.testCapability === 'test-v1');
   const reviewIndex = steps.findLastIndex(step => step.reviewCapability);
   const plan = await readPlan(run);

@@ -5,11 +5,11 @@
  * judgement is recorded in SQLite before the earlier notes are supplied for reconciliation. Every
  * state is read back from SQLite, so a backend restart resumes where the pass stood.
  */
-import { requiredCheckIds } from './closure-decision.js';
 import { createHash } from 'node:crypto';
 import { buildCandidateManifest } from './candidate-manifest.js';
 import {
   selectReviewScope,
+  validateReviewEventBody,
   parseInitialReview,
   parseReconciliation,
   composeIndependentBrief,
@@ -99,6 +99,7 @@ export function createLocalReviewCandidate(options) {
     const manifest = await build(run);
     return {
       digest: manifest.manifestDigest ?? null,
+      progressDigest: manifest.repositories.find(repo => repo.worktreePath === run.worktreePath)?.acceptanceDigest,
       repositories: manifest.repositories.map(repo => ({ repository: repo.repository, baseCommit: repo.baseCommit ?? null, headCommit: repo.headCommit ?? null })),
     };
   };
@@ -147,13 +148,19 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       }
     }
     const independent = scope.scope === 'whole_change' && limitation === null;
+    // Combined Review/Test has its own drift checks. Keep a separate progress
+    // pin for dedicated reviewers who may legitimately repair product code.
+    const pinProgress = independent && !scope.completionBlocked && run.definition.closureCapability === 'delivery-v1'
+      && run.definition.progressFile && step.reviewCapability === 'independent' && step.role.trim().toLowerCase() === 'reviewer';
     const body = {
-      version: 1, stepIndex, stepName: step.name, attempt, capability: step.reviewCapability,
+      ...(pinProgress ? { version: 2, progressDigest: candidate.progressDigest } : { version: 1 }),
+      stepIndex, stepName: step.name, attempt, capability: step.reviewCapability,
       scope: scope.scope, reason: scope.reason, completionBlocked: scope.completionBlocked, phase: scope.phase, openPhases: scope.openPhases,
       candidateDigest: independent ? candidate.digest : null, context, independent,
       ...(scope.planDetail ? { planDetail: scope.planDetail } : {}),
       ...(limitation ? { limitation } : {}),
     };
+    validateReviewEventBody('scope', body);
     const snapshot = snapshots.at(-1);
     // Keyed on the whole body: a Resume of the same attempt that sees another plan records a new scope.
     const bodyHash = createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 32);
@@ -182,7 +189,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
    * Null when the protocol has nothing against the signal; otherwise the answer for the loop
    * engine's confirmSignal. The first judgement is recorded before the earlier notes are sent.
    */
-  async function confirm({ run, stepIndex, attempt, pass, signal, dryRun = false }) {
+  async function confirm({ run, stepIndex, attempt, pass, signal, dryRun = false, reconcileTest }) {
     if (typeof dryRun !== 'boolean') throw new TypeError('Review dryRun must be boolean');
     if (!SIGNALS.has(signal)) throw new Error(`review protocol: cannot confirm signal ${signal}`);
     if (!appliesTo(run, stepIndex)) return null;
@@ -210,13 +217,26 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const initialFile = initialReviewPath(run.definition, stepIndex);
     const snapshotId = snapshots.at(-1).id;
     const requireEvidence = needsReviewEvidence(run);
-    function reconciliationBrief() {
-      const checks = step.testCapability && run.definition.closureCapability === 'delivery-v1'
-        ? '\nCompare independent results with Developer and Review notes. Verify disputed behaviour. Copy TEST-PROOF and independent PROOF lines unchanged into the final note, adding other checks separately.\nRequired check IDs: ' + requiredCheckIds(snapshots.at(-1), history(run.id).events).join(', ')
-        : '';
-      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: requireEvidence }) + checks;
+    const combined = step.testCapability && run.definition.closureCapability === 'delivery-v1';
+    if (combined && typeof reconcileTest !== 'function')
+      throw new TypeError('Combined delivery review requires Test reconciliation');
+    async function reconciliationBrief() {
+      const checks = combined ? '\n' + await reconcileTest() : '';
+      return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: requireEvidence, delivery: run.definition.closureCapability === 'delivery-v1' }) + checks;
     }
-    if (!latestOf(events, 'initial_review', stepIndex, attempt)) {
+    const initial = latestOf(events, 'initial_review', stepIndex, attempt);
+    if (scope.body.version === 2) {
+      const current = await buildCandidate(run);
+      if (current.progressDigest !== scope.body.progressDigest) {
+        return {
+          ok: false, action: 'correct', stage: initial ? 'review-final' : 'review-initial',
+          reason: 'The progress file changed during independent review.',
+          correction: 'The progress file must match the candidate reviewed. Move only your own session notes from the todo to your run note. Never undo task changes or another writer’s edits. If you cannot safely restore the exact progress file this way, use NEEDS_INPUT for a fresh review.',
+          followUp: true,
+        };
+      }
+    }
+    if (!initial) {
       const read = readStatus(await readInitial(run, stepIndex), `the first judgement file ${initialFile}`);
       const parsed = read.problem ? { ok: false, missing: read.problem } : parseInitialReview(read.content, {
         attempt, candidateDigest, requireBoundaries: requireEvidence, requireTraces: requireEvidence,
@@ -239,7 +259,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       return {
         ok: false, action: 'advance', stage: 'review-initial',
         reason: `${step.name}'s first judgement is recorded; the earlier notes were sent for reconciliation`,
-        correction: reconciliationBrief(),
+        correction: await reconciliationBrief(),
         followUp: true,
       };
     }
@@ -251,7 +271,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
         return {
           ok: false, action: 'correct', stage: 'review-final',
           reason: `${step.name} has not reconciled its first judgement with the earlier notes: ${parsed.missing}`,
-          correction: parsed.missing + '. ' + reconciliationBrief(),
+          correction: parsed.missing + '. ' + await reconciliationBrief(),
           followUp: true,
         };
       }

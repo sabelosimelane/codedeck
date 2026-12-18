@@ -45,6 +45,22 @@ function obligations(snapshot, events) {
 
   const findings = new Map();
   const cases = new Map();
+  const risks = new Map();
+  const conflicts = new Map();
+  function pin(id,risk) {
+    if (!risks.has(id)) risks.set(id,risk);
+    else if (risks.get(id) !== risk) conflicts.set(id,risk);
+  }
+  for (const id of requiredSuites) pin(id,'suite');
+  const contracts = new Map();
+  for (const dep of dependencies) {
+    if (!dep.critical || deferrals.has(dep.id)) continue;
+    const decision = owner.get(dep.id);
+    if (decision?.action === 'replace') continue;
+    if (decision?.action === 'provide') contracts.set(dep.id, decision.value);
+    else if (dep.check === 'Compare the consumer contract with the actual payload') contracts.set(dep.id, dep.label);
+    if (contracts.has(dep.id)) pin(dep.id,'contract');
+  }
   const reviews = effectiveReviewEvents(events);
   events.forEach((event, position) => {
     const {kind,body,id} = event;
@@ -64,21 +80,28 @@ function obligations(snapshot, events) {
       const negative = ['fail','failed'].includes(body.outcome);
       if (!negative && (body.protocol !== 'test-v1' || body.outcome === 'excluded')) return;
       const entry = cases.get(body.checkId) ?? {failed:false};
-      if (!entry.failed && body.proof?.risk === 'suite') entry.risk = 'suite';
+      // A later pass cannot rename a failed risk. A second failure under
+      // the same ID with a different risk cannot discharge the first one.
+      if (!entry.failed && body.proof?.risk === 'suite') pin(body.checkId,'suite');
       if (negative) {
         entry.failed = true;
-        entry.risk = body.proof?.risk;
+        if (body.proof?.risk) pin(body.checkId,body.proof.risk);
       }
       cases.set(body.checkId,entry);
     }
   });
   for (const key of findings.keys()) required.add(key);
   for (const [key,entry] of cases) if (entry.failed || !deferrals.has(key)) required.add(key);
-  return {owner,required,deferrals,findings,cases,gaps};
+  for (const id of risks.keys()) if (!required.has(id)) risks.delete(id);
+  return {owner,required,deferrals,findings,cases,gaps,risks,conflicts,contracts};
 }
 
 export function requiredCheckIds(snapshot, events) {
   return [...obligations(snapshot,events).required];
+}
+
+export function requiredCheckRisks(snapshot, events) {
+  return obligations(snapshot,events).risks;
 }
 
 function reviewed(events, snapshot, candidateDigest, reviewIndex) {
@@ -92,10 +115,43 @@ function reviewed(events, snapshot, candidateDigest, reviewIndex) {
   return initial !== -1 && relevant.some((e,i) => i > initial && e.kind === 'reconciliation' && matches(e));
 }
 
+// Guidance and the final decision use the same proof identity rules. The
+// controller still verifies the note and artifact bytes before closing.
+export function assessChecks({snapshot,events,candidateDigest,testIndex}) {
+  if (!index(testIndex) || (candidateDigest !== null && !digest(candidateDigest)))
+    throw new TypeError('Invalid closure test index or candidate digest');
+  const scope = obligations(snapshot,events);
+  const {required,findings,owner,risks,conflicts,contracts} = scope;
+  const reusable = new Set();
+  const wrongRisk = new Set();
+  // A later stale or failing claim always supersedes an older pass.
+  const latest = new Map();
+  events.forEach((event,position) => {
+    if (event.kind === 'check') latest.set(event.body.checkId,{...event,position});
+  });
+  for (const id of required) {
+    const event = latest.get(id);
+    const body = event?.body;
+    const decision = owner.get(id);
+    if (candidateDigest !== null && body?.protocol === 'test-v1' && body.outcome === 'pass' &&
+      event.snapshotId === snapshot.id && body.snapshotDigest === snapshot.digest &&
+      body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
+      body.proof?.outcome === body.outcome && body.proof.checkId === id &&
+      !conflicts.has(id) &&
+      (!contracts.has(id) || (text(contracts.get(id)) && body.proof.contract?.source === contracts.get(id))) &&
+      (decision?.action !== 'replace' || (text(decision.value) && decision.value === body.proof.procedure)) &&
+      (!findings.has(id) || event.position > findings.get(id))) {
+      if (risks.has(id) && risks.get(id) !== body.proof.risk) wrongRisk.add(id);
+      else reusable.add(id);
+    }
+  }
+  return {scope,reusable,latest,wrongRisk};
+}
+
 export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete}) {
-  if ((reviewIndex !== null && !index(reviewIndex)) || !index(testIndex) || typeof tasksComplete !== 'boolean'
-    || (candidateDigest !== null && !digest(candidateDigest))) throw new TypeError('Invalid closure step, tasks or candidate digest');
-  const {required,owner,deferrals,findings,cases,gaps} = obligations(snapshot,events);
+  if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
+  const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
+  const {required,owner,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
   if (candidateDigest === null) issues.owner.push('Cannot identify the complete candidate.');
   if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks.');
@@ -105,39 +161,19 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
     issues.owner.push('Restore missing requirement sources.');
   for (const gap of gaps) if (!deferrals.has(gap.id)) issues.owner.push('Resolve missing or weakened requirement ' + gap.id);
 
-  const contracts = new Map();
   for (const dep of snapshot.body.dependencies ?? []) {
-    if (!dep.critical || deferrals.has(dep.id)) continue;
-    if (owner.get(dep.id)?.action === 'replace') continue;
-    if (!dep.available) issues.owner.push('Supply local evidence or decide the scope of dependency ' + dep.id);
-    const decision = owner.get(dep.id);
-    if (decision?.action === 'provide') contracts.set(dep.id, decision.value);
-    else if (dep.check === 'Compare the consumer contract with the actual payload') contracts.set(dep.id, dep.label);
+    if (dep.critical && !deferrals.has(dep.id) && owner.get(dep.id)?.action !== 'replace' && !dep.available)
+      issues.owner.push('Supply local evidence or decide the scope of dependency ' + dep.id);
   }
-
-  // Keep the latest claim, even when stale. An older green must never become
-  // current again just because a later failing revision was reverted.
-  const latest = new Map();
-  events.forEach((event,position) => {
-    if (event.kind === 'check') latest.set(event.body.checkId,{...event,position});
-  });
   if (!required.size && !deferrals.size) issues.test.push('Provide current passing test evidence.');
   for (const id of required) {
-    const event = latest.get(id);
-    const body = event?.body;
-    const entry = cases.get(id);
-    const decision = owner.get(id);
-    const passed = body?.protocol === 'test-v1' && body.outcome === 'pass' &&
-      event.snapshotId === snapshot.id && body.snapshotDigest === snapshot.digest &&
-      body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
-      (!entry?.risk || entry.risk === body.proof.risk) &&
-      body.proof?.outcome === body.outcome && body.proof.checkId === id &&
-      (!snapshot.body.requiredSuites?.includes(id) || body.proof.risk === 'suite') &&
-      (!contracts.has(id) || (body.proof.risk === 'contract' && text(contracts.get(id)) &&
-        body.proof.contract?.source === contracts.get(id))) &&
-      (decision?.action !== 'replace' || (text(decision.value) && decision.value === body.proof.procedure));
-    if (passed && (!findings.has(id) || event.position > findings.get(id))) continue;
-    if (entry?.failed || findings.has(id)) issues.repair.push('Resolve and prove repair of ' + id);
+    if (reusable.has(id)) continue;
+    const body = latest.get(id)?.body;
+    if (conflicts.has(id))
+      issues.owner.push('Conflicting proof risks for ' + id + ' are ' + risks.get(id) + ' and ' + conflicts.get(id) + '. Reconcile the checks under distinct IDs.');
+    else if (wrongRisk.has(id))
+      issues.test.push('Re-test ' + id + ' with risk ' + risks.get(id) + ' (received ' + body.proof.risk + '). Record fresh evidence under the original risk.');
+    else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
     else issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
   }
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;

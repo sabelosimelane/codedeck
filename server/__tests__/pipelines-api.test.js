@@ -6012,6 +6012,36 @@ describe('dependency preview', () => {
   });
 });
 
+it.each([
+  ['Conduit d443648c', {Plan:'review-v1',Develop:'review-v1'}, ['UX verification and fixes']],
+  ['Sentinel 9addeba3', {Develop:'review-v1'}, []],
+  ['trade-relay 87ab8616', {}, []],
+])('pins the dedicated verification role despite earlier mappings in %s',async (run,verificationRoles,disabledSteps)=>{
+  const ctx = await setup();
+  const { agent } = await seedReady(ctx);
+  const workflow = ctx.workflowStore.create({name:'Delivery',agentsDecide:false,nodes:[
+    ...(verificationRoles.Plan ? [node(agent.id,{name:'Plan',role:'Planner'})] : []),
+    node(agent.id),
+    node(agent.id,{name:'Review',role:'Reviewer'}),
+    node(agent.id,{name:'UX verification and fixes',role:'UX Reviewer'}),
+    node(agent.id,{name:'Test',role:'Tester',repeat:{mode:'loop_back',to:'Develop',max:3}}),
+  ]});
+  const start = overrides => request(ctx.app).post(base+'/runs').send({
+    requestId:'dedicated-review',workflowId:workflow.id,project:'Demo',input:'Report',verificationRoles,disabledSteps,...overrides,
+  });
+  const result = await start({}).expect(201);
+  const {definition} = ctx.runStore.get(result.body.id);
+  expect(definition.steps.filter(s=>s.reviewCapability).map(s=>s.name)).toEqual(['Review']);
+  expect(definition.steps.find(s=>s.name==='Review').reviewCapability).toBe('independent');
+  expect(definition.steps.at(-1)).toMatchObject({testCapability:'test-v1',suiteCapability:'changed-repositories-v1'});
+  expect(definition.closureCapability).toBe('delivery-v1');
+
+  const disabled = await start({requestId:'disabled-review',disabledSteps:[...disabledSteps,'Review']}).expect(201);
+  const steps = ctx.runStore.get(disabled.body.id).definition.steps;
+  expect(steps.filter(s=>s.reviewCapability).map(s=>s.name)).toEqual([verificationRoles.Plan?'Plan':verificationRoles.Develop?'Develop':'Test']);
+  expect(steps.at(-1).suiteCapability).toBe('changed-repositories-v1');
+});
+
 it('maps custom verification roles without changing assignments and binds them to replay', async () => {
   const ctx = await setup();
   const {agent} = await seedReady(ctx);

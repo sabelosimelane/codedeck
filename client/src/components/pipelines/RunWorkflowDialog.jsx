@@ -116,8 +116,11 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const isStepEnabled = node => (Object.hasOwn(stepEnabledOverrides, node.name) ? stepEnabledOverrides[node.name] : node.enabled !== false);
   const activeNodes = nodes.filter(isStepEnabled);
   const missingVerificationLoop = missingVerification(nodes,activeNodes);
-  const mapped = Object.fromEntries(Object.entries(verificationRoles).filter(([name]) => activeNodes.some(n => n.name === name)));
-  const capabilities = workflowCapabilities(activeNodes, mapped, nodes);
+  const capabilities = workflowCapabilities(activeNodes, verificationRoles, nodes);
+  const reviewer = activeNodes.find((_, index) => capabilities.steps[index].reviewCapability === 'independent');
+  // Only submit the roles shown in the preview, even after toggling steps.
+  const mapped = Object.fromEntries(Object.entries(verificationRoles).filter(([name, role]) =>
+    role === 'review-v1' ? reviewer?.name === name : activeNodes.some(n => n.name === name)));
   const disabledStepNames = nodes.filter(node => !isStepEnabled(node)).map(node => node.name);
   const brokenLoop = activeNodes.find((node, index) => node.repeat.mode === 'loop_back' && loopTargetIndex(activeNodes, index) < 0) ?? null;
   const requiredRoles = requiredWorkflowRoles(activeNodes);
@@ -512,7 +515,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                       return next;
                     })}>
                     <option value="">No verification role</option>
-                    <option value="review-v1">Independent review</option>
+                    {(!reviewer || reviewer === node) && <option value="review-v1">Independent review</option>}
                     <option value="commit-v1">Commit</option>
                   </Select>}
                   <Select label={`${node.name} agent`} disabled={!enabled || !team} value={overrides[node.name]?.agentId ?? ''} onChange={value => {

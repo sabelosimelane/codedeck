@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { createSafeDocReader } from './safe-doc-reader.js';
 import { inspectTestProofs, PROOF_GUIDANCE } from './test-proof.js';
 import { isContractEvidence } from './dependency-discovery.js';
-import { requiredCheckIds } from './closure-decision.js';
+import { assessChecks, requiredCheckRisks } from './closure-decision.js';
 import { repairFindings } from './repair-evidence.js';
 import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions } from './review-scope.js';
 
@@ -283,7 +283,8 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   const delivery = run.definition.closureCapability === 'delivery-v1';
   const risks = applicableRisks(snapshot.body, before.repositories);
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
-  let brief = testBrief(header, risks, snapshot.body, await readPlan(run));
+  const plan = await readPlan(run);
+  let brief = testBrief(header, risks, snapshot.body, plan);
   if (delivery) {
     brief += '\nVerification snapshot: ' + snapshot.digest;
 
@@ -309,6 +310,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
     'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
+    'Use stable scenario IDs without run or round numbers. Give genuinely different checks distinct IDs. Keep the original risk category when retesting.',
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
     ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
     retryInstructions,
@@ -334,9 +336,46 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
       && event.body.stepIndex === stepIndex && event.body.attempt === attempt);
   }
   const reconciled = 'RECONCILED '+attempt;
-  function reconcile() {
-    const ids = requiredCheckIds(snapshot, store.readRunHistory(run.id).events);
-    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
+  async function reconcile() {
+    const {events} = store.readRunHistory(run.id);
+    const {scope,reusable,latest} = assessChecks({snapshot,events,candidateDigest:before.manifestDigest,testIndex:stepIndex});
+    const {required,risks:pinned,findings,cases} = scope;
+    // A recorded artifact is outside Git. Recheck bytes before suggesting reuse.
+    const read = evidenceReader(run,before.repositories,fs);
+    for (const id of reusable) {
+      const {body} = latest.get(id);
+      if (!body.evidenceDigest) continue;
+      try {
+        if ((await read(body.proof.evidence)).source.digest === body.evidenceDigest) continue;
+      } catch {
+        // Unreadable evidence stays on the list. The exit gate also reads it again.
+      }
+      reusable.delete(id);
+    }
+    const remaining = [...required].filter(id=>!reusable.has(id));
+    const format = id => pinned.has(id) ? id+' ['+pinned.get(id)+']' : id;
+    const intermediate = selectReviewScope({plan}).scope === 'phase';
+    const repairs = remaining.filter(id=>cases.get(id)?.failed);
+    return [
+      'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and affected checks against this candidate.',
+      'Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines.',
+      'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
+      ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
+      'Required check IDs: '+remaining.filter(id=>!cases.get(id)?.failed && (!intermediate || findings.has(id))).map(format).join(', '),
+      ...(intermediate ? ['Later phases remain. Full coverage is checked at closure.'] : []),
+    ].join('\n');
+  }
+
+  function checkPinnedRisks(proofs, problems, independent) {
+    const pinned = requiredCheckRisks(snapshot,store.readRunHistory(run.id).events);
+    for (const {checkId,risk} of proofs) {
+      const expected = pinned.get(checkId);
+      if (!expected || expected === risk) continue;
+      // Blind Test cannot see any earlier result or the required category.
+      problems.push(independent
+        ? checkId+' conflicts with a reserved check identity. Use a distinct scenario ID and update its links.'
+        : checkId+' requires '+expected+' but received '+risk+'. Exercise the original risk with fresh proof. Give any different case a distinct ID.');
+    }
   }
 
   const finalFile = notePath(run.definition,stepIndex);
@@ -370,6 +409,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     const {proofs, problems} = inspectTestProofs(note.content);
     if (!note.content.split(/\r?\n/).includes(header)) problems.unshift('Missing '+header+' in '+initialFile);
     validateCoverage(note.content, proofs, problems);
+    checkPinnedRisks(proofs,problems,true);
     if (!proofs.some(p=>p.risk !== 'suite' && ['pass','fail'].includes(p.outcome)))
       problems.push('Independent Test needs a focused pass or failure');
     if (proofs.some(p=>p.repair)) problems.push('Defer test repairs until reconciliation');
@@ -403,7 +443,7 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     const advance = {ok:false,action:'advance',stage:'test-initial',followUp:true};
     if (dryRun) return {...advance,reason:'Independent Test evidence ready to submit'};
     record(proofs,pass,candidate.manifestDigest,'initial_test',digests);
-    return {...advance,recorded:true,reason:'Independent Test evidence recorded',correction:reconcile()};
+    return {...advance,recorded:true,reason:'Independent Test evidence recorded',correction:await reconcile()};
   }
 
   async function confirm(pass, signal, options) {
@@ -414,10 +454,11 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
       return declineFinal(['Expected '+header+' in '+finalFile+' ('+note.status+')'],note.status==='unreadable'?'blocked':'correct');
     const {proofs, problems} = inspectTestProofs(note.content);
     if (!note.content.split(/\r?\n/).includes(header)) problems.unshift('Expected '+header);
+    if (delivery) checkPinnedRisks(proofs,problems,false);
     const initial = delivery ? initialClaims() : [];
     if (delivery && !initial.length) return declineFinal(['Missing independent Test evidence'],'blocked');
     if (delivery && !note.content.split(/\r?\n/).includes(reconciled)) {
-      return {ok:false,action:'correct',stage:'test-final',followUp:true,reason:'Waiting for '+reconciled,correction:reconcile()};
+      return {ok:false,action:'correct',stage:'test-final',followUp:true,reason:'Waiting for '+reconciled,correction:await reconcile()};
     }
 
     const candidate = await buildManifest(run);
@@ -465,5 +506,5 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     }
     return problems.length ? declineFinal(problems) : null;
   }
-  return {brief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker} : {})};
+  return {brief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
 }
