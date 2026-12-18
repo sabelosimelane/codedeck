@@ -24,10 +24,11 @@ For detailed patterns and code examples, read these when relevant:
 - Build client: `cd client && npx vite build`
 - Install deps: `npm install` (workspace root — installs both server and client)
 - Run server tests: `cd server && npx vitest --maxWorkers=1`
+- Check for empty catches: `npm run check:catches`
 
 ## Rules — IMPORTANT
 - NEVER let the frontend hold authoritative state — backend (SQLite) is the source of truth
-- NEVER swallow errors silently — no `catch(() => {})` or `catch {}` without handling
+- NEVER swallow errors silently — no `catch(() => {})` or `catch {}` without handling. CI (`scripts/check-empty-catches.mjs`, `.github/workflows/ci.yml`) refuses an empty one; a catch that ignores an error on purpose says why in a comment inside it
 - NEVER pass unsanitized user input to shell commands — validate paths exist before `open`/`exec`
 - ALWAYS show user feedback (toast) for both success and failure on mutating API calls
 - ALWAYS handle fetch errors — every `fetch()` needs try/catch and `res.ok` check

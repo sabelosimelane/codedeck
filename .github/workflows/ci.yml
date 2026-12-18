@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  empty-catches:
+    name: No empty catches
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      # The check only needs the parser, so the native modules are not built.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run check:catches

@@ -34,7 +34,9 @@ it.each(['claude', 'codex', 'cursor', 'agy', 'muse'])('redacts terminal secrets 
     : provider === 'agy' ? JSON.stringify({ event: 'result', result: { status: 'SUCCESS', structured_output: { title: 'Fix uploads' } } })
     : '{"title":"Fix uploads"}';
   const { client, execute, input, settings } = setup(provider, output);
-  await client.generate(settings, 'password=supersecret123 fix uploads').catch(() => {});
+  await client.generate(settings, 'password=supersecret123 fix uploads').catch(() => {
+    // Only what was sent to the CLI is checked below, not whether its answer was accepted.
+  });
   const [, args] = execute.mock.calls[0];
   expect(args.join(' ') + input()).not.toContain('supersecret123');
 });
