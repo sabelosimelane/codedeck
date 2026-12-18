@@ -9,8 +9,9 @@ const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 const SECRET_FILE_RE = /(?:^|\/)(?:\.env(?:\.[^/]*)?|.*(?:credential|private[-_ ]?key|secret|service[-_ ]?account|password|token).*|\bkeys?\.[^/]+)$/i;
 const LOG_EXCLUDE_RE = /(?:^|\/)(?:\.codedeck\/runs\/[^/]+\/.*\.log|.*\.log|npm-debug\.log.*|yarn-error\.log)$/i;
 // A test runner deletes and rewrites its whole output folder on every run. Only untracked
-// output is left out: a tracked file in a folder of this name is still part of the candidate.
-const RUNNER_OUTPUT_RE = /(?:^|\/)test-results\//;
+// reports, screenshots, videos and traces are left out. Anything else in the folder, and any
+// tracked file there, is still part of the candidate: code the task could load must be pinned.
+const RUNNER_OUTPUT_RE = /(?:^|\/)test-results\/(?:.*\/)?[^/]*\.(?:json|md|png|jpe?g|webm|zip|txt|xml)$/i;
 const TEST_FILE_RE = /(?:^|\/)(?:__tests__\/.*|.*\.(?:test|spec)\.[cm]?[jt]sx?|.*Test\.(?:java|kt|py)|test_.*\.py)$/i;
 const CONTRACT_FILE_RE = /(?:^|\/)(?:contracts?\/.*|schemas?\/.*|.*\.proto|.*\.graphql|openapi\.(?:ya?ml|json))$/i;
 

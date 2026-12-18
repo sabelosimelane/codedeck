@@ -347,6 +347,23 @@ describe('test-runner output in an unignored folder', () => {
       .toThrow('Test must limit changes to documented test repairs');
   });
 
+  // Leaving the whole folder out would let code that the task loads sit outside every
+  // verification digest, so only runner artifacts (reports, screenshots, traces) are skipped.
+  it.each(['test-results/helper.js', 'web/test-results/run/setup.ts', 'test-results/run/hook.sh', 'test-results/Makefile'])(
+    'still blocks untracked %s that Test adds inside the runner output', async added => {
+      const repo = await initRepo('manifest-artifacts-');
+      await browserRun(repo.dir, added.startsWith('web/') ? 'web/test-results' : 'test-results', ['pause-timeout']);
+      const before = await manifestOf(repo);
+
+      await fs.mkdir(path.dirname(path.join(repo.dir, added)), { recursive: true });
+      await fs.writeFile(path.join(repo.dir, added), 'loaded by the task\n');
+      const after = await manifestOf(repo);
+
+      expect(after.manifestDigest).not.toBe(before.manifestDigest);
+      expect(() => validateTestChanges(before.repositories, after.repositories, [], false))
+        .toThrow('Test must limit changes to documented test repairs');
+    });
+
   it('still counts a tracked file inside a folder named test-results', async () => {
     const repo = await initRepo('manifest-artifacts-');
     await fs.mkdir(path.join(repo.dir, 'test-results'));
