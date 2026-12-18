@@ -46,7 +46,9 @@ export function createEvalPipeline({ runStore, engine, closeSession }) {
         if (run.status === 'needs_input' && pause === null) {
           pause = run;
           stopping = Promise.resolve().then(() => stop(id));
-          stopping.catch(() => {});
+          stopping.catch(() => {
+            // Awaited after the engine settles, where a failed stop is thrown; this only keeps the rejection from counting as unhandled until then.
+          });
         }
       });
       const settled = Promise.resolve().then(() => engine.start(id)).then(async () => {

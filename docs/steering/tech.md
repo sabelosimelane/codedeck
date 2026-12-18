@@ -76,14 +76,15 @@ Open `http://localhost:43000` in the browser.
 - Preview built client: `cd client && npm run preview`
 - Test all server tests: `cd server && npx vitest --maxWorkers=1`
 - Test single server file: `cd server && npx vitest __tests__/ws-handler.test.js --maxWorkers=1`
-- Lint/format: no dedicated lint or format script is defined in `package.json`
+- Check for empty catches: `npm run check:catches`
+- Lint/format: no linter or formatter is set up; `npm run check:catches` is the only static check
 - Database migration: no migration tool; schema is created on startup in `server/db.js`
 
 ## Infrastructure
 - **SQLite**: embedded, file-based at `~/.codedeck.db`. WAL mode enabled, foreign keys on. No migration tool — schema created via `CREATE TABLE IF NOT EXISTS` in `server/db.js`.
 - **Vite dev server**: runs on `:43000`, proxies `/api/*` and `/ws/*` to Express on `:43001`.
 - **No Docker**: runs directly on the local machine. No containerization needed.
-- **No CI/CD**: runs locally. Contributions welcome to add CI.
+- **CI**: GitHub Actions (`.github/workflows/ci.yml`) runs `npm run check:catches` on pull requests and on pushes to `main`. It does not run the tests or build the client yet. No deployment: the app runs locally.
 
 ## Environment & Configuration
 - No environment variables are required for the default local setup.
