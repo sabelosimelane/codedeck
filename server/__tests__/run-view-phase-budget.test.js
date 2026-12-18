@@ -52,6 +52,14 @@ describe('run view with a phase budget', () => {
     steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
   };
 
+  it('shows the checks a step waits on the owner for only while it has them', async () => {
+    const waiting = { ...run, status: 'stopped', stopReason: 'no_progress',
+      steps: [progressStep(), progressStep({ status: 'stopped', ownerChecks: ['req-1', 'suite.slow'] })] };
+    const view = await builder(waiting);
+    expect(view.steps[1].ownerChecks).toEqual(['req-1', 'suite.slow']);
+    expect(Object.hasOwn(view.steps[0], 'ownerChecks')).toBe(false);
+  });
+
   it('puts the budget on each step and names the phase grant on the pause', async () => {
     const view = await builder(run);
     expect(view.steps[0]).toMatchObject({ phaseBudgetState: 'off', phaseBudget: null, limit: null });

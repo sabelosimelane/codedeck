@@ -263,6 +263,7 @@ function applyStop(run, event) {
   if (!STOPPABLE.has(run.status)) illegal(run.status, event.type);
   if (event.reason !== undefined && !['user', 'terminal', 'no_progress'].includes(event.reason)) throw new Error('stop event: reason must be user, terminal or no_progress');
   const reason = event.reason ?? 'user';
+  const ownerChecks = checkedOwnerChecks(event, reason);
   const step = currentStep(run);
   // Spec §8.6: paused step stays limit_reached either way.
   if (step.status !== 'limit_reached' && (ACTIVE_STEP.has(step.status) || step.status === 'awaiting_approval')) {
@@ -270,11 +271,44 @@ function applyStop(run, event) {
     step.status = 'stopped';
     finishStep(step, event.at);
   }
+  if (ownerChecks) step.ownerChecks = ownerChecks;
+  else delete step.ownerChecks;
   run.status = 'stopped';
   run.stopReason = reason;
   run.error = null;
   run.finishedAt = event.at ?? run.finishedAt ?? null;
   return run;
+}
+
+/**
+ * The checks a closing step is paused on because only the owner can settle them: carried by
+ * a no_progress stop alone, since no further round can produce them.
+ */
+function checkedOwnerChecks(event, reason) {
+  if (!Object.hasOwn(event, 'ownerChecks')) return null;
+  const ids = event.ownerChecks;
+  if (reason !== 'no_progress') throw new Error('stop event: ownerChecks belong to a no_progress stop only');
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 200 || new Set(ids).size !== ids.length ||
+      ids.some(id => typeof id !== 'string' || !id.trim() || id.length > 256)) {
+    throw new Error('stop event: ownerChecks must be 1 to 200 distinct non-empty check IDs');
+  }
+  return [...ids];
+}
+
+/**
+ * The owner settled every check a closing step was paused on: the step closes as it stood,
+ * with no further pass, and the run moves on or completes.
+ */
+function applyOwnerChecksSettled(run, event) {
+  const step = currentStep(run);
+  if (run.status !== 'stopped' || run.stopReason !== 'no_progress') illegal(run.status, event.type);
+  if (step.status !== 'stopped' || !Array.isArray(step.ownerChecks)) illegal(`step:${step.status}`, event.type);
+  delete step.ownerChecks;
+  run.status = 'running';
+  run.stopReason = null;
+  run.finishedAt = null;
+  step.status = 'running';
+  return applyStepComplete(run, event, true);
 }
 
 /**
@@ -411,6 +445,7 @@ function applyResume(run, event) {
     step.iteration = 0;
   }
   delete step.quotaBlocked;
+  delete step.ownerChecks;
   step.finishedAt = null;
   if (event.at) step.startedAt = event.at;
   run.status = 'running';
@@ -463,6 +498,7 @@ const HANDLERS = {
   stop: applyStop,
   continue: applyContinue,
   resume: applyResume,
+  owner_checks_settled: applyOwnerChecksSettled,
   agent_restarted: applyAgentRestarted,
   agent_switched: applyAgentSwitched,
   quota_takeover: applyQuotaTakeover,

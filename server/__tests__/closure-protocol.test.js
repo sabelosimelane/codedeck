@@ -134,3 +134,40 @@ it('validates every recorded ancestry field and preserves historical v1', async 
     expect(() => validateClosure({ ...body, ancestry: bad })).toThrow();
   }
 });
+
+function awaitingOwner(note) {
+  const db = new Database(':memory:');
+  db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
+  const store = createQualityStore(db);
+  const id = randomUUID();
+  db.prepare('INSERT INTO pipeline_runs VALUES(?)').run(id);
+  const run = { id, purpose: 'work', currentStepIndex: 0, steps: [{ attempt: 1 }],
+    definition: { closureCapability: 'delivery-v1', steps: [{ testCapability: 'test-v1' }] } };
+  const snapshot = store.appendSnapshot(id, { digest: 'a'.repeat(64), body: { requirements: [{ id: 'D' }], manifest: null } });
+  const manifest = { complete: true, manifestDigest: '7'.repeat(64),
+    repositories: [{ repository: 'app', baseCommit: '1'.repeat(40), headCommit: '2'.repeat(40), complete: true, inheritedUncommitted: false, committedFiles: [] }] };
+  const proof = { checkId: 'D', outcome: 'skip', risk: 'boundary', scenario: 'field trial', assertion: 'device answers',
+    expectedFailure: 'no answer', observed: 'not run', procedure: 'none', evidence: 'report.json',
+    disposition: 'Needs a device', contract: null, baseline: null, repair: null };
+  store.appendEvent({ runId: id, snapshotId: snapshot.id, actor: 'agent:Tester', kind: 'check', dedupeKey: 'claim',
+    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: 'skip', proof,
+      snapshotDigest: snapshot.digest, candidateDigest: manifest.manifestDigest } });
+  const inspect = () => inspectClosure({ run, store, noteStore: { lastContent: () => note(proof) },
+    buildManifest: () => manifest, readPlan: () => ({ status: 'absent' }), stage: 'completion' });
+  return { inspect, store, id };
+}
+it('names the checks only the owner can settle without storing them in the closure record', async () => {
+  const { inspect, store, id } = awaitingOwner((proof) => 'PROOF ' + JSON.stringify(proof));
+  const result = await inspect();
+  expect(result).toMatchObject({ status: 'blocked', route: 'test', ownerPending: [{ id: 'D', outcome: 'skip' }] });
+  const stored = store.readRunHistory(id).events.at(-1);
+  expect(stored.kind).toBe('closure');
+  expect(Object.keys(stored.body).sort()).toEqual(
+    ['attempt', 'candidateDigest', 'deferrals', 'reasons', 'route', 'stage', 'status', 'stepIndex', 'version'].sort());
+});
+it('names no owner checks while the verification note itself is in doubt', async () => {
+  const { inspect } = awaitingOwner(() => null);
+  const result = await inspect();
+  expect(result.status).toBe('blocked');
+  expect(result.ownerPending).toBeNull();
+});

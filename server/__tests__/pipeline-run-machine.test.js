@@ -41,6 +41,34 @@ describe('applyEvent — single-step run (Spec §5)', () => {
     expect(applyEvent(stopped, { type: 'resume', newTerminal: false, at: AT }).stopReason).toBeNull();
     expect(() => applyEvent(running, { type: 'stop', reason: 'mystery', at: AT })).toThrow(/reason/);
   });
+  it('carries the checks only the owner can settle on a no_progress stop, and drops them on Resume', () => {
+    const running = run({ status: 'running', worktreeState: 'present', steps: [step({ status: 'running', attempt: 1, sessionId: 'terminal-1', startedAt: AT })] });
+    const stopped = applyEvent(running, { type: 'stop', reason: 'no_progress', ownerChecks: ['req-1', 'suite.slow'], at: AT });
+    expect(stopped).toMatchObject({ status: 'stopped', stopReason: 'no_progress' });
+    expect(stopped.steps[0].ownerChecks).toEqual(['req-1', 'suite.slow']);
+    expect(Object.hasOwn(applyEvent(stopped, { type: 'resume', newTerminal: false, at: AT }).steps[0], 'ownerChecks')).toBe(false);
+    expect(Object.hasOwn(applyEvent(running, { type: 'stop', reason: 'no_progress', at: AT }).steps[0], 'ownerChecks')).toBe(false);
+    for (const bad of [[], 'req-1', [''], [7], ['a', 'a'], Array.from({ length: 201 }, (_, i) => 'c' + i), null]) {
+      expect(() => applyEvent(running, { type: 'stop', reason: 'no_progress', ownerChecks: bad, at: AT })).toThrow(/ownerChecks/);
+    }
+    for (const reason of ['user', 'terminal', undefined]) {
+      expect(() => applyEvent(running, { type: 'stop', reason, ownerChecks: ['req-1'], at: AT })).toThrow(/ownerChecks/);
+    }
+  });
+  it('closes a step paused for owner checks without another pass once they are settled', () => {
+    const paused = run({ status: 'stopped', stopReason: 'no_progress', worktreeState: 'present', finishedAt: AT,
+      steps: [step({ status: 'stopped', attempt: 2, sessionId: 'terminal-1', startedAt: AT, finishedAt: AT, ownerChecks: ['req-1'] })] });
+    const closed = applyEvent(paused, { type: 'owner_checks_settled', at: AT });
+    expect(closed).toMatchObject({ status: 'complete', stopReason: null, error: null });
+    expect(closed.steps[0]).toMatchObject({ status: 'complete', attempt: 2 });
+    expect(Object.hasOwn(closed.steps[0], 'ownerChecks')).toBe(false);
+    const more = applyEvent({ ...paused, steps: [paused.steps[0], step()] }, { type: 'owner_checks_settled', at: AT });
+    expect(more).toMatchObject({ status: 'running', currentStepIndex: 1, stopReason: null, finishedAt: null });
+    expect(more.steps[0].status).toBe('complete');
+    const plain = run({ status: 'stopped', stopReason: 'no_progress', worktreeState: 'present', steps: [step({ status: 'stopped', attempt: 2, sessionId: 'terminal-1' })] });
+    expect(() => applyEvent(plain, { type: 'owner_checks_settled', at: AT })).toThrow(/illegal transition/);
+    expect(() => applyEvent({ ...paused, stopReason: 'user' }, { type: 'owner_checks_settled', at: AT })).toThrow(/illegal transition/);
+  });
   it.each(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted', 'stopped', 'error', 'complete'])
     ('accepts approval events only from their legal status: %s', status => {
       const state = run({ status, steps: [step({ status: status === 'awaiting_approval' ? 'awaiting_approval' : 'running', attempt: 1, sessionId: 'terminal-1', startedAt: AT })] });

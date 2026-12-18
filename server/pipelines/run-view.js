@@ -125,6 +125,8 @@ function buildRunView(run, decisionCount, runProgress, latestNotes, inheritedSes
         startedAt: progress.startedAt,
         finishedAt: progress.finishedAt,
         elapsedMs: progress.elapsedMs,
+        // Present only while the step waits for the owner to settle these checks.
+        ...(progress.ownerChecks && { ownerChecks: progress.ownerChecks }),
       };
     }),
     worktree: {

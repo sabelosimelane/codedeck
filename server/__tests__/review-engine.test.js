@@ -4,7 +4,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { computeActions } from '../pipelines/run-machine.js';
@@ -856,6 +856,75 @@ describe('Phase 4 through the engine', () => {
     writeFileSync(path.join(dir,NOTES,'02-commit.md'),'Committed');
     close();
     await vi.waitFor(()=>expect(state().status).toBe('complete'));
+  });
+  describe('a close blocked only by checks the owner can settle',()=>{
+    const skipped={...proof,checkId:'AC-2',scenario:'Save on the bench device',outcome:'skip',observed:'Not run',disposition:'Needs a device on the bench'};
+    const requirements=[{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Saved items reach the bench device'}];
+    const also='PROOF '+JSON.stringify(skipped)+'\n';
+    const audits=(ctx,run,kind)=>ctx.db.prepare('SELECT COUNT(*) AS n FROM pipeline_run_audit WHERE runId=? AND kind=?').get(run.id,kind).n;
+    const defer=(ctx,run)=>ctx.runStore.quality.appendEvent({runId:run.id,snapshotId:ctx.runStore.quality.latestSnapshot(run.id).id,
+      kind:'disposition',actor:'owner',trustedOwner:true,dedupeKey:'owner-defers-AC-2',
+      body:{action:'defer',requirementId:'AC-2',reason:'Bench device arrives next week'}});
+    async function paused(signal='COMPLETE'){
+      const launched=await launch(false,{delivery:true,requirements});
+      const {ctx,run,first,write,confirm}=launched;
+      first();
+      appendFileSync(path.join(dir,initialReviewPath(run.definition,1)),'\n'+also);
+      expect(await confirm('COMPLETE')).toMatchObject({recorded:true});
+      write(proof,also);
+      expect(await confirm(signal)).toMatchObject({ok:true});
+      ctx.started().notify(signal==='COMPLETE'?{status:'complete',iteration:1}:{status:'stopped',limitReached:true,iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      return launched;
+    }
+    it.each(['COMPLETE','CONTINUE'])('pauses once for the owner after %s instead of looping back',async signal=>{
+      const {ctx,run,request}=await paused(signal);
+      const state=ctx.runStore.get(run.id);
+      expect(state).toMatchObject({status:'stopped',stopReason:'no_progress',currentStepIndex:1,error:null});
+      expect(state.steps[1]).toMatchObject({status:'stopped',ownerChecks:['AC-2'],roundsCompleted:0});
+      expect(audits(ctx,run,'loop_back')).toBe(0);
+      expect(ctx.db.prepare("SELECT detail FROM pipeline_run_audit WHERE runId=? AND kind='stop'").get(run.id).detail).toBe('Waiting for the owner on: AC-2');
+      expect(ctx.started().request).toBe(request);
+    },15000);
+    it('closes on Resume without another pass once the owner deferred the checks',async()=>{
+      const {ctx,run,request}=await paused();
+      defer(ctx,run);
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(ctx.started().request).toBe(request);
+      expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({status:'complete',attempt:1});
+      expect(Object.hasOwn(ctx.runStore.get(run.id).steps[1],'ownerChecks')).toBe(false);
+      expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body).toMatchObject({status:'deferred',deferrals:['AC-2']});
+    },15000);
+    it('gives the tester its closing pass on Resume when the pause followed a request for another round',async()=>{
+      const {ctx,run,request}=await paused('CONTINUE');
+      defer(ctx,run);
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:3000});
+      expect(ctx.runStore.get(run.id)).toMatchObject({status:'running'});
+      expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({attempt:2});
+    },15000);
+    it('gives the tester another pass on Resume while a check is still undecided, then pauses again',async()=>{
+      const {ctx,run,request}=await paused();
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:3000});
+      expect(ctx.runStore.get(run.id)).toMatchObject({status:'running'});
+      expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({attempt:2});
+      expect(Object.hasOwn(ctx.runStore.get(run.id).steps[1],'ownerChecks')).toBe(false);
+      // The same decision a second time is the owner's pause again, never a failed run.
+      const {request:second,options,notify}=ctx.started();
+      const header=second.command.match(/TEST-PROOF 2 [a-f0-9]{64}/)[0];
+      const proofs=header+'\nPROOF '+JSON.stringify(proof)+'\n'+also;
+      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),coverage+'\n'+proofs);
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({recorded:true});
+      writeFileSync(path.join(dir,NOTES,'01-test.md'),proofs+'RECONCILED 2\n');
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+      notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      expect(ctx.runStore.get(run.id)).toMatchObject({stopReason:'no_progress',error:null});
+      expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({ownerChecks:['AC-2'],attempt:2});
+      expect(audits(ctx,run,'loop_back')).toBe(0);
+    },15000);
   });
   it.each([false,true])('A08 restores Test confirmation after restart, changed inputs %s',async changed=>{
     const {ctx,run,write,first,confirm} = await launch(false,{delivery:true});

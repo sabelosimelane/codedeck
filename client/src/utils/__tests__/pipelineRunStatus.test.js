@@ -1,10 +1,24 @@
 import { describe, expect, it } from 'vitest';
-import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast } from '../pipelineRunStatus';
+import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks } from '../pipelineRunStatus';
 
 describe('describeRunStatus', () => {
   it('shows a no-progress stop as waiting for the owner', () => {
     expect(describeRunStatus({ status: 'stopped', stopReason: 'no_progress', actions: { resume: true } }))
       .toEqual({ label: 'Stopped: no progress', tone: 'waiting', primaryAction: 'resume', needsOwner: true });
+  });
+  it('says how many checks a stopped run waits on the owner to decide', () => {
+    const waiting = (ownerChecks) => ({ status: 'stopped', stopReason: 'no_progress', currentStepIndex: 1, actions: { resume: true },
+      steps: [{ status: 'complete' }, { status: 'stopped', ...(ownerChecks && { ownerChecks }) }] });
+    expect(describeRunStatus(waiting(['req-1', 'suite.slow'])))
+      .toEqual({ label: 'Waiting for you: 2 checks to decide', tone: 'waiting', primaryAction: 'resume', needsOwner: true });
+    expect(describeRunStatus(waiting(['req-1'])).label).toBe('Waiting for you: 1 check to decide');
+    expect(describeRunStatus(waiting()).label).toBe('Stopped: no progress');
+    expect(ownerChecksWaiting(waiting(['req-1']))).toEqual(['req-1']);
+    expect(ownerChecksWaiting(waiting())).toBeNull();
+    expect(ownerChecksWaiting({ ...waiting(['req-1']), stopReason: 'user' })).toBeNull();
+    expect(describeOwnerChecks(['req-1', 'suite.slow'])).toBe('Nothing else blocks closing. 2 checks need your decision: defer them under Checks you can defer in the run quality panel, then Resume. Resume without deferring sends them back to the tester for one more pass.');
+    expect(describeOwnerChecks(['req-1'])).toMatch(/^Nothing else blocks closing\. 1 check needs your decision: defer it under/);
+    expect(() => describeOwnerChecks([])).toThrow(/ownerChecks/);
   });
   it('says when a run stopped because its terminal was closed, and counts it as needing the owner', () => {
     expect(describeRunStatus({ status: 'stopped', stopReason: 'terminal', actions: { resume: true } }))

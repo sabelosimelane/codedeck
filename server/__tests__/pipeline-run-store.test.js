@@ -175,6 +175,21 @@ describe('pipeline run store', () => {
     }
   });
 
+  it('stores the checks a stopped step waits on the owner for, and refuses a malformed list', () => {
+    const { store } = setup();
+    const paused = (requestId, ownerChecks, extra = {}) => validRun({ requestId, status: 'stopped', stopReason: 'no_progress',
+      finishedAt: '2026-11-18T10:00:00.000Z', steps: [step({ status: 'stopped', attempt: 1, ownerChecks })], ...extra });
+    const created = store.create(paused('owner-pause', ['req-1', 'suite.slow']));
+    expect(created.steps[0].ownerChecks).toEqual(['req-1', 'suite.slow']);
+    expect(store.get(created.id).steps[0].ownerChecks).toEqual(['req-1', 'suite.slow']);
+    expect(Object.hasOwn(store.create(validRun({ requestId: 'plain' })).steps[0], 'ownerChecks')).toBe(false);
+    for (const [name, bad] of [['empty', []], ['text', 'req-1'], ['blank', ['']], ['number', [7]], ['repeat', ['a', 'a']], ['long', Array.from({ length: 201 }, (_, i) => 'c' + i)], ['null', null]]) {
+      expect(() => store.create(paused('bad-' + name, bad))).toThrow(/ownerChecks/);
+    }
+    expect(() => store.create(paused('user-stop', ['req-1'], { stopReason: 'user' }))).toThrow(/ownerChecks/);
+    expect(() => store.create(validRun({ requestId: 'running', status: 'running', steps: [step({ status: 'running', attempt: 1, sessionId: 'Demo-1', ownerChecks: ['req-1'] })] }))).toThrow(/ownerChecks/);
+  });
+
   it('stores a step whose limit the owner accepted', () => {
     const { store } = setup();
     const created = store.create(validRun({ status: 'complete', finishedAt: '2026-11-18T10:00:00.000Z', steps: [step({ status: 'limit_accepted', attempt: 1 })] }));

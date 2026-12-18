@@ -260,6 +260,29 @@ export function createRunEngine({
     return result.status === 'blocked' ? result : null;
   }
 
+  // The stage a closing Test step is judged at: the whole run when it is the last step.
+  const exitStage = run => run.currentStepIndex === run.steps.length - 1 ? 'completion' : 'test';
+
+  /**
+   * The checks that alone keep this step from closing and that only the owner can settle
+   * (skipped, flaky, failing before the change), or null. Read without recording a decision.
+   */
+  async function ownerOnlyChecks(run) {
+    if (!isDelivery(run) || !run.definition.steps[run.currentStepIndex].testCapability) return null;
+    const result = await inspectClosure({run, store:runStore.quality, noteStore, stage:exitStage(run), record:false, ...verificationInputs(run)});
+    return result.status === 'blocked' && result.ownerPending?.length ? result.ownerPending.map(item => item.id) : null;
+  }
+
+  // No further round can produce what only the owner can decide: stop once, naming the checks.
+  function pauseForOwner(runId, ownerChecks) {
+    persistTransition(runId, { type: 'stop', reason: 'no_progress', ownerChecks, at: now() });
+    const handle = getHandle(runId);
+    handle.lastTasksDone = null;
+    handle.untrackedLoopStarted = false;
+    handle.roundsWithoutProgress = 0;
+    return { terminal: true };
+  }
+
   async function requireExit(run, stage) {
     const blocked = await checkExit(run, stage);
     if (blocked) throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' '));
@@ -643,7 +666,7 @@ export function createRunEngine({
       steps: next.steps,
       inputRequest: next.inputRequest,
       ...((event.type === 'agent_switched' || !['running', 'needs_input'].includes(next.status)) ? { workflowState: null } : {}),
-    }, {kind:event.type, detail:remapped ? 'Restored independent verification to the dedicated reviewer' : event.repairKey ?? event.error ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
+    }, {kind:event.type, detail:remapped ? 'Restored independent verification to the dedicated reviewer' : event.repairKey ?? event.error ?? (event.ownerChecks ? ('Waiting for the owner on: ' + event.ownerChecks.join(', ')).slice(0,2000) : null) ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
   }
 
   function failRun(runId, message) {
@@ -1394,6 +1417,9 @@ export function createRunEngine({
         persistTransition(runId, { type: step.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
         return { terminal: true };
       }
+      // Before the repeat check: an unchanged owner-only decision pauses again, it does not fail the run.
+      if (step.testCapability && blocked.ownerPending?.length)
+        return pauseForOwner(runId, blocked.ownerPending.map(item => item.id));
       if (!step.testCapability || blocked.route === 'owner' || blocked.repeated)
         throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' '));
       // Use the existing capped loop for a rejected COMPLETE, including its stop guards.
@@ -1465,6 +1491,10 @@ export function createRunEngine({
           recordFinishedPhase();
           return { terminal: true };
         }
+        // The tester asked for another round, yet all that is open is the owner's to decide.
+        const ownerChecks = blocked ? null : await ownerOnlyChecks(current);
+        // The phase budget is not replaced by this stop, so the phase's rounds are not recorded here.
+        if (ownerChecks) return pauseForOwner(runId, ownerChecks);
         let repairKey;
         if (!blocked?.progressRetry && current.definition.notesDir && isVerificationStep(current.definition, current.definition.steps[current.currentStepIndex]) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
@@ -2303,6 +2333,32 @@ export function createRunEngine({
         // command before the prompt is sent again. It gets a new one only when there is no
         // terminal to return to.
         const latest = loadActionRun(runId, 'resume');
+        // A step paused for checks only the owner can settle closes as it stood once they are
+        // settled: the tester has nothing left to do, so it gets no further pass. Only a pause
+        // that followed the tester's accepted COMPLETE qualifies, which recorded a closing
+        // decision for this attempt; one that followed CONTINUE never passed the gates a
+        // COMPLETE passes, so its tester gets the closing pass.
+        const pausedStep = latest.steps[latest.currentStepIndex];
+        const lastClosure = pausedStep.ownerChecks && isDelivery(latest)
+          ? runStore.quality.listEvents(runId).findLast(event => event.kind === 'closure')?.body : null;
+        if (latest.status === 'stopped' && latest.stopReason === 'no_progress' && pausedStep.ownerChecks
+            && lastClosure?.stepIndex === latest.currentStepIndex && lastClosure.attempt === pausedStep.attempt
+            && lastClosure.stage === exitStage(latest)
+            && !latest.definition.steps[latest.currentStepIndex].approval) {
+          const settling = getHandle(runId);
+          settling.stopped = false;
+          settling.stopRequested = false;
+          const needsDecision = await inspectPlanHandoff(latest, pausedStep.iteration);
+          if (!needsDecision && !(await checkExit(latest, exitStage(latest)))) {
+            persistTransition(runId, { type: 'owner_checks_settled', at: now() });
+            const settled = runStore.get(runId);
+            if (settled.status === 'complete') return finishComplete(runId);
+            enqueue(runId, () => runStep(runId)).catch((err) => {
+              console.error(`[pipeline-run] execution after settled owner checks failed for ${runId}:`, err);
+            });
+            return settled;
+          }
+        }
         const { sessionId } = latest.steps[latest.currentStepIndex];
         const newTerminal = sessionId === null || !(await terminalStillThere(sessionId));
         const handle = getHandle(runId);

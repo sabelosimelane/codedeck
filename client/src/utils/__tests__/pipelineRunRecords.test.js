@@ -41,6 +41,15 @@ it('accepts no_progress on a stopped run and rejects an unknown reason', () => {
   expect(parseRun(run).stopReason).toBe('no_progress');
   expect(() => parseRun({ ...run, stopReason: 'mystery' })).toThrow('stopReason');
 });
+it('accepts the checks a stopped step waits on the owner for and rejects a malformed list', () => {
+  const run = validRun(); run.status = 'stopped'; run.stopReason = 'no_progress'; run.steps[0].status = 'stopped'; run.finishedAt = '2026-11-13T12:00:00.000Z';
+  const withChecks = ownerChecks => ({ ...run, steps: [{ ...run.steps[0], ownerChecks }, ...run.steps.slice(1)] });
+  expect(parseRun(withChecks(['req-1', 'suite.slow'])).steps[0].ownerChecks).toEqual(['req-1', 'suite.slow']);
+  expect(parseRun(run).steps[0].ownerChecks).toBeUndefined();
+  for (const bad of [[], 'req-1', [''], [7], ['a', 'a'], null]) {
+    expect(() => parseRun(withChecks(bad))).toThrow('ownerChecks');
+  }
+});
 it('validates approval request and action fields', () => {
   const run = validRun();
   run.status = 'awaiting_approval';

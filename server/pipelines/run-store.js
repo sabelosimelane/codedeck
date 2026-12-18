@@ -317,7 +317,7 @@ function validateStepProgress(id, index, step, project) {
   const prefix = `steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit'].includes(key)) {
+    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit', 'ownerChecks'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
   }
@@ -362,6 +362,14 @@ function validateStepProgress(id, index, step, project) {
   if (detail !== null) {
     detail = requireString(id, `${prefix}.detail`, detail, { max: 2000, singleLine: false, min: 0, allowEmpty: false });
   }
+  // The checks a closing step is paused on because only the owner can settle them.
+  const hasOwnerChecks = Object.hasOwn(step, 'ownerChecks');
+  const ownerChecks = step.ownerChecks;
+  if (hasOwnerChecks && (!Array.isArray(ownerChecks) || ownerChecks.length < 1 || ownerChecks.length > 200 ||
+      new Set(ownerChecks).size !== ownerChecks.length ||
+      ownerChecks.some(check => typeof check !== 'string' || !check.trim() || check.length > 256))) {
+    fieldError(id, `${prefix}.ownerChecks`, 'must be 1 to 200 distinct non-empty check IDs');
+  }
   if (Object.hasOwn(step, 'quotaRestartPending') && step.quotaRestartPending !== true) {
     fieldError(id, `${prefix}.quotaRestartPending`, 'must be true when present');
   }
@@ -383,6 +391,7 @@ function validateStepProgress(id, index, step, project) {
       quotaBlocked: requireString(id, `${prefix}.quotaBlocked`, step.quotaBlocked, { max: 256 }),
     }),
     ...(step.quotaRestartPending && { quotaRestartPending: true }),
+    ...(hasOwnerChecks && { ownerChecks: [...ownerChecks] }),
   };
 }
 
@@ -428,6 +437,10 @@ function validateRunRecord(id, record) {
 
   const steps = record.steps.map((step, index) => validateStepProgress(id, index, step, record.project));
   steps.forEach((step, index) => {
+    if (Object.hasOwn(step, 'ownerChecks') && !(record.status === 'stopped' && record.stopReason === 'no_progress' &&
+        index === record.currentStepIndex && step.status === 'stopped')) {
+      fieldError(id, `steps[${index}].ownerChecks`, 'only on the current step of a run stopped for no progress');
+    }
     const { repeat } = definition.steps[index];
     const granted = step.extraRounds ?? 0;
     if (step.phaseBudget !== null && !Object.hasOwn(repeat, 'roundsPerPhase')) {

@@ -56,11 +56,30 @@ export function describeContinueToast(run, grant) {
   return `${name} started one more ${granted?.repeat?.mode === 'until_complete' ? 'pass' : 'round'}`;
 }
 
+/**
+ * The checks a run is stopped on because only the owner can settle them, or null: nothing
+ * else blocks its close, and no further round can produce what is the owner's to decide.
+ */
+export function ownerChecksWaiting(run) {
+  if (run?.status !== 'stopped' || run.stopReason !== 'no_progress' || !Array.isArray(run.steps)) return null;
+  const checks = run.steps[run.currentStepIndex]?.ownerChecks;
+  return Array.isArray(checks) && checks.length > 0 ? checks : null;
+}
+
+/** What the owner is told to do about those checks. */
+export function describeOwnerChecks(ownerChecks) {
+  if (!Array.isArray(ownerChecks) || ownerChecks.length === 0) throw new Error('run status: ownerChecks must be a non-empty list');
+  const one = ownerChecks.length === 1;
+  return `Nothing else blocks closing. ${ownerChecks.length} ${one ? 'check needs' : 'checks need'} your decision: defer ${one ? 'it' : 'them'} under Checks you can defer in the run quality panel, then Resume. Resume without deferring sends ${one ? 'it' : 'them'} back to the tester for one more pass.`;
+}
+
 export function describeRunStatus(run) {
   if (!run || typeof run !== 'object' || Array.isArray(run)) throw new Error('run status: run must be an object');
   if (typeof run.status !== 'string' || !Object.hasOwn(RUN_STATUS, run.status)) throw new Error(`run status: status ${String(run.status)} is unknown`);
   if (run.actions !== undefined && (run.actions === null || typeof run.actions !== 'object' || Array.isArray(run.actions))) throw new Error('run status: actions must be an object');
-  const [label, tone, action] = run.status === 'stopped' && run.stopReason === 'no_progress' ? ['Stopped: no progress', 'waiting', 'resume']
+  const ownerChecks = ownerChecksWaiting(run);
+  const [label, tone, action] = ownerChecks ? [`Waiting for you: ${ownerChecks.length} ${ownerChecks.length === 1 ? 'check' : 'checks'} to decide`, 'waiting', 'resume']
+    : run.status === 'stopped' && run.stopReason === 'no_progress' ? ['Stopped: no progress', 'waiting', 'resume']
     : run.status === 'stopped' && run.stopReason === 'terminal' ? ['Stopped: terminal closed', 'waiting', 'resume']
       : RUN_STATUS[run.status];
   // A run that finished in a task or in Main leaves its work there: the next thing to do is land

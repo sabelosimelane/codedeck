@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, deferralCandidates } from '../pipelines/closure-decision.js';
+import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, deferralCandidates, ownerOnlyBlockers } from '../pipelines/closure-decision.js';
 
 const digest = 'a'.repeat(64);
 const stale = 'b'.repeat(64);
@@ -322,5 +322,39 @@ describe('owner deferral of a check the agent named itself',()=>{
   it('keeps a deferred check out of what Test is asked to prove again',()=>{
     const events=[...review,check(),check('extra','skip'),defer('extra')];
     expect(requiredCheckIds(snapshot,events)).toEqual(['A']);
+  });
+});
+
+describe('blockers only the owner can settle',()=>{
+  const pending = (events,overrides={}) => ownerOnlyBlockers({
+    snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,...overrides,
+  });
+  it('lists explicit skip and flaky claims on the current candidate when nothing else is open',()=>{
+    const events=[...review,check('A','skip'),check('suite.slow','flaky')];
+    expect(decide(events)).toMatchObject({status:'blocked',route:'test'});
+    expect(pending(events)).toEqual([{id:'A',outcome:'skip'},{id:'suite.slow',outcome:'flaky'}]);
+  });
+  it('lists only checks the quality panel offers for deferral',()=>{
+    const events=[...review,check('A','baseline'),check('suite.slow','flaky')];
+    const offered=deferralCandidates(snapshot,events).filter(item=>!item.failed && item.outcome!=='pass').map(item=>item.id);
+    expect(offered).toEqual(expect.arrayContaining(pending(events).map(item=>item.id)));
+  });
+  it.each([
+    ['a requirement has no proof at all',[...review,check('suite.slow','flaky')],{}],
+    ['a claim is for another candidate',[...review,check('A','skip',{candidateDigest:stale})],{}],
+    ['a claim comes from another step',[...review,check('A','skip',{stepIndex:9})],{}],
+    ['a check failed',[...review,check('A','skip'),check('X','fail')],{}],
+    ['a passing proof has the wrong risk',[...review,check('A','skip'),check('tests','pass',{candidateDigest:stale,proof:{risk:'suite'}}),check('tests','pass')],{}],
+    ['tasks are incomplete',[...review,check('A','skip')],{tasksComplete:false}],
+    ['the whole-change review is missing',[check('A','skip')],{}],
+    ['the candidate is unknown',[...review,check('A','skip')],{candidateDigest:null}],
+    ['nothing is blocked',[...review,check()],{}],
+  ])('lists nothing when %s',(_,events,overrides)=>{
+    expect(pending(events,overrides)).toBeNull();
+  });
+  it('lists nothing once the owner deferred every claim',()=>{
+    const events=[...review,check('A','skip'),disposition('A')];
+    expect(decide(events).status).toBe('deferred');
+    expect(pending(events)).toBeNull();
   });
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evidenceReader, closingNoteProblem } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
-import { decideClosure } from './closure-decision.js';
+import { decideClosure, ownerOnlyBlockers } from './closure-decision.js';
 
 export function isDelivery(run) {
   return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
@@ -68,7 +68,10 @@ function ancestryFor(manifest) {
 
 // Take the history after the filesystem reads, so negative results arriving during
 // inspection are included. Never reuse an old transition verdict as evidence.
-export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs }) {
+// With record false the decision is only read: nothing is stored, so a later real decision is
+// not taken for a repeat of this one.
+export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs, record = true }) {
+  if (typeof record !== 'boolean') throw new TypeError('inspectClosure: record must be true or false');
   const stepIndex = run.currentStepIndex;
   const attempt = run.steps[stepIndex].attempt;
   const steps = deliveryDefinition(run).steps;
@@ -84,8 +87,11 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   const { snapshots, events, corruptRecords } = store.readRunHistory(run.id);
   const snapshot = snapshots.at(-1);
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
-  const decision = decideClosure({snapshot, events, candidateDigest, testIndex,
-    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete});
+  const judged = {snapshot, events, candidateDigest, testIndex,
+    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete};
+  const decision = decideClosure(judged);
+  // Kept out of the stored closure record: it is derived from the same history on every read.
+  let ownerPending = ownerOnlyBlockers(judged);
   let problem = noteProblem(run,testIndex,noteStore,events,manifest);
   if (!problem) {
     const latest = new Map(events.filter(e=>e.kind==='check').map(e=>[e.body.checkId,e.body]));
@@ -103,6 +109,8 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
     }
   }
   if (problem) {
+    // A note or evidence in doubt is the tester's to put right before the owner is asked anything.
+    ownerPending = null;
     decision.status = 'blocked';
     decision.route ??= 'test';
     decision.reasons.push(problem);
@@ -121,6 +129,6 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
     previous.snapshotId === snapshot.id && previous.body.route === body.route &&
     JSON.stringify(previous.body.reasons) === JSON.stringify(body.reasons);
   const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
-  store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
-  return { ...decision, repeated, testIndex, reviewIndex };
+  if (record) store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
+  return { ...decision, repeated, testIndex, reviewIndex, ownerPending };
 }

@@ -167,11 +167,12 @@ export function assessChecks({snapshot,events,candidateDigest,testIndex}) {
   return {scope,reusable,latest,wrongRisk};
 }
 
-export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete}) {
+function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete}) {
   if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
   const {required,owner,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
+  const claimed = [];
   if (candidateDigest === null) issues.owner.push('Cannot identify the complete candidate.');
   if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks.');
   if (reviewIndex !== null && !reviewed(events,snapshot,candidateDigest,reviewIndex))
@@ -193,9 +194,32 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
     else if (wrongRisk.has(id))
       issues.test.push('Re-test ' + id + ' with risk ' + risks.get(id) + ' (received ' + body.proof.risk + '). Record fresh evidence under the original risk.');
     else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
-    else issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
+    else {
+      issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
+      // The tester looked at this check on this candidate and said it did not pass: only the owner can settle it.
+      const event = latest.get(id);
+      if (event?.snapshotId === snapshot.id && body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
+          text(body.outcome) && body.outcome !== 'pass') claimed.push({id,outcome:body.outcome});
+    }
   }
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;
   const status = route ? 'blocked' : deferrals.size ? 'deferred' : 'verified';
-  return {status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals]};
+  const ownerOnly = claimed.length > 0 && issues.test.length === claimed.length &&
+    !issues.owner.length && !issues.repair.length && !issues.review.length;
+  return {decision:{status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals]},ownerOnly:ownerOnly ? claimed : null};
+}
+
+export function decideClosure(input) {
+  return judge(input).decision;
+}
+
+/**
+ * The checks that alone keep a candidate from closing when another round cannot help: each
+ * is a check the tester claimed, on this candidate, as something other than a pass (skipped,
+ * flaky, failing before the change), and nothing else is open. Null when anything else blocks
+ * the close, when a required check has no current claim, or when nothing blocks it: then the
+ * loop goes on as before. Every ID listed is one the owner is offered for deferral.
+ */
+export function ownerOnlyBlockers(input) {
+  return judge(input).ownerOnly;
 }

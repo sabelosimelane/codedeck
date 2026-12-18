@@ -130,6 +130,17 @@ const LIMIT_KINDS = ['phase', 'overall'];
  * client sends none of them, and the phone reads such a backend too; each one sent is checked,
  * with the rules the run store keeps between them.
  */
+/**
+ * The checks a stopped step waits on the owner to settle. A backend older than this client
+ * never sends the list; one that is sent is checked whole.
+ */
+function checkOwnerChecks(step, guard, field) {
+  if (!Object.hasOwn(step, 'ownerChecks')) return;
+  const ids = step.ownerChecks;
+  guard(Array.isArray(ids) && ids.length >= 1 && ids.length <= 200 && new Set(ids).size === ids.length &&
+    ids.every(id => typeof id === 'string' && id.trim() !== '' && id.length <= 256), field('ownerChecks'));
+}
+
 function checkPhaseBudget(step, guard, field) {
   const perPhase = step.repeat.roundsPerPhase;
   if (perPhase !== undefined) {
@@ -179,6 +190,7 @@ export function parseRunAutonomy(run, index = 0) {
     if (step.repeat.mode === 'once') guard((step.extraRounds ?? 0) === 0, `steps[${i}].extraRounds`);
     guard(integer(step.roundsCompleted) && (loops ? step.roundsCompleted < step.repeat.max + (step.extraRounds ?? 0) : step.roundsCompleted === 0), `steps[${i}].roundsCompleted`);
     checkPhaseBudget(step, guard, name => `steps[${i}].${name}`);
+    checkOwnerChecks(step, guard, name => `steps[${i}].${name}`);
     guard(step.notePath === null || (typeof step.notePath === 'string' && step.notePath === `${run.notesDir}/${noteFileName(i, step.name)}` && step.kind === 'node'), `steps[${i}].notePath`);
     guard(run.notesDir !== null && step.kind === 'node' ? step.notePath !== null : step.notePath === null, `steps[${i}].notePath`);
     parseNoteMeta(step.note, guard, `steps[${i}].note`);
@@ -248,6 +260,7 @@ export function parseRun(run, index = 0) {
     if (step.repeat.mode === 'once') guard((step.extraRounds ?? 0) === 0, field('extraRounds'));
     guard(integer(step.roundsCompleted) && (loops ? step.roundsCompleted < step.repeat.max + (step.extraRounds ?? 0) : step.roundsCompleted === 0), field('roundsCompleted'));
     checkPhaseBudget(step, guard, field);
+    checkOwnerChecks(step, guard, field);
     guard(STEP_STATUSES.includes(step.status), field('status'));
     guard(nullable(step.sessionId, session), field('sessionId'));
     guard(Array.isArray(step.priorSessionIds) && step.priorSessionIds.every(session), field('priorSessionIds'));
