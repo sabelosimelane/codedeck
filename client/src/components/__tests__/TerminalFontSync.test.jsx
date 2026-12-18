@@ -206,6 +206,52 @@ describe('Terminal font-measurement recovery', () => {
       .toBeLessThan(sentMessages.findIndex(message => message.type === 'rehydrate'));
   });
 
+  it('asks for one corrective rehydrate per attach, not again when the answer still does not fit', () => {
+    // A viewer whose fit never matches the terminal's grid (another view controls it) used to ask
+    // again on every answer, several times a second, for as long as the pane stayed open.
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    render(<Terminal sessionId="font-sync-rehydrate-once" cwd="/tmp" isVisible={true} />);
+    vi.advanceTimersByTime(16);
+
+    mocks.ws.readyState = 1;
+    mocks.ws.onopen?.();
+    mocks.ws.onmessage?.({data:JSON.stringify({type:'session',attachmentId:'a',controllerId:'a',controlRevision:1,cols:120,rows:30,existing:false})});
+    mocks.ws.onmessage?.({data:JSON.stringify({type:'attachment_ready'})});
+    mocks.ws.send.mockClear();
+    mocks.fitAddon.fit.mockImplementation(() => {
+      mocks.term.cols = 100;
+      mocks.term.rows = 28;
+    });
+    const snapshot = () => act(() => {
+      // The grid the snapshot was taken at stays 120x30 whatever this viewer fits to.
+      mocks.term.cols = 120;
+      mocks.term.rows = 30;
+      mocks.ws.onmessage?.({data: JSON.stringify({ type: 'snapshot', sessionId: 'font-sync-rehydrate-once', lastSeq: 1, data: 'restored line\r\n' })});
+    });
+    const rehydrates = () => mocks.ws.send.mock.calls.map(([payload]) => JSON.parse(payload)).filter(message => message.type === 'rehydrate').length;
+
+    snapshot();
+    vi.advanceTimersByTime(100);
+    expect(rehydrates()).toBe(1);
+
+    // The backend sends a snapshot for each rehydrate it is asked for, and for nothing else.
+    let answered = 0;
+    for (let round = 0; round < 5 && answered < rehydrates(); round++) {
+      answered++;
+      snapshot();
+      vi.advanceTimersByTime(100);
+    }
+    expect(answered).toBe(1);
+    expect(rehydrates()).toBe(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('rehydrate not repeated session=font-sync-rehydrate-once'));
+
+    // A snapshot that arrives for another reason (a reconnect, a resync) may be corrected once more.
+    snapshot();
+    vi.advanceTimersByTime(100);
+    expect(rehydrates()).toBe(2);
+    warn.mockRestore();
+  });
+
   it('does not request a rehydrate on user-driven resizes after the delayed post-font-settle fit', () => {
     // Rehydrate is meant as a one-shot correction for the single delayed fit
     // that runs after snapshot hydration — font metrics or container width

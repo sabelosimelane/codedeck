@@ -107,6 +107,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const composerCaptureRef = useRef(null);
   const delayedViewportSyncTimerRef = useRef(null);
   const snapshotGeometryRef = useRef(null);
+  // True from the moment this socket asked for a corrective rehydrate until its answer was fitted.
+  const rehydrateAskedRef = useRef(false);
   const retryConnectionRef = useRef(() => {});
   const [isDragOver, setIsDragOver] = useState(false);
   const dragCounterRef = useRef(0);
@@ -282,6 +284,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       // not rewrite the whole viewport just because cols/rows changed.
       const hydrationGeometry = snapshotGeometryRef.current;
       snapshotGeometryRef.current = null;
+      // The snapshot just fitted may itself be the answer to a rehydrate asked for here.
+      const answeredRehydrate = rehydrateAskedRef.current;
+      rehydrateAskedRef.current = false;
 
       syncTerminalViewport({ focus });
 
@@ -297,7 +302,15 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
           || term.rows !== hydrationGeometry.rows
         )
       ) {
-        ws.send(JSON.stringify({ type: 'rehydrate' }));
+        // One correction per snapshot. When the answer still does not fit (another view controls
+        // the grid), asking again would repeat for as long as the pane is open, and every answer
+        // repaints the terminal.
+        if (answeredRehydrate) {
+          console.warn(`[terminal] rehydrate not repeated session=${sessionId} snapshot=${hydrationGeometry.cols}x${hydrationGeometry.rows} fitted=${term.cols}x${term.rows}`);
+        } else {
+          rehydrateAskedRef.current = true;
+          ws.send(JSON.stringify({ type: 'rehydrate' }));
+        }
       }
     }, 100);
   }
@@ -824,6 +837,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         rows,
       });
       const ws = new WebSocket(wsUrl);
+      rehydrateAskedRef.current = false;
       wsRef.current = ws;
       controlRef.current.connect(ws);
       hydrationPendingRef.current = false;
