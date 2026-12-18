@@ -68,6 +68,7 @@ function obligations(snapshot, events) {
       if (negative) {
         entry.failed = true;
         entry.risk = body.proof?.risk;
+        entry.attempt = body.attempt;
       }
       cases.set(body.checkId,entry);
     }
@@ -81,6 +82,25 @@ export function requiredCheckIds(snapshot, events) {
   return [...obligations(snapshot,events).required];
 }
 
+// What reconciliation is told is open. A check that failed, or was recorded as a
+// suite, closes only under that same risk, so the risk is given with the ID
+// rather than left for the agent to reconstruct from earlier notes.
+export function requiredCheckBrief(snapshot, events) {
+  const {required,cases} = obligations(snapshot,events);
+  const risks = [...required].filter(id => text(cases.get(id)?.risk)).map(id => id + ' (' + cases.get(id).risk + ')');
+  return 'Required check IDs: ' + [...required].join(', ') + (risks.length
+    ? '\nProve each of these under the risk recorded for it, by repeating the check under its original conditions: ' + risks.join(', ') + '. A pass under another risk leaves the check open.'
+    : '');
+}
+
+function riskMismatch(id, entry, received) {
+  const origin = entry.failed
+    ? 'the check failed under that risk' + (Number.isSafeInteger(entry.attempt) ? ' in Test attempt ' + entry.attempt : '')
+    : 'the check was recorded under that risk';
+  return 'Check ' + id + ': field risk expected "' + entry.risk + '" (' + origin + '), received "' + (received ?? 'none') +
+    '". Repeat the check under the original conditions and record the observed result. Changing the label alone does not resolve it.';
+}
+
 function reviewed(events, snapshot, candidateDigest, reviewIndex) {
   const relevant = events.filter(e => e.body.stepIndex === reviewIndex && e.snapshotId === snapshot.id);
   const start = relevant.findLastIndex(e => e.kind === 'scope');
@@ -92,13 +112,15 @@ function reviewed(events, snapshot, candidateDigest, reviewIndex) {
   return initial !== -1 && relevant.some((e,i) => i > initial && e.kind === 'reconciliation' && matches(e));
 }
 
-export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete}) {
+export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen}) {
   if ((reviewIndex !== null && !index(reviewIndex)) || !index(testIndex) || typeof tasksComplete !== 'boolean'
     || (candidateDigest !== null && !digest(candidateDigest))) throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {required,owner,deferrals,findings,cases,gaps} = obligations(snapshot,events);
   const issues = {owner:[],repair:[],review:[],test:[]};
   if (candidateDigest === null) issues.owner.push('Cannot identify the complete candidate.');
-  if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks.');
+  // The open count makes this blocker's progress visible to the repeat guard.
+  if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks' +
+    (Number.isSafeInteger(tasksOpen) && tasksOpen > 0 ? ' (' + tasksOpen + ' open).' : '.'));
   if (reviewIndex !== null && !reviewed(events,snapshot,candidateDigest,reviewIndex))
     issues.review.push('Independent whole-change review and reconciliation required on this candidate.');
   if (['unavailable','partial'].includes(snapshot.body.coverage?.status))
@@ -127,17 +149,21 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
     const body = event?.body;
     const entry = cases.get(id);
     const decision = owner.get(id);
-    const passed = body?.protocol === 'test-v1' && body.outcome === 'pass' &&
+    const sameRisk = !entry?.risk || entry.risk === body?.proof?.risk;
+    const proven = body?.protocol === 'test-v1' && body.outcome === 'pass' &&
       event.snapshotId === snapshot.id && body.snapshotDigest === snapshot.digest &&
       body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
-      (!entry?.risk || entry.risk === body.proof.risk) &&
       body.proof?.outcome === body.outcome && body.proof.checkId === id &&
       (!snapshot.body.requiredSuites?.includes(id) || body.proof.risk === 'suite') &&
       (!contracts.has(id) || (body.proof.risk === 'contract' && text(contracts.get(id)) &&
         body.proof.contract?.source === contracts.get(id))) &&
       (decision?.action !== 'replace' || (text(decision.value) && decision.value === body.proof.procedure));
-    if (passed && (!findings.has(id) || event.position > findings.get(id))) continue;
-    if (entry?.failed || findings.has(id)) issues.repair.push('Resolve and prove repair of ' + id);
+    const current = proven && (!findings.has(id) || event.position > findings.get(id));
+    if (current && sameRisk) continue;
+    // Current proof that differs only in its risk is missing evidence, which Develop
+    // cannot supply: name the field and send it to Test. The failure stays open.
+    if (current) issues.test.push(riskMismatch(id, entry, body.proof.risk));
+    else if (entry?.failed || findings.has(id)) issues.repair.push('Resolve and prove repair of ' + id);
     else issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
   }
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;

@@ -5,7 +5,7 @@
  * judgement is recorded in SQLite before the earlier notes are supplied for reconciliation. Every
  * state is read back from SQLite, so a backend restart resumes where the pass stood.
  */
-import { requiredCheckIds } from './closure-decision.js';
+import { requiredCheckBrief } from './closure-decision.js';
 import { createHash } from 'node:crypto';
 import { buildCandidateManifest } from './candidate-manifest.js';
 import {
@@ -174,6 +174,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       candidate,
       initialPath: initialReviewPath(run.definition, stepIndex),
       notesDir: run.definition.notesDir,
+      progressFile: run.definition.progressFile ?? null,
     });
     return { scope, independent, candidateDigest: candidate.digest, brief, limitation: null };
   }
@@ -212,7 +213,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const requireEvidence = needsReviewEvidence(run);
     function reconciliationBrief() {
       const checks = step.testCapability && run.definition.closureCapability === 'delivery-v1'
-        ? '\nCompare independent results with Developer and Review notes. Verify disputed behaviour. Copy TEST-PROOF and independent PROOF lines unchanged into the final note, adding other checks separately.\nRequired check IDs: ' + requiredCheckIds(snapshots.at(-1), history(run.id).events).join(', ')
+        ? '\nCompare independent results with Developer and Review notes. Verify disputed behaviour. Copy TEST-PROOF and independent PROOF lines unchanged into the final note, adding other checks separately.\n' + requiredCheckBrief(snapshots.at(-1), history(run.id).events)
         : '';
       return composeReconciliationBrief({ notesDir: run.definition.notesDir, notePath: notePath(run.definition, stepIndex), attempt, requireState: requireEvidence }) + checks;
     }

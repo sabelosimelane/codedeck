@@ -240,7 +240,7 @@ const SCOPE_TEXT = {
  * decisions, and the base and current tree, ahead of the step's own instructions. Earlier notes
  * are withheld until the first judgement is written.
  */
-export function composeIndependentBrief({ stepName, request, delivery = false, scope, requirements, decisions, candidate, initialPath, attempt, notesDir }) {
+export function composeIndependentBrief({ stepName, request, delivery = false, scope, requirements, decisions, candidate, initialPath, attempt, notesDir, progressFile = null }) {
   if (scope?.scope !== 'whole_change') throw new TypeError('composeIndependentBrief: an independent brief is for whole-change scope');
   if (!Array.isArray(requirements) || !Array.isArray(decisions)) throw new TypeError('composeIndependentBrief: requirements and decisions must be lists');
   if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest) || !Array.isArray(candidate.repositories)) throw new TypeError('composeIndependentBrief: candidate needs a digest and its repositories');
@@ -262,6 +262,11 @@ export function composeIndependentBrief({ stepName, request, delivery = false, s
       ? `Owner decisions:\n${decisions.map(d => `- ${d.id}: ${d.action}${d.reason ? ` (${String(d.reason).slice(0, 200)})` : ''}`).join('\n')}`
       : 'Owner decisions: none recorded.',
     `Base and current tree:\n${candidate.repositories.map(repo => `- ${repo.repository}: base ${repo.baseCommit ?? 'unknown'}, head ${repo.headCommit ?? 'unknown'}`).join('\n') || '- none recorded'}`,
+    // The plan is part of the candidate. A review entry written into it after this brief
+    // makes the next Test judge a candidate this review never saw, and the review stale.
+    ...(typeof progressFile === 'string' && progressFile.trim() !== '' ? [
+      `Leave the tracked todo file ${progressFile} unchanged throughout ${stepName} unless a task's status really changes. Put your findings, summaries and session notes only in the run notes under ${notesDir}, even where the instructions below ask for them in the todo. Even a summary added to the todo changes the candidate and invalidates this review.`,
+    ] : []),
     `Do not read ${notesDir}/README.md, ${notesDir}/brief.md or earlier step notes, and do not rely on earlier conclusions or Test verdicts, until CodeDeck asks you to. First write your own judgement to ${initialPath}: its first line exactly INITIAL ${attempt} ${candidate.digest}, then one line per concern, FINDING <${FINDING_SEVERITIES.join('|')}> | <location> | <consequence> | <falsifying check>, or the line NO FINDINGS. Then give your signal; CodeDeck answers with the earlier notes to reconcile.`,
   ];
   if (scope.completionBlocked) lines.push(`The required plan cannot be read${scope.planDetail ? ` (${scope.planDetail})` : ''}: record that, and do not report the work complete.`);

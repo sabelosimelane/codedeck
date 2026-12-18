@@ -169,6 +169,17 @@ describe('composed briefs', () => {
     const empty = composeIndependentBrief({ stepName: 'Review', scope: { scope: 'whole_change', reason: 'unphased', completionBlocked: false, phase: null, openPhases: 0 }, requirements: [], decisions: [], candidate: { digest: DIGEST, repositories: [] }, initialPath: '.codedeck/runs/12345678/02-review.initial.md', attempt: 1, notesDir: '.codedeck/runs/12345678' });
     expect(empty).toMatch(/no requirements were captured/i);
   });
+  it('keeps Review notes out of a tracked todo, which is part of the candidate it judges', () => {
+    const scope = { scope: 'whole_change', reason: 'unphased', completionBlocked: false, phase: null, openPhases: 0 };
+    const compose = progressFile => composeIndependentBrief({ stepName: 'Review', scope, requirements: [], decisions: [], candidate: { digest: DIGEST, repositories: [] },
+      initialPath: '.codedeck/runs/12345678/02-review.initial.md', attempt: 1, notesDir: '.codedeck/runs/12345678', ...(progressFile === undefined ? {} : { progressFile }) });
+    const told = compose('docs/todos/feature.md');
+    expect(told).toContain('Leave the tracked todo file docs/todos/feature.md unchanged throughout Review');
+    expect(told).toContain('only in the run notes under .codedeck/runs/12345678');
+    expect(told.indexOf('Leave the tracked todo')).toBeLessThan(told.indexOf('Do not read'));
+    for (const none of [undefined, null, '', '  ']) expect(compose(none)).not.toContain('tracked todo');
+    expect(brief).not.toContain('tracked todo');
+  });
   it('reconciliation brief releases the earlier notes and asks for RECONCILED', () => {
     const text = composeReconciliationBrief({ notesDir: '.codedeck/runs/12345678', notePath: '.codedeck/runs/12345678/02-review.md', attempt: 1 });
     expect(text).toContain('.codedeck/runs/12345678/README.md');

@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { createSafeDocReader } from './safe-doc-reader.js';
 import { inspectTestProofs, PROOF_GUIDANCE } from './test-proof.js';
 import { isContractEvidence } from './dependency-discovery.js';
-import { requiredCheckIds } from './closure-decision.js';
+import { requiredCheckBrief } from './closure-decision.js';
 import { repairFindings } from './repair-evidence.js';
 import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions } from './review-scope.js';
 
@@ -335,8 +335,8 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   }
   const reconciled = 'RECONCILED '+attempt;
   function reconcile() {
-    const ids = requiredCheckIds(snapshot, store.readRunHistory(run.id).events);
-    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\nRequired check IDs: '+ids.join(', ');
+    const required = requiredCheckBrief(snapshot, store.readRunHistory(run.id).events);
+    return 'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and every open check against this candidate. Reuse passing evidence only for identical inputs. Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines. Follow the original Test instructions and signal again.\n'+required;
   }
 
   const finalFile = notePath(run.definition,stepIndex);

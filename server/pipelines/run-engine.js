@@ -1383,8 +1383,16 @@ export function createRunEngine({
         persistTransition(runId, { type: step.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
         return { terminal: true };
       }
-      if (!step.testCapability || blocked.route === 'owner' || blocked.repeated)
-        throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' '));
+      // The same open items as the previous attempt stop the run. Resume starts this step
+      // again, which cannot close an item that belongs to another step: the owner's Resume
+      // sends such an item to its own step once more, and the next repeat stops again.
+      const target = step.repeat?.mode !== 'loop_back' ? null : blocked.route === 'review' ? blocked.reviewIndex
+        : blocked.route === 'test' ? blocked.testIndex : step.repeat.toStepIndex;
+      const resumed = blocked.repeated && target !== null && target !== current.currentStepIndex
+        && runStore.lastAuditKindOf(runId, ['resume','loop_back']) === 'resume';
+      if (!step.testCapability || blocked.route === 'owner' || (blocked.repeated && !resumed))
+        throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' ')
+          + (blocked.repeated ? ' The previous attempt ended with the same open items, so no further automatic attempt was started.' : ''));
       // Use the existing capped loop for a rejected COMPLETE, including its stop guards.
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
