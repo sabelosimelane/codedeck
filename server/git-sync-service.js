@@ -365,11 +365,15 @@ function firstLine(text) {
 /**
  * Detect `origin` remote URL of an existing checkout on `runner`.
  * Returns the URL string or `null` if not a git repo or no `origin` remote.
+ *
+ * It is the address the remote was given. `git remote get-url` would answer with what the
+ * machine's own `url.<base>.insteadOf` rules make of it, and the address is stored to clone the
+ * repository on other hosts, which have neither those rules nor what they were written for.
  */
 export async function detectGitOriginUrl({ repoPath, runner, execFile } = {}) {
   const exec = execFile ?? createHostExecFile(runner);
   try {
-    const { stdout } = await runGit(exec, ['-C', repoPath, 'remote', 'get-url', 'origin'], { timeout: 10_000 });
+    const { stdout } = await runGit(exec, ['-C', repoPath, 'config', '--get', 'remote.origin.url'], { timeout: 10_000 });
     const url = stdout.trim();
     return isValidGitUrl(url) ? url : null;
   } catch {

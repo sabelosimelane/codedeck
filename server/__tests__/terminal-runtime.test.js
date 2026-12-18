@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { homedir } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import path from 'node:path';
 
 const execFileSync = vi.fn();
 const execFile = vi.fn();
@@ -1127,5 +1129,68 @@ describe('createTerminalRuntime.getSessionActivityAsync', () => {
     execFile.mockImplementation((command, args, options, callback) => callback(null, { stdout: 'n/a', stderr: '' }));
     const { createTerminalRuntime } = await import('../terminal-runtime.js');
     await expect(createTerminalRuntime('tmux').getSessionActivityAsync('demo-1')).rejects.toThrow(/activity/);
+  });
+});
+
+describe('a terminal whose folder was removed', () => {
+  // On Linux tmux reads a pane's folder from /proc, where the kernel writes " (deleted)" after the
+  // path of a folder that was removed while a shell was still in it.
+  const reporting = folder => {
+    execFileSync.mockImplementation((command, args) => {
+      if (command !== 'tmux') throw new Error('unexpected command');
+      if (args[0] === '-V') return 'tmux 3.4';
+      if (args[0] === 'display-message') return `${folder}\n`;
+      throw new Error(`unexpected tmux args: ${args.join(' ')}`);
+    });
+    execFile.mockImplementation((command, args, _options, callback) => {
+      if (command === 'tmux' && args[0] === 'display-message') return callback(null, { stdout: `${folder}\n`, stderr: '' });
+      throw new Error(`unexpected async ${command} ${args.join(' ')}`);
+    });
+  };
+
+  beforeEach(() => {
+    execFile.mockReset();
+    execFileSync.mockReset();
+  });
+
+  it('names the mark only on an absolute path that ends in it', async () => {
+    const { removedPaneFolder } = await import('../terminal-runtime.js');
+    expect(removedPaneFolder('/srv/app/worktrees/fix (deleted)')).toBe('/srv/app/worktrees/fix');
+    expect(removedPaneFolder('/srv/app/worktrees/fix')).toBeNull();
+    expect(removedPaneFolder('/srv/app (deleted)/sub')).toBeNull();
+    expect(removedPaneFolder(' (deleted)')).toBeNull();
+    expect(removedPaneFolder('')).toBeNull();
+    expect(removedPaneFolder(null)).toBeNull();
+  });
+
+  it('is reported in the folder it was in, not in one named after tmux\'s mark', async () => {
+    const base = mkdtempSync(path.join(tmpdir(), 'cd-removed-'));
+    try {
+      const gone = path.join(base, 'worktree');
+      reporting(`${gone} (deleted)`);
+      const { createTerminalRuntime } = await import('../terminal-runtime.js');
+      const runtime = createTerminalRuntime('tmux');
+
+      expect(runtime.getSessionCwd({ cwd: '/tmp/original' }, 'demo-1')).toBe(gone);
+      await expect(runtime.getSessionCwdAsync({ cwd: '/tmp/original' }, 'demo-1')).resolves.toBe(gone);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the report of a folder that really has that name', async () => {
+    const base = mkdtempSync(path.join(tmpdir(), 'cd-removed-'));
+    try {
+      const named = path.join(base, 'notes (deleted)');
+      mkdirSync(named);
+      reporting(named);
+      const { createTerminalRuntime } = await import('../terminal-runtime.js');
+      const runtime = createTerminalRuntime('tmux');
+
+      expect(runtime.getSessionCwd({ cwd: '/tmp/original' }, 'demo-1')).toBe(named);
+      await expect(runtime.getSessionCwdAsync({ cwd: '/tmp/original' }, 'demo-1')).resolves.toBe(named);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
   });
 });

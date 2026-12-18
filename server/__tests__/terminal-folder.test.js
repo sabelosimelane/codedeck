@@ -50,6 +50,19 @@ describe('createTerminalInFolder', () => {
   });
 });
 
+it('does not take a shell left in a removed folder to be in the folder made again at that path', async () => {
+  // The shell still stands in the folder that was removed, where nothing can be read or written;
+  // the pane's path is therefore compared as tmux reports it on Linux, mark included. The run
+  // engine takes the failure as "not in the folder" and opens a new terminal there.
+  const { base, worktree } = folders();
+  try {
+    const inFolder = createTerminalInFolder(async () => ({ currentPath: `${realpathSync(worktree)} (deleted)` }));
+    await expect(inFolder('s-1', worktree)).rejects.toThrow(/ENOENT/);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});
+
 it('rejects a terminal on a different host before inspecting an identically named folder', async () => {
   const inspect = vi.fn(async () => ({currentPath: '/tmp'}));
   const matches = createTerminalInFolder(inspect, {sessionHost: () => 'worker'});

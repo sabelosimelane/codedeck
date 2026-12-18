@@ -8,6 +8,7 @@
 
 import { spawn } from 'node-pty';
 import { execFile, execFileSync } from 'child_process';
+import { existsSync } from 'node:fs';
 import { promisify } from 'util';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -65,6 +66,28 @@ function localProcessAlive(signalProcess, pid) {
     if (error.code === 'EPERM') throw new Error(`Cannot inspect terminal process ${pid}: permission denied`, { cause: error });
     throw error;
   }
+}
+
+// On Linux tmux reads a pane's folder from /proc, where the kernel writes this after the path of
+// a folder that was removed while a shell was still in it.
+const REMOVED_FOLDER_MARK = ' (deleted)';
+
+/**
+ * The folder a pane was in when tmux reports it as removed (`/srv/app (deleted)`), or null for
+ * any other report. Reported as it is, such a terminal would be listed in a folder that never
+ * existed. A folder that really has that name gives the same report, so the caller keeps the
+ * report when a folder exists at it.
+ */
+export function removedPaneFolder(reported) {
+  if (typeof reported !== 'string' || !reported.endsWith(REMOVED_FOLDER_MARK)) return null;
+  const folder = reported.slice(0, -REMOVED_FOLDER_MARK.length);
+  return isAbsolute(folder) ? folder : null;
+}
+
+/** A pane's folder on this machine, from tmux's report of it. */
+function localPaneFolder(reported) {
+  const removed = removedPaneFolder(reported);
+  return removed !== null && !existsSync(reported) ? removed : reported;
 }
 
 export function parseTerminalPaneMetadata(raw) {
@@ -835,7 +858,9 @@ async function inspectPaneWithTmux(runTmux, sessionId) {
     '#{pane_index}\t#{pane_in_mode}\t#{pane_input_off}\t#{pane_dead}\t#{pane_current_command}\t#{pane_mode}\t#{pane_current_path}']);
   const fields = stdout.replace(/\r?\n$/, '').split('\t');
   if (fields.length < 7) throw new Error(`inspectPaneAsync: unexpected tmux pane state for ${sessionId}: ${JSON.stringify(stdout)}`);
-  // The path is last: it is the one field that could itself hold a tab.
+  // The path is last: it is the one field that could itself hold a tab. It stays as tmux reports
+  // it, also for a removed folder (see removedPaneFolder): this read decides whether a shell is
+  // in a folder, and a shell left in a removed folder is not in the one made again at its path.
   const [index, inMode, inputOff, dead, currentCommand, mode] = fields;
   const currentPath = fields.slice(6).join('\t');
   return { paneIndex: Number(index), inMode: inMode === '1', inputOff: inputOff === '1', dead: dead === '1', currentCommand, mode, currentPath };
@@ -1087,7 +1112,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
           { stdio: 'pipe', encoding: 'utf8' }
         ).trim();
 
-        return cwd || entry.cwd;
+        return localPaneFolder(cwd) || entry.cwd;
       } catch {
         return entry.cwd;
       }
@@ -1102,7 +1127,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
           ['display-message', '-p', '-t', tmuxName, '#{pane_current_path}'],
           { encoding: 'utf8' }
         );
-        const cwd = stdout.trim();
+        const cwd = localPaneFolder(stdout.trim());
         return cwd || entry?.cwd || null;
       } catch {
         return entry?.cwd || null;
@@ -1434,6 +1459,23 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
 
   // Every remote command is an SSH round trip and, on most hosts, a login session; the status cache
   // refreshes each terminal every few seconds. Requests made in the same tick share one command.
+  /**
+   * A pane's folder on the host, from tmux's report of it. Only a report that ends in the mark of
+   * a removed folder costs a command: `test -d` tells it from a folder that really has that name.
+   * Throws when the host cannot be reached, so "no answer" is never read as "removed".
+   */
+  async function hostPaneFolder(reported) {
+    const removed = removedPaneFolder(reported);
+    if (removed === null) return reported;
+    try {
+      await runner.run('test', ['-d', reported], { timeout: STATUS_POLL_TIMEOUT_MS });
+      return reported;
+    } catch (error) {
+      if (isTransportFailure(error)) throw error;
+      return removed;
+    }
+  }
+
   let pendingStatus = null;
   function requestSessionStatus(tmuxName) {
     if (!pendingStatus) {
@@ -1703,7 +1745,7 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
           ['display-message', '-p', '-t', tmuxName, '#{pane_current_path}'],
           { timeout: STATUS_POLL_TIMEOUT_MS }
         );
-        return stdout.trim() || entry?.cwd || null;
+        return await hostPaneFolder(stdout.trim()) || entry?.cwd || null;
       } catch {
         return entry?.cwd || null;
       }
@@ -1722,10 +1764,15 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
         const snapshots = parts.slice(2, -1);
         const executionState = classifyPanes(panes, snapshots, Number(clock));
         onSnapshot?.(snapshots[0]);
-        return {
-          cwd: panes[0].paneCurrentPath,
-          executionState,
-        };
+        let cwd;
+        try {
+          cwd = await hostPaneFolder(panes[0].paneCurrentPath);
+        } catch {
+          // The host stopped answering between the two commands. The status just read still
+          // stands; only the folder falls back to the one last known.
+          cwd = entry?.cwd || null;
+        }
+        return { cwd, executionState };
       } catch {
         return {
           cwd: entry?.cwd || null,

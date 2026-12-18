@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { execFile as cbExecFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,28 +13,8 @@ import {
 } from '../project-config.js';
 import { createProjectRepositories } from '../project-repositories.js';
 import { createTaskService } from '../tasks/task-service.js';
-import { syncProjectLocation } from '../git-sync-service.js';
+import { detectGitOriginUrl, syncProjectLocation } from '../git-sync-service.js';
 import { createProjectsRouter } from '../routes/projects.js';
-
-// These tests read back the address a repository's origin was given. Git rewrites that address
-// when the machine's own configuration has a `url.<base>.insteadOf` rule (in the environment, or
-// in the user's or the system's config file), so Git runs here with none of the three.
-const AMBIENT_GIT_CONFIG = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
-const ambientGitConfig = new Map();
-
-beforeAll(() => {
-  for (const name of AMBIENT_GIT_CONFIG) ambientGitConfig.set(name, process.env[name]);
-  delete process.env.GIT_CONFIG_COUNT;
-  process.env.GIT_CONFIG_GLOBAL = os.devNull;
-  process.env.GIT_CONFIG_NOSYSTEM = '1';
-});
-
-afterAll(() => {
-  for (const [name, value] of ambientGitConfig) {
-    if (value === undefined) delete process.env[name];
-    else process.env[name] = value;
-  }
-});
 
 function git(cwd, args) {
   return new Promise((resolve, reject) => {
@@ -97,6 +77,31 @@ describe('Phase 2: project-config repoManifest & workspaceMode', () => {
 });
 
 describe('Phase 2: project-repositories workspace folder mode & auto-detect origin', () => {
+  it('records the address origin was given, not what a URL rewrite on this machine makes of it', async () => {
+    // A rewrite belongs to the machine it is set on: another host given the rewritten address
+    // would have neither the rule nor, often, the access the rule was written for.
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codedeck-origin-'));
+    try {
+      const repo = path.join(tmp, 'api');
+      await initRepo(repo, { remoteUrl: 'git@github.com:org/acme-api.git' });
+      vi.stubEnv('GIT_CONFIG_COUNT', '1');
+      vi.stubEnv('GIT_CONFIG_KEY_0', 'url.https://mirror.example.test/.insteadOf');
+      vi.stubEnv('GIT_CONFIG_VALUE_0', 'git@github.com:');
+      // The condition: Git itself now answers with the rewritten address.
+      expect((await git(repo, ['remote', 'get-url', 'origin'])).stdout.trim()).toBe('https://mirror.example.test/org/acme-api.git');
+
+      expect(await detectGitOriginUrl({ repoPath: repo, execFile: cbExecFile })).toBe('git@github.com:org/acme-api.git');
+
+      const bare = path.join(tmp, 'no-origin');
+      await initRepo(bare);
+      expect(await detectGitOriginUrl({ repoPath: bare, execFile: cbExecFile })).toBeNull();
+      expect(await detectGitOriginUrl({ repoPath: path.join(tmp, 'missing'), execFile: cbExecFile })).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.promises.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   it('lists child repos, discovers unlinked children, and records origin in repoManifest for workspaceMode=folder', async () => {
     const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'codedeck-ws-'));
     try {

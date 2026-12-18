@@ -375,6 +375,42 @@ describe('createHostTerminalRuntime auxiliary ops', () => {
     await expect(failing.getSessionCwdAsync({ cwd: '/srv/app' }, 'proj-1')).resolves.toBe('/srv/app');
   });
 
+  it('reports a terminal whose folder was removed in the folder it was in', async () => {
+    // A Linux host's tmux ends the path of a removed folder in " (deleted)"; `test -d` on the
+    // report tells that apart from a folder that really has that name.
+    const gone = fakeRunner({ 'display-message': '/srv/app/sub (deleted)\n', test: exitError(1) });
+    await expect(makeRuntime(gone).getSessionCwdAsync({ cwd: '/srv/app' }, 'proj-1')).resolves.toBe('/srv/app/sub');
+    expect(gone.calls.at(-1)).toMatchObject({ cmd: 'test', args: ['-d', '/srv/app/sub (deleted)'] });
+
+    const named = fakeRunner({ 'display-message': '/srv/app/sub (deleted)\n' });
+    await expect(makeRuntime(named).getSessionCwdAsync({ cwd: '/srv/app' }, 'proj-1')).resolves.toBe('/srv/app/sub (deleted)');
+
+    const unreachable = fakeRunner({ 'display-message': '/srv/app/sub (deleted)\n', test: transportError() });
+    await expect(makeRuntime(unreachable).getSessionCwdAsync({ cwd: '/srv/app' }, 'proj-1')).resolves.toBe('/srv/app');
+
+    // A folder that was not removed costs no second command.
+    const usual = fakeRunner({ 'display-message': '/srv/app/sub\n' });
+    await makeRuntime(usual).getSessionCwdAsync({ cwd: '/srv/app' }, 'proj-1');
+    expect(usual.calls.map(call => call.cmd)).toEqual(['tmux']);
+  });
+
+  it('keeps the status it read when the terminal\'s folder was removed', async () => {
+    const removed = clock => PANE(clock).replace('/srv/app/sub', '/srv/app/sub (deleted)');
+    const gone = fakeRunner({ sh: statusRecord('proj-1', removed(1794348000)), test: exitError(1) });
+    const status = await makeRuntime(gone).getSessionStatusAsync({ cwd: '/srv/app' }, 'proj-1');
+    expect(status.cwd).toBe('/srv/app/sub');
+    expect(status.executionState.executionStatus).not.toBe('unknown');
+
+    const named = fakeRunner({ sh: statusRecord('proj-1', removed(1794348000)) });
+    expect((await makeRuntime(named).getSessionStatusAsync({ cwd: '/srv/app' }, 'proj-1')).cwd).toBe('/srv/app/sub (deleted)');
+
+    // The host stopped answering between the two commands: the status already read still stands.
+    const unreachable = fakeRunner({ sh: statusRecord('proj-1', removed(1794348000)), test: transportError() });
+    const kept = await makeRuntime(unreachable).getSessionStatusAsync({ cwd: '/srv/app' }, 'proj-1');
+    expect(kept.cwd).toBe('/srv/app');
+    expect(kept.executionState.executionStatus).not.toBe('unknown');
+  });
+
   it('falls back to an unknown execution state when the aggregate status command fails', async () => {
     const failing = makeRuntime(fakeRunner({ sh: transportError() }));
     const status = await failing.getSessionStatusAsync({ cwd: '/srv/app' }, 'proj-1');
