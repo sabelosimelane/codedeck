@@ -1,3 +1,4 @@
+import { deferralCandidates } from './closure-decision.js';
 import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 import { createHash } from 'node:crypto';
 import { discoverDependencies } from './dependency-discovery.js';
@@ -251,6 +252,7 @@ export async function summarizeRunQuality({
   let latestRunSeq = 0;
   let closure = null;
   let lastVerifiedDigest = null;
+  let runHistory = null;
 
   for (const r of linkedRuns) {
     const history = qualityStore.readRunHistory(r.id);
@@ -260,6 +262,7 @@ export async function summarizeRunQuality({
       if (!firstSnapshot) firstSnapshot = history.snapshots[0];
     }
     if (r.id === run.id) {
+      runHistory = history;
       if (history.snapshots.length > 0) latestSnapshot = history.snapshots.at(-1);
       latestRunSeq = history.events.at(-1)?.seq ?? 0;
       for (const event of history.events) {
@@ -273,6 +276,15 @@ export async function summarizeRunQuality({
     allEvents.push(...history.events);
   }
   if (!latestSnapshot) latestSnapshot = firstSnapshot;
+
+  // What the owner can defer in this run: only a delivery run has a closing decision, and stored
+  // records that cannot be read are reported as corrupt instead of being judged.
+  const deferrableChecks = run.definition?.closureCapability === 'delivery-v1' && runHistory?.snapshots.length &&
+      !runHistory.corruptRecords.length
+    ? deferralCandidates(runHistory.snapshots.at(-1), runHistory.events)
+      .filter(item => !item.failed && item.outcome !== 'pass')
+      .map(({ id, kind, outcome, note, deferred }) => ({ id, kind, outcome, note, deferred }))
+    : [];
 
   const originalBases = collectOriginalBasesFromSnapshots(firstSnapshots, repositories);
 
@@ -454,6 +466,7 @@ export async function summarizeRunQuality({
     },
     review,
     closure,
+    deferrableChecks,
     lastVerifiedDigest,
     corruptRecords,
   };

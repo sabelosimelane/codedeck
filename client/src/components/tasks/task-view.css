@@ -31,6 +31,11 @@
 .task-step-records { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .task-step-records:has([aria-expanded="true"]) { flex-basis: 100%; }
 .task-view button.task-step-records-toggle { align-self: flex-start; }
+.task-quality-deferrals ul { margin: 4px 0 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 4px; }
+.task-quality-deferrals li input { margin: 0 6px 0 0; vertical-align: middle; }
+.task-quality-deferrals li { overflow-wrap: anywhere; }
+.task-quality-deferral-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin-top: 4px; }
+.task-quality-deferral-form textarea { flex: 1 1 280px; min-width: 0; border-radius: 6px; }
 .task-landing { display: flex; flex-direction: column; flex: none; gap: 4px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: var(--bg-surface); font-size: 12px; color: var(--text-secondary); }
 .task-landing-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .task-landing-row .pipeline-run-name { max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

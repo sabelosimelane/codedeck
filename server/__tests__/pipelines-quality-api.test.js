@@ -388,3 +388,128 @@ it('projects the latest revised findings and blocker count, retaining the origin
     expect(cleared.evidenceRevision.totalEvents).toBe(5);
   } finally { db.close(); }
 });
+
+describe('POST /api/pipelines/runs/:id/quality/dispositions', () => {
+  const url = run => BASE + '/runs/' + run.id + '/quality/dispositions';
+  const browser = req => req.set('Origin', 'http://localhost:43000').set('Sec-Fetch-Site', 'same-origin');
+  async function setup() {
+    const repo = await initRepo();
+    const ctx = setupApp(repo);
+    const run = seedRun(ctx.runStore, repo, { delivery: true, requirements: [{ id: 'AC-1', excerpt: 'Save' }] });
+    const snap = ctx.runStore.quality.latestSnapshot(run.id);
+    const report = (checkId, outcome) => ctx.runStore.quality.appendEvent({
+      runId: run.id, snapshotId: snap.id, kind: 'check', actor: 'agent:Tester', dedupeKey: checkId + ':' + outcome,
+      body: { protocol: 'test-v1', snapshotDigest: snap.digest, stepIndex: 0, attempt: 1, pass: 1,
+        candidateDigest: 'b'.repeat(64), checkId, outcome,
+        proof: { checkId, outcome, risk: 'boundary', scenario: 'release', assertion: 'released', expectedFailure: 'not released',
+          observed: 'not run', procedure: 'release', evidence: 'report.json',
+          disposition: outcome === 'pass' ? null : 'Owner check', contract: null, baseline: null, repair: null } },
+    });
+    const stored = () => ctx.runStore.quality.listEvents(run.id).filter(e => e.kind === 'disposition');
+    return { ...ctx, run, report, stored };
+  }
+
+  it('records the owner deferral of a requirement and of a reported check, and replays an identical request', async () => {
+    const { app, db, run, report, stored } = await setup();
+    try {
+      report('owner.release', 'skip');
+      const first = await browser(request(app).post(url(run))).send({ checkId: 'AC-1', reason: ' Checked on the release list ' }).expect(201);
+      expect(first.body).toEqual({ id: expect.any(String), runId: run.id, seq: expect.any(Number), kind: 'disposition',
+        checkId: 'AC-1', action: 'defer', reason: 'Checked on the release list', createdAt: '2026-12-16T09:30:00.000Z' });
+      const replay = await browser(request(app).post(url(run))).send({ checkId: 'AC-1', reason: 'Checked on the release list' }).expect(200);
+      expect(replay.body).toEqual(first.body);
+      await browser(request(app).post(url(run))).send({ checkId: 'owner.release', reason: 'I run this after the commit' }).expect(201);
+      expect(stored().map(e => [e.actor, e.body])).toEqual([
+        ['owner', { version: 1, action: 'defer', id: 'AC-1', requirementId: 'AC-1', reason: 'Checked on the release list' }],
+        ['owner', { version: 1, action: 'defer', id: 'owner.release', checkId: 'owner.release', reason: 'I run this after the commit' }],
+      ]);
+      const quality = (await request(app).get(BASE + '/runs/' + run.id + '/quality').expect(200)).body;
+      expect(quality.decisions.map(d => d.id)).toEqual(['AC-1', 'owner.release']);
+      expect(quality.deferrableChecks).toEqual([
+        { id: 'AC-1', kind: 'requirement', outcome: null, note: null, deferred: true },
+        { id: 'owner.release', kind: 'check', outcome: 'skip', note: 'Owner check', deferred: true },
+      ]);
+    } finally { db.close(); }
+  });
+
+  it('lists what the owner can defer: open checks that did not pass or fail, and nothing for a run without closure', async () => {
+    const { app, db, run, report, runStore } = await setup();
+    try {
+      report('suite.unit', 'fail');
+      report('suite.e2e', 'flaky');
+      report('suite.api', 'pass');
+      const quality = (await request(app).get(BASE + '/runs/' + run.id + '/quality').expect(200)).body;
+      expect(quality.deferrableChecks).toEqual([
+        { id: 'AC-1', kind: 'requirement', outcome: null, note: null, deferred: false },
+        { id: 'suite.e2e', kind: 'check', outcome: 'flaky', note: 'Owner check', deferred: false },
+      ]);
+      const plain = seedRun(runStore, { dir: run.worktreePath, baseCommit: run.baseCommit }, { requirements: [{ id: 'AC-1', excerpt: 'Save' }] });
+      expect((await request(app).get(BASE + '/runs/' + plain.id + '/quality').expect(200)).body.deferrableChecks).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('stores one record when the same deferral arrives twice at once', async () => {
+    const { app, db, run, stored } = await setup();
+    try {
+      const send = () => browser(request(app).post(url(run))).send({ checkId: 'AC-1', reason: 'Later' });
+      const statuses = (await Promise.all([send(), send()])).map(res => res.status).sort();
+      expect(statuses).toEqual([200, 201]);
+      expect(stored()).toHaveLength(1);
+    } finally { db.close(); }
+  });
+
+  it('refuses a request that does not come from the owner browser and stores nothing', async () => {
+    const { app, db, run, stored } = await setup();
+    try {
+      const body = { checkId: 'AC-1', reason: 'Later' };
+      const refused = [
+        await request(app).post(url(run)).send(body),
+        await request(app).post(url(run)).set('Origin', 'http://localhost:43000').send(body),
+        await request(app).post(url(run)).set('Origin', 'https://elsewhere.test').set('Sec-Fetch-Site', 'cross-site').send(body),
+        await request(app).post(url(run)).set('Sec-Fetch-Site', 'same-origin').send(body),
+      ];
+      for (const res of refused) {
+        expect(res.status).toBe(403);
+        expect(res.body.traceId).toBe(res.headers['x-trace-id']);
+        expect(res.body.instance).toBe(res.body.path);
+      }
+      expect(stored()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('reports every invalid field together without echoing the input', async () => {
+    const { app, db, run, stored } = await setup();
+    try {
+      const fields = async (send, query = {}) => {
+        const res = await send(browser(request(app).post(url(run)).query(query)));
+        expect(res.status).toBe(400);
+        expect(res.body.traceId).toBeTruthy();
+        expect(res.text).not.toContain('hidden-value');
+        return res.body.errors.map(e => e.field).sort();
+      };
+      expect(await fields(req => req.send({}))).toEqual(['checkId', 'reason']);
+      expect(await fields(req => req.send({ checkId: 7, reason: null }))).toEqual(['checkId', 'reason']);
+      expect(await fields(req => req.send({ checkId: '  ', reason: '' }))).toEqual(['checkId', 'reason']);
+      expect(await fields(req => req.send({ checkId: 'x'.repeat(201), reason: 'y'.repeat(501) }))).toEqual(['checkId', 'reason']);
+      expect(await fields(req => req.send({ checkId: 'AC-1', reason: 'Later', action: 'hidden-value', actor: 'owner' }))).toEqual(['action', 'actor']);
+      expect(await fields(req => req.send({ checkId: 'AC-1', reason: 'Later' }), { page: 'hidden-value' })).toEqual(['page']);
+      expect(await fields(req => req.send(['hidden-value']))).toEqual(['body']);
+      expect(await fields(req => req.type('json').send('{"checkId":"hidden-value"'))).toEqual(['body']);
+      expect(await fields(req => req.send({ checkId: "hidden-value' OR 1=1 --", reason: 'Later' }))).toEqual(['checkId']);
+      expect(stored()).toEqual([]);
+    } finally { db.close(); }
+  });
+
+  it('refuses an unknown run and a check that failed', async () => {
+    const { app, db, run, report, stored } = await setup();
+    try {
+      await browser(request(app).post(BASE + '/runs/' + randomUUID() + '/quality/dispositions')).send({ checkId: 'AC-1', reason: 'Later' }).expect(404);
+      await browser(request(app).post(BASE + '/runs/not-a-run/quality/dispositions')).send({ checkId: 'AC-1', reason: 'Later' }).expect(404);
+      report('suite.unit', 'fail');
+      report('suite.unit', 'skip');
+      const failed = await browser(request(app).post(url(run))).send({ checkId: 'suite.unit', reason: 'Later' }).expect(409);
+      expect(failed.body.detail).toMatch(/failed/);
+      expect(stored()).toEqual([]);
+    } finally { db.close(); }
+  });
+});

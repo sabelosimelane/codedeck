@@ -91,6 +91,9 @@ function obligations(snapshot, events) {
     }
   });
   for (const key of findings.keys()) required.add(key);
+  // The owner may also defer a check the agent named itself (an owner check, an accepted
+  // flaky suite), but never one that failed or that a blocking finding still names.
+  for (const [key,entry] of cases) if (!entry.failed && !findings.has(key) && waived(owner.get(key))) deferrals.add(key);
   for (const [key,entry] of cases) if (entry.failed || !deferrals.has(key)) required.add(key);
   for (const id of risks.keys()) if (!required.has(id)) risks.delete(id);
   return {owner,required,deferrals,findings,cases,gaps,risks,conflicts,contracts};
@@ -98,6 +101,22 @@ function obligations(snapshot, events) {
 
 export function requiredCheckIds(snapshot, events) {
   return [...obligations(snapshot,events).required];
+}
+
+/**
+ * What the owner may be asked to defer: every ID closure wants proof for or already treats as
+ * deferred, with how its check last stood. A blocking finding is repaired, never deferred.
+ */
+export function deferralCandidates(snapshot, events) {
+  const {required,deferrals,findings,cases} = obligations(snapshot,events);
+  const latest = new Map();
+  for (const {kind,body} of events) if (kind === 'check' && text(body.checkId)) latest.set(body.checkId, body);
+  const kindOf = id => snapshot.body.requirements.some(r => r.id === id) ? 'requirement'
+    : (snapshot.body.dependencies ?? []).some(d => d.id === id) ? 'dependency' : 'check';
+  return [...new Set([...required,...deferrals])].filter(id => !findings.has(id)).map(id => ({
+    id, kind: kindOf(id), failed: cases.get(id)?.failed === true, deferred: deferrals.has(id),
+    outcome: latest.get(id)?.outcome ?? null, note: latest.get(id)?.proof?.disposition ?? null,
+  }));
 }
 
 export function requiredCheckRisks(snapshot, events) {

@@ -7,6 +7,7 @@ import express from 'express';
 import { choiceErrors, reviewLaunch, sourceIdentity } from '../pipelines/launch-review.js';
 import { QUALITY_EVENT_KINDS } from '../pipelines/quality-store.js';
 import { findTaskLineageRuns, resolveOriginalBases, summarizeRunQuality } from '../pipelines/quality-service.js';
+import { recordOwnerDeferral } from '../pipelines/owner-deferrals.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile as defaultExecFile } from 'node:child_process';
 import fs from 'node:fs';
@@ -2695,6 +2696,35 @@ export function createPipelinesRouter(deps) {
     res.json(summary);
   }));
 
+  // The owner defers one check of a run (an owner check, an accepted flaky suite). Agents and
+  // scripts cannot: the private instance authenticates the browser, as for launch decisions.
+  router.post(`${BASE}/runs/:id/quality/dispositions`, route((req, res) => {
+    if (!req.get('Origin') || req.get('Sec-Fetch-Site') !== 'same-origin')
+      throw new PipelineError('Record this decision in the owner browser.', 403);
+    const run = loadRun(req.params.id);
+    const errors = Object.keys(req.query ?? {}).map(field => ({ field, message: 'Unknown query parameter' }));
+    const body = req.body;
+    if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+      errors.push({ field: 'body', message: 'Send a JSON object with checkId and reason' });
+    } else {
+      for (const field of Object.keys(body)) {
+        if (!['checkId', 'reason'].includes(field)) errors.push({ field, message: 'Unknown field' });
+      }
+      if (!isText(body.checkId) || body.checkId.trim().length > 200)
+        errors.push({ field: 'checkId', message: 'Give the ID of the check to defer, up to 200 characters' });
+      if (!isText(body.reason) || body.reason.trim().length > 500)
+        errors.push({ field: 'reason', message: 'Say why the check is deferred, in up to 500 characters' });
+    }
+    if (errors.length) throw fieldErrors(errors);
+    const result = recordOwnerDeferral({
+      qualityStore: runStore.quality, runId: run.id, checkId: body.checkId.trim(), reason: body.reason.trim(),
+    });
+    if (result.error) {
+      throw result.status === 400 ? fieldError('checkId', result.error) : new PipelineError(result.error, result.status);
+    }
+    res.status(result.replayed ? 200 : 201).json(result.data);
+  }));
+
   router.get(`${BASE}/runs/:id/quality/records`, route((req, res) => {
     const run = loadRun(req.params.id);
     const query = queryFor(req, {
@@ -2801,7 +2831,7 @@ export function createPipelinesRouter(deps) {
       message,
       timestamp: new Date().toISOString(),
       path: req.originalUrl.split('?')[0],
-      ...(req.path.endsWith('/builtin-update') || req.path === BASE+'/runs' || req.path === BASE+'/runs/preflight' || /^\/api\/pipelines\/runs\/[^/]+\/quality(?:\/records)?$/.test(req.path) || req.path.startsWith(BASE+'/improvements/quality') || req.path.startsWith(BASE+'/improvements/proposals/') ? {instance:req.path} : {}),
+      ...(req.path.endsWith('/builtin-update') || req.path === BASE+'/runs' || req.path === BASE+'/runs/preflight' || /^\/api\/pipelines\/runs\/[^/]+\/quality(?:\/records|\/dispositions)?$/.test(req.path) || req.path.startsWith(BASE+'/improvements/quality') || req.path.startsWith(BASE+'/improvements/proposals/') ? {instance:req.path} : {}),
       traceId,
       ...(fieldErrorsList ? { errors: fieldErrorsList } : {}),
       ...(error instanceof PipelineError && error.extra ? error.extra : {}),

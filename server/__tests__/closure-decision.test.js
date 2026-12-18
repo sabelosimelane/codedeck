@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks } from '../pipelines/closure-decision.js';
+import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, deferralCandidates } from '../pipelines/closure-decision.js';
 
 const digest = 'a'.repeat(64);
 const stale = 'b'.repeat(64);
@@ -289,5 +289,37 @@ describe('historical closure checkpoints',()=>{
       const changed=record(id,latest.get(id).body.proof.risk,'pass',stale);
       expect(decide([...complete,changed],inputs).status,id).toBe('blocked');
     }
+  });
+});
+
+describe('owner deferral of a check the agent named itself',()=>{
+  // An owner check, an accepted flaky suite or a baseline failure is reported under an ID the
+  // Test agent chose. Only requirement, dependency and suite IDs could be deferred, so such a
+  // check blocked closure for good once it was reported.
+  const defer = (id,actor='owner') => event('disposition',{action:'defer',id,checkId:id,reason:'owner keeps this check after the commit'},actor);
+  it.each(['skip','flaky','baseline'])('closes as deferred once the owner defers a %s check that never failed',outcome=>{
+    const events=[...review,check(),check('extra.owner-check',outcome)];
+    expect(decide(events).status).toBe('blocked');
+    expect(decide([...events,defer('extra.owner-check')])).toEqual({status:'deferred',route:null,reasons:[],deferrals:['extra.owner-check']});
+  });
+  it('ignores a deferral that does not come from the owner',()=>{
+    expect(decide([...review,check(),check('extra','skip'),defer('extra','agent:Tester')]).status).toBe('blocked');
+  });
+  it('never lets a deferral discharge a check that failed, before or after it',()=>{
+    expect(decide([...review,check(),check('extra','fail'),check('extra','skip'),defer('extra')]).route).toBe('repair');
+    expect(decide([...review,check(),check('extra','skip'),defer('extra'),check('extra','fail')]).route).toBe('repair');
+  });
+  it('lists every open or deferred ID with how its check last stood, and no blocking finding',()=>{
+    const finding = event('finding',{findingKey:'F-1',severity:'high',status:'open'});
+    const events=[...review,check('A','skip'),check('extra','flaky'),check('broken','fail'),finding,defer('extra')];
+    expect(deferralCandidates(snapshot,events)).toEqual([
+      {id:'A',kind:'requirement',failed:false,deferred:false,outcome:'skip',note:'Await investigation'},
+      {id:'broken',kind:'check',failed:true,deferred:false,outcome:'fail',note:'Await investigation'},
+      {id:'extra',kind:'check',failed:false,deferred:true,outcome:'flaky',note:'Await investigation'},
+    ]);
+  });
+  it('keeps a deferred check out of what Test is asked to prove again',()=>{
+    const events=[...review,check(),check('extra','skip'),defer('extra')];
+    expect(requiredCheckIds(snapshot,events)).toEqual(['A']);
   });
 });

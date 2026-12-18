@@ -414,7 +414,7 @@ describe('getRunQuality review block', () => {
     findings: [{ severity: 'low', location: 'src/a.js:1', consequence: 'c', check: 'k' }],
   };
   it('passes a well-formed review block through', async () => {
-    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [step] } }));
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [step] }, deferrableChecks: [] }));
     await expect(pipelinesApi.getRunQuality('r1')).resolves.toMatchObject({ review: { steps: [step] } });
   });
   it.each([
@@ -423,11 +423,50 @@ describe('getRunQuality review block', () => {
     ['a finding without a check', { findings: [{ severity: 'low', location: 'x', consequence: 'c' }] }, /steps\[0\]\.findings\[0\]/],
     ['invalidation that is not true, false or null', { invalidated: 'yes' }, /steps\[0\]\.invalidated/],
   ])('rejects %s, naming the field', async (_label, change, field) => {
-    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [{ ...step, ...change }] } }));
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [{ ...step, ...change }] }, deferrableChecks: [] }));
     await expect(pipelinesApi.getRunQuality('r1')).rejects.toThrow(field);
   });
   it('rejects a response without the review block', async () => {
     global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1' }));
     await expect(pipelinesApi.getRunQuality('r1')).rejects.toThrow(/review/);
+  });
+});
+
+describe('owner deferrals', () => {
+  const check = { id: 'owner.release', kind: 'check', outcome: 'skip', note: 'Owner check', deferred: false };
+  const quality = deferrableChecks => ({ runId: 'r1', review: { steps: [] }, deferrableChecks });
+  it('passes the checks the owner can defer through', async () => {
+    global.fetch = vi.fn(async () => jsonResponse(quality([check, { ...check, id: 'AC-1', kind: 'requirement', outcome: null, note: null, deferred: true }])));
+    await expect(pipelinesApi.getRunQuality('r1')).resolves.toMatchObject({ deferrableChecks: [check, { id: 'AC-1' }] });
+  });
+  it.each([
+    ['no list', undefined, /deferrableChecks/],
+    ['an entry without an ID', [{ ...check, id: '' }], /deferrableChecks\[0\]\.id/],
+    ['an unknown kind', [{ ...check, kind: 'guess' }], /deferrableChecks\[0\]\.kind/],
+    ['an outcome that is not text or null', [{ ...check, outcome: 3 }], /deferrableChecks\[0\]\.outcome/],
+    ['a note that is not text or null', [{ ...check, note: 3 }], /deferrableChecks\[0\]\.note/],
+    ['a deferred flag that is not boolean', [{ ...check, deferred: 'yes' }], /deferrableChecks\[0\]\.deferred/],
+  ])('rejects %s, naming the field', async (_label, list, field) => {
+    global.fetch = vi.fn(async () => jsonResponse(quality(list)));
+    await expect(pipelinesApi.getRunQuality('r1')).rejects.toThrow(field);
+  });
+
+  const stored = { id: 'e1', runId: 'r1', seq: 7, kind: 'disposition', checkId: 'owner.release', action: 'defer',
+    reason: 'After the commit', createdAt: '2026-12-16T09:30:00.000Z' };
+  it('posts the deferral and returns the stored record', async () => {
+    global.fetch = vi.fn(async () => jsonResponse(stored, { status: 201 }));
+    await expect(pipelinesApi.deferRunCheck('r 1', { checkId: 'owner.release', reason: 'After the commit' })).resolves.toEqual(stored);
+    const [url, options] = global.fetch.mock.calls[0];
+    expect(url).toBe('/api/pipelines/runs/r%201/quality/dispositions');
+    expect(options.method).toBe('POST');
+    expect(JSON.parse(options.body)).toEqual({ checkId: 'owner.release', reason: 'After the commit' });
+  });
+  it.each(['id', 'runId', 'seq', 'kind', 'checkId', 'action', 'reason', 'createdAt'])('rejects a stored record without %s', async field => {
+    global.fetch = vi.fn(async () => jsonResponse({ ...stored, [field]: null }, { status: 201 }));
+    await expect(pipelinesApi.deferRunCheck('r1', { checkId: 'owner.release', reason: 'After the commit' })).rejects.toThrow(field);
+  });
+  it('surfaces the refusal the backend gives', async () => {
+    global.fetch = vi.fn(async () => jsonResponse({ message: 'This check failed in this run.' }, { ok: false, status: 409 }));
+    await expect(pipelinesApi.deferRunCheck('r1', { checkId: 'suite.unit', reason: 'Later' })).rejects.toThrow('This check failed in this run.');
   });
 });

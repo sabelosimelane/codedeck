@@ -1,6 +1,7 @@
 import { validateClosure } from '../../../../shared/closure-evidence.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { getRunQuality, listRunQualityRecords } from '../../utils/pipelinesApi';
+import RunDeferrals from './RunDeferrals.jsx';
 
 // How a review step's scope reads to the owner (Spec §5.1, §7).
 const SCOPE_REASONS = {
@@ -225,6 +226,9 @@ export default function RunQualityPanel({ runId, updatedAt }) {
           {data && (
             <>
               {data.closure != null && <ClosureDecision body={data.closure} />}
+              {data.deferrableChecks?.length > 0 && (
+                <RunDeferrals runId={runId} checks={data.deferrableChecks} onRecorded={() => setReloadNonce((n) => n + 1)} />
+              )}
               {data.lastVerifiedDigest != null && (digest(data.lastVerifiedDigest)
                 ? <p style={{ overflowWrap: 'anywhere' }}>Last verified candidate <code>{data.lastVerifiedDigest}</code></p>
                 : <p role="alert" className="pipeline-run-danger">Invalid closure candidate digest</p>)}

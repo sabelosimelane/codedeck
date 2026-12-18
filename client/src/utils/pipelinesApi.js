@@ -666,8 +666,29 @@ export async function getRunQuality(runId, { signal } = {}) {
   const quality = await request(`/runs/${encodeURIComponent(runId)}/quality`, { signal });
   if (!Array.isArray(quality?.review?.steps)) throw new PipelineApiError('Invalid run quality from the pipelines API: review');
   const errors = quality.review.steps.flatMap((step, index) => reviewStepErrors(step, `review.steps[${index}]`));
+  if (!Array.isArray(quality.deferrableChecks)) errors.push('deferrableChecks');
+  else quality.deferrableChecks.forEach((item, index) => {
+    const at = `deferrableChecks[${index}]`;
+    if (!nonEmpty(item?.id)) errors.push(`${at}.id`);
+    if (!['requirement', 'dependency', 'check'].includes(item?.kind)) errors.push(`${at}.kind`);
+    if (item?.outcome !== null && !nonEmpty(item?.outcome)) errors.push(`${at}.outcome`);
+    if (item?.note !== null && !nonEmpty(item?.note)) errors.push(`${at}.note`);
+    if (typeof item?.deferred !== 'boolean') errors.push(`${at}.deferred`);
+  });
   if (errors.length > 0) throw new PipelineApiError(`Invalid run quality from the pipelines API: ${errors.join(', ')}`);
   return quality;
+}
+
+/** Records the owner's decision to defer one check of a run; answers the stored record. */
+export async function deferRunCheck(runId, { checkId, reason }) {
+  const stored = await request(`/runs/${encodeURIComponent(runId)}/quality/dispositions`, {
+    method: 'POST',
+    body: { checkId, reason },
+  });
+  const errors = ['id', 'runId', 'kind', 'checkId', 'action', 'reason', 'createdAt'].filter(field => !nonEmpty(stored?.[field]));
+  if (!Number.isInteger(stored?.seq)) errors.push('seq');
+  if (errors.length > 0) throw new PipelineApiError(`Invalid deferral from the pipelines API: ${errors.join(', ')}`);
+  return stored;
 }
 
 export function listRunQualityRecords(runId, { page = 0, size = 20, sort = 'seq,asc', kind, checkId, status, includeLinked = true, signal } = {}) {

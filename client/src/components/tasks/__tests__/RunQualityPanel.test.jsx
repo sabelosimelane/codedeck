@@ -4,9 +4,42 @@ import React from 'react';
 import RunQualityPanel from '../RunQualityPanel.jsx';
 import * as pipelinesApi from '../../../utils/pipelinesApi';
 
+const toast = vi.fn();
+vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  toast.mockReset();
+});
+
+describe('RunQualityPanel owner deferrals', () => {
+  const quality = deferred => ({
+    runId: 'run-9', coverage: null, lineage: null, blockers: {}, omissions: [], requirements: [], review: { steps: [] },
+    deferrableChecks: [{ id: 'owner.release', kind: 'check', outcome: 'skip', note: 'Owner check', deferred }],
+  });
+  it('offers the checks the owner can defer and reads the run again once one is recorded', async () => {
+    const qualityMock = vi.spyOn(pipelinesApi, 'getRunQuality').mockResolvedValueOnce(quality(false)).mockResolvedValue(quality(true));
+    vi.spyOn(pipelinesApi, 'listRunQualityRecords').mockResolvedValue({ data: [], page: { number: 0, size: 10, totalElements: 0, totalPages: 0 } });
+    const defer = vi.spyOn(pipelinesApi, 'deferRunCheck').mockResolvedValue({ id: 'e1' });
+    render(<RunQualityPanel runId="run-9" updatedAt="t1" />);
+    fireEvent.click(screen.getByRole('button', { name: /Requirements & evidence/ }));
+    fireEvent.click(await screen.findByRole('checkbox', { name: 'Select owner.release' }));
+    fireEvent.change(screen.getByLabelText('Why the selected checks are deferred'), { target: { value: 'After the commit' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Defer 1 selected' }));
+    await screen.findByText('Deferred by you');
+    expect(defer).toHaveBeenCalledWith('run-9', { checkId: 'owner.release', reason: 'After the commit' });
+    expect(qualityMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole('checkbox', { name: 'Select owner.release' })).toBeNull();
+  });
+  it('shows no deferral list when the run has nothing to defer', async () => {
+    vi.spyOn(pipelinesApi, 'getRunQuality').mockResolvedValue({ ...quality(false), deferrableChecks: [] });
+    vi.spyOn(pipelinesApi, 'listRunQualityRecords').mockResolvedValue({ data: [], page: { number: 0, size: 10, totalElements: 0, totalPages: 0 } });
+    render(<RunQualityPanel runId="run-9" updatedAt="t1" />);
+    fireEvent.click(screen.getByRole('button', { name: /Requirements & evidence/ }));
+    await screen.findByText(/Coverage/);
+    expect(screen.queryByText('Checks you can defer')).toBeNull();
+  });
 });
 
 describe('RunQualityPanel', () => {
