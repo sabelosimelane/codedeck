@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-18] - Tests aimed at what could look fine and still be wrong
+
+### Executive Summary
+* A check of ten recently added server tests found that most fail when the behaviour they name is broken outright, and that several pass when it is broken in a narrower way than their one example. The built-in Develop steps are now told where such faults hide, and the test steps count a test that would miss one as a gap they close themselves.
+
+### Technical Details
+* **✨ New Feature:**
+  * `shared/workflow-templates.mjs` — Develop in Bug fix, Quick change, Feature build, Feature Build from Spec and Feature from requirements aims each test at the fault most likely to slip past its obvious example (a value just outside the rule, another field or case, a second item) and asserts the result the rule names. Test in the three feature workflows treats a test that would miss such a fault as a test gap; Test in Bug fix and Review & Test in Quick change close it with tests alone and count a fault it uncovers as a failed check. Versions: Bug fix 4, Quick change 6, Feature build 6, Feature Build from Spec 7, Feature from requirements 6. Troubleshoot is unchanged.
+  * `shared/workflow-templates.mjs` — `VERIFICATION_NOTE_PROMPTS` keeps the previous Bug fix Test prompt beside the new one, so a run started before the update still verifies.
+* **🧪 Tests:**
+  * `server/__tests__/workflow-templates.test.js` — each sentence is compared in full, in exactly the steps that carry it and once each; with the sentences removed every changed workflow hashes as the version shipped before.
+  * `server/__tests__/pipeline-definition-store.test.js` — an unchanged linked copy takes the wording at start and an edited copy is left as the owner wrote it.
+  * `server/__tests__/built-in-workflow-versions.test.js`, `server/__tests__/fixtures/built-in-workflow-versions.json` — the new versions and hashes.
+* **📝 Documentation:**
+  * `README.md` — what Develop and the test steps are now told.
+
 ## [2026-12-16] - Browse, paste and open files on remote project hosts
 
 ### Executive Summary

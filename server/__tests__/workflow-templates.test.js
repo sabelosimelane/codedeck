@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { WORKFLOW_TEMPLATES, BUILT_IN_ROLES, BUILT_IN_STEPS, UX_REVIEWER_ROLE, buildTemplateDraft } from '../../shared/workflow-templates.mjs';
+import { WORKFLOW_TEMPLATES, BUILT_IN_ROLES, BUILT_IN_STEPS, UX_REVIEWER_ROLE, VERIFICATION_NOTE_PROMPTS, buildTemplateDraft } from '../../shared/workflow-templates.mjs';
+import { definitionHash } from '../../shared/workflow-changes.mjs';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { validateStepPresetBody } from '../../shared/pipeline-definitions.mjs';
@@ -422,5 +423,64 @@ describe('workflow templates', () => {
   it('rejects missing and unknown ids', () => {
     expect(() => buildTemplateDraft()).toThrow(/templateId/);
     expect(() => buildTemplateDraft('missing')).toThrow(/Unknown template/);
+  });
+});
+
+// One example per rule passes while a narrower fault slips through. Each sentence is compared in
+// full: a match on a few of its words would still pass with the instruction cut down.
+describe('tests aimed at what could look fine and still be wrong', () => {
+  const NARROW = 'a value just outside the rule, another field or case the rule covers, a second item';
+  const DEVELOP = `Aim each test at what could look fine and still be wrong: beside the obvious example, cover the fault most likely to slip past it (${NARROW}), and assert the result the rule names, not only that an error was thrown or a phrase appears.`;
+  const LIMITS = 'In doing so change no code other than tests, and never edit a test the project marks as locked; add one beside it.';
+  const PLAN_GAP = `A test has such a gap too when it would still pass if the behaviour broke in a narrower way than its one example (${NARROW}), or asserts only that an error was thrown or a phrase appears.`;
+  const CHANGE_GAP = `Check the tests this change added for what could look fine and still be wrong: a test has a gap when it would still pass if the behaviour broke in a narrower way than its one example (${NARROW}), or asserts only that an error was thrown or a phrase appears. Close each gap yourself by correcting the test or adding one beside it, and show in your note that it fails when the behaviour is wrong. ${LIMITS} If a corrected test shows that the behaviour itself is wrong, that is a failed check.`;
+  const NONE = { 'bug-fix': [], 'quick-change': [], 'feature-build': [], 'feature-build-from-spec': [], 'feature-from-requirements': [], troubleshoot: [], 'review-only': [], 'brainstorm-to-spec': [] };
+  // The steps of each template that carry a sentence, and how often each carries it.
+  const carriers = sentence => Object.fromEntries(WORKFLOW_TEMPLATES.map(template => [template.id,
+    template.nodes.filter(node => node.prompt.includes(sentence)).map(node => [node.name, node.prompt.split(sentence).length - 1])]));
+  const node = (templateId, name) => WORKFLOW_TEMPLATES.find(template => template.id === templateId).nodes.find(item => item.name === name);
+  const without = prompt => [DEVELOP, PLAN_GAP, CHANGE_GAP].reduce((text, sentence) => text.replace(' ' + sentence, ''), prompt);
+
+  it('tells each step that writes tests, and no other step, where a fault hides behind one example', () => {
+    expect(carriers(DEVELOP)).toEqual({ ...NONE,
+      'bug-fix': [['Develop', 1]], 'quick-change': [['Develop', 1]], 'feature-build': [['Develop', 1]],
+      'feature-build-from-spec': [['Develop', 1]], 'feature-from-requirements': [['Develop', 1]] });
+  });
+
+  it('has a Test step that works from a plan repair a test that would miss a narrower fault, as it repairs any other test gap', () => {
+    expect(carriers(PLAN_GAP)).toEqual({ ...NONE,
+      'feature-build': [['Test', 1]], 'feature-build-from-spec': [['Test', 1]], 'feature-from-requirements': [['Test', 1]] });
+    for (const id of ['feature-build', 'feature-build-from-spec', 'feature-from-requirements']) {
+      // It extends the repair instruction, so it follows that instruction and its limits directly.
+      expect(node(id, 'Test').prompt, id).toContain(`do not untick it: correct or add the test, or produce and record the evidence, yourself, show in your note that the test fails when the behaviour is wrong, and leave the task ticked. ${LIMITS} ${PLAN_GAP}`);
+    }
+  });
+
+  it('has the Bug fix and Quick change test steps close such a gap with tests alone, and count a fault it uncovers as a failed check', () => {
+    expect(carriers(CHANGE_GAP)).toEqual({ ...NONE, 'bug-fix': [['Test', 1]], 'quick-change': [['Review & Test', 1]] });
+  });
+
+  it('verifies a Bug fix run started with either wording of its Test step', () => {
+    const current = node('bug-fix', 'Test').prompt;
+    const previous = without(current);
+    expect(previous).not.toBe(current);
+    expect(VERIFICATION_NOTE_PROMPTS).toContain(current);
+    expect(VERIFICATION_NOTE_PROMPTS).toContain(previous);
+  });
+
+  it('changes nothing else: without the three sentences each workflow is the version shipped before', () => {
+    const shippedBefore = {
+      'bug-fix': '1797cbaeccef0a2456337d09986f5d9a75266c0e8a339ed5cf53cc2e5575c826',
+      'quick-change': '754d65b2e3298edf8d9ccca103e2bff022e912609e316e10a4c2c74b8e0ab27a',
+      'feature-build': '463c7d39a97d4bf05ce3b6fe3d2aa20b2854b7c7c09d7a4d821c9e0e4d556116',
+      'feature-build-from-spec': '5d0071a920f9acd5c60598baaf03ad246b035a0653fddb1066f46f325bdf243a',
+      'feature-from-requirements': '53ed8c150b687a84ba15c407af2281183e4560335a6d15d8f771b593cd6fe9b7',
+    };
+    for (const [id, hash] of Object.entries(shippedBefore)) {
+      const template = WORKFLOW_TEMPLATES.find(item => item.id === id);
+      const before = { ...template, nodes: template.nodes.map(item => ({ ...item, prompt: without(item.prompt) })) };
+      expect(definitionHash(before), id).toBe(hash);
+      expect(definitionHash(template), id).not.toBe(hash);
+    }
   });
 });
