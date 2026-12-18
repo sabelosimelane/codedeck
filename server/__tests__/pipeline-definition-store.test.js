@@ -660,7 +660,7 @@ describe('workflow progress file persistence', () => {
     ['feature-build', 5, ['Develop', 'Test']],
     ['feature-build-from-spec', 6, ['Develop', 'Test']],
     ['feature-from-requirements', 5, ['Develop', 'Test']],
-  ])('gives an unchanged linked %s the narrow-fault wording at start and leaves an edited copy as the owner wrote it', (templateId, previousVersion, stepNames) => {
+  ])('gives an unchanged linked %s the narrow-fault wording when its update is applied and leaves an edited copy as the owner wrote it', (templateId, previousVersion, stepNames) => {
     const { id, version, ...current } = WORKFLOW_TEMPLATES.find(template => template.id === templateId);
     const original = { ...current, nodes: current.nodes.map(item => ({ ...item, prompt: beforeNarrowFaults(item.prompt) })) };
     const edited = { ...original, nodes: original.nodes.map(item => item.name === 'Develop' ? { ...item, prompt: `${item.prompt} Also run my smoke check.` } : item) };

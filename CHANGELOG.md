@@ -11,10 +11,11 @@
   * `shared/workflow-templates.mjs` — `VERIFICATION_NOTE_PROMPTS` keeps the previous Bug fix Test prompt beside the new one, so a run started before the update still verifies.
 * **🧪 Tests:**
   * `server/__tests__/workflow-templates.test.js` — each sentence is compared in full, in exactly the steps that carry it and once each; with the sentences removed every changed workflow hashes as the version shipped before.
-  * `server/__tests__/pipeline-definition-store.test.js` — an unchanged linked copy takes the wording at start and an edited copy is left as the owner wrote it.
+  * `server/__tests__/pipeline-definition-store.test.js` — an unchanged linked copy takes the wording when its update is applied and an edited copy is left as the owner wrote it.
+  * `server/__tests__/review-scope.test.js`, `server/__tests__/pipeline-run-store.test.js`, `server/__tests__/pipelines-api.test.js` — close the gaps the check found: the reconciliation brief names all three sources and carries the attempt it is given, an unsupported `test-v2` capability is refused, and a copy with an edited prompt is reported as edited.
   * `server/__tests__/built-in-workflow-versions.test.js`, `server/__tests__/fixtures/built-in-workflow-versions.json` — the new versions and hashes.
 * **📝 Documentation:**
-  * `README.md` — what Develop and the test steps are now told.
+  * `README.md` — what Develop and the test steps are now told. Three sentences said a saved workflow takes new built-in wording at the next start; it takes it only when the owner applies the update, and they now say so.
 
 ## [2026-12-16] - Browse, paste and open files on remote project hosts
 

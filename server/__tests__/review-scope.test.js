@@ -182,10 +182,15 @@ describe('composed briefs', () => {
   });
   it('reconciliation brief releases the earlier notes and asks for RECONCILED', () => {
     const text = composeReconciliationBrief({ notesDir: '.codedeck/runs/12345678', notePath: '.codedeck/runs/12345678/02-review.md', attempt: 1 });
-    expect(text).toContain('.codedeck/runs/12345678/README.md');
-    expect(text).toContain('RECONCILED 1');
+    // Releasing the notes means naming all three sources, not the README alone.
+    expect(text).toContain('Now read .codedeck/runs/12345678/README.md, .codedeck/runs/12345678/brief.md and the earlier step notes in .codedeck/runs/12345678.');
+    expect(text).toContain('with the line RECONCILED 1.');
     expect(text).toMatch(/mock assumptions/);
     expect(text).toMatch(/owner decisions/);
+    // The line carries the attempt it is asked for, not a fixed number.
+    const third = composeReconciliationBrief({ notesDir: '.codedeck/runs/12345678', notePath: '.codedeck/runs/12345678/02-review.md', attempt: 3 });
+    expect(third).toContain('with the line RECONCILED 3.');
+    expect(third).not.toContain('RECONCILED 1');
   });
 });
 

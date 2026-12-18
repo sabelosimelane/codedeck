@@ -6498,7 +6498,8 @@ it('A13 excludes benchmark calls from delivery cost but keeps them visible in ac
 });
 
 describe('A09 explicit built-in update', () => {
-  async function fixture(edited = false) {
+  // `edited` names the field the owner changed in their copy: 'description', 'prompt', or null for none.
+  async function fixture(edited = null) {
     const ctx = await setup();
     const draft = buildTemplateDraft('quick-change');
     const previous = {
@@ -6509,7 +6510,8 @@ describe('A09 explicit built-in update', () => {
       {
         ...previous,
         name: 'My saved copy',
-        description: edited ? 'Owner description' : previous.description,
+        description: edited === 'description' ? 'Owner description' : previous.description,
+        nodes: previous.nodes.map((n, i) => (edited === 'prompt' && i === 1 ? { ...n, prompt: n.prompt + ' Also run my smoke check.' } : n)),
       },
       { source: { kind: 'builtin', id: 'quick-change', version: 1, base: previous, updatedAt: null } },
     );
@@ -6577,8 +6579,8 @@ describe('A09 explicit built-in update', () => {
     expect(body.conflict).toMatch(/baseline/i);
     await send({ digest: body.digest }).expect(409);
   });
-  it('refuses an edited baseline without overwriting custom settings', async () => {
-    const { app, path, send, saved, workflowStore } = await fixture(true);
+  it.each(['description', 'prompt'])('refuses an edited baseline without overwriting custom settings (edited %s)', async (edited) => {
+    const { app, path, send, saved, workflowStore } = await fixture(edited);
     const { body } = await request(app).get(path).expect(200);
     expect(body.conflict).toMatch(/edited/i);
     await send({ digest: body.digest }).expect(409);
