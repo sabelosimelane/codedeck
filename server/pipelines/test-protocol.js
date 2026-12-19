@@ -343,12 +343,12 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       && event.body.stepIndex === stepIndex && event.body.attempt === attempt);
   }
   const reconciled = 'RECONCILED '+attempt;
-  async function reconcile() {
+  async function outstanding(candidate) {
     const {events} = store.readRunHistory(run.id);
-    const {scope,reusable,latest} = assessChecks({snapshot,events,candidateDigest:before.manifestDigest,testIndex:stepIndex});
+    const {scope,reusable,latest} = assessChecks({snapshot,events,candidateDigest:candidate.manifestDigest,testIndex:stepIndex});
     const {required,risks:pinned,findings,cases} = scope;
     // A recorded artifact is outside Git. Recheck bytes before suggesting reuse.
-    const read = evidenceReader(run,before.repositories,fs);
+    const read = evidenceReader(run,candidate.repositories,fs);
     for (const id of reusable) {
       const {body} = latest.get(id);
       if (!body.evidenceDigest) continue;
@@ -361,6 +361,11 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     }
     const remaining = [...required].filter(id=>!reusable.has(id));
     const format = id => pinned.has(id) ? id+' ['+pinned.get(id)+']' : id;
+    return {remaining, format, cases, findings, owner:scope.owner};
+  }
+
+  async function reconcile() {
+    const {remaining, format, cases, findings} = await outstanding(before);
     const repairs = remaining.filter(id=>cases.get(id)?.failed);
     return [
       'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and affected checks against this candidate.',
@@ -371,6 +376,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
         : 'Final acceptance. Reproduce outstanding failures first, then check affected behaviour. If these pass, run each required full suite once on the final candidate.',
       'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
       ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
+      'Write a separate PROOF for each required ID exactly as listed, without the risk annotation. Grouped prose, ranges and renamed IDs do not count. Reuse matching current evidence and run only missing probes.',
       'Required check IDs: '+remaining.filter(id=>!cases.get(id)?.failed && (!intermediate || findings.has(id))).map(format).join(', '),
       ...(intermediate ? ['Tasks of the plan are still unticked. Full coverage is checked at closure.'] : []),
     ].join('\n');
@@ -513,6 +519,26 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     if (delivery && signal === 'COMPLETE' && !problems.length) {
       const issue = closingNoteProblem(note.content, attempt, step, candidate);
       if (issue) problems.push(issue + '. Record the actual outcome. For failed checks use CONTINUE with findings.');
+      else if (!intermediate) {
+        // Journaled evidence may already discharge an ID. A current explicit skip
+        // still belongs to the owner decision path, never synthesize a pass.
+        const {remaining, format, owner} = await outstanding(candidate);
+        // A missing critical dependency requires an owner decision at closure.
+        const unavailable = (snapshot.body.dependencies ?? []).some(dep =>
+          dep.critical && !dep.available && remaining.includes(dep.id) && owner.get(dep.id)?.action !== 'replace');
+        const missing = unavailable ? [] : remaining.filter(id => !final.has(id)).map(format);
+        if (missing.length) {
+          const instruction = 'Add one PROOF per exact ID using matching current evidence. Do not repeat passing suites on unchanged inputs. Run only missing probes. Never infer a pass from prose or rename a different check.';
+          const ids = 'Missing proof IDs: ' + missing.join(', ');
+          const reason = missing.length + ' missing proof ID' + (missing.length === 1 ? '' : 's') +
+            '. Correct the verification note in this attempt.';
+          const answer = declineFinal([reason, instruction, ids]);
+          const batch = missing.slice(0, 12).join(', ');
+          answer.correction += ' ' + instruction + ' Missing proof IDs: ' + batch;
+          if (missing.length > 12) answer.correction += '. See the full list in the reconciliation instructions.';
+          return answer;
+        }
+      }
     }
     return problems.length ? declineFinal(problems) : null;
   }

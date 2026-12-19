@@ -75,7 +75,7 @@ it('collects independent trace, boundary, malformed, duplicate, unsafe contract 
 });
 
 it('runs identical gates without advancing, recording or revealing reconciliation in a dry run',async()=>{
-  const {test,store}=await fixture();
+  const {test,store,final}=await fixture();
   const before = await test.capture(1,dry);
   expect(before).toMatchObject({ok:false,action:'advance',stage:'test-initial'});
   expect(before.recorded).toBeUndefined();
@@ -83,6 +83,8 @@ it('runs identical gates without advancing, recording or revealing reconciliatio
   expect(store.appendChecks).not.toHaveBeenCalled();
   expect(await test.capture(1)).toMatchObject({action:'advance',recorded:true,correction:expect.stringContaining('RECONCILED')});
   expect(await test.capture(1,dry)).toBeNull();
+  expect(await test.confirm(1,'COMPLETE',dry)).toMatchObject({action:'correct',report:expect.stringContaining('Missing proof IDs: required')});
+  final([line(),line({checkId:'required'})]);
   expect(await test.confirm(1,'COMPLETE',dry)).toBeNull();
   expect(store.appendChecks).toHaveBeenCalledTimes(1);
   expect(await test.confirm(1,'COMPLETE')).toBeNull();
@@ -245,7 +247,7 @@ it('trade-relay 87ab8616 keeps prior failures private, then identifies the exact
       expect(events).toHaveLength(count);
     }
   }
-  final([line(),line({checkId:dst,risk:'combination'})]);
+  final([line(),line({checkId:'required'}),line({checkId:dst,risk:'combination'})]);
   expect(await test.confirm(1,'COMPLETE')).toBeNull();
 });
 

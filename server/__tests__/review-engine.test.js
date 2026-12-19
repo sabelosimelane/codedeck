@@ -760,12 +760,50 @@ describe('Phase 4 through the engine', () => {
     expect(correction).toContain('For CONTINUE');
   });
 
+  it.each([false,true])('corrects missing exact proof IDs in the same attempt before accepting COMPLETE, combined %s', async combined => {
+    const {ctx,run,first,confirm,write,request}=await launch(combined,{delivery:true,channel:true,requirements:[
+      {id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Other check'},
+    ]});
+    first();
+    expect((await confirm('COMPLETE')).correction).toContain('AC-2');
+    const suffix=combined ? 'RECONCILED 1\nNO FINDINGS\n'+coverage+'\n' : '';
+    write(proof,suffix+'AC-2 pass\nPROOF '+JSON.stringify({...proof,checkId:'v7.AC-2'}));
+    const reply=await confirm('COMPLETE');
+    expect(reply).toMatchObject({ok:false,action:'correct',stage:'test-final'});
+    expect(reply.report).toContain('Missing proof IDs: AC-2');
+    expect(reply.report).not.toContain('Missing proof IDs: AC-1');
+    expect(reply.report).toContain('Do not repeat passing suites');
+    expect(ctx.started().request).toBe(request);
+    write(proof,suffix+'PROOF '+JSON.stringify({...proof,checkId:'AC-2'}));
+    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    ctx.started().notify({status:'complete',iteration:1});
+    await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'));
+    expect(ctx.runStore.get(run.id).steps[1].roundsCompleted).toBe(0);
+  });
+
+  it('sends all 116 outstanding IDs in a single correction report without truncating an ID on screen', async () => {
+    const requirements = Array.from({length:116},(_,i)=>({id:'required-check-'+(i+1),excerpt:'Prove behaviour '+i}));
+    const {first,confirm,write}=await launch(false,{delivery:true,channel:true,requirements:[{id:'AC-1',excerpt:'Saved items are listed'},...requirements]});
+    first();
+    await confirm('COMPLETE');
+    write(proof);
+    const reply=await confirm('COMPLETE');
+    expect(reply.reason).toBe('116 missing proof IDs. Correct the verification note in this attempt.');
+    const report=await fs.readFile(path.join(dir,reply.reportPath),'utf8');
+    expect(report).toContain('Missing proof IDs: '+requirements.map(item=>item.id).join(', '));
+    expect(report).not.toContain('Missing proof IDs: AC-1');
+  });
+
   async function deliver(params = {}, item = proof, combined = false) {
     const {ctx,run,write,first,confirm,request} = await launch(combined,{delivery:true,...params});
     first(item);
     expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
     write(item,combined ? 'RECONCILED 1\nNO FINDINGS\n'+coverage : params.suite ? 'SUITE '+path.basename(dir)+' | npm test | exit 0' : '');
-    expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    // Exercise the exit guard independently of the handoff, including
+    // COMPLETE events accepted by an older controller before reattachment.
+    expect(await confirm('COMPLETE')).toMatchObject(params.legacyIncomplete
+      ? {ok:false,stage:'test-final',report:expect.stringContaining('Missing proof IDs')}
+      : {ok:true});
     const state = () => ctx.runStore.get(run.id);
     const decisions = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body);
     const close = () => ctx.started().notify({status:'complete',iteration:1});
@@ -780,7 +818,7 @@ describe('Phase 4 through the engine', () => {
     expect(request.command).toContain('Acceptance IDs: AC-1');
   });
   it('A08 routes missing proof back only to Test and charges its budget',async()=>{
-    const {state,decisions,close,ctx,request} = await deliver({commit:true},{...proof,checkId:'other'});
+    const {state,decisions,close,ctx,request} = await deliver({commit:true,legacyIncomplete:true},{...proof,checkId:'other'});
     close();
     await vi.waitFor(()=>expect(state().steps[1].roundsCompleted).toBe(1));
     await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
@@ -789,7 +827,7 @@ describe('Phase 4 through the engine', () => {
   });
   it('halts an unchanged missing obligation after one targeted retry',async()=>{
     const other={...proof,checkId:'other'};
-    const {state,decisions,close,ctx,request} = await deliver({commit:true},other);
+    const {state,decisions,close,ctx,request} = await deliver({commit:true,legacyIncomplete:true},other);
     close();
     await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:2000});
     const {options,request:retry} = ctx.started();
@@ -798,7 +836,7 @@ describe('Phase 4 through the engine', () => {
     writeFileSync(path.join(dir,initialReviewPath(state().definition,1)),[header,coverage,record].join('\n'));
     expect((await options.confirmSignal(1,'COMPLETE')).correction).toContain('AC-1');
     writeFileSync(path.join(dir,NOTES,'01-test.md'),[header,'RECONCILED 2',record].join('\n'));
-    expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+    expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,stage:'test-final'});
     close();
     await vi.waitFor(()=>expect(state().error).toMatch(/evidence incomplete.*AC-1/),{timeout:2000});
     expect(decisions().map(d=>d.route)).toEqual(['test','test']);
@@ -867,7 +905,7 @@ describe('Phase 4 through the engine', () => {
   describe('Continue at the closing Test limit after the owner deferred what was left', () => {
     const two = [{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Checked on a real phone'}];
     async function pausedOnOneOpenCheck(params = {}) {
-      const delivered = await deliver({cap:1,requirements:two,...params});
+      const delivered = await deliver({cap:1,requirements:two,legacyIncomplete:true,...params});
       delivered.close();
       await vi.waitFor(()=>expect(delivered.state().status).toBe('limit_paused'));
       expect(delivered.decisions().at(-1)).toMatchObject({stage:'limit',status:'blocked',route:'test'});
@@ -905,14 +943,14 @@ describe('Phase 4 through the engine', () => {
     it('gives a phase its rounds again when closure is still blocked', async () => {
       const paused = await pausedOnOneOpenCheck({cap:3,roundsPerPhase:1,readProgressCount:async()=>({tasksDone:2,tasksTotal:2,phase:null})});
       const after = await paused.ctx.engine.continue(paused.run.id);
-      expect(after).toMatchObject({status:'running',currentStepIndex:0});
+      expect(after).toMatchObject({status:'running',currentStepIndex:1});
       expect(after.steps[1].phaseBudget.granted).toBe(1);
     });
-    it('still spends the round when closure is blocked', async () => {
+    it('retries only Test when the unchanged candidate lacks proof', async () => {
       const paused = await pausedOnOneOpenCheck();
       const after = await paused.ctx.engine.continue(paused.run.id);
       expect(after.status).toBe('running');
-      expect(after.currentStepIndex).toBe(0);
+      expect(after.currentStepIndex).toBe(1);
       expect(after.steps[1].extraRounds).toBe(1);
     });
     it('still spends the round when the files changed after Test proved them', async () => {

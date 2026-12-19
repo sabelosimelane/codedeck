@@ -292,18 +292,23 @@ export function createRunEngine({
    * approval or plan decision, and a fresh inspection of the evidence finds nothing blocking:
    * every pass is still pinned to the files it was recorded on, so changed files go back to work.
    */
-  async function limitCleared(run) {
+  async function limitResolution(run) {
     const index = run.currentStepIndex;
     const step = run.definition.steps[index];
-    if (!isDelivery(run) || !step?.testCapability || step.approval) return false;
+    if (!isDelivery(run) || !step?.testCapability || step.approval) return { type: 'continue' };
     // A COMPLETE that closure refused is inspected at its own stage before the limit is; a pass
     // that asked for more work is inspected at the limit only.
     const attempt = run.steps[index].attempt;
     const [signalled, limited] = runStore.quality.listEvents(run.id).filter(event => event.kind === 'closure').slice(-2).map(event => event.body);
     const ofPause = body => body?.stepIndex === index && body.attempt === attempt;
-    if (!ofPause(signalled) || !ofPause(limited) || limited.stage !== 'limit' || !['completion', 'test'].includes(signalled.stage)) return false;
-    if (await inspectPlanHandoff(run, run.steps[index].iteration)) return false;
-    return await checkExit(run, index === run.steps.length - 1 ? 'completion' : 'test') === null;
+    if (!ofPause(signalled) || !ofPause(limited) || limited.stage !== 'limit' || !['completion', 'test'].includes(signalled.stage)) return { type: 'continue' };
+    if (await inspectPlanHandoff(run, run.steps[index].iteration)) return { type: 'continue' };
+    const blocked = await checkExit(run, exitStage(run));
+    if (!blocked) return { type: 'limit_cleared' };
+    const retryTest = blocked.route === 'test' && blocked.testIndex === index && !blocked.ownerPending?.length
+      && signalled.route === 'test' && signalled.candidateDigest !== null
+      && blocked.candidateDigest === signalled.candidateDigest;
+    return { type: 'continue', retryTest };
   }
 
   async function requireExit(run, stage) {
@@ -2335,8 +2340,8 @@ export function createRunEngine({
         handle.roundsWithoutProgress = 0;
         // What blocked the closing step may have been settled while the run was paused (the
         // owner deferred the checks that were left). Then the step is done and no round is spent.
-        const cleared = await limitCleared(run);
-        persistTransition(runId, { type: cleared ? 'limit_cleared' : 'continue', grant, at: now() });
+        const resolution = await limitResolution(run);
+        persistTransition(runId, { ...resolution, grant, at: now() });
         const after = runStore.get(runId);
         if (after.status === 'complete') return finishComplete(runId);
         if (after.status === 'running') {

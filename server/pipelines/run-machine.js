@@ -387,9 +387,13 @@ function applyContinue(run, event) {
     return run;
   }
   if (repeat?.mode === 'loop_back') {
-    const { toStepIndex } = repeat;
+    let { toStepIndex } = repeat;
     if (!Number.isInteger(toStepIndex) || toStepIndex < 0 || toStepIndex >= run.currentStepIndex) {
       throw new Error('continue event: a loop grants its configured target only');
+    }
+    if (event.retryTest === true && run.definition.closureCapability === 'delivery-v1'
+        && run.definition.steps[run.currentStepIndex].testCapability === 'test-v1') {
+      toStepIndex = run.currentStepIndex;
     }
     step.extraRounds = extraRounds;
     step.phaseBudget = phaseBudget;

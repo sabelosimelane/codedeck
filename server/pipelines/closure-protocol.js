@@ -130,5 +130,5 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
     JSON.stringify(previous.body.reasons) === JSON.stringify(body.reasons);
   const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
   if (record) store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
-  return { ...decision, repeated, testIndex, reviewIndex, ownerPending };
+  return { ...decision, candidateDigest, repeated, testIndex, reviewIndex, ownerPending };
 }
