@@ -12,6 +12,7 @@ const value = (metric, n) => (n === null ? 'Unavailable' : metric === 'activeMs'
 function Plan({ workflow, data, busy, act }) {
   const { plan, agents, cases } = data;
   const [agentId, setAgent] = useState(plan?.agentId ?? '');
+  const [challengerId, setChallenger] = useState(plan?.challengerId ?? '');
   const [limit, setLimit] = useState(String(plan?.dailyLimit ?? 0));
   const [authorized, authorize] = useState(false);
   const [chosen, setChosen] = useState(() => new Map(plan?.cases.map((c) => [c.caseId, c.category])));
@@ -19,9 +20,11 @@ function Plan({ workflow, data, busy, act }) {
     .filter((c) => chosen.has(c.id))
     .map((c) => ({ caseId: c.id, category: chosen.get(c.id) }));
   const scope = experimentScope(workflow.nodes);
+  const canCompare = workflow.nodes.some((n) => n.role === 'Developer' && scope.tested.includes(n.name));
   const valid =
     scope.tested.length > 0 &&
     agents.some((a) => a.id === agentId) &&
+    (!challengerId || (canCompare && challengerId !== agentId && agents.some((a) => a.id === challengerId))) &&
     selected.length >= 5 &&
     selected.length <= 20 &&
     categories.every((category) => selected.some((c) => c.category === category)) &&
@@ -49,7 +52,7 @@ function Plan({ workflow, data, busy, act }) {
       <details open={!plan || stale}>
         <summary>Test plan for revision {workflow.revision}</summary>
         <p>
-          Choose 5–20 ready cases with at least one of each type. Both versions use the same agent and
+          Choose 5–20 ready cases with at least one of each type. Prompt trials use the same agent and
           starting commit. Each pair uses two workflow runs.
         </p>
         <div className="imp-filters">
@@ -59,6 +62,7 @@ function Plan({ workflow, data, busy, act }) {
               value={agentId}
               onChange={(e) => {
                 setAgent(e.target.value);
+                if (e.target.value === challengerId) setChallenger('');
                 authorize(false);
               }}
             >
@@ -70,6 +74,20 @@ function Plan({ workflow, data, busy, act }) {
               ))}
             </select>
           </label>
+          {canCompare && (
+            <label>
+              Compare Developer with
+              <select value={challengerId} onChange={(e) => {
+                setChallenger(e.target.value);
+                authorize(false);
+              }}>
+                <option value="">No comparison</option>
+                {agents.filter((a) => a.id !== agentId).map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           <label>
             Runs per day
             <input
@@ -87,6 +105,7 @@ function Plan({ workflow, data, busy, act }) {
             {selected.length} cases · {2 * selected.length} runs per comparison
           </strong>
         </div>
+        {challengerId && <p>Saving queues one comparison first under the same daily cap. Only Developer changes. Both presets run the same cases from identical starting commits. No automatic switch.</p>}
         {!cases.length && <p>No ready cases. Prepare and validate cases in Settings → Workflows → Evals.</p>}
         {selected.length < chosen.size && (
           <p>Some saved cases are unavailable and will be omitted when you save.</p>
@@ -139,6 +158,7 @@ function Plan({ workflow, data, busy, act }) {
                   version: plan?.version ?? 0,
                   dailyLimit: Number(limit),
                   agentId,
+                  ...(challengerId ? { challengerId } : {}),
                   cases: selected,
                 }),
               )
@@ -441,6 +461,12 @@ function Workspace({ workflow: saved, onChanged }) {
       {data && (
         <>
           <Plan key={data.plan?.version ?? 0} {...{ workflow, data, act }} busy={busy || failed} />
+          {data.history.filter((r) => r.challengerId).map((row) => (
+            <section key={row.id}>
+              <h3>Developer comparison · {row.before} vs {row.after}</h3>
+              <Evidence row={row} />
+            </section>
+          ))}
           {!data.proposals.length && <p>No workflow changes proposed yet for this workflow.</p>}
           {data.proposals.map((p) => (
             <Proposal

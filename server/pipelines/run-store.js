@@ -1,3 +1,4 @@
+import { createTestTiming } from './test-timing.js';
 import { validateHandoffState } from '../terminal-handoff-state.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
@@ -938,6 +939,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     get,
     quality,
     markInterrupted,
+    testTiming: createTestTiming(db),
     auditPage: audit.page,
     lastAuditDetail: audit.lastDetail,
     lastAuditDetailOf: audit.lastDetailOf,

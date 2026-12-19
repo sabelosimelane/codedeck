@@ -3626,6 +3626,22 @@ describe('createRunEngine — a loop of steps', () => {
     expect(script.starts.length).toBeGreaterThanOrEqual(4);
   });
 
+  it('pauses two maintenance rounds across changed sources and dispatches focused checks', async () => {
+    let attempt = 0, fingerprint = 0;
+    const {run,script,ctx} = await runLoop(Array(10).fill('continue'),{definition:{...looping(8),notesDir:'.codedeck/runs/abcdef12'},overrides:{engineExtras:{
+      prepareNotes:vi.fn(), fingerprintSources:async()=> String(++fingerprint).padStart(64,'0'),
+      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? `REPAIR ${++attempt} AC2 | tests | flaky timer\nIMPACT ${attempt} AC2 test\nTIMING {"test":"unit","durationMs":100}`:'# Changed'}),
+    }}});
+    expect(script.starts).toHaveLength(4);
+    expect(run.stopReason).toBe('no_progress');
+    expect(ctx.runStore.lastAuditDetail(run.id,0,'stop')).toMatch(/two repair rounds/i);
+    expect(databases.at(-1).prepare('SELECT duration FROM workflow_test_timings WHERE run=?').all(run.id))
+      .toEqual([{ duration: 100 }, { duration: 100 }]);
+    expect(script.starts[1].command).toContain('TIMING');
+    expect(script.starts[1].command).toContain('PATCH 1');
+    expect(script.starts[3].command).toContain('Focused checks this round: AC2');
+  });
+
   it('blocks an identical repair before a third developer launch', async () => {
     let attempt = 0;
     const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};

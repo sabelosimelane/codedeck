@@ -114,17 +114,30 @@ export function createWorkflowExperiments({
     if (workflow?.revision !== config.revision) throw conflict('Workflow revision changed.');
     const agent = agents.get(config.agentId);
     if (!agent) throw conflict('Evaluation agent missing.');
+    const challenger = config.challengerId ? agents.get(config.challengerId) : null;
+    if (config.challengerId) {
+      if (!challenger || challenger.id !== config.challengerId) throw conflict('Challenger preset missing.');
+      if (agent.launchCommand === challenger.launchCommand)
+        throw conflict('Choose a different Developer launch command.');
+      const scope = experimentScope(workflow.nodes);
+      if (!workflow.nodes.some((n) => n.role === 'Developer' && scope.tested.includes(n.name)))
+        throw conflict('No Developer step in the test scope.');
+    }
     const rows = config.cases.map(({ caseId }) => {
       const row = cases.get(caseId);
       if (row?.state !== 'ready') throw conflict('Evaluation case missing or not ready.');
-      const issue = incompatibility(workflow, row, agent);
-      if (issue !== null) {
-        check(typeof issue === 'string' && issue.trim(), 'experiment compatibility reason');
-        throw conflict(issue);
+      for (const preset of challenger ? [agent, challenger] : [agent]) {
+        const issue = incompatibility(workflow, row, preset);
+        if (issue !== null) {
+          check(typeof issue === 'string' && issue.trim(), 'experiment compatibility reason');
+          throw conflict(issue);
+        }
       }
       return row;
     });
-    return { workflow, agent, rows, pin: hash([config, workflow, agent, rows]) };
+    const pinned = [config, workflow, agent, rows];
+    if (challenger) pinned.push(challenger);
+    return { workflow, agent, challenger, rows, pin: hash(pinned) };
   }
   function authorized(workflowId) {
     const plan = readPlan(workflowId);
@@ -147,12 +160,14 @@ export function createWorkflowExperiments({
     if ((readPlan(input.workflowId)?.config.version ?? 0) !== input.version)
       throw conflict('Plan version changed.');
     const config = validatePlan({ ...input, version: input.version + 1 });
-    const pin = config.dailyLimit ? inputs(config).pin : hash(config);
+    const ctx = config.dailyLimit ? inputs(config) : null;
+    const pin = ctx ? ctx.pin : hash(config);
     db.prepare('INSERT OR REPLACE INTO workflow_experiment_plans VALUES (?,?,?)').run(
       config.workflowId,
       JSON.stringify(config),
       pin,
     );
+    if (ctx?.challenger) queue(null, { ...ctx, config, scope: experimentScope(ctx.workflow.nodes) });
     return config;
   });
   function configure(input) {
@@ -201,7 +216,7 @@ export function createWorkflowExperiments({
   }
   function current(row, p) {
     try {
-      const ctx = snapshot(p);
+      const ctx = row.e.challengerId ? authorized(row.e.workflowId) : snapshot(p);
       return row.pin === ctx.pin ? ctx : null;
     } catch (err) {
       if (err.status === 409) return null;
@@ -212,16 +227,21 @@ export function createWorkflowExperiments({
     const { agent, rows, config, before, pin } = ctx;
     const e = validateExperiment({
       id: randomUUID(),
-      proposalId: p.id,
-      workflowId: p.workflowId,
-      revision: p.revision,
+      proposalId: p ? p.id : null,
+      workflowId: config.workflowId,
+      revision: config.revision,
       at: now(),
       agentId: agent.id,
       agentName: agent.name,
-      step: p.draft.step,
       scope: ctx.scope,
-      before,
-      after: p.draft.change,
+      ...(p
+        ? { step: p.draft.step, before, after: p.draft.change }
+        : {
+            step: 'Developer',
+            before: agent.name,
+            after: ctx.challenger.name,
+            challengerId: ctx.challenger.id,
+          }),
       status: 'queued',
       verdict: 'pending',
       reason: 'Waiting for paired evaluation.',
@@ -238,7 +258,7 @@ export function createWorkflowExperiments({
       e.id,
       JSON.stringify(e),
       pin,
-      hypothesis(p),
+      p ? hypothesis(p) : hash(['Developer', pin]),
       hash([e, null]),
     );
     return e;
@@ -284,6 +304,27 @@ export function createWorkflowExperiments({
     }
     return queue(p, ctx);
   });
+  function reserve(e, ctx, day) {
+    const spent = db
+      .prepare(
+        `INSERT INTO workflow_experiment_usage VALUES (?,?,1)
+        ON CONFLICT(workflow,day) DO UPDATE SET spent=spent+1 WHERE spent<?`,
+      )
+      .run(e.workflowId, day, ctx.config.dailyLimit);
+    if (!spent.changes) {
+      save({ ...e, reason: 'Daily evaluation limit reached. Resumes at midnight UTC.' });
+      return;
+    }
+    const i = e.pairs.findIndex((pair) => !pair.current || !pair.candidate);
+    check(i >= 0, 'queued pair');
+    const arm = (i % 2 ? ['candidate', 'current'] : ['current', 'candidate']).find((key) => !e.pairs[i][key]);
+    const workflow = structuredClone(ctx.workflow);
+    const developer = arm === 'candidate' && e.challengerId ? ctx.challenger : undefined;
+    if (arm === 'candidate' && e.proposalId) workflow.nodes.find((n) => n.name === e.step).prompt = e.after;
+    const runId = randomUUID();
+    save({ ...e, status: 'running', reason: 'Testing ' + arm + ' on ' + e.pairs[i].name }, runId);
+    return { id: e.id, i, arm, runId, workflow, developer, agent: ctx.agent, caseRow: ctx.rows[i] };
+  }
   const claim = db.transaction(() => {
     const items = history();
     if (items.some((r) => r.running)) return;
@@ -293,6 +334,14 @@ export function createWorkflowExperiments({
       'experiment date',
     );
     const day = at.slice(0, 10);
+    // One benchmark per explicitly authorized version, even without a prompt proposal.
+    for (const row of items) {
+      if (!row.e.challengerId || row.e.status !== 'queued') continue;
+      const ctx = current(row, null);
+      if (!ctx) continue;
+      const job = reserve(row.e, ctx, day);
+      if (job) return job;
+    }
     const seen = new Set(items.map((r) => r.hypothesis));
     const entries = all();
     for (const p of entries)
@@ -310,26 +359,8 @@ export function createWorkflowExperiments({
       if (row && row.pin !== ctx.pin) continue;
       const e = row ? row.e : queue(p, ctx);
       seen.add(hypothesis(p));
-      const spent = db
-        .prepare(
-          `INSERT INTO workflow_experiment_usage VALUES (?,?,1)
-        ON CONFLICT(workflow,day) DO UPDATE SET spent=spent+1 WHERE spent<?`,
-        )
-        .run(p.workflowId, day, ctx.config.dailyLimit);
-      if (!spent.changes) {
-        save({ ...e, reason: 'Daily evaluation limit reached. Resumes at midnight UTC.' });
-        continue;
-      }
-      const i = e.pairs.findIndex((pair) => !pair.current || !pair.candidate);
-      check(i >= 0, 'queued pair');
-      const arm = (i % 2 ? ['candidate', 'current'] : ['current', 'candidate']).find(
-        (key) => !e.pairs[i][key],
-      );
-      const workflow = structuredClone(ctx.workflow);
-      if (arm === 'candidate') workflow.nodes.find((n) => n.name === p.draft.step).prompt = p.draft.change;
-      const runId = randomUUID();
-      save({ ...e, status: 'running', reason: 'Testing ' + arm + ' on ' + e.pairs[i].name }, runId);
-      return { id: e.id, i, arm, runId, workflow, agent: ctx.agent, caseRow: ctx.rows[i] };
+      const job = reserve(e, ctx, day);
+      if (job) return job;
     }
   });
   const finish = db.transaction((job, result) => {
@@ -350,7 +381,7 @@ export function createWorkflowExperiments({
     if (e.pairs.some((pair) => !pair.current || !pair.candidate)) {
       return save({ ...e, status: 'queued', reason: 'Waiting for next arm.' });
     }
-    save({ ...e, status: 'complete', ...score(e.pairs, p.draft.metric) });
+    save({ ...e, status: 'complete', ...score(e.pairs, e.challengerId ? 'activeMs' : p.draft.metric) });
   });
   async function tick() {
     if (
@@ -370,10 +401,10 @@ export function createWorkflowExperiments({
     const controller = new AbortController();
     active = { controller, workflowId: job.workflow.id };
     try {
-      const { workflow, caseRow, agent, runId } = job;
+      const { workflow, caseRow, agent, developer, runId } = job;
       let result;
       try {
-        result = await execute({ workflow, caseRow, agent, runId, signal: controller.signal });
+        result = await execute({ workflow, caseRow, agent, developer, runId, signal: controller.signal });
       } catch {
         finish.immediate(job, null);
         return;

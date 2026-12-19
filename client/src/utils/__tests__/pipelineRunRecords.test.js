@@ -38,6 +38,10 @@ it('validates both current and queued public role fallback records', () => {
 });
 it('accepts no_progress on a stopped run and rejects an unknown reason', () => {
   const run = validRun(); run.status = 'stopped'; run.stopReason = 'no_progress'; run.steps[0].status = 'stopped'; run.finishedAt = '2026-11-13T12:00:00.000Z';
+  for (const testWarning of [null, '', 12, 'x'.repeat(1201)]) expect(()=>parseRun({...run,testWarning})).toThrow('testWarning');
+  for (const repairEscalated of [false, 1, null]) expect(()=>parseRun({...run,repairEscalated})).toThrow('repairEscalated');
+  expect(()=>parseRun({...validRun(),repairEscalated:true})).toThrow('repairEscalated');
+  expect(parseRun({...run,repairEscalated:true,testWarning:'Investigate unit'}).repairEscalated).toBe(true);
   expect(parseRun(run).stopReason).toBe('no_progress');
   expect(() => parseRun({ ...run, stopReason: 'mystery' })).toThrow('stopReason');
 });

@@ -32,7 +32,7 @@ const line = (value) => typeof value === 'string' && value.trim() && !/[\x00-\x1
 const restriction =
   'Work only inside this isolated eval repository. Never commit, push, deploy, approve requests, bypass permissions or access other workspaces.';
 
-function frozenDefinition(workflow, manifest, agent, runId) {
+function frozenDefinition(workflow, manifest, agent, runId, developer) {
   const nodes = workflow.nodes
     .filter((node) => node.enabled !== false)
     .slice(0, experimentScope(workflow.nodes).tested.length);
@@ -48,7 +48,7 @@ function frozenDefinition(workflow, manifest, agent, runId) {
   if (workflow.progressFile !== null && composePrompt(workflow.progressFile, input) !== progressFile)
     throw new Error('Progress file mismatch');
   const errors = [];
-  const { id, name, launchCommand, resetCommand } = agent;
+
   const definition = {
     workflowId: workflow.id,
     workflowRevision: workflow.revision,
@@ -58,6 +58,8 @@ function frozenDefinition(workflow, manifest, agent, runId) {
     notesDir: '.codedeck/runs/' + runId.slice(0, 8),
     steps: nodes.map((node, index) => {
       const { repeat } = node;
+      const { id, name, launchCommand, resetCommand } =
+        developer && node.role === 'Developer' ? developer : agent;
       const target = loopTargetIndex(nodes, index);
       if (repeat.mode === 'loop_back' && target < 0) throw new Error('Disabled loop target');
       const task =
@@ -224,7 +226,7 @@ export function createWorkflowExecutor({ pipeline, runStore, casesRoot, workRoot
     if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError(name + ' must be absolute');
   }
 
-  return async function execute({ runId, workflow, caseRow, agent, signal }) {
+  return async function execute({ runId, workflow, caseRow, agent, developer, signal }) {
     if (!isUuid(runId)) throw new TypeError('runId must be a UUID');
     if (!(signal instanceof AbortSignal)) throw new TypeError('signal must be an AbortSignal');
     const error = (reason) => ({
@@ -240,7 +242,13 @@ export function createWorkflowExecutor({ pipeline, runStore, casesRoot, workRoot
     const issue = incompatibility(workflow, caseRow, agent);
     if (issue) return error(issue);
     const { id: caseId, manifest, project } = caseRow;
-    const definition = frozenDefinition(workflow, manifest, agent, runId);
+    if (developer !== undefined) {
+      const issue = incompatibility(workflow, caseRow, developer);
+      if (issue) return error(issue);
+      if (developer.id === agent.id || developer.launchCommand === agent.launchCommand)
+        return error('Choose a different Developer preset.');
+    }
+    const definition = frozenDefinition(workflow, manifest, agent, runId, developer);
     const deadline = new AbortController();
     const timer = setTimeout(() => deadline.abort(), manifest.timeLimitSec * 1000);
     const abortSignal = AbortSignal.any([signal, deadline.signal]);

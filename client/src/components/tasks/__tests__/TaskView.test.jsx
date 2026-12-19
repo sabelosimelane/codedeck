@@ -307,6 +307,12 @@ describe('TaskView', () => {
     expect(screen.queryByRole('button', { name: 'Resume' })).toBeNull();
   });
 
+  it('shows maintenance and timing alerts', () => {
+    const alerts = {status:'stopped',stopReason:'no_progress',repairEscalated:true,testWarning:'Investigate unit'};
+    view({run:run(alerts)});
+    expect(screen.getByText(/Two repair rounds/)).toBeTruthy();
+    expect(screen.getByText('Investigate unit')).toBeTruthy();
+  });
   it('asks before Resume and closes a finished run without removing the task', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(true);
     const { h } = view({ run: run({ status: 'stopped', stopReason: 'no_progress',

@@ -1,3 +1,6 @@
+import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
+import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
+import { TEST_TIMING_GUIDANCE, parseTestTimings } from './test-timing.js';
 import path from 'node:path';
 import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
 import { createHash } from 'node:crypto';
@@ -439,7 +442,21 @@ export function createRunEngine({
           current.steps[stepIndex].attempt !== attempt || !['running','needs_input'].includes(current.status))
         throw new Error('Handoff no longer belongs to the current attempt');
       await channel?.verifyBrief();
-      return confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
+      const answer = await confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
+      const step = current.definition.steps[stepIndex];
+      if (answer?.ok && current.definition.notesDir && isVerifier(current, step)) {
+        const note = await readStepNote(current, stepIndex);
+        if (note.status === 'present') {
+          try {
+            parseTestTimings(note.content);
+            if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
+              onlyMaintenance(note.content, attempt);
+              await repairTransferDispatch(current, attempt, note.content);
+            }
+          } catch (error) { return noteCorrection(error.message); }
+        }
+      }
+      return answer;
     };
     handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
     return {
@@ -1265,6 +1282,10 @@ export function createRunEngine({
     return content;
   }
 
+  function isVerifier(run, step) {
+    return isVerificationStep(run.definition, step) || verificationPrompts.has(step.prompt) || step.role === 'Tester';
+  }
+
   async function captureHandoff(current, pass, completed = false) {
     const index = current.currentStepIndex;
     if (current.definition.steps[index].kind !== 'node') return;
@@ -1295,8 +1316,15 @@ export function createRunEngine({
         if (completed && failed) throw new Error(`Gradle verification returned exit ${failed.exitCode} for ${failed.tasks.join(' ')}`);
       }
     }
-    if (present && (isVerificationStep(current.definition, step) || verificationPrompts.has(step.prompt))) {
-      const digest = createHash('sha256').update(noteStore.lastContent(current.id, index)).digest('hex');
+    if (present && isVerifier(current, step)) {
+      const content = noteStore.lastContent(current.id, index);
+      if (note.status === 'written' && /^\s*TIMING\b/m.test(content)) {
+        const steps = current.steps.slice();
+        steps[index] = { ...steps[index], iteration: pass };
+        const alerts = runStore.testTiming.record({ ...current, steps }, index, content);
+        for (const alert of alerts) runStore.recordAudit(current.id, 'verification_report', alert.action);
+      }
+      const digest = createHash('sha256').update(content).digest('hex');
       runStore.recordAudit(current.id,'verification_report',`Agent-reported checks in ${relative} (SHA-256 ${digest})`);
     }
   }
@@ -1516,18 +1544,22 @@ export function createRunEngine({
         // The phase budget is not replaced by this stop, so the phase's rounds are not recorded here.
         if (ownerChecks) return pauseForOwner(runId, ownerChecks);
         let repairKey;
-        if (!blocked?.progressRetry && current.definition.notesDir && isVerificationStep(current.definition, current.definition.steps[current.currentStepIndex]) && fingerprintSources
+        let escalate = false;
+        if (!blocked?.progressRetry && current.definition.notesDir && isVerifier(current, current.definition.steps[current.currentStepIndex]) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
           const findings = repairFindings(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
           const fingerprint = await fingerprintSources(current);
           if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
           repairKey = createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex');
           const previous = runStore.lastAuditDetail(runId,current.currentStepIndex,'loop_back');
-          if (previous?.split('\n')[0] === repairKey) {
+          const maintenance = !blocked && current.purpose === 'work'
+            && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
+          escalate = maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
+          if (!escalate && previous?.split('\n')[0] === repairKey) {
             persistTransition(runId, {type:'stop', reason:'no_progress', at:now()});
             return {terminal:true};
           }
-          repairKey = [repairKey, ...findings].join('\n').slice(0,2000);
+          repairKey = [repairKey, ...(maintenance && !escalate ? ['maintenance ' + closing.attempt] : []), ...findings].join('\n').slice(0,2000);
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
@@ -1560,8 +1592,8 @@ export function createRunEngine({
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
           repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
         recordFinishedPhase();
-        if (handle.roundsWithoutProgress >= NO_PROGRESS_ROUNDS) {
-          persistTransition(runId, { type: 'stop', reason: 'no_progress', at: now() });
+        if (escalate || handle.roundsWithoutProgress >= NO_PROGRESS_ROUNDS) {
+          persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(escalate ? {repairKey: MAINTENANCE_STOP} : {}), at: now() });
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
           handle.roundsWithoutProgress = 0;
@@ -1839,7 +1871,7 @@ export function createRunEngine({
       let testPass = null;
       if (defStep.testCapability && runStore.quality && current.purpose !== 'eval') {
         testPass = await prepareTest({
-          run: current, stepIndex, attempt, store: runStore.quality, readStepNote, ...verificationInputs(current),
+          run: current, stepIndex, attempt, store: runStore.quality, timing: runStore.testTiming, readStepNote, ...verificationInputs(current),
         });
       }
       if (handle.stopped) return;
@@ -1863,7 +1895,7 @@ export function createRunEngine({
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       if (current.definition.notesDir && fingerprintSources) {
-        const closer = current.definition.steps.findIndex((item, index) => isVerificationStep(current.definition, item)
+        const closer = current.definition.steps.findIndex((item, index) => isVerifier(current, item)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
         const loopTarget = closer < 0 ? -1 : current.definition.steps[closer].repeat.toStepIndex;
         if (stepIndex === loopTarget) {
@@ -1876,6 +1908,7 @@ export function createRunEngine({
           if (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence) && latest) {
             const findings = repairFindings(noteStore.lastContent(runId, closer), latest.attempt);
             if (findings.length > 0) {
+              if (stepIndex === loopTarget) command += await repairTransferDispatch(current, latest.attempt, noteStore.lastContent(runId, closer));
               const instruction = stepIndex === loopTarget ? 'Address these checks with targeted regressions.'
                 : stepIndex === closer ? 'Verify these checks.'
                 : 'Review only the changes for these checks.';
@@ -1891,8 +1924,21 @@ export function createRunEngine({
             command += `\nRead the latest Test note in ${notePath(current.definition, closer)} and address its outstanding checks.`;
           }
         }
-        if (isVerificationStep(current.definition, defStep) && defStep.repeat.mode === 'loop_back') {
+        if (isVerifier(current, defStep) && defStep.repeat.mode === 'loop_back') {
+          command += repairTransferInstruction(current, attempt);
+          command += `\nFor each current REPAIR add IMPACT ${attempt} <check-id> <product|test|evidence> on its own line. Use product for any behaviour defect or uncertainty. Use test or evidence only for maintenance with no product defect.`;
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
+        }
+      }
+      if (current.definition.notesDir && current.purpose === 'work') {
+        if (isVerifier(current, defStep)) {
+          command += '\n' + TEST_TIMING_GUIDANCE;
+          command += '\nRun affected probes first. If any fail or planned work remains, defer broad regression until final acceptance. Keep mandatory checks.';
+        }
+        if (!independentReview && !independentTest && (isVerifier(current, defStep) ||
+          current.definition.steps.some(item => item.repeat.mode === 'loop_back' && item.repeat.toStepIndex === stepIndex))) {
+          const guidance = runStore.testTiming.workflowGuidance(current);
+          if (guidance) command += '\n' + guidance;
         }
       }
       if (requiresClosingEvidence(current)) {
@@ -1900,7 +1946,8 @@ export function createRunEngine({
         command += `\nClosing Test source fingerprint: ${await closingSourceFingerprint(current)}`;
         const repositories = (await listRunPlaces(current))?.worktrees?.map(tree => tree.repository) ?? [];
         if (repositories.length === 0) throw new Error('Closing Test requires the run\'s repositories');
-        command += `\nFor a successful close, write these lines in your note ${notePath(current.definition, stepIndex)}, each on a line of its own: VERDICT ${attempt} PASS, and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code>, with <repository> one of: ${repositories.join(', ')}. CodeDeck reads each worktree's revision itself. Lines in the terminal are not read. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
+        if (testPass?.intermediate) command += '\nPlanned work remains. Report CONTINUE after this phase. Closing evidence will be requested at final acceptance.';
+        else command += `\nFor a successful close, write these lines in your note ${notePath(current.definition, stepIndex)}, each on a line of its own: VERDICT ${attempt} PASS, and one line per changed repository: SUITE <repository> | <full-suite command> | exit <code>, with <repository> one of: ${repositories.join(', ')}. CodeDeck reads each worktree's revision itself. Lines in the terminal are not read. For Gradle, use the verification command below so its results are captured. If a check fails or sources change, report CONTINUE with the current findings. Use NEEDS_INPUT for checks blocked on owner evidence.`;
       }
       if (current.definition.notesDir && readGradleReceipts && isVerificationStep(current.definition, defStep)) {
         const verifier = shellQuote(current.worktreePath + '/' + current.definition.notesDir + '/gradle-proof.mjs');
@@ -2641,7 +2688,7 @@ export function createRunEngine({
           const pinnedTest = defStep.testCapability && (run.definition.closureCapability || sent.some(line=>line.startsWith('TEST-PROOF ')));
           if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run)) {
             const testPass = pinnedTest ? await prepareTest({
-              run, stepIndex, attempt:step.attempt, store:runStore.quality, readStepNote, ...verificationInputs(run),
+              run, stepIndex, attempt:step.attempt, store:runStore.quality, timing:runStore.testTiming, readStepNote, ...verificationInputs(run),
             }) : null;
             if (pinnedTest) {
               if (!testPass || (testPass.capture && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || (isDelivery(run) && !sent.includes('Verification snapshot: ' + testPass.snapshotDigest)))

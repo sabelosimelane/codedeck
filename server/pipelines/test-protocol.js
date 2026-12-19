@@ -273,7 +273,7 @@ function decline(stage, file, problems, action = 'correct') {
   return {ok:false, action, stage, reason, report, correction, ...(stage==='test-initial' ? {followUp:true} : {})};
 }
 
-export async function prepareTest({run, stepIndex, attempt, store, buildManifest, readPlan, readStepNote, fs}) {
+export async function prepareTest({run, stepIndex, attempt, store, timing, buildManifest, readPlan, readStepNote, fs}) {
   const step = run.definition.steps[stepIndex];
   if (!step.testCapability || run.purpose === 'eval' || !store || !run.definition.notesDir) return null;
   const snapshot = store.latestSnapshot(run.id);
@@ -284,11 +284,12 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
   const risks = applicableRisks(snapshot.body, before.repositories);
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
   const plan = await readPlan(run);
+  const intermediate = selectReviewScope({plan}).scope === 'phase';
   let brief = testBrief(header, risks, snapshot.body, plan);
   if (delivery) {
     brief += '\nVerification snapshot: ' + snapshot.digest;
 
-    if (step.suiteCapability) {
+    if (step.suiteCapability && !intermediate) {
       brief += '\nOn final closure run each changed repository suite sequentially and record actual commands and exit codes using these forms:';
       for (const repo of before.repositories)
         brief += '\nSUITE ' + repo.repository + ' | <full-suite command> | exit <code>';
@@ -360,11 +361,14 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     }
     const remaining = [...required].filter(id=>!reusable.has(id));
     const format = id => pinned.has(id) ? id+' ['+pinned.get(id)+']' : id;
-    const intermediate = selectReviewScope({plan}).scope === 'phase';
     const repairs = remaining.filter(id=>cases.get(id)?.failed);
     return [
       'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and affected checks against this candidate.',
       'Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines.',
+      ...(timing ? [timing.workflowGuidance(run)] : []),
+      intermediate
+        ? 'Intermediate phase. Run only affected checks and mandatory phase gates. Defer the full regression suite.'
+        : 'Final acceptance. Reproduce outstanding failures first, then check affected behaviour. If these pass, run each required full suite once on the final candidate.',
       'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
       ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
       'Required check IDs: '+remaining.filter(id=>!cases.get(id)?.failed && (!intermediate || findings.has(id))).map(format).join(', '),
@@ -512,5 +516,5 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     }
     return problems.length ? declineFinal(problems) : null;
   }
-  return {brief, dependencyBrief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
+  return {brief, intermediate, dependencyBrief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
 }

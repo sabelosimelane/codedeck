@@ -338,7 +338,9 @@ export default function TaskView({
             {`${current.name} is paused on a terminal dialog (not a workflow question). Answer or dismiss the prompt directly in its terminal below.`}
           </div>
         )}
-        {run.status === 'stopped' && run.stopReason === 'no_progress' && (
+        {run.testWarning && <div className="pipeline-run-warning">{run.testWarning}</div>}
+        {run.repairEscalated && <div className="pipeline-run-warning">Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.</div>}
+        {!run.repairEscalated && run.status === 'stopped' && run.stopReason === 'no_progress' && (
           <div className="pipeline-run-warning">
             {ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : run.progress
               ? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`

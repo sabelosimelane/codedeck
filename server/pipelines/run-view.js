@@ -1,3 +1,4 @@
+import { MAINTENANCE_STOP } from './repair-impact.js';
 import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { publicRoleFallback } from './team-attribution.js';
 import { computeActions } from './run-machine.js';
@@ -210,6 +211,11 @@ export function createRunViewBuilder({ runStore, taskStore, workflowStore, decis
       return { ...phase, rounds: rounds > 0 ? rounds : null };
     });
     const progress = inspected === null ? null : { file: inspected.file, status: inspected.status, phaseCount: inspected.phaseCount, phase: inspected.phase, tasksDone: inspected.tasksDone, tasksTotal: inspected.tasksTotal, phases };
-    return buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
+    const view = buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
+    const warning = runStore.testTiming?.guidance(run.id);
+    if (warning) view.testWarning = warning;
+    if (run.status === 'stopped' && run.stopReason === 'no_progress' &&
+        runStore.lastAuditDetail?.(run.id, run.currentStepIndex, 'stop') === MAINTENANCE_STOP) view.repairEscalated = true;
+    return view;
   };
 }

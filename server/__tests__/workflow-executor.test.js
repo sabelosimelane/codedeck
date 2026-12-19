@@ -441,3 +441,22 @@ it('pins case files including hidden checks and refuses unsafe paths', async () 
   expect(snapshot()).not.toEqual(original);
   expect(() => experimentCase(config.casesRoot, { ...caseRow, id: '../outside' })).toThrow();
 });
+
+it('changes only developer assignments for a paired agent trial', async () => {
+  const { args, pipeline, execute } = fixture();
+  args.workflow.nodes[2].role = 'Tester';
+  const developer = {
+    ...args.agent,
+    id: randomUUID(),
+    name: 'Other',
+    launchCommand: 'command codex --model other',
+  };
+  for (const bad of [null, args.agent, { ...developer, launchCommand: 'custom' }]) {
+    expect(await execute({ ...args, developer: bad })).toMatchObject({ status: 'error' });
+  }
+  expect(pipeline.startRun).not.toHaveBeenCalled();
+  await execute({ ...args, developer });
+  const steps = pipeline.startRun.mock.calls[0][0].definition.steps;
+  expect(steps.map((s) => s.agent.id)).toEqual([developer.id, args.agent.id]);
+  expect(steps[0].agent.launchCommand).toBe(developer.launchCommand);
+});

@@ -41,12 +41,17 @@ const planFields = {
     new Set(v.map((c) => c.caseId)).size === v.length &&
     categories.every((category) => v.some((c) => c.category === category)),
 };
-export const validatePlan = validator(planFields);
+const challengerFields = (value) =>
+  value && Object.hasOwn(value, 'challengerId')
+    ? { challengerId: (id) => isUuid(id) && id !== value.agentId }
+    : {};
+export const validatePlan = (value) => validator({ ...planFields, ...challengerFields(value) })(value);
 export function planErrors(body) {
   if (!body || Array.isArray(body) || typeof body !== 'object')
     return [{ field: 'body', message: 'Use a plan object' }];
   const errors = [];
-  for (const [field, test] of Object.entries(planFields)) {
+  const fields = { ...planFields, ...challengerFields(body) };
+  for (const [field, test] of Object.entries(fields)) {
     try {
       if (test(body[field])) continue;
     } catch (error) {
@@ -60,7 +65,7 @@ export function planErrors(body) {
           : 'Invalid plan field ' + field,
     });
   }
-  if (Object.keys(body).some((k) => !Object.hasOwn(planFields, k)))
+  if (Object.keys(body).some((k) => !Object.hasOwn(fields, k)))
     errors.push({ field: 'body', message: 'Unknown plan field' });
   return errors;
 }
@@ -77,7 +82,7 @@ const arm = record({
 });
 const measurement = (v) => v === null || arm(v);
 export const statuses = ['queued', 'running', 'blocked', 'complete', 'stale', 'error'];
-export const validateExperiment = validator({
+const experimentFields = {
   ...identity,
   id: isUuid,
   proposalId: isUuid,
@@ -99,7 +104,20 @@ export const validateExperiment = validator({
       candidate: measurement,
     }),
   ),
-});
+};
+export function validateExperiment(value) {
+  const extra = challengerFields(value);
+  return validator(
+    extra.challengerId
+      ? {
+          ...experimentFields,
+          ...extra,
+          proposalId: (v) => v === null,
+          step: (v) => v === 'Developer',
+        }
+      : experimentFields,
+  )(value);
+}
 
 // Never run the gate itself or jump over it to downstream steps.
 export function experimentScope(nodes) {

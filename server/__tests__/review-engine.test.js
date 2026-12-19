@@ -264,6 +264,15 @@ describe('Phase 4 through the engine', () => {
       expect(brief).toContain('Dependency data: '+JSON.stringify({id:dep.id,check:dep.check,label:dep.label,choice:decisions.find(d=>d.id===dep.id)}));
     expect(request.command).toContain(createHash('sha256').update(brief).digest('hex'));
   });
+  it('dispatches final repository suites only after the phased plan is ready', async () => {
+    writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+    const {request,first,confirm}=await launch(false,{delivery:true,commit:true,suite:true,progressFile:'docs/todo.md'});
+    expect(request.command).toContain('Target this phase');
+    expect(request.command).not.toContain('<full-suite command>');
+    first();
+    expect((await confirm('CONTINUE')).correction).toContain('Intermediate phase');
+  });
+
   it('keeps a few critical dependencies inline in the command',async()=>{
     const {request}=await launch(false,{delivery:true,commit:true,channel:true,owner:'defer'});
     expect(request.command).toContain('Dependency data: '+JSON.stringify({id:'external',check:'test remote',label:'Remote',choice:{id:'external',action:'defer',value:'Later',reason:'offline'}}));
@@ -722,7 +731,7 @@ describe('Phase 4 through the engine', () => {
     first({...proof,evidence:'missing.js'});
     expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
     first();
-    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true,correction:expect.stringContaining('Required check IDs: AC-1')});
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true,correction:expect.stringMatching(/Final acceptance.*Required check IDs: AC-1/s)});
     expect(checks()).toHaveLength(0);
     expect(ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='initial_test')).toHaveLength(1);
     write({...proof,assertion:'different'});

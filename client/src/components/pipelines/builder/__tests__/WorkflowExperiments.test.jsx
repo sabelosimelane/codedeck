@@ -76,6 +76,7 @@ const experiment = {
 };
 function show({
   revision = 1,
+  benchmark = false,
   saved = plan,
   edit = (x) => x,
   rows = [experiment],
@@ -93,6 +94,7 @@ function show({
             updatedAt: at,
             revision: 1,
           },
+          ...(benchmark ? [{ id:id(70),name:'DeepSeek',launchCommand:'command deepseek',resetCommand:'/clear',createdAt:at,updatedAt:at,revision:1 }] : []),
         ]
       : url.includes('/cases?')
         ? cases.map(({ caseId }, i) => ({
@@ -147,6 +149,7 @@ function show({
           name: 'Build',
           revision,
           nodes: [
+            ...(benchmark ? [{name:'Build',role:'Developer',approval:false}] : []),
             { name: 'Verify', role: 'Tester', approval: false },
             { name: 'Publish', role: 'Developer', approval: true },
           ],
@@ -287,4 +290,16 @@ it('explains local CLI permissions and where to prepare cases', async () => {
   });
   expect(await screen.findByText(/local permissions/)).toBeTruthy();
   expect(screen.getByText(/Evals/)).toBeTruthy();
+});
+
+it('requires fresh authorization for a developer comparison and shows separate evidence',async()=>{
+  const fetch = show({benchmark:true,rows:[{...experiment,step:'Developer',proposalId:null,challengerId:id(70),before:'Codex',after:'DeepSeek'}]});
+  expect(await screen.findByText('Developer comparison · Codex vs DeepSeek')).toBeTruthy();
+  const auth = screen.getByLabelText(/I authorize/);
+  fireEvent.click(auth);
+  fireEvent.change(screen.getByLabelText('Compare Developer with'),{target:{value:id(70)}});
+  expect(auth.checked).toBe(false);
+  fireEvent.click(auth);
+  fireEvent.click(screen.getByText('Save plan'));
+  await waitFor(()=>expect(JSON.parse(fetch.mock.calls.find(([,opt])=>opt?.method==='PUT')[1].body)).toEqual({...plan,challengerId:id(70)}));
 });

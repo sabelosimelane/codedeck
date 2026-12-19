@@ -1,3 +1,4 @@
+import { MAINTENANCE_STOP } from '../pipelines/repair-impact.js';
 import { describe, expect, it } from 'vitest';
 import { createRunViewBuilder, phaseBudgetView } from '../pipelines/run-view.js';
 
@@ -40,7 +41,7 @@ describe('run view with a phase budget', () => {
   });
   const progressStep = extra => ({ status: 'complete', sessionId: null, priorSessionIds: [], attempt: 1, iteration: 1, roundsCompleted: 0, extraRounds: 0, phaseBudget: null, limit: null, detail: null, startedAt: null, finishedAt: null, elapsedMs: 0, ...extra });
   const builder = createRunViewBuilder({
-    runStore: { list: () => [] }, taskStore: { get: () => null }, workflowStore: { get: () => null },
+    runStore: { list: () => [], testTiming: { guidance: () => 'Investigate suite' }, lastAuditDetail: () => MAINTENANCE_STOP }, taskStore: { get: () => null }, workflowStore: { get: () => null },
     decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [{ phaseNumber: 1, rounds: 2 }, { phaseNumber: 2, rounds: 3 }] },
     progressReader: { read: async () => null, worktreeExists: async () => true },
   });
@@ -51,6 +52,13 @@ describe('run view with a phase budget', () => {
       steps: [defStep('Develop', { mode: 'once' }), defStep('Test', loop({ roundsPerPhase: 3 }))] },
     steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
   };
+
+  it('surfaces maintenance and timing alerts', async () => {
+    expect(await builder({...run,status:'stopped',stopReason:'no_progress'})).toMatchObject({
+      repairEscalated:true, testWarning:'Investigate suite'
+    });
+    expect((await builder(run)).repairEscalated).toBeUndefined();
+  });
 
   it('shows the checks a step waits on the owner for only while it has them', async () => {
     const waiting = { ...run, status: 'stopped', stopReason: 'no_progress',

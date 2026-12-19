@@ -281,3 +281,78 @@ it('finishes experiment recovery before scheduling autonomous reviews or testing
     expect(source.indexOf(start)).toBeGreaterThan(recovered);
   }
 });
+
+function benchmark() {
+  const t = setup();
+  const other = { ...t.agent, id: randomUUID(), name: 'Alternative', launchCommand: 'OTHER' };
+  const baseline = t.deps.agents.get;
+  t.deps.agents.get = (id) => (id === other.id ? other : baseline(id));
+  t.config.challengerId = other.id;
+  t.workflow.nodes[0].role = 'Developer';
+  t.deps.execute.mockImplementation((args) => ({
+    ...t.result(args),
+    activeMs: args.developer ? 1000 : 2000,
+  }));
+  return { ...t, other };
+}
+
+it('persists an authorized agent comparison independently of prompt proposals, with no approval path', async () => {
+  const { service, config, run, other, agent, deps, proposals, p } = benchmark();
+  proposals.length = 0;
+  service.configure(config);
+  const e = await run(12);
+  expect(e).toMatchObject({
+    status: 'complete',
+    verdict: 'recommend',
+    proposalId: null,
+    step: 'Developer',
+    before: agent.name,
+    after: other.name,
+    challengerId: other.id,
+  });
+  expect(deps.execute).toHaveBeenCalledTimes(10);
+  expect(deps.execute.mock.calls.slice(0, 4).map(([a]) => a.developer?.id)).toEqual([
+    undefined,
+    other.id,
+    other.id,
+    undefined,
+  ]);
+  for (const [args] of deps.execute.mock.calls) {
+    expect(args.agent.id).toBe(agent.id);
+    expect(args.workflow.nodes[0].prompt).toBe('original');
+  }
+  expect(() => service.requirePassed(p.id, e.id)).toThrow();
+  expect(() => service.retry(null, e.id)).toThrow();
+  const restarted = createWorkflowExperiments(deps);
+  expect(restarted.list()).toEqual([e]);
+  other.revision++;
+  expect(restarted.list()[0].status).toBe('stale');
+});
+
+it('shares debits with prompt trials and leaves prompt comparisons on the baseline', async () => {
+  const { service, run, config, deps } = benchmark();
+  service.configure({ ...config, dailyLimit: 11 });
+  await run(14);
+  expect(deps.execute).toHaveBeenCalledTimes(11);
+  expect(service.list()).toHaveLength(2);
+  deps.now.mockReturnValue('2026-12-20T01:00:00.000Z');
+  await run(1);
+  const next = deps.execute.mock.calls[11][0];
+  expect(next.developer).toBeUndefined();
+  expect(next.workflow.nodes[0].prompt).toBe('candidate');
+});
+
+it('rejects unavailable, equivalent or out-of-scope challengers, with no spend on paused plans', async () => {
+  const { service, config, workflow, other, agent, deps } = benchmark();
+  expect(() => service.configure({ ...config, challengerId: randomUUID() })).toThrow(/missing/i);
+  const command = other.launchCommand;
+  other.launchCommand = agent.launchCommand;
+  expect(() => service.configure(config)).toThrow(/different/i);
+  other.launchCommand = command;
+  workflow.nodes[0].approval = true;
+  expect(() => service.configure(config)).toThrow(/Developer/);
+  service.configure({ ...config, dailyLimit: 0 });
+  await service.tick();
+  expect(deps.execute).not.toHaveBeenCalled();
+  expect(service.list()).toEqual([]);
+});

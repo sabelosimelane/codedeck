@@ -92,3 +92,26 @@ it('rejects invalid plans, stale formats and malformed measurements', () => {
       validateExperiment({ ...exp, pairs: [{ ...exp.pairs[0], current: { ...arm, ...patch } }] }),
     ).toThrow();
 });
+
+it('validates optional developer benchmark identities separately from prompt proposals', async () => {
+  const { planErrors } = await import('../../shared/workflow-experiments.mjs');
+  const challengerId = uuid();
+  const input = { ...plan, challengerId };
+  expect(validatePlan(input)).toEqual(input);
+  expect(planErrors(input)).toEqual([]);
+  for (const invalid of [null, undefined, '', plan.agentId]) {
+    const bad = { ...plan, challengerId: invalid };
+    expect(() => validatePlan(bad)).toThrow();
+    expect(planErrors(bad)).toContainEqual(expect.objectContaining({ field: 'challengerId' }));
+  }
+  const benchmark = { ...exp, challengerId, proposalId: null, step: 'Developer' };
+  expect(validateExperiment(benchmark)).toEqual(benchmark);
+  for (const patch of [
+    { challengerId: null },
+    { challengerId: plan.agentId },
+    { proposalId: uuid() },
+    { step: 'Tester' },
+  ]) {
+    expect(() => validateExperiment({ ...benchmark, ...patch })).toThrow();
+  }
+});

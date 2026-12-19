@@ -49,6 +49,12 @@ afterEach(() => {
 });
 
 describe('PipelineRunsBar visual states', () => {
+  it('shows maintenance and timing alerts', () => {
+    const alerts = {status:'stopped',stopReason:'no_progress',repairEscalated:true,testWarning:'Investigate unit'};
+    const screen = render(<PipelineRunsBar runs={[runView(alerts)]} />);
+    expect(screen.getByText(/Two repair rounds/)).toBeTruthy();
+    expect(screen.getByText('Investigate unit')).toBeTruthy();
+  });
   it('explains a no-progress stop and makes Resume primary', () => {
     const view = render(<PipelineRunsBar runs={[runView({ status: 'stopped', stopReason: 'no_progress', actions: { resume: true, cleanup: true }, currentStepIndex: 1 })]} />);
     expect(view.getByText('No task was ticked in the last 2 rounds. Check what the steps reported, then Resume to try again.').className).toBe('pipeline-run-warning');

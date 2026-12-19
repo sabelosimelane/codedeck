@@ -253,7 +253,10 @@ try {
           },
         ]
       : url.pathname.endsWith('/experiments')
-        ? [trial]
+        ? [trial, { ...trial, id: randomUUID(), challengerId: randomUUID(), proposalId: null,
+          step: 'Developer', before: 'Example', after: 'DeepSeek', pairs: trial.pairs.map((pair) => ({
+            ...pair, current:arm(2), candidate:arm(1)
+          })) }]
         : url.pathname.endsWith('/proposals') && url.searchParams.has('workflowId')
           ? [proposal]
           : url.pathname.endsWith('/cases')
@@ -340,7 +343,8 @@ try {
       console.log(await page.locator('.workflow-experiments').innerText());
       throw error;
     });
-  await page.getByText('Case evidence and run IDs').click();
+  await page.getByText('Developer comparison · Example vs DeepSeek').waitFor();
+  await page.getByText('Case evidence and run IDs').last().click();
   await page.getByText(trial.pairs[0].candidate.runId, { exact: true }).waitFor();
   for (const width of [390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
