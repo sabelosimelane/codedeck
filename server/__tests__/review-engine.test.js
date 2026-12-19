@@ -255,7 +255,7 @@ describe('Phase 4 through the engine', () => {
   it.each([false,true])('dispatches many critical dependencies intact by pinning their data with the brief, combined %s',async combined=>{
     const dependencies = Array.from({length:17},(_,i)=>({id:'dep-'+i,label:'Record the state of the remote service '.repeat(18)+i,critical:true,available:false,check:'Probe the local stand-in '.repeat(12)+i}));
     const decisions = dependencies.map(dep=>({id:dep.id,action:'defer',value:'Check it after release '.repeat(6),reason:'offline'}));
-    const {request,header}=await launch(combined,{delivery:true,commit:true,channel:true,large:true,dependencies,decisions});
+    const {ctx,run,request,header}=await launch(combined,{delivery:true,commit:true,channel:true,large:true,dependencies,decisions});
     expect(request.command.length).toBeLessThanOrEqual(16384);
     expect(request.command).toContain('Independent Test '+header.slice(11));
     expect(request.command).not.toContain('Dependency data: ');
@@ -263,6 +263,9 @@ describe('Phase 4 through the engine', () => {
     for (const dep of dependencies)
       expect(brief).toContain('Dependency data: '+JSON.stringify({id:dep.id,check:dep.check,label:dep.label,choice:decisions.find(d=>d.id===dep.id)}));
     expect(request.command).toContain(createHash('sha256').update(brief).digest('hex'));
+    // A backend restart must take the run back with its dependency data in the pinned file.
+    const restarted=setup({db:ctx.db,resolveHostTools:()=>({fs,execFile})});
+    expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
   });
   it('dispatches final repository suites only after the phased plan is ready', async () => {
     writeFileSync(path.join(dir, 'docs/todo.md'), '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
