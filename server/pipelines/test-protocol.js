@@ -293,11 +293,17 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
       for (const repo of before.repositories)
         brief += '\nSUITE ' + repo.repository + ' | <full-suite command> | exit <code>';
     }
+  }
+  // Kept apart from the brief: the engine sends these lines inline when the command has room and
+  // otherwise pins them, whole, in the brief file the agent is told to read first.
+  const dependencyLines = [];
+  if (delivery) {
     for (const dep of snapshot.body.dependencies ?? []) {
       const choice = snapshot.body.decisions?.find(d => d.id === dep.id);
-      if (dep.critical) brief += '\nDependency data: ' + JSON.stringify({id:dep.id,check:dep.check,label:dep.label,choice});
+      if (dep.critical) dependencyLines.push('Dependency data: ' + JSON.stringify({id:dep.id,check:dep.check,label:dep.label,choice}));
     }
   }
+  const dependencyBrief = dependencyLines.join('\n');
 
   const actor = 'agent:' + step.name.replace(/[^A-Za-z0-9 _-]/g,'').trim().slice(0,32);
   const initialFile = initialReviewPath(run.definition, stepIndex);
@@ -506,5 +512,5 @@ export async function prepareTest({run, stepIndex, attempt, store, buildManifest
     }
     return problems.length ? declineFinal(problems) : null;
   }
-  return {brief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
+  return {brief, dependencyBrief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
 }

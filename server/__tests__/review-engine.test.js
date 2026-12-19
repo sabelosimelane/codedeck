@@ -108,7 +108,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
   return { db, runStore, engine, started: () => started };
 }
 
-function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved items are listed' }], renamed = false, snapshot = true, capability = 'independent', combined = false, testing = false, delivery = false, commit = false, cap = 3, progressFile = null, suite = false, owner = null, sources = [], approval = false, host = 'local', roundsPerPhase = null } = {}) {
+function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved items are listed' }], renamed = false, snapshot = true, capability = 'independent', combined = false, testing = false, delivery = false, commit = false, cap = 3, progressFile = null, suite = false, owner = null, sources = [], approval = false, host = 'local', roundsPerPhase = null , dependencies, decisions } = {}) {
   const steps = combined
     ? [node('Develop', 'Developer'), node('Review & Test', 'Tester', { reviewCapability: 'combined', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } })]
     : [node('Develop', 'Developer'), node('Review', 'Reviewer', capability ? { reviewCapability: capability } : {})];
@@ -130,8 +130,8 @@ function createRun(runStore, { requirements = [{ id: 'AC-1', excerpt: 'Saved ite
     homePath: dir, worktreePath: dir, worktreeBranch: 'main', baseCommit: delivery ? execFileSync('git',['-C',dir,'rev-parse','HEAD']).toString().trim() : null, worktreeState: 'external', worktreeDetail: null,
     inputRequest: null, taskId: null, finishedAt: null,
     ...(snapshot ? { qualitySnapshot: { digest: 'c'.repeat(64), body: { version: 1, sources, requirements,
-      dependencies: owner ? [{id:'external',label:'Remote',critical:true,available:false,check:'test remote'}] : [],
-      decisions: owner === 'defer' ? [{id:'external',action:'defer',value:'Later',reason:'offline'}] : [] } } } : {}),
+      dependencies: dependencies ?? (owner ? [{id:'external',label:'Remote',critical:true,available:false,check:'test remote'}] : []),
+      decisions: decisions ?? (owner === 'defer' ? [{id:'external',action:'defer',value:'Later',reason:'offline'}] : []) } } } : {}),
   });
 }
 
@@ -252,6 +252,22 @@ describe('Phase 4 through the engine', () => {
     const checks = () => ctx.runStore.quality.listEvents(run.id).filter(e=>e.kind==='check');
     return {ctx,run,write,first,checks,confirm:signal=>options.confirmSignal(1,signal),file,header,request};
   }
+  it.each([false,true])('dispatches many critical dependencies intact by pinning their data with the brief, combined %s',async combined=>{
+    const dependencies = Array.from({length:17},(_,i)=>({id:'dep-'+i,label:'Record the state of the remote service '.repeat(18)+i,critical:true,available:false,check:'Probe the local stand-in '.repeat(12)+i}));
+    const decisions = dependencies.map(dep=>({id:dep.id,action:'defer',value:'Check it after release '.repeat(6),reason:'offline'}));
+    const {request,header}=await launch(combined,{delivery:true,commit:true,channel:true,large:true,dependencies,decisions});
+    expect(request.command.length).toBeLessThanOrEqual(16384);
+    expect(request.command).toContain('Independent Test '+header.slice(11));
+    expect(request.command).not.toContain('Dependency data: ');
+    const brief=await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-1.txt'),'utf8');
+    for (const dep of dependencies)
+      expect(brief).toContain('Dependency data: '+JSON.stringify({id:dep.id,check:dep.check,label:dep.label,choice:decisions.find(d=>d.id===dep.id)}));
+    expect(request.command).toContain(createHash('sha256').update(brief).digest('hex'));
+  });
+  it('keeps a few critical dependencies inline in the command',async()=>{
+    const {request}=await launch(false,{delivery:true,commit:true,channel:true,owner:'defer'});
+    expect(request.command).toContain('Dependency data: '+JSON.stringify({id:'external',check:'test remote',label:'Remote',choice:{id:'external',action:'defer',value:'Later',reason:'offline'}}));
+  });
   it.each([false,true])('dispatches oversized independent criteria intact and pins them across restart, combined %s',async combined=>{
     const requirements = Array.from({length:70},(_,i)=>({id:'AC-'+(i+1),excerpt:'Long criterion '.repeat(21)+i}));
     const {ctx,run,request,first,confirm,header}=await launch(combined,{delivery:true,commit:true,channel:true,large:true,requirements});

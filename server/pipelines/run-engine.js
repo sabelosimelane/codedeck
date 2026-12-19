@@ -1850,6 +1850,8 @@ export function createRunEngine({
           throw new Error('Verification inputs changed before Test retry. Inspect changes before resuming.');
       }
       if (testPass) command += '\n' + testPass.brief;
+      const dependencyData = testPass?.dependencyBrief ? '\n' + testPass.dependencyBrief : '';
+      command += dependencyData;
       const independentTest = !!testPass?.capture;
       let review = null;
       if (reviewProtocol?.appliesTo(current, stepIndex)) {
@@ -1996,6 +1998,15 @@ export function createRunEngine({
         if (handoff?.pinBrief && independent.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {
           prefix = await handoff.pinBrief(independent);
           if (handle.stopped) return;
+          // Many critical dependencies can fill the command by themselves. They then move, whole,
+          // into the pinned file, which the agent reads in full before anything else.
+          if (dependencyData && prefix.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {
+            const at = command.indexOf(dependencyData);
+            if (at < 0) throw new Error('pipeline run: dependency data is missing from the composed command');
+            command = command.slice(0, at) + command.slice(at + dependencyData.length);
+            prefix = await handoff.pinBrief(independent + '\n' + dependencyData);
+            if (handle.stopped) return;
+          }
           // The controller still requires the exact candidate marker on reattach.
           if (independentTest) prefix += '\n' + testPass.marker;
         }
