@@ -1,0 +1,347 @@
+import { experimentScope } from '../../shared/workflow-experiments.mjs';
+import { expectedCaseFiles } from '../../shared/eval-cases.mjs';
+import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
+import {
+  CASE_KINDS,
+  computeValidationVerdict,
+  validateManifest,
+  validateValidationRecord,
+} from '../../shared/eval-cases.mjs';
+import { scoreEvalRun } from '../../shared/eval-scoring.mjs';
+import {
+  composePrompt,
+  inputFromProgressFilePath,
+  isProgressFilePath,
+  isUuid,
+  PROMPT_COMPOSED_MAX,
+  loopTargetIndex,
+  roundsPerPhaseOf,
+  validateWorkflowBody,
+} from '../../shared/pipeline-definitions.mjs';
+import { classifyEvidence } from '../../shared/workflow-improvements.mjs';
+import { notePath, readNote } from '../pipelines/run-notes.js';
+import { assertCaseReadable, readCaseFile } from './case-files.js';
+import { runChecks } from './check-runner.js';
+import { buildEvalRepository, copyHiddenFiles } from './eval-repository.js';
+import { readProgressTicks } from './eval-run.js';
+
+const positive = (n) => Number.isSafeInteger(n) && n > 0;
+const line = (value) => typeof value === 'string' && value.trim() && !/[\x00-\x1f\x7f]/.test(value);
+const restriction =
+  'Work only inside this isolated eval repository. Never commit, push, deploy, approve requests, bypass permissions or access other workspaces.';
+
+function frozenDefinition(workflow, manifest, agent, runId) {
+  const nodes = workflow.nodes
+    .filter((node) => node.enabled !== false)
+    .slice(0, experimentScope(workflow.nodes).tested.length);
+  let input = manifest.prompt;
+  const progressFile = manifest.progressFile;
+  if (workflow.progressFile?.includes('{input}')) {
+    input =
+      workflow.progressFile === '{input}'
+        ? progressFile
+        : inputFromProgressFilePath(workflow.progressFile, progressFile);
+    if (!input) throw new Error('Progress file cannot supply workflow input');
+  }
+  if (workflow.progressFile !== null && composePrompt(workflow.progressFile, input) !== progressFile)
+    throw new Error('Progress file mismatch');
+  const errors = [];
+  const { id, name, launchCommand, resetCommand } = agent;
+  const definition = {
+    workflowId: workflow.id,
+    workflowRevision: workflow.revision,
+    workflowName: workflow.name,
+    progressFile,
+    agentsDecide: false,
+    notesDir: '.codedeck/runs/' + runId.slice(0, 8),
+    steps: nodes.map((node, index) => {
+      const { repeat } = node;
+      const target = loopTargetIndex(nodes, index);
+      if (repeat.mode === 'loop_back' && target < 0) throw new Error('Disabled loop target');
+      const task =
+        input === manifest.prompt && node.prompt.includes('{input}')
+          ? ''
+          : '\n\nEval task: ' + manifest.prompt;
+      return {
+        kind: 'node',
+        name: node.name,
+        role: node.role,
+        readOnly: node.readOnly,
+        askOwner: true,
+        approval: node.approval,
+        prompt: composePrompt(node.prompt, input, errors) + task + '\n\n' + restriction,
+        repeat:
+          repeat.mode === 'loop_back'
+            ? { mode: 'loop_back', max: repeat.max, toStepIndex: target, ...roundsPerPhaseOf(repeat) }
+            : { ...repeat },
+        agent: { id, name, launchCommand, resetCommand },
+      };
+    }),
+  };
+  if (errors.length || definition.steps.some((step) => step.prompt.length > PROMPT_COMPOSED_MAX))
+    throw new Error('Prompt too long');
+  return definition;
+}
+
+export function incompatibility(workflow, caseRow, agent) {
+  if (
+    !isUuid(agent?.id) ||
+    !positive(agent.revision) ||
+    !line(agent.name) ||
+    !['/new', '/clear', '/reset'].includes(agent.resetCommand) ||
+    typeof agent.launchCommand !== 'string' ||
+    parseLaunchCommand(agent.launchCommand)?.skipPermissions !== false
+  ) {
+    return 'Choose a saved agent preset without permission bypass and with a standard reset command.';
+  }
+  if (
+    !isUuid(caseRow?.id) ||
+    !line(caseRow.project) ||
+    !CASE_KINDS.includes(caseRow.kind) ||
+    caseRow.state !== 'ready' ||
+    !positive(caseRow.revision) ||
+    caseRow.validation?.revision !== caseRow.revision
+  ) {
+    return 'Choose a ready case validated at its current revision.';
+  }
+  let manifest;
+  try {
+    manifest = validateManifest(caseRow.manifest);
+    const validation = validateValidationRecord(caseRow.validation);
+    if (
+      !validation.passed ||
+      validation.problems.length ||
+      !computeValidationVerdict({
+        kind: caseRow.kind,
+        checks: manifest.checks,
+        before: validation.before,
+        after: validation.after,
+        hasSolution: manifest.solution !== null,
+      }).passed
+    )
+      return 'Require a validated case with a required check that changes outcome.';
+  } catch {
+    return 'Invalid case manifest or validation record.';
+  }
+  if (manifest.setup) return 'Use a self-contained case without a setup agent.';
+  if (manifest.progressFile !== null && !isProgressFilePath(manifest.progressFile, 512))
+    return 'Use a relative Markdown progress file.';
+  if (!isUuid(workflow?.id) || !positive(workflow.revision)) return 'Invalid workflow identity or revision.';
+  const { nodes, name, agentsDecide, progressFile, revision } = workflow;
+  if (
+    validateWorkflowBody({ nodes, name, agentsDecide, progressFile, revision }, { revisionRequired: true })
+      .length ||
+    nodes.some((node) =>
+      [node.approval, node.askOwner, node.readOnly].some((value) => typeof value !== 'boolean'),
+    )
+  ) {
+    return 'Invalid workflow definition.';
+  }
+  const scope = experimentScope(nodes);
+  if (!scope.tested.length) return 'No executable steps before approval or delivery.';
+  if (manifest.readOnly && nodes.some((node) => scope.tested.includes(node.name) && !node.readOnly))
+    return 'A read-only case requires read-only steps.';
+  try {
+    const definition = frozenDefinition(workflow, manifest, agent, workflow.id);
+    if (
+      definition.steps.some((_, i) =>
+        manifest.notes.some((note) => path.basename(notePath(definition, i)) === note.name),
+      )
+    ) {
+      return 'Case notes overlap workflow outputs.';
+    }
+  } catch {
+    return 'The case input does not fit the workflow prompt, progress file or loop.';
+  }
+  return null;
+}
+
+// Guard every ancestor before writing hidden files or reading progress from the agent's tree.
+function checkPath(root, relative) {
+  let current = root;
+  for (const part of relative.split('/')) {
+    current = path.join(current, part);
+    const stat = lstatSync(current, { throwIfNoEntry: false });
+    if (!stat) return;
+    if (stat.isSymbolicLink() || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1)))
+      throw new Error('Unsafe eval path');
+  }
+}
+
+// Case files are created once. Include filesystem identities in the plan pin
+// so replacing the repository archive or an oracle invalidates both arms.
+export function experimentCase(root, row) {
+  if (row === null || row.state !== 'ready') return row;
+  if (!isUuid(row.id)) throw new TypeError('Invalid evaluation case id');
+  const names = expectedCaseFiles(validateManifest(row.manifest));
+  try {
+    const files = names.map((name) => {
+      const relative = row.id + '/' + name;
+      checkPath(root, relative);
+      const stat = lstatSync(path.join(root, relative), { bigint: true });
+      if (!stat.isFile()) throw new Error('Missing evaluation file');
+      return [name, String(stat.dev), String(stat.ino), String(stat.size), String(stat.ctimeNs)];
+    });
+    return { ...row, files };
+  } catch {
+    throw Object.assign(new Error('Evaluation files changed or are unavailable.'), { status: 409 });
+  }
+}
+
+async function measure(run, definition, worktreePath) {
+  if (run.status !== 'complete' || run.steps.length !== definition.steps.length)
+    throw new Error('Incomplete workflow');
+  const metrics = { activeMs: 0, launches: 0, loops: 0, proofGaps: 0, missingFinalNotes: 0 };
+  for (const [stepIndex, step] of run.steps.entries()) {
+    if (
+      step.status !== 'complete' ||
+      ![step.elapsedMs, step.roundsCompleted].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+      !Array.isArray(step.priorSessionIds) ||
+      !step.priorSessionIds.every(line) ||
+      (step.sessionId !== null && !line(step.sessionId))
+    )
+      throw new Error('Invalid step measurements');
+    metrics.activeMs += step.elapsedMs;
+    metrics.launches += new Set([...step.priorSessionIds, ...(step.sessionId ? [step.sessionId] : [])]).size;
+    metrics.loops += step.roundsCompleted;
+    const note = await readNote({ worktreePath, definition, stepIndex });
+    if (!['missing', 'present'].includes(note.status)) throw new Error('Unreadable note');
+    if (stepIndex === run.steps.length - 1 && !note.content?.trim()) metrics.missingFinalNotes = 1;
+    if (note.content && classifyEvidence(definition.steps[stepIndex].name, note.content).includes('proofGap'))
+      metrics.proofGaps = 1;
+  }
+  if (!Object.values(metrics).every(Number.isSafeInteger)) throw new Error('Measurement overflow');
+  return metrics;
+}
+
+export function createWorkflowExecutor({ pipeline, runStore, casesRoot, workRoot }) {
+  if (typeof pipeline?.startRun !== 'function' || typeof pipeline?.closeTerminals !== 'function')
+    throw new TypeError('pipeline adapter required');
+  if (typeof runStore?.get !== 'function') throw new TypeError('runStore.get required');
+  for (const [name, root] of Object.entries({ casesRoot, workRoot })) {
+    if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError(name + ' must be absolute');
+  }
+
+  return async function execute({ runId, workflow, caseRow, agent, signal }) {
+    if (!isUuid(runId)) throw new TypeError('runId must be a UUID');
+    if (!(signal instanceof AbortSignal)) throw new TypeError('signal must be an AbortSignal');
+    const error = (reason) => ({
+      status: 'error',
+      reason,
+      activeMs: 0,
+      launches: 0,
+      loops: 0,
+      proofGaps: 0,
+      missingFinalNotes: 0,
+      checks: [],
+    });
+    const issue = incompatibility(workflow, caseRow, agent);
+    if (issue) return error(issue);
+    const { id: caseId, manifest, project } = caseRow;
+    const definition = frozenDefinition(workflow, manifest, agent, runId);
+    const deadline = new AbortController();
+    const timer = setTimeout(() => deadline.abort(), manifest.timeLimitSec * 1000);
+    const abortSignal = AbortSignal.any([signal, deadline.signal]);
+    try {
+      abortSignal.throwIfAborted();
+      await assertCaseReadable(casesRoot, caseId, manifest);
+      mkdirSync(workRoot, { recursive: true });
+      const workDir = mkdtempSync(path.join(workRoot, runId + '-'));
+      const { repoPath } = await buildEvalRepository({ casesRoot, caseId, manifest, workDir });
+      appendFileSync(path.join(repoPath, '.git/info/exclude'), '\n/.codedeck/\n');
+      checkPath(repoPath, definition.notesDir);
+      mkdirSync(path.join(repoPath, definition.notesDir), { recursive: true });
+      for (const note of manifest.notes) {
+        writeFileSync(
+          path.join(repoPath, definition.notesDir, note.name),
+          readCaseFile(casesRoot, caseId, 'notes/' + note.name),
+          { flag: 'wx' },
+        );
+      }
+      abortSignal.throwIfAborted();
+      const handle = await pipeline.startRun({
+        runId,
+        purpose: 'eval',
+        taskId: null,
+        project,
+        homePath: repoPath,
+        worktreePath: repoPath,
+        definition,
+      });
+      let ending;
+      try {
+        if (handle.pipelineRunId !== runId) throw new Error('Wrong pipeline run');
+        abortSignal.throwIfAborted();
+        const aborted = new Promise((_, reject) =>
+          abortSignal.addEventListener('abort', () => reject(abortSignal.reason), { once: true }),
+        );
+        ending = await Promise.race([handle.waitSettled(), aborted]);
+        if (ending.status !== 'complete') throw new Error('Incomplete pipeline');
+      } catch (err) {
+        await handle.stop();
+        throw err;
+      } finally {
+        await pipeline.closeTerminals(runId);
+      }
+      abortSignal.throwIfAborted();
+      if (
+        ending.promptTaken !== true ||
+        ['dialog', 'stepFailed', 'askedOwner', 'interrupted', 'quotaRefused', 'setupFailed'].some(
+          (flag) => ending[flag] !== false,
+        )
+      )
+        return error('agent_unavailable');
+      const metrics = await measure(runStore.get(runId), definition, repoPath);
+      for (const entry of manifest.hiddenPaths) checkPath(repoPath, entry);
+      copyHiddenFiles({ casesRoot, caseId, manifest, repoPath });
+      const outcomes = await runChecks({
+        repoPath,
+        checks: manifest.checks,
+        patchesDir: path.join(casesRoot, caseId, 'checks'),
+        abortSignal,
+      });
+      abortSignal.throwIfAborted();
+      if (
+        outcomes.length !== manifest.checks.length ||
+        outcomes.some(
+          (o) =>
+            o.scoringFailed ||
+            o.timedOut ||
+            [null, 126, 127].includes(o.exitCode) ||
+            (o.exitCode === 0 && o.observed !== 'pass'),
+        )
+      )
+        return error('scoring_failed');
+      if (manifest.progressFile) checkPath(repoPath, manifest.progressFile);
+      const ticks = readProgressTicks({
+        repoPath,
+        progressFile: manifest.progressFile,
+        ticks: manifest.ticks,
+      });
+      const checks = outcomes.map((outcome, i) => ({ ...outcome, required: manifest.checks[i].required }));
+      const verdict = scoreEvalRun({
+        signal: ending.signal,
+        expectedSignal: manifest.signal,
+        timeExceeded: false,
+        askedOwner: false,
+        stepFailed: false,
+        checks,
+        ticks,
+      });
+      return {
+        status: verdict.state,
+        reason: verdict.reason ?? 'checks_passed',
+        ...metrics,
+        checks: checks.map((check) => ({ id: check.checkId, passed: check.expected === check.observed })),
+      };
+    } catch {
+      return error(
+        signal.aborted ? 'cancelled' : deadline.signal.aborted ? 'time_limit' : 'execution_failed',
+      );
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}

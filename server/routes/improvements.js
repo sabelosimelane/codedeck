@@ -1,3 +1,4 @@
+import { mountExperiments } from './workflow-experiments.js';
 import { mountPerformance } from './workflow-performance.js';
 import { escapeMetrics } from '../pipelines/escape-metrics.js';
 import { linkErrors } from '../../shared/quality-links.mjs';
@@ -291,6 +292,9 @@ export function mountImprovements({
         throw err;
       }
     });
+  if (service.experiments) {
+    mountExperiments({ router, service, route, endpoint, ownerBrowser, fieldError, queryFor, PipelineError });
+  }
   router.put(
     base + '/model',
     endpoint((req) => {

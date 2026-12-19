@@ -539,6 +539,19 @@ export function createImprovements(deps) {
         const outcomes = evidence.outcomes();
         const held = new Set(holdouts().map((h) => h.run));
         const batch = job.members.filter((r) => !held.has(r.id));
+        // Feed back measured outcomes without exposing case prompts, checks or holdout identities.
+        const trials = deps.experimentHistory?.();
+        function comparison(p) {
+          const row = trials?.find((t) => t.proposalId === p.id);
+          if (row?.status !== 'complete') return undefined;
+          const sum = (side) => row.pairs.reduce((total, pair) => total + pair[side][p.draft.metric], 0);
+          return {
+            verdict: row.verdict,
+            pairs: row.pairs.length,
+            current: sum('current'),
+            candidate: sum('candidate'),
+          };
+        }
         const feedback = proposals(outcomes.map(includeFinding))
           .filter((p) => p.status !== 'superseded' && !p.draft.citations.some((id) => held.has(id)))
           .slice(0, 12)
@@ -548,6 +561,7 @@ export function createImprovements(deps) {
             reason: p.reason,
             change: p.draft.change.slice(0, 360),
             measure: p.draft.metric,
+            experiment: comparison(p),
             safeguard: p.draft.safeguard,
             result: p.result && {
               verdict: p.result.verdict,
@@ -567,6 +581,20 @@ export function createImprovements(deps) {
           rubric: instruction,
           feedback,
         });
+        // Only use the current work revision. Evaluation runs and earlier targets
+        // must never become the evidence for their own proposal.
+        const observed = deps
+          .performance?.()
+          ?.groups.find(
+            ({ card }) =>
+              card.workflowId === workflow.id &&
+              card.revision === workflow.revision &&
+              card.purpose === 'work',
+          );
+        if (observed) {
+          const { bottleneck, hypothesis, target } = observed.card.kaizen;
+          input.kaizen = { bottleneck, hypothesis, target };
+        }
         const response = await generate(config, input);
         check(validCost(response.cost), 'cost');
         const ids = [...new Set(input.chunks.map((c) => c.runId))];
@@ -754,7 +782,7 @@ export function createImprovements(deps) {
       }
     },
   });
-  const decide = db.transaction((id, body, ownerBrowser) => {
+  const decide = db.transaction((id, body, ownerBrowser, experimentId) => {
     const p = get(id);
     check(
       body && typeof body === 'object' && Object.keys(body).every((k) => ['action', 'reason'].includes(k)),
@@ -780,6 +808,10 @@ export function createImprovements(deps) {
       if (p.draft.kind === 'workflow') {
         if (!w || w.revision !== p.revision)
           throw conflict('Workflow revision changed. Review fresh evidence.');
+        if (ownerBrowser !== true)
+          throw Object.assign(new Error('Owner browser required for workflow adoption'), { status: 403 });
+        if (!isUuid(experimentId)) throw conflict('Review a passing workflow experiment before adoption.');
+        deps.requireWorkflowExperiment(id, experimentId);
         const matches = w.nodes.filter((n) => n.name === p.draft.step);
         if (matches.length !== 1) throw conflict('Reviewed workflow step changed');
         const { name, description, kind, progressFile, agentsDecide, revision } = w;

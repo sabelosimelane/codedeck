@@ -63,7 +63,7 @@ function node() {
   };
 }
 
-async function setup(runClock, performanceMonitor) {
+async function setup(runClock, performanceMonitor, extra = {}) {
   const db = new Database(':memory:');
   cleanup.push(() => db.close());
 
@@ -169,7 +169,7 @@ async function setup(runClock, performanceMonitor) {
 
     resolveHomeRepoPath: async () => '/tmp/codedeck',
     scheduleStart: vi.fn(),
-    improvements: { performanceMonitor },
+    improvements: { performanceMonitor, ...extra },
   });
   app.use(router);
   return {
@@ -424,4 +424,88 @@ describe('workflow performance', () => {
       warn.mockRestore();
     }
   });
+});
+
+it('pages experiment evidence and validated cases, pins owner plans and binds approval to one test', async () => {
+  const workflowId = randomUUID(),
+    proposalId = randomUUID(),
+    id = randomUUID();
+  const path = base + '/improvements/experiments';
+  const plan = {
+    workflowId,
+    agentId: randomUUID(),
+    revision: 2,
+    version: 0,
+    dailyLimit: 12,
+    cases: ['control', 'control', 'holdout', 'regression', 'adversarial'].map((category) => ({
+      category,
+      caseId: randomUUID(),
+    })),
+  };
+  const row = { id: randomUUID(), name: 'Build', role: 'Dev', project: 'Demo', revision: 1 };
+  const owner = { Origin: 'http://localhost', 'Sec-Fetch-Site': 'same-origin' };
+  const decide = vi.fn(),
+    retry = vi.fn();
+  const experiments = {
+    list: () => [],
+    configure: vi.fn((input) => ({ ...input, version: 1 })),
+    plan: () => null,
+    planIssue: () => null,
+    retry,
+  };
+  const { app } = await setup(() => new Date().toISOString(), null, {
+    experiments,
+    decide,
+    experimentCases: () => [row],
+  });
+  expect(
+    (
+      await request(app)
+        .get(path + '?workflowId=' + workflowId)
+        .expect(200)
+    ).body.page.totalElements,
+  ).toBe(0);
+  expect(
+    (
+      await request(app)
+        .get(path + '/cases?size=1&role=Dev')
+        .expect(200)
+    ).body.data,
+  ).toEqual([row]);
+  for (const bad of ['?status=oops', '?proposalId=no', '?sort=x,desc', '/cases?page=-1', '/plan/invalid']) {
+    expect(
+      (
+        await request(app)
+          .get(path + bad)
+          .expect(400)
+      ).body.traceId,
+    ).toBeTruthy();
+  }
+  const url = path + '/plan/' + workflowId;
+  expect((await request(app).get(url).expect(200)).body.plan).toBeNull();
+  await request(app).put(url).send(plan).expect(403);
+  for (const patch of [{ dailyLimit: -1 }, { workflowId: randomUUID() }, { extra: true }]) {
+    await request(app)
+      .put(url)
+      .set(owner)
+      .send({ ...plan, ...patch })
+      .expect(400);
+  }
+  const invalid = await request(app)
+    .put(url)
+    .set(owner)
+    .send({ ...plan, dailyLimit: 41, version: -1, agentId: '<script>bad</script>' })
+    .expect(400);
+  expect(invalid.body.errors.map((e) => e.field).sort()).toEqual(['agentId', 'dailyLimit', 'version']);
+  expect(JSON.stringify(invalid.body)).not.toContain('<script>');
+  expect(experiments.configure).not.toHaveBeenCalled();
+  expect((await request(app).put(url).set(owner).send(plan).expect(200)).body.plan.version).toBe(1);
+  for (const verb of ['retry', 'approve']) {
+    const action = path + '/' + id + '/' + verb;
+    await request(app).post(action).send({ proposalId }).expect(403);
+    await request(app).post(action).set(owner).send({ proposalId, passed: true }).expect(400);
+    await request(app).post(action).set(owner).send({ proposalId }).expect(200);
+  }
+  expect(retry).toHaveBeenCalledWith(proposalId, id);
+  expect(decide).toHaveBeenCalledExactlyOnceWith(proposalId, { action: 'approve' }, true, id);
 });

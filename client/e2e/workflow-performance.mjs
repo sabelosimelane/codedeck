@@ -39,6 +39,78 @@ const groups = scorePerformance(
   [live, ...rows, { ...rows[1], id: randomUUID(), purpose: 'eval', quality: 'unknown' }],
   [],
 );
+const proposalId = randomUUID();
+const plan = {
+  workflowId,
+  agentId: randomUUID(),
+  version: 1,
+  revision: 3,
+  dailyLimit: 10,
+  cases: ['regression', 'control', 'holdout', 'adversarial', 'control'].map((category) => ({
+    caseId: randomUUID(),
+    category,
+  })),
+};
+const arm = (loops) => ({
+  runId: randomUUID(),
+  status: 'passed',
+  reason: 'Tests passed',
+  activeMs: 120000,
+  loops,
+  launches: 2,
+  proofGaps: 0,
+  missingFinalNotes: 0,
+  checks: [{ id: 'unit', passed: true }],
+});
+const trial = {
+  id: randomUUID(),
+  workflowId,
+  proposalId,
+  revision: 3,
+  agentId: plan.agentId,
+  agentName: 'Example',
+  at: asOf,
+  step: 'Develop',
+  scope: { tested: ['Develop'], excluded: [] },
+  before: 'Develop the feature',
+  after: 'Check prerequisites before development',
+  status: 'complete',
+  verdict: 'recommend',
+  reason: '5/5 paired wins',
+  pairs: plan.cases.map((c, i) => ({
+    ...c,
+    name: 'Example ' + i,
+    baseCommit: 'a'.repeat(40),
+    current: arm(2),
+    candidate: arm(1),
+  })),
+};
+const proposal = {
+  id: proposalId,
+  workflowId,
+  revision: 3,
+  reviewerRevision: 1,
+  at: asOf,
+  status: 'pending',
+  reason: null,
+  effectiveAt: null,
+  effectiveRevision: null,
+  result: null,
+  evaluation: null,
+  draft: {
+    kind: 'workflow',
+    title: 'Reduce rework',
+    reason: 'Repeated loops',
+    citations: [rows[0].id],
+    change: trial.after,
+    step: trial.step,
+    test: 'Check setup failure',
+    counterevidence: 'Setup already complete',
+    metric: 'loops',
+    safeguard: 'proofGaps',
+  },
+};
+let approval;
 const app = express();
 const fieldError = (field) => new Error('Invalid ' + field);
 mountPerformance({
@@ -141,7 +213,70 @@ try {
           },
         },
       });
-    return route.fulfill({ json: { data: [], page: { hasNextPage: false } } });
+    if (url.pathname.endsWith('/plan/' + workflowId)) return route.fulfill({ json: { plan, issue: null } });
+    if (url.pathname.endsWith('/' + trial.id + '/approve')) {
+      approval = route.request().postDataJSON();
+      return route.fulfill({ json: { approved: true } });
+    }
+    const data = url.pathname.endsWith('/workflows')
+      ? [
+          {
+            id: workflowId,
+            name: 'Feature delivery',
+            kind: 'other',
+            description: '',
+            revision: 3,
+            agentsDecide: false,
+            progressFile: null,
+            createdAt: asOf,
+            updatedAt: asOf,
+            source: {
+              kind: 'local',
+              id: null,
+              version: null,
+              latestVersion: null,
+              updatedToVersionAt: null,
+              updateAvailable: false,
+              shipped: null,
+            },
+            nodes: [
+              {
+                name: 'Develop',
+                role: 'Developer',
+                prompt: trial.before,
+                readOnly: false,
+                approval: false,
+                askOwner: false,
+                repeat: { mode: 'once' },
+              },
+            ],
+          },
+        ]
+      : url.pathname.endsWith('/experiments')
+        ? [trial]
+        : url.pathname.endsWith('/proposals') && url.searchParams.has('workflowId')
+          ? [proposal]
+          : url.pathname.endsWith('/cases')
+            ? plan.cases.map((c, i) => ({
+                id: c.caseId,
+                name: 'Example ' + i,
+                role: 'Developer',
+                project: 'Demo',
+                revision: 1,
+              }))
+            : [];
+    return route.fulfill({
+      json: {
+        data,
+        page: {
+          currentPage: 0,
+          size: 100,
+          totalElements: data.length,
+          totalPages: data.length ? 1 : 0,
+          hasNextPage: false,
+        },
+      },
+    });
   });
   await page.goto('http://codedeck.test/');
   await page
@@ -197,6 +332,28 @@ try {
   await queue.getByRole('button', { name: 'Show runs' }).click();
   await queue.getByText('Deferred checks', { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
+  await page.getByRole('button', { name: 'Experiments', exact: true }).click();
+  await page
+    .getByText(trial.after, { exact: true })
+    .waitFor()
+    .catch(async (error) => {
+      console.log(await page.locator('.workflow-experiments').innerText());
+      throw error;
+    });
+  await page.getByText('Case evidence and run IDs').click();
+  await page.getByText(trial.pairs[0].candidate.runId, { exact: true }).waitFor();
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(
+      await page.locator('.workflow-experiments').evaluate((el) => el.scrollWidth <= el.clientWidth),
+      true,
+    );
+  }
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith('/' + trial.id + '/approve')),
+    page.getByRole('button', { name: 'Approve workflow edit' }).click(),
+  ]);
+  assert.deepEqual(approval, { proposalId });
   assert.deepEqual(errors, []);
   console.log('Workflow performance passed in Chrome at 1280 and 390 px');
 } finally {

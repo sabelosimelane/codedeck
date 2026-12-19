@@ -1,0 +1,410 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { check, validateProposal } from '../../shared/workflow-improvements.mjs';
+import { experimentScope, validateExperiment, validatePlan } from '../../shared/workflow-experiments.mjs';
+
+const conflict = (message) => Object.assign(new Error(message), { status: 409 });
+const hash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const digest = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const pending = (p) => p?.draft.kind === 'workflow' && p.status === 'pending';
+const hypothesis = (p) => hash([p.workflowId, p.revision, p.draft.step, p.draft.change.trim()]);
+const decision = (verdict, reason) => ({ verdict, reason });
+const uncertain = (reason) => decision('inconclusive', reason);
+
+function score(pairs, metric) {
+  if (
+    pairs.some(
+      ({ current, candidate }) =>
+        !current || !candidate || current.status === 'error' || candidate.status === 'error',
+    )
+  )
+    return uncertain('Incomplete paired evidence.');
+  for (const { current, candidate, name } of pairs) {
+    if (
+      (current.status === 'passed' && candidate.status !== 'passed') ||
+      current.checks.some((c) => c.passed && !candidate.checks.some((d) => d.id === c.id && d.passed))
+    ) {
+      return decision('reject', 'Lost a pass or check on ' + name);
+    }
+  }
+  if (
+    pairs.some(({ candidate }) => candidate.status !== 'passed' || candidate.checks.some((c) => !c.passed))
+  ) {
+    return uncertain('Candidate must pass every case and hidden check.');
+  }
+  const sum = (arm, key) => pairs.reduce((n, p) => n + p[arm][key], 0);
+  for (const key of ['proofGaps', 'missingFinalNotes', 'loops', 'launches', 'activeMs']) {
+    if (sum('candidate', key) > sum('current', key) * (key === 'activeMs' ? 1.1 : 1)) {
+      return decision('reject', 'Exceeded guardrail for ' + key);
+    }
+  }
+  const before = sum('current', metric),
+    after = sum('candidate', metric);
+  const wins = pairs.filter((p) => p.candidate[metric] < p.current[metric]).length;
+  const summary =
+    metric +
+    ' total ' +
+    before +
+    ' → ' +
+    after +
+    '. ' +
+    wins +
+    '/' +
+    pairs.length +
+    ' paired wins. Small sample, live impact uncertain.';
+  return before > 0 && after <= before * 0.9 && wins >= pairs.length * 0.8
+    ? decision('recommend', summary)
+    : uncertain(summary + ' Require ≥10% total reduction and ≥80% paired wins.');
+}
+
+// Each claim atomically persists the run identity and spends one UTC-day slot
+// before any external work. Neither crashes nor retries refund that slot.
+export function createWorkflowExperiments({
+  db,
+  workflows,
+  agents,
+  cases,
+  proposals,
+  execute,
+  incompatibility,
+  interrupt,
+  busy,
+  now,
+}) {
+  for (const [field, fn] of Object.entries({
+    exec: db?.exec,
+    prepare: db?.prepare,
+    transaction: db?.transaction,
+    workflows: workflows?.get,
+    agents: agents?.get,
+    cases: cases?.get,
+    proposals,
+    execute,
+    incompatibility,
+    interrupt,
+    busy,
+    now,
+  }))
+    check(typeof fn === 'function', 'experiments.' + field);
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS workflow_experiment_plans (
+      workflow TEXT PRIMARY KEY, body TEXT NOT NULL, pin TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workflow_experiments (
+      id TEXT PRIMARY KEY, body TEXT NOT NULL, pin TEXT NOT NULL, hypothesis TEXT NOT NULL, running TEXT, checksum TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS workflow_experiment_usage (
+      workflow TEXT NOT NULL, day TEXT NOT NULL, spent INTEGER NOT NULL, PRIMARY KEY(workflow,day)
+    );
+  `);
+  let active = null;
+  function readPlan(workflowId) {
+    check(isUuid(workflowId), 'workflowId');
+    const row = db.prepare('SELECT * FROM workflow_experiment_plans WHERE workflow=?').get(workflowId);
+    if (!row) return null;
+    const config = validatePlan(JSON.parse(row.body));
+    check(
+      config.workflowId === workflowId && config.version > 0 && digest(row.pin),
+      'stored experiment plan',
+    );
+    return { config, pin: row.pin };
+  }
+  function inputs(config) {
+    const workflow = workflows.get(config.workflowId);
+    if (workflow?.revision !== config.revision) throw conflict('Workflow revision changed.');
+    const agent = agents.get(config.agentId);
+    if (!agent) throw conflict('Evaluation agent missing.');
+    const rows = config.cases.map(({ caseId }) => {
+      const row = cases.get(caseId);
+      if (row?.state !== 'ready') throw conflict('Evaluation case missing or not ready.');
+      const issue = incompatibility(workflow, row, agent);
+      if (issue !== null) {
+        check(typeof issue === 'string' && issue.trim(), 'experiment compatibility reason');
+        throw conflict(issue);
+      }
+      return row;
+    });
+    return { workflow, agent, rows, pin: hash([config, workflow, agent, rows]) };
+  }
+  function authorized(workflowId) {
+    const plan = readPlan(workflowId);
+    if (!plan?.config.dailyLimit) throw conflict('Experiments disabled.');
+    const snapshot = inputs(plan.config);
+    if (snapshot.pin !== plan.pin) throw conflict('Workflow, agent or cases changed. Review the plan again.');
+    return { ...snapshot, config: plan.config };
+  }
+  function planIssue(workflowId) {
+    try {
+      authorized(workflowId);
+      return null;
+    } catch (err) {
+      if (err.status === 409) return err.message;
+      throw err;
+    }
+  }
+  const savePlan = db.transaction((input) => {
+    validatePlan(input);
+    if ((readPlan(input.workflowId)?.config.version ?? 0) !== input.version)
+      throw conflict('Plan version changed.');
+    const config = validatePlan({ ...input, version: input.version + 1 });
+    const pin = config.dailyLimit ? inputs(config).pin : hash(config);
+    db.prepare('INSERT OR REPLACE INTO workflow_experiment_plans VALUES (?,?,?)').run(
+      config.workflowId,
+      JSON.stringify(config),
+      pin,
+    );
+    return config;
+  });
+  function configure(input) {
+    const config = savePlan.immediate(input);
+    if (active?.workflowId === config.workflowId) active.controller.abort();
+    return config;
+  }
+  function history() {
+    return db
+      .prepare('SELECT * FROM workflow_experiments ORDER BY rowid DESC')
+      .all()
+      .map((row) => {
+        const e = validateExperiment(JSON.parse(row.body));
+        check(
+          row.id === e.id &&
+            row.checksum === hash([e, row.running]) &&
+            digest(row.pin) &&
+            digest(row.hypothesis) &&
+            (e.status === 'running' ? isUuid(row.running) : row.running === null),
+          'stored experiment ' + row.id,
+        );
+        return { ...row, e };
+      });
+  }
+  function save(e, running = null) {
+    db.prepare('UPDATE workflow_experiments SET body=?, running=?, checksum=? WHERE id=?').run(
+      JSON.stringify(validateExperiment(e)),
+      running,
+      hash([e, running]),
+      e.id,
+    );
+  }
+  function snapshot(p) {
+    if (!pending(p)) throw conflict('Proposal no longer pending.');
+    const ctx = authorized(p.workflowId);
+    const scope = experimentScope(ctx.workflow.nodes);
+    const matches = ctx.workflow.nodes.filter((n) => n.name === p.draft.step);
+    if (
+      ctx.workflow.revision !== p.revision ||
+      matches.length !== 1 ||
+      !scope.tested.includes(p.draft.step) ||
+      matches[0].prompt.trim() === p.draft.change.trim()
+    )
+      throw conflict('Reviewed step or revision changed.');
+    return { ...ctx, scope, before: matches[0].prompt, pin: hash([ctx.pin, p]) };
+  }
+  function current(row, p) {
+    try {
+      const ctx = snapshot(p);
+      return row.pin === ctx.pin ? ctx : null;
+    } catch (err) {
+      if (err.status === 409) return null;
+      throw err;
+    }
+  }
+  function queue(p, ctx) {
+    const { agent, rows, config, before, pin } = ctx;
+    const e = validateExperiment({
+      id: randomUUID(),
+      proposalId: p.id,
+      workflowId: p.workflowId,
+      revision: p.revision,
+      at: now(),
+      agentId: agent.id,
+      agentName: agent.name,
+      step: p.draft.step,
+      scope: ctx.scope,
+      before,
+      after: p.draft.change,
+      status: 'queued',
+      verdict: 'pending',
+      reason: 'Waiting for paired evaluation.',
+      pairs: rows.map((r, i) => ({
+        caseId: r.id,
+        name: r.name,
+        category: config.cases[i].category,
+        baseCommit: r.manifest.sourceCommit,
+        current: null,
+        candidate: null,
+      })),
+    });
+    db.prepare('INSERT INTO workflow_experiments VALUES (?,?,?,?,NULL,?)').run(
+      e.id,
+      JSON.stringify(e),
+      pin,
+      hypothesis(p),
+      hash([e, null]),
+    );
+    return e;
+  }
+  const all = () => proposals().map(validateProposal);
+  const stale = (e) => ({ ...e, status: 'stale', ...uncertain('Proposal or evaluation inputs changed.') });
+  function list() {
+    const items = history();
+    if (!items.length) return [];
+    const index = new Map(all().map((p) => [p.id, p]));
+    return items.map((row) => {
+      const p = index.get(row.e.proposalId);
+      return p?.status === 'applied' || current(row, p) ? row.e : stale(row.e);
+    });
+  }
+  function latest(proposalId, id) {
+    check(isUuid(proposalId) && isUuid(id), 'experiment identity');
+    const row = history().find((r) => r.e.proposalId === proposalId);
+    const p = all().find((item) => item.id === proposalId);
+    if (row?.id !== id || !pending(p)) throw conflict('Experiment no longer current.');
+    return { row, p };
+  }
+  function requirePassed(proposalId, id) {
+    const { row, p } = latest(proposalId, id);
+    const e = row.e;
+    if (
+      !current(row, p) ||
+      e.status !== 'complete' ||
+      e.verdict !== 'recommend' ||
+      score(e.pairs, p.draft.metric).verdict !== 'recommend'
+    )
+      throw conflict('Current passing experiment required.');
+  }
+  const retry = db.transaction((proposalId, id) => {
+    const { row, p } = latest(proposalId, id);
+    const ctx = snapshot(p);
+    if (
+      row.running ||
+      row.e.verdict === 'reject' ||
+      (row.pin === ctx.pin && row.e.verdict !== 'inconclusive')
+    ) {
+      throw conflict('Experiment cannot be retried.');
+    }
+    return queue(p, ctx);
+  });
+  const claim = db.transaction(() => {
+    const items = history();
+    if (items.some((r) => r.running)) return;
+    const at = now();
+    check(
+      typeof at === 'string' && Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === at,
+      'experiment date',
+    );
+    const day = at.slice(0, 10);
+    const seen = new Set(items.map((r) => r.hypothesis));
+    const entries = all();
+    for (const p of entries)
+      if (p.status === 'dismissed' && p.draft.kind === 'workflow') seen.add(hypothesis(p));
+    for (const p of entries.reverse().filter(pending)) {
+      const row = items.find((r) => r.e.proposalId === p.id);
+      if (row ? row.e.status !== 'queued' : seen.has(hypothesis(p))) continue;
+      let ctx;
+      try {
+        ctx = snapshot(p);
+      } catch (err) {
+        if (err.status === 409) continue;
+        throw err;
+      }
+      if (row && row.pin !== ctx.pin) continue;
+      const e = row ? row.e : queue(p, ctx);
+      seen.add(hypothesis(p));
+      const spent = db
+        .prepare(
+          `INSERT INTO workflow_experiment_usage VALUES (?,?,1)
+        ON CONFLICT(workflow,day) DO UPDATE SET spent=spent+1 WHERE spent<?`,
+        )
+        .run(p.workflowId, day, ctx.config.dailyLimit);
+      if (!spent.changes) {
+        save({ ...e, reason: 'Daily evaluation limit reached. Resumes at midnight UTC.' });
+        continue;
+      }
+      const i = e.pairs.findIndex((pair) => !pair.current || !pair.candidate);
+      check(i >= 0, 'queued pair');
+      const arm = (i % 2 ? ['candidate', 'current'] : ['current', 'candidate']).find(
+        (key) => !e.pairs[i][key],
+      );
+      const workflow = structuredClone(ctx.workflow);
+      if (arm === 'candidate') workflow.nodes.find((n) => n.name === p.draft.step).prompt = p.draft.change;
+      const runId = randomUUID();
+      save({ ...e, status: 'running', reason: 'Testing ' + arm + ' on ' + e.pairs[i].name }, runId);
+      return { id: e.id, i, arm, runId, workflow, agent: ctx.agent, caseRow: ctx.rows[i] };
+    }
+  });
+  const finish = db.transaction((job, result) => {
+    const row = history().find((r) => r.id === job.id);
+    if (row?.running !== job.runId) return;
+    const { e } = row;
+    const p = all().find((item) => item.id === e.proposalId);
+    if (!current(row, p)) return save(stale(e));
+    if (!result) return save({ ...e, status: 'error', ...uncertain('Evaluation interrupted or failed.') });
+    e.pairs[job.i][job.arm] = { ...result, runId: job.runId };
+    validateExperiment(e);
+    if (result.status === 'error') return save({ ...e, status: 'error', ...uncertain('Evaluation error.') });
+    const checks = job.caseRow.manifest.checks;
+    check(
+      checks.length === result.checks.length && checks.every((c) => result.checks.some((r) => r.id === c.id)),
+      'evaluation check identities',
+    );
+    if (e.pairs.some((pair) => !pair.current || !pair.candidate)) {
+      return save({ ...e, status: 'queued', reason: 'Waiting for next arm.' });
+    }
+    save({ ...e, status: 'complete', ...score(e.pairs, p.draft.metric) });
+  });
+  async function tick() {
+    if (
+      active ||
+      !db
+        .prepare(
+          "SELECT 1 FROM workflow_experiment_plans WHERE json_extract(body,'$.dailyLimit') > 0 LIMIT 1",
+        )
+        .get()
+    )
+      return;
+    const occupied = busy();
+    check(typeof occupied === 'boolean', 'experiment busy');
+    if (occupied) return;
+    const job = claim.immediate();
+    if (!job) return;
+    const controller = new AbortController();
+    active = { controller, workflowId: job.workflow.id };
+    try {
+      const { workflow, caseRow, agent, runId } = job;
+      let result;
+      try {
+        result = await execute({ workflow, caseRow, agent, runId, signal: controller.signal });
+      } catch {
+        finish.immediate(job, null);
+        return;
+      }
+      try {
+        check(result && typeof result === 'object', 'evaluation result');
+        finish.immediate(job, result);
+      } catch (err) {
+        finish.immediate(job, null);
+        throw err;
+      }
+    } finally {
+      active = null;
+    }
+  }
+  async function recover() {
+    for (const { e, running } of history())
+      if (running) {
+        await interrupt(running);
+        finish.immediate({ id: e.id, runId: running }, null);
+      }
+  }
+  return {
+    tick,
+    recover,
+    configure,
+    list,
+    requirePassed,
+    retry: retry.immediate,
+    planIssue,
+    plan: (id) => readPlan(id)?.config ?? null,
+    isWorking: () => active !== null,
+  };
+}

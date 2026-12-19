@@ -24,6 +24,7 @@ import {
 } from '../../../../../shared/workflow-improvements.mjs';
 import ImprovementProposal, { duration } from './ImprovementProposal';
 import ImprovementsLinks from './ImprovementsLinks';
+import WorkflowExperiments from './WorkflowExperiments';
 import TeamImprovements from './TeamImprovements';
 import RunWorkflowDialog from '../RunWorkflowDialog';
 import { parseAgent } from '../../../utils/pipelineRecords';
@@ -401,16 +402,23 @@ function ModelSettings({ worker, onSaved }) {
 }
 export default function Improvements(props) {
   const [view, setView] = useState('workflows');
+  const [selected, select] = useState('');
+  function openExperiments(id) {
+    select(id);
+    setView('experiments');
+  }
   const switcher = (
     <nav aria-label="Improvement scores" className="workflow-views">
       <button aria-pressed={view === 'workflows'} onClick={() => setView('workflows')}>Workflows</button>
       <button aria-pressed={view === 'teams'} onClick={() => setView('teams')}>Teams</button>
+      <button aria-pressed={view === 'experiments'} onClick={() => setView('experiments')}>Experiments</button>
     </nav>
   );
-  return view === 'teams' ? <TeamImprovements switcher={switcher} /> : <WorkflowImprovements {...props} switcher={switcher} />;
+  if (view === 'experiments') return <WorkflowExperiments initialWorkflow={selected} {...props} switcher={switcher} />;
+  return view === 'teams' ? <TeamImprovements switcher={switcher} /> : <WorkflowImprovements openExperiments={openExperiments} {...props} switcher={switcher} />;
 }
 
-function WorkflowImprovements({ workflows, projects = [], onChanged, switcher }) {
+function WorkflowImprovements({ openExperiments, workflows, projects = [], onChanged, switcher }) {
   const [workflow, setWorkflow] = useState(''),
     [revision, setRevision] = useState('');
   const [from, setFrom] = useState(() => day(new Date(Date.now() - 29 * 86400000))),
@@ -537,6 +545,7 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
     <ImprovementProposal
       key={p.id}
       proposal={p}
+      openExperiments={openExperiments}
       openRun={openRun}
       action={(suffix, body) => action(p.id, suffix, body)}
       actionError={actionError?.proposalId === p.id ? actionError.message : null}

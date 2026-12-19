@@ -13,7 +13,7 @@ const layers = {
 };
 const metricValue = (key, v) =>
   v === null ? 'Unavailable' : key === 'activeMs' ? duration(v) : Number(v.toFixed(2));
-export default function ImprovementProposal({ proposal: p, workflow, action, actionError, openRun, projects, implement, busy }) {
+export default function ImprovementProposal({ openExperiments, proposal: p, workflow, action, actionError, openRun, projects, implement, busy }) {
   const [reason, setReason] = useState(''),
     [destination, setDestination] = useState('');
   const d = p.draft,
@@ -75,16 +75,22 @@ export default function ImprovementProposal({ proposal: p, workflow, action, act
               Evaluate candidate (4 model calls)
             </button>
           )}
-          <button
-            className="imp-primary"
-            disabled={busy || stale || (d.kind === 'reviewer' && (!p.evaluation?.id || p.evaluation.stale || !p.evaluation.passed))}
-            onClick={() => {
-              if (d.kind === 'reviewer' && !window.confirm('Adopt this rubric for both workflow and delivery reviews?')) return;
-              action('decision', { action: 'approve' });
-            }}
-          >
-            {d.kind === 'reviewer' ? 'Adopt both rubrics' : d.kind === 'workflow' ? 'Approve workflow edit' : 'Approve proposal'}
-          </button>
+          {d.kind === 'workflow' ? (
+            <button disabled={busy || !workflow} onClick={() => openExperiments(p.workflowId)}>
+              Review paired evidence in Experiments
+            </button>
+          ) : (
+            <button
+              className="imp-primary"
+              disabled={busy || stale || (d.kind === 'reviewer' && (!p.evaluation?.id || p.evaluation.stale || !p.evaluation.passed))}
+              onClick={() => {
+                if (d.kind === 'reviewer' && !window.confirm('Adopt this rubric for both workflow and delivery reviews?')) return;
+                action('decision', { action: 'approve' });
+              }}
+            >
+              {d.kind === 'reviewer' ? 'Adopt both rubrics' : 'Approve proposal'}
+            </button>
+          )}
           <input
             aria-label="Dismissal reason"
             maxLength={1500}

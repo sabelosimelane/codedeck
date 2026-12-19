@@ -1,3 +1,5 @@
+import { createWorkflowExperiments } from './pipelines/workflow-experiments.js';
+import { createWorkflowExecutor, experimentCase, incompatibility } from './evals/workflow-executor.js';
 import { createPerformanceMonitor, startPerformanceMonitor } from './pipelines/performance-monitor.js';
 import { sourceFingerprint } from './pipelines/repair-evidence.js';
 import CircuitBreaker from 'opossum';
@@ -825,7 +827,7 @@ const PIPELINE_QUESTION_SCREEN_LINES = 400;
 const pipelineRoleStore = createRoleStore(db);
 const evalCaseStore = createEvalCaseStore(db);
 const evalRunStore = createEvalRunStore(db);
-let evalQueue;
+let evalQueue, workflowExperiments;
 const pipelineWorkflowStore = createWorkflowStore(db);
 const pipelineTeamStore = createTeamStore(db);
 const pipelineTemplateStore = createTemplateStore(db);
@@ -863,6 +865,9 @@ const qualityLinks = createQualityLinks({
   },
 });
 const improvements = createImprovements({
+  performance: () => performanceMonitor.read(),
+  experimentHistory: () => workflowExperiments.list(),
+  requireWorkflowExperiment: (proposalId, id) => workflowExperiments.requirePassed(proposalId, id),
   links: qualityLinks,
   db, tasks: taskStore, runs: pipelineRunStore, workflows: pipelineWorkflowStore, notes: pipelineNoteStore, answers: pipelineAnswerStore,
   decisions: pipelineDecisionStore, reviews: pipelineReviewStore, settings: () => namingStore.settings(), agentStore: pipelineAgentStore,
@@ -884,17 +889,13 @@ const teamObservations = createTeamObservations({
 const teamTrials = createTeamTrials({
   db, teams: pipelineTeamStore, agents: pipelineAgentStore, workflows: pipelineWorkflowStore,
   observations: teamObservations.observations,
-  evalWorking: () => evalQueue.isWorking(),
+  evalWorking: () => evalQueue.isWorking() || workflowExperiments.isWorking(),
 });
 const teamScoring = { ...teamObservations, trials: teamTrials };
 const reviewTick = createReviewCycle({
   workflow: improvements.tick, assess: teamObservations.assessNext, nominate: teamTrials.refresh,
   warn: error => console.warn('[improvements]', error.message),
 });
-const reviewInterval = setInterval(reviewTick, 30000);
-reviewInterval.unref();
-setImmediate(reviewTick);
-process.once('exit', () => { clearInterval(reviewInterval); reviewModel.shutdown(); });
 const pipelineProgressReader = createRunProgressReader();
 // A task started with a run and no title is named from the run's work, by the CLI chosen for session naming.
 const taskNaming = createTaskNaming({
@@ -1102,11 +1103,23 @@ const evalBatches = createEvalBatchService({
   casesRoot: EVAL_CASES_ROOT, workRoot: EVAL_WORK_ROOT, onQueued: kickEvalQueue,
   stopActive: (id) => evalQueue.stopActive(id),
 });
+const replayWorking = () => pipelineRunStore.list().some(run => run.purpose === 'work'
+  && RUN_STILL_WORKING.has(run.status) && pipelineRunStore.attribution(run.id)?.trialId);
+workflowExperiments = createWorkflowExperiments({
+  db, workflows: pipelineWorkflowStore, agents: pipelineAgentStore,
+  cases: { get: id => experimentCase(EVAL_CASES_ROOT, evalCaseStore.get(id)) },
+  proposals: improvements.proposals,
+  execute: createWorkflowExecutor({
+    pipeline: evalPipeline, runStore: pipelineRunStore, casesRoot: EVAL_CASES_ROOT, workRoot: EVAL_WORK_ROOT,
+  }),
+  incompatibility, interrupt: id => evalPipeline.interruptRun(id),
+  busy: () => evalQueue.isWorking() || replayWorking(),
+  now: () => new Date().toISOString(),
+});
 evalQueue = createEvalQueue({
   runStore: evalRunStore, batches: evalBatches, pipeline: evalPipeline,
   resolveCheckout: (row) => resolveEvalCheckout(loadProjects, row),
-  replayWorking: () => pipelineRunStore.list().some((run) => run.purpose === 'work'
-    && RUN_STILL_WORKING.has(run.status) && pipelineRunStore.attribution(run.id)?.trialId),
+  replayWorking: () => workflowExperiments.isWorking() || replayWorking(),
   getSetupAgent: () => {
     const settings = pipelineSettingsStore.get();
     if (settings.setupAgentId === null) return null;
@@ -1118,11 +1131,21 @@ evalQueue = createEvalQueue({
   onError: (error) => console.error('[evals] run failed:', error),
 });
 // A measurement always gets a fresh attempt after restart, before normal run reattachment.
+await workflowExperiments.recover();
 await evalQueue.recover();
 const reconciledRuns = await pipelineRunEngine.reconcileOnStartup();
 if (reconciledRuns.reattached.length || reconciledRuns.interrupted.length) {
   console.log(`[pipelines] reconciled startup runs reattached=${reconciledRuns.reattached.length} interrupted=${reconciledRuns.interrupted.length}`);
 }
+const reviewInterval = setInterval(reviewTick, 30000);
+reviewInterval.unref();
+setImmediate(reviewTick);
+process.once('exit', () => { clearInterval(reviewInterval); reviewModel.shutdown(); });
+const experimentInterval = setInterval(() => {
+  workflowExperiments.tick().catch(() => console.error('[experiments] Could not evaluate workflow proposal.'));
+}, 30000);
+experimentInterval.unref();
+process.once('exit', () => clearInterval(experimentInterval));
 const evalInterval = setInterval(kickEvalQueue, 2000);
 evalInterval.unref();
 setImmediate(kickEvalQueue);
@@ -1135,7 +1158,12 @@ const pipelinesRouter = createPipelinesRouter({
   links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,
-  improvements: { ...improvements, performanceMonitor },
+  improvements: {
+    ...improvements, performanceMonitor, experiments: workflowExperiments,
+    experimentCases: () => evalCaseStore.list()
+      .filter(c => c.state === 'ready' && c.validation?.passed && c.validation.revision === c.revision)
+      .map(({ id, name, role, project, revision }) => ({ id, name, role, project, revision })),
+  },
   teamScoring,
   agentStore: pipelineAgentStore,
   namingStore,

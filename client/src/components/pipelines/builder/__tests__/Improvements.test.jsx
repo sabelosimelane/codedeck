@@ -113,13 +113,12 @@ function renderPendingProposal(currentRevision, kind = 'workflow') {
       : { data: url.includes('/proposals') ? [proposal] : [], page: { hasNextPage: false } };
     return { ok: true, json: async () => body };
   }));
-  render(<Improvements workflows={[{ id: workflowId, name: 'Troubleshoot', revision: currentRevision }]} />);
+  render(<Improvements workflows={[{ id:'11111111-1111-4111-8111-111111111111', name:'First', revision:1 }, { id: workflowId, name: 'Troubleshoot', revision: currentRevision }]} />);
 }
 
-it('explains a stale revision beside the disabled approval and allows dismissal', async () => {
+it('explains a stale revision beside experiment guidance and allows dismissal', async () => {
   renderPendingProposal(3);
-  const approve = await screen.findByRole('button', { name: 'Approve workflow edit' });
-  expect(approve.disabled).toBe(true);
+  const approve = await screen.findByText(/review paired evidence/i);
   expect(approve.closest('article').textContent).toMatch(/revision 3/i);
   fireEvent.change(screen.getByRole('textbox', { name: 'Dismissal reason' }), { target: { value: 'Superseded' } });
   expect(screen.getByRole('button', { name: 'Dismiss' }).disabled).toBe(false);
@@ -131,9 +130,18 @@ it('keeps runner proposals enabled even when the workflow has moved to a newer r
   expect(approve.disabled).toBe(false);
 });
 
-it('shows a server rejection on the proposal when the workflow changes after loading', async () => {
+it('routes prompt changes through experiment evidence only', async () => {
   renderPendingProposal(2);
-  const approve = await screen.findByRole('button', { name: 'Approve workflow edit' });
+  await screen.findByText(/review paired evidence/i);
+  expect(screen.queryByRole('button', {name:'Approve workflow edit'})).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:/Review paired evidence/i}));
+  expect((await screen.findByRole('combobox',{name:'Workflow'})).value).toBe('88c09e87-e36c-4e50-9f39-461b9b15783a');
+});
+
+it('shows a server rejection when dismissing', async () => {
+  renderPendingProposal(2);
+  fireEvent.change(await screen.findByRole('textbox', {name:'Dismissal reason'}), {target:{value:'Changed'}});
+  const approve=screen.getByRole('button',{name:'Dismiss'});
   fireEvent.click(approve);
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toBe('Workflow revision changed. Review fresh evidence.');

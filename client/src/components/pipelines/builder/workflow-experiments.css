@@ -1,0 +1,61 @@
+.workflow-experiments {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
+.workflow-experiments summary {
+  cursor: pointer;
+  color: var(--accent);
+  padding-block: 10px;
+}
+.workflow-experiments pre {
+  white-space: pre-wrap;
+  background: var(--bg-base);
+  padding: 12px;
+  max-height: 320px;
+  overflow: auto;
+  border-radius: 6px;
+}
+.workflow-experiments .imp-actions {
+  margin-top: 14px;
+}
+.experiment-cases {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: 8px 24px;
+  max-height: 260px;
+  overflow: auto;
+  margin-block: 12px;
+}
+.experiment-cases label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+.experiment-report {
+  margin-block: 12px;
+  font-size: 13px;
+}
+.experiment-report table {
+  width: 100%;
+  table-layout: fixed;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+.experiment-report th,
+.experiment-report td {
+  padding: 8px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: top;
+}
+.experiment-report code {
+  font-size: 11px;
+}
+.experiment-report .imp-pair {
+  margin-top: 12px;
+}
+.experiment-report .imp-pair > div {
+  min-width: 0;
+}

@@ -58,7 +58,7 @@ function setup(runs, generate) {
     progressFile: null,
     agentsDecide: false,
     revision: 2,
-    nodes: [{ name: 'Verify', prompt: 'Check it' }],
+    nodes: [{ name: 'Verify', role: 'Tester', approval: false, prompt: 'Check it' }],
   };
   const deps = {
     db,
@@ -214,7 +214,17 @@ describe('workflow reviewer', () => {
     expect(generate).toHaveBeenCalledTimes(1);
     const [p] = service.proposals();
     expect(service.outcomes()[0]).toMatchObject({ activeMs: null, waitMs: null, launches: 1 });
-    service.decide(p.id, { action: 'approve' });
+    const trial = randomUUID();
+    expect(() => service.decide(p.id, { action: 'approve' }, true)).toThrow(/experiment/i);
+    expect(() => service.decide(p.id, { action: 'approve' }, false, trial)).toThrow(/owner/i);
+    deps.requireWorkflowExperiment = vi.fn(() => {
+      throw new Error('stale experiment');
+    });
+    expect(() => service.decide(p.id, { action: 'approve' }, true, trial)).toThrow(/stale experiment/);
+    expect(workflow.revision).toBe(2);
+    deps.requireWorkflowExperiment = vi.fn();
+    service.decide(p.id, { action: 'approve' }, true, trial);
+    expect(deps.requireWorkflowExperiment).toHaveBeenCalledWith(p.id, trial);
     expect(workflow.nodes[0].prompt).toBe('Ask for phone evidence');
     expect(service.proposals()[0].effectiveRevision).toBe(3);
     expect(() => service.decide(p.id, { action: 'approve' })).toThrow();
@@ -1256,4 +1266,94 @@ describe('A13 frozen reviewer lifecycle', () => {
     await expect(service.evaluate(id)).rejects.toThrow(/budget/i);
     expect(generate).toHaveBeenCalledTimes(7);
   });
+});
+
+it('carries a measured target into review, tests the proposed prompt and applies only that evidence', async () => {
+  const rows = Array.from({ length: 5 }, () => run());
+  const generate = vi.fn(async () => ({ proposal: proposed([rows[0].id]), cost: null }));
+  const { deps, db, workflow, service } = setup(rows, generate);
+  const kaizen = { bottleneck: 'Repeated loops', hypothesis: 'Check earlier', target: 'Reduce loops' };
+  deps.performance = () => ({ groups: [{ card: { workflowId, revision: 2, purpose: 'work', kaizen } }] });
+  await service.tick();
+  expect(generate.mock.calls[0][1].kaizen).toEqual(kaizen);
+  const { createWorkflowExperiments } = await import('../pipelines/workflow-experiments.js');
+  const agentId = randomUUID();
+  const cases = ['regression', 'holdout', 'adversarial', 'control', 'control'].map((category, i) => ({
+    category,
+    caseId: randomUUID(),
+    index: i,
+  }));
+  const execute = vi.fn(async ({ workflow: w }) => ({
+    status: 'passed',
+    reason: 'checks passed',
+    activeMs: 100,
+    loops: w.nodes[0].prompt === 'Check it' ? 2 : 1,
+    launches: 1,
+    proofGaps: 0,
+    missingFinalNotes: 0,
+    checks: [{ id: 'build', passed: true }],
+  }));
+  const engine = createWorkflowExperiments({
+    db,
+    workflows: deps.workflows,
+    agents: { get: () => ({ id: agentId, name: 'Agent' }) },
+    cases: {
+      get: (id) => ({
+        id,
+        name: 'Test',
+        state: 'ready',
+        manifest: {
+          sourceCommit: String(cases.find((c) => c.caseId === id).index).repeat(40),
+          checks: [{ id: 'build' }],
+        },
+      }),
+    },
+    proposals: service.proposals,
+    execute,
+    incompatibility: () => null,
+    busy: () => false,
+    interrupt: vi.fn(),
+    now: deps.now,
+  });
+  deps.requireWorkflowExperiment = engine.requirePassed;
+  await engine.tick();
+  expect(execute).not.toHaveBeenCalled();
+  engine.configure({
+    workflowId,
+    revision: 2,
+    agentId,
+    version: 0,
+    dailyLimit: 10,
+    cases: cases.map(({ caseId, category }) => ({ caseId, category })),
+  });
+  for (let i = 0; i < 10; i++) await engine.tick();
+  expect(workflow.revision).toBe(2);
+  const [trial] = engine.list();
+  expect(trial.verdict).toBe('recommend');
+  service.decide(trial.proposalId, { action: 'approve' }, true, trial.id);
+  expect(workflow.revision).toBe(3);
+  expect(workflow.nodes[0].prompt).toBe(trial.after);
+  expect(service.proposals()[0].status).toBe('applied');
+  expect(engine.planIssue(workflowId)).toMatch(/revision/);
+  deps.experimentHistory = engine.list;
+  for (let i = 0; i < 5; i++) {
+    const r = run({ definition: { ...rows[0].definition, workflowRevision: 3 } });
+    rows.push(r);
+    db.prepare('INSERT INTO pipeline_runs(id,status,updated_at,current_step_index) VALUES(?,?,?,0)').run(
+      r.id,
+      r.status,
+      r.updatedAt,
+    );
+  }
+  generate.mockResolvedValueOnce({ proposal: null, cost: null });
+  await service.tick();
+  expect(generate.mock.calls[1][1].feedback[0].experiment).toEqual({
+    verdict: 'recommend',
+    pairs: 5,
+    current: 10,
+    candidate: 5,
+  });
+  expect(generate.mock.calls[1][1].kaizen).toBeUndefined();
+  expect(service.proposals()[0].result.afterIds).toHaveLength(5);
+  db.close();
 });
