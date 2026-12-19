@@ -1,3 +1,4 @@
+import { RunPerformanceWarning } from '../pipelines/PerformanceSignals';
 import { createEvalCaseDraft } from '../../utils/evalsApi';
 import { openEvalSettings } from '../../utils/evalNavigation';
 import { useToast } from '../ToastContext';
@@ -296,6 +297,7 @@ export default function TaskView({
             {status.tone === 'done' && <Check size={12} strokeWidth={2.5} aria-hidden="true" />}
             {status.label}
           </span>
+          <RunPerformanceWarning run={run} />
           <span className="pipeline-run-muted" title={duration.live ? 'Time since this run was started, waiting for you included' : 'Time from the start of this run to its end, waiting for you included'}
             aria-label={`${duration.live ? 'Run time so far' : 'Run time'}: ${duration.words}`}>{duration.live ? duration.words : `took ${duration.words}`}</span>
           {run.agentsDecide && <span title="Agents in this run go with their own recommendations instead of pausing for you" className="pipeline-run-agents-decide">agents decide{run.decisionCount > 0 ? ` · ${run.decisionCount} so far` : ''}</span>}

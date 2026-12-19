@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('lucide-react', () => {
   const Icon = () => null;
   return {
+    Gauge: Icon,
     FolderOpen: Icon,
     Plus: Icon,
     Trash2: Icon,

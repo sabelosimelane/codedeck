@@ -1,3 +1,4 @@
+import { WorkflowHealth } from './PerformanceSignals';
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Button, Dialog, IconButton, TextInput } from '../ui/index.jsx';
 import { Copy, Pencil, Plus, Trash2, Upload } from 'lucide-react';
@@ -386,6 +387,7 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
               <span className="pipeline-item-name">{workflow.name}{workflow.kind !== 'other' && <span className="pipeline-kind">{WORKFLOW_KIND_LABELS[workflow.kind]}</span>}{sourceBadge(workflow)}</span>
               {workflow.description && <span className="pipeline-item-meta">{workflow.description}</span>}
               <span className="pipeline-item-meta">{summary(workflow)}</span>
+              <WorkflowHealth workflow={workflow} />
             </div>
             <div className="pipeline-item-actions ui-item-actions">
               {workflow.source?.kind === 'builtin' && workflow.source.updateAvailable && (

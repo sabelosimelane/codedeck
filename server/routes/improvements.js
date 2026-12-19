@@ -1,3 +1,4 @@
+import { mountPerformance } from './workflow-performance.js';
 import { escapeMetrics } from '../pipelines/escape-metrics.js';
 import { linkErrors } from '../../shared/quality-links.mjs';
 import { scoreTeam } from '../../shared/scoring/team.mjs';
@@ -16,6 +17,9 @@ export function mountImprovements({
   fieldError,
   PipelineError,
 }) {
+  if (service.performanceMonitor) {
+    mountPerformance({ router, monitor: service.performanceMonitor, route, queryFor, fieldError, PipelineError });
+  }
   const base = '/api/pipelines/improvements';
   const requireId = (value) => {
     if (!isUuid(value)) throw fieldError('id', 'Use a UUID');

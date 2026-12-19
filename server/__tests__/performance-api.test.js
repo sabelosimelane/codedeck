@@ -1,0 +1,414 @@
+import { loopbackTestServer } from './helpers/loopback-test-server.js';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import express from 'express';
+import request from 'supertest';
+import { randomUUID } from 'node:crypto';
+import { createAgentStore } from '../pipelines/agent-store.js';
+import { createWorkflowStore } from '../pipelines/workflow-store.js';
+import { createSettingsStore } from '../pipelines/settings-store.js';
+import { createRunStore } from '../pipelines/run-store.js';
+import { createRequestStore } from '../pipelines/request-store.js';
+import { createTaskStore } from '../tasks/task-store.js';
+import { createReviewStore } from '../pipelines/review-store.js';
+import { createAnswerStore } from '../pipelines/answer-store.js';
+import {
+  createRoleStore,
+  createTeamStore,
+  createTemplateStore,
+  createStepPresetStore,
+} from '../pipelines/library-store.js';
+import { BUILT_IN_ROLES } from '../../shared/workflow-templates.mjs';
+import { createDecisionStore } from '../pipelines/decision-store.js';
+import { createNoteStore } from '../pipelines/note-store.js';
+import { createImprovements } from '../pipelines/improvements.js';
+import { createPipelinesRouter } from '../routes/pipelines.js';
+import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
+import { OWN_REPOSITORY } from './helpers/task-state.js';
+
+const TIMEOUTS = {
+  agentReadySeconds: 120,
+  resetSettleSeconds: 15,
+  finalSignalIdleSeconds: 24,
+  lostPromptSeconds: 30,
+  stallWarningMinutes: 15,
+};
+
+const base = '/api/pipelines';
+const cleanup = [];
+afterEach(() => {
+  cleanup.splice(0).forEach((fn) => fn());
+});
+const PROJECT = {
+  name: 'Demo',
+  path: '/tmp/demo-git',
+  host: 'local',
+  repositories: [],
+};
+
+function agentBody() {
+  return {
+    name: 'codex-sol-high',
+    launchCommand: 'codex --model gpt-5',
+    resetCommand: '/clear',
+  };
+}
+
+function node() {
+  return {
+    name: 'Develop',
+    role: 'Developer',
+    prompt: 'Implement {input}',
+    repeat: { mode: 'once' },
+  };
+}
+
+async function setup(runClock, performanceMonitor) {
+  const db = new Database(':memory:');
+  cleanup.push(() => db.close());
+
+  const agentStore = createAgentStore(db);
+  const workflowStore = createWorkflowStore(db);
+  const settingsStore = createSettingsStore(db);
+  const runStore = createRunStore(db, { now: runClock });
+  const decisionStore = createDecisionStore(db);
+  const noteStore = createNoteStore(db);
+  const reviewStore = createReviewStore(db);
+  const answerStore = createAnswerStore(db);
+  const templateStore = createTemplateStore(db);
+  const stepPresetStore = createStepPresetStore(db);
+  const taskStore = createTaskStore(db);
+  const taskService = {
+    async plan({ project, title, titleSource }) {
+      const id = randomUUID();
+      const worktreePath = '/tmp/worktrees/codedeck-task';
+      const branch = 'task/test';
+      return {
+        id,
+        project,
+        projectPath: PROJECT.path,
+        title: title.trim(),
+        titleSource,
+        folder: null,
+        homePath: '/tmp/codedeck',
+        worktreePath,
+        branch,
+        baseBranch: 'main',
+        worktrees: [
+          {
+            repository: 'codedeck',
+            repositoryPath: null,
+            checkoutPath: PROJECT.path,
+            homePath: '/tmp/codedeck',
+            worktreePath,
+            branch,
+            baseBranch: 'main',
+          },
+        ],
+      };
+    },
+    createPlanned: vi.fn(async (planned) =>
+      taskStore.create({
+        ...OWN_REPOSITORY,
+        id: planned.id,
+        project: planned.project,
+        title: planned.title,
+        titleSource: planned.titleSource,
+        worktreePath: planned.worktreePath,
+        branch: planned.branch,
+        baseBranch: planned.baseBranch,
+        baseCommit: 'c'.repeat(40),
+      }),
+    ),
+  };
+
+  const app = express();
+  const roleStore = createRoleStore(db);
+  for (const role of BUILT_IN_ROLES) roleStore.ensureRole(role.name, role.description);
+  const router = createPipelinesRouter({
+    db,
+    phaseRoundStore: createPhaseRoundStore(db),
+    agentStore,
+    roleStore,
+    workflowStore,
+    settingsStore,
+    runStore,
+    requestStore: createRequestStore(db),
+    decisionStore,
+    noteStore,
+    reviewStore,
+    answerStore,
+    teamStore: createTeamStore(db),
+    templateStore,
+    stepPresetStore,
+    taskStore,
+    taskService,
+    findProject: (name) => (name === PROJECT.name ? PROJECT : null),
+    engine: { start: vi.fn() },
+    closeRunTerminals: vi.fn(),
+    preflight: async () => ({
+      eligible: true,
+      reasons: [],
+      branch: 'main',
+      head: 'a'.repeat(40),
+      dirty: false,
+    }),
+    sourceIdentity: async () => ({ head: 'a'.repeat(40), changes: 'b'.repeat(64) }),
+    dependencyFs: {
+      async lstat(file) {
+        if (file.endsWith('.json')) throw Object.assign(new Error('Missing manifest'), { code: 'ENOENT' });
+        return { isSymbolicLink: () => false, isFile: () => true, nlink: 1, size: 4 };
+      },
+      async realpath(file) {
+        return file;
+      },
+      async readFile() {
+        return Buffer.from('demo');
+      },
+    },
+
+    resolveHomeRepoPath: async () => '/tmp/codedeck',
+    scheduleStart: vi.fn(),
+    improvements: { performanceMonitor },
+  });
+  app.use(router);
+  return {
+    app: await loopbackTestServer(app),
+    db,
+    agentStore,
+    workflowStore,
+    settingsStore,
+    runStore,
+    decisionStore,
+    noteStore,
+    reviewStore,
+    answerStore,
+    taskStore,
+  };
+}
+async function seedReady(ctx) {
+  const agent = ctx.agentStore.create(agentBody());
+  ctx.settingsStore.update({
+    setupAgentId: agent.id,
+    setupEffort: null,
+    defaultBaseBranch: null,
+    timeouts: TIMEOUTS,
+    revision: 1,
+  });
+  const workflow = ctx.workflowStore.create({
+    name: 'Feature',
+    agentsDecide: false,
+    nodes: [node()],
+  });
+  const team = createTeamStore(ctx.db).create({
+    name: 'Feature team',
+    members: BUILT_IN_ROLES.map((role) => ({ role: role.name, agentId: agent.id })),
+  });
+  return { agent, workflow, team };
+}
+
+describe('workflow performance', () => {
+  const path = base + '/improvements/performance';
+  async function monitorFixture() {
+    const { createPerformanceMonitor } = await import('../pipelines/performance-monitor.js');
+    const { createQualityLinks } = await import('../pipelines/quality-links.js');
+    let time = Date.parse('2026-01-01T00:00:00Z');
+    const now = () => new Date(time).toISOString();
+    const performanceMonitor = {};
+    const ctx = await setup(now, performanceMonitor);
+    const deps = { db: ctx.db, runs: ctx.runStore, workflows: ctx.workflowStore, now };
+    const links = createQualityLinks(deps);
+    const improvements = createImprovements({
+      ...deps,
+      links,
+      notes: ctx.noteStore,
+      answers: ctx.answerStore,
+      reviews: ctx.reviewStore,
+      tasks: ctx.taskStore,
+      decisions: ctx.decisionStore,
+      settings: () => null,
+      agentStore: ctx.agentStore,
+      generate: vi.fn(),
+    });
+    Object.assign(performanceMonitor, createPerformanceMonitor({ ...deps, links }));
+    return {
+      ...ctx,
+      performanceMonitor,
+      improvements,
+      advance: (ms) => {
+        time += ms;
+      },
+      now,
+    };
+  }
+
+  it('observes without a page open, refreshes a resumed run in place and joins current evidence', async () => {
+    const ctx = await monitorFixture();
+    const { app, performanceMonitor: monitor, runStore, advance, now, improvements } = ctx;
+    const { workflow, team } = await seedReady(ctx);
+    const query = { workflowId: workflow.id, revision: 1, purpose: 'work' };
+    const posted = await request(app)
+      .post(base + '/runs')
+      .send({
+        requestId: randomUUID(),
+        teamId: team.id,
+        workflowId: workflow.id,
+        project: 'Demo',
+        input: 'Private test description',
+      })
+      .expect(201);
+    const id = posted.body.id;
+    advance(1000);
+    runStore.update(id, { status: 'running' });
+    advance(5000);
+    monitor.refresh();
+    const initial = monitor.read();
+    expect(initial.groups[0].runs[0]).toMatchObject({ id, activeMs: 5000, quality: 'open', window: 'other' });
+    runStore.update(id, { status: 'stopped', stopReason: 'user', finishedAt: now() });
+    monitor.refresh();
+    expect(monitor.read().groups[0].card).toMatchObject({ userStops: 1, settled: 0 });
+    advance(4000);
+    runStore.update(id, { status: 'running', stopReason: null, finishedAt: null });
+    advance(1000);
+    runStore.update(id, {
+      status: 'complete',
+      finishedAt: now(),
+      steps: runStore.get(id).steps.map((step) => ({ ...step, status: 'complete' })),
+    });
+    await improvements.tick();
+    monitor.refresh();
+    const page = await request(app).get(path).query(query).expect(200);
+    expect(page.body).toMatchObject({
+      asOf: now(),
+      page: { currentPage: 0, size: 20, totalElements: 1, totalPages: 1, hasNextPage: false },
+      data: [
+        {
+          ...query,
+          total: 1,
+          completed: 1,
+          timed: 1,
+          medianActiveMs: 6000,
+          medianWaitMs: 0,
+          unknown: 1,
+          verified: 0,
+        },
+      ],
+    });
+    const evidence = await request(app)
+      .get(path + '/runs')
+      .query(query)
+      .expect(200);
+    expect(evidence.body.data).toMatchObject([{ id, quality: 'unknown', window: 'current', activeMs: 6000 }]);
+    expect(evidence.text).not.toContain('Private test description');
+    const value = JSON.parse(
+      ctx.db.prepare('SELECT value FROM improvement_outcomes WHERE id=?').get(id).value,
+    );
+    value.learning.urgent = ['escapedDefect'];
+    ctx.db
+      .prepare('INSERT OR REPLACE INTO improvement_outcomes VALUES(?,?,?)')
+      .run(id, now(), JSON.stringify(value));
+    monitor.refresh();
+    expect(monitor.read().groups[0].card).toMatchObject({ risks: 1, level: 'action' });
+    expect(initial.groups[0].runs[0].quality).toBe('open');
+    const replace = ctx.db.prepare('INSERT OR REPLACE INTO improvement_outcomes VALUES(?,?,?)');
+    replace.run(id, now(), JSON.stringify({ ...value, id: randomUUID() }));
+    expect(() => monitor.refresh()).toThrow(/outcome identity/);
+    expect(monitor.read()).toBeNull();
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const unavailable = await request(app).get(path).expect(503);
+      expect(unavailable.body.traceId).toBe(unavailable.headers['x-trace-id']);
+      expect(unavailable.body.message).not.toContain(id);
+    } finally {
+      errorLog.mockRestore();
+    }
+    replace.run(id, now(), JSON.stringify(value));
+    monitor.refresh();
+    expect(monitor.read().groups[0].card.risks).toBe(1);
+  });
+
+  it('serves stable pages, filters and empty results for both resources', async () => {
+    const ctx = await monitorFixture();
+    const { app, performanceMonitor: monitor } = ctx;
+    const { workflow } = await seedReady(ctx);
+    ctx.workflowStore.create({ name: 'Alpha', agentsDecide: false, nodes: [node()] });
+    monitor.refresh();
+    const first = await request(app)
+      .get(path + '?sort=name,asc&size=1')
+      .expect(200);
+    expect(first.body.page).toEqual({
+      currentPage: 0,
+      size: 1,
+      totalElements: 2,
+      totalPages: 2,
+      hasNextPage: true,
+    });
+    expect(first.body.data[0]).toMatchObject({ name: 'Alpha', total: 0 });
+    const second = await request(app)
+      .get(path + '?sort=name,asc&size=1&page=1')
+      .expect(200);
+    expect(second.body.data[0].workflowId).toBe(workflow.id);
+    for (const url of [path, path + '/runs']) {
+      const empty = await request(app)
+        .get(url)
+        .query({
+          page: 100000,
+          size: 100,
+          workflowId: workflow.id,
+          revision: Number.MAX_SAFE_INTEGER,
+          purpose: 'eval',
+        })
+        .expect(200);
+      expect(empty.body).toMatchObject({ data: [], page: { totalElements: 0, hasNextPage: false } });
+    }
+    expect(
+      (
+        await request(app)
+          .get(path + '?level=action')
+          .expect(200)
+      ).body.data,
+    ).toEqual([]);
+  });
+
+  it('collects filter errors, protects the query boundary and returns traced problem details', async () => {
+    const { app, performanceMonitor } = await monitorFixture();
+    performanceMonitor.refresh();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const url of [path, path + '/runs']) {
+        for (const query of [
+          { page: -1, size: 0, sort: 'bad', revision: 0, purpose: '<script>', workflowId: "1' OR 1" },
+          {
+            page: 100001,
+            size: 101,
+            sort: 'id,other',
+            revision: '9007199254740992',
+            purpose: '',
+            workflowId: '',
+          },
+          { page: '', size: '2.5', sort: '', revision: 'abc', purpose: ['eval', 'work'], workflowId: 'null' },
+        ]) {
+          const res = await request(app).get(url).query(query).expect(400);
+          expect(res.type).toBe('application/problem+json');
+          expect(res.body.traceId).toBe(res.headers['x-trace-id']);
+          expect(res.body.errors.map((e) => e.field).sort()).toEqual(Object.keys(query).sort());
+          expect(res.text).not.toContain('<script>');
+        }
+        await request(app).get(url).set('Content-Type', 'application/json').send('{').expect(400);
+      }
+      const missing = await request(app)
+        .get(path + '/runs')
+        .expect(400);
+      expect(missing.body.errors.map((e) => e.field).sort()).toEqual(['purpose', 'revision', 'workflowId']);
+      await request(app)
+        .get(path + '?level=purple')
+        .expect(400);
+      await request(app)
+        .get(path + '?extra=value')
+        .expect(400);
+      expect(warn.mock.calls.flat().join(' ')).not.toContain('<script>');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});

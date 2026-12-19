@@ -1,3 +1,4 @@
+import { createPerformanceMonitor, startPerformanceMonitor } from './pipelines/performance-monitor.js';
 import { sourceFingerprint } from './pipelines/repair-evidence.js';
 import CircuitBreaker from 'opossum';
 import { createTeamTrials } from './pipelines/team-trials.js';
@@ -871,6 +872,10 @@ const improvements = createImprovements({
     throw Object.assign(new Error('Review model unavailable. Check the configured Claude or Codex model and CLI login.'), {status:503});
   }),
 });
+const performanceMonitor = createPerformanceMonitor({
+  db, runs: pipelineRunStore, workflows: pipelineWorkflowStore, links: qualityLinks,
+});
+process.once('exit', startPerformanceMonitor(performanceMonitor.refresh, message => console.warn(message)));
 const teamObservations = createTeamObservations({
   links: qualityLinks,
   db, runs: pipelineRunStore, teams: pipelineTeamStore, notes: pipelineNoteStore, answers: pipelineAnswerStore,
@@ -1130,7 +1135,7 @@ const pipelinesRouter = createPipelinesRouter({
   links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,
-  improvements,
+  improvements: { ...improvements, performanceMonitor },
   teamScoring,
   agentStore: pipelineAgentStore,
   namingStore,

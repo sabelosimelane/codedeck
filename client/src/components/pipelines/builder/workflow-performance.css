@@ -1,0 +1,87 @@
+.perf-inner {
+  grid-template-columns: minmax(0, 1fr);
+}
+.perf-inner [role='alert'],
+.perf-issue {
+  color: var(--danger);
+}
+.perf-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  --level-color: var(--text-secondary);
+}
+.perf-card[data-level='action'] {
+  --level-color: var(--danger);
+}
+.perf-card[data-level='watch'] {
+  --level-color: var(--warning);
+}
+.perf-card[data-level='stable'] {
+  --level-color: var(--accent);
+}
+.perf-card h3 {
+  margin: 0;
+  font-size: 18px;
+}
+.perf-level {
+  color: var(--level-color);
+  padding: 3px 10px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--level-color) 10%, transparent);
+}
+.perf-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin: 0;
+  gap: 14px;
+  border-block: 1px solid var(--border);
+  padding: 12px 0;
+  font-variant-numeric: tabular-nums;
+}
+.perf-metrics dt {
+  color: var(--text-secondary);
+}
+.perf-metrics dd {
+  margin: 0;
+  font-size: clamp(16px, 2vw, 22px);
+  font-weight: 600;
+  letter-spacing: -0.03em;
+}
+.perf-card td small,
+.perf-issue {
+  display: block;
+}
+.perf-issue {
+  max-width: 42ch;
+  white-space: normal;
+}
+@media (max-width: 760px) {
+  .perf-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflows-screen-header .pipeline-hint {
+    display: none;
+  }
+  .workflows-screen-header .workflow-views {
+    flex-wrap: wrap;
+  }
+  .workflows-screen-header .workflow-views button {
+    padding-inline: 6px;
+  }
+}
+.perf-policy summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent);
+}
+.perf-policy p {
+  margin-top: 8px;
+  max-width: 90ch;
+}
+.perf-inner .imp-filters label {
+  min-width: 0;
+}

@@ -1,0 +1,41 @@
+# Workflow performance
+
+Open **Performance** in the sidebar. Its badge counts distinct workflows with an Action needed or Watch signal on any work revision. Evaluations stay separate in the dashboard. The compact sidebar shows the same count beside the gauge. An exclamation mark means data is unavailable.
+
+In **Workflow builder**, the workflow list shows the current revision’s work signal, completion count and rate, and median active time. An older revision can still contribute to the badge. In a running task, **Slow run** compares active time with the recent median for that revision. These signals are advisory and never stop, resume or modify runs.
+
+You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Only the strongest applicable recommendation appears at the top. Inspect the other measures before acting.
+
+## What counts as success
+
+The goal is dependable completion with evidence, within a reasonable amount of execution and owner time. Completion is an operational outcome. Verification means the run reached a recorded final decision against the latest quality snapshot. Neither establishes deployment, customer satisfaction or business value. Evaluation runs describe execution of the evaluation workflow. The evaluation's own rubric determines whether the agent succeeded.
+
+The server computes the scorecards at startup and every 30 seconds, even with no browser open or reviewer model configured. It reads existing records, keeps the current analysis in memory and rebuilds it after restart. The dashboard polls every 30 seconds and timestamps each response. A failed collection makes the report unavailable until a successful refresh. A browser that still has an earlier result labels it as stale on a failed read.
+
+## Signals and decision rules
+
+Each group uses a workflow ID, the revision pinned when the run started and its purpose. A renamed or revised workflow cannot inherit a speed baseline from another revision. Old revisions remain visible alongside unused current definitions. Projects, teams and task sizes can vary within a revision, so a signal is a reason to investigate. It does not establish the cause.
+
+| Signal | Measurement and proposed intervention |
+| --- | --- |
+| Completion | Count completions among the latest ten completions, errors and non-user stops, ordered by last update with run ID breaking ties. Below 80% after five outcomes triggers action. At the floor, one miss in five still warrants review. |
+| Quality | A single risky completion in that window triggers action. Check accepted limits, deferred or blocked checks, inconsistent or missing required closure, corrupt evidence, urgent learning signals and confirmed escapes. A flag can indicate missing records. Inspect the underlying work before calling it a defect. |
+| Verification coverage | Verified requires a matching final snapshot and a verified completion closure with no risk flag. An ordinary completion without a verification decision is unknown. Unknown evidence precludes a stable rating. |
+| Flow | Report median active time and owner wait for up to five recent timed completions in the outcome window. Compare with the preceding five timed completions from the same group. A rise of at least 50% over a positive prior median warrants review. An active run at twice a positive recent median or a median wait exceeding execution also warrants review. Each timing decision needs five observations in each window used. |
+| Interventions | An interruption, pending decision, error or non-user stop warrants review. Two user stops among the five most recently updated runs prompt a check for abandonment. A user stop stays out of completion arithmetic. Resuming updates the same run once. |
+| Rework | Count runs with recorded loop rounds in the outcome window. Iteration can catch defects and is never penalized on its own. |
+
+**Action needed** takes precedence over **Watch**. **Learning** means too few observations or insufficient verification or timing coverage for a stable judgment. **Stable** requires five timed completions, all recent outcomes verified and no higher priority signal. The preceding ten settled outcomes are labeled baseline for outcome inspection. Timing windows are sampled separately. All-history counts include active runs, owner waits and limit pauses, interruptions and user stops.
+
+## Change and execution
+
+Treat these thresholds as starting hypotheses. Five observations keep one extreme duration from defining the median. Ten outcomes give one miss a weight of ten percentage points when the window is full. The 80% floor allows two misses in ten before escalation, while a single quality concern overrides the rate. The 50% and twofold ratios separate a shift in typical time from one unusually long run. These are operational tolerances, not statistical confidence limits.
+
+The workflow owner can use a weekly review to turn a breach into one measurable improvement. For example, if six of ten runs finish, inspect the failing steps and ask why users stopped related runs. Test one change through **Improvements**. Aim for at least eight of the next ten comparable outcomes complete with zero flagged completions, and check how many have evidence. Compare the old and new revision cards deliberately. Keep the change only when the evidence supports it. The monitor never edits definitions, resumes runs, buys model calls or sends notifications.
+
+## Evidence and implementation
+
+- The [monitor](../server/pipelines/performance-monitor.js) reads run state and pinned definitions from the run store. The [clock](../server/pipelines/run-clock.js) supplies status transitions. Running time excludes pauses and owner wait. Only input and approval count as owner wait. No initial clock means timing is unavailable.
+- The quality journal, current improvement outcomes and active confirmed defect links supply quality evidence. Learning flags can arrive after a run ends. Later confirmation or withdrawal of a link is checked every refresh.
+- The [scoring rules](../server/pipelines/workflow-performance.js) return counts, medians, evidence windows and a recommended action. There is no individual performance ranking.
+- Run the [Chrome check](../client/e2e/workflow-performance.mjs) with `node client/e2e/workflow-performance.mjs` from the repository root with Playwright and Chrome available. Its fixture serves browser requests in memory.

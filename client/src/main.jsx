@@ -1,5 +1,6 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { PerformanceProvider } from './components/pipelines/PerformanceSignals';
 import App from './App';
 import { registerServiceWorker } from './registerServiceWorker';
 import { initTheme } from './theme';
@@ -10,6 +11,6 @@ registerServiceWorker();
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <App />
+    <PerformanceProvider><App /></PerformanceProvider>
   </React.StrictMode>
 );

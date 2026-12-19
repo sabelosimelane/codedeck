@@ -1,0 +1,227 @@
+// Policy for one pinned workflow revision and purpose. Loops can catch defects,
+// so their frequency is diagnostic only and never lowers a rating.
+const WINDOW = 10;
+const MIN_SAMPLE = 5;
+const urgentLabels = {
+  proofGap: 'Possible proof gap',
+  highRisk: 'Unresolved high risk',
+  contradictedCompletion: 'Evidence contradicts completion',
+  acceptedLimit: 'Accepted limit',
+  missedReview: 'Missing review',
+  escapedDefect: 'Confirmed escaped defect',
+};
+
+export function completionEvidence(run, history, urgent) {
+  const risk = (issue) => ({ quality: 'risk', issue });
+  if (urgent.includes('escapedDefect')) return risk(urgentLabels.escapedDefect);
+  if (run.steps.some((step) => step.status === 'limit_accepted')) return risk('Accepted limit');
+  if (history.corruptRecords.length) return risk('Damaged quality history');
+  const closure = history.events.findLast((event) => event.kind === 'closure');
+  if (closure?.body.status === 'deferred') return risk('Deferred checks');
+  if (urgent.length) return risk(urgentLabels[urgent[0]]);
+  if (!closure && run.definition.closureCapability !== 'delivery-v1')
+    return { quality: 'unknown', issue: 'No recorded verification decision' };
+  if (
+    !closure ||
+    closure.snapshotId !== history.snapshots.at(-1)?.id ||
+    closure.body.stage !== 'completion' ||
+    closure.body.status !== 'verified'
+  )
+    return risk('Missing or blocked final verification');
+  return { quality: 'verified', issue: null };
+}
+
+export function measuredTime(events, asOf) {
+  if (events[0]?.first !== 1) return { activeMs: null, waitMs: null };
+  let activeMs = 0,
+    waitMs = 0;
+  for (const [i, event] of events.entries()) {
+    const end = i + 1 < events.length ? events[i + 1].at : asOf;
+    const ms = Date.parse(end) - Date.parse(event.at);
+    if (!Number.isSafeInteger(ms) || ms < 0) throw new Error('Invalid performance clock interval ' + i);
+    if (event.status === 'running') activeMs += ms;
+    if (['needs_input', 'awaiting_approval'].includes(event.status)) waitMs += ms;
+  }
+  return { activeMs, waitMs };
+}
+
+function median(rows, key) {
+  if (!rows.length) return null;
+  const sorted = rows.map((r) => r[key]).sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function guidance(m, slow, repeatedStops) {
+  const signal = (level, reason, action) => ({ level, reason, action });
+  if (m.risks)
+    return signal(
+      'action',
+      'At least one completion has a quality risk.',
+      'Review flagged runs and close or retest the gaps. Target zero flagged completions in the next 10 outcomes.',
+    );
+  if (m.settled >= MIN_SAMPLE && m.completed / m.settled < 0.8)
+    return signal(
+      'action',
+      'Completion is below 80% across at least 5 outcomes.',
+      'Inspect failed steps. Test one change and aim for 8 of the next 10 outcomes complete with no quality risks.',
+    );
+  if (slow)
+    return signal(
+      'watch',
+      'Live execution reached twice the recent median.',
+      'Check the flagged run for progress and compare its scope before intervening.',
+    );
+  if (repeatedStops)
+    return signal(
+      'watch',
+      'At least two user stops in the latest five runs.',
+      'Check why the runs were stopped. Deliberate cancellations stay outside the failure rate.',
+    );
+  if (m.interrupted)
+    return signal(
+      'watch',
+      'Interrupted work needs a decision.',
+      'Check the last step and remaining work before resuming.',
+    );
+  if (m.settled > m.completed)
+    return signal(
+      'watch',
+      'An error or non-user stop occurred.',
+      'Check the run evidence for repeated failures or stalled steps.',
+    );
+  if (m.timed >= MIN_SAMPLE && m.baselineMs > 0 && m.medianActiveMs >= 1.5 * m.baselineMs)
+    return signal(
+      'watch',
+      'Median execution rose by at least 50% against the prior window.',
+      'Compare task scope and slow steps. Recheck the next 5 timed completions without dropping verification.',
+    );
+  if (m.timed >= MIN_SAMPLE && m.medianWaitMs > m.medianActiveMs)
+    return signal(
+      'watch',
+      'Median owner wait exceeds execution time.',
+      'Review approval and input requests. Clarify repeated questions before launch and keep required approvals.',
+    );
+  if (m.waiting)
+    return signal(
+      'watch',
+      'Work is waiting on input, approval or a limit.',
+      'Check the pending decision in the run.',
+    );
+  if (m.settled < MIN_SAMPLE)
+    return signal(
+      'learning',
+      'Fewer than 5 settled outcomes.',
+      'Collect 5 outcomes on this revision before comparing rates.',
+    );
+  if (m.unknown)
+    return signal(
+      'learning',
+      'Some completions have no recorded verification decision.',
+      'Check those outcomes manually before drawing quality conclusions.',
+    );
+  if (m.timed < MIN_SAMPLE)
+    return signal(
+      'learning',
+      'Fewer than 5 timed completions.',
+      'Collect full run clocks before comparing execution time.',
+    );
+  return signal(
+    'stable',
+    'All recent outcomes completed with verified closure.',
+    'Keep monitoring completion and quality together after each change.',
+  );
+}
+
+function summarize({ workflowId, revision, purpose, name, rows }) {
+  rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id));
+  let settledCount = 0,
+    active = 0,
+    waiting = 0,
+    interrupted = 0,
+    userStops = 0;
+  const runs = rows.map((row) => {
+    let window = 'other';
+    if (row.stopReason === 'user') userStops++;
+    else if (row.status === 'interrupted') interrupted++;
+    else if (['running', 'pending'].includes(row.status)) active++;
+    else if (['needs_input', 'awaiting_approval', 'limit_paused'].includes(row.status)) waiting++;
+    else {
+      settledCount++;
+      if (settledCount <= WINDOW) window = 'current';
+      else if (settledCount <= 2 * WINDOW) window = 'baseline';
+    }
+    const { id, status, stopReason, updatedAt, quality, activeMs, waitMs, loops, issue } = row;
+    return {
+      id,
+      status,
+      stopReason,
+      updatedAt,
+      quality,
+      activeMs,
+      waitMs,
+      loops,
+      issue,
+      window,
+      timingWindow: 'other',
+    };
+  });
+  const current = runs.filter((r) => r.window === 'current');
+  const done = current.filter((r) => r.status === 'complete');
+  const measured = (r) => r.status === 'complete' && r.activeMs !== null;
+  const timed = done.filter(measured);
+  // Keep outcome coverage visible even when only a few runs have full clocks.
+  // Use disjoint samples. Older completions cannot fill gaps in the current ten.
+  const recent = timed.slice(0, MIN_SAMPLE);
+  const baseline =
+    recent.length === MIN_SAMPLE ? runs.filter(measured).slice(MIN_SAMPLE, 2 * MIN_SAMPLE) : [];
+  for (const r of recent) r.timingWindow = 'current';
+  if (baseline.length === MIN_SAMPLE) {
+    for (const r of baseline) r.timingWindow = 'baseline';
+  }
+  const count = (quality) => done.filter((r) => r.quality === quality).length;
+  const metrics = {
+    workflowId,
+    revision,
+    purpose,
+    name,
+    total: runs.length,
+    active,
+    waiting,
+    interrupted,
+    userStops,
+    settled: current.length,
+    completed: done.length,
+    verified: count('verified'),
+    risks: count('risk'),
+    unknown: count('unknown'),
+    timed: timed.length,
+    medianActiveMs: median(recent, 'activeMs'),
+    medianWaitMs: median(recent, 'waitMs'),
+    baselineMs: baseline.length >= MIN_SAMPLE ? median(baseline, 'activeMs') : null,
+    looped: current.filter((r) => r.loops > 0).length,
+  };
+  const slow = runs.filter(
+    (r) =>
+      r.status === 'running' &&
+      timed.length >= MIN_SAMPLE &&
+      metrics.medianActiveMs > 0 &&
+      r.activeMs !== null &&
+      r.activeMs >= 2 * metrics.medianActiveMs,
+  );
+  for (const run of slow) run.issue = 'Execution reached twice the recent median';
+  const repeatedStops = runs.slice(0, 5).filter((r) => r.stopReason === 'user').length >= 2;
+  return { card: { ...metrics, ...guidance(metrics, slow.length > 0, repeatedStops) }, runs };
+}
+
+export function scorePerformance(rows, workflows) {
+  const groups = new Map();
+  function group(workflowId, revision, purpose, name) {
+    const key = [workflowId, revision, purpose].join(':');
+    if (!groups.has(key)) groups.set(key, { workflowId, revision, purpose, name, rows: [] });
+    return groups.get(key);
+  }
+  for (const w of workflows) group(w.id, w.revision, 'work', w.name);
+  for (const r of rows) group(r.workflowId, r.revision, r.purpose, r.name).rows.push(r);
+  return Array.from(groups.values(), summarize);
+}

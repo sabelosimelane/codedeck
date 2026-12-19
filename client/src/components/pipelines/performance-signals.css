@@ -1,0 +1,35 @@
+.performance-link {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  margin: 6px;
+  padding: 7px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  cursor: pointer;
+}
+.performance-link:hover {
+  color: var(--accent);
+  background: var(--bg-hover);
+}
+.performance-link b {
+  font-size: 11px;
+  color: var(--warning);
+  border: 1px solid currentColor;
+  border-radius: 12px;
+  padding: 1px 5px;
+}
+.performance-health[data-level='action'] {
+  color: var(--danger);
+}
+.performance-health[data-level='watch'],
+.performance-warning {
+  color: var(--warning);
+}
+.performance-warning {
+  font-size: 12px;
+}

@@ -4,6 +4,8 @@ import { FolderOpen, Plus, Trash2, FolderTree, History, Pencil, Settings, Folder
 import { getThemeMode, cycleThemeMode, THEME_CHANGE_EVENT } from '../theme';
 import DirectoryBrowser from './DirectoryBrowser';
 import { EVAL_SETTINGS_HASH, OPEN_EVAL_SETTINGS } from '../utils/evalNavigation';
+import { PerformanceButton } from './pipelines/PerformanceSignals';
+import WorkflowsScreen from './pipelines/builder/WorkflowsScreen';
 import SettingsPanel from './SettingsPanel';
 import ProjectRepositoriesDialog from './ProjectRepositoriesDialog.jsx';
 import ProjectLocationsDialog from './ProjectLocationsDialog.jsx';
@@ -205,6 +207,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
   const [repositoriesProject, setRepositoriesProject] = useState(null);
   const [locationsProject, setLocationsProject] = useState(null);
   const [changesProject, setChangesProject] = useState(null);
+  const [showPerformance, setShowPerformance] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [evalTarget, setEvalTarget] = useState(null);
   useEffect(() => {
@@ -641,6 +644,8 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
             </button>
           </div>
         </div>
+
+        <PerformanceButton compact={isCompact} onClick={() => setShowPerformance(true)} />
 
         {/* Project list — scrollable */}
         <div style={{ flex: 1, overflowY: 'auto', padding: '8px 0' }}>
@@ -1311,6 +1316,12 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
       )}
 
       {changesProject && <ChangesDialog project={changesProject} onClose={() => setChangesProject(null)} />}
+
+      {showPerformance && createPortal(
+        <WorkflowsScreen startOnPerformance projects={[...activeProjects, ...waitingProjects, ...shelvedProjects]}
+          onClose={() => setShowPerformance(false)} />,
+        document.body,
+      )}
 
       {showSettings && createPortal(
         <SettingsPanel

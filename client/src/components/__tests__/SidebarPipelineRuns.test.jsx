@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({ showToast: vi.fn() }));
 vi.mock('lucide-react', () => {
   const Icon = () => null;
   return {
+    Gauge: Icon,
     FolderOpen: Icon,
     Plus: Icon,
     Trash2: Icon,

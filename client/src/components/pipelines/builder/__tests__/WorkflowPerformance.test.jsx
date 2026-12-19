@@ -1,0 +1,172 @@
+import React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { performanceCards, performanceRuns } from '../../../../utils/performanceApi';
+import WorkflowsScreen from '../WorkflowsScreen';
+
+vi.mock('../../../../utils/performanceApi', async (original) => ({
+  ...(await original()),
+  performanceCards: vi.fn(),
+  performanceRuns: vi.fn(),
+}));
+vi.mock('../../../../utils/pipelineRecords', async (original) => ({
+  ...(await original()),
+  loadDefinitions: async () => ({ workflows: [], roles: [], templates: [], stepPresets: [] }),
+}));
+const showToast = vi.fn();
+vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast }) }));
+
+const asOf = '2026-11-12T08:00:00.000Z';
+const card = {
+  workflowId: '11111111-1111-4111-8111-111111111111',
+  name: 'Delivery',
+  revision: 3,
+  purpose: 'work',
+  total: 14,
+  active: 1,
+  waiting: 1,
+  interrupted: 1,
+  userStops: 1,
+  settled: 10,
+  completed: 8,
+  verified: 6,
+  risks: 1,
+  unknown: 1,
+  timed: 7,
+  medianActiveMs: 300000,
+  baselineMs: null,
+  medianWaitMs: 0,
+  looped: 3,
+  level: 'action',
+  reason: 'A completion has a proof gap.',
+  action: 'Review the closing evidence.',
+};
+const run = {
+  id: '22222222-2222-4222-8222-222222222222',
+  status: 'complete',
+  stopReason: null,
+  updatedAt: asOf,
+  quality: 'risk',
+  activeMs: null,
+  waitMs: null,
+  loops: 2,
+  window: 'current',
+  timingWindow: 'other',
+  issue: 'Proof gap',
+};
+const response = (data, currentPage = 0, totalPages = data.length ? 1 : 0) => ({
+  data,
+  asOf,
+  page: {
+    currentPage,
+    totalPages,
+    size: 10,
+    totalElements: data.length,
+    hasNextPage: currentPage + 1 < totalPages,
+  },
+});
+function open() {
+  render(<WorkflowsScreen />);
+  fireEvent.click(screen.getByRole('button', { name: 'Performance' }));
+}
+afterEach(() => {
+  cleanup();
+  vi.resetAllMocks();
+  vi.useRealTimers();
+});
+
+it('separates completed, verified and timed samples and shows the decision and next step', async () => {
+  performanceCards.mockResolvedValue(response([card]));
+  open();
+  expect(screen.getByRole('status').textContent).toMatch(/Loading/);
+  expect(await screen.findByText(card.reason)).toBeTruthy();
+  expect(screen.getByText(card.action)).toBeTruthy();
+  expect(screen.getByText('8 / 10')).toBeTruthy();
+  expect(screen.getByText('6 / 8')).toBeTruthy();
+  expect(screen.getByText('7 of 8 timed')).toBeTruthy();
+  expect(screen.getByText(/latest 5 timed completions/i)).toBeTruthy();
+  expect(screen.getByText('5m 0s')).toBeTruthy();
+  expect(screen.getByText('0 ms')).toBeTruthy();
+  expect(screen.getByText('Prior median · Unavailable')).toBeTruthy();
+  expect(performanceRuns).not.toHaveBeenCalled();
+});
+
+it('preserves expanded run evidence and page during refresh and cancels when hidden', async () => {
+  vi.useFakeTimers();
+  performanceCards.mockResolvedValue(response([{ ...card, purpose: 'eval' }]));
+  performanceRuns
+    .mockResolvedValueOnce(response([run], 0, 2))
+    .mockResolvedValue(
+      response(
+        [
+          {
+            ...run,
+            status: 'stopped',
+            stopReason: 'no_progress',
+            issue: null,
+            window: 'other',
+            quality: 'open',
+          },
+        ],
+        1,
+        2,
+      ),
+    );
+  open();
+  await act(async () => vi.advanceTimersByTimeAsync(0));
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: /Show runs/ })));
+  expect(performanceRuns).toHaveBeenCalledWith(
+    expect.objectContaining({ workflowId: card.workflowId, revision: 3, purpose: 'eval', page: 0 }),
+  );
+  expect(screen.getByText(run.id)).toBeTruthy();
+  expect(screen.getByRole('columnheader', { name: 'Timing window' })).toBeTruthy();
+  expect(screen.getByText(run.issue)).toBeTruthy();
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Next runs' })));
+  expect(screen.getByText(/no progress/)).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(performanceCards).toHaveBeenCalledTimes(2);
+  expect(performanceRuns).toHaveBeenCalledTimes(3);
+  expect(performanceRuns).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }));
+  fireEvent.click(screen.getByRole('button', { name: 'Workflow builder' }));
+  expect(performanceRuns.mock.calls.at(-1)[0].signal.aborted).toBe(true);
+  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(performanceCards).toHaveBeenCalledTimes(2);
+});
+
+it('pages through workflows and keeps evidence failures local', async () => {
+  performanceCards
+    .mockResolvedValueOnce(response([card], 0, 2))
+    .mockResolvedValue(response([{ ...card, name: 'Review' }], 1, 2));
+  performanceRuns.mockRejectedValue(new Error('Evidence unavailable'));
+  open();
+  fireEvent.click(await screen.findByRole('button', { name: 'Next workflows' }));
+  expect(await screen.findByText('Review')).toBeTruthy();
+  expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }));
+  fireEvent.click(screen.getByRole('button', { name: /Show runs/ }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Evidence unavailable');
+  expect(screen.getByText('Review')).toBeTruthy();
+});
+
+it('offers a retry after a failed read and distinguishes empty history', async () => {
+  performanceCards.mockRejectedValueOnce(new Error('Service unavailable')).mockResolvedValue(response([]));
+  open();
+  expect((await screen.findByRole('alert')).textContent).toContain('Service unavailable');
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText(/No workflow runs/)).toBeTruthy();
+});
+
+it('filters across all pages by workflow, attention and purpose and explains the decision thresholds', async () => {
+  performanceCards.mockResolvedValue(response([card]));
+  render(<WorkflowsScreen />);
+  fireEvent.click(screen.getByRole('button', { name: 'Performance' }));
+  await screen.findByText(card.reason);
+  fireEvent.change(screen.getByLabelText('Attention'), { target: { value: 'action' } });
+  fireEvent.change(screen.getByLabelText('Purpose'), { target: { value: 'work' } });
+  expect(performanceCards).toHaveBeenLastCalledWith(
+    expect.objectContaining({ page: 0, level: 'action', purpose: 'work' }),
+  );
+  expect(screen.getByLabelText('Workflow').value).toBe('');
+  fireEvent.click(screen.getByText('How the signals work'));
+  expect(screen.getByText(/80%/)).toBeTruthy();
+  expect(screen.getByText(/50%/)).toBeTruthy();
+});

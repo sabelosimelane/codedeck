@@ -1,0 +1,286 @@
+import React, { useCallback, useEffect, useId, useState } from 'react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
+import { performanceCards, performanceRuns } from '../../../utils/performanceApi';
+import { failureMessage } from '../definitionForm';
+import { duration } from './ImprovementProposal';
+import './improvements.css';
+import './workflow-performance.css';
+
+const levels = { action: 'Action needed', watch: 'Watch', learning: 'Learning', stable: 'Stable' };
+const localTime = (iso) => new Date(iso).toLocaleString();
+
+// Each expanded table owns its page. Poll after the last read settles so a slow
+// response can neither overlap the next poll nor overwrite a different page.
+function Results({ load, label, children }) {
+  const [page, setPage] = useState(0);
+  const [retry, setRetry] = useState(0);
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer;
+    async function read() {
+      try {
+        const next = await load({ page, size: 10, signal });
+        if (signal.aborted) return;
+        setResult(next);
+        setError(null);
+      } catch (failure) {
+        if (!signal.aborted) setError(failureMessage(failure));
+      } finally {
+        if (!signal.aborted) timer = setTimeout(read, 30000);
+      }
+    }
+    read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [load, page, retry]);
+
+  function changePage(next) {
+    setResult(null);
+    setError(null);
+    setPage(next);
+  }
+  const meta = result?.page;
+  return (
+    <>
+      {error && (
+        <div className="imp-actions" role="alert">
+          {error} {result && 'Showing the last successful update.'}
+          <button onClick={() => setRetry(retry + 1)}>Retry</button>
+        </div>
+      )}
+      {!result && !error && <p role="status">Loading {label}…</p>}
+      {result && (
+        <>
+          <div className="imp-heading">
+            <small>
+              Updated <time dateTime={result.asOf}>{localTime(result.asOf)}</time>
+            </small>
+            {(page > 0 || meta.hasNextPage) && (
+              <nav className="imp-actions" aria-label={label + ' pages'}>
+                <button disabled={page === 0} onClick={() => changePage(page - 1)}>
+                  Previous {label}
+                </button>
+                <small>
+                  {meta.currentPage + 1} / {meta.totalPages}
+                </small>
+                <button disabled={!meta.hasNextPage} onClick={() => changePage(page + 1)}>
+                  Next {label}
+                </button>
+              </nav>
+            )}
+          </div>
+          {result.data.length ? (
+            children(result.data)
+          ) : (
+            <p>{label === 'workflows' ? 'No workflow runs recorded yet.' : 'No runs on this page.'}</p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function RunTable({ runs }) {
+  return (
+    <div className="imp-table">
+      <table aria-label="Run evidence">
+        <thead>
+          <tr>
+            {[
+              'Run · updated',
+              'Outcome window',
+              'Timing window',
+              'Status',
+              'Quality',
+              'Active',
+              'Owner wait',
+              'Loops',
+            ].map((label) => (
+              <th key={label} scope="col">
+                {label}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {runs.map((run) => (
+            <tr key={run.id}>
+              <td>
+                <code>{run.id}</code>
+                <small>{localTime(run.updatedAt)}</small>
+                {run.issue && <span className="perf-issue">{run.issue}</span>}
+              </td>
+              <td>{run.window}</td>
+              <td>{run.timingWindow}</td>
+              <td>
+                {run.status.replaceAll('_', ' ')}
+                {run.stopReason && <small>{run.stopReason.replaceAll('_', ' ')}</small>}
+              </td>
+              <td>{run.quality}</td>
+              <td>{duration(run.activeMs)}</td>
+              <td>{duration(run.waitMs)}</td>
+              <td>{run.loops}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function Card({ card }) {
+  const [open, setOpen] = useState(false);
+  const heading = useId();
+  const { workflowId, revision, purpose } = card;
+  const load = useCallback(
+    (options) => performanceRuns({ workflowId, revision, purpose, ...options }),
+    [workflowId, revision, purpose],
+  );
+  const Chevron = open ? ChevronUp : ChevronDown;
+  return (
+    <section aria-labelledby={heading} className="perf-card" data-level={card.level}>
+      <header className="imp-heading">
+        <div className="imp-actions">
+          <h3 id={heading}>{card.name}</h3>
+          <small>
+            Revision {revision} · {purpose === 'eval' ? 'Evaluation' : 'Work'}
+          </small>
+        </div>
+        <strong className="perf-level">{levels[card.level]}</strong>
+      </header>
+      <div>
+        <strong>{card.reason}</strong>
+        <p>{card.action}</p>
+      </div>
+      <dl className="perf-metrics">
+        <div>
+          <dt>Completed</dt>
+          <dd>
+            {card.completed} / {card.settled}
+          </dd>
+          <small>{card.looped} runs with loops</small>
+        </div>
+        <div>
+          <dt>Verified completions</dt>
+          <dd>
+            {card.verified} / {card.completed}
+          </dd>
+          <small>
+            {card.risks} flagged · {card.unknown} unknown
+          </small>
+        </div>
+        <div>
+          <dt>Median active time</dt>
+          <dd>{duration(card.medianActiveMs)}</dd>
+          <small>Prior median · {duration(card.baselineMs)}</small>
+        </div>
+        <div>
+          <dt>Median owner wait</dt>
+          <dd>{duration(card.medianWaitMs)}</dd>
+          <small>
+            {card.timed} of {card.completed} timed
+          </small>
+        </div>
+      </dl>
+      <div className="imp-heading">
+        <p>
+          {card.total} total · {card.active} active · {card.waiting} waiting · {card.interrupted} interrupted
+          · {card.userStops} user stops
+        </p>
+        <button aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Hide runs' : 'Show runs'} <Chevron aria-hidden="true" size={15} />
+        </button>
+      </div>
+      {open && (
+        <Results load={load} label="runs">
+          {(runs) => <RunTable runs={runs} />}
+        </Results>
+      )}
+    </section>
+  );
+}
+
+export default function WorkflowPerformance({ workflows }) {
+  const [workflowId, setWorkflowId] = useState('');
+  const [purpose, setPurpose] = useState('');
+  const [level, setLevel] = useState('');
+  const load = useCallback(
+    (options) => performanceCards({ ...options, workflowId, purpose, level }),
+    [workflowId, purpose, level],
+  );
+  return (
+    <div className="imp-page">
+      <div className="imp-inner perf-inner">
+        <header>
+          <h2>Workflow performance</h2>
+          <p>Each revision tracks work and evaluations separately. Refreshes every 30 seconds.</p>
+          <p>
+            Completion covers the latest 10 completed runs, errors or non-user stops by update time. Medians
+            use the latest 5 timed completions in that window. The prior median uses the preceding 5 timed
+            completions.
+          </p>
+        </header>
+        <details className="perf-policy">
+          <summary>How the signals work</summary>
+          <p>
+            Action needed means a quality risk or fewer than 80% complete across at least 5 settled runs.
+            Verified requires a final decision for the latest snapshot. Missing verification stays unknown
+            unless the workflow required it. Accepted limits, deferrals and confirmed escapes are risks.
+          </p>
+          <p>
+            Watch for a 50% rise in median active time, a live run at twice the median, or median owner wait
+            longer than execution. Each timing window needs 5 measured completions.
+          </p>
+          <p>
+            Errors, non-user stops, interruptions, pending decisions and two user stops in the latest five
+            runs also warrant review. Loops can catch defects and carry no penalty.
+          </p>
+        </details>
+        <div className="imp-filters">
+          <label>
+            Workflow
+            <select value={workflowId} onChange={(e) => setWorkflowId(e.target.value)}>
+              <option value="">All workflows</option>
+              {workflows.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Purpose
+            <select value={purpose} onChange={(e) => setPurpose(e.target.value)}>
+              <option value="">All runs</option>
+              <option value="work">Work</option>
+              <option value="eval">Evaluation</option>
+            </select>
+          </label>
+          <label>
+            Attention
+            <select value={level} onChange={(e) => setLevel(e.target.value)}>
+              <option value="">All signals</option>
+              {Object.entries(levels).map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <Results key={[workflowId, purpose, level].join('/')} load={load} label="workflows">
+          {(cards) =>
+            cards.map((card) => (
+              <Card key={[card.workflowId, card.revision, card.purpose].join('/')} card={card} />
+            ))
+          }
+        </Results>
+      </div>
+    </div>
+  );
+}

@@ -4,6 +4,7 @@ import { X } from 'lucide-react';
 import { loadDefinitions } from '../../../utils/pipelineRecords';
 import { useToast } from '../../ToastContext';
 import Improvements from './Improvements';
+import WorkflowPerformance from './WorkflowPerformance';
 import WorkflowList from '../WorkflowList';
 import { failureMessage } from '../definitionForm';
 import '../pipeline-settings.css';
@@ -14,11 +15,11 @@ import './workflows-screen.css';
  * its steps, the open step and what that step's agent is sent. Nothing here is
  * authoritative; every list is read from the backend and every save goes to it.
  */
-export default function WorkflowsScreen({ onClose, projects = [] }) {
+export default function WorkflowsScreen({ onClose, projects = [], startOnPerformance = false }) {
   const { showToast } = useToast();
   const [definitions, setDefinitions] = useState(null);
   const [loadError, setLoadError] = useState(null);
-  const [view, setView] = useState('builder');
+  const [view, setView] = useState(startOnPerformance ? 'performance' : 'builder');
   const [dirty, setDirty] = useState(false);
 
   const load = useCallback(async () => {
@@ -48,11 +49,13 @@ export default function WorkflowsScreen({ onClose, projects = [] }) {
       <header className="workflows-screen-header">
         <nav aria-label="Workflow views" className="workflow-views">
           <button aria-pressed={view === 'builder'} onClick={() => setView('builder')}>Workflow builder</button>
+          <button aria-pressed={view === 'performance'} onClick={() => setView('performance')}>Performance</button>
           <button aria-pressed={view === 'improvements'} onClick={() => setView('improvements')}>Improvements</button>
         </nav>
         <span className="pipeline-hint">Agents are in Settings → Agents; teams and the setup agent are in Settings → Workflows.</span>
         <IconButton aria-label="Close the workflow builder" onClick={close}><X size={16} /></IconButton>
       </header>
+      {view === 'performance' && <WorkflowPerformance workflows={definitions?.workflows ?? []} />}
       {view === 'improvements' && (
         <Improvements workflows={definitions?.workflows ?? []} projects={projects} onChanged={load} />
       )}

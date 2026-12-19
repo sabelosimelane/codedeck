@@ -434,3 +434,9 @@ Launching with owner decisions requires the private same-origin browser. Program
 ### Saved built-in updates
 
 GET `/api/pipelines/workflows/:id/builtin-update` returns a single review document with saved revision, target version, digest, nullable conflict and field differences (field, before, after). A renamed copy keeps its display name. Only an unchanged definition with a recorded baseline may be updated. POST the same path with just the reviewed digest from the owner browser to apply it. Success returns the new revision and version. Neither operation accepts query parameters. Invalid input returns 400, denied writes 403, a missing workflow 404 and stale, conflicting or unavailable updates 409. See the A09 explicit built-in update cases in `server/__tests__/pipelines-api.test.js`.
+
+## Workflow performance
+
+The pipelines router serves read-only snapshots at `GET /api/pipelines/improvements/performance` and `GET /api/pipelines/improvements/performance/runs`. Both use the standard page envelope with an additional ISO timestamp `asOf`, zero-based `page` and `size` from 1 to 100 (default 20). The group filters `workflowId` (UUID), `revision` (positive integer) and `purpose` (work or eval) are optional for cards and required for run evidence.
+
+Cards also accept `level` (action, watch, learning or stable) and sort by `level,asc` in that priority order by default or by name. Group identity breaks ties after name. Runs sort by `updatedAt,desc` by default or by ID. Both accept asc and desc. Unsupported parameters receive traced 400 Problem Details through the pipelines handler. A failed collection returns 503 until the next successful tick. The [response validators](../../shared/workflow-performance.mjs) cover both page types.
