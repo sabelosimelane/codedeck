@@ -19,6 +19,13 @@ vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast }) }));
 const asOf = '2026-11-12T08:00:00.000Z';
 const card = {
   workflowId: '11111111-1111-4111-8111-111111111111',
+  kaizen: {
+    assessment: 'Faster with quality risk.',
+    verdict: 'mixed',
+    hypothesis: 'Verify the missing check.',
+    target: 'Verify each completion.',
+    followUp: 'Pending measurement.',
+  },
   name: 'Delivery',
   revision: 3,
   purpose: 'work',
@@ -81,6 +88,14 @@ it('separates completed, verified and timed samples and shows the decision and n
   expect(screen.getByRole('status').textContent).toMatch(/Loading/);
   expect(await screen.findByText(card.reason)).toBeTruthy();
   expect(screen.getByText(card.action)).toBeTruthy();
+  fireEvent.click(screen.getByText(/Revision comparison/));
+  for (const text of [
+    card.kaizen.assessment,
+    card.kaizen.target,
+    card.kaizen.hypothesis,
+    card.kaizen.followUp,
+  ])
+    expect(screen.getByText(text)).toBeTruthy();
   expect(screen.getByText('8 / 10')).toBeTruthy();
   expect(screen.getByText('6 / 8')).toBeTruthy();
   expect(screen.getByText('7 of 8 timed')).toBeTruthy();
@@ -94,24 +109,22 @@ it('separates completed, verified and timed samples and shows the decision and n
 it('preserves expanded run evidence and page during refresh and cancels when hidden', async () => {
   vi.useFakeTimers();
   performanceCards.mockResolvedValue(response([{ ...card, purpose: 'eval' }]));
-  performanceRuns
-    .mockResolvedValueOnce(response([run], 0, 2))
-    .mockResolvedValue(
-      response(
-        [
-          {
-            ...run,
-            status: 'stopped',
-            stopReason: 'no_progress',
-            issue: null,
-            window: 'other',
-            quality: 'open',
-          },
-        ],
-        1,
-        2,
-      ),
-    );
+  performanceRuns.mockResolvedValueOnce(response([run], 0, 2)).mockResolvedValue(
+    response(
+      [
+        {
+          ...run,
+          status: 'stopped',
+          stopReason: 'no_progress',
+          issue: null,
+          window: 'other',
+          quality: 'open',
+        },
+      ],
+      1,
+      2,
+    ),
+  );
   open();
   await act(async () => vi.advanceTimersByTimeAsync(0));
   await act(async () => fireEvent.click(screen.getByRole('button', { name: /Show runs/ })));

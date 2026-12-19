@@ -10,6 +10,17 @@ const asOf = '2026-10-12T12:00:00.000Z';
 const cohort = { workflowId: '11111111-1111-4111-8111-111111111111', revision: 2, purpose: 'eval' };
 const card = {
   ...cohort,
+  kaizen: {
+    previousRevision: 1,
+    escapes: 1,
+    loopRounds: 4,
+    bottleneck: 'Quality',
+    hypothesis: 'Review earlier',
+    target: 'Zero risks',
+    verdict: 'mixed',
+    assessment: 'One risk',
+    followUp: 'Awaiting evidence',
+  },
   name: 'Delivery',
   total: 30,
   active: 1,
@@ -202,7 +213,13 @@ it('refuses inconsistent pages, kinds, timestamps or a bad row anywhere on the p
 
 it('sends only selected scorecard filters and keeps pagination', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => cards }));
-  await performanceCards({ ...query, workflowId: cohort.workflowId, purpose: 'work', level: 'action' });
+  await performanceCards({
+    ...query,
+    workflowId: cohort.workflowId,
+    runId: run.id,
+    purpose: 'work',
+    level: 'action',
+  });
   const params = new URL(fetch.mock.calls[0][0], 'http://example.test').searchParams;
   expect(Object.fromEntries(params)).toEqual({
     page: '0',
@@ -210,5 +227,31 @@ it('sends only selected scorecard filters and keeps pagination', async () => {
     workflowId: cohort.workflowId,
     purpose: 'work',
     level: 'action',
+    runId: run.id,
   });
+});
+
+it('rejects missing or inconsistent revision analysis fields', () => {
+  for (const key of Object.keys(card.kaizen)) {
+    expect(() => validatePerformanceCard({ ...card, kaizen: { ...card.kaizen, [key]: undefined } })).toThrow(
+      key,
+    );
+  }
+  for (const bad of [
+    { previousRevision: 2 },
+    { previousRevision: 0 },
+    { previousRevision: null },
+    { escapes: 31 },
+    { escapes: -1 },
+    { loopRounds: 2.5 },
+    { loopRounds: 2 },
+    { bottleneck: ' ' },
+    { hypothesis: null },
+    { target: 0 },
+    { verdict: 'best' },
+    { verdict: 'baseline' },
+    { assessment: '' },
+  ]) {
+    expect(() => validatePerformanceCard({ ...card, kaizen: { ...card.kaizen, ...bad } })).toThrow(TypeError);
+  }
 });

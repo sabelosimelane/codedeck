@@ -14,9 +14,9 @@ async function request(path, options) {
 
 const performanceBase = '/improvements/performance';
 
-export async function performanceCards({ page, size, signal, workflowId, purpose, level }) {
+export async function performanceCards({ page, size, signal, workflowId, purpose, level, runId }) {
   const params = new URLSearchParams({ page, size });
-  for (const [key, value] of Object.entries({ workflowId, purpose, level })) {
+  for (const [key, value] of Object.entries({ workflowId, purpose, level, runId })) {
     if (value !== undefined && value !== '') params.set(key, value);
   }
   return validatePerformancePage(await request(performanceBase + '?' + params, { signal }), 'cards');

@@ -262,6 +262,14 @@ describe('workflow performance', () => {
     runStore.update(id, { status: 'running' });
     advance(5000);
     monitor.refresh();
+    const pinned = await request(app).get(path).query({ runId: id }).expect(200);
+    expect(pinned.body.data).toMatchObject([
+      { ...query, kaizen: { verdict: 'baseline', previousRevision: null, escapes: 0, loopRounds: 0 } },
+    ]);
+    expect((await request(app).get(path).query({ runId: randomUUID() }).expect(200)).body.data).toEqual([]);
+    expect(
+      (await request(app).get(path).query({ runId: id, purpose: 'eval' }).expect(200)).body.data,
+    ).toEqual([]);
     const initial = monitor.read();
     expect(initial.groups[0].runs[0]).toMatchObject({ id, activeMs: 5000, quality: 'open', window: 'other' });
     runStore.update(id, { status: 'stopped', stopReason: 'user', finishedAt: now() });
@@ -395,6 +403,11 @@ describe('workflow performance', () => {
           expect(res.text).not.toContain('<script>');
         }
         await request(app).get(url).set('Content-Type', 'application/json').send('{').expect(400);
+      }
+      for (const runId of ['', 'null', '<script>', [randomUUID(), randomUUID()]]) {
+        const invalid = await request(app).get(path).query({ runId }).expect(400);
+        expect(invalid.body.errors[0].field).toBe('runId');
+        expect(invalid.body.traceId).toBeTruthy();
       }
       const missing = await request(app)
         .get(path + '/runs')

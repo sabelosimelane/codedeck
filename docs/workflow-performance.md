@@ -6,6 +6,18 @@ In **Workflow builder**, the workflow list shows the current revision’s work s
 
 You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Only the strongest applicable recommendation appears at the top. Inspect the other measures before acting.
 
+## Continuous improvement for one workflow
+
+- **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 30-second sample.
+- **Workflow builder → Revision history** opens the current definition's analysis. Choose another revision in the table to see its recommendation, results and evidence. History stays separate by workflow ID and purpose. The sidebar counts workflows across revisions, so its count can include an older issue.
+- **Improvements → Workflows → Continuous improvement** lists the latest work revision for each workflow. The workflow and revision filters narrow the list. The date inputs control the existing review reports. Recommendations always use the monitor's evidence windows. Open **Performance → Revision comparison** for evaluation runs.
+
+Each refresh compares a revision with the nearest lower revision that has runs for the same workflow and purpose. It skips unused definitions as baselines. With no earlier sample the verdict is **Baseline**. With fewer than five settled outcomes on either side the verdict is **Learning**. Both completion and verified completion use settled outcomes as their denominator in the history table. The dashboard also shows verification coverage among completions.
+
+A change of 10 percentage points in either rate or 20% in median active time counts as a directional change. Timing comparisons require five timed completions on each side and a positive earlier median. Opposing signals give **Mixed**. Lower verified completion, unknown verification, quality risks and confirmed escapes block an **Improved** verdict. **Steady** means the measured differences did not cross the thresholds. **Regressed** means at least one measure worsened beyond its threshold with no offsetting improvement. These rules are decision aids for small samples, not a significance test.
+
+The monitor also checks the earlier revision's specific target independently. For example, two user stops among five recent updates suggest checking prerequisites at launch. The following revision needs five finished runs among its five latest updates to test whether fewer than two were stopped by the user. A pending check reports the available sample. A met target does not prove the change caused it. Targets and recommendations are recomputed from the current evidence on each refresh, so later defect reports or resumed runs can revise the conclusion. There is no automatic editing, model invocation or approval.
+
 ## What counts as success
 
 The goal is dependable completion with evidence, within a reasonable amount of execution and owner time. Completion is an operational outcome. Verification means the run reached a recorded final decision against the latest quality snapshot. Neither establishes deployment, customer satisfaction or business value. Evaluation runs describe execution of the evaluation workflow. The evaluation's own rubric determines whether the agent succeeded.

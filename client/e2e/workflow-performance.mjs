@@ -27,7 +27,14 @@ const rows = Array.from({ length: 15 }, (_, i) => ({
   waitMs: 60000,
   loops: i % 2,
 }));
-const live = { ...rows[0], id: randomUUID(), status: 'running', quality: 'open', issue: null, activeMs: 1200000 };
+const live = {
+  ...rows[0],
+  id: randomUUID(),
+  status: 'running',
+  quality: 'open',
+  issue: null,
+  activeMs: 1200000,
+};
 const groups = scorePerformance(
   [live, ...rows, { ...rows[1], id: randomUUID(), purpose: 'eval', quality: 'unknown' }],
   [],
@@ -83,7 +90,10 @@ try {
   const page = await browser.newPage();
   const errors = [];
   page.setDefaultTimeout(5000);
-  page.on('pageerror', (e) => { errors.push(e.message); console.error(e.message); });
+  page.on('pageerror', (e) => {
+    errors.push(e.message);
+    console.error(e.message);
+  });
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url());
     assert.equal(url.hostname, 'codedeck.test');
@@ -101,6 +111,20 @@ try {
       const { status, body } = await request(app).get(url.pathname + url.search);
       return route.fulfill({ status, json: body });
     }
+    if (url.pathname.endsWith('/improvements/status'))
+      return route.fulfill({
+        json: {
+          configured: true,
+          dailyBudget: 10,
+          modelRevision: 0,
+          model: 'test',
+          agentId: workflowId,
+          provider: 'codex',
+          effort: null,
+          reviewerRevision: 1,
+          queued: 0,
+        },
+      });
     if (url.pathname.endsWith('/settings'))
       return route.fulfill({
         json: {
@@ -120,8 +144,33 @@ try {
     return route.fulfill({ json: { data: [], page: { hasNextPage: false } } });
   });
   await page.goto('http://codedeck.test/');
-  await page.locator('.pipeline-item').getByText(/Action needed.*100% complete.*10m 0s/).waitFor();
-  await page.locator('.task-view-header').getByText(/Slow run.*20m 0s active vs 10m 0s median/).waitFor();
+  await page
+    .locator('.pipeline-item')
+    .getByText(/Action needed.*100% complete.*10m 0s/)
+    .waitFor();
+  await page
+    .locator('.task-view-header')
+    .getByText(/Slow run.*20m 0s active vs 10m 0s median/)
+    .waitFor();
+  for (const [container, name] of [
+    ['.task-view-header', /Performance.*Revision 3/],
+    ['.pipeline-item', /Revision history/],
+  ]) {
+    const panel = page.locator(container);
+    const button = panel.getByRole('button', { name });
+    await button.click();
+    await panel.getByRole('table', { name: 'Revision history' }).waitFor();
+    await panel.getByText('Hypothesis', { exact: true }).waitFor();
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await panel
+        .locator('.workflow-analysis')
+        .screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + container.slice(1) + '.png' });
+    if (container === '.pipeline-item') {
+      await page.getByRole('dialog', { name: 'Feature delivery revision history' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    } else await button.click();
+  }
   await page.getByRole('button', { name: /Performance.*1 workflow needs attention/ }).click();
   await page.getByText('Action needed', { exact: true }).filter({ visible: true }).first().waitFor();
   await page.getByRole('button', { name: 'Show runs' }).first().click();
@@ -141,6 +190,12 @@ try {
   await page.getByRole('combobox', { name: 'Purpose', exact: true }).selectOption('eval');
   await page.getByText('Revision 3 · Evaluation').waitFor();
   assert.equal(await page.getByRole('region', { name: 'Feature delivery' }).count(), 1);
+  await page.getByRole('button', { name: 'Improvements', exact: true }).click();
+  const queue = page.getByRole('region', { name: 'Continuous improvement' });
+  await queue.getByRole('button', { name: /Feature delivery.*Revision 3/ }).click();
+  await queue.getByText('Target', { exact: true }).waitFor();
+  await queue.getByRole('button', { name: 'Show runs' }).click();
+  await queue.getByText('Deferred checks', { exact: true }).waitFor();
   assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(errors, []);
   console.log('Workflow performance passed in Chrome at 1280 and 390 px');

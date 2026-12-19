@@ -1,4 +1,4 @@
-import { RunPerformanceWarning } from '../pipelines/PerformanceSignals';
+import { RunPerformance, RunPerformanceWarning } from '../pipelines/PerformanceSignals';
 import { createEvalCaseDraft } from '../../utils/evalsApi';
 import { openEvalSettings } from '../../utils/evalNavigation';
 import { useToast } from '../ToastContext';
@@ -321,6 +321,7 @@ export default function TaskView({
           </div>
         </div>
         <PhaseProgress key={run.id} progress={run.progress} line={progress} />
+        <RunPerformance key={run.id} run={run} />
         <RunQualityPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} />
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">

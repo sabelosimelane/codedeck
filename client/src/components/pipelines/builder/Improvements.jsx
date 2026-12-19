@@ -1,3 +1,4 @@
+import { WorkflowRecommendations } from '../PerformanceSignals';
 import { validateBenchmark } from '../../../utils/benchmarkResponse';
 import React, { useEffect, useRef, useState } from 'react';
 import { Activity, Clock3, ListChecks, ScanSearch, RefreshCw } from 'lucide-react';
@@ -597,6 +598,7 @@ function WorkflowImprovements({ workflows, projects = [], onChanged, switcher })
             <input type="date" min={from} value={to} onChange={(e) => setTo(e.target.value)} />
           </label>
         </div>
+        <WorkflowRecommendations workflow={workflow} revision={revision} />
         {error && <p role="alert">{error}</p>}
         {data?.filterKey !== filterKey ? (
           <p role="status">Loading review data…</p>

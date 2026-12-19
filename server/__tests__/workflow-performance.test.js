@@ -233,3 +233,126 @@ it('keeps a single stalled observation from dominating the median or triggering 
     ]).level,
   ).toBe('stable');
 });
+
+const change = (prior, current) =>
+  scorePerformance([...current.map((r) => ({ ...r, revision: 4 })), ...prior], [])[0].card.kaizen;
+
+it('links only preceding observed revisions in the same workflow and purpose, even out of order', () => {
+  const groups = scorePerformance(
+    [
+      row(5, { revision: 6 }),
+      row(2, { revision: 2 }),
+      row(4, { revision: 4, purpose: 'eval' }),
+      row(1),
+      row(3, { revision: 3, workflowId: randomUUID() }),
+    ],
+    [{ ...workflow, revision: 5 }],
+  );
+  expect(groups.map((g) => g.card.kaizen.previousRevision)).toEqual([2, 2, 1, null, null, null]);
+  expect(score([]).kaizen).toMatchObject({ previousRevision: null, verdict: 'baseline' });
+  for (const { card } of groups) {
+    for (const field of ['bottleneck', 'hypothesis', 'target', 'assessment']) {
+      expect(card.kaizen[field]).toMatch(/\S/);
+    }
+  }
+});
+
+it('proposes a measurable stop experiment even when the only prior outcomes were cancellations', () => {
+  const stops = samples(2, open('stopped', 'user'));
+  const advice = change(stops, [...stops, row(3, open('running'))]);
+  expect(advice).toMatchObject({
+    verdict: 'learning',
+    previousRevision: 1,
+    bottleneck: /user stop/i,
+    target: /5/,
+  });
+  expect(advice.hypothesis).toMatch(/launch/i);
+});
+
+it('counts escapes and loop rounds outside recent outcomes and blocks a speed win with escapes', () => {
+  const history = [
+    row(-1, { quality: 'risk', issue: 'Confirmed escaped defect', loops: 3 }),
+    ...samples(10, { loops: 2, activeMs: 420000 }),
+  ];
+  expect(change(samples(5), history)).toMatchObject({
+    escapes: 1,
+    loopRounds: 23,
+    verdict: 'mixed',
+    bottleneck: /escape/i,
+  });
+});
+
+it('uses five settled outcomes per side and ten percentage points, excluding manual stops', () => {
+  const failed = row(10, open('error'));
+  expect(change(samples(4), samples(5)).verdict).toBe('learning');
+  expect(change(samples(5), samples(4)).verdict).toBe('learning');
+  expect(change([...samples(9), failed], samples(5)).verdict).toBe('improved');
+  expect(change(samples(5), [...samples(9), failed]).verdict).toBe('regressed');
+  expect(change(samples(5), [...samples(5), row(9, open('stopped', 'user'))]).verdict).toBe('steady');
+});
+
+it('requires five timed completions per side and a 20 percent change for speed comparisons', () => {
+  for (const [activeMs, expected] of [
+    [480000, 'improved'],
+    [480001, 'steady'],
+    [719999, 'steady'],
+    [720000, 'regressed'],
+  ]) {
+    expect(change(samples(5), samples(5, { activeMs })).verdict).toBe(expected);
+  }
+  const sparse = [...samples(4), row(5, { activeMs: null, waitMs: null })];
+  expect(change(sparse, samples(5, { activeMs: 200000 })).verdict).toBe('steady');
+  expect(change(samples(5, { activeMs: 200000 }), sparse).verdict).toBe('steady');
+  expect(change(samples(5, { activeMs: 0 }), samples(5)).verdict).toBe('steady');
+});
+
+it('exposes a speed and verification tradeoff and withholds wins on incomplete evidence', () => {
+  const fast = samples(5, { activeMs: 420000 });
+  fast[0].quality = 'risk';
+  expect(change(samples(5), fast).verdict).toBe('mixed');
+  fast[0].quality = 'unknown';
+  expect(change(samples(5, { quality: 'unknown' }), fast).verdict).toBe('mixed');
+  expect(change(samples(5), samples(5, { quality: 'unknown' })).verdict).toBe('regressed');
+});
+
+it('checks the previous stop target over the latest updated runs independently of the verdict', () => {
+  const stops = samples(2, open('stopped', 'user'));
+  expect(score(stops).kaizen.followUp).toMatch(/No prior target/);
+  expect(change(stops, samples(4)).followUp).toMatch(/Pending.*4\/5/);
+  expect(change(stops, [...samples(4), row(8, open('running'))]).followUp).toMatch(/Pending/);
+  const gain = change(stops, [...stops, ...samples(5).map((r, i) => ({ ...r, updatedAt: stamp(i + 3) }))]);
+  expect(gain.verdict).toBe('learning');
+  expect(gain.followUp).toMatch(/Target met.*0 user stops.*adoption unconfirmed/i);
+  expect(change(stops, [...stops, ...samples(3)]).followUp).toMatch(/Target missed.*2 user stops/);
+});
+
+it('measures the selected quality target against the correct evidence window', () => {
+  const escape = row(20, { quality: 'risk', issue: 'Confirmed escaped defect' });
+  const risk = row(21, { quality: 'risk', issue: 'Deferred checks' });
+  const failure = row(22, open('error'));
+  expect(change([escape], samples(5)).followUp).toMatch(/Target met.*0 escapes/);
+  expect(change([escape], [...samples(5), escape]).followUp).toMatch(/Target missed.*1 escape/);
+  expect(change([risk], samples(9)).followUp).toMatch(/Pending.*9\/10/);
+  expect(change([risk], [...samples(9), risk]).followUp).toMatch(/Target missed/);
+  expect(change([failure], [...samples(8), failure, row(23, open('error'))]).followUp).toMatch(
+    /Target met.*8\/10/,
+  );
+  expect(change(samples(5, { quality: 'unknown' }), samples(5)).followUp).toMatch(/Target met.*5\/5/);
+  expect(
+    change([row(1, open('interrupted'))], [...samples(4), row(8, open('interrupted'))]).followUp,
+  ).toMatch(/Target missed/);
+});
+
+it('checks clock coverage, owner wait and relative execution against verification guardrails', () => {
+  expect(change(samples(1), samples(5)).followUp).toMatch(/Target met.*5\/5/);
+  expect(change(samples(1), samples(5, { quality: 'unknown' })).followUp).toMatch(/Target missed/);
+  const waiting = samples(5, { waitMs: 700000 });
+  expect(change(waiting, samples(5, { waitMs: 600000 })).followUp).toMatch(/Target met.*wait/);
+  expect(change(waiting, waiting).followUp).toMatch(/Target missed/);
+  expect(change(samples(5), samples(5, { activeMs: 480000 })).followUp).toMatch(/Target met/);
+  expect(change(samples(5), samples(5, { activeMs: 480001 })).followUp).toMatch(/Target missed/);
+  expect(change(samples(5), samples(5, { activeMs: 480000, quality: 'unknown' })).followUp).toMatch(
+    /Target missed/,
+  );
+  expect(change(samples(5, { activeMs: 0 }), samples(5)).followUp).toMatch(/Pending/);
+});

@@ -11,7 +11,7 @@ const localTime = (iso) => new Date(iso).toLocaleString();
 
 // Each expanded table owns its page. Poll after the last read settles so a slow
 // response can neither overlap the next poll nor overwrite a different page.
-function Results({ load, label, children }) {
+export function Results({ load, label, children }) {
   const [page, setPage] = useState(0);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState(null);
@@ -85,7 +85,7 @@ function Results({ load, label, children }) {
   );
 }
 
-function RunTable({ runs }) {
+export function RunTable({ runs }) {
   return (
     <div className="imp-table">
       <table aria-label="Run evidence">
@@ -157,6 +157,13 @@ function Card({ card }) {
         <strong>{card.reason}</strong>
         <p>{card.action}</p>
       </div>
+      <details className="perf-policy">
+        <summary>Revision comparison · {card.kaizen.verdict}</summary>
+        <p>{card.kaizen.assessment}</p>
+        <p>{card.kaizen.followUp}</p>
+        <p>{card.kaizen.hypothesis}</p>
+        <p>{card.kaizen.target}</p>
+      </details>
       <dl className="perf-metrics">
         <div>
           <dt>Completed</dt>

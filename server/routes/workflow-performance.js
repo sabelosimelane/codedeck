@@ -33,13 +33,21 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
       const query = queryFor(req, {
         filters: [
           ...identity,
+          filter('runId', isUuid, 'Use a run UUID'),
           filter('level', (v) => levels.includes(v), 'Choose action, watch, learning or stable'),
         ],
         sortFields: ['level', 'name'],
         defaultSort: 'level,asc',
       });
       const { asOf, groups } = current();
-      const cards = groups.map((g) => g.card).filter((card) => matches(card, query.filters));
+      const { runId, ...filters } = query.filters;
+      const cards = groups
+        .filter(
+          (group) =>
+            matches(group.card, filters) &&
+            (runId === undefined || group.runs.some((row) => row.id === runId)),
+        )
+        .map((group) => group.card);
       const rows = cards.map((card) => ({
         ...card,
         priority: levels.indexOf(card.level),

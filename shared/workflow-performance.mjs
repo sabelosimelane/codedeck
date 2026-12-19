@@ -59,6 +59,22 @@ export function validatePerformanceCard(card) {
   check(['action', 'watch', 'learning', 'stable'].includes(card.level), 'level');
   check(text(card.reason), 'reason');
   check(text(card.action), 'action');
+  const k = card.kaizen;
+  check(object(k), 'kaizen');
+  check(
+    k.previousRevision === null ||
+      (count(k.previousRevision) && k.previousRevision > 0 && k.previousRevision < card.revision),
+    'kaizen.previousRevision',
+  );
+  check(count(k.escapes) && k.escapes <= card.total, 'kaizen.escapes');
+  check(count(k.loopRounds) && k.loopRounds >= card.looped, 'kaizen.loopRounds');
+  for (const key of ['bottleneck', 'hypothesis', 'target', 'assessment', 'followUp'])
+    check(text(k[key]), 'kaizen.' + key);
+  check(
+    ['baseline', 'learning', 'improved', 'regressed', 'mixed', 'steady'].includes(k.verdict) &&
+      (k.verdict === 'baseline') === (k.previousRevision === null),
+    'kaizen.verdict',
+  );
   return card;
 }
 

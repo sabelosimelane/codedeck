@@ -1,3 +1,5 @@
+import { addKaizen } from './workflow-kaizen.js';
+
 // Policy for one pinned workflow revision and purpose. Loops can catch defects,
 // so their frequency is diagnostic only and never lowers a rating.
 const WINDOW = 10;
@@ -223,5 +225,7 @@ export function scorePerformance(rows, workflows) {
   }
   for (const w of workflows) group(w.id, w.revision, 'work', w.name);
   for (const r of rows) group(r.workflowId, r.revision, r.purpose, r.name).rows.push(r);
-  return Array.from(groups.values(), summarize);
+  const scores = Array.from(groups.values(), summarize);
+  addKaizen(scores, MIN_SAMPLE, urgentLabels.escapedDefect);
+  return scores;
 }

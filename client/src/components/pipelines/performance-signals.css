@@ -33,3 +33,94 @@
 .performance-warning {
   font-size: 12px;
 }
+.revision-panel {
+  min-width: 0;
+  max-width: 100%;
+  text-align: left;
+}
+.revision-panel button.revision-toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 5px 12px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-sidebar);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.revision-panel button.revision-toggle:hover,
+.revision-panel button.revision-toggle[aria-expanded='true'] {
+  border-color: var(--accent);
+}
+.revision-toggle strong {
+  color: var(--text-primary);
+}
+.revision-toggle span:last-child {
+  color: var(--accent);
+  margin-left: auto;
+}
+.task-view-header .workflow-analysis {
+  max-height: 42vh;
+  overflow: auto;
+}
+.pipeline-item-text .revision-panel button.revision-toggle {
+  padding: 3px 0;
+  border: none;
+  color: var(--accent);
+  font-size: 11px;
+}
+.pipeline-item-text:has(.revision-panel) {
+  flex: 1 1 0;
+}
+.workflow-recommendations {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  padding-block: 14px;
+  border-block: 1px solid var(--border);
+}
+.workflow-recommendations button.revision-toggle {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 13px;
+}
+.workflow-recommendations > button {
+  justify-self: start;
+}
+.revision-dialog {
+  width: min(1160px, 94vw);
+  max-height: 86vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: clamp(12px, 2vw, 24px);
+  margin: auto;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+}
+.revision-dialog::backdrop {
+  background: rgb(0 0 0 / 60%);
+}
+.revision-dialog header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+.revision-dialog header button {
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  padding: 6px 10px;
+  cursor: pointer;
+}

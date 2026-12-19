@@ -1,0 +1,138 @@
+.workflow-analysis {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  width: 100%;
+  max-width: 100%;
+  gap: 10px;
+  padding-block: 10px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-primary);
+  line-height: 1.5;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.workflow-analysis .wa-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  align-items: baseline;
+}
+.workflow-analysis .wa-heading span {
+  flex: 1 1 18rem;
+}
+.workflow-analysis [data-verdict='improved'] {
+  color: var(--accent);
+}
+.workflow-analysis [data-verdict='regressed'] {
+  color: var(--danger);
+}
+.workflow-analysis [data-verdict='mixed'] {
+  color: var(--warning);
+}
+.workflow-analysis dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  margin: 0;
+  gap: 12px;
+}
+.workflow-analysis dl > div {
+  border-left: 2px solid var(--border);
+  padding-left: 10px;
+}
+.workflow-analysis dl > div:last-child {
+  border-color: var(--accent);
+}
+.workflow-analysis dt {
+  color: var(--text-secondary);
+  font-weight: 600;
+  font-size: 12px;
+}
+.workflow-analysis dd {
+  margin: 2px 0 0;
+}
+.workflow-analysis .wa-history {
+  overflow: auto;
+  max-height: 240px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.workflow-analysis .wa-history table {
+  border-spacing: 0;
+  width: 100%;
+  text-align: right;
+  font-size: 12px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.workflow-analysis .wa-history :is(th, td) {
+  padding: 6px 10px;
+}
+.workflow-analysis .wa-history th {
+  position: sticky;
+  background: var(--bg-base);
+}
+.workflow-analysis .wa-history thead th {
+  top: 0;
+  z-index: 1;
+  color: var(--text-secondary);
+}
+.workflow-analysis .wa-history th:first-child {
+  left: 0;
+  text-align: left;
+}
+.workflow-analysis .wa-history thead th:first-child {
+  z-index: 2;
+}
+.workflow-analysis .wa-history [data-selected='true'] :is(th, td) {
+  background: var(--bg-active);
+}
+.workflow-analysis .wa-history button {
+  font: inherit;
+  background: none;
+  border: 0;
+  color: var(--accent);
+  cursor: pointer;
+  padding: 2px 0;
+}
+.workflow-analysis .wa-history button:is(:hover, [aria-pressed='true']) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.workflow-analysis .wa-history small {
+  display: block;
+}
+.workflow-analysis .wa-caption {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.workflow-analysis .wa-evidence {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.workflow-analysis .wa-evidence button {
+  justify-self: start;
+  cursor: pointer;
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 5px 10px;
+  font: inherit;
+  color: var(--text-primary);
+}
+.workflow-analysis .wa-evidence button:hover:not(:disabled) {
+  border-color: var(--accent);
+}
+.workflow-analysis .wa-evidence button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.workflow-analysis .wa-evidence :is(td small, .perf-issue) {
+  display: block;
+}
+.workflow-analysis .wa-evidence [role='alert'] {
+  color: var(--danger);
+}
