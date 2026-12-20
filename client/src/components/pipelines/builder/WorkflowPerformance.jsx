@@ -29,7 +29,7 @@ export function Results({ load, label, children }) {
       } catch (failure) {
         if (!signal.aborted) setError(failureMessage(failure));
       } finally {
-        if (!signal.aborted) timer = setTimeout(read, 30000);
+        if (!signal.aborted) timer = setTimeout(read, 10000);
       }
     }
     read();
@@ -150,6 +150,7 @@ function Card({ card }) {
           <small>
             Revision {revision} · {purpose === 'eval' ? 'Evaluation' : 'Work'}
           </small>
+          <small>{card.currentRevision ? 'Current' : 'Historical'}</small>
         </div>
         <strong className="perf-level">{levels[card.level]}</strong>
       </header>
@@ -157,6 +158,19 @@ function Card({ card }) {
         <strong>{card.reason}</strong>
         <p>{card.action}</p>
       </div>
+      {card.incidents.length > 0 && (
+        <ul className="perf-incidents" aria-label="Run issues">
+          {card.incidents.map(({ runId, step, reason, action, live }) => (
+            <li key={JSON.stringify([runId, step, reason])}>
+              <small>
+                {live ? 'Live' : 'Recorded'} · {step} · Run <code>{runId}</code>
+              </small>
+              <strong>{reason}</strong>
+              <p>{action}</p>
+            </li>
+          ))}
+        </ul>
+      )}
       <details className="perf-policy">
         <summary>Revision comparison · {card.kaizen.verdict}</summary>
         <p>{card.kaizen.assessment}</p>
@@ -215,17 +229,21 @@ function Card({ card }) {
 export default function WorkflowPerformance({ workflows }) {
   const [workflowId, setWorkflowId] = useState('');
   const [purpose, setPurpose] = useState('');
+  const [scope, setScope] = useState('current');
   const [level, setLevel] = useState('');
   const load = useCallback(
-    (options) => performanceCards({ ...options, workflowId, purpose, level }),
-    [workflowId, purpose, level],
+    (options) => performanceCards({ ...options, workflowId, purpose, level, scope }),
+    [workflowId, purpose, level, scope],
   );
   return (
     <div className="imp-page">
       <div className="imp-inner perf-inner">
         <header>
           <h2>Workflow performance</h2>
-          <p>Each revision tracks work and evaluations separately. Refreshes every 30 seconds.</p>
+          <p>Each revision tracks work and evaluations separately. Refreshes every 10 seconds.</p>
+          <p>
+            Current view includes older revisions with live issues. History includes all older revisions.
+          </p>
           <p>
             Completion covers the latest 10 completed runs, errors or non-user stops by update time. Medians
             use the latest 5 timed completions in that window. The prior median uses the preceding 5 timed
@@ -248,8 +266,13 @@ export default function WorkflowPerformance({ workflows }) {
             longer than execution. Each timing window needs 5 measured completions.
           </p>
           <p>
+            Without a usable timing baseline, a run raises a warning after 2 hours of active time.
+            Check a step after 3 consecutive attempts or 2 errors on the same step in the last 5 settled
+            outcomes. Screen stalls and reports of no progress also trigger warnings.
+          </p>
+          <p>
             Errors, non-user stops, interruptions, pending decisions and two user stops in the latest five
-            runs also warrant review. Loops can catch defects and carry no penalty.
+            runs also warrant review. Check repeated attempts for progress before intervening.
           </p>
         </details>
         <div className="imp-filters">
@@ -262,6 +285,14 @@ export default function WorkflowPerformance({ workflows }) {
                   {w.name}
                 </option>
               ))}
+            </select>
+          </label>
+          <label>
+            Revisions
+            <select value={scope} onChange={(e) => setScope(e.target.value)}>
+              <option value="current">Current + live issues</option>
+              <option value="history">History</option>
+              <option value="">All revisions</option>
             </select>
           </label>
           <label>
@@ -284,7 +315,7 @@ export default function WorkflowPerformance({ workflows }) {
             </select>
           </label>
         </div>
-        <Results key={[workflowId, purpose, level].join('/')} load={load} label="workflows">
+        <Results key={[workflowId, purpose, level, scope].join('/')} load={load} label="workflows">
           {(cards) =>
             cards.map((card) => (
               <Card key={[card.workflowId, card.revision, card.purpose].join('/')} card={card} />

@@ -1,3 +1,4 @@
+import { classifyEvidence, mentionsProofGap } from '../../shared/workflow-improvements.mjs';
 import { redactReviewText } from '../cli-naming-client.js';
 import { assessmentPacket } from './assessment-packet.js';
 
@@ -41,10 +42,59 @@ export function qualityExcerpts(quality) {
   if (!quality) return [];
   const records = quality.packet.sources.filter((s) => s.id !== 'request');
   const important = records.filter((s) =>
-    /"kind":"(?:finding|initial_review|reconciliation|closure)"|"outcome":"fail"|"action":"defer"/.test(s.text),
+    /"kind":"(?:finding|initial_review|reconciliation|closure)"|"outcome":"fail"|"action":"defer"/.test(
+      s.text,
+    ),
   );
   const selected = new Set([...important.slice(-8), ...records.slice(-2)]);
   return [...selected].map((s) => ({ id: s.id, text: excerpt(s.text, 800) }));
+}
+
+function missingReview(run, history, candidate) {
+  return run.definition.steps.some(
+    (step, index) =>
+      step.reviewCapability &&
+      !history?.events.some(
+        (e) =>
+          e.kind === 'reconciliation' &&
+          e.body.stepIndex === index &&
+          (run.definition.closureCapability === 'report-v1'
+            ? e.body.attempt === run.steps[index].attempt
+            : e.body.candidateDigest === candidate),
+      ),
+  );
+}
+
+// Replay only proven classification mistakes. Never rewrite the stored outcome.
+export function reconcileUrgency(run, history, urgent, notes) {
+  const issues = new Set(urgent);
+  const closure = history.events.findLast((e) => e.kind === 'closure')?.body;
+  if (
+    issues.has('missedReview') &&
+    run.definition.closureCapability === 'report-v1' &&
+    run.definition.steps.some((step) => step.reviewCapability) &&
+    closure?.route !== 'review' &&
+    !missingReview(run, history)
+  )
+    issues.delete('missedReview');
+
+  if (
+    issues.has('proofGap') &&
+    closure?.stage === 'completion' &&
+    ['verified', 'deferred'].includes(closure.status)
+  ) {
+    let matched = false;
+    for (const [index, step] of run.definition.steps.entries()) {
+      if (!/test|verify|proof|acceptance/i.test(step.name)) continue;
+      const note = notes.lastWritten(run.id, index);
+      if (!note) continue;
+      const text = note.summary + '\n' + note.content;
+      if (classifyEvidence(step.name, text).includes('proofGap')) return [...issues];
+      if (mentionsProofGap(text)) matched = true;
+    }
+    if (matched) issues.delete('proofGap');
+  }
+  return [...issues];
 }
 
 export function learningSignals(run, h, quality, flags, stoppedGap) {
@@ -65,18 +115,9 @@ export function learningSignals(run, h, quality, flags, stoppedGap) {
       if (reports[i].content === reports[i - 1].content && reports[i].summary === reports[i - 1].summary)
         repeated++;
     }
-    if (
-      delivered &&
-      step.reviewCapability &&
-      !quality?.history.events.some(
-        (e) =>
-          e.kind === 'reconciliation' &&
-          e.body.stepIndex === index &&
-          e.body.candidateDigest === quality.packet.candidate,
-      )
-    )
-      urgent.add('missedReview');
   }
+  if (delivered && missingReview(run, quality?.history, quality?.packet.candidate))
+    urgent.add('missedReview');
   if (
     h.answers.some((a) => escaped.test(a.answer)) ||
     h.reviews.some((r) => r.comment !== null && escaped.test(r.comment))

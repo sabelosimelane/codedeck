@@ -34,8 +34,52 @@ async function readActive(cards, signal) {
   return live;
 }
 
+// Seed the first sample with historical incidents already acknowledged. Keep
+// dismissals only while the exact run, step and reason are still present.
+function nextIncidents(previous, cards) {
+  const next = new Map();
+  for (const card of cards) {
+    for (const issue of card.incidents) {
+      const key = JSON.stringify([issue.runId, issue.step, issue.reason]);
+      const dismissed = previous === null ? !issue.live : previous.get(key)?.dismissed === true;
+      next.set(key, { card, issue, dismissed });
+    }
+  }
+  return next;
+}
+
+function IncidentAlerts({ incidents, dismiss }) {
+  if (!incidents) return null;
+  const visible = Array.from(incidents).filter(([, entry]) => !entry.dismissed);
+  if (!visible.length) return null;
+  return (
+    <aside className="performance-alerts" aria-label="Workflow alerts">
+      {visible.map(([key, { card, issue }]) => (
+        <section key={key} role="alert">
+          <strong>
+            {card.name} · Revision {card.revision} · {issue.step}
+          </strong>
+          <div>
+            Run <code title={issue.runId}>{issue.runId.slice(0, 8)}</code> · {issue.reason}
+          </div>
+          <div>{issue.action}</div>
+          <button type="button" aria-label={'Dismiss alert for ' + issue.runId} onClick={() => dismiss(key)}>
+            Dismiss
+          </button>
+        </section>
+      ))}
+    </aside>
+  );
+}
+
 export function PerformanceProvider({ children }) {
   const [state, setState] = useState(null);
+  const [incidents, setIncidents] = useState(null);
+  function dismiss(key) {
+    setIncidents((previous) =>
+      previous.has(key) ? new Map(previous).set(key, { ...previous.get(key), dismissed: true }) : previous,
+    );
+  }
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
@@ -48,8 +92,15 @@ export function PerformanceProvider({ children }) {
         });
         if (signal.aborted) return;
         const count = new Set(
-          cards.filter((c) => ['action', 'watch'].includes(c.level)).map((c) => c.workflowId),
+          cards
+            .filter(
+              (c) =>
+                (c.currentRevision && ['action', 'watch'].includes(c.level)) ||
+                c.incidents.some((i) => i.live),
+            )
+            .map((c) => c.workflowId),
         ).size;
+        setIncidents((previous) => nextIncidents(previous, cards));
         let live;
         try {
           live = await readActive(cards, signal);
@@ -60,7 +111,7 @@ export function PerformanceProvider({ children }) {
       } catch {
         if (!signal.aborted) setState({ error: true });
       } finally {
-        if (!signal.aborted) timer = setTimeout(refresh, 30000);
+        if (!signal.aborted) timer = setTimeout(refresh, 10000);
       }
     }
     refresh();
@@ -69,7 +120,12 @@ export function PerformanceProvider({ children }) {
       clearTimeout(timer);
     };
   }, []);
-  return <Signals.Provider value={state}>{children}</Signals.Provider>;
+  return (
+    <Signals.Provider value={state}>
+      {children}
+      {!state?.error && <IncidentAlerts incidents={incidents} dismiss={dismiss} />}
+    </Signals.Provider>
+  );
 }
 
 export function PerformanceButton({ compact, onClick }) {
@@ -90,7 +146,7 @@ export function PerformanceButton({ compact, onClick }) {
       className="performance-link"
       onClick={onClick}
       aria-label={label}
-      title={label + ' · Work runs across all revisions'}
+      title={label + ' · Current work revisions and live incidents across revisions'}
     >
       <Gauge size={16} aria-hidden="true" />
       {!compact && 'Performance'}
@@ -123,6 +179,13 @@ export function RunPerformanceWarning({ run }) {
   if (!state || run.status !== 'running') return null;
   if (!state.live) return <span className="pipeline-run-muted">Timing check unavailable</span>;
   const warning = state.live.get(run.id);
+  if (warning?.row.issue && warning.row.issue !== 'Execution reached twice the recent median') {
+    return (
+      <span role="status" className="performance-warning">
+        {warning.row.issue}
+      </span>
+    );
+  }
   return warning?.row.issue ? (
     <span role="status" className="performance-warning" title={warning.row.issue}>
       Slow run · {duration(warning.row.activeMs)} active vs {duration(warning.card.medianActiveMs)} median

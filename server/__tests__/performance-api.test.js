@@ -230,9 +230,11 @@ describe('workflow performance', () => {
       agentStore: ctx.agentStore,
       generate: vi.fn(),
     });
-    Object.assign(performanceMonitor, createPerformanceMonitor({ ...deps, links }));
+    const health = vi.fn(() => ({ stalled: false, noProgress: false }));
+    Object.assign(performanceMonitor, createPerformanceMonitor({ ...deps, links, health }));
     return {
       ...ctx,
+      health,
       performanceMonitor,
       improvements,
       advance: (ms) => {
@@ -270,6 +272,29 @@ describe('workflow performance', () => {
     expect(
       (await request(app).get(path).query({ runId: id, purpose: 'eval' }).expect(200)).body.data,
     ).toEqual([]);
+    for (const scope of ['', 'null', '<script>', '1 OR 1=1', 'x'.repeat(500)]) {
+      const bad = await request(app).get(path).query({ scope }).expect(400);
+      expect(bad.body).toMatchObject({ traceId: expect.any(String), errors: [{ field: 'scope' }] });
+    }
+    const current = await request(app).get(path).query({ scope: 'current' }).expect(200);
+    expect(current.body).toMatchObject({
+      page: { totalElements: 1 },
+      data: [{ currentRevision: true, incidents: [] }],
+    });
+    expect((await request(app).get(path).query({ scope: 'history' }).expect(200)).body.data).toEqual([]);
+    for (const key of ['stalled', 'noProgress']) {
+      ctx.health.mockReturnValueOnce({ stalled: false, noProgress: false, [key]: null });
+      expect(() => monitor.refresh()).toThrow(key);
+      await request(app).get(path).expect(503);
+    }
+    ctx.health.mockReturnValueOnce({ stalled: true, noProgress: false });
+    monitor.refresh();
+    const alert = await request(app).get(path).query({ scope: 'current' }).expect(200);
+    expect(alert.body.data[0].incidents).toMatchObject([
+      { runId: id, step: expect.any(String), reason: expect.stringContaining('screen'), live: true },
+    ]);
+    monitor.refresh();
+    expect(monitor.read().groups[0].card.incidents).toEqual([]);
     const initial = monitor.read();
     expect(initial.groups[0].runs[0]).toMatchObject({ id, activeMs: 5000, quality: 'open', window: 'other' });
     runStore.update(id, { status: 'stopped', stopReason: 'user', finishedAt: now() });
@@ -392,7 +417,10 @@ describe('workflow performance', () => {
       page: { currentPage: 0, size: 20, totalElements: 1, totalPages: 1, hasNextPage: false },
     });
     expect(second.body).toEqual(first.body);
-    expect((await request(app).get(path).expect(200)).body.data.map(c => c.level)).toEqual(['action', 'deferred']);
+    expect((await request(app).get(path).expect(200)).body.data.map((c) => c.level)).toEqual([
+      'action',
+      'deferred',
+    ]);
   });
 
   it('collects filter errors, protects the query boundary and returns traced problem details', async () => {
@@ -432,7 +460,9 @@ describe('workflow performance', () => {
       expect(missing.body.errors.map((e) => e.field).sort()).toEqual(['purpose', 'revision', 'workflowId']);
       for (const level of ['purple', '', 'deferred<script>', ['deferred', 'action']]) {
         const invalid = await request(app).get(path).query({ level }).expect(400);
-        expect(invalid.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'level' })]));
+        expect(invalid.body.errors).toEqual(
+          expect.arrayContaining([expect.objectContaining({ field: 'level' })]),
+        );
         expect(invalid.body.traceId).toBe(invalid.headers['x-trace-id']);
       }
       await request(app)

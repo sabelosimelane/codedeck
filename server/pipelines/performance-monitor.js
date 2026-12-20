@@ -1,3 +1,5 @@
+import { createNoteStore } from './note-store.js';
+import { reconcileUrgency } from './learning-signals.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { validateStoredOutcome } from '../../shared/workflow-improvements.mjs';
 import { validatePerformanceCard, validatePerformanceRun } from '../../shared/workflow-performance.mjs';
@@ -21,6 +23,15 @@ export function versionKey(row) {
   return [row.updated, row.event, row.snapshot, row.outcome].join('/');
 }
 
+// Input boundaries have already passed createRunClock validation.
+export function consecutiveAttempts(events, step) {
+  const attempts = new Set();
+  for (let i = events.length - 1; i >= 0 && events[i].step === step; i--) {
+    if (events[i].attempt > 0) attempts.add(events[i].attempt);
+  }
+  return attempts.size;
+}
+
 // Keep only derived measurements. Updated runs, new immutable journal entries and
 // replaced learning snapshots invalidate cached measurements independently.
 export function createPerformanceMonitor({
@@ -28,18 +39,21 @@ export function createPerformanceMonitor({
   runs,
   workflows,
   links,
+  health,
   now = () => new Date().toISOString(),
 }) {
   requireField(typeof db?.prepare === 'function' && typeof db.transaction === 'function', 'db');
   requireField(typeof runs?.get === 'function' && typeof runs.quality?.readRunHistory === 'function', 'runs');
   requireField(typeof workflows?.list === 'function', 'workflows');
   requireField(typeof links?.active === 'function', 'links');
+  requireField(typeof health === 'function', 'health');
   requireField(typeof now === 'function', 'now');
   const clock = createRunClock(db);
   const versions = db.prepare(`SELECT r.id, r.updated_at AS updated, o.rowid AS outcome,
     (SELECT max(seq) FROM quality_events WHERE run_id=r.id) AS event,
     (SELECT max(ordinal) FROM quality_snapshots WHERE run_id=r.id) AS snapshot
     FROM pipeline_runs r LEFT JOIN improvement_outcomes o ON o.id=r.id AND o.at=r.updated_at`);
+  const notes = createNoteStore(db);
   const outcome = db.prepare('SELECT value FROM improvement_outcomes WHERE rowid=?').pluck();
   let cache = new Map();
   let snapshot = null;
@@ -62,9 +76,22 @@ export function createPerformanceMonitor({
         if (stored.learning) urgent.push(...stored.learning.urgent);
         if (stored.flags.includes('proofGap')) urgent.push('proofGap');
       }
-      quality = completionEvidence(run, runs.quality.readRunHistory(id), urgent);
+      const history = runs.quality.readRunHistory(id);
+      quality = completionEvidence(run, history, reconcileUrgency(run, history, urgent, notes));
+    }
+    const events = clock(id);
+    const signals = {};
+    if (status === 'running') {
+      const observed = health(id);
+      for (const key of ['stalled', 'noProgress']) {
+        requireField(typeof observed?.[key] === 'boolean', key + ' for ' + id);
+        signals[key] = observed[key];
+      }
     }
     return {
+      stepName: definition.steps[run.currentStepIndex].name,
+      consecutiveAttempts: consecutiveAttempts(events, run.currentStepIndex),
+      ...signals,
       workflowId,
       name: definition.workflowName,
       revision: definition.workflowRevision,
@@ -75,7 +102,7 @@ export function createPerformanceMonitor({
       updatedAt,
       loops: steps.reduce((n, s) => n + s.roundsCompleted, 0),
       ...quality,
-      ...measuredTime(clock(id), asOf),
+      ...measuredTime(events, asOf),
     };
   }
 
@@ -119,11 +146,11 @@ export function startPerformanceMonitor(refresh, warn) {
     try {
       refresh();
     } catch {
-      warn('Workflow performance unavailable. Collection failed and will retry in 30 seconds.');
+      warn('Workflow performance unavailable. Collection failed and will retry in 10 seconds.');
     }
   }
   tick();
-  const timer = setInterval(tick, 30000);
+  const timer = setInterval(tick, 10000);
   timer.unref();
   return () => clearInterval(timer);
 }

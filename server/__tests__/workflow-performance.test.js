@@ -10,6 +10,7 @@ const row = (i, extra = {}) => ({
   id: randomUUID(),
   workflowId,
   name: 'Build',
+  stepName: 'Develop',
   revision: 1,
   purpose: 'work',
   updatedAt: stamp(i),
@@ -92,11 +93,17 @@ it('distinguishes accepted deferrals in the current window without counting them
   const deferred = row(3, { quality: 'risk', issue: 'Deferred checks' });
   const card = score([deferred, row(4, open('running')), ...samples(2, open('stopped', 'user'))]);
   expect(card).toMatchObject({
-    level: 'deferred', risks: 1, completed: 1, verified: 0, reason: expect.stringMatching(/deferred/i),
+    level: 'deferred',
+    risks: 1,
+    completed: 1,
+    verified: 0,
+    reason: expect.stringMatching(/deferred/i),
   });
   expect(validatePerformanceCard(card)).toBe(card);
   const other = row(0, { quality: 'risk', issue: 'Missing review' });
-  const newer = Array.from({ length: 10 }, (_, i) => row(i + 1, { quality: 'risk', issue: 'Deferred checks' }));
+  const newer = Array.from({ length: 10 }, (_, i) =>
+    row(i + 1, { quality: 'risk', issue: 'Deferred checks' }),
+  );
   expect(score([other, ...newer]).level).toBe('deferred');
   expect(score([deferred, row(5)]).level).toBe('deferred');
   expect(score([deferred, other]).level).toBe('action');
@@ -104,14 +111,16 @@ it('distinguishes accepted deferrals in the current window without counting them
   for (const status of ['error', 'interrupted', 'needs_input'])
     expect(score([deferred, row(5, open(status))]).level).toBe('action');
   expect(score([deferred, ...samples(2), ...samples(2, open('error'))])).toMatchObject({
-    level: 'action', reason: expect.stringContaining('80%'),
+    level: 'action',
+    reason: expect.stringContaining('80%'),
   });
 });
 
 it('keeps independent risks visible even on a deferred closure', () => {
   const run = { steps: [], definition: { closureCapability: 'delivery-v1' } };
   const closure = {
-    kind: 'closure', snapshotId: 'latest',
+    kind: 'closure',
+    snapshotId: 'latest',
     body: { status: 'deferred', stage: 'completion', deferrals: ['paired'] },
   };
   const level = (event, urgent = []) => {
@@ -202,6 +211,7 @@ it('rejects missing monitor dependencies and invalid cache identities', async ()
     runs: { get() {}, quality: { readRunHistory() {} } },
     workflows: { list() {} },
     links: { active() {} },
+    health: () => ({ stalled: false, noProgress: false }),
     now: () => stamp(1),
   };
   for (const key of Object.keys(deps))
@@ -211,7 +221,7 @@ it('rejects missing monitor dependencies and invalid cache identities', async ()
   expect(versionKey({ ...entry, event: null, snapshot: null, outcome: null })).toBeTruthy();
 });
 
-it('runs at startup and every 30 seconds, isolates failures and stops cleanly', async () => {
+it('runs at startup and every 10 seconds, isolates failures and stops cleanly', async () => {
   const { vi } = await import('vitest');
   const { startPerformanceMonitor } = await import('../pipelines/performance-monitor.js');
   vi.useFakeTimers();
@@ -225,10 +235,10 @@ it('runs at startup and every 30 seconds, isolates failures and stops cleanly', 
     const stop = startPerformanceMonitor(refresh, warn);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(warn.mock.calls)).not.toContain('private');
-    vi.advanceTimersByTime(30000);
+    vi.advanceTimersByTime(10000);
     expect(refresh).toHaveBeenCalledTimes(2);
     stop();
-    vi.advanceTimersByTime(30000);
+    vi.advanceTimersByTime(10000);
     expect(refresh).toHaveBeenCalledTimes(2);
   } finally {
     vi.useRealTimers();
@@ -392,4 +402,83 @@ it('checks clock coverage, owner wait and relative execution against verificatio
     /Target missed/,
   );
   expect(change(samples(5, { activeMs: 0 }), samples(5)).followUp).toMatch(/Pending/);
+});
+
+it('surfaces actionable live incidents even with no baseline and keeps history distinct', () => {
+  const base = row(3, { ...open('running'), stepName: 'Verify', revision: 2 });
+  for (const [details, reason] of [
+    [{ activeMs: 7200000 }, /2 hours/],
+    [{ stalled: true }, /screen/],
+    [{ noProgress: true }, /progress/],
+    [{ consecutiveAttempts: 3 }, /attempts/],
+  ]) {
+    const c = scorePerformance([{ ...base, ...details }], [workflow]).find((g) => g.card.revision === 2).card;
+    expect(c).toMatchObject({
+      currentRevision: false,
+      level: 'watch',
+      incidents: [
+        {
+          runId: base.id,
+          step: 'Verify',
+          reason: expect.stringMatching(reason),
+          action: expect.any(String),
+          live: true,
+        },
+      ],
+    });
+    expect(validatePerformanceCard(c)).toBe(c);
+  }
+  expect(
+    score([{ ...base, revision: 1, activeMs: 7199999, consecutiveAttempts: 2, loops: 12 }]),
+  ).toMatchObject({ currentRevision: true, level: 'learning', incidents: [] });
+});
+
+it('keeps multi-cause incidents, repeated failures and confirmed no-progress stops explicit', () => {
+  const failures = samples(2, { ...open('error'), stepName: 'Develop' });
+  const card = score([
+    ...failures,
+    row(4, { ...open('stopped', 'no_progress'), stepName: 'Verify' }),
+    row(5, { ...open('needs_input'), stepName: 'Test' }),
+    row(6, { quality: 'risk', issue: 'Deferred checks' }),
+  ]);
+  expect(card.incidents).toHaveLength(4);
+  // A repeat must not create a second notification for the original error.
+  expect(card.incidents.find((i) => i.runId === failures[0].id).reason).toBe('Step failed');
+  expect(card.incidents.find((i) => i.runId === failures[1].id).reason).toContain('Repeated');
+  expect(card.incidents.map((i) => i.reason).join(' ')).toMatch(/repeated/i);
+  expect(card.incidents.find((i) => i.step === 'Verify').reason).toMatch(/progress/);
+  expect(card.incidents.find((i) => i.step === 'Test').live).toBe(true);
+});
+const incident = { runId: randomUUID(), step: 'Test', reason: 'Failed', action: 'Investigate', live: false };
+it.each(['step', 'reason', 'action', 'runId', 'live'])('rejects invalid incident %s', (key) => {
+  expect(() => validatePerformanceCard({ ...score([]), incidents: [{ ...incident, [key]: null }] })).toThrow(
+    key,
+  );
+});
+it.each(['currentRevision', 'incidents'])('rejects invalid card %s', (key) => {
+  expect(() => validatePerformanceCard({ ...score([]), [key]: null })).toThrow(key);
+});
+
+it('counts distinct consecutive attempts and stops at a different step', async () => {
+  const { consecutiveAttempts } = await import('../pipelines/performance-monitor.js');
+  const events = [1, 2, 3, 3].map((attempt) => ({ step: 0, attempt }));
+  expect(consecutiveAttempts(events, 0)).toBe(3);
+  expect(consecutiveAttempts([...events, { step: 1, attempt: 1 }, ...events.slice(2)], 0)).toBe(1);
+});
+
+it('ties cancellation and timing warnings to the latest contributing observation', () => {
+  const stop = row(10, open('stopped', 'user'));
+  const older = row(9, open('stopped', 'user'));
+  expect(score([stop, older]).incidents).toMatchObject([
+    { runId: stop.id, reason: expect.stringMatching(/user stops/) },
+  ]);
+  const slow = samples(5, { waitMs: 670000 });
+  expect(score(slow).incidents).toMatchObject([
+    { runId: slow[4].id, reason: expect.stringMatching(/owner wait/) },
+  ]);
+  const previous = samples(5, { activeMs: 300000 });
+  expect(
+    score([...previous, ...samples(5).map((r, i) => ({ ...r, updatedAt: stamp(i + 10) }))]).incidents[0]
+      .reason,
+  ).toContain('50%');
 });

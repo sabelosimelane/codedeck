@@ -139,7 +139,75 @@ function guidance(m, slow, repeatedStops, onlyDeferredRisks) {
   );
 }
 
-function summarize({ workflowId, revision, purpose, name, rows }) {
+function incidentsFor(rows, runs, metrics) {
+  const incidents = [];
+  // Each failure uses its own preceding four outcomes. A later failure cannot
+  // relabel an earlier incident and cause a duplicate alert.
+  const settled = rows.filter((_, i) => runs[i].window !== 'other');
+  for (const [index, run] of runs.entries()) {
+    const row = rows[index];
+    const step = row.stepName;
+    const live = ['running', 'needs_input', 'awaiting_approval', 'limit_paused'].includes(run.status);
+    const report = (reason, action) => {
+      incidents.push({ runId: run.id, step, reason, action, live });
+      if (live && !run.issue) run.issue = reason;
+    };
+    if (run.status === 'running') {
+      if (row.stalled)
+        report(
+          'No screen change past the stall timeout',
+          'Inspect terminal activity and blocked commands before restarting.',
+        );
+      if (row.noProgress)
+        report(
+          'No progress recorded on the last round',
+          'Compare the last two rounds and inspect unresolved checks.',
+        );
+      if (row.consecutiveAttempts >= 3)
+        report(
+          'Three or more consecutive attempts at this step',
+          'Compare retry logs and address the recurring failure before continuing.',
+        );
+      if (run.issue === 'Execution reached twice the recent median')
+        report(run.issue, 'Check recent output and compare the scope with earlier runs.');
+      if ((metrics.timed < MIN_SAMPLE || !metrics.medianActiveMs) && run.activeMs >= 7200000)
+        report(
+          'At least 2 hours active without a timing baseline',
+          'Check the latest step output for progress.',
+        );
+    } else if (live) {
+      report(
+        {
+          needs_input: 'Waiting for input',
+          awaiting_approval: 'Waiting for approval',
+          limit_paused: 'Round limit reached',
+        }[run.status],
+        'Open the run and review the pending decision.',
+      );
+    } else if (run.status === 'interrupted') {
+      report('Run interrupted', 'Check the last step before resuming.');
+    } else if (run.window === 'current') {
+      if (run.status === 'error') {
+        const prior = settled.indexOf(row) + 1;
+        const repeated = settled.slice(prior, prior + 4).some((r) => r.status === 'error' && r.stepName === step);
+        report(
+          repeated ? 'Repeated failures at this step' : 'Step failed',
+          'Check the step error and correct the cause before retrying.',
+        );
+      } else if (run.status === 'stopped') {
+        report(
+          run.stopReason === 'no_progress' ? 'Stopped without progress' : 'Terminal stopped',
+          'Inspect the last attempt before resuming.',
+        );
+      } else if (run.quality === 'risk' && run.issue !== DEFERRED_CHECKS) {
+        report(run.issue, 'Inspect the verification evidence and retest unresolved checks.');
+      }
+    }
+  }
+  return incidents.sort((a, b) => Number(b.live) - Number(a.live));
+}
+
+function summarize({ workflowId, revision, purpose, name, rows, currentRevision }) {
   rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id));
   let settledCount = 0,
     active = 0,
@@ -219,14 +287,36 @@ function summarize({ workflowId, revision, purpose, name, rows }) {
   const repeatedStops = runs.slice(0, 5).filter((r) => r.stopReason === 'user').length >= 2;
   const onlyDeferredRisks =
     metrics.risks > 0 && done.every((r) => r.quality === 'verified' || r.issue === DEFERRED_CHECKS);
-  return { card: { ...metrics, ...guidance(metrics, slow.length > 0, repeatedStops, onlyDeferredRisks) }, runs };
+  const incidents = incidentsFor(rows, runs, metrics);
+  const rating = guidance(metrics, slow.length > 0, repeatedStops, onlyDeferredRisks);
+  // For an aggregate warning, point to the newest contributing observation.
+  if (rating.level === 'watch' && !incidents.length) {
+    const index = runs.findIndex((r) =>
+      repeatedStops ? r.stopReason === 'user' : r.timingWindow === 'current',
+    );
+    const { reason, action } = rating;
+    incidents.push({ runId: runs[index].id, step: rows[index].stepName, reason, action, live: false });
+  }
+  if (incidents[0]?.live && rating.level !== 'action') {
+    const { reason, action } = incidents[0];
+    Object.assign(rating, { level: 'watch', reason, action });
+  }
+  return { card: { ...metrics, currentRevision, incidents, ...rating }, runs };
 }
 
 export function scorePerformance(rows, workflows) {
   const groups = new Map();
   function group(workflowId, revision, purpose, name) {
     const key = [workflowId, revision, purpose].join(':');
-    if (!groups.has(key)) groups.set(key, { workflowId, revision, purpose, name, rows: [] });
+    if (!groups.has(key))
+      groups.set(key, {
+        workflowId,
+        revision,
+        purpose,
+        name,
+        currentRevision: workflows.some((w) => w.id === workflowId && w.revision === revision),
+        rows: [],
+      });
     return groups.get(key);
   }
   for (const w of workflows) group(w.id, w.revision, 'work', w.name);

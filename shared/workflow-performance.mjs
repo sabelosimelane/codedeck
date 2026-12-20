@@ -30,6 +30,14 @@ function check(valid, field) {
 export function validatePerformanceCard(card) {
   check(object(card), 'card');
   check(isUuid(card.workflowId), 'workflowId');
+  check(typeof card.currentRevision === 'boolean', 'currentRevision');
+  check(Array.isArray(card.incidents), 'incidents');
+  for (const item of card.incidents) {
+    check(object(item), 'incidents entry');
+    check(isUuid(item.runId), 'incidents.runId');
+    for (const field of ['step', 'reason', 'action']) check(text(item[field]), 'incidents.' + field);
+    check(typeof item.live === 'boolean', 'incidents.live');
+  }
   check(count(card.revision) && card.revision > 0, 'revision');
   check(['work', 'eval'].includes(card.purpose), 'purpose');
   check(text(card.name) && card.name.length <= 64, 'name');

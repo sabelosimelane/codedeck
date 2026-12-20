@@ -1,10 +1,22 @@
 # Workflow performance
 
-Open **Performance** in the sidebar. Its badge counts distinct workflows with an Action needed or Watch signal on any work revision. Evaluations stay separate in the dashboard. The compact sidebar shows the same count beside the gauge. An exclamation mark means data is unavailable.
+Open **Performance** in the sidebar. Its badge counts distinct workflows with an Action needed or Watch signal on their current work revision. A live issue on an older revision also counts. Evaluations stay separate in the dashboard. The compact sidebar shows the same count beside the gauge. An exclamation mark means data is unavailable.
 
-In **Workflow builder**, the workflow list shows the current revision’s work signal, completion count and rate, and median active time. An older revision can still contribute to the badge. In a running task, **Slow run** compares active time with the recent median for that revision. These signals are advisory and never stop, resume or modify runs.
+In **Workflow builder**, the workflow list shows the current revision’s work signal, completion count and rate, and median active time. Use **History** for older revisions or **All revisions** to compare them. The default **Current** view includes older revisions while they have live issues. In a running task, **Slow run** compares active time with the recent median for that revision. These signals are advisory and never stop, resume or modify runs.
 
-You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Only the strongest applicable recommendation appears at the top. Inspect the other measures before acting.
+You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Each card lists individual incidents under the highest-priority recommendation. Inspect the other measures before acting.
+
+## In-app alerts
+
+Keep CodeDeck open to see alerts for work runs. The server samples every 10 seconds and the browser checks every 10 seconds after the previous request finishes. Allow about 20 seconds plus request time. A short-lived condition that clears between samples may be missed. If collection fails, the sidebar shows **!**.
+
+On opening CodeDeck, live incidents are shown immediately after loading. Earlier recorded incidents remain on their cards. New alerts identify the workflow, revision, step, run ID, reason and suggested action. Use **Dismiss** to silence that incident until it clears or changes. This does not acknowledge the underlying issue for other users. Refreshing the page resets dismissals.
+
+- A running step with an unchanged screen outside the ready prompt uses the configured stall warning timeout. Check terminal output before restarting. A quiet command can still be doing useful work.
+- Three distinct consecutive attempts at one step, a round with no progress reported by the engine, and a stop for lack of progress warrant inspection. Productive loops alone do not trigger alerts.
+- With fewer than five timed completions or no positive median, two hours of active execution triggers a check. With a usable baseline the threshold is twice the median.
+- Two failures at the same step among the five latest settled outcomes indicate repeated failures. For a trend warning, the alert identifies the latest contributing observation. For completion risks, the step is where the run finished. Inspect the underlying review and verification evidence before attributing the issue to that step.
+- Input requests, approvals and round limits are decisions for the owner. A quality warning signals a possible gap. A filename such as `evidence.py:231` in an executed test trace no longer counts as a pending check. Report-only workflows match the review to its attempt since they do not produce a delivery candidate.
 
 ## Round limits and verification progress
 
@@ -16,8 +28,8 @@ Final checks use the rounds left under the overall ceiling. If two consecutive v
 
 ## Continuous improvement for one workflow
 
-- **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 30-second sample.
-- **Workflow builder → Revision history** opens the current definition's analysis. Choose another revision in the table to see its recommendation, results and evidence. History stays separate by workflow ID and purpose. The sidebar counts workflows across revisions, so its count can include an older issue.
+- **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 10-second sample.
+- **Workflow builder → Revision history** opens the current definition's analysis. Choose another revision in the table to see its recommendation, results and evidence. History stays separate by workflow ID and purpose. The sidebar counts each affected workflow once.
 - **Improvements → Workflows → Continuous improvement** lists the latest work revision for each workflow. The workflow and revision filters narrow the list. The date inputs control the existing review reports. Recommendations always use the monitor's evidence windows. Open **Performance → Revision comparison** for evaluation runs.
 
 Each refresh compares a revision with the nearest lower revision that has runs for the same workflow and purpose. It skips unused definitions as baselines. With no earlier sample the verdict is **Baseline**. With fewer than five settled outcomes on either side the verdict is **Learning**. Both completion and verified completion use settled outcomes as their denominator in the history table. The dashboard also shows verification coverage among completions.
@@ -30,16 +42,16 @@ The monitor also checks the earlier revision's specific target independently. Fo
 
 The goal is dependable completion with evidence, within a reasonable amount of execution and owner time. Completion is an operational outcome. Verification means the run reached a recorded final decision against the latest quality snapshot. Neither establishes deployment, customer satisfaction or business value. Evaluation runs describe execution of the evaluation workflow. The evaluation's own rubric determines whether the agent succeeded.
 
-The server computes the scorecards at startup and every 30 seconds, even with no browser open or reviewer model configured. It reads existing records, keeps the current analysis in memory and rebuilds it after restart. The dashboard polls every 30 seconds and timestamps each response. A failed collection makes the report unavailable until a successful refresh. A browser that still has an earlier result labels it as stale on a failed read.
+The server computes the scorecards at startup and every 10 seconds, even with no browser open or reviewer model configured. It reads existing records, keeps the current analysis in memory and rebuilds it after restart. The dashboard polls every 10 seconds and timestamps each response. A failed collection makes the report unavailable until a successful refresh. A browser that still has an earlier result labels it as stale on a failed read.
 
 ## Signals and decision rules
 
-Each group uses a workflow ID, the revision pinned when the run started and its purpose. A renamed or revised workflow cannot inherit a speed baseline from another revision. Old revisions remain visible alongside unused current definitions. Projects, teams and task sizes can vary within a revision, so a signal is a reason to investigate. It does not establish the cause.
+Each group uses a workflow ID, the revision pinned when the run started and its purpose. A renamed or revised workflow cannot inherit a speed baseline from another revision. The All revisions view includes unused current definitions. Projects, teams and task sizes can vary within a revision, so a signal is a reason to investigate. It does not establish the cause.
 
 | Signal | Measurement and proposed intervention |
 | --- | --- |
 | Completion | Count completions among the latest ten completions, errors and non-user stops, ordered by last update with run ID breaking ties. Below 80% after five outcomes triggers action. At the floor, one miss in five still warrants review. |
-| Quality | A single risky completion in that window triggers action. Check accepted limits, deferred or blocked checks, inconsistent or missing required closure, corrupt evidence, urgent learning signals and confirmed escapes. A flag can indicate missing records. Inspect the underlying work before calling it a defect. |
+| Quality | A single risky completion in that window triggers action. Accepted deferrals alone stay flagged and unverified without raising a defect alert. Check accepted limits, deferred or blocked checks, inconsistent or missing required closure, corrupt evidence, urgent learning signals and confirmed escapes. A flag can indicate missing records. Inspect the underlying work before calling it a defect. |
 | Verification coverage | Verified requires a matching final snapshot and a verified completion closure with no risk flag. An ordinary completion without a verification decision is unknown. Unknown evidence precludes a stable rating. |
 | Flow | Report median active time and owner wait for up to five recent timed completions in the outcome window. Compare with the preceding five timed completions from the same group. A rise of at least 50% over a positive prior median warrants review. An active run at twice a positive recent median or a median wait exceeding execution also warrants review. Each timing decision needs five observations in each window used. |
 | Interventions | An interruption, pending decision, error or non-user stop warrants review. Two user stops among the five most recently updated runs prompt a check for abandonment. A user stop stays out of completion arithmetic. Resuming updates the same run once. |
@@ -51,7 +63,7 @@ Each group uses a workflow ID, the revision pinned when the run started and its 
 
 Treat these thresholds as starting hypotheses. Five observations keep one extreme duration from defining the median. Ten outcomes give one miss a weight of ten percentage points when the window is full. The 80% floor allows two misses in ten before escalation, while a single quality concern overrides the rate. The 50% and twofold ratios separate a shift in typical time from one unusually long run. These are operational tolerances, not statistical confidence limits.
 
-The workflow owner can use a weekly review to turn a breach into one measurable improvement. For example, if six of ten runs finish, inspect the failing steps and ask why users stopped related runs. Test one change through **Improvements**. Aim for at least eight of the next ten comparable outcomes complete with zero flagged completions, and check how many have evidence. Compare the old and new revision cards deliberately. Keep the change only when the evidence supports it. The monitor never edits definitions, resumes runs, buys model calls or sends notifications.
+The workflow owner can use a weekly review to turn a breach into one measurable improvement. For example, if six of ten runs finish, inspect the failing steps and ask why users stopped related runs. Test one change through **Improvements**. Aim for at least eight of the next ten comparable outcomes complete with zero flagged completions, and check how many have evidence. Compare the old and new revision cards deliberately. Keep the change only when the evidence supports it. The monitor never edits definitions, resumes runs, buys model calls or sends external notifications.
 
 ## Evidence and implementation
 

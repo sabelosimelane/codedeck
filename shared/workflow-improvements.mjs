@@ -24,6 +24,15 @@ const iso = (x) => typeof x === 'string' && Number.isFinite(Date.parse(x)) && ne
 export function check(condition, field) {
   if (!condition) throw new TypeError('Invalid workflow improvement field ' + field);
 }
+// Keep the original distance between words. A source location in a test
+// trace (e.g. evidence.py:231) is not a statement about verification.
+const withoutReferences = (note) =>
+  note.replace(/(?<!\S)[\w./-]{1,512}\.\w{1,16}:\d+\b/g, (ref) => ' '.repeat(ref.length));
+export function mentionsProofGap(note) {
+  return /(?:phone|device|handset).{0,45}(?:still (?:sees nothing|fails|cannot)|does not (?:show|respond))|(?:device|phone|external|manual|acceptance|verification|evidence|proof|end.to.end).{0,70}(?:pending|unverified|not (?:tested|verified)|still required)|(?:not verified|unverified) on/i.test(
+    note,
+  );
+}
 export function classifyEvidence(step, note) {
   const result = [];
   if (
@@ -33,12 +42,7 @@ export function classifyEvidence(step, note) {
   )
     result.push('cleanCommit');
   if (/test|verify|proof|acceptance/i.test(step)) {
-    if (
-      /(?:phone|device|handset).{0,45}(?:still (?:sees nothing|fails|cannot)|does not (?:show|respond))|(?:device|phone|external|manual|acceptance|verification|evidence|proof|end.to.end).{0,70}(?:pending|unverified|not (?:tested|verified)|still required)|(?:not verified|unverified) on/i.test(
-        note,
-      )
-    )
-      result.push('proofGap');
+    if (mentionsProofGap(withoutReferences(note))) result.push('proofGap');
     if (
       /symptom is not gone|(?:found|caught|reproduced) (?:a |the )?(?:regression|failure)|original symptom (?:persists|remains)/i.test(
         note,

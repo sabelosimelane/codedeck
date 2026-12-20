@@ -85,3 +85,30 @@
 .perf-inner .imp-filters label {
   min-width: 0;
 }
+.perf-incidents {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.perf-incidents li {
+  border-inline-start: 2px solid var(--level-color);
+  padding-inline-start: 12px;
+}
+.perf-incidents small {
+  display: block;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+}
+@media (max-width: 740px) {
+  .perf-inner .imp-filters label {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .perf-inner .imp-filters label:last-child {
+    flex-basis: 100%;
+  }
+  .perf-inner .imp-filters select {
+    min-width: 0;
+  }
+}

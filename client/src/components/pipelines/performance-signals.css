@@ -124,3 +124,38 @@
   padding: 6px 10px;
   cursor: pointer;
 }
+
+.performance-alerts {
+  position: fixed;
+  z-index: 1200;
+  right: 12px;
+  bottom: max(12px, env(safe-area-inset-bottom));
+  width: min(380px, calc(100vw - 24px));
+  max-height: 40vh;
+  overflow: auto;
+  display: grid;
+  gap: 8px;
+}
+.performance-alerts section {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--warning);
+  border-radius: 8px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  line-height: 1.5;
+}
+.performance-alerts strong {
+  color: var(--warning);
+}
+.performance-alerts button {
+  display: block;
+  margin: 8px 0 0 auto;
+  padding: 6px 12px;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  cursor: pointer;
+}

@@ -12,6 +12,8 @@ import {
 } from '../PerformanceSignals';
 vi.mock('../../../utils/performanceApi', () => ({ performanceCards: vi.fn(), performanceRuns: vi.fn() }));
 const card = {
+  currentRevision: true,
+  incidents: [],
   name: 'Build',
   total: 7,
   userStops: 2,
@@ -183,4 +185,86 @@ it('labels the expanded sidebar count as workflows to review', async () => {
   performanceCards.mockResolvedValue(page([{ ...card, active: 0 }]));
   show();
   expect(await screen.findByText('1 to review')).toBeTruthy();
+});
+
+const incident = {
+  runId: 'abc12345-9553-4993-b13f-a767f03254c1',
+  live: true,
+  step: 'Verify',
+  reason: 'No progress',
+  action: 'Inspect the last attempt.',
+};
+
+it('counts earlier revisions only for live incidents and distinguishes stalls from elapsed time', async () => {
+  performanceCards.mockResolvedValue(
+    page([
+      { ...card, currentRevision: false, incidents: [incident] },
+      {
+        ...card,
+        workflowId: 'b',
+        currentRevision: false,
+        active: 0,
+        incidents: [{ ...incident, runId: 'old', live: false }],
+      },
+    ]),
+  );
+  performanceRuns.mockResolvedValue(
+    page([{ id: 'r', status: 'running', issue: 'No progress', activeMs: 1234 }]),
+  );
+  show();
+  const alert = await screen.findByRole('alert');
+  expect(alert.textContent).toContain('abc12345');
+  expect(alert.textContent).toContain('Verify');
+  expect(alert.textContent).toContain(incident.action);
+  expect(alert.textContent).not.toContain('old');
+  expect(screen.getByText('1 to review')).toBeTruthy();
+  expect(screen.getByRole('status').textContent).toContain(incident.reason);
+  expect(screen.queryByText(/Slow run/)).toBeNull();
+});
+
+it('surfaces new issues at the same count, respects dismissal, clears recovery and re-alerts on recurrence', async () => {
+  vi.useFakeTimers();
+  const sample = (...incidents) => page([{ ...card, active: 0, incidents }]);
+  const failure = { ...incident, live: false, reason: 'Execution failed' };
+  const review = { ...failure, runId: '98765432-9553-4993-b13f-a767f03254c1' };
+  performanceCards
+    .mockResolvedValueOnce(sample(failure))
+    .mockResolvedValueOnce(sample(failure, review))
+    .mockResolvedValueOnce(sample(failure, review))
+    .mockResolvedValueOnce(sample(failure, incident))
+    .mockResolvedValueOnce(sample())
+    .mockResolvedValue(sample(incident));
+  show();
+  await act(async () => {});
+  expect(screen.queryByRole('alert')).toBeNull();
+  const tick = () => act(() => vi.advanceTimersByTimeAsync(10000));
+  await tick();
+  expect(screen.getByRole('alert').textContent).toContain('98765432');
+  fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
+  await tick();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await tick();
+  expect(screen.getByRole('alert').textContent).toContain(incident.reason);
+  await tick();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await tick();
+  expect(screen.getByRole('alert').textContent).toContain(incident.reason);
+});
+
+it('reports new failures on older revisions even when the active run had no prior incident', async () => {
+  vi.useFakeTimers();
+  const older = { ...card, currentRevision: false, revision: 1 };
+  const failed = { ...incident, live: false, reason: 'Execution failed' };
+  const oldFailure = { ...failed, runId: '98765432-9553-4993-b13f-a767f03254c1' };
+  performanceCards
+    .mockResolvedValueOnce(page([{ ...older, incidents: [oldFailure] }]))
+    .mockResolvedValue(page([{ ...older, active: 0, incidents: [failed, oldFailure] }]));
+  performanceRuns.mockResolvedValue(page([{ id: incident.runId, status: 'running', issue: null }]));
+  show();
+  await act(async () => {});
+  expect(screen.queryByRole('alert')).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(screen.getByRole('alert').textContent).toContain('abc12345');
+  expect(screen.getByRole('alert').textContent).toContain('Execution failed');
+  expect(screen.getByRole('button', { name: /Performance/ }).ariaLabel).toContain('0 workflows');
 });

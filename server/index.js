@@ -878,9 +878,9 @@ const improvements = createImprovements({
   }),
 });
 const performanceMonitor = createPerformanceMonitor({
+  health: id => pipelineRunEngine.health(id),
   db, runs: pipelineRunStore, workflows: pipelineWorkflowStore, links: qualityLinks,
 });
-process.once('exit', startPerformanceMonitor(performanceMonitor.refresh, message => console.warn(message)));
 const teamObservations = createTeamObservations({
   links: qualityLinks,
   db, runs: pipelineRunStore, teams: pipelineTeamStore, notes: pipelineNoteStore, answers: pipelineAnswerStore,
@@ -1074,6 +1074,7 @@ const pipelineRunEngine = createRunEngine({
   },
 });
 pipelineRunEngineRef.current = pipelineRunEngine;
+process.once('exit', startPerformanceMonitor(performanceMonitor.refresh, message => console.warn(message)));
 // Worktrees in use from before tasks existed become tasks. A failure here is reported and
 // leaves those worktrees as they were; it must not keep the terminals from starting.
 try {

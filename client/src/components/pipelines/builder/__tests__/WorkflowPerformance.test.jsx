@@ -18,6 +18,8 @@ vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast }) }));
 
 const asOf = '2026-11-12T08:00:00.000Z';
 const card = {
+  currentRevision: true,
+  incidents: [],
   workflowId: '11111111-1111-4111-8111-111111111111',
   kaizen: {
     assessment: 'Faster with quality risk.',
@@ -158,14 +160,14 @@ it('preserves expanded run evidence and page during refresh and cancels when hid
   expect(screen.getByRole('columnheader', { name: 'Timing window' })).toBeTruthy();
   expect(screen.getByText(run.issue)).toBeTruthy();
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Next runs' })));
-  expect(screen.getByText(/no progress/)).toBeTruthy();
-  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  expect(screen.getByText('no progress', { selector: 'td small' })).toBeTruthy();
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
   expect(performanceCards).toHaveBeenCalledTimes(2);
   expect(performanceRuns).toHaveBeenCalledTimes(3);
   expect(performanceRuns).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }));
   fireEvent.click(screen.getByRole('button', { name: 'Workflow builder' }));
   expect(performanceRuns.mock.calls.at(-1)[0].signal.aborted).toBe(true);
-  await act(async () => vi.advanceTimersByTimeAsync(30000));
+  await act(async () => vi.advanceTimersByTimeAsync(10000));
   expect(performanceCards).toHaveBeenCalledTimes(2);
 });
 
@@ -205,4 +207,43 @@ it('filters across all pages by workflow, attention and purpose and explains the
   fireEvent.click(screen.getByText('How the signals work'));
   expect(screen.getByText(/80%/)).toBeTruthy();
   expect(screen.getByText(/50%/)).toBeTruthy();
+});
+
+it('starts on current revisions including live issues from older revisions and can browse history', async () => {
+  const incident = {
+    runId: run.id,
+    step: 'Verify',
+    reason: 'No progress',
+    action: 'Inspect the terminal.',
+    live: true,
+  };
+  performanceCards.mockResolvedValue(response([{ ...card, currentRevision: false, incidents: [incident] }]));
+  open();
+  await screen.findByText(card.reason);
+  expect(performanceCards).toHaveBeenCalledWith(expect.objectContaining({ scope: 'current', page: 0 }));
+  expect(screen.getByText('Historical')).toBeTruthy();
+  const incidents = screen.getByRole('list', { name: 'Run issues' });
+  for (const part of ['Live', incident.step, incident.runId, incident.reason, incident.action]) {
+    expect(incidents.textContent).toContain(part);
+  }
+  for (const scope of ['history', '']) {
+    await act(async () => fireEvent.change(screen.getByLabelText('Revisions'), { target: { value: scope } }));
+    expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ scope, page: 0 }));
+  }
+});
+
+it('identifies recorded issues and explains the checks that work without a baseline', async () => {
+  const issue = {
+    runId: run.id,
+    step: 'Build',
+    reason: 'Repeated failures',
+    action: 'Review the logs.',
+    live: false,
+  };
+  performanceCards.mockResolvedValue(response([{ ...card, incidents: [issue] }]));
+  open();
+  expect((await screen.findByRole('list', { name: 'Run issues' })).textContent).toContain('Recorded');
+  fireEvent.click(screen.getByText('How the signals work'));
+  expect(screen.getByText(/2 hours/).textContent).toMatch(/3 consecutive attempts/);
+  expect(screen.getByText(/2 errors on the same step/)).toBeTruthy();
 });

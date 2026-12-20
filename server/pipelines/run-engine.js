@@ -1064,7 +1064,8 @@ export function createRunEngine({
     let quotaBaseline = null;
     let quotaReadings = 0;
     let lastState = initialState;
-    const watchPickup = async (readiness, screen, state) => {
+    handle.stalled = false;
+    const watchPickup = async (readiness, screen, state, observed) => {
       const pass = workflow.snapshot();
       if (pass.iteration !== pickup.pass) pickup = { pass: pass.iteration, idleMs: 0, resent: false, asked: false, screen: null };
       if (pass.iteration !== silentStall.pass) silentStall = { pass: pass.iteration, unchangedMs: 0, warned: false, screen: null };
@@ -1084,7 +1085,8 @@ export function createRunEngine({
         silentStall.unchangedMs = 0;
         silentStall.warned = false;
       }
-      if (pass.status !== 'running' || pickup.asked || handle.dialogPause
+      handle.stalled = silentStall.warned;
+      if (observed || pass.status !== 'running' || pickup.asked || handle.dialogPause
         || runStore.get(runId)?.status !== 'running' || readiness !== 'ready' || !unchanged) {
         pickup.idleMs = 0;
         return;
@@ -1207,7 +1209,8 @@ export function createRunEngine({
           }
         }
         const observed = (working || (idleTurnReadings >= 2 && settledIdleReadings >= IDLE_SETTLE_READINGS)) && workflow.observeTurn?.(working ? 'working' : 'idle', screen ?? '');
-        if (!observed) await watchPickup(readiness, screen, state);
+        // Observed work rules out a lost prompt, but its screen can still freeze.
+        await watchPickup(readiness, screen, state, observed);
         if (over()) return;
         if (!showsDialog) {
           dialogReadings = 0;
@@ -2288,6 +2291,13 @@ export function createRunEngine({
   }
 
   return {
+    health(runId) {
+      const handle = handles.get(runId);
+      return {
+        stalled: Boolean(handle?.workflow && handle.stalled),
+        noProgress: Boolean(handle && handle.roundsWithoutProgress > 0),
+      };
+    },
     observeEvalRun(runId, observer) {
       if (runStore.get(runId)?.purpose !== 'eval' || typeof observer !== 'function' || evalObservers.has(runId)) {
         throw new Error(`pipeline run ${runId}: expected a new eval observer`);

@@ -16,6 +16,7 @@ const rows = Array.from({ length: 15 }, (_, i) => ({
   id: randomUUID(),
   workflowId,
   revision: 3,
+  stepName: 'Develop',
   purpose: 'work',
   name: 'Feature delivery',
   status: 'complete',
@@ -36,8 +37,13 @@ const live = {
   activeMs: 1200000,
 };
 const groups = scorePerformance(
-  [live, ...rows, { ...rows[0], id: randomUUID(), purpose: 'eval' }],
-  [],
+  [
+    live,
+    ...rows,
+    { ...rows[0], id: randomUUID(), purpose: 'eval' },
+    { ...rows[1], id: randomUUID(), revision: 2 },
+  ],
+  [{ id: workflowId, revision: 3, name: 'Feature delivery' }],
 );
 const proposalId = randomUUID();
 const plan = {
@@ -290,6 +296,10 @@ try {
     .locator('.task-view-header')
     .getByText(/Slow run.*20m 0s active vs 10m 0s median/)
     .waitFor();
+  const alerts = page.getByRole('complementary', { name: 'Workflow alerts' });
+  await alerts.getByText(live.id.slice(0, 8)).waitFor();
+  await alerts.getByRole('button', { name: 'Dismiss alert for ' + live.id }).click();
+  await alerts.waitFor({ state: 'hidden' });
   for (const [container, name] of [
     ['.task-view-header', /Performance.*Revision 3/],
     ['.pipeline-item', /Revision history/],
@@ -311,6 +321,15 @@ try {
   }
   await page.getByRole('button', { name: /Performance.*1 workflow needs attention/ }).click();
   await page.getByText('Action needed', { exact: true }).filter({ visible: true }).first().waitFor();
+  const scope = page.getByRole('combobox', { name: 'Revisions', exact: true });
+  assert.equal(await scope.inputValue(), 'current');
+  const issues = page.getByRole('list', { name: 'Run issues' });
+  await issues.getByText(live.id).waitFor();
+  assert.equal(await page.getByText('Historical', { exact: true }).count(), 0);
+  await scope.selectOption('history');
+  await page.getByText('Revision 2 · Work').waitFor();
+  await page.getByText('Historical', { exact: true }).waitFor();
+  await scope.selectOption('current');
   await page.locator('.perf-card').filter({ hasText: 'Revision 3 · Work' })
     .getByRole('button', { name: 'Show runs' }).click();
   await page.getByText('Deferred checks', { exact: true }).waitFor();

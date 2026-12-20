@@ -4439,13 +4439,22 @@ describe('createRunEngine — a prompt the agent never took', () => {
     expect(loop.resubmit).toHaveBeenCalledTimes(1);
   });
 
-  it('uses the configured stall-warning duration', async () => {
+  it.each([true, false])('uses the configured stall-warning duration after work observed = %s', async (observed) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const working = Array.from({ length: 40 }, () => WORKING());
-      const { run } = await startPass(working, { promptPickupMs: undefined, readTimeouts: () => ({ ...TIMEOUTS, stallWarningMinutes: 1 }) });
+      const { run, ctx, loop } = await startPass(working, { promptPickupMs: undefined, readTimeouts: () => ({ ...TIMEOUTS, stallWarningMinutes: 1 }) });
+      if (observed) {
+        const workflow = loop.createWorkflow.mock.results[0].value;
+        workflow.submittedPass = () => 1;
+        workflow.observeTurn = () => true;
+      }
       await vi.advanceTimersByTimeAsync(62_000);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining(`${run.id}: step Develop has shown no screen change`));
+      expect(ctx.engine.health(run.id)).toMatchObject({ stalled: true, noProgress: false });
+      loop.nextPass();
+      await vi.advanceTimersByTimeAsync(2100);
+      expect(ctx.engine.health(run.id).stalled).toBe(false);
     } finally {
       warn.mockRestore();
     }

@@ -23,7 +23,7 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
   ];
   function current() {
     const snapshot = monitor.read();
-    if (!snapshot) throw new PipelineError('Workflow performance is unavailable. Retry in 30 seconds.', 503);
+    if (!snapshot) throw new PipelineError('Workflow performance is unavailable. Retry in 10 seconds.', 503);
     return snapshot;
   }
   const matches = (card, filters) => Object.entries(filters).every(([key, value]) => card[key] === value);
@@ -33,6 +33,7 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
       const query = queryFor(req, {
         filters: [
           ...identity,
+          filter('scope', (v) => ['current', 'history'].includes(v), 'Choose current or history'),
           filter('runId', isUuid, 'Use a run UUID'),
           filter('level', (v) => levels.includes(v), 'Choose action, watch, deferred, learning or stable'),
         ],
@@ -40,10 +41,14 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
         defaultSort: 'level,asc',
       });
       const { asOf, groups } = current();
-      const { runId, ...filters } = query.filters;
+      const { runId, scope, ...filters } = query.filters;
       const cards = groups
         .filter(
           (group) =>
+            (scope === undefined ||
+              (scope === 'current'
+                ? group.card.currentRevision || group.card.incidents.some((i) => i.live)
+                : !group.card.currentRevision)) &&
             matches(group.card, filters) &&
             (runId === undefined || group.runs.some((row) => row.id === runId)),
         )

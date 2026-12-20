@@ -9,6 +9,8 @@ import {
 const asOf = '2026-10-12T12:00:00.000Z';
 const cohort = { workflowId: '11111111-1111-4111-8111-111111111111', revision: 2, purpose: 'eval' };
 const card = {
+  currentRevision: true,
+  incidents: [],
   ...cohort,
   kaizen: {
     previousRevision: 1,
@@ -253,5 +255,13 @@ it('rejects missing or inconsistent revision analysis fields', () => {
     { assessment: '' },
   ]) {
     expect(() => validatePerformanceCard({ ...card, kaizen: { ...card.kaizen, ...bad } })).toThrow(TypeError);
+  }
+});
+
+it('passes revision scope through to the paginated query and omits it for all revisions', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => cards }));
+  for (const scope of ['current', 'history', '']) {
+    await performanceCards({ ...query, scope });
+    expect(fetch.mock.calls.at(-1)[0]).toBe(base + '?page=0&size=1' + (scope ? '&scope=' + scope : ''));
   }
 });
