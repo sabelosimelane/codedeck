@@ -127,7 +127,7 @@
 
 .performance-alerts {
   position: fixed;
-  z-index: 1200;
+  z-index: 1501; /* Above the full-screen workflow dialog. */
   right: 12px;
   bottom: max(12px, env(safe-area-inset-bottom));
   width: min(380px, calc(100vw - 24px));

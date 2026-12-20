@@ -298,8 +298,6 @@ try {
     .waitFor();
   const alerts = page.getByRole('complementary', { name: 'Workflow alerts' });
   await alerts.getByText(live.id.slice(0, 8)).waitFor();
-  await alerts.getByRole('button', { name: 'Dismiss alert for ' + live.id }).click();
-  await alerts.waitFor({ state: 'hidden' });
   for (const [container, name] of [
     ['.task-view-header', /Performance.*Revision 3/],
     ['.pipeline-item', /Revision history/],
@@ -321,6 +319,9 @@ try {
   }
   await page.getByRole('button', { name: /Performance.*1 workflow needs attention/ }).click();
   await page.getByText('Action needed', { exact: true }).filter({ visible: true }).first().waitFor();
+  // The open workflow dialog must not intercept the alert's dismiss button.
+  await alerts.getByRole('button', { name: 'Dismiss alert for ' + live.id }).click({ timeout: 3000 });
+  await alerts.waitFor({ state: 'hidden' });
   const scope = page.getByRole('combobox', { name: 'Revisions', exact: true });
   assert.equal(await scope.inputValue(), 'current');
   const issues = page.getByRole('list', { name: 'Run issues' });
