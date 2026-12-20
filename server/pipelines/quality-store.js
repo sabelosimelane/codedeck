@@ -1,3 +1,4 @@
+import { createNoteStore } from './note-store.js';
 import { validateClosure } from '../../shared/closure-evidence.mjs';
 import { validateTestProof } from './test-proof.js';
 import { randomUUID } from 'node:crypto';
@@ -346,6 +347,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
     readSnapshots,
     readEvents,
     readRunHistory,
+    lastWritten: createNoteStore(db, { now }).lastWritten,
 
     latestSnapshot(runId) {
       if (!isUuid(runId)) throw makeError('runId must be a UUID', 400, { field: 'runId' });

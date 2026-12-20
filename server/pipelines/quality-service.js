@@ -1,3 +1,4 @@
+import { reportEvents } from './legacy-report.js';
 import { deferralCandidates } from './closure-decision.js';
 import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 import { createHash } from 'node:crypto';
@@ -273,7 +274,7 @@ export async function summarizeRunQuality({
         }
       }
     }
-    allEvents.push(...history.events);
+    allEvents.push(...(r.id === run.id ? reportEvents(run, history, qualityStore) : history.events));
   }
   if (!latestSnapshot) latestSnapshot = firstSnapshot;
 

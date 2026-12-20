@@ -1,3 +1,4 @@
+import { reportEvents } from './legacy-report.js';
 import { effectiveReviewEvents } from './review-findings.js';
 
 const quantities = [
@@ -46,12 +47,13 @@ export function reportQuality(run, history, notes) {
   const severeCount = () => findings.filter((f) => ['critical', 'high'].includes(f.severity)).length;
   const risk = (issue) => ({ quality: 'risk', issue, findings: severeCount() });
   if (history.corruptRecords.length) return risk('Damaged quality history');
-  const effective = [...effectiveReviewEvents(history.events)];
+  const events = reportEvents(run, history, notes);
+  const effective = [...effectiveReviewEvents(events)];
   const reviews = run.definition.steps.flatMap((s, i) => (s.reviewCapability ? [i] : []));
   if (!reviews.length) return risk('Missing review');
   for (const index of reviews) {
     const match = (e) => e.body.stepIndex === index && e.body.attempt === run.steps[index].attempt;
-    const review = history.events.findLast((e) => e.kind === 'reconciliation' && match(e));
+    const review = events.findLast((e) => e.kind === 'reconciliation' && match(e));
     if (!review) return risk('Missing review');
     const record = effective.find((e) => match(e) && e.body.candidateDigest === review.body.candidateDigest);
     if (!record) return risk('Missing structured review findings');
