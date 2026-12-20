@@ -1096,6 +1096,27 @@ describe('pipelines API — progress file start boundary', () => {
 });
 
 describe('pipelines API — workflows and settings', () => {
+  it('round limits validate each field, detect stale writes and survive legacy clients', async () => {
+    const { app } = await setup();
+    const url = base + '/settings';
+    const body = { setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 };
+    const valid = { max: 100, roundsPerPhase: 10, noProgressRounds: 100 };
+    const send = roundLimits => request(app).put(url).send({ ...body, roundLimits });
+    for (const bad of [null, [], '', {}, { ...valid, extra: 1 }, { ...valid, max: 101 },
+      { ...valid, max: '40' }, { ...valid, roundsPerPhase: 11 }, { ...valid, noProgressRounds: 101 },
+      { ...valid, noProgressRounds: 1 }, { ...valid, max: '<script>bad()</script>' }]) {
+      const result = await send(bad).expect(400);
+      expect(result.body).toMatchObject({ status: 400, traceId: expect.any(String),
+        errors: expect.arrayContaining([expect.objectContaining({ field: expect.stringMatching(/^roundLimits/) })]) });
+      expect(result.text).not.toContain('<script>');
+    }
+    const failed = await send({ max: 0, roundsPerPhase: 0, noProgressRounds: null }).expect(400);
+    expect(failed.body.errors.map(e => e.field)).toEqual(expect.arrayContaining(['roundLimits.max', 'roundLimits.roundsPerPhase', 'roundLimits.noProgressRounds']));
+    expect((await send(valid).expect(200)).body.roundLimits).toEqual(valid);
+    await send(valid).expect(409);
+    await request(app).put(url).send({ ...body, revision: 2 }).expect(200);
+    expect((await request(app).get(url).expect(200)).body.roundLimits).toEqual(valid);
+  });
   it('validates setup effort against the chosen preset and round trips it', async () => {
     const ctx = await setup();
     const agent = ctx.agentStore.create(agentBody({ launchCommand: 'command codex --model gpt-6-sol' }));
@@ -1117,7 +1138,7 @@ describe('pipelines API — workflows and settings', () => {
     expect(created.body.revision).toBe(1);
 
     const settings = await request(app).get(`${base}/settings`);
-    expect(settings.body).toEqual({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
+    expect(settings.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
 
     const updated = await request(app).put(`${base}/settings`).send({
       setupAgentId: agent.id,
@@ -1127,7 +1148,7 @@ describe('pipelines API — workflows and settings', () => {
       revision: 1,
     });
     expect(updated.status).toBe(200);
-    expect(updated.body).toEqual({ setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
+    expect(updated.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
 
     const unnamed = await request(app).put(`${base}/settings`).send({ setupAgentId: agent.id, setupEffort: null, revision: 2 });
     expect(unnamed.status).toBe(400);
@@ -2724,7 +2745,28 @@ describe('pipelines API — worktrees', () => {
     const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow));
     expect(started.status).toBe(201);
     expect(started.body.steps.map(s => s.kind)).toEqual(['node', 'node']);
-    expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 5 });
+    expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 5, noProgressRounds: 2 });
+  });
+
+  it('pins overridden and inherited limits together even when the global settings change', async () => {
+    const ctx = await setupWorktrees();
+    staff(ctx, ctx.agentStore.create(agentBody()));
+    const setLimits = roundLimits => ctx.settingsStore.update({ ...ctx.settingsStore.get(), roundLimits });
+    setLimits({ max: 29, roundsPerPhase: 4, noProgressRounds: 5 });
+    const workflow = ctx.workflowStore.create({
+      name: 'Custom loop',
+      agentsDecide: true,
+      nodes: [
+        node(ctx.settingsStore.get().setupAgentId, { name: 'Build' }),
+        node(ctx.settingsStore.get().setupAgentId, { name: 'Check', prompt: 'test it',
+          repeat: { mode: 'loop_back', to: 'Build', max: 12, roundsPerPhase: 3, roundOverrides: { max: 12 } } }),
+      ],
+    });
+    const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow)).expect(201);
+    setLimits({ max: 40, roundsPerPhase: 3, noProgressRounds: 2 });
+    expect(ctx.runStore.get(started.body.id).definition.steps[1].repeat).toEqual({
+      mode: 'loop_back', toStepIndex: 0, max: 12, roundsPerPhase: 4, noProgressRounds: 5,
+    });
   });
 
   it('carries rounds per phase into the run it starts', async () => {
@@ -2741,7 +2783,7 @@ describe('pipelines API — worktrees', () => {
     });
     const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow));
     expect(started.status).toBe(201);
-    expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 12, roundsPerPhase: 3 });
+    expect(started.body.steps[1].repeat).toEqual({ mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3, noProgressRounds: 2 });
     expect(ctx.runStore.get(started.body.id).definition.steps[1].repeat.roundsPerPhase).toBe(3);
   });
 
@@ -3149,7 +3191,7 @@ describe('pipelines API — loops and who decides', () => {
     expect(started.body.decisionCount).toBe(0);
     expect(started.body.steps.map(s => s.name)).toEqual(['Setup', 'Develop', 'Test', 'Review']);
     expect(started.body.steps.map(s => s.repeat)).toEqual([
-      { mode: 'until_complete', max: 3 }, { mode: 'once' }, { mode: 'loop_back', toStepIndex: 1, max: 20 }, { mode: 'once' },
+      { mode: 'until_complete', max: 3 }, { mode: 'once' }, { mode: 'loop_back', toStepIndex: 1, max: 20, noProgressRounds: 2 }, { mode: 'once' },
     ]);
     expect(started.body.steps.map(s => s.roundsCompleted)).toEqual([0, 0, 0, 0]);
     expect(ctx.runStore.get(started.body.id).definition.agentsDecide).toBe(true);
@@ -3175,7 +3217,7 @@ describe('pipelines API — loops and who decides', () => {
     await request(ctx.app).put(`${base}/workflows/${workflow.id}`).send({ ...body, agentsDecide: false, nodes: [body.nodes[0]], revision: 1 });
     const read = await request(ctx.app).get(`${base}/runs/${started.body.id}`);
     expect(read.body.agentsDecide).toBe(true);
-    expect(read.body.steps[2].repeat).toEqual({ mode: 'loop_back', toStepIndex: 1, max: 20 });
+    expect(read.body.steps[2].repeat).toEqual({ mode: 'loop_back', toStepIndex: 1, max: 20, noProgressRounds: 2 });
   });
 });
 
@@ -5856,7 +5898,7 @@ it('omits disabled workflow stages and per-run disabledSteps while keeping loop 
     input: 'feature',
   }).expect(201)).body;
   expect(defaultRun.steps.map(s => s.name)).toEqual(['Setup', 'Specify', 'Develop', 'Review', 'Test']);
-  expect(defaultRun.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 4 });
+  expect(defaultRun.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 4, noProgressRounds: 2 });
 
   // Starting with per-run disabledSteps skips the named steps for that run.
   const customRun = (await request(ctx.app).post(base + '/runs').send({
@@ -5867,7 +5909,7 @@ it('omits disabled workflow stages and per-run disabledSteps while keeping loop 
     disabledSteps: ['Requirements', 'Review'],
   }).expect(201)).body;
   expect(customRun.steps.map(s => s.name)).toEqual(['Setup', 'Specify', 'Develop', 'Test']);
-  expect(customRun.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 4 });
+  expect(customRun.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 4, noProgressRounds: 2 });
 
   // Refuses disabling a loop target or unknown step name.
   await request(ctx.app).post(base + '/runs').send({
@@ -5908,7 +5950,7 @@ it('assigns the UX and code review steps independently after a Quick change upda
   expect(missing.body.errors).toContainEqual({ field: 'teamId', message: expect.stringContaining('UX Reviewer') });
   const skipped = await start('skip-ux', { disabledSteps: [uxStep] }).expect(201);
   expect(skipped.body.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', 'Review & Test', 'Commit']);
-  expect(skipped.body.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
+  expect(skipped.body.steps[3].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3, noProgressRounds: 2 });
 
   const staffed = createTeamStore(ctx.db).create({
     name: 'Team with UX review',
@@ -5916,7 +5958,7 @@ it('assigns the UX and code review steps independently after a Quick change upda
   });
   const { body: enabled } = await start('include-ux', { teamId: staffed.id }).expect(201);
   expect(enabled.steps.map(step => step.name)).toEqual(['Setup', 'Scope', 'Develop', uxStep, 'Review & Test', 'Commit']);
-  expect(enabled.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3 });
+  expect(enabled.steps[4].repeat).toEqual({ mode: 'loop_back', toStepIndex: 2, max: 3, noProgressRounds: 2 });
   const [, , , ux, review] = ctx.runStore.get(enabled.id).definition.steps;
   expect(ux).toMatchObject({ name: uxStep, role: 'UX Reviewer', readOnly: false, agent: { id: uxAgent.id, launchCommand: uxAgent.launchCommand } });
   expect(review).toMatchObject({ name: 'Review & Test', role: 'Tester', agent: { id: agent.id, launchCommand: agent.launchCommand } });

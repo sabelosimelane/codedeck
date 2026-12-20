@@ -3847,6 +3847,45 @@ describe('createRunEngine — a loop of steps', () => {
       });
     };
 
+    it('adopts inherited limits on explicit resume of a legacy Final checks pause exactly once', async () => {
+      const {run,ctx,script} = await runLoop(Array(4).fill('continue'), {
+        definition: phased(2,6), overrides:{ readProgressCount:reader([null]), engineExtras:{
+          readRoundLimits:()=>({max:40,roundsPerPhase:3,noProgressRounds:2}),
+        }},
+      });
+      const grant={stepIndex:1,roundsCompleted:1,phaseGranted:0};
+      expect(run.status).toBe('limit_paused');
+      script.createWorkflow.mockImplementation(scriptedWorkflow(['complete','complete','complete']).createWorkflow);
+      await ctx.engine.continue(run.id,grant);
+      const resumed=ctx.runStore.get(run.id);
+      expect(resumed.definition.steps[1].repeat).toMatchObject({max:40,roundsPerPhase:3,noProgressRounds:2});
+      expect(resumed.steps[1]).toMatchObject({roundsCompleted:2,phaseBudget:{granted:0}});
+      await expect(ctx.engine.continue(run.id,grant)).rejects.toMatchObject({code:'ACTION_REFUSED'});
+      for(let i=0;i<5;i++) await vi.advanceTimersByTimeAsync(1100);
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('pauses after a failed repair despite rewritten instructions and edited files',async()=>{
+      let attempt=0;
+      const def = {...phased(2,40),notesDir:'.codedeck/runs/abcdef12'};
+      def.steps[1].repeat.noProgressRounds=2;
+      const {run}=await runLoop(Array(4).fill('continue'),{definition:def,overrides:{
+        readProgressCount:reader([null]), engineExtras:{
+          prepareNotes:vi.fn(), fingerprintSources:async()=>String(attempt).repeat(64),
+          readNote:async({stepIndex})=>({status:'present',content:stepIndex===1?
+            `REPAIR ${++attempt} AC2 | Detector.kt | chord fails ${attempt}`:'# Changed'}),
+        },
+      }});
+      expect(run).toMatchObject({status:'stopped',stopReason:'no_progress'});
+      expect(run.steps[1].detail).toContain('No verification progress');
+    });
+
+    it.each([0,101,null,'2'])('rejects invalid persisted progress limit %s',bad=>{
+      const def=phased(2,40);
+      def.steps[1].repeat.noProgressRounds=bad;
+      expect(()=>setupEngine().runStore.create(validRun({definition:def}))).toThrow(/noProgressRounds.*2/);
+    });
+
     it('pauses at the phase limit and records the budget it settled', async () => {
       const { run, ctx } = await runLoop(Array(6).fill('continue'), { definition: phased(2), overrides: { readProgressCount: reader([phase(1)]) } });
       expect(run.status).toBe('limit_paused');

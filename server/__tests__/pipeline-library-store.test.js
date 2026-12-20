@@ -24,6 +24,13 @@ describe('saved workflow templates', () => {
   });
   const setup = () => { const { db, now } = open(); return { db, store: createTemplateStore(db, { now }) }; };
 
+  it('persists loop overrides in templates', () => {
+    const { store } = setup();
+    const nodes = body().nodes.map((item, index) => index === 2 ? { ...item, repeat: { ...item.repeat, roundOverrides: { max: 3 } } } : item);
+    const saved = store.create(body({ nodes }));
+    expect(store.get(saved.id).nodes[2].repeat.roundOverrides).toEqual({ max: 3 });
+  });
+
   it('stores a template trimmed, with defaults spelled out, and no agents', () => {
     const { store } = setup();
     const saved = store.create(body());

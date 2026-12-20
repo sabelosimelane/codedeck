@@ -11,7 +11,7 @@ vi.mock('../../../../utils/performanceApi', async (original) => ({
 }));
 vi.mock('../../../../utils/pipelineRecords', async (original) => ({
   ...(await original()),
-  loadDefinitions: async () => ({ workflows: [], roles: [], templates: [], stepPresets: [] }),
+  loadDefinitions: async () => ({ settings: { roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 } }, workflows: [], roles: [], templates: [], stepPresets: [] }),
 }));
 const showToast = vi.fn();
 vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast }) }));

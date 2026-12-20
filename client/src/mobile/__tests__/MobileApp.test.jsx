@@ -397,6 +397,18 @@ describe('workflow runs on the phone',()=>{
   expect(work.onRun.mock.calls[0][0]).toBe(`https://host/api/pipelines/runs/${RUN_ID}/cleanup`);
   await waitFor(()=>expect(screen.queryByRole('list',{name:'Steps'})).toBeNull());
  });
+ it('resumes a Final checks pause with updated limits on the phone',async()=>{
+  const paused = run({status:'limit_paused',actions:{...run().actions, continue:true},
+   limitPause:{stepIndex:1,stepName:'Fix',repeatMode:'loop_back',toStepIndex:0,maxRounds:6,extraRounds:0,roundsCompleted:1,attempt:2,
+    limit:'phase',roundsPerPhase:2,phaseGranted:0,phaseTitle:'Final checks',phaseAllowance:2,upgradeOnResume:true}});
+  Object.assign(paused.steps[1], {status:'limit_reached',repeat:{mode:'loop_back',toStepIndex:0,max:6,roundsPerPhase:2},
+   roundsCompleted:1,extraRounds:0,limit:'phase',phaseBudgetState:'applied',
+   phaseBudget:{position:0,number:0,title:'Final checks',startRound:0,granted:0,allowance:2,used:2}});
+  work.onRun=vi.fn(()=>okRun(run()));
+  await withRun(paused);await openTask();
+  fireEvent.click(screen.getByRole('button',{name:'Resume with updated limits'}));
+  expect(await screen.findByText('Bug fix resumed with updated limits')).toBeTruthy();
+ });
  it('stops a working run once the owner confirms',async()=>{
   work.onRun=vi.fn(()=>okRun(run({status:'stopped',stopReason:'user',finishedAt:run().createdAt,actions:{...run().actions,stop:false,resume:true}})));
   await withRun(run());await openTask();

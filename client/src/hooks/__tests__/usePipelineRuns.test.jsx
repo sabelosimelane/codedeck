@@ -818,6 +818,18 @@ describe('usePipelineRuns — decisions agents made', () => {
   });
 });
 
+it('remembers the upgrade choice when the response has no limit pause', async () => {
+  const step = { notePath: null, note: null, roundsCompleted: 0, repeat: { mode: 'once' } };
+  const paused = runView({ status: 'limit_paused', limitPause: { stepIndex: 1, limit: 'phase', upgradeOnResume: true },
+    steps: [step, { ...step, repeat: { mode: 'loop_back', max: 6, roundsPerPhase: 2 }, limit: 'phase',
+      phaseBudget: { position: 0, number: 0, title: 'Final checks', startRound: 0, granted: 0, allowance: 2, used: 2 } }] });
+  global.fetch = vi.fn(async (url, options) => options?.method === 'POST' ? okRun(runView()) : okList([paused]));
+  const { result } = renderHook(() => usePipelineRuns({ projectName: 'Demo', showToast }));
+  await waitFor(() => expect(result.current.runs).toHaveLength(1));
+  await act(async () => { await result.current.continueRun('r1', { stepIndex: 1, roundsCompleted: 1, extraRounds: 0, phaseGranted: 0 }); });
+  expect(showToast).toHaveBeenCalledWith({ type: 'success', message: 'Feature resumed with updated limits' });
+});
+
 it('sends the pause the owner saw when granting one more round', async () => {
   const paused = runView({ status: 'limit_paused', actions: { stop: true, resume: false, continue: true, cleanup: false } });
   const running = runView({ status: 'running' });

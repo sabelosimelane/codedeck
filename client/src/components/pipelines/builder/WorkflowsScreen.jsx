@@ -69,7 +69,7 @@ export default function WorkflowsScreen({ onClose, projects = [], startOnPerform
         )}
         {definitions === null && !loadError && <p className="pipeline-empty" role="status">Loading…</p>}
         {definitions !== null && (
-          <WorkflowList variant="builder" workflows={definitions.workflows} roles={definitions.roles} templates={definitions.templates}
+          <WorkflowList roundLimits={definitions.settings.roundLimits} variant="builder" workflows={definitions.workflows} roles={definitions.roles} templates={definitions.templates}
             stepPresets={definitions.stepPresets} onChanged={load} onDirtyChange={setDirty} />
         )}
       </div>

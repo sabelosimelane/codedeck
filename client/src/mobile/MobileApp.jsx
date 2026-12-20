@@ -266,7 +266,7 @@ function Companion(){
   ?runAction(run=>`${run.workflowName} resumed`,()=>runsApi.current.resume(runId))
   :action==='stop'
   ?runAction(run=>`${run.workflowName} stopped`,()=>runsApi.current.stop(runId))
-  :runAction(run=>describeContinueToast(run,grant),()=>runsApi.current.continuePast(runId,grant));
+  :runAction(run=>describeContinueToast(run,grant,runs.find(row=>row.id===runId)?.limitPause?.upgradeOnResume),()=>runsApi.current.continuePast(runId,grant));
  async function loadRunNotes(runId,page,stepIndex){
   try{return await runsApi.current.listNotes(runId,page,stepIndex);}
   catch(err){showToast({type:'error',message:err.message});return null;}

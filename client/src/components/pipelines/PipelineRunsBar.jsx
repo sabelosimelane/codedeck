@@ -5,7 +5,7 @@ import { ACCEPT_RECOMMENDATIONS_ANSWER } from '../../../../shared/pipeline-defin
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import { approveRun, sendBackRun } from '../../utils/pipelinesApi';
 import { useToast } from '../ToastContext';
-import { describeRunStatus, describeStepState } from '../../utils/pipelineRunStatus';
+import { describeRunStatus, describeStepState, verificationStopDetail } from '../../utils/pipelineRunStatus';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import './pipeline-runs.css';
 import { formatPhasePosition } from '../../utils/phaseLabel';
@@ -339,7 +339,7 @@ export default function PipelineRunsBar({
                 <button type="button" onClick={() => onStop(run.id)}>Stop</button>
               )}
               {run.actions?.continue && (
-                <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>Continue</button>
+                <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>{run.limitPause?.upgradeOnResume ? 'Resume with updated limits' : 'Continue'}</button>
               )}
               {run.actions?.resume && <ChangeRunTeam run={run} />}
             {run.actions?.resume && (
@@ -356,7 +356,7 @@ export default function PipelineRunsBar({
           {run.testWarning && <div className="pipeline-run-warning">{run.testWarning}</div>}
           {run.repairEscalated && <div className="pipeline-run-warning">Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.</div>}
           {!run.repairEscalated && run.status === 'stopped' && run.stopReason === 'no_progress' && (
-            <div className="pipeline-run-warning">{`No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`}</div>
+            <div className="pipeline-run-warning">{verificationStopDetail(run) ?? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`}</div>
           )}
           {run.progress !== null && run.progress !== undefined && (
               <div title={run.progress.file} className="pipeline-run-progress">

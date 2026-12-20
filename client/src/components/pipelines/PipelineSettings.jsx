@@ -1,3 +1,4 @@
+import { roundLimitErrors } from '../../../../shared/round-limits.mjs';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Field, TextInput } from '../ui/index.jsx';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -26,6 +27,11 @@ export const WORKFLOW_SUBTABS = [
 const subtabId = id => `pipeline-subtab-${id}`;
 const subpanelId = id => `pipeline-subtabpanel-${id}`;
 const NEXT_TAB_KEYS = { ArrowRight: 1, ArrowLeft: -1 };
+const ROUND_FIELDS = [
+  ['max', 'Maximum rounds', 'Includes development and final verification.'],
+  ['roundsPerPhase', 'Rounds per development phase', 'Final checks can use the remaining overall rounds.'],
+  ['noProgressRounds', 'Rounds without progress', 'Pause when verification repeats the same failure without improvement.'],
+];
 const TIMEOUT_FIELDS = [
   ['agentReadySeconds', 'Agent ready (seconds)', 'Wait for the agent to reach its prompt before failing the step.', 's'],
   ['resetSettleSeconds', 'Reset settle (seconds)', 'Wait for a reset command to settle before failing the step.', 's'],
@@ -47,6 +53,8 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
   const [baseDraft, setBaseDraft] = useState(null);
   const [savingBase, setSavingBase] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [roundDraft, setRoundDraft] = useState(null);
+  const [savingRounds, setSavingRounds] = useState(false);
   const [timeoutDraft, setTimeoutDraft] = useState(null);
   const [savingTimeouts, setSavingTimeouts] = useState(false);
   const [rolesDirty, setRolesDirty] = useState(false);
@@ -99,6 +107,12 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
   const typedBase = (baseDraft ?? savedBase).trim();
   const baseError = typedBase !== '' && !isBranchName(typedBase) ? BRANCH_NAME_RULE : null;
   const baseChanged = baseDraft !== null && typedBase !== savedBase;
+  const savedRounds = definitions?.settings.roundLimits;
+  const displayedRounds = roundDraft ?? savedRounds;
+  const roundsChanged = roundDraft !== null && ROUND_FIELDS.some(([key]) =>
+    String(roundDraft[key]) !== String(savedRounds[key]));
+  const roundLimits = displayedRounds && Object.fromEntries(ROUND_FIELDS.map(([key]) => [key, Number(displayedRounds[key])]));
+  const roundErrors = roundLimits ? roundLimitErrors(roundLimits) : [];
   const savedTimeouts = definitions?.settings.timeouts;
   const displayedTimeouts = timeoutDraft ?? savedTimeouts;
   const timeoutErrors = Object.fromEntries(TIMEOUT_FIELDS.map(([field]) => {
@@ -112,10 +126,10 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
   const timeoutsValid = Object.values(timeoutErrors).every(error => error === null);
 
   useEffect(() => {
-    onDirtyChange(rolesDirty || workflowsDirty || teamDirty || baseChanged || timeoutsChanged);
-  }, [rolesDirty, workflowsDirty, teamDirty, baseChanged, timeoutsChanged, onDirtyChange]);
+    onDirtyChange(rolesDirty || workflowsDirty || teamDirty || baseChanged || timeoutsChanged || roundsChanged);
+  }, [rolesDirty, workflowsDirty, teamDirty, baseChanged, timeoutsChanged, roundsChanged, onDirtyChange]);
 
-  const tabDirty = { workflows: workflowsDirty, teams: teamDirty, roles: rolesDirty, defaults: baseChanged || timeoutsChanged };
+  const tabDirty = { workflows: workflowsDirty, teams: teamDirty, roles: rolesDirty, defaults: baseChanged || timeoutsChanged || roundsChanged };
   const tabCount = {
     workflows: definitions?.workflows.length,
     teams: definitions?.teams.length,
@@ -145,6 +159,21 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
     hidden: activeTab !== id,
     className: 'pipeline-tabpanel',
   });
+
+  const saveRoundLimits = async () => {
+    setSavingRounds(true);
+    try {
+      const settings = parseSettings(await updatePipelineSettings({ ...definitions.settings, roundLimits }));
+      setDefinitions(current => ({ ...current, settings }));
+      setRoundDraft(null);
+      showToast({ type: 'success', message: 'Round limits saved' });
+    } catch (failure) {
+      showToast({ type: 'error', message: failureMessage(failure) });
+      await load();
+    } finally {
+      setSavingRounds(false);
+    }
+  };
 
   const saveDefaultBase = async () => {
     setSavingBase(true);
@@ -228,7 +257,7 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
               <p className="pipeline-hint">A full screen for building workflows: the steps side by side with the one you are editing, a large prompt editor, and a preview of exactly what the agent is sent.</p>
               <Button variant="accent" onClick={openWorkflowBuilder}>Open the workflow builder</Button>
             </section>
-            <WorkflowList workflows={definitions.workflows} roles={definitions.roles} templates={definitions.templates} stepPresets={definitions.stepPresets} onChanged={load} onDirtyChange={setWorkflowsDirty} />
+            <WorkflowList roundLimits={definitions.settings.roundLimits} workflows={definitions.workflows} roles={definitions.roles} templates={definitions.templates} stepPresets={definitions.stepPresets} onChanged={load} onDirtyChange={setWorkflowsDirty} />
           </div>
 
           <div {...panelProps('teams')}>
@@ -279,6 +308,28 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
               <Button onClick={saveDefaultBase} disabled={!baseChanged || Boolean(baseError) || savingBase}
                 aria-label="Save default base branch">{savingBase ? 'Saving…' : 'Save'}</Button>
             </section>
+            {savedRounds && <section className="pipeline-section">
+              <h3>Round limits</h3>
+              <p className="pipeline-hint">Workflows inherit each limit unless they override it.</p>
+              <div className="pipeline-timeout-settings">
+                {ROUND_FIELDS.map(([key, label, help]) => {
+                  const issue = roundErrors.find(error => error.field === 'roundLimits.' + key);
+                  return <div className="pipeline-timeout-field" key={key}>
+                    <label htmlFor={`round-${key}`}>{label}</label>
+                    <input id={`round-${key}`} type="number" step="1" className="ui-input"
+                      value={displayedRounds[key]} disabled={savingRounds} aria-invalid={Boolean(issue)}
+                      aria-describedby={`round-help-${key}`}
+                      onChange={event => setRoundDraft({ ...displayedRounds, [key]: event.target.value })} />
+                    <span className="pipeline-hint" id={`round-help-${key}`}>{help}</span>
+                    {issue && <span className="pipeline-timeout-error" role="alert">{issue.message}</span>}
+                  </div>;
+                })}
+                <div className="pipeline-timeout-actions">
+                  <Button onClick={saveRoundLimits} disabled={!roundsChanged || roundErrors.length > 0 || savingRounds}
+                    aria-label="Save round limits">{savingRounds ? 'Saving…' : 'Save'}</Button>
+                </div>
+              </div>
+            </section>}
             <section className="pipeline-section">
               <button type="button" className="pipeline-advanced-toggle" aria-expanded={advancedOpen}
                 aria-controls="pipeline-timeout-settings" onClick={() => setAdvancedOpen(open => !open)}>

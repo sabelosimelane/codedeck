@@ -1016,6 +1016,7 @@ const pipelineRunEngine = createRunEngine({
   terminalAvailable: (sessionId) => backgroundSessionAvailableAsync(
     sessionId, sessions, runtimeForSession(sessionId), deletedSessionIds,
   ),
+  readRoundLimits: () => pipelineSettingsStore.get().roundLimits,
   readTimeouts: () => pipelineSettingsStore.get().timeouts,
   createWorkflow: ({ write, notify }) => {
     const { resetSettleSeconds, finalSignalIdleSeconds } = pipelineSettingsStore.get().timeouts;

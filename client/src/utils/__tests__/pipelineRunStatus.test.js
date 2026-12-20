@@ -254,6 +254,16 @@ describe('describeLimitPause for a phase budget', () => {
     expect(pause.grant).toEqual({ stepIndex: 1, roundsCompleted: 39, extraRounds: 0 });
   });
 
+  it('explains an upgrade without promising the old grant size or changing the grant token', () => {
+    const run = paused({ phaseBudget: { ...budget, position: 0, number: 0, title: 'Final checks', granted: 3 } });
+    run.limitPause = { upgradeOnResume: true };
+    expect(describeLimitPause(run)).toMatchObject({
+      words: 'Test paused during Final checks under the previous limits.',
+      actionLabel: 'Resume with updated limits',
+      grant: { stepIndex: 1, roundsCompleted: 6, extraRounds: 0, phaseGranted: 3 },
+    });
+  });
+
   it('keeps the words of a loop without a phase budget', () => {
     const pause = describeLimitPause(paused({ repeat: { mode: 'loop_back', toStepIndex: 0, max: 8 }, phaseBudgetState: 'off', phaseBudget: null, limit: 'overall', roundsCompleted: 7, extraRounds: 1 }));
     expect(pause.words).toBe('Test paused at its limit: 9 rounds used of 8 allowed + 1 granted.');
@@ -268,6 +278,11 @@ describe('describeStepProgress for a phase budget', () => {
 
   it('counts the round in its phase and in all while the budget applies', () => {
     expect(describeStepProgress(step()).detail).toBe('round 1 of 3 in Phase 2 · 10 of 40 overall');
+  });
+
+  it('shows only the overall round count once Final checks no longer has a phase cap', () => {
+    const repeat = { ...step().repeat, noProgressRounds: 4 };
+    expect(describeStepProgress(step({ repeat, phaseBudget: null })).detail).toBe('round 10 of 40');
   });
 
   it('counts rounds as before without a budget, and says why a phased loop has none', () => {
@@ -316,6 +331,10 @@ describe('describeContinueToast', () => {
   it('names the rounds a phase grant started', () => {
     expect(describeContinueToast(run({ mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 3 }), { stepIndex: 1, roundsCompleted: 5, extraRounds: 0, phaseGranted: 0 }))
       .toBe('Feature build started 3 more rounds');
+  });
+  it('announces an upgrade without promising a phase extension', () => {
+    expect(describeContinueToast(run({ mode: 'loop_back', max: 40, roundsPerPhase: 3 }), { stepIndex: 1, phaseGranted: 0 }, true))
+      .toBe('Feature build resumed with updated limits');
   });
   it('names one round or one pass otherwise', () => {
     expect(describeContinueToast(run({ mode: 'loop_back', toStepIndex: 0, max: 8 }), { stepIndex: 1, roundsCompleted: 7, extraRounds: 0 })).toBe('Feature build started one more round');

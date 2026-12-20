@@ -1,5 +1,6 @@
 import { AGENT_ASSIGNMENT_SOURCES, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem } from '../../../shared/pipeline-definitions.mjs';
 import { PipelineApiError } from './pipelinesApi';
+import { roundOverrideErrors } from '../../../shared/round-limits.mjs';
 
 const RUN_STATUSES = ['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted', 'stopped', 'error', 'complete'];
 const STEP_STATUSES = ['pending', 'launching', 'running', 'needs_input', 'awaiting_approval', 'complete', 'limit_reached', 'limit_accepted', 'failed', 'stopped', 'interrupted'];
@@ -142,6 +143,10 @@ function checkOwnerChecks(step, guard, field) {
 }
 
 function checkPhaseBudget(step, guard, field) {
+  if (Object.hasOwn(step.repeat, 'noProgressRounds')) {
+    const { mode, noProgressRounds } = step.repeat;
+    guard(mode === 'loop_back' && !roundOverrideErrors({ noProgressRounds }).length, field('repeat.noProgressRounds'));
+  }
   const perPhase = step.repeat.roundsPerPhase;
   if (perPhase !== undefined) {
     guard(step.repeat.mode === 'loop_back' && isRoundsPerPhase(perPhase) && step.repeat.max >= perPhase, field('repeat.roundsPerPhase'));
@@ -159,6 +164,14 @@ function checkPhaseBudget(step, guard, field) {
   guard(problem === null, field(problem));
   guard(allowance === perPhase + stored.granted, field('phaseBudget.allowance'));
   guard(integer(used), field('phaseBudget.used'));
+}
+
+function checkLimitUpgrade(run, guard) {
+  const pause = run.limitPause;
+  if (!object(pause) || !Object.hasOwn(pause, 'upgradeOnResume')) return;
+  const step = run.steps[pause.stepIndex];
+  guard(pause.upgradeOnResume === true && pause.limit === 'phase' && step?.repeat.mode === 'loop_back'
+    && step.repeat.noProgressRounds === undefined && step.phaseBudget?.position === 0, 'limitPause.upgradeOnResume');
 }
 
 /**
@@ -190,11 +203,13 @@ export function parseRunAutonomy(run, index = 0) {
     if (step.repeat.mode === 'once') guard((step.extraRounds ?? 0) === 0, `steps[${i}].extraRounds`);
     guard(integer(step.roundsCompleted) && (loops ? step.roundsCompleted < step.repeat.max + (step.extraRounds ?? 0) : step.roundsCompleted === 0), `steps[${i}].roundsCompleted`);
     checkPhaseBudget(step, guard, name => `steps[${i}].${name}`);
+    if (Object.hasOwn(step, 'detail')) guard(nullable(step.detail, value => text(value) && value.length <= 2000), `steps[${i}].detail`);
     checkOwnerChecks(step, guard, name => `steps[${i}].${name}`);
     guard(step.notePath === null || (typeof step.notePath === 'string' && step.notePath === `${run.notesDir}/${noteFileName(i, step.name)}` && step.kind === 'node'), `steps[${i}].notePath`);
     guard(run.notesDir !== null && step.kind === 'node' ? step.notePath !== null : step.notePath === null, `steps[${i}].notePath`);
     parseNoteMeta(step.note, guard, `steps[${i}].note`);
   });
+  checkLimitUpgrade(run, guard);
 }
 
 export function parseRun(run, index = 0) {
@@ -320,6 +335,7 @@ export function parseRun(run, index = 0) {
     guard(integer(pause.extraRounds) && pause.extraRounds >= 0 && pause.extraRounds <= 100, field('extraRounds'));
     guard(integer(pause.roundsCompleted) && pause.roundsCompleted >= 0, field('roundsCompleted'));
     guard(integer(pause.attempt) && pause.attempt >= 0, field('attempt'));
+    checkLimitUpgrade(run, guard);
     // Which limit the pause reached, and at a phase limit the grant it binds to. Older backends send neither.
     if (pause.limit !== undefined) guard(pause.limit === null || LIMIT_KINDS.includes(pause.limit), field('limit'));
     if (pause.limit === 'phase') {

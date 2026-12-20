@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronLeft, Terminal as TerminalGlyph } from 'lucide-react';
 import QuestionsPanel from '../components/tasks/QuestionsPanel.jsx';
 import ApprovalReview from '../components/tasks/ApprovalReview.jsx';
-import { describeLimitPause, describeOwnerChecks, ownerChecksWaiting, describeRunCompletion, describeRunDuration, describeStepProgress, describeStepState } from '../utils/pipelineRunStatus';
+import { describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeStepProgress, describeStepState } from '../utils/pipelineRunStatus';
 import { NO_PROGRESS_ROUNDS } from '../../../shared/pipeline-definitions.mjs';
 import { describeRunControls } from './runControls';
 import ConfirmSheet from './ConfirmSheet';
@@ -127,9 +127,9 @@ export default function TaskScreen({ row, busy, banner = null, onBack, onOpenSes
           </div>
         ) : null}
         {run.status === 'stopped' && run.stopReason === 'no_progress' && (
-          <p className="m-task-warning" role="status">{ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : run.progress
+          <p className="m-task-warning" role="status">{ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : verificationStopDetail(run) ?? (run.progress
             ? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`
-            : `This loop ran ${NO_PROGRESS_ROUNDS} rounds without finishing. Check what the steps reported, then Resume to try again.`}</p>
+            : `This loop ran ${NO_PROGRESS_ROUNDS} rounds without finishing. Check what the steps reported, then Resume to try again.`)}</p>
         )}
         {run.taskId !== null && run.status === 'complete' && landingSection}
         <ol className="m-steps" aria-label="Steps">

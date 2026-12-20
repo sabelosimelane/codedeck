@@ -60,6 +60,15 @@ describe('PipelineRunsBar visual states', () => {
     expect(view.getByText('No task was ticked in the last 2 rounds. Check what the steps reported, then Resume to try again.').className).toBe('pipeline-run-warning');
     expect(view.getByRole('button', { name: 'Resume' }).className).toBe('pipeline-run-primary');
   });
+  it('shows the verification stall and labels the upgrade action on eligible runs', () => {
+    const detail = 'No verification progress in 4 rounds. The same check still fails.';
+    const stopped = runView({status:'stopped',stopReason:'no_progress',currentStepIndex:1});
+    stopped.steps[1] = {...stopped.steps[1], status:'stopped', detail};
+    const paused = runView({id:'r2', status:'limit_paused',actions:{continue:true},limitPause:{upgradeOnResume:true}});
+    render(<PipelineRunsBar runs={[stopped, paused]} />);
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.getByRole('button', {name:'Resume with updated limits'})).toBeTruthy();
+  });
   it.each([
     ['pending', 'Starting', null], ['running', 'Running', null],
     ['needs_input', 'Needs your input', 'answer'], ['limit_paused', 'Paused at its limit', 'continue'],

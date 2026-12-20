@@ -134,7 +134,7 @@ function createBackend(seed = {}) {
     if (name === 'settings') {
       if (method === 'GET') return json(state.settings);
       if (body.revision !== state.settings.revision) return problem(409, STALE);
-      state.settings = { setupAgentId: body.setupAgentId, setupEffort: body.setupEffort, defaultBaseBranch: body.defaultBaseBranch, timeouts: body.timeouts, revision: body.revision + 1 };
+      state.settings = { ...state.settings, ...body, revision: body.revision + 1 };
       return json(state.settings);
     }
     return collection(name, method, id, body);
@@ -674,6 +674,20 @@ describe('PipelineSettings agent presets', () => {
 describe('PipelineSettings setup agent', () => {
   beforeEach(() => { startTab = 'Defaults'; });
 
+  it('edits global round limits and blocks invalid values', async () => {
+    await renderSettings({ settings: { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1,
+      roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 } } });
+    expect(screen.getByLabelText('Maximum rounds').value).toBe('40');
+    type('Rounds without progress', '1');
+    expect(screen.getByRole('button', { name: 'Save round limits' }).disabled).toBe(true);
+    type('Rounds without progress', '4');
+    type('Rounds per development phase', '5');
+    type('Maximum rounds', '50');
+    expect(lastDirty()).toBe(true);
+    click('Save round limits');
+    await waitFor(() => expect(lastDirty()).toBe(false));
+    expect(backend.mutations()[0].body.roundLimits).toEqual({ max: 50, roundsPerPhase: 5, noProgressRounds: 4 });
+  });
   it('chooses setup effort and clears an unsupported effort when the agent changes', async () => {
     await renderSettings({ agents: [codex(), cursor()], settings: { setupAgentId: A1, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
     type('Setup effort', 'high');
@@ -1131,6 +1145,7 @@ describe('PipelineSettings workflows — loops and who decides', () => {
     fillNode(2, { name: 'Test', agent: A2, prompt: '/feature-test {input}', repeat: 'loop_back' });
     expect(options('Node 2 loops back to')).toEqual(['Choose a node', 'Node 1: Develop']);
     fireEvent.change(screen.getByLabelText('Node 2 loops back to'), { target: { value: screen.getByLabelText('Node 2 loops back to').options[1].value } });
+    expect(screen.getByLabelText('Node 2 maximum rounds').value).toBe('40');
     type('Node 2 maximum rounds', '20');
     fireEvent.click(decide());
     click('Save workflow');
@@ -1144,7 +1159,7 @@ describe('PipelineSettings workflows — loops and who decides', () => {
       progressFile: null,
       nodes: [
         { name: 'Develop', role: 'Developer', prompt: '/feature-dev {input}', repeat: { mode: 'once' }, readOnly: false, approval: false, askOwner: false },
-        { name: 'Test', role: 'Developer', prompt: '/feature-test {input}', repeat: { mode: 'loop_back', to: 'Develop', max: 20 }, readOnly: false, approval: false, askOwner: false },
+        { name: 'Test', role: 'Developer', prompt: '/feature-test {input}', repeat: { mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3, roundOverrides: { max: 20 } }, readOnly: false, approval: false, askOwner: false },
       ],
     });
   });
@@ -1209,7 +1224,7 @@ describe('PipelineSettings workflows — loops and who decides', () => {
     type('Node 1 name', 'Build');
     click('Save workflow');
     await waitFor(() => toast('success', 'Workflow "Feature" saved'));
-    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Build', max: 20 });
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Build', max: 20, roundOverrides: { max: 20 } });
   });
 
   it('refuses a loop whose node was moved after it, naming the field, and sends nothing', async () => {
@@ -1243,6 +1258,27 @@ describe('PipelineSettings workflows — loops and who decides', () => {
     expect(backend.mutations()).toEqual([]);
   });
 
+  it('edits loop overrides independently and can restore inheritance', async () => {
+    const saved = looping();
+    saved.nodes[1].repeat.roundOverrides = { max: 20, noProgressRounds: 5 };
+    const roundLimits = { max: 36, roundsPerPhase: 6, noProgressRounds: 2 };
+    await renderSettings({ agents: [codex(), cursor()], workflows: [saved],
+      settings: { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1, roundLimits } });
+    click('Edit workflow Feature');
+    expect(screen.getByLabelText('Node 2 rounds without progress').value).toBe('5');
+    click('Node 2 inherit maximum rounds');
+    expect(screen.getByLabelText('Node 2 maximum rounds').value).toBe('36');
+    click('Node 2 inherit rounds per phase');
+    expect(screen.getByLabelText('Node 2 rounds per phase').value).toBe('6');
+    type('Node 2 rounds without progress', '4');
+    click('Save workflow');
+    await waitFor(() => toast('success', 'Workflow "Feature" saved'));
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 36, roundsPerPhase: 6, roundOverrides: { noProgressRounds: 4 } });
+    click('Edit workflow Feature');
+    expect(screen.getByLabelText('Node 2 rounds without progress').value).toBe('4');
+    expect(screen.queryByLabelText('Node 2 inherit maximum rounds')).toBeNull();
+  });
+
   it('sets rounds per phase on a loop, calls its maximum the overall ceiling and says what it means', async () => {
     await renderSettings({ agents: [codex(), cursor()], workflows: [looping()] });
     click('Edit workflow Feature');
@@ -1250,23 +1286,23 @@ describe('PipelineSettings workflows — loops and who decides', () => {
     expect(screen.queryByText('Overall ceiling, then pause for me')).toBeNull();
     type('Node 2 rounds per phase', '3');
     expect(screen.getByText('Overall ceiling, then pause for me')).toBeTruthy();
-    expect(screen.getByText('Each phase may use 3 rounds; the run pauses at 20 rounds in all.')).toBeTruthy();
+    expect(screen.getByText('Each phase may use 3 rounds. Final checks use the remaining allowance of 20 rounds overall.')).toBeTruthy();
     click('Save workflow');
     await waitFor(() => toast('success', 'Workflow "Feature" saved'));
-    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3 });
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20, roundsPerPhase: 3, roundOverrides: { max: 20, roundsPerPhase: 3 } });
   });
 
-  it('opens a saved rounds per phase, and drops it when the field is emptied', async () => {
+  it('inherits global limits for legacy phased workflows and can disable phase budgets', async () => {
     const phased = looping();
     phased.nodes[1] = { ...phased.nodes[1], repeat: { ...phased.nodes[1].repeat, roundsPerPhase: 2 } };
     await renderSettings({ agents: [codex(), cursor()], workflows: [phased] });
     click('Edit workflow Feature');
-    expect(screen.getByLabelText('Node 2 rounds per phase').value).toBe('2');
+    expect(screen.getByLabelText('Node 2 rounds per phase').value).toBe('3');
     expect(lastDirty()).toBe(false);
     type('Node 2 rounds per phase', '');
     click('Save workflow');
     await waitFor(() => toast('success', 'Workflow "Feature" saved'));
-    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 20 });
+    expect(savedBody().nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 40, roundOverrides: {} });
   });
 
   it.each([['0', 'roundsPerPhase'], ['11', 'roundsPerPhase'], ['2.5', 'roundsPerPhase']])('rejects %s rounds per phase on the field, and sends nothing', async (value) => {

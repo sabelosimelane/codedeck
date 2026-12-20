@@ -31,10 +31,13 @@ export function describeLimitPause(run) {
     const budget = step.phaseBudget;
     // A phase pause grants the phase its rounds per phase again; the grant names those already granted.
     const granted = budget.granted > 0 ? ` (${budget.granted} granted)` : '';
+    const upgrade = run.limitPause?.upgradeOnResume === true;
     return {
       ...base, limit: 'phase',
-      words: `${step.name} paused: ${budget.title} used its ${count(budget.allowance, 'round')}${granted}.`,
-      actionLabel: step.repeat.roundsPerPhase === 1 ? 'Run one more round' : `Run ${step.repeat.roundsPerPhase} more rounds`,
+      words: upgrade ? `${step.name} paused during Final checks under the previous limits.`
+        : `${step.name} paused: ${budget.title} used its ${count(budget.allowance, 'round')}${granted}.`,
+      actionLabel: upgrade ? 'Resume with updated limits'
+        : step.repeat.roundsPerPhase === 1 ? 'Run one more round' : `Run ${step.repeat.roundsPerPhase} more rounds`,
       grant: { ...grant, phaseGranted: budget.granted },
     };
   }
@@ -47,13 +50,19 @@ export function describeLimitPause(run) {
 }
 
 /** The toast after a Continue: the rounds a phase grant started, or the one round or pass of any other. */
-export function describeContinueToast(run, grant) {
+export function describeContinueToast(run, grant, upgradeOnResume) {
   const name = run?.workflowName || 'Workflow';
+  if (upgradeOnResume) return `${name} resumed with updated limits`;
   const steps = Array.isArray(run?.steps) ? run.steps : [];
   const perPhase = grant?.phaseGranted === undefined ? undefined : steps[grant.stepIndex]?.repeat?.roundsPerPhase;
   if (Number.isInteger(perPhase) && perPhase > 1) return `${name} started ${perPhase} more rounds`;
   const granted = steps.find(step => (step?.extraRounds ?? 0) > 0);
   return `${name} started one more ${granted?.repeat?.mode === 'until_complete' ? 'pass' : 'round'}`;
+}
+
+export function verificationStopDetail(run) {
+  const detail = run.steps?.[run.currentStepIndex]?.detail;
+  return detail?.startsWith('No verification progress') ? detail : null;
 }
 
 /**

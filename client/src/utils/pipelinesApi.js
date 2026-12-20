@@ -392,8 +392,8 @@ export function getPipelineSettings({ signal } = {}) {
   return request('/settings', { signal });
 }
 
-export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts }, { signal } = {}) {
-  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts }, signal });
+export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, { signal } = {}) {
+  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, signal });
 }
 
 export function preflightProject(project, { host, signal } = {}) {

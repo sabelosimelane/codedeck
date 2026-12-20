@@ -346,6 +346,11 @@ describe('run controls on the phone', () => {
     show(run({ status: 'stopped', stopReason: 'no_progress', actions: { ...run().actions, stop: false, resume: true }, steps: [run().steps[0], { ...run().steps[1], status: 'stopped' }, run().steps[2]] }));
     expect(screen.getByText('This loop ran 2 rounds without finishing. Check what the steps reported, then Resume to try again.')).toBeTruthy();
   });
+  it('shows the verification stall instead of a fixed round count', () => {
+    const detail = 'No verification progress in 4 rounds. The same check still fails.';
+    show(run({status:'stopped', stopReason:'no_progress', steps: [run().steps[0], {...run().steps[1], status:'stopped', detail}, run().steps[2]]}));
+    expect(screen.getByText(detail)).toBeTruthy();
+  });
 });
 
 describe('steps that open on the phone', () => {

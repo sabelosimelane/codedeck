@@ -1,4 +1,5 @@
-import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS } from '../../../shared/pipeline-definitions.mjs';
+import { roundLimitErrors } from '../../../shared/round-limits.mjs';
+import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, workflowOverrideErrors, workflowOverridesOf, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4 } from '../../../shared/workflow-package.mjs';
 import { PipelineApiError, getPipelineSettings, isImportTimestamp as isTimestamp, listAgents, listRoles, listStepPresets, listTemplates, listWorkflows } from './pipelinesApi';
 
@@ -105,6 +106,7 @@ function parseRepeat(nodes, index, id) {
   if (!isObject(repeat)) throw invalid('workflow', `${path}.repeat`, id);
   if (!['once', 'until_complete', 'loop_back'].includes(repeat.mode)) throw invalid('workflow', `${path}.repeat.mode`, id);
   const loops = repeat.mode === 'loop_back';
+  if (workflowOverrideErrors(repeat, path + '.repeat').length) throw invalid('workflow', path + '.repeat.roundOverrides', id);
   // A loop names an earlier node of the workflow; no other repeat has a target.
   if (loops ? loopTargetIndex(nodes, index) < 0 : repeat.to !== undefined) throw invalid('workflow', `${path}.repeat.to`, id);
   if (repeat.mode === 'once') {
@@ -118,7 +120,7 @@ function parseRepeat(nodes, index, id) {
   if (repeat.roundsPerPhase !== undefined && !(loops && isRoundsPerPhase(repeat.roundsPerPhase) && repeat.max >= repeat.roundsPerPhase)) {
     throw invalid('workflow', `${path}.repeat.roundsPerPhase`, id);
   }
-  return loops ? { mode: 'loop_back', to: repeat.to, max: repeat.max, ...roundsPerPhaseOf(repeat) } : { mode: 'until_complete', max: repeat.max };
+  return loops ? { mode: 'loop_back', to: repeat.to, max: repeat.max, ...roundsPerPhaseOf(repeat), ...workflowOverridesOf(repeat) } : { mode: 'until_complete', max: repeat.max };
 }
 
 const isLine = (value, max) => typeof value === 'string' && value.length <= max && !/[\x00-\x1f\x7f]/.test(value);
@@ -201,7 +203,13 @@ export function parseSettings(record) {
   for (const field of Object.keys(timeouts)) {
     if (!Object.hasOwn(RUN_TIMEOUT_LIMITS, field)) throw invalid('settings', `timeouts.${field}`);
   }
-  return { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts: { ...timeouts } };
+  const settings = { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts: { ...timeouts } };
+  if (Object.hasOwn(record, 'roundLimits')) {
+    const [issue] = roundLimitErrors(record.roundLimits);
+    if (issue) throw invalid('settings', issue.field);
+    settings.roundLimits = { ...record.roundLimits };
+  }
+  return settings;
 }
 
 const COMMIT_ID = /^[0-9a-f]{40}$/;

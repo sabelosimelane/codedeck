@@ -68,6 +68,10 @@ describe('parseWorkflow', () => {
   });
   it('keeps a loop\'s rounds per phase, and rejects one out of range or above the ceiling', () => {
     const phased = (repeat) => workflow({ nodes: [node(), node({ name: 'Test', repeat: { mode: 'loop_back', to: 'Develop', max: 40, ...repeat } })] });
+    expect(parseWorkflow(phased({ roundOverrides: { max: 40 } })).nodes[1].repeat.roundOverrides).toEqual({ max: 40 });
+    rejects(parseWorkflow, phased({ roundOverrides: { max: 0 } }), 'nodes[1].repeat.roundOverrides');
+    rejects(parseWorkflow, phased({ roundOverrides: { roundsPerPhase: 2 } }), 'nodes[1].repeat.roundOverrides');
+    rejects(parseWorkflow, workflow({ nodes: [node({ repeat: { mode: 'once', roundOverrides: {} } })] }), 'nodes[0].repeat.roundOverrides');
     expect(parseWorkflow(phased({ roundsPerPhase: 3 })).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 40, roundsPerPhase: 3 });
     expect(parseWorkflow(phased({})).nodes[1].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 40 });
     for (const repeat of [{ roundsPerPhase: 0 }, { roundsPerPhase: 11 }, { roundsPerPhase: '3' }, { max: 2, roundsPerPhase: 3 }]) {
@@ -160,6 +164,10 @@ describe('parseWorkflow', () => {
 });
 
 describe('parseSettings', () => {
+  it.each(['max','roundsPerPhase','noProgressRounds'])('rejects a bad round limit %s', field => {
+    rejects(parseSettings, { setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1,
+      roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2, [field]: null } }, 'roundLimits.' + field);
+  });
   it('guards and preserves setup effort', () => {
     expect(parseSettings({ setupAgentId: A1, setupEffort: 'high', defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }).setupEffort).toBe('high');
     rejects(parseSettings, { setupAgentId: A1, setupEffort: 5, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }, 'setupEffort');

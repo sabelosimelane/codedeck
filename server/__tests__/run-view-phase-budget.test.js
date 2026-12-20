@@ -8,6 +8,9 @@ const step = (extra = {}) => ({ roundsCompleted: 6, phaseBudget: budget, limit: 
 const plan = status => ({ file: 'plan.md', status, phaseCount: status === 'in_progress' || status === 'all_done' ? 3 : null, phase: null, tasksDone: null, tasksTotal: null });
 
 describe('phaseBudgetView', () => {
+  it('shows no fixed phase allowance during progress-based Final checks',()=>{
+    expect(phaseBudgetView(loop({roundsPerPhase:3,noProgressRounds:2}),step({phaseBudget:{...budget,position:0,number:0}}),plan('all_done')).phaseBudget).toBeNull();
+  });
   it('is off for a step without rounds per phase, whatever the plan says', () => {
     expect(phaseBudgetView({ mode: 'once' }, step({ phaseBudget: null }), plan('in_progress'))).toEqual({ phaseBudgetState: 'off', phaseBudget: null, limit: null });
     expect(phaseBudgetView(loop(), step({ phaseBudget: null }), plan('in_progress'))).toEqual({ phaseBudgetState: 'off', phaseBudget: null, limit: null });

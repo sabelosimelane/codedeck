@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button, IconButton } from '../ui/index.jsx';
 import { ArrowDown, ArrowUp, BookmarkPlus, Plus, Trash2 } from 'lucide-react';
+import { DEFAULT_ROUND_LIMITS } from '../../../../shared/round-limits.mjs';
 import { BUILT_IN_STEPS } from '../../../../shared/workflow-templates.mjs';
 import { loopTargetIndex, MAX_ROUNDS_PER_PHASE, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
 import { createStepPreset, createTemplate, createWorkflow, exportWorkflow, getWorkflow, previewPrompt, updateWorkflow } from '../../utils/pipelinesApi';
@@ -17,10 +18,21 @@ const nextNodeKey = () => `node-${++lastNodeKey}`;
 
 // `loopTo` is the key of the node a loop returns to, so the loop follows that node when it is
 // renamed or moved; the name is filled in when the workflow is saved.
-const blankNode = () => ({ key: nextNodeKey(), name: '', role: '', prompt: '', mode: 'once', max: '', perPhase: '', loopTo: '', readOnly: false, approval: false, askOwner: false, enabled: true });
+const blankNode = () => ({ key: nextNodeKey(), name: '', role: '', prompt: '', mode: 'once', max: '', limits: {}, loopTo: '', readOnly: false, approval: false, askOwner: false, enabled: true });
 
 // A saved step becomes a node of its own: a copy, so editing it here never changes the saved one.
 const nodeFromPreset = preset => ({ ...blankNode(), name: preset.name, role: preset.role, prompt: preset.prompt, mode: preset.repeat.mode, max: preset.repeat.mode === 'once' ? '' : String(preset.repeat.max), readOnly: preset.readOnly, approval: preset.approval, askOwner: preset.askOwner, enabled: preset.enabled !== false });
+
+// A missing override inherits. An empty phase field explicitly disables phase budgets.
+// Old unphased loops preserve their short ceiling. Old phased loops inherit all limits.
+function draftLimits(repeat) {
+  if (repeat.mode !== 'loop_back') return {};
+  const phased = Object.hasOwn(repeat, 'roundsPerPhase');
+  const overrides = repeat.roundOverrides ?? (phased ? {} : { max: repeat.max });
+  const fields = Object.fromEntries(Object.entries(overrides).map(([key, value]) => [key, String(value)]));
+  if (!phased) fields.roundsPerPhase = '';
+  return fields;
+}
 
 function toDraft(workflow, roleHints = null) {
   if (workflow === null) return { id: null, revision: null, name: '', kind: 'other', description: '', agentsDecide: false, progressFile: '', nodes: [blankNode()] };
@@ -44,7 +56,7 @@ function toDraft(workflow, roleHints = null) {
       enabled: node.enabled !== false,
       mode: node.repeat.mode,
       max: node.repeat.mode === 'once' ? '' : String(node.repeat.max),
-      perPhase: node.repeat.roundsPerPhase === undefined ? '' : String(node.repeat.roundsPerPhase),
+      limits: draftLimits(node.repeat),
       loopTo: node.repeat.mode === 'loop_back' ? keys[loopTargetIndex(workflow.nodes, index)] : '',
     })),
   };
@@ -53,26 +65,62 @@ function toDraft(workflow, roleHints = null) {
 // An empty maximum is not a number; the validator reports it rather than a 0 being sent.
 const maximum = node => (node.max.trim() === '' ? Number.NaN : Number(node.max));
 
-const hasPerPhase = node => node.perPhase.trim() !== '';
-
-function toRepeat(nodes, node) {
+function toRepeat(nodes, node, defaults) {
   if (node.mode === 'once') return { mode: node.mode };
   if (node.mode === 'until_complete') return { mode: node.mode, max: maximum(node) };
-  // A node that was removed leaves no name; the validator then asks for an earlier node.
-  const loop = { mode: node.mode, to: nodes.find(candidate => candidate.key === node.loopTo)?.name ?? '', max: maximum(node) };
-  // Rounds per phase is optional: an empty field sends none, anything else goes to the validator as typed.
-  return hasPerPhase(node) ? { ...loop, roundsPerPhase: Number(node.perPhase) } : loop;
+  const overrides = {};
+  for (const [key, value] of Object.entries(node.limits)) {
+    if (key === 'roundsPerPhase' && value === '') continue;
+    overrides[key] = value === '' ? Number.NaN : Number(value);
+  }
+  const loop = {
+    mode: node.mode,
+    to: nodes.find(candidate => candidate.key === node.loopTo)?.name ?? '',
+    max: overrides.max ?? defaults.max,
+    roundOverrides: overrides,
+  };
+  if (node.limits.roundsPerPhase !== '') loop.roundsPerPhase = overrides.roundsPerPhase ?? defaults.roundsPerPhase;
+  return loop;
 }
 
-/** What a loop's rounds per phase and ceiling mean together, or null until both are whole numbers. */
-function phaseBudgetWords(node) {
-  const perPhase = Number(node.perPhase);
-  const max = maximum(node);
-  if (!hasPerPhase(node) || !Number.isInteger(perPhase) || !Number.isInteger(max)) return null;
-  return `Each phase may use ${perPhase} ${perPhase === 1 ? 'round' : 'rounds'}; the run pauses at ${max} ${max === 1 ? 'round' : 'rounds'} in all.`;
+function LoopLimits({ number, prefix, node, defaults, setLimits, errors }) {
+  const phased = node.limits.roundsPerPhase !== '';
+  const field = (key, label, caption, min, max) => {
+    const overridden = Object.hasOwn(node.limits, key);
+    const value = overridden ? node.limits[key] : String(defaults[key]);
+    const inherit = () => {
+      const next = { ...node.limits };
+      delete next[key];
+      setLimits(next);
+    };
+    return (
+      <div>
+        <TextField type="number" min={min} max={max} step="1" inputMode="numeric"
+          label={`Node ${number} ${label}`} caption={caption} value={value}
+          onChange={input => setLimits({ ...node.limits, [key]: input })}
+          error={errors[`${prefix}.repeat.${key}`] ?? errors[`${prefix}.repeat.roundOverrides.${key}`]} />
+        {overridden
+          ? <Button type="button" aria-label={`Node ${number} inherit ${label}`} onClick={inherit}>Use global ({defaults[key]})</Button>
+          : <span className="pipeline-run-muted">Inherited · edit to override</span>}
+      </div>
+    );
+  };
+  const perPhase = Number(node.limits.roundsPerPhase ?? defaults.roundsPerPhase);
+  const max = Number(node.limits.max ?? defaults.max);
+  return (
+    <>
+      <div className="pipeline-node-row">
+        {field('max', 'maximum rounds', phased ? 'Overall ceiling, then pause for me' : 'Maximum rounds, then pause for me', 1, 100)}
+        {field('roundsPerPhase', 'rounds per phase', 'Rounds per phase (clear to disable)', 1, MAX_ROUNDS_PER_PHASE)}
+        {field('noProgressRounds', 'rounds without progress', 'Rounds without progress', 2, 100)}
+      </div>
+      {phased && Number.isInteger(perPhase) && Number.isInteger(max) &&
+        <span className="pipeline-run-muted">Each phase may use {perPhase} {perPhase === 1 ? 'round' : 'rounds'}. Final checks use the remaining allowance of {max} rounds overall.</span>}
+    </>
+  );
 }
 
-function toFields(draft) {
+function toFields(draft, defaults) {
   return {
     name: draft.name,
     kind: draft.kind,
@@ -87,7 +135,7 @@ function toFields(draft) {
       approval: node.mode === 'loop_back' ? false : node.approval,
       askOwner: node.askOwner,
       ...(node.enabled === false ? { enabled: false } : {}),
-      repeat: toRepeat(draft.nodes, node),
+      repeat: toRepeat(draft.nodes, node, defaults),
     })),
   };
 }
@@ -147,7 +195,7 @@ function PromptPreview({ fields, nodeIndex }) {
 }
 
 /** Editor for one workflow: a draft of its name and ordered nodes, saved as a whole. */
-export default function WorkflowEditor({ workflow, roles = [], stepPresets = [], roleHints = null, prefilled = false, variant = 'form', onSaved, onChanged, onCancel, onDirtyChange, onLibraryChanged = async () => {} }) {
+export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_LIMITS, roles = [], stepPresets = [], roleHints = null, prefilled = false, variant = 'form', onSaved, onChanged, onCancel, onDirtyChange, onLibraryChanged = async () => {} }) {
   const roleNames = roles.map(role => role.name);
   if (variant !== 'form' && variant !== 'builder') throw new Error('workflow editor: variant must be form or builder');
   const builder = variant === 'builder';
@@ -157,7 +205,7 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
   const [errors, setErrors] = useState({});
   const [busy, setBusy] = useState(false);
 
-  const dirty = JSON.stringify(toFields(draft)) !== JSON.stringify(toFields(loaded));
+  const dirty = JSON.stringify(toFields(draft, roundLimits)) !== JSON.stringify(toFields(loaded, roundLimits));
   useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
   // An editor that goes away takes its unsaved draft with it.
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
@@ -196,7 +244,7 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
 
   const save = async () => {
     const editing = draft.id !== null;
-    const fields = toFields(draft);
+    const fields = toFields(draft, roundLimits);
     const body = editing ? { ...fields, revision: draft.revision } : fields;
     const invalid = validateWorkflowBody(body, { revisionRequired: editing });
     if (invalid.length > 0) {
@@ -233,7 +281,7 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
 
   /** Saves the definition as a template, to start other workflows from. */
   const saveAsTemplate = async () => {
-    const body = toFields(draft);
+    const body = toFields(draft, roundLimits);
     const invalid = validateWorkflowBody(body, { template: true });
     if (invalid.length > 0) {
       setErrors(errorsByField(invalid));
@@ -345,11 +393,10 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
                       <option key={candidate.key} value={candidate.key}>{`Node ${at + 1}: ${candidate.name.trim() || '(no name yet)'}`}</option>
                     ))}
                   </SelectField>
-                  <TextField type="number" min="1" max="100" step="1" inputMode="numeric" label={`Node ${number} maximum rounds`} caption={hasPerPhase(node) ? 'Overall ceiling, then pause for me' : 'Maximum rounds, then pause for me'} value={node.max} onChange={setNodeField(index, 'max')} error={errors[`${prefix}.repeat.max`]} placeholder="1–100" />
-                  <TextField type="number" min="1" max={MAX_ROUNDS_PER_PHASE} step="1" inputMode="numeric" label={`Node ${number} rounds per phase`} caption="Rounds per phase (optional)" value={node.perPhase} onChange={setNodeField(index, 'perPhase')} error={errors[`${prefix}.repeat.roundsPerPhase`]} placeholder={`1–${MAX_ROUNDS_PER_PHASE}`} />
                 </div>
               )}
-              {loops && phaseBudgetWords(node) && <span className="pipeline-run-muted">{phaseBudgetWords(node)}</span>}
+              {loops && <LoopLimits number={number} prefix={prefix} node={node} defaults={roundLimits}
+                setLimits={setNodeField(index, 'limits')} errors={errors} />}
             </li>
           );
   };
@@ -421,7 +468,7 @@ export default function WorkflowEditor({ workflow, roles = [], stepPresets = [],
       <ol className="pipeline-nodes">
         {builder ? renderNode(draft.nodes[selectedIndex], selectedIndex) : draft.nodes.map(renderNode)}
       </ol>
-      {builder && <PromptPreview fields={toFields(draft)} nodeIndex={selectedIndex} />}
+      {builder && <PromptPreview fields={toFields(draft, roundLimits)} nodeIndex={selectedIndex} />}
       <OtherErrors errors={errors} shownFields={shownFields(draft.nodes.length)} />
 
       <div className="pipeline-form-actions">

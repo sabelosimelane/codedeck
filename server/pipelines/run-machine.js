@@ -3,6 +3,7 @@
  * flags (Spec §8.8).
  */
 import { phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
+import { roundLimitErrors } from '../../shared/round-limits.mjs';
 
 const STOPPABLE = new Set(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted']);
 const RESUMABLE = new Set(['interrupted', 'stopped', 'error']);
@@ -287,6 +288,12 @@ function applyStop(run, event) {
     step.status = 'stopped';
     finishStep(step, event.at);
   }
+  if (Object.hasOwn(event, 'progressDetail')) {
+    if (reason !== 'no_progress' || typeof event.progressDetail !== 'string' || !event.progressDetail.trim()) {
+      throw new Error('stop event: progressDetail requires a nonempty no_progress explanation');
+    }
+    step.detail = event.progressDetail;
+  }
   if (ownerChecks) step.ownerChecks = ownerChecks;
   else delete step.ownerChecks;
   run.status = 'stopped';
@@ -365,7 +372,19 @@ function applyContinue(run, event) {
   const phaseGrant = step.limit === 'phase';
   if (phaseGrant && !Number.isInteger(repeat?.roundsPerPhase)) throw new Error('continue event: a phase limit needs rounds per phase');
   const extraRounds = (step.extraRounds ?? 0) + (phaseGrant ? 0 : 1);
-  const phaseBudget = phaseGrant ? { ...step.phaseBudget, granted: step.phaseBudget.granted + repeat.roundsPerPhase } : (step.phaseBudget ?? null);
+  // Consume the closing round once. Upgrading the policy replaces the old grant,
+  // without rewriting any earlier audit record or changing the launch identity.
+  if (Object.hasOwn(event, 'roundLimits')) {
+    const [issue] = roundLimitErrors(event.roundLimits);
+    if (issue) throw new Error('continue event: ' + issue.field + ' ' + issue.message);
+    if (step.roundsCompleted + 1 >= event.roundLimits.max + extraRounds)
+      throw new Error('continue event: roundLimits.max must allow another round');
+    if (!phaseGrant || step.phaseBudget.position !== 0 || repeat.noProgressRounds !== undefined)
+      throw new Error('Only a legacy Final checks pause can adopt round limits');
+    run.definition = { ...run.definition, steps: run.definition.steps.map((item, index) =>
+      index === run.currentStepIndex ? { ...item, repeat: { ...repeat, ...event.roundLimits } } : item) };
+  }
+  const phaseBudget = phaseGrant && !event.roundLimits ? { ...step.phaseBudget, granted: step.phaseBudget.granted + repeat.roundsPerPhase } : (step.phaseBudget ?? null);
   // At a pass limit the step has run every pass it was allowed; the granted attempt starts after them.
   const passesRun = repeat?.mode === 'until_complete' ? repeat.max + (step.extraRounds ?? 0) : 0;
   if (applyQueuedAgent(run, run.currentStepIndex)) {
@@ -498,6 +517,7 @@ function applyResume(run, event) {
   }
   delete step.quotaBlocked;
   delete step.ownerChecks;
+  if (run.stopReason === 'no_progress' && step.detail) step.detail = null;
   step.finishedAt = null;
   if (event.at) step.startedAt = event.at;
   run.status = 'running';

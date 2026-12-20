@@ -41,6 +41,23 @@ export function createRunAudit(db) {
       append.run(checked({runId:run.id,stepIndex,attempt:step.attempt,pass:step.iteration,host:run.host,worktreePath:run.worktreePath,
         sessionId:step.sessionId,agentName:agent.name,model,effort,kind:event.kind,detail:event.detail,createdAt}));
     },
+    verificationAttempts(runId,stepIndex,limit) {
+      check('runId',isUuid(runId));
+      check('stepIndex',Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);
+      check('limit',Number.isInteger(limit) && limit >= 1 && limit <= 100);
+      const rows = db.prepare(`SELECT * FROM pipeline_run_audit WHERE runId=? AND stepIndex=?
+        AND kind IN ('loop_back','limit_reached','stop') ORDER BY id DESC`).iterate(runId,stepIndex);
+      const attempts = [];
+      for (const row of rows) {
+        checked(row);
+        if (row.kind === 'stop') break;
+        // A changed progress file invalidates the judgement before acceptance.
+        if (row.detail?.startsWith('Test progress retry ' + (row.attempt + 1) + ' ')) continue;
+        attempts.push(row.attempt);
+        if (attempts.length === limit) break;
+      }
+      return attempts.reverse();
+    },
     lastDetail(runId,stepIndex,kind) {
       check('runId',isUuid(runId));
       check('stepIndex',Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);

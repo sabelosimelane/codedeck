@@ -1,3 +1,4 @@
+import { resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { workflowCapabilities, canMapVerification, missingVerification } from '../../shared/workflow-capabilities.mjs';
 import { createLocalReviewCandidate, createLocalManifest } from '../pipelines/review-protocol.js';
 import { attributedAgent, workloadKey } from '../pipelines/team-attribution.js';
@@ -42,7 +43,6 @@ import {
   isProgressFilePath,
   isUuid,
   loopTargetIndex,
-  roundsPerPhaseOf,
 } from '../../shared/pipeline-definitions.mjs';
 import { AGENT_PRESETS, launchCommandAtEffort, parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { defaultNamingProviders } from '../../shared/naming-providers.mjs';
@@ -291,6 +291,14 @@ function snapshotNodeAgent(agent, source, team, role, agentStore, override) {
   return { ...snapshot, fallbackAgent: attributedAgent(agentAtTeamEffort(fallback, fallbackEffort, member.role), 'fallback', team) };
 }
 
+function loopSettings(repeat, settings, index) {
+  try {
+    return resolveRoundLimits(repeat, settings.roundLimits);
+  } catch (error) {
+    throw fieldError('nodes[' + index + '].repeat', error.message);
+  }
+}
+
 function buildDefinitionSnapshot({
   workflow,
   agentStore,
@@ -338,7 +346,7 @@ function buildDefinitionSnapshot({
     const { repeat } = activeNodes[index];
     if (repeat.mode === 'once') return { mode: 'once' };
     if (repeat.mode === 'until_complete') return { mode: 'until_complete', max: repeat.max };
-    return { mode: 'loop_back', toStepIndex: firstNodeStep + loopTargetIndex(activeNodes, index), max: repeat.max, ...roundsPerPhaseOf(repeat) };
+    return { mode: 'loop_back', toStepIndex: firstNodeStep + loopTargetIndex(activeNodes, index), ...loopSettings(repeat, settings, index) };
   };
 
   const missingRoles = missingTeamRoles(activeNodes, team);
@@ -1258,6 +1266,7 @@ export function createPipelinesRouter(deps) {
     }
     if (errors.length) throw fieldErrors(errors);
 
+    const previewSettings = settingsStore.get();
     const definition = {
       agentsDecide: body.workflow.agentsDecide,
       notesDir: PREVIEW.notesDir,
@@ -1268,7 +1277,7 @@ export function createPipelinesRouter(deps) {
         agent: { name: 'not chosen yet' },
         readOnly: node.readOnly === true,
         askOwner: node.askOwner === true,
-        repeat: node.repeat.mode === 'loop_back' ? { mode: 'loop_back', toStepIndex: loopTargetIndex(nodes, index), max: node.repeat.max, ...roundsPerPhaseOf(node.repeat) } : node.repeat,
+        repeat: node.repeat.mode === 'loop_back' ? { mode: 'loop_back', toStepIndex: loopTargetIndex(nodes, index), ...loopSettings(node.repeat, previewSettings, index) } : node.repeat,
       })),
     };
     const node = nodes[body.nodeIndex];

@@ -10,7 +10,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown } from 'lucide-react';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
-import { describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
+import { describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
@@ -342,9 +342,9 @@ export default function TaskView({
         {run.repairEscalated && <div className="pipeline-run-warning">Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.</div>}
         {!run.repairEscalated && run.status === 'stopped' && run.stopReason === 'no_progress' && (
           <div className="pipeline-run-warning">
-            {ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : run.progress
+            {ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : verificationStopDetail(run) ?? (run.progress
               ? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`
-              : `This loop ran ${NO_PROGRESS_ROUNDS} rounds without finishing. Check what the steps reported, then Resume to try again.`}
+              : `This loop ran ${NO_PROGRESS_ROUNDS} rounds without finishing. Check what the steps reported, then Resume to try again.`)}
           </div>
         )}
         {run.status === 'complete' && !completion.endedAtLimit && (

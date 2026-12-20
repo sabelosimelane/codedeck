@@ -119,7 +119,7 @@ describe('WorkflowsScreen', () => {
     await waitFor(() => expect(requests.some(request => request.method === 'PUT')).toBe(true));
     const saved = requests.find(request => request.method === 'PUT').body;
     expect(saved.nodes.map(node => node.name)).toEqual(['Develop', 'Plan', 'Test']);
-    expect(saved.nodes[2].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 5 });
+    expect(saved.nodes[2].repeat).toEqual({ mode: 'loop_back', to: 'Develop', max: 5, roundOverrides: { max: 5 } });
     expect(saved.revision).toBe(3);
   });
 

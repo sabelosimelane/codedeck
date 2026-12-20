@@ -1,3 +1,5 @@
+import { stalledVerification } from './verification-progress.js';
+import { resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
 import { TEST_TIMING_GUIDANCE, parseTestTimings } from './test-timing.js';
@@ -221,6 +223,7 @@ export function createRunEngine({
   now = () => new Date().toISOString(),
   setTimeout: setTimeoutFn = setTimeout,
   readTimeouts,
+  readRoundLimits,
   readinessPollMs = DEFAULT_POLL_MS,
   readinessTimeoutMs,
   launchEnterDelayMs = DEFAULT_ENTER_DELAY_MS,
@@ -1526,8 +1529,9 @@ export function createRunEngine({
         const phased = isRoundsPerPhase(repeat.roundsPerPhase);
         // A loop with rounds per phase reads its plan before deciding: the phase it is in sets
         // the budget. Without a readable phased plan only the overall ceiling applies.
-        const phasedRead = phased ? await readLoopProgress(runId, current, true) : null;
-        const phaseBudget = phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
+        const managed = repeat.noProgressRounds !== undefined;
+        const phasedRead = phased || managed ? await readLoopProgress(runId, current, phased) : null;
+        const phaseBudget = phased && phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
         // The closing round finished the phase whose budget the step held (a phase of the plan has
         // position 1 or later; Final checks is position 0). Its rounds are recorded only once the
         // transition that replaces the budget is stored, so a close that fails and runs again
@@ -1548,6 +1552,25 @@ export function createRunEngine({
         const ownerChecks = blocked ? null : await ownerOnlyChecks(current);
         // The phase budget is not replaced by this stop, so the phase's rounds are not recorded here.
         if (ownerChecks) return pauseForOwner(runId, ownerChecks);
+        const counts = phasedRead?.progress;
+        const finalChecks = managed && (phaseBudget?.position === 0 ||
+          (!phased && (!counts || counts.tasksDone === counts.tasksTotal)));
+        if (finalChecks && !blocked?.progressRetry) {
+          const threshold = repeat.noProgressRounds;
+          const completed = closing.roundsCompleted - (phaseBudget?.startRound ?? 0);
+          if (completed >= threshold - 1) {
+            const stepIndex = current.currentStepIndex;
+            const attempts = runStore.verificationAttempts(runId, stepIndex, threshold - 1);
+            attempts.push(closing.attempt);
+            if (stalledVerification({attempts, threshold, stepIndex, events:runStore.quality.listEvents(runId)})) {
+              const progressDetail = 'No verification progress across ' + threshold +
+                ' rounds. No prior failure verified fixed or distinct new failure demonstrated. Compare attempts ' +
+                attempts.join(', ') + '.';
+              persistTransition(runId, {type:'stop', reason:'no_progress', progressDetail, repairKey:progressDetail, at:now()});
+              return {terminal:true};
+            }
+          }
+        }
         let repairKey;
         let escalate = false;
         if (!blocked?.progressRetry && current.definition.notesDir && isVerifier(current, current.definition.steps[current.currentStepIndex]) && fingerprintSources
@@ -1559,8 +1582,8 @@ export function createRunEngine({
           const previous = runStore.lastAuditDetail(runId,current.currentStepIndex,'loop_back');
           const maintenance = !blocked && current.purpose === 'work'
             && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
-          escalate = maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
-          if (!escalate && previous?.split('\n')[0] === repairKey) {
+          escalate = !finalChecks && maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
+          if (!finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
             persistTransition(runId, {type:'stop', reason:'no_progress', at:now()});
             return {terminal:true};
           }
@@ -1568,7 +1591,7 @@ export function createRunEngine({
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
-        if (phaseBudget) {
+        if (phaseBudget || finalChecks) {
           // The phase budget bounds rounds without a new tick; the tick guard stands down.
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
@@ -1597,7 +1620,7 @@ export function createRunEngine({
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
           repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
         recordFinishedPhase();
-        if (escalate || handle.roundsWithoutProgress >= NO_PROGRESS_ROUNDS) {
+        if (escalate || handle.roundsWithoutProgress >= (repeat.noProgressRounds ?? NO_PROGRESS_ROUNDS)) {
           persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(escalate ? {repairKey: MAINTENANCE_STOP} : {}), at: now() });
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
@@ -2341,6 +2364,16 @@ export function createRunEngine({
         // What blocked the closing step may have been settled while the run was paused (the
         // owner deferred the checks that were left). Then the step is done and no round is spent.
         const resolution = await limitResolution(run);
+        const paused = run.steps[run.currentStepIndex];
+        const repeat = run.definition.steps[run.currentStepIndex].repeat;
+        if (resolution.type === 'continue' && paused.limit === 'phase' && paused.phaseBudget.position === 0 &&
+            repeat.noProgressRounds === undefined && readRoundLimits) {
+          const limits = resolveRoundLimits(repeat, readRoundLimits());
+          if (paused.roundsCompleted + 1 >= limits.max + paused.extraRounds) {
+            throw Object.assign(new Error('The new overall limit leaves no rounds. Increase it before resuming.'), {code:'ACTION_REFUSED'});
+          }
+          resolution.roundLimits = limits;
+        }
         persistTransition(runId, { ...resolution, grant, at: now() });
         const after = runStore.get(runId);
         if (after.status === 'complete') return finishComplete(runId);

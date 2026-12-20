@@ -242,8 +242,11 @@ export function usePipelineRuns({ projectName, showToast }) {
     [runAction],
   );
   const continueRun = useCallback(
-    (runId, grant) => runAction((run) => describeContinueToast(run, grant), (id) => apiContinueRun(id, grant), runId),
-    [runAction],
+    (runId, grant) => {
+      const upgrade = runs.find(run => run.id === runId)?.limitPause?.upgradeOnResume;
+      return runAction((run) => describeContinueToast(run, grant, upgrade), (id) => apiContinueRun(id, grant), runId);
+    },
+    [runAction, runs],
   );
   const answerRun = useCallback(
     (runId, answer) => runAction(

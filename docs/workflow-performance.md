@@ -6,6 +6,14 @@ In **Workflow builder**, the workflow list shows the current revision’s work s
 
 You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Only the strongest applicable recommendation appears at the top. Inspect the other measures before acting.
 
+## Round limits and verification progress
+
+Use **Settings → Workflows → Defaults** to set the overall ceiling, rounds per development phase and rounds without progress. The defaults are 40, 3 and 2. In the workflow builder, edit a loop's individual fields to override them or choose **Use global** to inherit again. Clearing the phase field disables phase budgets.
+
+Existing phased loops inherit the defaults. Existing loops without phase budgets keep their overall ceiling. A work run records the effective values at launch. Changing settings leaves those values in place. If an older run paused at its Final checks phase limit, explicitly continuing it applies the current limits and counts the paused round once.
+
+Final checks use the rounds left under the overall ceiling. If two consecutive verification rounds show the same unresolved problem after a repair, the run pauses. A passing retest of a failed check for the same risk or a distinct new failing check with a separate procedure can demonstrate progress. Keep check IDs stable and account for earlier failures. Source edits or reworded notes alone do not demonstrate progress. The pause message identifies the attempts to compare.
+
 ## Continuous improvement for one workflow
 
 - **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 30-second sample.

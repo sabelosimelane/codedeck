@@ -1,3 +1,4 @@
+import { roundLimitErrors, roundOverrideErrors } from './round-limits.mjs';
 import { parseLaunchCommand } from './agent-presets.mjs';
 
 const SINGLE_LINE = /[\x00-\x1f\x7f]/;
@@ -261,9 +262,24 @@ export function validateAgentBody(body, { revisionRequired = false } = {}) {
 const REPEAT_FIELDS = {
   once: ['mode'],
   until_complete: ['mode', 'max'],
-  loop_back: ['mode', 'to', 'max', 'roundsPerPhase'],
+  loop_back: ['mode', 'to', 'max', 'roundsPerPhase', 'roundOverrides'],
 };
-const REPEAT_KNOWN = ['mode', 'to', 'max', 'roundsPerPhase'];
+const REPEAT_KNOWN = ['mode', 'to', 'max', 'roundsPerPhase', 'roundOverrides'];
+
+export function workflowOverrideErrors(repeat, prefix) {
+  if (!Object.hasOwn(repeat, 'roundOverrides')) return [];
+  const path = prefix + '.roundOverrides';
+  if (repeat.mode !== 'loop_back') return [{ field: path, message: 'Overrides require a loop' }];
+  const errors = roundOverrideErrors(repeat.roundOverrides, path);
+  if (!errors.length && Object.hasOwn(repeat.roundOverrides, 'roundsPerPhase') && !Object.hasOwn(repeat, 'roundsPerPhase')) {
+    add(errors, path + '.roundsPerPhase', 'Enable rounds per phase before overriding them');
+  }
+  return errors;
+}
+
+export function workflowOverridesOf(repeat) {
+  return Object.hasOwn(repeat, 'roundOverrides') ? { roundOverrides: { ...repeat.roundOverrides } } : {};
+}
 
 function validateRepeat(errors, prefix, repeat) {
   if (!isPlainObject(repeat)) {
@@ -284,6 +300,7 @@ function validateRepeat(errors, prefix, repeat) {
   if (allowed.includes('max') && (!Number.isInteger(repeat.max) || repeat.max < 1 || repeat.max > 100)) {
     add(errors, `${prefix}.repeat.max`, 'Use a whole number from 1 to 100');
   }
+  if (allowed.includes('roundOverrides')) errors.push(...workflowOverrideErrors(repeat, prefix + '.repeat'));
   if (!Object.hasOwn(repeat, 'roundsPerPhase') || !allowed.includes('roundsPerPhase')) return;
   if (!isRoundsPerPhase(repeat.roundsPerPhase)) {
     add(errors, `${prefix}.repeat.roundsPerPhase`, 'Use a whole number from 1 to 10');
@@ -345,6 +362,8 @@ export function loopLimitReached(repeat, step) {
   if (rounds >= repeat.max + (step.extraRounds ?? 0)) return 'overall';
   const budget = step.phaseBudget ?? null;
   if (!isRoundsPerPhase(repeat.roundsPerPhase) || budget === null) return null;
+  // Previously launched loops retain their pinned rules until an explicit upgrade.
+  if (budget.position === 0 && repeat.noProgressRounds !== undefined) return null;
   return rounds - budget.startRound >= repeat.roundsPerPhase + budget.granted ? 'phase' : null;
 }
 
@@ -506,7 +525,7 @@ export function isBranchName(value) {
 
 export function validateSettingsBody(body) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['setupAgentId', 'setupEffort', 'defaultBaseBranch', 'revision', 'timeouts'])) return errors;
+  if (!rejectUnknown(errors, body, ['setupAgentId', 'setupEffort', 'defaultBaseBranch', 'revision', 'timeouts', 'roundLimits'])) return errors;
   if (body.setupAgentId !== null && !isUuid(body.setupAgentId)) {
     add(errors, 'setupAgentId', 'Use null or a UUID of an existing agent');
   }
@@ -520,6 +539,7 @@ export function validateSettingsBody(body) {
   }
   requireRevision(errors, body.revision, true);
   errors.push(...validateRunTimeouts(body.timeouts));
+  if (Object.hasOwn(body, 'roundLimits')) errors.push(...roundLimitErrors(body.roundLimits));
   return errors;
 }
 

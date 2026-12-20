@@ -338,6 +338,13 @@ describe('TaskView', () => {
       steps: run().steps.map(item => (item.index === 1 ? { ...item, status: 'stopped' } : item)) }) });
     expect(screen.getByText(/This loop ran 2 rounds without finishing/)).toBeTruthy();
   });
+  it('explains a verification stall even when all tasks were ticked', () => {
+    const detail = 'No verification progress in 4 rounds. The same check still fails.';
+    view({run: run({status:'stopped', stopReason:'no_progress', steps: run().steps.map(item =>
+      item.index === 1 ? {...item, status:'stopped', detail} : item)})});
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.queryByText(/No task was ticked|This loop ran/)).toBeNull();
+  });
 
   it('offers Finish with open items only when the run allows it, and asks before finishing', () => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);

@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { isUuid, teamMemberEffort, teamMemberFallbackId, validateRoleBody, validateTeamBody, validateWorkflowBody, validateStepPresetBody, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { isUuid, teamMemberEffort, teamMemberFallbackId, validateRoleBody, validateTeamBody, validateWorkflowBody, validateStepPresetBody, workflowOverridesOf, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const isIso = value => typeof value === 'string' && ISO_TIMESTAMP.test(value) && !Number.isNaN(Date.parse(value));
@@ -91,7 +91,7 @@ function createLibraryStore(db, { table, validate, normalize, now }) {
 
 const normalizeRepeat = repeat => (repeat.mode === 'once' ? { mode: 'once' }
   : repeat.mode === 'until_complete' ? { mode: 'until_complete', max: repeat.max }
-    : { mode: 'loop_back', to: repeat.to.trim(), max: repeat.max, ...roundsPerPhaseOf(repeat) });
+    : { mode: 'loop_back', to: repeat.to.trim(), max: repeat.max, ...roundsPerPhaseOf(repeat), ...workflowOverridesOf(repeat) });
 
 /** A saved workflow template: a workflow definition with no agents. */
 export function createTemplateStore(db, { now = () => new Date().toISOString() } = {}) {

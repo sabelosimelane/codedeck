@@ -101,7 +101,7 @@ function snapshotBody(id, snapshot) {
 const REPEAT_FIELDS = {
   once: ['mode'],
   until_complete: ['mode', 'max'],
-  loop_back: ['mode', 'toStepIndex', 'max', 'roundsPerPhase'],
+  loop_back: ['mode', 'toStepIndex', 'max', 'roundsPerPhase', 'noProgressRounds'],
 };
 const REPEAT_KNOWN = ['mode', 'toStepIndex', 'max', 'roundsPerPhase'];
 
@@ -122,8 +122,13 @@ function validateRepeat(id, prefix, repeat, index) {
     fieldError(id, `${prefix}.max`, 'must be 1–100');
   }
   if (Object.hasOwn(repeat, 'roundsPerPhase') && !isRoundsPerPhase(repeat.roundsPerPhase)) fieldError(id, `${prefix}.roundsPerPhase`, 'must be an integer 1–10');
+  const hasThreshold = Object.hasOwn(repeat, 'noProgressRounds');
+  if (hasThreshold && (!Number.isInteger(repeat.noProgressRounds) || repeat.noProgressRounds < 2 || repeat.noProgressRounds > 100)) {
+    fieldError(id, prefix + '.noProgressRounds', 'must be an integer 2–100');
+  }
   return repeat.mode === 'loop_back'
-    ? { mode: 'loop_back', toStepIndex: repeat.toStepIndex, max: repeat.max, ...roundsPerPhaseOf(repeat) }
+    ? { mode: 'loop_back', toStepIndex: repeat.toStepIndex, max: repeat.max, ...roundsPerPhaseOf(repeat),
+        ...(hasThreshold && { noProgressRounds: repeat.noProgressRounds }) }
     : { mode: 'until_complete', max: repeat.max };
 }
 
@@ -941,6 +946,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     markInterrupted,
     testTiming: createTestTiming(db),
     auditPage: audit.page,
+    verificationAttempts: audit.verificationAttempts,
     lastAuditDetail: audit.lastDetail,
     lastAuditDetailOf: audit.lastDetailOf,
     recordAudit(id, kind, detail = null) { audit.append(get(id), {kind,detail}, now()); },

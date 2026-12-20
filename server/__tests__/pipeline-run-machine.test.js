@@ -33,6 +33,10 @@ function run(overrides = {}) {
 }
 
 describe('applyEvent — single-step run (Spec §5)', () => {
+  it.each([null, 3, '  '])('rejects invalid progressDetail %s', progressDetail => {
+    const running = run({ status: 'running', steps: [step({ status: 'running', startedAt: AT })] });
+    expect(() => applyEvent(running, { type: 'stop', reason: 'no_progress', progressDetail, at: AT })).toThrow(/progressDetail/);
+  });
   it('keeps no_progress on Stop and clears it on Resume', () => {
     const running = run({ status: 'running', worktreeState: 'present', steps: [step({ status: 'running', sessionId: 'terminal-1', startedAt: AT })] });
     const stopped = applyEvent(running, { type: 'stop', reason: 'no_progress', at: AT });
@@ -957,6 +961,12 @@ describe('applyEvent — phase budgets of a loop with rounds per phase', () => {
   const pausedAt = (limit, testOverrides = {}) => run({
     status: 'limit_paused', currentStepIndex: 1, definition: phasedDef(),
     steps: [step({ status: 'pending', attempt: 1 }), step({ status: 'limit_reached', attempt: 1, iteration: 1, roundsCompleted: 6, extraRounds: 0, phaseBudget: budget(), limit, startedAt: AT, finishedAt: AT, ...testOverrides })],
+  });
+
+  it.each([null, {}, { max: 40, roundsPerPhase: 3, noProgressRounds: 1 },
+    { max: 7, roundsPerPhase: 3, noProgressRounds: 2 }])('rejects invalid or exhausted replacement limits %j', roundLimits => {
+    const paused = pausedAt('phase', { phaseBudget: budget({ position: 0, number: 0, title: 'Final checks' }) });
+    expect(() => applyEvent(paused, { type: 'continue', roundLimits, at: AT })).toThrow(/roundLimits/);
   });
 
   it('stores the settled phase budget with a loop back', () => {

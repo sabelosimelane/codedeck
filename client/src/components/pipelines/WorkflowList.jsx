@@ -114,7 +114,7 @@ function uniqueName(name, workflows) {
 }
 
 /** Workflows list; one workflow at a time is open in the editor. */
-export default function WorkflowList({ workflows, roles = [], templates = [], stepPresets = [], variant = 'form', onChanged, onDirtyChange }) {
+export default function WorkflowList({ workflows, roundLimits, roles = [], templates = [], stepPresets = [], variant = 'form', onChanged, onDirtyChange }) {
   const { showToast } = useToast();
   // `opened` counts editor openings so each one starts from a fresh draft.
   const [editing, setEditing] = useState(null);
@@ -447,6 +447,7 @@ export default function WorkflowList({ workflows, roles = [], templates = [], st
         </>
       ) : (
         <WorkflowEditor
+          roundLimits={roundLimits}
           key={opened}
           workflow={editing.workflow}
           roleHints={editing.roleHints}

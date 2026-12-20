@@ -470,6 +470,24 @@ describe('phase budgets in a run', () => {
     expect(parseRun(looping()).steps[1].phaseBudget).toBeUndefined();
   });
 
+  it.each([2, 100])('accepts an effective stall threshold of %s with no phase cap in final checks', noProgressRounds => {
+    const row = phased({ phaseBudget: null });
+    row.steps[1].repeat.noProgressRounds = noProgressRounds;
+    for (const parse of [parseRun, parseRunAutonomy]) expect(() => parse(row)).not.toThrow();
+  });
+
+  it.each([null, undefined, 1, 2.5, 101, '3'])('rejects an invalid stall threshold of %s', noProgressRounds => {
+    const row = phased();
+    row.steps[1].repeat.noProgressRounds = noProgressRounds;
+    for (const parse of [parseRun, parseRunAutonomy]) expect(() => parse(row)).toThrow('steps[1].repeat.noProgressRounds');
+  });
+
+  it('refuses stall limits on non-loop steps', () => {
+    const row = phased();
+    row.steps[0].repeat.noProgressRounds = 2;
+    for (const parse of [parseRun, parseRunAutonomy]) expect(() => parse(row)).toThrow('steps[0].repeat.noProgressRounds');
+  });
+
   it.each([
     ['steps[1].repeat.roundsPerPhase', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 40, roundsPerPhase: 11 } }],
     ['steps[1].repeat.roundsPerPhase', { repeat: { mode: 'loop_back', toStepIndex: 0, max: 2, roundsPerPhase: 3 }, roundsCompleted: 1 }],
@@ -491,6 +509,19 @@ describe('phase budgets in a run', () => {
   const pause = { stepIndex: 1, stepName: 'Test', repeatMode: 'loop_back', toStepIndex: 0, maxRounds: 40, extraRounds: 0, roundsCompleted: 2, attempt: 3,
     limit: 'phase', roundsPerPhase: 3, phaseGranted: 0, phaseTitle: 'Phase 2', phaseAllowance: 3 };
   const pausedPhased = limitPause => ({ ...phased({ status: 'limit_reached', limit: limitPause.limit === 'overall' ? 'overall' : 'phase' }), status: 'limit_paused', limitPause });
+
+  it('accepts an upgrade only for a Final checks pause', () => {
+    const row = pausedPhased({ ...pause, upgradeOnResume: true, phaseTitle: 'Final checks' });
+    row.steps[1].phaseBudget = { ...budget, position: 0, number: 0, title: 'Final checks' };
+    expect(parseRun(row).limitPause.upgradeOnResume).toBe(true);
+    row.limitPause.upgradeOnResume = 'true';
+    expect(() => parseRun(row)).toThrow('limitPause.upgradeOnResume');
+    expect(() => parseRunAutonomy(row)).toThrow('limitPause.upgradeOnResume');
+    expect(() => parseRun(pausedPhased({ ...pause, upgradeOnResume: true }))).toThrow('limitPause.upgradeOnResume');
+  });
+  it('checks the stop detail before displaying it on the runs bar', () => {
+    expect(() => parseRunAutonomy(phased({ detail: 4 }))).toThrow('steps[1].detail');
+  });
 
   it('reads a phase pause and an overall one', () => {
     expect(parseRun(pausedPhased(pause)).limitPause).toEqual(pause);

@@ -24,7 +24,8 @@ const PLAN_STATE = Object.freeze({ in_progress: 'applied', all_done: 'applied', 
  */
 export function phaseBudgetView(repeat, progress, runProgress) {
   if (repeat.mode !== 'loop_back' || repeat.roundsPerPhase === undefined) return { phaseBudgetState: 'off', phaseBudget: null, limit: null };
-  const budget = progress.phaseBudget;
+  const budget = repeat.noProgressRounds !== undefined && progress.phaseBudget?.position === 0
+    ? null : progress.phaseBudget;
   return {
     phaseBudgetState: PLAN_STATE[runProgress?.status] ?? 'no_plan',
     phaseBudget: budget === null ? null
@@ -53,6 +54,8 @@ function describeLimitPause(run) {
     roundsCompleted: progress.roundsCompleted,
     attempt: progress.attempt,
     limit: progress.limit ?? null,
+    ...(progress.limit === 'phase' && progress.phaseBudget?.position === 0 && defStep.repeat.noProgressRounds === undefined
+      ? { upgradeOnResume: true } : {}),
     // At a phase limit the grant names the rounds already granted to the phase.
     ...(progress.limit === 'phase' ? {
       roundsPerPhase: defStep.repeat.roundsPerPhase,

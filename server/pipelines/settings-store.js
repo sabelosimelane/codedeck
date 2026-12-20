@@ -1,3 +1,4 @@
+import { DEFAULT_ROUND_LIMITS, roundLimitErrors } from '../../shared/round-limits.mjs';
 import { validateSettingsBody, isBranchName, isUuid, RUN_TIMEOUT_LIMITS } from '../../shared/pipeline-definitions.mjs';
 
 const timeoutColumns = {
@@ -54,10 +55,16 @@ function assertValidBody(body) {
   }
 }
 
+const roundColumns = { max: 'round_max', roundsPerPhase: 'round_phase', noProgressRounds: 'round_no_progress' };
+
 function hydrate(row) {
   const id = row.id;
   if (id !== 1) fieldError(id, 'id', 'must be 1');
+  const roundLimits = Object.fromEntries(Object.entries(roundColumns).map(([key, column]) => [key, row[column]]));
+  const [issue] = roundLimitErrors(roundLimits);
+  if (issue) fieldError(id, issue.field, issue.message);
   return {
+    roundLimits,
     setupAgentId: requireSetupAgentId(id, row.setup_agent_id),
     setupEffort: requireSetupEffort(id, row.setup_effort, row.setup_agent_id),
     defaultBaseBranch: requireDefaultBaseBranch(id, row.default_base_branch),
@@ -86,6 +93,9 @@ export function createSettingsStore(db) {
   for (const [field, column] of Object.entries(timeoutColumns)) {
     if (!columns.has(column)) db.exec(`ALTER TABLE pipeline_settings ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${RUN_TIMEOUT_LIMITS[field].default}`);
   }
+  for (const [field, column] of Object.entries(roundColumns)) {
+    if (!columns.has(column)) db.exec(`ALTER TABLE pipeline_settings ADD COLUMN ${column} INTEGER NOT NULL DEFAULT ${DEFAULT_ROUND_LIMITS[field]}`);
+  }
   if (!columns.has('setup_effort')) {
     db.exec('ALTER TABLE pipeline_settings ADD COLUMN setup_effort TEXT');
   }
@@ -98,7 +108,9 @@ export function createSettingsStore(db) {
   const read = db.prepare('SELECT * FROM pipeline_settings WHERE id = 1');
   const updateStmt = db.prepare(`
     UPDATE pipeline_settings
-    SET setup_agent_id = ?, setup_effort = ?, default_base_branch = ?, ${Object.values(timeoutColumns).map(column => `${column} = ?`).join(', ')}, revision = ?
+    SET setup_agent_id = ?, setup_effort = ?, default_base_branch = ?,
+      ${Object.values(roundColumns).map(column => `${column} = ?`).join(', ')},
+      ${Object.values(timeoutColumns).map(column => `${column} = ?`).join(', ')}, revision = ?
     WHERE id = 1 AND revision = ?
   `);
 
@@ -116,7 +128,10 @@ export function createSettingsStore(db) {
       if (current.revision !== body.revision) {
         throw new Error('pipeline_settings row 1: revision conflict');
       }
+      // Older clients omit roundLimits on unrelated settings updates.
+      const limits = Object.hasOwn(body, 'roundLimits') ? body.roundLimits : current.roundLimits;
       const result = updateStmt.run(body.setupAgentId, body.setupEffort, body.defaultBaseBranch,
+        ...Object.keys(roundColumns).map(field => limits[field]),
         ...Object.keys(timeoutColumns).map(field => body.timeouts[field]), current.revision + 1, body.revision);
       if (result.changes !== 1) {
         throw new Error('pipeline_settings row 1: revision conflict');
