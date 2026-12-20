@@ -19,6 +19,7 @@ const rows = Array.from({ length: 15 }, (_, i) => ({
   stepName: 'Develop',
   purpose: 'work',
   name: 'Feature delivery',
+  mode: 'delivery', reportDelivered: false, exceptions: [], findings: 0,
   status: 'complete',
   stopReason: null,
   updatedAt: new Date(Date.parse(asOf) - i * 3600000).toISOString(),
@@ -40,7 +41,7 @@ const groups = scorePerformance(
   [
     live,
     ...rows,
-    { ...rows[0], id: randomUUID(), purpose: 'eval' },
+    { ...rows[0], id: randomUUID(), purpose: 'eval', mode: 'evaluation' },
     { ...rows[1], id: randomUUID(), revision: 2 },
   ],
   [{ id: workflowId, revision: 3, name: 'Feature delivery' }],

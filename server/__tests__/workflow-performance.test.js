@@ -14,6 +14,10 @@ const row = (i, extra = {}) => ({
   revision: 1,
   purpose: 'work',
   updatedAt: stamp(i),
+  mode: 'delivery',
+  reportDelivered: false,
+  exceptions: [],
+  findings: 0,
   status: 'complete',
   stopReason: null,
   quality: 'verified',
@@ -216,7 +220,7 @@ it('rejects missing monitor dependencies and invalid cache identities', async ()
   };
   for (const key of Object.keys(deps))
     expect(() => createPerformanceMonitor({ ...deps, [key]: null })).toThrow(key);
-  const entry = { id: randomUUID(), updated: stamp(1), event: 1, snapshot: 1, outcome: 1 };
+  const entry = { id: randomUUID(), updated: stamp(1), event: 1, snapshot: 1, outcome: 1, note: 1 };
   for (const key of Object.keys(entry)) expect(() => versionKey({ ...entry, [key]: -1 })).toThrow(key);
   expect(versionKey({ ...entry, event: null, snapshot: null, outcome: null })).toBeTruthy();
 });
@@ -449,7 +453,14 @@ it('keeps multi-cause incidents, repeated failures and confirmed no-progress sto
   expect(card.incidents.find((i) => i.step === 'Verify').reason).toMatch(/progress/);
   expect(card.incidents.find((i) => i.step === 'Test').live).toBe(true);
 });
-const incident = { runId: randomUUID(), step: 'Test', reason: 'Failed', action: 'Investigate', live: false };
+const incident = {
+  cause: 'workflow',
+  runId: randomUUID(),
+  step: 'Test',
+  reason: 'Failed',
+  action: 'Investigate',
+  live: false,
+};
 it.each(['step', 'reason', 'action', 'runId', 'live'])('rejects invalid incident %s', (key) => {
   expect(() => validatePerformanceCard({ ...score([]), incidents: [{ ...incident, [key]: null }] })).toThrow(
     key,

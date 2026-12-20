@@ -20,7 +20,7 @@ import {
   roundsPerPhaseOf,
   validateWorkflowBody,
 } from '../../shared/pipeline-definitions.mjs';
-import { classifyEvidence } from '../../shared/workflow-improvements.mjs';
+import { classifyEvidence } from '../pipelines/evidence-classifier.js';
 import { notePath, readNote } from '../pipelines/run-notes.js';
 import { assertCaseReadable, readCaseFile } from './case-files.js';
 import { runChecks } from './check-runner.js';

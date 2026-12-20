@@ -1,3 +1,6 @@
+import { createHash } from 'node:crypto';
+import { reportQuality } from './report-quality.js';
+import { performanceExceptions } from './performance-exceptions.js';
 import { createNoteStore } from './note-store.js';
 import { reconcileUrgency } from './learning-signals.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
@@ -16,11 +19,42 @@ export function versionKey(row) {
     typeof row.updated === 'string' && Number.isFinite(Date.parse(row.updated)),
     'updated for ' + row.id,
   );
-  for (const field of ['event', 'snapshot', 'outcome']) {
+  for (const field of ['event', 'snapshot', 'outcome', 'note']) {
     const value = row[field];
     requireField(value === null || (Number.isSafeInteger(value) && value > 0), field + ' for ' + row.id);
   }
-  return [row.updated, row.event, row.snapshot, row.outcome].join('/');
+  return [row.updated, row.event, row.snapshot, row.outcome, row.note].join('/');
+}
+
+// Recognize the legacy benchmark contract only on the pinned read-only steps.
+// A name containing "replay" or a user stop alone is never enough.
+export function isReplay(steps) {
+  const last = steps.at(-1);
+  return (
+    last?.testCapability === 'test-v1' &&
+    last.repeat.max === 1 &&
+    steps.every((s) => s.readOnly && s.prompt.startsWith('Frozen historical benchmark.'))
+  );
+}
+
+export function deliveredReplay(run, runs) {
+  const stepIndex = run.definition.steps.length - 1;
+  if (run.currentStepIndex !== stepIndex) return false;
+  const stopped = run.status === 'stopped' && run.stopReason === 'user';
+  if (!stopped && run.status !== 'complete') return false;
+  const step = run.steps[stepIndex];
+  const { data } = runs.auditPage(run.id, { page: 0, size: 10, direction: 'desc', stepIndex });
+  const attempt = data.filter((e) => e.attempt === step.attempt && e.pass === step.iteration);
+  const report = attempt.findIndex((e) => e.kind === 'verification_report');
+  if (report < 0) return false;
+  if (!stopped) return true;
+  const limit = attempt.findIndex((e) => e.kind === 'limit_reached');
+  return (
+    attempt[0].kind === 'stop' &&
+    limit > 0 &&
+    limit < report &&
+    attempt.slice(report + 1).some((e) => e.kind === 'signal_accepted' && e.detail === 'CONTINUE')
+  );
 }
 
 // Input boundaries have already passed createRunClock validation.
@@ -49,11 +83,12 @@ export function createPerformanceMonitor({
   requireField(typeof health === 'function', 'health');
   requireField(typeof now === 'function', 'now');
   const clock = createRunClock(db);
+  const notes = createNoteStore(db);
   const versions = db.prepare(`SELECT r.id, r.updated_at AS updated, o.rowid AS outcome,
     (SELECT max(seq) FROM quality_events WHERE run_id=r.id) AS event,
-    (SELECT max(ordinal) FROM quality_snapshots WHERE run_id=r.id) AS snapshot
+    (SELECT max(ordinal) FROM quality_snapshots WHERE run_id=r.id) AS snapshot,
+    (SELECT max(id) FROM pipeline_run_notes WHERE run_id=r.id) AS note
     FROM pipeline_runs r LEFT JOIN improvement_outcomes o ON o.id=r.id AND o.at=r.updated_at`);
-  const notes = createNoteStore(db);
   const outcome = db.prepare('SELECT value FROM improvement_outcomes WHERE rowid=?').pluck();
   let cache = new Map();
   let snapshot = null;
@@ -62,7 +97,25 @@ export function createPerformanceMonitor({
     const run = runs.get(entry.id);
     const { id, workflowId, purpose, definition, status, stopReason, updatedAt, steps } = run;
     let quality = { quality: 'open', issue: null };
-    if (status === 'complete') {
+    const replay = isReplay(definition.steps);
+    const mode = replay
+      ? 'replay'
+      : definition.closureCapability === 'report-v1'
+        ? 'report'
+        : purpose === 'eval'
+          ? 'evaluation'
+          : 'delivery';
+    const reportDelivered = replay
+      ? deliveredReplay(run, runs)
+      : mode === 'report' &&
+        status === 'complete' &&
+        notes.lastWritten(id, steps.length - 1)?.attempt === steps.at(-1).attempt;
+    let exceptions = [];
+    if (replay && (status === 'complete' || reportDelivered)) {
+      quality = reportDelivered
+        ? { quality: 'verified', issue: null }
+        : { quality: 'risk', issue: 'Missing benchmark report' };
+    } else if (status === 'complete') {
       const urgent = [];
       if (entry.outcome !== null) {
         const stored = validateStoredOutcome(JSON.parse(outcome.get(entry.outcome)));
@@ -77,7 +130,14 @@ export function createPerformanceMonitor({
         if (stored.flags.includes('proofGap')) urgent.push('proofGap');
       }
       const history = runs.quality.readRunHistory(id);
-      quality = completionEvidence(run, history, reconcileUrgency(run, history, urgent, notes));
+      if (mode === 'report') {
+        quality = reportQuality(run, history, notes);
+        if (urgent.includes('escapedDefect'))
+          quality = { ...quality, quality: 'risk', issue: 'Confirmed escaped defect' };
+      } else {
+        exceptions = performanceExceptions(run, history);
+        quality = completionEvidence(run, history, reconcileUrgency(run, history, urgent, notes));
+      }
     }
     const events = clock(id);
     const signals = {};
@@ -95,7 +155,16 @@ export function createPerformanceMonitor({
       workflowId,
       name: definition.workflowName,
       revision: definition.workflowRevision,
-      purpose,
+      purpose: replay ? 'eval' : purpose,
+      mode,
+      reportDelivered,
+      exceptions,
+      findings: 0,
+      error: run.error,
+      taskId: run.taskId,
+      project: run.project,
+      createdAt: run.createdAt,
+      inputIdentity: createHash('sha256').update(run.input).digest('hex'),
       id,
       status,
       stopReason,

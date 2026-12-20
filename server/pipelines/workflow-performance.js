@@ -1,4 +1,5 @@
-import { addKaizen } from './workflow-kaizen.js';
+import { acceptedExceptionsOnly, failedDeferral } from './performance-exceptions.js';
+import { addKaizen, unrecoveredStop, recoveredStop } from './workflow-kaizen.js';
 
 // Policy for one pinned workflow revision and purpose. Loops can catch defects,
 // so their frequency is diagnostic only and never lowers a rating.
@@ -17,9 +18,14 @@ const urgentLabels = {
 export function completionEvidence(run, history, urgent) {
   const risk = (issue) => ({ quality: 'risk', issue });
   if (urgent.includes('escapedDefect')) return risk(urgentLabels.escapedDefect);
-  if (run.steps.some((step) => step.status === 'limit_accepted')) return risk('Accepted limit');
+  if (run.steps.some((step) => step.status === 'limit_accepted')) {
+    if (!acceptedExceptionsOnly(run, history)) return risk('Accepted limit');
+    const independent = urgent.find((key) => !['proofGap', 'acceptedLimit'].includes(key));
+    return risk(independent ? urgentLabels[independent] : DEFERRED_CHECKS);
+  }
   if (history.corruptRecords.length) return risk('Damaged quality history');
   if (urgent.length) return risk(urgentLabels[urgent[0]]);
+  if (failedDeferral(run, history)) return risk('Deferred check failed on retest');
   const closure = history.events.findLast((event) => event.kind === 'closure');
   if (!closure && run.definition.closureCapability !== 'delivery-v1')
     return { quality: 'unknown', issue: 'No recorded verification decision' };
@@ -81,7 +87,7 @@ function guidance(m, slow, repeatedStops, onlyDeferredRisks) {
   if (repeatedStops)
     return signal(
       'watch',
-      'At least two user stops in the latest five runs.',
+      'At least two user stops without recovery in the latest five runs.',
       'Check why the runs were stopped. Deliberate cancellations stay outside the failure rate.',
     );
   if (m.interrupted)
@@ -139,6 +145,39 @@ function guidance(m, slow, repeatedStops, onlyDeferredRisks) {
   );
 }
 
+// Only expose bounded classifications. Raw execution errors may include private details.
+function executionFailure(error, repeated) {
+  if (/individual quota reached|reached its usage limit|rate limit|quota exceeded/i.test(error))
+    return [
+      'provider',
+      'Provider quota or rate limit reached',
+      'Check available quota before retrying or changing providers.',
+    ];
+  if (/PROOF evidence|proof format|verification report rejected/i.test(error))
+    return [
+      'verification',
+      'Verification evidence rejected',
+      'Check the proof format and use a project-relative evidence path.',
+    ];
+  if (/terminal connection|ssh connection|disk full|ENOSPC|ECONNREFUSED/i.test(error))
+    return [
+      'infrastructure',
+      'Execution environment unavailable',
+      'Check the host, terminal and storage before retrying.',
+    ];
+  if (/agent .*exited|agent .*did not start|handoff timed out/i.test(error))
+    return [
+      'agent',
+      'Agent execution or handoff failed',
+      'Inspect the agent session and final signal before retrying.',
+    ];
+  return [
+    'workflow',
+    repeated ? 'Repeated failures at this step' : 'Step failed',
+    'Check the step error and correct the cause before retrying.',
+  ];
+}
+
 function incidentsFor(rows, runs, metrics) {
   const incidents = [];
   // Each failure uses its own preceding four outcomes. A later failure cannot
@@ -148,8 +187,8 @@ function incidentsFor(rows, runs, metrics) {
     const row = rows[index];
     const step = row.stepName;
     const live = ['running', 'needs_input', 'awaiting_approval', 'limit_paused'].includes(run.status);
-    const report = (reason, action) => {
-      incidents.push({ runId: run.id, step, reason, action, live });
+    const report = (reason, action, cause = 'workflow') => {
+      incidents.push({ runId: run.id, step, reason, action, live, cause });
       if (live && !run.issue) run.issue = reason;
     };
     if (run.status === 'running') {
@@ -183,24 +222,31 @@ function incidentsFor(rows, runs, metrics) {
           limit_paused: 'Round limit reached',
         }[run.status],
         'Open the run and review the pending decision.',
+        'owner',
       );
     } else if (run.status === 'interrupted') {
       report('Run interrupted', 'Check the last step before resuming.');
-    } else if (run.window === 'current') {
+    } else if (run.window === 'current' || (row.mode === 'replay' && run.status === 'error')) {
       if (run.status === 'error') {
         const prior = settled.indexOf(row) + 1;
-        const repeated = settled.slice(prior, prior + 4).some((r) => r.status === 'error' && r.stepName === step);
-        report(
-          repeated ? 'Repeated failures at this step' : 'Step failed',
-          'Check the step error and correct the cause before retrying.',
-        );
-      } else if (run.status === 'stopped') {
+        const repeated = settled
+          .slice(prior, prior + 4)
+          .some((r) => r.status === 'error' && r.stepName === step);
+        const [cause, reason, action] = executionFailure(row.error, repeated);
+        report(reason, action, cause);
+      } else if (run.status === 'stopped' && !run.reportDelivered) {
         report(
           run.stopReason === 'no_progress' ? 'Stopped without progress' : 'Terminal stopped',
           'Inspect the last attempt before resuming.',
         );
       } else if (run.quality === 'risk' && run.issue !== DEFERRED_CHECKS) {
-        report(run.issue, 'Inspect the verification evidence and retest unresolved checks.');
+        report(
+          run.issue,
+          row.mode === 'report'
+            ? 'Reconcile the written report with the structured findings for this attempt.'
+            : 'Inspect the verification evidence and retest unresolved checks.',
+          'verification',
+        );
       }
     }
   }
@@ -216,7 +262,7 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
     userStops = 0;
   const runs = rows.map((row) => {
     let window = 'other';
-    if (row.stopReason === 'user') userStops++;
+    if (row.stopReason === 'user' && !row.reportDelivered) userStops++;
     else if (row.status === 'interrupted') interrupted++;
     else if (['running', 'pending'].includes(row.status)) active++;
     else if (['needs_input', 'awaiting_approval', 'limit_paused'].includes(row.status)) waiting++;
@@ -237,12 +283,15 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
       loops,
       issue,
       window,
+      findings: row.findings,
+      exceptions: row.exceptions,
+      reportDelivered: row.reportDelivered,
       timingWindow: 'other',
     };
   });
   const current = runs.filter((r) => r.window === 'current');
-  const done = current.filter((r) => r.status === 'complete');
-  const measured = (r) => r.status === 'complete' && r.activeMs !== null;
+  const done = current.filter((r) => r.status === 'complete' || r.reportDelivered);
+  const measured = (r) => (r.status === 'complete' || r.reportDelivered) && r.activeMs !== null;
   const timed = done.filter(measured);
   // Keep outcome coverage visible even when only a few runs have full clocks.
   // Use disjoint samples. Older completions cannot fill gaps in the current ten.
@@ -254,7 +303,13 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
     for (const r of baseline) r.timingWindow = 'baseline';
   }
   const count = (quality) => done.filter((r) => r.quality === quality).length;
+  const mode = rows.length ? rows[0].mode : purpose === 'eval' ? 'evaluation' : 'delivery';
+  const exceptions = runs.flatMap((r) => r.exceptions);
   const metrics = {
+    mode,
+    findings: done.reduce((n, r) => n + r.findings, 0),
+    openExceptions: exceptions.filter((x) => x.state === 'open').length,
+    resolvedExceptions: exceptions.filter((x) => x.state === 'resolved').length,
     workflowId,
     revision,
     purpose,
@@ -284,22 +339,34 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
       r.activeMs >= 2 * metrics.medianActiveMs,
   );
   for (const run of slow) run.issue = 'Execution reached twice the recent median';
-  const repeatedStops = runs.slice(0, 5).filter((r) => r.stopReason === 'user').length >= 2;
+  const repeatedStops = runs.slice(0, 5).filter((r) => unrecoveredStop(r)).length >= 2;
   const onlyDeferredRisks =
     metrics.risks > 0 && done.every((r) => r.quality === 'verified' || r.issue === DEFERRED_CHECKS);
   const incidents = incidentsFor(rows, runs, metrics);
   const rating = guidance(metrics, slow.length > 0, repeatedStops, onlyDeferredRisks);
   // For an aggregate warning, point to the newest contributing observation.
   if (rating.level === 'watch' && !incidents.length) {
-    const index = runs.findIndex((r) =>
-      repeatedStops ? r.stopReason === 'user' : r.timingWindow === 'current',
-    );
+    const index = runs.findIndex((r) => (repeatedStops ? unrecoveredStop(r) : r.timingWindow === 'current'));
     const { reason, action } = rating;
-    incidents.push({ runId: runs[index].id, step: rows[index].stepName, reason, action, live: false });
+    incidents.push({
+      runId: runs[index].id,
+      step: rows[index].stepName,
+      reason,
+      action,
+      cause: repeatedStops ? 'owner' : 'workflow',
+      live: false,
+    });
   }
   if (incidents[0]?.live && rating.level !== 'action') {
     const { reason, action } = incidents[0];
     Object.assign(rating, { level: 'watch', reason, action });
+  }
+  if (mode === 'replay' && rating.level === 'stable')
+    rating.reason = 'All recent replays delivered verification reports.';
+  if (mode === 'report' && metrics.risks) {
+    rating.reason = 'At least one review report has missing or conflicting evidence.';
+    rating.action =
+      'Check the report against the structured review. Product findings are tracked separately.';
   }
   return { card: { ...metrics, currentRevision, incidents, ...rating }, runs };
 }
@@ -319,8 +386,33 @@ export function scorePerformance(rows, workflows) {
       });
     return groups.get(key);
   }
-  for (const w of workflows) group(w.id, w.revision, 'work', w.name);
-  for (const r of rows) group(r.workflowId, r.revision, r.purpose, r.name).rows.push(r);
+  for (const w of workflows) {
+    const replay = rows.some(
+      (r) => r.workflowId === w.id && r.revision === w.revision && r.mode === 'replay',
+    );
+    group(w.id, w.revision, replay ? 'eval' : 'work', w.name);
+  }
+  // Recompute across revisions without altering either the cached run or the stop count.
+  const completions = rows.filter(
+    (r) => r.taskId && r.status === 'complete' && (r.quality === 'verified' || r.issue === DEFERRED_CHECKS),
+  );
+  for (const r of rows) {
+    const recovered =
+      unrecoveredStop(r) &&
+      r.taskId &&
+      completions.some(
+        (next) =>
+          next.taskId === r.taskId &&
+          next.project === r.project &&
+          next.inputIdentity === r.inputIdentity &&
+          next.purpose === r.purpose &&
+          next.mode === r.mode &&
+          Date.parse(next.createdAt) > Date.parse(r.updatedAt),
+      );
+    group(r.workflowId, r.revision, r.purpose, r.name).rows.push(
+      recovered ? { ...r, issue: recoveredStop } : r,
+    );
+  }
   const scores = Array.from(groups.values(), summarize);
   addKaizen(scores, MIN_SAMPLE, urgentLabels.escapedDefect);
   return scores;

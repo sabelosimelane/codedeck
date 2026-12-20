@@ -117,6 +117,9 @@ it('pages evidence on demand and clears the previous evidence when inspecting an
     data: [
       {
         id: 'test-run-' + n,
+        reportDelivered: false,
+        findings: 0,
+        exceptions: [],
         updatedAt: '2026-01-01T00:00:00Z',
         status: 'complete',
         quality: 'verified',

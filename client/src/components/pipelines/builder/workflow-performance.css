@@ -55,6 +55,7 @@
 .perf-issue {
   display: block;
 }
+.perf-exception,
 .perf-issue {
   max-width: 42ch;
   white-space: normal;

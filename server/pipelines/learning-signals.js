@@ -1,4 +1,5 @@
-import { classifyEvidence, mentionsProofGap } from '../../shared/workflow-improvements.mjs';
+import { classifyEvidence, narrative } from './evidence-classifier.js';
+import { mentionsProofGap } from '../../shared/workflow-improvements.mjs';
 import { redactReviewText } from '../cli-naming-client.js';
 import { assessmentPacket } from './assessment-packet.js';
 
@@ -89,7 +90,9 @@ export function reconcileUrgency(run, history, urgent, notes) {
       const note = notes.lastWritten(run.id, index);
       if (!note) continue;
       const text = note.summary + '\n' + note.content;
-      if (classifyEvidence(step.name, text).includes('proofGap')) return [...issues];
+      const deferrals = closure.status === 'deferred' ? closure.deferrals : [];
+      if (classifyEvidence(step.name, text, deferrals).includes('proofGap')) return [...issues];
+      if (classifyEvidence(step.name, text).includes('proofGap')) matched = true;
       if (mentionsProofGap(text)) matched = true;
     }
     if (matched) issues.delete('proofGap');
@@ -108,7 +111,7 @@ export function learningSignals(run, h, quality, flags, stoppedGap) {
       delivered &&
       last &&
       (step.testCapability || /test|verify|proof|acceptance/i.test(step.name)) &&
-      adverse.test(last.summary + '\n' + last.content)
+      adverse.test(narrative(last.summary + '\n' + last.content))
     )
       urgent.add('contradictedCompletion');
     for (let i = 1; i < reports.length; i++) {

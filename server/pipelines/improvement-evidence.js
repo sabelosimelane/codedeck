@@ -9,7 +9,8 @@ import {
 } from './learning-signals.js';
 import { createRunClock } from './run-clock.js';
 import { createHash } from 'node:crypto';
-import { classifyEvidence, statuses, validateStoredOutcome } from '../../shared/workflow-improvements.mjs';
+import { classifyEvidence } from './evidence-classifier.js';
+import { statuses, validateStoredOutcome } from '../../shared/workflow-improvements.mjs';
 
 const NON_COMPLETE_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 

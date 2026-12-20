@@ -12,6 +12,10 @@ import {
 } from '../PerformanceSignals';
 vi.mock('../../../utils/performanceApi', () => ({ performanceCards: vi.fn(), performanceRuns: vi.fn() }));
 const card = {
+  mode: 'delivery',
+  findings: 0,
+  openExceptions: 0,
+  resolvedExceptions: 0,
   currentRevision: true,
   incidents: [],
   name: 'Build',
@@ -72,7 +76,8 @@ it('counts workflows once across pages, matches exact revision and warns only on
   expect(await screen.findByRole('button', { name: /Performance.*1 workflow needs attention/ })).toBeTruthy();
   expect(screen.getByText(/Watch.*80%.*4\/5.*1m 0s/)).toBeTruthy();
   expect(await screen.findByText(/2m 5s.*1m 0s/)).toBeTruthy();
-  expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, purpose: 'work' }));
+  expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1 }));
+  expect(performanceCards.mock.lastCall[0]).not.toHaveProperty('purpose');
   expect(performanceRuns).toHaveBeenCalledTimes(2);
 });
 it('shows accepted deferrals without adding a sidebar alert', async () => {
@@ -188,6 +193,7 @@ it('labels the expanded sidebar count as workflows to review', async () => {
 });
 
 const incident = {
+  cause: 'workflow',
   runId: 'abc12345-9553-4993-b13f-a767f03254c1',
   live: true,
   step: 'Verify',
@@ -215,6 +221,7 @@ it('counts earlier revisions only for live incidents and distinguishes stalls fr
   const alert = await screen.findByRole('alert');
   expect(alert.textContent).toContain('abc12345');
   expect(alert.textContent).toContain('Verify');
+  expect(alert.textContent).toContain('Workflow');
   expect(alert.textContent).toContain(incident.action);
   expect(alert.textContent).not.toContain('old');
   expect(screen.getByText('1 to review')).toBeTruthy();
@@ -266,5 +273,24 @@ it('reports new failures on older revisions even when the active run had no prio
   await act(() => vi.advanceTimersByTimeAsync(10000));
   expect(screen.getByRole('alert').textContent).toContain('abc12345');
   expect(screen.getByRole('alert').textContent).toContain('Execution failed');
+  expect(screen.getByRole('button', { name: /Performance/ }).ariaLabel).toContain('0 workflows');
+});
+
+it('directs definitions without Work metrics to Evaluation without counting them', async () => {
+  performanceCards.mockResolvedValue(page([]));
+  show();
+  expect(await screen.findByText(/No work data.*Evaluation/)).toBeTruthy();
+  expect(screen.getByRole('button').ariaLabel).toContain('0 workflows');
+});
+
+it('alerts on a new evaluation failure separately from work', async () => {
+  vi.useFakeTimers();
+  const evaluation = { ...card, active: 0, purpose: 'eval', level: 'action' };
+  performanceCards.mockResolvedValueOnce(page([]))
+    .mockResolvedValue(page([{ ...evaluation, incidents: [{ ...incident, live: false }] }]));
+  show();
+  await act(async () => {});
+  await act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(screen.getByRole('alert').textContent).toContain('Evaluation');
   expect(screen.getByRole('button', { name: /Performance/ }).ariaLabel).toContain('0 workflows');
 });

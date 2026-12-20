@@ -30,12 +30,18 @@ function check(valid, field) {
 export function validatePerformanceCard(card) {
   check(object(card), 'card');
   check(isUuid(card.workflowId), 'workflowId');
+  check(['delivery', 'report', 'replay', 'evaluation'].includes(card.mode), 'mode');
+  for (const field of ['findings', 'openExceptions', 'resolvedExceptions']) check(count(card[field]), field);
   check(typeof card.currentRevision === 'boolean', 'currentRevision');
   check(Array.isArray(card.incidents), 'incidents');
   for (const item of card.incidents) {
     check(object(item), 'incidents entry');
     check(isUuid(item.runId), 'incidents.runId');
     for (const field of ['step', 'reason', 'action']) check(text(item[field]), 'incidents.' + field);
+    check(
+      ['provider', 'agent', 'workflow', 'infrastructure', 'verification', 'owner'].includes(item.cause),
+      'incidents.cause',
+    );
     check(typeof item.live === 'boolean', 'incidents.live');
   }
   check(count(card.revision) && card.revision > 0, 'revision');
@@ -92,6 +98,16 @@ export function validatePerformanceCard(card) {
 export function validatePerformanceRun(run) {
   check(object(run), 'run');
   check(isUuid(run.id), 'id');
+  check(count(run.findings), 'findings');
+  check(typeof run.reportDelivered === 'boolean', 'reportDelivered');
+  check(Array.isArray(run.exceptions), 'exceptions');
+  for (const item of run.exceptions) {
+    check(object(item), 'exceptions entry');
+    check(text(item.id), 'exceptions.id');
+    check(text(item.label), 'exceptions.label');
+    check(['owner', 'baseline', 'deferred'].includes(item.kind), 'exceptions.kind');
+    check(['open', 'resolved'].includes(item.state), 'exceptions.state');
+  }
   check(statuses.includes(run.status), 'status');
   check(
     run.status === 'stopped'
@@ -101,7 +117,7 @@ export function validatePerformanceRun(run) {
   );
   check(timestamp(run.updatedAt), 'updatedAt');
   check(
-    run.status === 'complete'
+    run.status === 'complete' || run.reportDelivered
       ? ['verified', 'risk', 'unknown'].includes(run.quality)
       : run.quality === 'open',
     'quality',
@@ -111,7 +127,11 @@ export function validatePerformanceRun(run) {
   check(count(run.loops), 'loops');
   check(['current', 'baseline', 'other'].includes(run.window), 'window');
   check(['current', 'baseline', 'other'].includes(run.timingWindow), 'timingWindow');
-  check(run.timingWindow === 'other' || (run.status === 'complete' && run.activeMs !== null), 'timingWindow');
+  check(
+    run.timingWindow === 'other' ||
+      ((run.status === 'complete' || run.reportDelivered) && run.activeMs !== null),
+    'timingWindow',
+  );
   check(run.issue === null || text(run.issue), 'issue');
   return run;
 }

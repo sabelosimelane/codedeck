@@ -1,3 +1,7 @@
+export const recoveredStop = 'Later completion on the same task';
+export const unrecoveredStop = (r) =>
+  r.stopReason === 'user' && !r.reportDelivered && r.issue !== recoveredStop;
+
 // Experiments are suggestions. Refreshing the monitor never edits the workflow.
 function experiment(card, runs, escapes, minSample) {
   const propose = (bottleneck, hypothesis, target, evaluate) => ({
@@ -27,7 +31,7 @@ function experiment(card, runs, escapes, minSample) {
       'Verify at least 8 of the latest 10 settled outcomes with zero flagged completions.',
       checkReliability,
     );
-  if (runs.slice(0, 5).filter((r) => r.stopReason === 'user').length >= 2)
+  if (runs.slice(0, 5).filter((r) => unrecoveredStop(r)).length >= 2)
     return propose(
       'Repeated user stops',
       'Check why runs were stopped. Confirm scope and prerequisites before launch to reduce avoidable cancellations.',
@@ -125,7 +129,7 @@ export function addKaizen(groups, minSample, escapeLabel) {
       prior,
       escapes,
       recent: runs.slice(0, 5),
-      completed: runs.filter((r) => r.status === 'complete').slice(0, 5),
+      completed: runs.filter((r) => r.status === 'complete' || r.reportDelivered).slice(0, 5),
       timed: runs.filter((r) => r.timingWindow === 'current'),
     };
     card.kaizen = {
@@ -181,7 +185,7 @@ function checkReliability({ card }) {
 function checkStops({ recent }) {
   const closed = recent.filter((r) => ['complete', 'error', 'stopped'].includes(r.status));
   if (closed.length < 5) return pending(closed.length, 5, 'finished runs among the latest updates');
-  const count = closed.filter((r) => r.stopReason === 'user').length;
+  const count = closed.filter((r) => unrecoveredStop(r)).length;
   return outcome(count < 2, `${count} user stops in 5 runs`);
 }
 
@@ -190,7 +194,7 @@ function checkInterruptions({ recent }) {
   if (observed.length < 5)
     return pending(observed.length, 5, 'outcomes or interruptions among the latest updates');
   const count = observed.filter((r) => r.status === 'interrupted').length;
-  const completed = observed.filter((r) => r.status === 'complete').length;
+  const completed = observed.filter((r) => r.status === 'complete' || r.reportDelivered).length;
   const verified = verifiedCount(observed);
   if (!count && !completed) return 'Pending. No completions to verify in the latest 5 runs.';
   return outcome(

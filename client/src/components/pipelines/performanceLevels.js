@@ -5,3 +5,6 @@ export const performanceLevels = {
   learning: 'Learning',
   stable: 'Stable',
 };
+
+// Category values have already been validated against the performance contract.
+export const categoryLabel = (value) => value[0].toUpperCase() + value.slice(1);

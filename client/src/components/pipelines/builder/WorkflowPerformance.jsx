@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useId, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { performanceCards, performanceRuns } from '../../../utils/performanceApi';
 import { failureMessage } from '../definitionForm';
-import { performanceLevels as levels } from '../performanceLevels';
+import { categoryLabel, performanceLevels as levels } from '../performanceLevels';
 import { duration } from './ImprovementProposal';
 import './improvements.css';
 import './workflow-performance.css';
@@ -120,8 +120,21 @@ export function RunTable({ runs }) {
               <td>
                 {run.status.replaceAll('_', ' ')}
                 {run.stopReason && <small>{run.stopReason.replaceAll('_', ' ')}</small>}
+                {run.reportDelivered && <small>Report delivered</small>}
               </td>
-              <td>{run.quality}</td>
+              <td>
+                {run.quality}
+                {run.findings > 0 && (
+                  <small>
+                    {run.findings} high or critical {run.findings === 1 ? 'finding' : 'findings'}
+                  </small>
+                )}
+                {run.exceptions.map(({ id, label, kind, state }) => (
+                  <small className="perf-exception" key={id} title={id}>
+                    {categoryLabel(state)} · {categoryLabel(kind)} · {label}
+                  </small>
+                ))}
+              </td>
               <td>{duration(run.activeMs)}</td>
               <td>{duration(run.waitMs)}</td>
               <td>{run.loops}</td>
@@ -142,6 +155,7 @@ function Card({ card }) {
     [workflowId, revision, purpose],
   );
   const Chevron = open ? ChevronUp : ChevronDown;
+  const reports = card.mode === 'report' || card.mode === 'replay';
   return (
     <section aria-labelledby={heading} className="perf-card" data-level={card.level}>
       <header className="imp-heading">
@@ -158,12 +172,25 @@ function Card({ card }) {
         <strong>{card.reason}</strong>
         <p>{card.action}</p>
       </div>
+      {reports && (
+        <div>
+          {card.mode === 'replay' && <p>A replay can deliver its report before the run is stopped.</p>}
+          {card.mode === 'report' && (
+            <p>{card.findings} high or critical findings across reports. The same finding can repeat.</p>
+          )}
+        </div>
+      )}
+      {(card.openExceptions > 0 || card.resolvedExceptions > 0) && (
+        <p>
+          Exceptions · {card.openExceptions} open · {card.resolvedExceptions} resolved
+        </p>
+      )}
       {card.incidents.length > 0 && (
         <ul className="perf-incidents" aria-label="Run issues">
-          {card.incidents.map(({ runId, step, reason, action, live }) => (
+          {card.incidents.map(({ runId, step, reason, action, live, cause }) => (
             <li key={JSON.stringify([runId, step, reason])}>
               <small>
-                {live ? 'Live' : 'Recorded'} · {step} · Run <code>{runId}</code>
+                {live ? 'Live' : 'Recorded'} · {categoryLabel(cause)} · {step} · Run <code>{runId}</code>
               </small>
               <strong>{reason}</strong>
               <p>{action}</p>
@@ -180,14 +207,14 @@ function Card({ card }) {
       </details>
       <dl className="perf-metrics">
         <div>
-          <dt>Completed</dt>
+          <dt>{card.mode === 'replay' ? 'Replay reports' : 'Completed'}</dt>
           <dd>
             {card.completed} / {card.settled}
           </dd>
           <small>{card.looped} runs with loops</small>
         </div>
         <div>
-          <dt>Verified completions</dt>
+          <dt>{reports ? 'Verified reports' : 'Verified completions'}</dt>
           <dd>
             {card.verified} / {card.completed}
           </dd>
@@ -228,7 +255,7 @@ function Card({ card }) {
 
 export default function WorkflowPerformance({ workflows }) {
   const [workflowId, setWorkflowId] = useState('');
-  const [purpose, setPurpose] = useState('');
+  const [purpose, setPurpose] = useState('work');
   const [scope, setScope] = useState('current');
   const [level, setLevel] = useState('');
   const load = useCallback(
@@ -242,7 +269,8 @@ export default function WorkflowPerformance({ workflows }) {
           <h2>Workflow performance</h2>
           <p>Each revision tracks work and evaluations separately. Refreshes every 10 seconds.</p>
           <p>
-            Current view includes older revisions with live issues. History includes all older revisions.
+            Current view includes older revisions with live issues. Choose Evaluation under Purpose for
+            replays.
           </p>
           <p>
             Completion covers the latest 10 completed runs, errors or non-user stops by update time. Medians
@@ -254,21 +282,27 @@ export default function WorkflowPerformance({ workflows }) {
           <summary>How the signals work</summary>
           <p>
             When accepted deferrals are the only issue, the signal is “{levels.deferred}”. Those completions
-            stay flagged and unverified. Other quality risks or a completion rate below 80% across at least
-            5 settled runs trigger “Action needed”.
+            stay flagged and unverified. Other quality risks or a completion rate below 80% across at least 5
+            settled runs trigger “Action needed”.
           </p>
           <p>
-            Verified requires a final decision for the latest snapshot. Missing verification stays unknown
-            unless the workflow required it. Accepted limits and confirmed escapes are risks.
+            Verified delivery requires a final decision for the latest snapshot. Missing verification stays
+            unknown unless the workflow required it. Accepted limits with only owner checks or baseline
+            exceptions count as deferred. Confirmed escapes remain risks.
+          </p>
+          <p>
+            Reviews are assessed on report delivery and evidence consistency. High or critical findings belong
+            to the reviewed work. Replay completion counts submitted reports. For other evaluations, execution
+            and verification are measured separately from the evaluation rubric.
           </p>
           <p>
             Watch for a 50% rise in median active time, a live run at twice the median, or median owner wait
             longer than execution. Each timing window needs 5 measured completions.
           </p>
           <p>
-            Without a usable timing baseline, a run raises a warning after 2 hours of active time.
-            Check a step after 3 consecutive attempts or 2 errors on the same step in the last 5 settled
-            outcomes. Screen stalls and reports of no progress also trigger warnings.
+            Without a usable timing baseline, a run raises a warning after 2 hours of active time. Check a
+            step after 3 consecutive attempts or 2 errors on the same step in the last 5 settled outcomes.
+            Screen stalls and reports of no progress also trigger warnings.
           </p>
           <p>
             Errors, non-user stops, interruptions, pending decisions and two user stops in the latest five

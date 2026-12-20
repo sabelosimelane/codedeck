@@ -8,7 +8,7 @@ You can also open **Settings → Workflows → Open the workflow builder → Per
 
 ## In-app alerts
 
-Keep CodeDeck open to see alerts for work runs. The server samples every 10 seconds and the browser checks every 10 seconds after the previous request finishes. Allow about 20 seconds plus request time. A short-lived condition that clears between samples may be missed. If collection fails, the sidebar shows **!**.
+Keep CodeDeck open to see alerts for work runs and new evaluation incidents. Evaluation alerts are labeled separately and do not increase the Work badge. The server samples every 10 seconds and the browser checks every 10 seconds after the previous request finishes. Allow about 20 seconds plus request time. A short-lived condition that clears between samples may be missed. If collection fails, the sidebar shows **!**.
 
 On opening CodeDeck, live incidents are shown immediately after loading. Earlier recorded incidents remain on their cards. New alerts identify the workflow, revision, step, run ID, reason and suggested action. Use **Dismiss** to silence that incident until it clears or changes. This does not acknowledge the underlying issue for other users. Refreshing the page resets dismissals.
 
@@ -17,6 +17,14 @@ On opening CodeDeck, live incidents are shown immediately after loading. Earlier
 - With fewer than five timed completions or no positive median, two hours of active execution triggers a check. With a usable baseline the threshold is twice the median.
 - Two failures at the same step among the five latest settled outcomes indicate repeated failures. For a trend warning, the alert identifies the latest contributing observation. For completion risks, the step is where the run finished. Inspect the underlying review and verification evidence before attributing the issue to that step.
 - Input requests, approvals and round limits are decisions for the owner. A quality warning signals a possible gap. A filename such as `evidence.py:231` in an executed test trace no longer counts as a pending check. Report-only workflows match the review to its attempt since they do not produce a delivery candidate.
+
+## Reading the evidence
+
+- **Delivery** checks the final verification decision and latest snapshot. Structured PROOF lines use the recorded outcome. A scenario describing a potential failure can pass. Malformed proofs, failing outcomes, flaky results and independent warnings in prose still require inspection.
+- **Report** checks that the final report exists and that the required review attempts have structured findings. High and critical counts describe the reviewed work and may repeat across reports. Explicit severity totals and “no findings” claims are compared with the findings. This check cannot establish consistency of every sentence.
+- **Evaluation** separates benchmark execution from Work. The frozen, read-only, single-round historical benchmark uses the matching verification report and audit sequence to credit a report delivered before a manual stop. The recorded status stays visible. Replay incidents include older execution errors even when the completion rate uses only ten outcomes.
+- **Exceptions** show accepted owner checks, baseline failures and explicit deferrals. A later passing check must match the same run, candidate, snapshot, step and check ID. Grouped aliases all need evidence. Resolution alone does not rewrite the original closure. A failed retest warrants attention.
+- **Cause** identifies the likely source using recorded errors and run state. Provider, verification, infrastructure, agent and owner signals have distinct guidance. Unrecognized step failures use the general workflow category. Inspect the underlying run before attributing fault.
 
 ## Round limits and verification progress
 
@@ -52,9 +60,9 @@ Each group uses a workflow ID, the revision pinned when the run started and its 
 | --- | --- |
 | Completion | Count completions among the latest ten completions, errors and non-user stops, ordered by last update with run ID breaking ties. Below 80% after five outcomes triggers action. At the floor, one miss in five still warrants review. |
 | Quality | A single risky completion in that window triggers action. Accepted deferrals alone stay flagged and unverified without raising a defect alert. Check accepted limits, deferred or blocked checks, inconsistent or missing required closure, corrupt evidence, urgent learning signals and confirmed escapes. A flag can indicate missing records. Inspect the underlying work before calling it a defect. |
-| Verification coverage | Verified requires a matching final snapshot and a verified completion closure with no risk flag. An ordinary completion without a verification decision is unknown. Unknown evidence precludes a stable rating. |
+| Verification coverage | Verified delivery requires a matching final snapshot and a verified completion closure with no risk flag. An ordinary completion without a verification decision is unknown. Unknown evidence precludes a stable rating. |
 | Flow | Report median active time and owner wait for up to five recent timed completions in the outcome window. Compare with the preceding five timed completions from the same group. A rise of at least 50% over a positive prior median warrants review. An active run at twice a positive recent median or a median wait exceeding execution also warrants review. Each timing decision needs five observations in each window used. |
-| Interventions | An interruption, pending decision, error or non-user stop warrants review. Two user stops among the five most recently updated runs prompt a check for abandonment. A user stop stays out of completion arithmetic. Resuming updates the same run once. |
+| Interventions | An interruption, pending decision, error or non-user stop warrants review. Two unrecovered user stops among the five most recently updated runs prompt a check for abandonment. All stops remain recorded. A verified or deferred completion started later on the same task, project, input, purpose and mode clears that stop from this warning. A user stop stays out of completion arithmetic. Resuming updates the same run once. |
 | Rework | Count runs with recorded loop rounds in the outcome window. Iteration can catch defects and is never penalized on its own. |
 
 **Action needed** takes precedence over **Watch**. **Learning** means too few observations or insufficient verification or timing coverage for a stable judgment. **Stable** requires five timed completions, all recent outcomes verified and no higher priority signal. The preceding ten settled outcomes are labeled baseline for outcome inspection. Timing windows are sampled separately. All-history counts include active runs, owner waits and limit pauses, interruptions and user stops.

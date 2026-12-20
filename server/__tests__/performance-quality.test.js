@@ -63,3 +63,51 @@ it('matches report-only review by current attempt without a delivery candidate',
     expect(learningSignals(other, h, quality, new Set(), false).urgent).toContain('missedReview');
   }
 });
+
+it('uses structured outcomes instead of scenario text and keeps contradictory prose and invalid records', async () => {
+  const { classifyEvidence: classify } = await import('../pipelines/evidence-classifier.js');
+  const proof = {
+    checkId: 'p3.state.switch',
+    risk: 'combination',
+    scenario: 'Pending breach',
+    assertion: 'Retain state',
+    expectedFailure: 'VERDICT FAIL',
+    observed: 'State retained',
+    outcome: 'pass',
+    procedure: 'Switch',
+    evidence: 'tests/evidence.json',
+    disposition: null,
+    contract: null,
+    baseline: null,
+    repair: null,
+  };
+  const line = 'PROOF ' + JSON.stringify(proof);
+  const skip = 'PROOF ' + JSON.stringify({ ...proof, outcome: 'skip', disposition: 'Owner accepted' });
+  const deferred = {
+    ...journal,
+    events: [{ ...closure, body: { stage: 'completion', status: 'deferred', deferrals: [proof.checkId] } }],
+  };
+  const assess = (content) =>
+    reconcileUrgency(delivery, deferred, ['proofGap'], { lastWritten: () => ({ summary: 'Done', content }) });
+  expect(assess(skip)).toEqual([]);
+  expect(assess(skip + '\nPhone proof pending')).toContain('proofGap');
+  expect(assess(skip.replace(proof.checkId, 'different'))).toContain('proofGap');
+  expect(classify('Verify', line)).toEqual([]);
+  expect(classify('Verify', line + '\nPhone proof pending')).toContain('proofGap');
+  expect(
+    classify('Verify', 'PROOF ' + JSON.stringify({ ...proof, outcome: 'fail', disposition: 'repair' })),
+  ).toContain('proofGap');
+  expect(classify('Verify', 'PROOF {"outcome":"pass"}')).toContain('proofGap');
+  const notes = { lastWritten: () => ({ summary: 'Done', content: line }) };
+  expect(reconcileUrgency(delivery, journal, ['proofGap'], notes)).toEqual([]);
+  const quality = { history: journal, packet: { open: [] }, closure: closure.body };
+  expect(
+    learningSignals(
+      delivery,
+      { notes: [{ ...notes.lastWritten(), stepIndex: 0 }], answers: [], reviews: [] },
+      quality,
+      new Set(),
+      false,
+    ).urgent,
+  ).toEqual([]);
+});

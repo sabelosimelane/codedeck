@@ -9,6 +9,10 @@ import {
 const asOf = '2026-10-12T12:00:00.000Z';
 const cohort = { workflowId: '11111111-1111-4111-8111-111111111111', revision: 2, purpose: 'eval' };
 const card = {
+  mode: 'delivery',
+  findings: 0,
+  openExceptions: 0,
+  resolvedExceptions: 0,
   currentRevision: true,
   incidents: [],
   ...cohort,
@@ -44,6 +48,9 @@ const card = {
   action: 'Check evidence',
 };
 const run = {
+  findings: 0,
+  exceptions: [],
+  reportDelivered: false,
   id: '22222222-2222-4222-8222-222222222222',
   status: 'complete',
   stopReason: null,

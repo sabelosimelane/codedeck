@@ -3,7 +3,7 @@ import WorkflowAnalysis from './WorkflowAnalysis';
 import { Gauge } from 'lucide-react';
 import { performanceCards, performanceRuns } from '../../utils/performanceApi';
 import { duration } from './builder/ImprovementProposal';
-import { performanceLevels as levels } from './performanceLevels';
+import { categoryLabel, performanceLevels as levels } from './performanceLevels';
 import './performance-signals.css';
 
 const Signals = createContext(null);
@@ -57,7 +57,7 @@ function IncidentAlerts({ incidents, dismiss }) {
       {visible.map(([key, { card, issue }]) => (
         <section key={key} role="alert">
           <strong>
-            {card.name} · Revision {card.revision} · {issue.step}
+            {card.purpose === 'eval' && 'Evaluation · '}{card.name} · Revision {card.revision} · {issue.step} · {categoryLabel(issue.cause)}
           </strong>
           <div>
             Run <code title={issue.runId}>{issue.runId.slice(0, 8)}</code> · {issue.reason}
@@ -85,12 +85,13 @@ export function PerformanceProvider({ children }) {
     const { signal } = controller;
     let timer;
     async function refresh() {
-      const cards = [];
+      const all = [];
       try {
-        await collect(performanceCards, { purpose: 'work' }, signal, (rows) => {
-          cards.push(...rows);
+        await collect(performanceCards, {}, signal, (rows) => {
+          all.push(...rows);
         });
         if (signal.aborted) return;
+        const cards = all.filter((c) => c.purpose === 'work');
         const count = new Set(
           cards
             .filter(
@@ -100,7 +101,7 @@ export function PerformanceProvider({ children }) {
             )
             .map((c) => c.workflowId),
         ).size;
-        setIncidents((previous) => nextIncidents(previous, cards));
+        setIncidents((previous) => nextIncidents(previous, all));
         let live;
         try {
           live = await readActive(cards, signal);
@@ -160,7 +161,7 @@ export function WorkflowHealth({ workflow }) {
   if (!state) return null;
   if (state.error) return <span className="pipeline-item-meta">Performance unavailable</span>;
   const c = state.cards.find((c) => c.workflowId === workflow.id && c.revision === workflow.revision);
-  if (!c) return <span className="pipeline-item-meta">Awaiting revision data</span>;
+  if (!c) return <span className="pipeline-item-meta">No work data · Check Evaluation for replays</span>;
   const rate = c.settled
     ? Math.round((100 * c.completed) / c.settled) + '% complete (' + c.completed + '/' + c.settled + ')'
     : 'No outcomes';

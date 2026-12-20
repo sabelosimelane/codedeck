@@ -11,13 +11,23 @@ vi.mock('../../../../utils/performanceApi', async (original) => ({
 }));
 vi.mock('../../../../utils/pipelineRecords', async (original) => ({
   ...(await original()),
-  loadDefinitions: async () => ({ settings: { roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 } }, workflows: [], roles: [], templates: [], stepPresets: [] }),
+  loadDefinitions: async () => ({
+    settings: { roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 } },
+    workflows: [],
+    roles: [],
+    templates: [],
+    stepPresets: [],
+  }),
 }));
 const showToast = vi.fn();
 vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast }) }));
 
 const asOf = '2026-11-12T08:00:00.000Z';
 const card = {
+  mode: 'delivery',
+  findings: 0,
+  openExceptions: 0,
+  resolvedExceptions: 0,
   currentRevision: true,
   incidents: [],
   workflowId: '11111111-1111-4111-8111-111111111111',
@@ -51,6 +61,9 @@ const card = {
   action: 'Review the closing evidence.',
 };
 const run = {
+  findings: 0,
+  exceptions: [],
+  reportDelivered: false,
   id: '22222222-2222-4222-8222-222222222222',
   status: 'complete',
   stopReason: null,
@@ -111,15 +124,19 @@ it('separates completed, verified and timed samples and shows the decision and n
 
 it('labels and filters accepted deferrals without counting them as verified', async () => {
   const label = 'Completed with deferred verification';
-  performanceCards.mockResolvedValue(response([{
-    ...card,
-    level: 'deferred',
-    settled: 8,
-    verified: 7,
-    unknown: 0,
-    reason: 'The owner deferred checks.',
-    action: 'Review the deferred checks.',
-  }]));
+  performanceCards.mockResolvedValue(
+    response([
+      {
+        ...card,
+        level: 'deferred',
+        settled: 8,
+        verified: 7,
+        unknown: 0,
+        reason: 'The owner deferred checks.',
+        action: 'Review the deferred checks.',
+      },
+    ]),
+  );
   open();
   await screen.findByText('The owner deferred checks.');
   expect(screen.getByText(label, { selector: 'strong' })).toBeTruthy();
@@ -129,6 +146,8 @@ it('labels and filters accepted deferrals without counting them as verified', as
   expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 0, level: 'deferred' }));
   fireEvent.click(screen.getByText('How the signals work'));
   expect(screen.getByText(/accepted deferrals/i)).toBeTruthy();
+  expect(screen.getByText(/accepted limits with only/i)).toBeTruthy();
+  expect(screen.getByText(/evaluation rubric/i)).toBeTruthy();
 });
 
 it('preserves expanded run evidence and page during refresh and cancels when hidden', async () => {
@@ -211,6 +230,7 @@ it('filters across all pages by workflow, attention and purpose and explains the
 
 it('starts on current revisions including live issues from older revisions and can browse history', async () => {
   const incident = {
+    cause: 'infrastructure',
     runId: run.id,
     step: 'Verify',
     reason: 'No progress',
@@ -223,7 +243,14 @@ it('starts on current revisions including live issues from older revisions and c
   expect(performanceCards).toHaveBeenCalledWith(expect.objectContaining({ scope: 'current', page: 0 }));
   expect(screen.getByText('Historical')).toBeTruthy();
   const incidents = screen.getByRole('list', { name: 'Run issues' });
-  for (const part of ['Live', incident.step, incident.runId, incident.reason, incident.action]) {
+  for (const part of [
+    'Live',
+    'Infrastructure',
+    incident.step,
+    incident.runId,
+    incident.reason,
+    incident.action,
+  ]) {
     expect(incidents.textContent).toContain(part);
   }
   for (const scope of ['history', '']) {
@@ -234,6 +261,7 @@ it('starts on current revisions including live issues from older revisions and c
 
 it('identifies recorded issues and explains the checks that work without a baseline', async () => {
   const issue = {
+    cause: 'infrastructure',
     runId: run.id,
     step: 'Build',
     reason: 'Repeated failures',
@@ -246,4 +274,51 @@ it('identifies recorded issues and explains the checks that work without a basel
   fireEvent.click(screen.getByText('How the signals work'));
   expect(screen.getByText(/2 hours/).textContent).toMatch(/3 consecutive attempts/);
   expect(screen.getByText(/2 errors on the same step/)).toBeTruthy();
+});
+
+it('shows high findings separately from report verification and defaults to Work', async () => {
+  performanceCards.mockResolvedValue(response([{ ...card, mode: 'report', findings: 59 }]));
+  performanceRuns.mockResolvedValue(response([{ ...run, reportDelivered: true, findings: 4 }]));
+  open();
+  await screen.findByText(card.reason);
+  expect(screen.getByLabelText('Purpose').value).toBe('work');
+  expect(performanceCards).toHaveBeenCalledWith(expect.objectContaining({ purpose: 'work' }));
+  expect(screen.getByText('Verified reports')).toBeTruthy();
+  expect(screen.getByText(/59 high or critical/).textContent).toMatch(/repeat/);
+  fireEvent.click(screen.getByRole('button', { name: /Show runs/ }));
+  expect(await screen.findByText('4 high or critical findings')).toBeTruthy();
+});
+
+it('retains the recorded stop while crediting replay reports', async () => {
+  performanceCards.mockResolvedValue(response([{ ...card, mode: 'replay', purpose: 'eval' }]));
+  performanceRuns.mockResolvedValue(
+    response([{ ...run, status: 'stopped', stopReason: 'user', reportDelivered: true }]),
+  );
+  open();
+  fireEvent.change(screen.getByLabelText('Purpose'), { target: { value: 'eval' } });
+  expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ purpose: 'eval' }));
+  expect(await screen.findByText('Replay reports')).toBeTruthy();
+  expect(screen.queryByText(/high or critical findings across reports/)).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: /Show runs/ }));
+  expect((await screen.findByText('Report delivered')).closest('td').textContent).toContain('stopped');
+});
+
+it('tracks exception status and kind on the supporting run', async () => {
+  performanceCards.mockResolvedValue(response([{ ...card, openExceptions: 1, resolvedExceptions: 1 }]));
+  performanceRuns.mockResolvedValue(
+    response([
+      {
+        ...run,
+        exceptions: [
+          { id: 'owner.1', label: 'Live test', kind: 'owner', state: 'open' },
+          { id: 'base.1', label: 'Manifest check', kind: 'baseline', state: 'resolved' },
+        ],
+      },
+    ]),
+  );
+  open();
+  expect(await screen.findByText(/Exceptions · 1 open · 1 resolved/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: /Show runs/ }));
+  expect(await screen.findByText('Open · Owner · Live test')).toBeTruthy();
+  expect(screen.getByText('Resolved · Baseline · Manifest check')).toBeTruthy();
 });
