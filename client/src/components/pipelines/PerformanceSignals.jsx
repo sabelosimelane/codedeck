@@ -3,10 +3,10 @@ import WorkflowAnalysis from './WorkflowAnalysis';
 import { Gauge } from 'lucide-react';
 import { performanceCards, performanceRuns } from '../../utils/performanceApi';
 import { duration } from './builder/ImprovementProposal';
+import { performanceLevels as levels } from './performanceLevels';
 import './performance-signals.css';
 
 const Signals = createContext(null);
-const levels = { action: 'Action needed', watch: 'Watch', learning: 'Learning', stable: 'Stable' };
 
 async function collect(load, query, signal, visit) {
   for (let page = 0; !signal.aborted; page++) {

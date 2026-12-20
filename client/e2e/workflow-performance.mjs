@@ -21,8 +21,8 @@ const rows = Array.from({ length: 15 }, (_, i) => ({
   status: 'complete',
   stopReason: null,
   updatedAt: new Date(Date.parse(asOf) - i * 3600000).toISOString(),
-  quality: i === 0 ? 'risk' : 'verified',
-  issue: i === 0 ? 'Deferred checks' : null,
+  quality: i < 2 ? 'risk' : 'verified',
+  issue: i === 0 ? 'Deferred checks' : i === 1 ? 'Missing review' : null,
   activeMs: 480000 + i * 60000,
   waitMs: 60000,
   loops: i % 2,
@@ -36,7 +36,7 @@ const live = {
   activeMs: 1200000,
 };
 const groups = scorePerformance(
-  [live, ...rows, { ...rows[1], id: randomUUID(), purpose: 'eval', quality: 'unknown' }],
+  [live, ...rows, { ...rows[0], id: randomUUID(), purpose: 'eval' }],
   [],
 );
 const proposalId = randomUUID();
@@ -311,7 +311,8 @@ try {
   }
   await page.getByRole('button', { name: /Performance.*1 workflow needs attention/ }).click();
   await page.getByText('Action needed', { exact: true }).filter({ visible: true }).first().waitFor();
-  await page.getByRole('button', { name: 'Show runs' }).first().click();
+  await page.locator('.perf-card').filter({ hasText: 'Revision 3 · Work' })
+    .getByRole('button', { name: 'Show runs' }).click();
   await page.getByText('Deferred checks', { exact: true }).waitFor();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -327,6 +328,8 @@ try {
   await page.getByText(rows.at(-1).id).waitFor();
   await page.getByRole('combobox', { name: 'Purpose', exact: true }).selectOption('eval');
   await page.getByText('Revision 3 · Evaluation').waitFor();
+  await page.getByRole('combobox', { name: 'Attention' }).selectOption('deferred');
+  await page.locator('.perf-card').getByText('Completed with deferred verification', { exact: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Feature delivery' }).count(), 1);
   await page.getByRole('button', { name: 'Improvements', exact: true }).click();
   const queue = page.getByRole('region', { name: 'Continuous improvement' });

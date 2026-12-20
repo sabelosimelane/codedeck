@@ -4,6 +4,7 @@ import { addKaizen } from './workflow-kaizen.js';
 // so their frequency is diagnostic only and never lowers a rating.
 const WINDOW = 10;
 const MIN_SAMPLE = 5;
+const DEFERRED_CHECKS = 'Deferred checks';
 const urgentLabels = {
   proofGap: 'Possible proof gap',
   highRisk: 'Unresolved high risk',
@@ -18,19 +19,15 @@ export function completionEvidence(run, history, urgent) {
   if (urgent.includes('escapedDefect')) return risk(urgentLabels.escapedDefect);
   if (run.steps.some((step) => step.status === 'limit_accepted')) return risk('Accepted limit');
   if (history.corruptRecords.length) return risk('Damaged quality history');
-  const closure = history.events.findLast((event) => event.kind === 'closure');
-  if (closure?.body.status === 'deferred') return risk('Deferred checks');
   if (urgent.length) return risk(urgentLabels[urgent[0]]);
+  const closure = history.events.findLast((event) => event.kind === 'closure');
   if (!closure && run.definition.closureCapability !== 'delivery-v1')
     return { quality: 'unknown', issue: 'No recorded verification decision' };
-  if (
-    !closure ||
-    closure.snapshotId !== history.snapshots.at(-1)?.id ||
-    closure.body.stage !== 'completion' ||
-    closure.body.status !== 'verified'
-  )
-    return risk('Missing or blocked final verification');
-  return { quality: 'verified', issue: null };
+  if (closure && closure.snapshotId === history.snapshots.at(-1)?.id && closure.body.stage === 'completion') {
+    if (closure.body.status === 'deferred') return risk(DEFERRED_CHECKS);
+    if (closure.body.status === 'verified') return { quality: 'verified', issue: null };
+  }
+  return risk('Missing or blocked final verification');
 }
 
 export function measuredTime(events, asOf) {
@@ -54,15 +51,22 @@ function median(rows, key) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
-function guidance(m, slow, repeatedStops) {
+function guidance(m, slow, repeatedStops, onlyDeferredRisks) {
   const signal = (level, reason, action) => ({ level, reason, action });
-  if (m.risks)
+  const lowCompletion = m.settled >= MIN_SAMPLE && m.completed / m.settled < 0.8;
+  if (onlyDeferredRisks && m.completed === m.settled && !m.waiting && !m.interrupted && !slow)
+    return signal(
+      'deferred',
+      'The owner accepted deferred checks.',
+      'The affected runs count as completed. Their deferred checks remain unverified.',
+    );
+  if (m.risks && !(onlyDeferredRisks && lowCompletion))
     return signal(
       'action',
       'At least one completion has a quality risk.',
       'Review flagged runs and close or retest the gaps. Target zero flagged completions in the next 10 outcomes.',
     );
-  if (m.settled >= MIN_SAMPLE && m.completed / m.settled < 0.8)
+  if (lowCompletion)
     return signal(
       'action',
       'Completion is below 80% across at least 5 outcomes.',
@@ -213,7 +217,9 @@ function summarize({ workflowId, revision, purpose, name, rows }) {
   );
   for (const run of slow) run.issue = 'Execution reached twice the recent median';
   const repeatedStops = runs.slice(0, 5).filter((r) => r.stopReason === 'user').length >= 2;
-  return { card: { ...metrics, ...guidance(metrics, slow.length > 0, repeatedStops) }, runs };
+  const onlyDeferredRisks =
+    metrics.risks > 0 && done.every((r) => r.quality === 'verified' || r.issue === DEFERRED_CHECKS);
+  return { card: { ...metrics, ...guidance(metrics, slow.length > 0, repeatedStops, onlyDeferredRisks) }, runs };
 }
 
 export function scorePerformance(rows, workflows) {

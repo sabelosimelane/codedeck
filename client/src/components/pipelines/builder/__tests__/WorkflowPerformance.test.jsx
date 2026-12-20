@@ -87,6 +87,7 @@ it('separates completed, verified and timed samples and shows the decision and n
   open();
   expect(screen.getByRole('status').textContent).toMatch(/Loading/);
   expect(await screen.findByText(card.reason)).toBeTruthy();
+  expect(screen.getByText('Action needed', { selector: 'strong' })).toBeTruthy();
   expect(screen.getByText(card.action)).toBeTruthy();
   fireEvent.click(screen.getByText(/Revision comparison/));
   for (const text of [
@@ -104,6 +105,28 @@ it('separates completed, verified and timed samples and shows the decision and n
   expect(screen.getByText('0 ms')).toBeTruthy();
   expect(screen.getByText('Prior median · Unavailable')).toBeTruthy();
   expect(performanceRuns).not.toHaveBeenCalled();
+});
+
+it('labels and filters accepted deferrals without counting them as verified', async () => {
+  const label = 'Completed with deferred verification';
+  performanceCards.mockResolvedValue(response([{
+    ...card,
+    level: 'deferred',
+    settled: 8,
+    verified: 7,
+    unknown: 0,
+    reason: 'The owner deferred checks.',
+    action: 'Review the deferred checks.',
+  }]));
+  open();
+  await screen.findByText('The owner deferred checks.');
+  expect(screen.getByText(label, { selector: 'strong' })).toBeTruthy();
+  expect(screen.getByText('7 / 8')).toBeTruthy();
+  expect(screen.getByRole('option', { name: label }).value).toBe('deferred');
+  fireEvent.change(screen.getByLabelText('Attention'), { target: { value: 'deferred' } });
+  expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 0, level: 'deferred' }));
+  fireEvent.click(screen.getByText('How the signals work'));
+  expect(screen.getByText(/accepted deferrals/i)).toBeTruthy();
 });
 
 it('preserves expanded run evidence and page during refresh and cancels when hidden', async () => {

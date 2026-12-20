@@ -378,6 +378,23 @@ describe('workflow performance', () => {
     ).toEqual([]);
   });
 
+  it('filters deferred completions separately from action items on repeated reads', async () => {
+    const { app, performanceMonitor } = await monitorFixture();
+    const groups = ['deferred', 'action'].map((level, i) => ({
+      card: { workflowId: randomUUID(), revision: 1, purpose: 'work', name: 'Build ' + i, level },
+      runs: [],
+    }));
+    vi.spyOn(performanceMonitor, 'read').mockReturnValue({ asOf: new Date().toISOString(), groups });
+    const get = () => request(app).get(path).query({ level: 'deferred' }).expect(200);
+    const [first, second] = await Promise.all([get(), get()]);
+    expect(first.body).toMatchObject({
+      data: [groups[0].card],
+      page: { currentPage: 0, size: 20, totalElements: 1, totalPages: 1, hasNextPage: false },
+    });
+    expect(second.body).toEqual(first.body);
+    expect((await request(app).get(path).expect(200)).body.data.map(c => c.level)).toEqual(['action', 'deferred']);
+  });
+
   it('collects filter errors, protects the query boundary and returns traced problem details', async () => {
     const { app, performanceMonitor } = await monitorFixture();
     performanceMonitor.refresh();
@@ -413,9 +430,11 @@ describe('workflow performance', () => {
         .get(path + '/runs')
         .expect(400);
       expect(missing.body.errors.map((e) => e.field).sort()).toEqual(['purpose', 'revision', 'workflowId']);
-      await request(app)
-        .get(path + '?level=purple')
-        .expect(400);
+      for (const level of ['purple', '', 'deferred<script>', ['deferred', 'action']]) {
+        const invalid = await request(app).get(path).query({ level }).expect(400);
+        expect(invalid.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'level' })]));
+        expect(invalid.body.traceId).toBe(invalid.headers['x-trace-id']);
+      }
       await request(app)
         .get(path + '?extra=value')
         .expect(400);

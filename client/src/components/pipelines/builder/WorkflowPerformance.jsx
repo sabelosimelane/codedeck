@@ -2,11 +2,11 @@ import React, { useCallback, useEffect, useId, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { performanceCards, performanceRuns } from '../../../utils/performanceApi';
 import { failureMessage } from '../definitionForm';
+import { performanceLevels as levels } from '../performanceLevels';
 import { duration } from './ImprovementProposal';
 import './improvements.css';
 import './workflow-performance.css';
 
-const levels = { action: 'Action needed', watch: 'Watch', learning: 'Learning', stable: 'Stable' };
 const localTime = (iso) => new Date(iso).toLocaleString();
 
 // Each expanded table owns its page. Poll after the last read settles so a slow
@@ -235,9 +235,13 @@ export default function WorkflowPerformance({ workflows }) {
         <details className="perf-policy">
           <summary>How the signals work</summary>
           <p>
-            Action needed means a quality risk or fewer than 80% complete across at least 5 settled runs.
+            When accepted deferrals are the only issue, the signal is “{levels.deferred}”. Those completions
+            stay flagged and unverified. Other quality risks or a completion rate below 80% across at least
+            5 settled runs trigger “Action needed”.
+          </p>
+          <p>
             Verified requires a final decision for the latest snapshot. Missing verification stays unknown
-            unless the workflow required it. Accepted limits, deferrals and confirmed escapes are risks.
+            unless the workflow required it. Accepted limits and confirmed escapes are risks.
           </p>
           <p>
             Watch for a 50% rise in median active time, a live run at twice the median, or median owner wait

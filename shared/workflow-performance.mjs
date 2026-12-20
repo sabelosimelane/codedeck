@@ -1,5 +1,8 @@
 import { isUuid } from './pipeline-definitions.mjs';
 
+// Ordered by dashboard priority.
+export const performanceLevels = Object.freeze(['action', 'watch', 'deferred', 'learning', 'stable']);
+
 const object = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const text = (value) => typeof value === 'string' && value.trim().length > 0;
@@ -56,7 +59,7 @@ export function validatePerformanceCard(card) {
     check(card.timed ? duration(card[key]) : card[key] === null, key);
   }
   check(card.baselineMs === null || (card.timed >= 5 && duration(card.baselineMs)), 'baselineMs');
-  check(['action', 'watch', 'learning', 'stable'].includes(card.level), 'level');
+  check(performanceLevels.includes(card.level), 'level');
   check(text(card.reason), 'reason');
   check(text(card.action), 'action');
   const k = card.kaizen;

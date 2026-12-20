@@ -73,6 +73,12 @@ it('counts workflows once across pages, matches exact revision and warns only on
   expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, purpose: 'work' }));
   expect(performanceRuns).toHaveBeenCalledTimes(2);
 });
+it('shows accepted deferrals without adding a sidebar alert', async () => {
+  performanceCards.mockResolvedValue(page([{ ...card, active: 0, settled: 4, level: 'deferred' }]));
+  show();
+  await screen.findByRole('button', { name: /Performance.*0 workflows need attention/ });
+  expect(screen.getByText(/Completed with deferred verification · 100% complete/)).toBeTruthy();
+});
 it('clears prior alerts on failure and recovers without inventing metrics', async () => {
   vi.useFakeTimers();
   performanceCards

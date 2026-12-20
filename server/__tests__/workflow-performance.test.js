@@ -1,6 +1,7 @@
 import { it, expect } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { scorePerformance, completionEvidence, measuredTime } from '../pipelines/workflow-performance.js';
+import { validatePerformanceCard } from '../../shared/workflow-performance.mjs';
 
 const workflowId = randomUUID();
 const workflow = { id: workflowId, revision: 1, name: 'Build' };
@@ -77,7 +78,7 @@ it('one quality risk takes precedence over speed, unverified is never stable', (
     verified: 0,
     unknown: 6,
   });
-  expect(score([row(1, { quality: 'risk', issue: 'Deferred checks' })])).toMatchObject({
+  expect(score([row(1, { quality: 'risk', issue: 'Missing review' })])).toMatchObject({
     level: 'action',
     risks: 1,
   });
@@ -86,6 +87,42 @@ it('one quality risk takes precedence over speed, unverified is never stable', (
     medianActiveMs: null,
     level: 'learning',
   });
+});
+it('distinguishes accepted deferrals in the current window without counting them as verified', () => {
+  const deferred = row(3, { quality: 'risk', issue: 'Deferred checks' });
+  const card = score([deferred, row(4, open('running')), ...samples(2, open('stopped', 'user'))]);
+  expect(card).toMatchObject({
+    level: 'deferred', risks: 1, completed: 1, verified: 0, reason: expect.stringMatching(/deferred/i),
+  });
+  expect(validatePerformanceCard(card)).toBe(card);
+  const other = row(0, { quality: 'risk', issue: 'Missing review' });
+  const newer = Array.from({ length: 10 }, (_, i) => row(i + 1, { quality: 'risk', issue: 'Deferred checks' }));
+  expect(score([other, ...newer]).level).toBe('deferred');
+  expect(score([deferred, row(5)]).level).toBe('deferred');
+  expect(score([deferred, other]).level).toBe('action');
+  expect(score([deferred, row(5, { quality: 'unknown' })]).level).toBe('action');
+  for (const status of ['error', 'interrupted', 'needs_input'])
+    expect(score([deferred, row(5, open(status))]).level).toBe('action');
+  expect(score([deferred, ...samples(2), ...samples(2, open('error'))])).toMatchObject({
+    level: 'action', reason: expect.stringContaining('80%'),
+  });
+});
+
+it('keeps independent risks visible even on a deferred closure', () => {
+  const run = { steps: [], definition: { closureCapability: 'delivery-v1' } };
+  const closure = {
+    kind: 'closure', snapshotId: 'latest',
+    body: { status: 'deferred', stage: 'completion', deferrals: ['paired'] },
+  };
+  const level = (event, urgent = []) => {
+    const history = { events: [event], snapshots: [{ id: 'latest' }], corruptRecords: [] };
+    return score([row(1, completionEvidence(run, history, urgent))]).level;
+  };
+  expect(level(closure)).toBe('deferred');
+  expect(level({ ...closure, snapshotId: 'older' })).toBe('action');
+  expect(level({ ...closure, body: { ...closure.body, stage: 'test' } })).toBe('action');
+  for (const urgent of ['proofGap', 'highRisk', 'missedReview', 'escapedDefect'])
+    expect(level(closure, [urgent])).toBe('action');
 });
 it('compares disjoint windows of ten, sorted newest first and retains older evidence', () => {
   const rows = [

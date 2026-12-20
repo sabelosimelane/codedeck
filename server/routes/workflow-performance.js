@@ -1,7 +1,7 @@
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { performanceLevels as levels } from '../../shared/workflow-performance.mjs';
 import { paginate } from './collection-query.js';
 
-const levels = ['action', 'watch', 'learning', 'stable'];
 export function mountPerformance({ router, monitor, route, queryFor, fieldError, PipelineError }) {
   const path = '/api/pipelines/improvements/performance';
   const filter = (name, valid, message, parse = (value) => value) => ({
@@ -34,7 +34,7 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
         filters: [
           ...identity,
           filter('runId', isUuid, 'Use a run UUID'),
-          filter('level', (v) => levels.includes(v), 'Choose action, watch, learning or stable'),
+          filter('level', (v) => levels.includes(v), 'Choose action, watch, deferred, learning or stable'),
         ],
         sortFields: ['level', 'name'],
         defaultSort: 'level,asc',
