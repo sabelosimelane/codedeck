@@ -270,6 +270,26 @@ afterEach(() => {
 });
 
 describe('createRunEngine (Spec §8.3–§8.4)', () => {
+  it.each([
+    ['local', 'command aider --model deepseek/deepseek-flash --reasoning-effort high --yes-always', true],
+    ['local', 'aider --model deepseek/deepseek-flash', false],
+    ['local', 'codex --yes-always', false],
+    ['worker', 'aider --model deepseek/deepseek-flash --yes-always', false],
+  ])('launches the autonomous Aider bridge only for opted-in local Aider agents (%s, %s)', async (host, launchCommand, autonomous) => {
+    vi.useFakeTimers();
+    const ctx = setupEngine();
+    const snapshot = definition();
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand, name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ host, definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes[0]).toEqual(autonomous
+      ? expect.stringMatching(/^command python3 '[^']+\/scripts\/aider-workflow\.py' --model deepseek\/deepseek-flash --reasoning-effort high --yes-always$/)
+      : launchCommand);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
   it('pins a local pipeline terminal even when project defaults can change', async () => {
     vi.useFakeTimers();
     const ctx = setupEngine();

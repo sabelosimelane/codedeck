@@ -10,6 +10,7 @@ import { shellQuote } from '../command-runner.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
 import { parseSuiteLines, inspectClosingEvidence, isVerificationStep } from './run-progress.js';
 import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { inspectCommitWorktree as inspectGitWorktree } from './run-worktree.js';
 import { VERIFICATION_NOTE_PROMPTS, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS } from '../../shared/workflow-templates.mjs';
 /**
@@ -43,6 +44,17 @@ const verificationPrompts = new Set([
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_ENTER_DELAY_MS = 100;
 const DEFAULT_DIALOG_POLL_MS = 2000;
+const AIDER_WORKFLOW_SCRIPT = fileURLToPath(new URL('../../scripts/aider-workflow.py', import.meta.url));
+
+function workflowLaunchCommand(agent, host) {
+  const command = agent.launchCommand;
+  // Aider's yes-always option declines shell commands that require explicit approval.
+  // In a local workflow only, opting in to that option also enables the autonomous adapter.
+  if (host !== 'local' || !/^(?:command[ \t]+)?aider(?=[ \t])/u.test(command)
+      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return command;
+  return command.replace(/^(?:command[ \t]+)?aider/u, `command python3 ${shellQuote(AIDER_WORKFLOW_SCRIPT)}`);
+}
+
 // The lost-prompt grace (lostPromptSeconds in the owner's settings) is capped at this while the
 // agent's screen still shows only its empty welcome.
 const EMPTY_WELCOME_PICKUP_MS = 4000;
@@ -1870,8 +1882,9 @@ export function createRunEngine({
 
       if (handle.stopped) return;
 
+      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local');
       const launchAgent = async () => {
-        attachment.write(agent.launchCommand);
+        attachment.write(launchCommand);
         await delay(launchEnterDelayMs, setTimeoutFn);
         if (handle.stopped) return;
         attachment.write('\r');
@@ -1881,7 +1894,7 @@ export function createRunEngine({
         if (handle.stopped) return;
       }
 
-      const ready = await waitUntilReady(runId, sessionId, agent.name, returning ? defStep.name : null, launchAgent, agent.launchCommand);
+      const ready = await waitUntilReady(runId, sessionId, agent.name, returning ? defStep.name : null, launchAgent, launchCommand);
       if (!ready.ok) return;
 
       let current = runStore.get(runId);
