@@ -372,6 +372,23 @@ describe('landing one repository of a task', () => {
     await expect(closeTaskWorktree(ID, WT2, { deleteIgnored: 1 })).rejects.toThrow('deleteIgnored');
   });
 
+  it('validates and forwards preservation requests and retained worktree paths', async () => {
+    const result = { task: task(), branchKept: 'task/replies', unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [], retainedWorktreePaths: ['/tmp/replies'] };
+    const fetchMock = vi.fn(async () => reply(result));
+    vi.stubGlobal('fetch', fetchMock);
+    expect(await closeTask(ID, { preserveIgnored: true })).toMatchObject({ retainedWorktreePaths: ['/tmp/replies'] });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ preserveIgnored: true });
+    await expect(closeTask(ID, { preserveIgnored: true, deleteIgnored: true })).rejects.toThrow('preserveIgnored');
+    await expect(closeTask(ID, { preserveIgnored: 1 })).rejects.toThrow('preserveIgnored');
+    fetchMock.mockResolvedValue(reply({ ...result, retainedWorktreePaths: ['relative'] }));
+    await expect(closeTask(ID)).rejects.toThrow('retainedWorktreePaths');
+  });
+
+  it('preserves and validates the retained-checkout landing status', () => {
+    expect(parseWorktreeLanding(standing({ keepsCheckoutOnClose: true })).keepsCheckoutOnClose).toBe(true);
+    expect(() => parseWorktreeLanding(standing({ keepsCheckoutOnClose: 'true' }))).toThrow('keepsCheckoutOnClose');
+  });
+
   it('closes one repository and says which branch was kept', async () => {
     const fetchMock = vi.fn(async () => reply(finishedBody({ branchKept: 'task/replies', unmergedCommits: 2, taskFinished: true })));
     vi.stubGlobal('fetch', fetchMock);

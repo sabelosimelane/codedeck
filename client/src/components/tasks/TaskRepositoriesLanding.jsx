@@ -8,7 +8,8 @@ import AddRepositoryDialog from './AddRepositoryDialog.jsx';
 import LandingMenu from './LandingMenu.jsx';
 import { LANDING_ERROR, useLandingStatus } from './useLandingStatus.js';
 import { FINISH_TASK_LABEL, landingStatus, nextLandingStep, waitingReasons } from './landingSteps.js';
-import { closeArguments, closeRefusals, namedIgnored } from './ignoredFiles.js';
+import { closeRefusals, retainedFilesMessage } from './ignoredFiles.js';
+import CloseTaskDialog from './CloseTaskDialog.jsx';
 import './task-view.css';
 
 const plural = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -74,7 +75,8 @@ export default function TaskRepositoriesLanding({ task, canAddRepository = false
     warnAboutTerminals(result);
     onChanged();
     // A task whose last repository went is left; otherwise only that repository's terminals go.
-    if (result.folderRemoved === false) showToast({ type: 'error', message: 'The task folder was retained because it still contains files.' });
+    if (result.retainedWorktreePaths?.length) showToast({ type: 'success', message: retainedFilesMessage(result) });
+    else if (result.folderRemoved === false) showToast({ type: 'error', message: 'The task folder was retained because it still contains files.' });
     if (taskFinished) {
       if (alive.current) setLandings(null);
       onFinished(result);
@@ -120,17 +122,17 @@ export default function TaskRepositoriesLanding({ task, canAddRepository = false
     if (opened) { onChanged(); refresh(); }
   };
 
-  const closeRepository = async () => {
+  const closeRepository = async (options) => {
     const entry = asked;
-    const closed = await act('close', entry.worktreeId, () => closeTaskWorktree(task.id, entry.worktreeId, ...closeArguments(entry.ignoredAtRiskCount > 0)), (result) => {
+    const closed = await act('close', entry.worktreeId, () => closeTaskWorktree(task.id, entry.worktreeId, ...(options ? [options] : [])), (result) => {
       const done = `Closed ${entry.repository} in this task. Branch ${result.branchKept} was kept.`;
       return withClosed(result.taskFinished ? `${done} The task is closed.` : done, result);
     });
     settled(closed);
   };
 
-  const closeWholeTask = async () => {
-    const closed = await act('closeTask', null, () => closeTask(task.id, ...closeArguments(holdingIgnored.length > 0)), result => withClosed(result.unmergedCommits > 0 ? `Task closed. Branch ${result.branchKept} was kept.` : 'Task closed', result));
+  const closeWholeTask = async (options) => {
+    const closed = await act('closeTask', null, () => closeTask(task.id, ...(options ? [options] : [])), result => withClosed(result.unmergedCommits > 0 ? `Task closed. Branch ${result.branchKept} was kept.` : 'Task closed', result));
     settled(closed, true);
   };
 
@@ -138,7 +140,6 @@ export default function TaskRepositoriesLanding({ task, canAddRepository = false
   const taskCloseReasons = open.flatMap(entry => closeRefusals(entry).map(reason =>
     reason.code === 'run_active' ? `${entry.repository}: ${reason.message}` : reason.message
   ));
-  const holdingIgnored = open.filter(entry => entry.ignoredAtRiskCount > 0);
   const unmergedTotal = open.reduce((sum, entry) => sum + (entry.commitsAhead ?? 0), 0);
   const taskRefusal = refusal && refusal.worktreeId === null ? refusal : null;
 
@@ -253,14 +254,14 @@ export default function TaskRepositoriesLanding({ task, canAddRepository = false
         </ConfirmDialog>
       )}
       {asking?.kind === 'close' && asked && (
-        <ConfirmDialog title={`Close ${asked.repository}`} confirmLabel={asked.ignoredAtRiskCount > 0 ? 'Delete files and close' : 'Close repository'} tone={asked.ignoredAtRiskCount > 0 || (asked.commitsAhead > 0 && asked.state !== 'pr_open') ? 'danger' : 'primary'} onConfirm={closeRepository} onCancel={() => setAsking(null)}>
-          {`${asked.repository} leaves this task: its copy is removed and the terminals in it are closed.${asked.commitsAhead > 0 && asked.state !== 'pr_open' ? ` Its ${plural(asked.commitsAhead, 'commit')} stay on the branch ${asked.branch}, not merged.` : ''}${isLast ? ' This is the task\'s last repository: the task is closed.' : ''}${asked.ignoredAtRiskCount > 0 ? ` Files Git ignores that exist only in this copy are deleted with it: ${namedIgnored(asked)}.` : ''}`}
-        </ConfirmDialog>
+        <CloseTaskDialog title={`Close ${asked.repository}`} confirmLabel="Close repository" entries={[asked]} tone={asked.commitsAhead > 0 && asked.state !== 'pr_open' ? 'danger' : 'primary'} onConfirm={closeRepository} onCancel={() => setAsking(null)}>
+          {`${asked.repository} leaves this task and the terminals in it are closed.${asked.commitsAhead > 0 && asked.state !== 'pr_open' ? ` Its ${plural(asked.commitsAhead, 'commit')} stay on the branch ${asked.branch}, not merged.` : ''}${isLast ? " This is the task's last repository: the task is closed." : ''}`}
+        </CloseTaskDialog>
       )}
       {asking?.kind === 'closeTask' && (
-        <ConfirmDialog title={FINISH_TASK_LABEL} confirmLabel={holdingIgnored.length > 0 ? 'Delete files and close' : 'Finish task'} tone={holdingIgnored.length > 0 || unmergedTotal > 0 ? 'danger' : 'primary'} onConfirm={closeWholeTask} onCancel={() => setAsking(null)}>
-          {`Every repository of "${task.title}" is closed: the task's copies are removed and its terminals are closed.${unmergedTotal > 0 ? ` ${plural(unmergedTotal, 'commit')} that ${unmergedTotal === 1 ? 'is' : 'are'} not merged stay on the task's branches.` : ''}${holdingIgnored.length > 0 ? ` Files Git ignores that exist only in this task are deleted with it: ${holdingIgnored.map(entry => `${entry.repository}: ${namedIgnored(entry)}`).join('; ')}.` : ''}`}
-        </ConfirmDialog>
+        <CloseTaskDialog title={FINISH_TASK_LABEL} confirmLabel="Finish task" entries={open} tone={unmergedTotal > 0 ? 'danger' : 'primary'} onConfirm={closeWholeTask} onCancel={() => setAsking(null)}>
+          {`Every repository of "${task.title}" is closed and its terminals are closed.${unmergedTotal > 0 ? ` ${plural(unmergedTotal, 'commit')} that ${unmergedTotal === 1 ? 'is' : 'are'} not merged stay on the task's branches.` : ''}`}
+        </CloseTaskDialog>
       )}
     </div>
   );

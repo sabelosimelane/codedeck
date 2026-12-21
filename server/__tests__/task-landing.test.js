@@ -540,6 +540,53 @@ describe('task landing — work that ordinary status does not show', () => {
     expect(existsSync(wt)).toBe(false);
   });
 
+  it('preserves the worktree and ignored files on request while closing the task', async () => {
+    const { wt, landing, taskStore, closeTerminals } = await setup();
+    write(wt, '.gitignore', 'owner.local\n');
+    commitAll(wt, 'ignore');
+    write(wt, 'owner.local', 'unique\n');
+    expect(codes((await landing.status(ID)).blockers.close)).toEqual(['ignored_files']);
+    expect(await rejection((async () => landing.close(ID, { preserveIgnored: 'yes' }))())).toMatchObject({ status: 400 });
+    expect(await rejection((async () => landing.close(ID, { preserveIgnored: true, deleteIgnored: true }))())).toMatchObject({ status: 400 });
+    const closed = await landing.close(ID, { preserveIgnored: true });
+    expect(closed).toMatchObject({ retainedWorktreePath: wt, retainedWorktreePaths: [wt], repositories: [{ retainedWorktreePath: wt }], taskFinished: true });
+    expect(taskStore.get(ID).state).toBe('closed');
+    expect(readFileSync(path.join(wt, 'owner.local'), 'utf8')).toBe('unique\n');
+    expect(closeTerminals).toHaveBeenCalled();
+  });
+
+  it('closes an externally merged task whose folder now checks out the base branch, retaining the base checkout', async () => {
+    const { wt, repo, landing, taskStore, task } = await setup();
+    write(wt, '.gitignore', 'owner.local\n');
+    commitAll(wt, 'task work');
+    git(repo, ['merge', '--ff-only', task.branch]);
+    write(repo, 'other.txt', 'base moved\n');
+    commitAll(repo, 'base moved');
+    git(repo, ['switch', '-c', 'elsewhere']);
+    git(wt, ['switch', 'main']);
+    write(wt, 'owner.local', 'unique\n');
+    const status = await landing.status(ID);
+    expect(status).toMatchObject({ alreadyInBase: true, commitsAhead: 0, commitsBehind: 1, keepsCheckoutOnClose: true });
+    expect(codes(status.blockers.close)).toEqual([]);
+    expect(await rejection(landing.close(ID, { deleteIgnored: true }))).toMatchObject({ status: 409 });
+    const closed = await landing.close(ID);
+    expect(closed).toMatchObject({ retainedWorktreePath: wt, retainedWorktreePaths: [wt], unmergedCommits: 0, taskFinished: true });
+    expect(taskStore.get(ID).state).toBe('closed');
+    expect(git(wt, ['rev-parse', '--abbrev-ref', 'HEAD'])).toBe('main');
+    expect(readFileSync(path.join(wt, 'owner.local'), 'utf8')).toBe('unique\n');
+  });
+
+  it('does not close on the base checkout when the stored task branch has unmerged commits', async () => {
+    const { wt, repo, landing } = await setup();
+    write(wt, 'feature.txt', 'unmerged\n');
+    commitAll(wt, 'task work');
+    git(repo, ['switch', '-c', 'elsewhere']);
+    git(wt, ['switch', 'main']);
+    expect(await landing.status(ID)).toMatchObject({ alreadyInBase: false, commitsAhead: 1, keepsCheckoutOnClose: false });
+    expect(codes((await rejection(landing.close(ID, { preserveIgnored: true }))).extra.reasons)).toEqual(['branch_switched']);
+    expect(existsSync(wt)).toBe(true);
+  });
+
   it('the owner\'s word about ignored files lifts nothing else: uncommitted work still refuses Close', async () => {
     const { wt, landing } = await setup();
     write(wt, '.gitignore', 'owner.local\n');

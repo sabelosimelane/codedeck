@@ -1,6 +1,5 @@
 /**
- * Files Git ignores that exist only in a task's copy. Close deletes them with the copy, so the
- * owner is shown them first and the backend is told the owner agreed.
+ * Files Git ignores that exist only in a task's copy need the owner's decision before closing.
  */
 
 /** What refuses a close before the owner is asked: every reason but the ignored files, which the dialog lists. */
@@ -12,5 +11,5 @@ export function namedIgnored(landing) {
   return `${landing.ignoredAtRisk.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
 }
 
-/** The options Close is called with: the owner's word when there were files to agree to, else none. */
-export const closeArguments = deletes => (deletes ? [{ deleteIgnored: true }] : []);
+/** Report the retained folders using their actual locations from the close response. */
+export const retainedFilesMessage = result => `Task files kept at: ${result.retainedWorktreePaths.join(', ')}`;

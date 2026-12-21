@@ -196,7 +196,7 @@ describe('TaskLandingBar for a task with several repositories', () => {
     const close = rowMenu('backend').getByRole('menuitem', { name: 'Close backend' });
     expect(close.disabled).toBe(false);
     fireEvent.click(close);
-    expect(dialog('Close backend').getByText(/Files Git ignores that exist only in this copy are deleted with it: \.project, logs\/\./)).toBeTruthy();
+    expect(dialog('Close backend').getByText(/Files Git ignores that exist only in these copies: backend: \.project, logs\/\./)).toBeTruthy();
     fireEvent.click(dialog('Close backend').getByRole('button', { name: 'Delete files and close' }));
     await waitFor(() => expect(api.closeTaskWorktree).toHaveBeenCalledWith(ID, BACKEND, { deleteIgnored: true }));
   });
@@ -209,12 +209,34 @@ describe('TaskLandingBar for a task with several repositories', () => {
     const close = taskMenu().getByRole('menuitem', { name: 'Finish task…' });
     expect(close.disabled).toBe(false);
     fireEvent.click(close);
-    expect(dialog('Finish task…').getByText(/Files Git ignores that exist only in this task are deleted with it: backend: \.project, logs\/; mobile-app: \.gradle\/\./)).toBeTruthy();
+    expect(dialog('Finish task…').getByText(/Files Git ignores that exist only in these copies: backend: \.project, logs\/; mobile-app: \.gradle\/\./)).toBeTruthy();
     const yes = dialog('Finish task…').getByRole('button', { name: 'Delete files and close' });
     expect(yes.dataset.variant).toBe('danger');
     fireEvent.click(yes);
     await waitFor(() => expect(handlers.onFinished).toHaveBeenCalledWith(result));
     expect(api.closeTask).toHaveBeenCalledWith(ID, { deleteIgnored: true });
+  });
+
+  it('can retain the folder of one repository while the task stays open', async () => {
+    const ignored = { ignoredAtRisk: ['.project'], ignoredAtRiskCount: 1, blockers: { ...none, close: [{ code: 'ignored_files', message: 'x' }] } };
+    const handlers = await mount([standing(BACKEND, 'backend', ignored), standing(MOBILE, 'mobile-app', clean)]);
+    const result = { task: TASK, repository: 'backend', branchKept: 'task/replies', taskFinished: false, unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [], retainedWorktreePaths: ['/tmp/worktrees/backend'] };
+    api.closeTaskWorktree.mockResolvedValue(result);
+    fireEvent.click(rowMenu('backend').getByRole('menuitem', { name: 'Close backend' }));
+    fireEvent.click(dialog('Close backend').getByRole('button', { name: 'Keep files and close' }));
+    await waitFor(() => expect(handlers.onRepositoryFinished).toHaveBeenCalledWith(result));
+    expect(api.closeTaskWorktree).toHaveBeenCalledWith(ID, BACKEND, { preserveIgnored: true });
+  });
+
+  it('can close every repository while preserving unique ignored files', async () => {
+    const ignored = { ignoredAtRisk: ['.project'], ignoredAtRiskCount: 1, blockers: { ...none, close: [{ code: 'ignored_files', message: 'x' }] } };
+    const handlers = await mount([standing(BACKEND, 'backend', ignored), standing(MOBILE, 'mobile-app', clean)]);
+    api.closeTask.mockResolvedValue({ task: { ...TASK, state: 'closed' }, branchKept: 'task/replies', unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [], retainedWorktreePaths: ['/tmp/worktrees/backend'], folderRemoved: false });
+    fireEvent.click(taskMenu().getByRole('menuitem', { name: 'Finish task…' }));
+    fireEvent.click(dialog('Finish task…').getByRole('button', { name: 'Keep files and close' }));
+    await waitFor(() => expect(handlers.onFinished).toHaveBeenCalled());
+    expect(api.closeTask).toHaveBeenCalledWith(ID, { preserveIgnored: true });
+    expect(toast).toHaveBeenCalledWith({ type: 'success', message: expect.stringContaining('/tmp/worktrees/backend') });
   });
 
   it('closes the whole task when every repository can be closed', async () => {

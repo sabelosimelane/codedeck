@@ -209,6 +209,32 @@ describe('landing a task with several repositories', { timeout: 30_000 }, () => 
     expect(existsSync(second.worktreePath)).toBe(false);
   });
 
+  it('reports retained paths for every preserved repository on whole-task close', async () => {
+    const { landing, first, second } = await setup();
+    for (const worktree of [first, second]) {
+      write(worktree.worktreePath, '.gitignore', 'owner.local\n');
+      commitAll(worktree.worktreePath, 'ignore');
+      write(worktree.worktreePath, 'owner.local', 'unique\n');
+    }
+    const result = await landing.close(ID, { preserveIgnored: true });
+    expect(result.task.state).toBe('closed');
+    expect(result.retainedWorktreePaths).toEqual([first.worktreePath, second.worktreePath]);
+    expect(result.repositories.map(repo => repo.retainedWorktreePath)).toEqual(result.retainedWorktreePaths);
+    expect(result.retainedWorktreePaths.every(folder => existsSync(path.join(folder, 'owner.local')))).toBe(true);
+  });
+
+  it('removes a safe repository while preserving another repository with unique ignored files', async () => {
+    const { landing, first, second } = await setup();
+    write(second.worktreePath, '.gitignore', 'owner.local\n');
+    commitAll(second.worktreePath, 'ignore');
+    write(second.worktreePath, 'owner.local', 'unique\n');
+    const result = await landing.close(ID, { preserveIgnored: true });
+    expect(result.task.state).toBe('closed');
+    expect(result.retainedWorktreePaths).toEqual([second.worktreePath]);
+    expect(existsSync(first.worktreePath)).toBe(false);
+    expect(existsSync(path.join(second.worktreePath, 'owner.local'))).toBe(true);
+  });
+
   it('closes the whole task only when every repository can be closed, and says which cannot', async () => {
     const { landing, first, second, taskStore, onTaskFinished, folder } = await setup();
     write(second.worktreePath, 'draft.txt', 'not committed\n');

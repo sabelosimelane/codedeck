@@ -196,8 +196,8 @@ export function createTaskLanding({
    * Whether the checkout has commits made since the commit its task started from. With no
    * commit that its base lacks, such a task is not untouched: its work is already in the base.
    */
-  async function movedPast(cwd, baseCommit, tools) {
-    const { stdout } = await git(tools.execFile, cwd, ['rev-list', '--count', `${baseCommit}..HEAD`]);
+  async function movedPast(cwd, baseCommit, tools, tip = 'HEAD') {
+    const { stdout } = await git(tools.execFile, cwd, ['rev-list', '--count', `${baseCommit}..${tip}`]);
     const made = Number(stdout.trim());
     if (stdout.trim() === '' || !Number.isSafeInteger(made) || made < 0) throw new Error('git rev-list returned an unexpected count');
     return made > 0;
@@ -332,16 +332,35 @@ export function createTaskLanding({
     let alreadyInBase = null;
     let checkoutBranch = null;
     let ignoredAtRisk = [];
+    let keepsCheckoutOnClose = false;
     if (present) {
       uncommitted = await listDirtyPaths({ worktreePath: worktree.worktreePath, execFile: tools.execFile });
       checkoutBranch = await currentBranch(worktree.worktreePath, tools);
       ignoredAtRisk = await listIgnoredAtRisk(worktree.worktreePath, checkout, tools);
-      const base = worktree.baseBranch ?? worktree.baseCommit;
-      const { stdout } = await git(tools.execFile, worktree.worktreePath, ['rev-list', '--left-right', '--count', `${base}...HEAD`]);
-      const counts = stdout.trim().split(/\s+/).map(Number);
-      if (counts.length !== 2 || counts.some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error('git rev-list returned unexpected counts');
-      [behind, ahead] = counts;
-      alreadyInBase = ahead === 0 && await movedPast(worktree.worktreePath, worktree.baseCommit, tools);
+      // A checkout on the base branch must prove that the stored task branch, not HEAD,
+      // was merged. HEAD is the base checkout itself in this case.
+      const onBase = worktree.baseBranch !== null && checkoutBranch === worktree.baseBranch && checkoutBranch !== worktree.branch;
+      const base = onBase ? `refs/heads/${worktree.baseBranch}` : worktree.baseBranch ?? worktree.baseCommit;
+      const tip = onBase ? `refs/heads/${worktree.branch}` : 'HEAD';
+      let tipExists = true;
+      if (onBase) {
+        try {
+          await git(tools.execFile, worktree.worktreePath, ['show-ref', '--verify', '--quiet', tip]);
+        } catch (error) {
+          if (error.code !== 1) throw error;
+          tipExists = false;
+        }
+      }
+      if (tipExists) {
+        const { stdout } = await git(tools.execFile, worktree.worktreePath, ['rev-list', '--left-right', '--count', `${base}...${tip}`]);
+        const counts = stdout.trim().split(/\s+/).map(Number);
+        if (counts.length !== 2 || counts.some(value => !Number.isSafeInteger(value) || value < 0)) throw new Error('git rev-list returned unexpected counts');
+        [behind, ahead] = counts;
+        alreadyInBase = ahead === 0 && await movedPast(worktree.worktreePath, worktree.baseCommit, tools, tip);
+        keepsCheckoutOnClose = onBase && alreadyInBase;
+      } else {
+        alreadyInBase = false;
+      }
     }
 
     const mainBranch = await currentBranch(checkout, tools);
@@ -376,9 +395,12 @@ export function createTaskLanding({
     // A worktree whose files are already gone can still be closed; there is nothing left to lose.
     const close = common.filter(code => code !== 'files_missing');
     if (present && uncommitted.length > 0) close.push('uncommitted');
-    // Closing removes the folder and keeps only the stored branch; commits on another branch or a detached HEAD would be lost with it.
-    close.push(...drift);
-    if (present && ignoredAtRisk.length > 0) close.push('ignored_files');
+    // The merged task can be closed while the base checkout stays in place. Other branch
+    // drift still prevents closure; its commits may be outside the stored task branch.
+    if (!keepsCheckoutOnClose) {
+      close.push(...drift);
+      if (present && ignoredAtRisk.length > 0) close.push('ignored_files');
+    }
 
     return {
       task,
@@ -405,7 +427,8 @@ export function createTaskLanding({
         commitsAhead: ahead,
         commitsBehind: behind,
         alreadyInBase,
-        // Ignored files that exist only here; Close deletes them with the folder once the owner says so.
+        keepsCheckoutOnClose,
+        // Ignored files that exist only here; the owner can keep their folder or permit its removal.
         ignoredAtRisk: ignoredAtRisk.slice(0, MAX_LISTED),
         ignoredAtRiskCount: ignoredAtRisk.length,
         main: { branch: mainBranch, dirty: mainDirty },
@@ -422,16 +445,26 @@ export function createTaskLanding({
 
   const withExtra = (error, extra) => Object.assign(error, { extra });
 
-  /** The owner's word that ignored files only the task holds may be deleted with its folder; left out, they may not. */
-  function requireDeleteIgnored(options) {
-    const value = options?.deleteIgnored;
-    if (value !== undefined && typeof value !== 'boolean') {
-      throw new TaskError('One or more fields failed validation.', 400, [{ field: 'deleteIgnored', message: 'Use true or false' }]);
+  /** The owner may explicitly choose to retain or delete ignored files when closing. */
+  function validateCloseOptions(options) {
+    for (const field of ['deleteIgnored', 'preserveIgnored']) {
+      if (options?.[field] !== undefined && typeof options[field] !== 'boolean') {
+        throw new TaskError('One or more fields failed validation.', 400, [{ field, message: 'Use true or false' }]);
+      }
     }
-    return value === true;
+    if (options?.deleteIgnored === true && options?.preserveIgnored === true) {
+      throw new TaskError('One or more fields failed validation.', 400, [{ field: 'preserveIgnored', message: 'Choose either to preserve or delete ignored files' }]);
+    }
+    return { deleteIgnored: options?.deleteIgnored === true, preserveIgnored: options?.preserveIgnored === true };
   }
-  /** What refuses a close. The owner's word lifts only the ignored files; uncommitted work and the rest still refuse. */
-  const closeBlockers = (view, deleteIgnored) => view.blockers.close.filter(blocker => !(deleteIgnored && blocker.code === 'ignored_files'));
+
+  function closeBlockers(view, { deleteIgnored, preserveIgnored }) {
+    const blockers = view.blockers.close.filter(blocker => !((deleteIgnored || preserveIgnored) && blocker.code === 'ignored_files'));
+    if (view.keepsCheckoutOnClose && deleteIgnored) {
+      blockers.push({ code: 'base_checkout_kept', message: 'This folder is now a base branch checkout and its files will be kept. Close while preserving the files.' });
+    }
+    return blockers;
+  }
   const refuse = blockers => withExtra(new TaskError(blockers[0].message, 409), { reasons: blockers });
 
   const requireClosed = (result) => {
@@ -475,8 +508,10 @@ export function createTaskLanding({
   }
 
   /** Closes one worktree whose blockers were already checked. */
-  async function closeInspected({ task, tools, worktree, checkout, view }) {
-    if (view.filesPresent) {
+  async function closeInspected({ task, tools, worktree, checkout, view }, { preserveIgnored }) {
+    const retain = view.keepsCheckoutOnClose || (preserveIgnored && view.ignoredAtRiskCount > 0);
+    const retainedWorktreePath = view.filesPresent && retain ? worktree.worktreePath : null;
+    if (view.filesPresent && retainedWorktreePath === null) {
       const { removed } = await removeFiles(worktree, checkout, tools);
       if (!removed.ok) {
         throw new TaskError(task.worktrees.length > 1
@@ -486,8 +521,13 @@ export function createTaskLanding({
     }
     // The branch stays: it may hold commits that are not merged anywhere.
     const after = taskStore.setWorktreeState(task.id, worktree.id, { state: 'closed' });
-    return { after, closed: { repository: worktree.repository, branchKept: worktree.branch, unmergedCommits: view.commitsAhead ?? 0 }, finish: await afterFinished(after, worktree, tools) };
+    return { after, closed: { repository: worktree.repository, branchKept: worktree.branch, unmergedCommits: view.commitsAhead ?? 0, ...(retainedWorktreePath !== null ? { retainedWorktreePath } : {}) }, finish: await afterFinished(after, worktree, tools) };
   }
+
+  const retainedPaths = repositories => {
+    const paths = repositories.flatMap(repository => repository.retainedWorktreePath ? [repository.retainedWorktreePath] : []);
+    return paths.length > 0 ? { retainedWorktreePaths: paths } : {};
+  };
 
   // Git refuses two operations at once in one repository; landing actions run one at a time.
   let queue = Promise.resolve();
@@ -615,31 +655,31 @@ export function createTaskLanding({
       });
     },
 
-    /** Closes one repository of the task: its worktree goes, its branch stays. */
+    /** Closes one repository of the task, retaining its branch and any folder that must be kept. */
     closeWorktree(id, worktreeId, options) {
-      const deleteIgnored = requireDeleteIgnored(options);
+      const closeOptions = validateCloseOptions(options);
       return serial(async () => {
         const inspection = await inspect(id, worktreeId);
-        const blockers = closeBlockers(inspection.view, deleteIgnored);
+        const blockers = closeBlockers(inspection.view, closeOptions);
         if (blockers.length) throw refuse(blockers);
-        const { after, closed, finish } = await closeInspected(inspection);
-        return { task: after, ...closed, ...finish };
+        const { after, closed, finish } = await closeInspected(inspection, closeOptions);
+        return { task: after, ...closed, ...retainedPaths([closed]), ...finish };
       });
     },
 
     /** Closes the task: every repository that is still open, or none of them. */
     close(id, options) {
-      const deleteIgnored = requireDeleteIgnored(options);
+      const closeOptions = validateCloseOptions(options);
       return serial(async () => {
         const { task } = await load(id);
         const open = task.worktrees.filter(worktree => OPEN_STATES.includes(worktree.state));
         if (open.length <= 1) {
           // One repository is left, or none: the task is closed with it, or refused as finished.
           const inspection = await inspect(id, open[0]?.id);
-          const blockers = closeBlockers(inspection.view, deleteIgnored);
+          const blockers = closeBlockers(inspection.view, closeOptions);
           if (blockers.length) throw refuse(blockers);
-          const { after, closed, finish } = await closeInspected(inspection);
-          return { task: after, ...closed, repositories: [closed], ...finish };
+          const { after, closed, finish } = await closeInspected(inspection, closeOptions);
+          return { task: after, ...closed, repositories: [closed], ...retainedPaths([closed]), ...finish };
         }
 
         // Everything is checked before anything is removed.
@@ -647,7 +687,7 @@ export function createTaskLanding({
         for (const worktree of open) inspections.push(await inspect(id, worktree.id));
         const reasons = [];
         for (const inspection of inspections) {
-          for (const blocker of closeBlockers(inspection.view, deleteIgnored)) {
+          for (const blocker of closeBlockers(inspection.view, closeOptions)) {
             // A working run blocks the whole task; it is said once.
             if (blocker.code === 'run_active' && reasons.some(reason => reason.code === 'run_active')) continue;
             reasons.push({ ...blocker, repository: inspection.worktree.repository });
@@ -662,7 +702,7 @@ export function createTaskLanding({
         for (const inspection of inspections) {
           let outcome;
           try {
-            outcome = await closeInspected(inspection);
+            outcome = await closeInspected(inspection, closeOptions);
           } catch (error) {
             if (!(error instanceof TaskError) || repositories.length === 0) throw error;
             throw withExtra(new TaskError(`${error.message}. Already closed: ${repositories.map(entry => entry.repository).join(', ')}.`, error.status, undefined, { cause: error }), { partialClose: terminals });
@@ -678,6 +718,7 @@ export function createTaskLanding({
           branchKept: repositories[0].branchKept,
           unmergedCommits: repositories.reduce((sum, entry) => sum + entry.unmergedCommits, 0),
           repositories,
+          ...retainedPaths(repositories),
           ...finish,
           ...terminals,
         };
