@@ -37,5 +37,5 @@ For detailed patterns and code examples, read these when relevant:
 - Server routes live in `server/index.js`, WebSocket handler extracted to `server/ws-handler.js`. If route handlers grow past ~400 lines, extract into `server/routes/`.
 
 ## References
-See @README.md for setup and usage instructions
-See @docs/specifications/ for feature specs
+- `README.md` — user-facing setup and usage (not auto-loaded: too large; read the relevant section when needed)
+- `docs/specifications/` — feature specs
