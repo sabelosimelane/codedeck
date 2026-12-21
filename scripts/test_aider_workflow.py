@@ -13,6 +13,11 @@ adapter = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(adapter)
 
 
+class FakeNativeFileMentions:
+    def check_for_file_mentions(self, content):
+        return None
+
+
 class WorkflowTests(unittest.TestCase):
     def test_exact_deepseek_bash_call(self):
         raw = '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="bash"> <｜｜DSML｜｜ parameter name="command" string="true">printf hello</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>'
@@ -58,7 +63,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertFalse(adapter.has_signal("[[CDW:50739112-1:READY]]", "50739112-1"))
 
     def test_reflection_runs_real_shell_then_finishes_and_reset_is_native(self):
-        class FakeCoder:
+        class FakeCoder(FakeNativeFileMentions):
             max_reflections = 3
             reflected_message = None
             root = None
@@ -113,7 +118,7 @@ class WorkflowTests(unittest.TestCase):
         signal = "[[CDW:50739112-1:COMPLETE]]"
         output = []
 
-        class FakeCoder:
+        class FakeCoder(FakeNativeFileMentions):
             max_reflections = 3
             reflected_message = None
             root = "/workspace"
@@ -168,7 +173,7 @@ class WorkflowTests(unittest.TestCase):
             self.assertNotIn(marker, adapter.hide_final_signals(marker))
 
     def test_missing_signal_reports_bounded_failure(self):
-        class FakeCoder:
+        class FakeCoder(FakeNativeFileMentions):
             max_reflections = 3
             partial_response_content = ""
             reflected_message = None
@@ -196,6 +201,61 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(coder.max_reflections, 3)
         self.assertIn("without a final iteration signal", coder.errors[0])
         self.assertIsNone(coder.codedeck_iteration)
+
+    def test_model_shell_mentions_do_not_preempt_shell_execution(self):
+        raw = '<｜｜DSML｜｜ calls> <｜｜DSML｜｜ invoke name="bash"> <｜｜DSML｜｜ parameter name="command" string="true">cat shell-only.txt</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke> </｜｜DSML｜｜ calls>'
+
+        class FakeCoder:
+            codedeck_iteration = "50739112-1"
+            reflected_message = None
+            partial_response_content = ""
+            def __init__(self):
+                self.checked = []
+                self.executions = []
+            def run_one(self, message, preproc):
+                pass
+            def check_for_file_mentions(self, content):
+                self.checked.append(content)
+                if "shell-only.txt" in content:
+                    return "Added unwanted file"
+            def send_message(self, message):
+                self.partial_response_content = message
+                self.reflected_message = self.check_for_file_mentions(message)
+                if not self.reflected_message:
+                    self.executions.append(message)
+                yield message
+            def run_shell_commands(self):
+                pass
+
+        adapter.install_adapter(FakeCoder, lambda *a, **kw: (0, ""))
+        for response in (raw, "```bash\ncat shell-only.txt\n```"):
+            coder = FakeCoder()
+            list(coder.send_message(response))
+            self.assertEqual(len(coder.executions), 1)
+            self.assertNotIn("shell-only.txt", coder.checked[-1])
+            # A file explicitly requested by the user still goes through Aider.
+            coder.check_for_file_mentions("Please add shell-only.txt")
+            self.assertEqual(coder.checked[-1], "Please add shell-only.txt")
+
+        coder = FakeCoder()
+        mixed = (
+            "Edit wanted.txt.\n"
+            "script.sh\n```bash\n<<<<<<< SEARCH\nold\n=======\nnew\n>>>>>>> REPLACE\n```\n"
+            "```bash\ncat shell-only.txt\n```\n"
+            "Review prose.txt."
+        )
+        list(coder.send_message(mixed))
+        self.assertIn("wanted.txt", coder.checked[-1])
+        self.assertIn("script.sh", coder.checked[-1])
+        self.assertIn("<<<<<<< SEARCH", coder.checked[-1])
+        self.assertIn("prose.txt", coder.checked[-1])
+        self.assertNotIn("shell-only.txt", coder.checked[-1])
+
+        coder = FakeCoder()
+        coder.codedeck_iteration = None
+        list(coder.send_message(raw))
+        self.assertIn("shell-only.txt", coder.checked[-1])
+        self.assertEqual(coder.executions, [])
 
     def test_reset_passes_through_without_autonomy(self):
         self.assertIsNone(adapter.iteration_identifier("/clear"))

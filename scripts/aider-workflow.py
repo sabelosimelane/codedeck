@@ -53,6 +53,43 @@ def decode_shell_calls(content):
     return commands
 
 
+# Keep the recognition rules aligned with Aider's editblock parser. Shell
+# fences immediately followed by SEARCH are file edits, not shell requests.
+SHELL_FENCES = tuple("```" + language for language in (
+    "bash", "sh", "shell", "cmd", "batch", "powershell", "ps1", "zsh",
+    "fish", "ksh", "csh", "tcsh",
+))
+SEARCH = re.compile(r"^<{5,9} SEARCH>?\s*$")
+REPLACE = re.compile(r"^>{5,9} REPLACE\s*$")
+
+
+def without_shell_requests(content):
+    """Remove executable shell requests only from Aider's file-mention scan."""
+    if decode_shell_calls(content):
+        return ""
+    lines = content.splitlines(keepends=True)
+    kept = []
+    index = 0
+    in_edit = False
+    while index < len(lines):
+        line = lines[index].strip()
+        next_is_edit = any(SEARCH.match(following.strip())
+                           for following in lines[index + 1:index + 3])
+        if not in_edit and line.startswith(SHELL_FENCES) and not next_is_edit:
+            index += 1
+            while index < len(lines) and not lines[index].strip().startswith("```"):
+                index += 1
+            index += 1
+            continue
+        if SEARCH.match(line):
+            in_edit = True
+        elif REPLACE.match(line):
+            in_edit = False
+        kept.append(lines[index])
+        index += 1
+    return "".join(kept)
+
+
 def iteration_identifier(message):
     patterns = (
         r"(?m)^Iteration identifier: ([A-Za-z0-9_-]+)\s*$",
@@ -164,6 +201,7 @@ def install_adapter(coder_class, run):
     original_run_one = coder_class.run_one
     original_send = coder_class.send_message
     original_shell = coder_class.run_shell_commands
+    original_mentions = coder_class.check_for_file_mentions
 
     def run_one(self, user_message, preproc):
         identifier = iteration_identifier(user_message)
@@ -202,8 +240,13 @@ def install_adapter(coder_class, run):
         return result
 
     def send_message(self, message):
-        yield from original_send(self, message)
         identifier = getattr(self, "codedeck_iteration", None)
+        previous = getattr(self, "codedeck_model_response", False)
+        self.codedeck_model_response = bool(identifier)
+        try:
+            yield from original_send(self, message)
+        finally:
+            self.codedeck_model_response = previous
         if (identifier and not self.reflected_message
                 and not has_signal(self.partial_response_content, identifier)):
             self.reflected_message = (
@@ -211,6 +254,11 @@ def install_adapter(coder_class, run):
                 "and shell commands in Aider's supported formats. If finished or "
                 "genuinely blocked, emit the required iteration signal now."
             )
+
+    def check_for_file_mentions(self, content):
+        if getattr(self, "codedeck_model_response", False):
+            content = without_shell_requests(content)
+        return original_mentions(self, content)
 
     def run_shell_commands(self):
         if not getattr(self, "codedeck_iteration", None):
@@ -222,6 +270,7 @@ def install_adapter(coder_class, run):
     coder_class.run_one = run_one
     coder_class.send_message = send_message
     coder_class.run_shell_commands = run_shell_commands
+    coder_class.check_for_file_mentions = check_for_file_mentions
 
 
 def aider_interpreter():
