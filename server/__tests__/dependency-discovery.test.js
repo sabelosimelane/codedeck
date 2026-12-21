@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { discoverDependencies, readContract } from '../pipelines/dependency-discovery.js';
+import { reviewLaunch } from '../pipelines/launch-review.js';
+import { requiredCheckIds } from '../pipelines/closure-decision.js';
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'preflight-'));
@@ -15,6 +17,121 @@ async function fixture() {
 }
 
 describe('discoverDependencies', () => {
+  it('uses the linked spec for local checks, still requires their proof and keeps live checks separate', async () => {
+    const { write, args } = await fixture();
+    const progressFile = 'docs/todos/issues.md';
+    const spec = 'docs/specifications/issues.md';
+    await write(progressFile, '[Specification](../specifications/issues.md)');
+    const decisions = [
+      '## Dependency decisions',
+      '- Local check: Job runner | Simulate revoked grant | Reject the action',
+      '- Contract: contracts/jobs.json',
+      '- Optional dependency: Live notification links',
+      '## References',
+      '[Integration checklist](../integration/issues.md)',
+    ].join('\n');
+    await write(spec, decisions);
+    await write('contracts/jobs.json', '{"type":"object"}');
+    await write('docs/integration/issues.md', '**Status**: Tracking — not a phase gate\n- [ ] Exercise live replies');
+    const options = { ...args, progressFile, choices: { decisions: [], additions: [] }, identity: { revision: 1 } };
+    const review = await reviewLaunch(options);
+    expect(review.pendingCount).toBe(0);
+    expect(review.body.decisions).toEqual([]);
+    expect(review.body.dependencies).toMatchObject([
+      { label: 'Job runner', source: spec + ':2', critical: true, available: true,
+        check: 'Simulate revoked grant. Expected result: Reject the action' },
+      { label: 'contracts/jobs.json', critical: true, available: true },
+      { label: 'Live notification links', critical: false },
+      { label: 'Exercise live replies', critical: false },
+    ]);
+    expect(requiredCheckIds({ ...review, id: 'snapshot' }, [])).toEqual(
+      review.body.dependencies.slice(0, 2).map(d => d.id));
+    await write(spec, decisions.replace('Reject the action', 'Return 403'));
+    expect((await reviewLaunch(options)).digest).not.toBe(review.digest);
+    await write(spec, decisions + '\nRequired dependency: Approval to access staging');
+    expect((await reviewLaunch(options)).pendingCount).toBe(1);
+  });
+
+  it('keeps independent blockers even with a similarly named local check in a generated plan', async () => {
+    const { write, args, root } = await fixture();
+    const notesDir = '.codedeck/runs/ab123456';
+    const progressFile = notesDir + '/plan.md';
+    await write(progressFile, '## Dependency decisions\n- Local check: device | Run emulator | Opens app\n- Contract: missing.json');
+    const { dependencies } = await discoverDependencies({ ...args, input: 'Required dependency: device',
+      progressFile, generatedPlan: { runId: 'ab123456-1234-4123-8123-123456789012', notesDir, root } });
+    expect(dependencies.map(d => [d.label, d.available])).toEqual([
+      ['device', false], ['device', true], ['missing.json', false],
+    ]);
+  });
+
+  it.each([
+    '- Contract: notes.txt',
+    '- Local check: ' + 'a'.repeat(501) + ' | Run | Opens',
+    '- Local check: phone | ' + 'b'.repeat(501) + ' | Opens',
+    '- Local check: phone | Run | password=example',
+    '- Local check: | Run emulator | Opens app',
+    '- Local check: phone | | Opens app',
+    '- Local check: phone | Run emulator | ',
+    '- Local check: phone | Run emulator',
+    '- Local check: phone | Run emulator | Opens | app',
+    '- Local check: phone | password=example | Opens app',
+    '- Local check: phone | Run emulator | ' + 'x'.repeat(501),
+    '- Waive: critical API',
+    '- Contract:',
+    '- Required dependency:',
+    '- Optional dependency:',
+    '- Local check: phone | Run emulator | Opens app\n- Optional dependency: phone',
+  ])('rejects malformed or conflicting specification rows (%#)', async row => {
+    const { args, write } = await fixture();
+    await write('spec.md', '## Dependency decisions\n' + row);
+    await expect(discoverDependencies({ ...args, progressFile: 'spec.md' })).rejects.toThrow(/dependency decision.*line/i);
+  });
+
+  it.each([
+    ['- Local check: | Run | Valid', 'name'],
+    ['- Local check: Reader | password=example | Valid', 'method'],
+    ['- Local check: Reader | Run | ', 'expected result'],
+    ['- Contract: notes.txt', 'contract path'],
+    ['- Optional dependency: Reader\n- Required dependency: reader', 'duplicate'],
+  ])('identifies the spec and invalid field without copying rejected content (%#)', async (row, field) => {
+    const { args, write } = await fixture();
+    await write('todo.md', 'Spec: docs/specifications/report.md');
+    await write('docs/specifications/report.md', '## Dependency decisions\n' + row);
+    const scan = discoverDependencies({ ...args, progressFile: 'todo.md' });
+    await expect(scan).rejects.toMatchObject({
+      status: 400, message: expect.stringContaining('docs/specifications/report.md'),
+    });
+    await expect(scan).rejects.toThrow(new RegExp(field, 'i'));
+    await expect(scan).rejects.not.toThrow(/password=example/);
+  });
+
+  it('ignores example decisions in fenced code and preserves actual blockers', async () => {
+    const { args, write } = await fixture();
+    await write('spec.md', '~~~md\n## Dependency decisions\n- Required dependency: example\n~~~\nRequired dependency: actual');
+    const { dependencies } = await discoverDependencies({ ...args, progressFile: 'spec.md' });
+    expect(dependencies.map(d => d.label)).toEqual(['actual']);
+  });
+
+  it('keeps owner-only rollout notes out of local blockers without hiding explicitly required checks', async () => {
+    const { args, write } = await fixture();
+    await write('docs/plans/report.md', [
+      '## Dependency decisions',
+      '- Local check: Reader | Replay sample | Accept valid file',
+      '## Owner checks',
+      '- Confirm delivery (requires a physical device)',
+      '- Required dependency: lab account',
+    ].join('\n'));
+    const { dependencies } = await discoverDependencies({ ...args, input: 'docs/plans/report.md' });
+    expect(dependencies.map(d => [d.critical, d.available])).toEqual([[true,true],[false,false],[true,false]]);
+  });
+
+  it('does not let an example rollout annotation downgrade a required integration check', async () => {
+    const { args, write } = await fixture();
+    await write('docs/integration/report.md', '~~~md\nTracking — not a phase gate\n~~~\n- [ ] Verify delivery');
+    const { dependencies } = await discoverDependencies({ ...args, progressFile: 'docs/integration/report.md' });
+    expect(dependencies[0].critical).toBe(true);
+  });
+
   it.each([
     ['input', null],
     ['host', ''],

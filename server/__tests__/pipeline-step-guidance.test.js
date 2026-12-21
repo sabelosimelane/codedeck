@@ -25,6 +25,25 @@ const SETUP_RECORD = `Write the test environment record your instructions ask fo
 const BOUNDARY = "Work only inside this run's worktree, /tmp/worktrees/run, which is your current directory. Do not create, change or delete files outside it. You may read files outside it that your instructions, your skills or the project's documents refer to. If the files of the task itself are not in the worktree, do not look for them in other repositories: use NEEDS_INPUT and say what is missing.";
 
 describe('buildStepGuidance', () => {
+  it.each([step('Specify'), step('Plan'), { ...step('Draft'), prompt: '/feature-spec {input}' },
+    { ...step('Draft'), prompt: '$feature-spec {input}' }])('settles local verification when authoring $name', node => {
+    const def = definition(false, node);
+    const guidance = buildStepGuidance(def, 0, OPTIONS);
+    for (const instruction of ['## Dependency decisions', 'Local check:', 'expected result', 'Contract:',
+      'Optional dependency:', 'Required dependency:', 'Spec:', 'plan.md']) {
+      expect(guidance).toContain(instruction);
+    }
+    expect(buildStepGuidance(def, 0, { ...OPTIONS, purpose: 'eval' })).not.toContain('## Dependency decisions');
+  });
+
+  it('asks the owner about unresolved dependencies while settling requirements', () => {
+    for (const name of ['Brainstorm', 'Requirements']) {
+      const guidance = buildStepGuidance(definition(false, step(name)), 0, OPTIONS);
+      expect(guidance).toContain('local checks');
+      expect(guidance).toContain('rollout');
+    }
+  });
+
   it('places feedback and read-only rules after notes', () => {
     const def = { ...definition(false, { ...step('Analyse'), readOnly: true, approval: true }), notesDir: '.codedeck/runs/abcdef12' };
     const guidance = buildStepGuidance(def, 0, { ...OPTIONS, feedbackPath: '.codedeck/runs/abcdef12/00-analyse.feedback.md' });

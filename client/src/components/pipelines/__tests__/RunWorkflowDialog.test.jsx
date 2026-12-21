@@ -1024,7 +1024,7 @@ it.each([false, true])('launches Quick change with UX verification enabled: %s',
   expect(body.stepOverrides).toEqual(enabled ? { [name]: { agentId: agents[0].id, effort: null } } : undefined);
 });
 
-it.each(['provide','replace','narrow','defer'])('holds for page two, rechecks and binds %s', async action => {
+it.each(['provide','replace','narrow','defer'])('shows only the page two blocker, rechecks and binds %s', async action => {
   mockApi();
   const base = global.fetch;
   const item = { id:'report', label:'Report contract', source:'spec.md', critical:true, available:false, check:'Validate exchange',reason:'Schema missing' };
@@ -1034,45 +1034,95 @@ it.each(['provide','replace','narrow','defer'])('holds for page two, rechecks an
     expect(intent.project).toBe('Demo');
     const first = url.includes('page=0');
     return {ok:true,json:async()=>({digest:'a'.repeat(64),ready:!!decisions.length,pendingCount:decisions.length?0:1,
-      data:first ? Array.from({length:20},(_,i)=>({...item,id:String(i),label:'Other '+i, available:true})): [item],
+      data:first ? Array.from({length:20},(_,i)=>({...item,id:String(i),label:'Other '+i, critical:i>=10, available:i>=10})): [item],
       page:{currentPage:first?0:1,size:20,totalPages:2,totalElements:21,hasNextPage:first}})};
   });
   const {onStart} = await renderDialog();
   fireEvent.change(screen.getByLabelText('Input'), { target:{value:'write reports'} });
   expect(startButton().disabled).toBe(true);
   const select = await screen.findByLabelText('Decision for Report contract');
+  expect(screen.queryByText(/^Other /)).toBeNull();
+  expect(screen.getAllByLabelText(/^Decision for /)).toHaveLength(1);
+  expect(screen.queryByLabelText('Additional dependency')).toBeNull();
   fireEvent.change(select, {target:{value:action}});
   fireEvent.change(screen.getByLabelText('Reason for Report contract'),{target:{value:'test reason'}});
   fireEvent.change(screen.getByLabelText('Evidence or follow-up for Report contract'), {target:{value:'report.json'}});
   fireEvent.click(screen.getByText('Rescan dependencies'));
   await waitForPreview();
-  fireEvent.click(screen.getByText('Hold'));
+  expect(screen.queryByText('Report contract')).toBeNull();
+  expect(screen.queryByLabelText(/^Decision for /)).toBeNull();
+  expect(screen.getByText('10 optional checks tracked separately')).toBeTruthy();
   expect(onStart).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Rescan dependencies'));
+  expect(startButton().disabled).toBe(true);
   await waitForPreview();
   fireEvent.click(startButton());
   expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'a'.repeat(64),decisions:[{id:'report',action,reason:'test reason',value:'report.json'}], additions:[]}}));
 });
 
-it('lets the owner remove a manually added dependency even if its scan failed', async () => {
+it('drops a stale launch decision on request when the blocker is resolved in the spec', async () => {
   mockApi();
   const base = global.fetch;
+  let changed = false;
   global.fetch = vi.fn(async (url, options) => {
-    if (url.includes('/runs/preflight') && JSON.parse(options.body).additions.length) {
-      return {ok:false,status:400,json:async()=>({message:'Invalid dependency'})};
-    }
-    return base(url,options);
+    if (!url.includes('/runs/preflight')) return base(url, options);
+    const {decisions} = JSON.parse(options.body);
+    if (changed && decisions.length) return {ok:false,status:409,json:async()=>({message:'Dependency changed'})};
+    if (changed) return base(url, options);
+    return {ok:true,json:async()=>({digest:'1'.repeat(64),ready:!!decisions.length,pendingCount:decisions.length?0:1,
+      data:[{id:'report', label:'Report contract',source:'spec.md',critical:true,available:false,check:'Validate exchange',reason:'Schema missing'}],
+      page:{currentPage:0,size:20,totalPages:1,totalElements:1,hasNextPage:false}})};
+  });
+  const {onStart}=await renderDialog();
+  fireEvent.change(screen.getByLabelText('Input'), {target:{value:'test draft'}});
+  fireEvent.change(await screen.findByLabelText('Decision for Report contract'),{target:{value:'defer'}});
+  fireEvent.change(screen.getByLabelText('Reason for Report contract'),{target:{value:'test reason'}});
+  fireEvent.change(screen.getByLabelText('Evidence or follow-up for Report contract'), {target:{value:'Review later'}});
+  fireEvent.click(screen.getByText('Rescan dependencies'));
+  await waitForPreview();
+  changed = true;
+  fireEvent.click(screen.getByText('Rescan dependencies'));
+  await screen.findByText('Dependency changed');
+  expect(startButton().disabled).toBe(true);
+  fireEvent.click(screen.getByText('Clear launch decisions and rescan'));
+  await waitForPreview();
+  fireEvent.click(startButton());
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'a'.repeat(64),decisions:[], additions:[]}}));
+});
+
+it('summarises optional rollout checks, blocks on scan errors and starts with a fresh spec digest', async () => {
+  mockApi();
+  const base = global.fetch;
+  const rows = Array.from({length:10}, (_, i) => ({
+    id:String(i), label:'Live check '+i, source:'docs/integration/issues.md', critical:false,
+    available:false, check:'Verify live rollout', reason:'No independent local proof identified.',
+  }));
+  let revision = 1;
+  global.fetch = vi.fn(async (url, options) => {
+    if (!url.includes('/runs/preflight')) return base(url, options);
+    if (revision === 2) return {ok:false,status:400,json:async()=>({message:'Invalid dependency'})};
+    return {ok:true,json:async()=>({digest:String(revision).repeat(64),ready:true,pendingCount:0,
+      data:rows,page:{currentPage:0,size:20,totalPages:1,totalElements:10,hasNextPage:false}})};
   });
   const {onStart}=await renderDialog();
   fireEvent.change(screen.getByLabelText('Input'), {target:{value:'test draft'}});
   await waitForPreview();
-  fireEvent.change(screen.getByLabelText('Additional dependency'),{target:{value:'Record schema'}});
-  fireEvent.click(screen.getByText('Add dependency'));
+  expect(screen.getByText('Ready to start')).toBeTruthy();
+  expect(screen.getByText('10 optional checks tracked separately')).toBeTruthy();
+  expect(screen.queryByText(/^Live check /)).toBeNull();
+  expect(screen.queryByLabelText(/^Decision for /)).toBeNull();
+  expect(screen.queryByLabelText('Additional dependency')).toBeNull();
+  expect(screen.queryByText('Hold')).toBeNull();
+  revision = 2;
+  fireEvent.click(screen.getByText('Rescan dependencies'));
   await screen.findByText('Invalid dependency');
   expect(startButton().disabled).toBe(true);
-  fireEvent.click(screen.getByRole('button',{name:'Remove Record schema'}));
+  expect(screen.queryByText('Ready to start')).toBeNull();
+  revision = 3;
+  fireEvent.click(screen.getByText('Rescan dependencies'));
   await waitForPreview();
-  expect(onStart).not.toHaveBeenCalled();
+  fireEvent.click(startButton());
+  expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'3'.repeat(64),decisions:[], additions:[]}}));
 });
 
 it('previews combined evidence before starting a renamed loop', async () => {

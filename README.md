@@ -167,10 +167,27 @@ Remote projects have no assistant (the situation is refused), and a project fold
 
 ## Workflow pipelines
 
+### Decide how to verify dependencies in the spec
+
+During **Brainstorm** or **Requirements**, settle what can be tested locally and what needs a separate rollout check. **Specify** or **Plan** records the decisions in the spec, or in `plan.md` for a workflow without a separate spec. Link a separate spec from the todo or plan with a line such as `Spec: docs/specifications/reports.md`.
+
+```markdown
+## Dependency decisions
+
+- Local check: Report reader | Replay a truncated record | Reject the file without writing rows
+- Contract: contracts/export.json
+- Optional dependency: Confirm notification delivery after rollout
+- Required dependency: Access to the lab scanner
+```
+
+Use only the rows you need. Each name or path must be unique in the section. Each field fits on one line, uses at most 500 characters and contains no extra pipes. Contract paths are relative to the repository and can reference JSON, YAML, Protobuf, GraphQL or XML files.
+
+In this example the scanner blocks launch until resolved. A missing or invalid contract also needs attention. The local check still needs passing evidence during Test. Simulating a consumer cannot establish compatibility with its deployed version. Keep live checks in a linked integration checklist marked **Tracking — not a phase gate** when they are rollout follow-ups. No spec entry grants permission for live operations or waives a separate required check.
+
 ### Verify a change and follow up on a missed defect
 
-1. In **Run workflow**, select the checkout, workflow and input. Read the dependency preview before starting. Add any missing dependencies. Discovery depends on the supplied documents and checkout. A passing mock alone cannot establish that a consumer accepts the result.
-2. For a missing critical dependency, use **Hold** while deciding. Supply an authorised local contract, name an equivalent check and its expected result, narrow the scope and record the risk, or explicitly defer the check as unverified. Give a reason and use **Rescan dependencies**. Agent autonomy cannot answer for the owner. If the source changes, review the fresh preview before launching.
+1. In **Run workflow**, select the checkout, workflow and input. CodeDeck scans the request, linked documents and checkout. **Ready to start** means no unresolved launch blockers were found. Optional checks appear as a count.
+2. For a blocker, correct the spec or supply the missing contract and use **Rescan dependencies**. To make a decision for this launch only, supply an authorised local contract, specify an equivalent check, narrow scope or explicitly defer the check as unverified. Record the reason and evidence or follow-up, then rescan. If inspection fails, correct the reported problem before starting.
 3. Inspect the task's run quality panel. Follow each blocker to its step and evidence. Resolve open findings and rerun affected checks on the final change. The existing Review and Test steps cover the whole change at closure. Passing unrelated checks does not resolve a failed requirement. A deferral remains visible.
    Checks only you can settle are listed in the panel under **Checks you can defer**: a requirement with no proof, and a check a Test step reported as skipped, flaky, excluded or failing the same way before the change (an owner check on a real phone or production, a suite you accepted as flaky). Tick the ones to defer, give one reason for them and choose **Defer selected**; each is recorded as your decision, stops blocking completion and stays listed as deferred. A check that failed cannot be deferred: it is repaired and passed. Agents cannot record a deferral, also when the workflow lets agents decide. When the run is paused at its limit after its closing Test reported completion, and the deferrals leave nothing else open, **Continue** (or **Run N more rounds** at a phase's limit) finishes that step at once, without another round; the proofs still have to match the files as they are. If anything else blocks, or the files changed since Test, Continue gives one more round as before.
    When the only things left at the closing Test step are checks it recorded on the current change as skipped, flaky, excluded or failing before the change, the run stops once and reads **Waiting for you: N checks to decide**. No further round can produce them, so it does not loop back. Defer them in the panel and choose **Resume**. If the tester had already reported the work complete, the run closes as it stands, with no further Test pass; if it had asked for another round, it gets one pass to report the work complete. **Resume** without deferring gives the tester one more pass, and the run stops the same way again if nothing changed. At the round limit the run pauses for the limit as before.

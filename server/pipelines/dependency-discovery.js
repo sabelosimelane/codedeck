@@ -42,6 +42,49 @@ const descriptors = [
   'playwright.config.ts',
 ];
 
+const contractFile = /\.(?:json|ya?ml|proto|graphql|xml)$/i;
+const safeField = value => value.length > 0 && value.length <= 500 &&
+  !/[\x00-\x1f]/.test(value) && redactReviewText(value) === value;
+
+// Keep line numbers stable while excluding examples from both rollout policy and declarations.
+function documentLines(text) {
+  let fence = null;
+  return text.split(/\r?\n/).map(raw => {
+    const line = raw.trim();
+    if (fence) {
+      if (fence.test(line)) fence = null;
+      return '';
+    }
+    const marker = line.match(/^(?:`{3,}|~{3,})/)?.[0];
+    if (!marker) return line.replaceAll('**', '');
+    fence = new RegExp('^' + marker[0] + '{' + marker.length + ',}$');
+    return '';
+  });
+}
+
+// This section defines checks, never owner dispositions or passing evidence.
+function specificationDecision(line, file, lineNumber, labels) {
+  const reject = reason => invalid(
+    'Invalid dependency decision in ' + redactReviewText(file) + ' at line ' + lineNumber + '. ' + reason);
+  const row = line.match(/^[-*+]\s+(Local check|Contract|Optional dependency|Required dependency):\s*(.*)$/i);
+  if (!row) reject('Use a Local check, Contract, Optional dependency or Required dependency bullet.');
+  const kind = row[1].toLowerCase();
+  const fields = row[2].replaceAll('`', '').split('|').map(field => field.trim());
+  const local = kind === 'local check';
+  const names = local ? ['name', 'method', 'expected result'] : [kind === 'contract' ? 'contract path' : 'name'];
+  if (fields.length !== names.length) reject('Expected ' + names.join(' | ') + '.');
+  fields.forEach((field, index) => {
+    if (!safeField(field)) reject('Expected a non-sensitive ' + names[index] + ' of 1–500 characters.');
+  });
+  const [label, method, expected] = fields;
+  if (kind === 'contract' && !contractFile.test(label))
+    reject('Expected a JSON, YAML, Protobuf, GraphQL or XML contract path.');
+  if (labels.has(label.toLowerCase())) reject('Duplicate name or path. Use one row per dependency.');
+  labels.add(label.toLowerCase());
+  return { label, local, critical: kind !== 'optional dependency', contract: kind === 'contract',
+    check: local ? method + '. Expected result: ' + expected : null };
+}
+
 export async function discoverDependencies(options) {
   const { input, progressFile } = options;
   const { generatedPlan, ...ordinary } = options;
@@ -66,11 +109,18 @@ export async function discoverDependencies(options) {
   async function inspect(text, file) {
     let section = '';
     let lineNumber = 0;
-    const rollout = /not a phase gate|optional rollout/i.test(text);
-    for (const raw of text.split(/\r?\n/)) {
+    const decisionLabels = new Set();
+    const lines = documentLines(text);
+    const rollout = lines.some(line => /not a phase gate|optional rollout/i.test(line));
+    for (const line of lines) {
       lineNumber++;
-      const line = raw.replaceAll('**', '').trim();
-      if (line.startsWith('#')) section = line.replace(/^#+\s*/, '');
+      if (!line) continue;
+      if (line.startsWith('#')) {
+        section = line.replace(/^#+\s*/, '');
+        continue;
+      }
+      const decision = file && /^dependency decisions$/i.test(section)
+        ? specificationDecision(line, file, lineNumber, decisionLabels) : null;
       const reference = line.match(
         /^(?:spec(?:ification)?|integration(?: checklist)?|todo)\s*:\s*`?([^\x60]+?\.md)`?$/i,
       );
@@ -102,14 +152,15 @@ export async function discoverDependencies(options) {
         /\b(?:requires?|needs?|depends on)\s+(?:(?:an?|the|real|physical|external|local|live|remote|test|consumer|third-party)\s+){0,4}(?:device|provider|account|api|service|schema|contract|fixture|credential|environment)\b/i.test(
           item,
         );
-      if (!declared && !listed && !open && !inferred) continue;
-      const label = (declared ? declared[3] : item).replaceAll('`', '').trim();
-      if (!label || label.length > 500 || redactReviewText(label) !== label || /[\x00-\x1f]/.test(label))
+      if (!decision && !declared && !listed && !open && !inferred) continue;
+      const label = decision?.label ?? (declared ? declared[3] : item).replaceAll('`', '').trim();
+      if (!safeField(label))
         invalid('Expected safe dependency label at line ' + lineNumber);
-      const critical = !/^optional/i.test(declared?.[1] ?? section) && !(rollout && open && !declared);
-      const contract = declared?.[2].toLowerCase() === 'contract';
-      let available = false;
-      if (contract && /\.(?:json|ya?ml|proto|graphql|xml)$/i.test(label)) {
+      const followUp = !declared && ((rollout && open) || /^owner checks$/i.test(section));
+      const critical = decision?.critical ?? (!/^optional/i.test(declared?.[1] ?? section) && !followUp);
+      const contract = decision?.contract ?? (declared?.[2].toLowerCase() === 'contract');
+      let available = decision?.local === true;
+      if (contract && contractFile.test(label)) {
         const doc = await read(label, true);
         if (doc) {
           sources.set(label, doc.source);
@@ -118,13 +169,13 @@ export async function discoverDependencies(options) {
       }
       const source = (file || 'request') + ':' + lineNumber;
       dependencies.push({
-        id: digest(JSON.stringify([source, label, critical])),
+        id: digest(JSON.stringify(decision?.local ? [source, label, critical, decision.check] : [source, label, critical])),
         label,
         source,
         critical,
         available,
-        check: contract ? 'Compare the consumer contract with the actual payload' : 'Verify ' + label,
-        reason: available
+        check: decision?.check ?? (contract ? 'Compare the consumer contract with the actual payload' : 'Verify ' + label),
+        reason: decision?.local ? 'Local check specified. Passing evidence still required.' : available
           ? 'Local evidence located. Compatibility still requires verification.'
           : 'No independent local proof identified.',
       });
@@ -133,7 +184,7 @@ export async function discoverDependencies(options) {
 
   await inspect(input, '');
   if (progressFile !== null) await visit(progressFile, readProgress);
-  else if (/^(?:docs\/)?(?:todos|specifications|integration)\/[^\n]+\.md$/i.test(input)) await visit(input);
+  else if (/^(?:docs\/)?(?:todos|specifications|integration|plans)\/[^\n]+\.md$/i.test(input)) await visit(input);
   for (const root of options.roots) {
     const readDescriptor = reader({ ...ordinary, roots: [root] });
     for (const name of descriptors) {

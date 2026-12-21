@@ -35,24 +35,28 @@ try {
     const ready=route.request().postDataJSON().decisions.length===1;
     return route.fulfill({json:{
       digest:'b'.repeat(64), ready, pendingCount:ready?0:1,
-      data:[{id:'report',label:'Report schema',source:'report.md',critical:true,available:false,check:'Consumer accepts report',reason:'Only a mock is available'}],
-      page:{currentPage:0,size:20,totalPages:1,totalElements:1,hasNextPage:false},
+      data:[
+        {id:'live',label:'Live rollout',source:'integration.md',critical:false,available:false,check:'Verify deployment',reason:'No local proof'},
+        {id:'report',label:'Report schema',source:'report.md',critical:true,available:false,check:'Consumer accepts report',reason:'Only a mock is available'},
+      ],
+      page:{currentPage:0,size:20,totalPages:1,totalElements:2,hasNextPage:false},
     }});
   });
   for (const action of ['provide','replace','narrow','defer']) {
     await page.goto('http://example.test/');
     const choice=page.getByLabel('Decision for Report schema');
     await choice.selectOption(action);
+    assert.equal(await page.getByText('Live rollout').count(),0);
     await choice.press('Tab');
     await page.keyboard.type('Test reason');
     await page.keyboard.press('Tab');
     await page.keyboard.type('fixture.json');
     await page.getByRole('button',{name:'Rescan dependencies'}).press('Enter');
-    await page.getByText('Dependency decisions reviewed').waitFor();
+    await page.getByText('Ready to start').waitFor();
+    await page.getByText('1 optional check tracked separately').waitFor();
     assert.equal(await page.locator('output').textContent(),'b'.repeat(64));
-    await page.getByRole('button',{name:'Hold'}).press('Space');
-    assert.equal(await page.locator('output').textContent(),'pending');
-    assert.equal(await choice.inputValue(),action);
+    assert.equal(await page.getByRole('combobox').count(),0);
+    assert.equal(await page.getByRole('textbox').count(),0);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   }
 } finally {

@@ -23,6 +23,9 @@ const SETUP_DONE = "This step only prepares the worktree for the steps after it:
 // The agent, not the owner, provides whatever a check needs that the machine can give.
 const OWN_ENVIRONMENT = 'You own the test environment: whatever a check needs that this machine can give (the app running from this worktree on ports nothing else uses, test data, a test sign-in, an emulator or simulator, a browser), set it up yourself and stop what you started. Do not ask the owner for an environment, a test harness or evidence you can produce yourself: use NEEDS_INPUT for one only after you tried, and say what you tried and what failed.';
 
+const DISCUSS_DEPENDENCIES = 'Settle which dependencies need local checks, which need independent contracts and which are rollout checks. Raise only unresolved choices that affect scope or feasibility with the owner.';
+const SPEC_DEPENDENCIES = 'Resolve dependencies now. In the spec (or plan.md if there is no separate spec), when needed add ## Dependency decisions with one unique bullet per dependency. Use "- Local check: name | method or simulation | expected result" for locally testable behaviour, "- Contract: relative/path.json" for an independent repository contract, "- Optional dependency: follow-up" for rollout only, or "- Required dependency: missing prerequisite" for a genuine blocker. Use at most 500 characters per field without extra pipes. Local checks still require proof. Never waive a required check or authorise live work. Mark separate integration checklists "Tracking — not a phase gate" only for rollout. Link the spec from the todo or plan.md with a standalone Spec: docs/specifications/filename.md line using its actual repository-relative path.';
+
 /** The record of how a run's worktree is tested and run: Setup writes it, later steps read and correct it. */
 export function environmentPath(notesDir) {
   if (typeof notesDir !== 'string' || !NOTES_DIR.test(notesDir)) throw new TypeError('step guidance: notesDir must be a run notes path to hold the test environment record');
@@ -129,6 +132,12 @@ export function buildStepGuidance(definition, stepIndex, options) {
       : `Work only inside this run's worktree, ${options.worktreePath}, which is your current directory and the ${places.current} repository. Do not create, change or delete files outside it.`);
     if (places.readOnly.length > 0) parts.push(`These repositories of the project are not part of this ${scope}: ${list(places.readOnly)}. Read them there when a document refers to them and never change them.`);
     parts.push(`If a repository that is not part of this ${scope} must change, or the files of the task are in none of these places, use NEEDS_INPUT and say what is missing.`);
+  }
+  if (step.kind === 'node' && !inEvalRepo && !independent) {
+    if (['Brainstorm', 'Requirements'].includes(step.name)) parts.push(DISCUSS_DEPENDENCIES);
+    if (step.role === 'Planner' || ['Specify', 'Plan'].includes(step.name) || /^\s*[/$]feature-spec(?:\s|$)/.test(step.prompt)) {
+      parts.push(SPEC_DEPENDENCIES);
+    }
   }
   if (step.kind === 'node' && definition.notesDir !== null) {
     parts.push(independent

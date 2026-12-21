@@ -1273,6 +1273,8 @@ export function createPipelinesRouter(deps) {
       steps: nodes.map((node, index) => ({
         kind: 'node',
         name: node.name.trim(),
+        role: node.role,
+        prompt: node.prompt,
         // The note path helper wants every step to name its agent; the name is not part of what is sent.
         agent: { name: 'not chosen yet' },
         readOnly: node.readOnly === true,

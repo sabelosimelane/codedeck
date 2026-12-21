@@ -10,11 +10,9 @@ const choices = {
 };
 
 export default function DependencyPreview({intentKey,onResult}) {
-  const [rows,setRows] = useState([]);
+  const [blockers,setBlockers] = useState([]);
+  const [optionalCount,setOptionalCount] = useState(0);
   const [decisions,setDecisions] = useState([]);
-  const [additions,setAdditions] = useState([]);
-  const [name,setName] = useState('');
-  const [revision,setRevision] = useState(0);
   const [status,setStatus] = useState('Checking dependencies…');
   const [error,setError] = useState('');
   const [scanning,setScanning] = useState(true);
@@ -24,11 +22,13 @@ export default function DependencyPreview({intentKey,onResult}) {
     const {signal} = controller;
     const timer=setTimeout(async()=>{
       try {
-        const result=await previewDependencies({intent:JSON.parse(intentKey),decisions,additions},signal);
+        const result=await previewDependencies({intent:JSON.parse(intentKey),decisions,additions:[]},signal);
         if (signal.aborted) return;
-        setRows(result.data);
-        setStatus(result.ready ? result.data.length ? 'Dependency decisions reviewed' : 'No dependencies detected' : result.pendingCount+' dependency decisions needed');
-        if(result.ready) onResult(intentKey,{digest:result.digest,decisions,additions});
+        const decided = new Set(decisions.map(d=>d.id));
+        setBlockers(result.data.filter(item=>item.critical && !item.available && !decided.has(item.id)));
+        setOptionalCount(result.data.filter(item=>!item.critical).length);
+        setStatus(result.ready ? 'Ready to start' : result.pendingCount+' unresolved '+(result.pendingCount===1?'dependency':'dependencies'));
+        if(result.ready) onResult(intentKey,{digest:result.digest,decisions,additions:[]});
       } catch(e) {
         if(!signal.aborted) {setStatus('Check incomplete');setError(e.message);}
       } finally {
@@ -36,7 +36,7 @@ export default function DependencyPreview({intentKey,onResult}) {
       }
     },120);
     return ()=>{clearTimeout(timer);controller.abort();};
-  },[intentKey,scanning,revision,decisions,additions,onResult]);
+  },[intentKey,scanning,decisions,onResult]);
 
   function invalidate(message) {
     onResult(intentKey,null);
@@ -46,7 +46,7 @@ export default function DependencyPreview({intentKey,onResult}) {
   }
   function rescan(){
     invalidate('Checking dependencies…');
-    setRevision(n=>n+1);
+    setOptionalCount(0);
     setScanning(true);
   }
   function edit(id,change){
@@ -55,39 +55,31 @@ export default function DependencyPreview({intentKey,onResult}) {
     setDecisions([...decisions.filter(d=>d.id!==id),...(next.action?[next]:[])]);
   }
   return <section className="run-dependencies" aria-label="Dependency checks">
-    <strong>Before launch</strong>
-    <span aria-live="polite">{status}</span>
+    <strong aria-live="polite">{status}</strong>
+    {optionalCount > 0 && <span>{optionalCount} optional {optionalCount===1?'check':'checks'} tracked separately</span>}
     {error && <Note role="alert" tone="danger">{error}</Note>}
-    {rows.map(item=>{
+    {blockers.map(item=>{
       const d=decisions.find(entry=>entry.id===item.id);
       return <div key={item.id}>
-        <strong>{item.label}</strong> · {item.critical?'Critical':'Optional'} · {item.available?'Available':'Missing'}
-        <p>{item.source} · {item.check}</p>
+        <strong>{item.label}</strong>
+        <p>{item.source}{item.check !== 'Verify '+item.label && ' · '+item.check}</p>
         <p>{item.reason}</p>
-        {(!item.available || d) && <Select label={'Decision for '+item.label} value={d?.action ?? ''} onChange={action=>edit(item.id,{action,reason:'',value:''})}>
+        <Select label={'Decision for '+item.label} value={d?.action ?? ''} onChange={action=>edit(item.id,{action,reason:'',value:''})}>
           <option value="">Choose an action</option>
           <option value="provide">Provide a local contract</option>
           <option value="replace">Use an equivalent check</option>
           <option value="narrow">Narrow scope</option>
           <option value="defer">Defer as unverified</option>
-        </Select>}
+        </Select>
         {d && <>
           <TextInput placeholder="Reason for this decision" maxLength={1000} label={'Reason for '+item.label} value={d.reason} onChange={reason=>edit(item.id,{reason})}/>
           <TextInput maxLength={1000} label={'Evidence or follow-up for '+item.label} value={d.value} placeholder={choices[d.action]} onChange={value=>edit(item.id,{value})}/>
         </>}
       </div>;
     })}
-    {additions.map(label => <Button key={label} onClick={() => {
-      const dependency = rows.find(row => row.source === 'owner' && row.label === label);
-      setDecisions(decisions.filter(d => d.id !== dependency?.id));
-      setAdditions(additions.filter(name => name !== label));
-      rescan();
-    }}>Remove {label}</Button>)}
-    <TextInput placeholder="Additional dependency" maxLength={500} label="Additional dependency" value={name} onChange={value=>{setName(value);invalidate('Add the dependency or clear the field and rescan');}}/>
     <div className="run-dependency-actions">
-      <Button disabled={!name.trim() || additions.includes(name.trim()) || additions.length >= 100} onClick={()=>{setAdditions([...additions,name.trim()]);setName('');rescan();}}>Add dependency</Button>
-      <Button disabled={!!name || decisions.some(d=>!d.reason.trim()||!d.value.trim())} onClick={rescan}>Rescan dependencies</Button>
-      <Button onClick={()=>invalidate('On hold. Rescan when ready.')}>Hold</Button>
+      <Button disabled={scanning || decisions.some(d=>!d.reason.trim()||!d.value.trim())} onClick={rescan}>Rescan dependencies</Button>
+      {error && decisions.length > 0 && <Button onClick={()=>{setDecisions([]);rescan();}}>Clear launch decisions and rescan</Button>}
     </div>
   </section>;
 }

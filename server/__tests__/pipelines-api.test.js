@@ -707,6 +707,33 @@ describe('pipelines API — progress file start boundary', () => {
       expect(ctx.runStore.quality.listSnapshots(run.id)[0].body.lineage.originalBases).toEqual({backend:original});
     });
 
+    it('carries spec checks into the run without inventing owner choices and refuses a stale spec', async () => {
+      const {home} = repoWithUncommittedTodo();
+      const {ctx,body} = await ready({repo:home});
+      const intent = {...body,teamId:fixtureTeams.get(ctx.app),newTask:{},moveMainChanges:true};
+      const choices = {decisions:[],additions:[]};
+      const preview = () => request(ctx.app).post(base+'/runs/preflight').send({intent,...choices}).expect(200);
+      const launch = digest => request(ctx.app).post(base+'/runs').send({...intent,preflight:{digest,...choices}});
+      writeFileSync(path.join(home,'docs/todo.md'),'Spec: docs/specifications/feature.md');
+      const spec = path.join(home,'docs/specifications/feature.md');
+      const checks = '## Dependency decisions\n- Local check: Reader | Replay fixture | Parses two records\n- Optional dependency: Confirm production rollout';
+      writeFileSync(spec,checks);
+      const first = await preview();
+      expect(first.body).toMatchObject({ready:true,pendingCount:0,page:{totalElements:2}});
+      writeFileSync(spec,checks+'\n- Required dependency: staging account');
+      expect((await preview()).body).toMatchObject({ready:false,pendingCount:1});
+      await launch(first.body.digest).expect(409);
+      expect(ctx.scheduled).toEqual([]);
+      writeFileSync(spec,checks.replace('two records','three records'));
+      const started = await launch((await preview()).body.digest).expect(201);
+      const {dependencies,decisions} = ctx.runStore.quality.latestSnapshot(started.body.id).body;
+      expect(decisions).toEqual([]);
+      expect(dependencies).toMatchObject([
+        {critical:true,check:'Replay fixture. Expected result: Parses three records'},
+        {critical:false,label:'Confirm production rollout'},
+      ]);
+    });
+
     it('previews fixed documents and rejects edits in an already dirty checkout before moving anything', async () => {
       const repo = repoWithUncommittedTodo();
       const {ctx,body} = await ready({repo:repo.home});
@@ -4205,6 +4232,14 @@ describe('pipelines API — what a step\'s agent is sent', () => {
     expect(prompt).toContain('Iteration identifier: <pass identifier>');
     expect(prompt).not.toContain('The owner is not available');
     expect(ctx.workflowStore.list()).toEqual([]);
+  });
+
+  it.each([['Planner', 'Draft the spec'], ['Writer', '/feature-spec {input}']])('previews dependency instructions for a renamed specification step with role %s', async (role, prompt) => {
+    const ctx = await setup();
+    const draft = workflow();
+    Object.assign(draft.nodes[0], {name:'Draft', role, prompt});
+    const response = await request(ctx.app).post(url).send({workflow:draft, nodeIndex:0, input:'Reports'}).expect(200);
+    expect(response.body.prompt).toContain('## Dependency decisions');
   });
 
   it('explains the loop to the step that closes it, and who decides when agents decide', async () => {
