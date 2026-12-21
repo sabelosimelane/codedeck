@@ -216,7 +216,7 @@ describe('TaskLandingBar', () => {
     const { onFinished } = await mount();
     fireEvent.click(menuItem('Finish task…'));
     const confirmClose = dialog('Finish task…');
-    expect(confirmClose.getByText('"Replies" is closed, its copy of the project is removed and its terminals are closed. Its 2 commits stay on the branch task/replies-7a000000, not merged.')).toBeTruthy();
+    expect(confirmClose.getByText('"Replies" is closed and its terminals are closed. Its 2 commits stay on the branch task/replies-7a000000, not merged.')).toBeTruthy();
     expect(confirmClose.getByRole('button', { name: 'Finish task' }).dataset.variant).toBe('danger');
     fireEvent.click(confirmClose.getByRole('button', { name: 'Finish task' }));
     await waitFor(() => expect(onFinished).toHaveBeenCalled());
@@ -263,13 +263,40 @@ describe('TaskLandingBar', () => {
     api.closeTask.mockResolvedValue({ branchKept: 'task/replies-7a000000', unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [] });
     fireEvent.click(close);
     const confirm = dialog('Finish task…');
-    expect(confirm.getByText('"Replies" is closed, its copy of the project is removed and its terminals are closed. Files Git ignores that exist only in this task are deleted with it: logs/, owner.local and 1 more.')).toBeTruthy();
+    expect(confirm.getByText('Files Git ignores that exist only in these copies: logs/, owner.local and 1 more.')).toBeTruthy();
     const yes = confirm.getByRole('button', { name: 'Delete files and close' });
     expect(yes.dataset.variant).toBe('danger');
     expect(api.closeTask).not.toHaveBeenCalled();
     fireEvent.click(yes);
     await waitFor(() => expect(onFinished).toHaveBeenCalled());
     expect(api.closeTask).toHaveBeenCalledWith(TASK.id, { deleteIgnored: true });
+  });
+
+  it('defaults to preserving ignored files and reports the retained location', async () => {
+    const { onFinished } = await mount(landing({ commitsAhead: 0, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, blockers: { commit: [], merge: [], pullRequest: [], close: [{ code: 'ignored_files', message: 'x' }] } }));
+    api.closeTask.mockResolvedValue({ branchKept: 'task/replies-7a000000', unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [], retainedWorktreePaths: [TASK.worktreePath], folderRemoved: false });
+    fireEvent.click(menuItem('Finish task…'));
+    const confirm = dialog('Finish task…');
+    const preserve = confirm.getByRole('button', { name: 'Keep files and close' });
+    expect(preserve.dataset.variant).toBe('primary');
+    expect(confirm.getByText(TASK.worktreePath)).toBeTruthy();
+    fireEvent.click(preserve);
+    await waitFor(() => expect(onFinished).toHaveBeenCalled());
+    expect(api.closeTask).toHaveBeenCalledWith(TASK.id, { preserveIgnored: true });
+    expect(toast).toHaveBeenCalledWith({ type: 'success', message: expect.stringContaining(TASK.worktreePath) });
+    expect(toast).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('allows a retained base checkout to finish without deleting its files', async () => {
+    const { onFinished } = await mount(landing({ commitsAhead: 0, alreadyInBase: true, keepsCheckoutOnClose: true, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, blockers: { commit: [], merge: [], pullRequest: [], close: [] } }));
+    api.closeTask.mockResolvedValue({ branchKept: 'task/replies-7a000000', unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [], retainedWorktreePaths: [TASK.worktreePath] });
+    fireEvent.click(screen.getByRole('button', { name: 'Finish task…' }));
+    const confirm = dialog('Finish task…');
+    expect(confirm.queryByRole('button', { name: 'Delete files and close' })).toBeNull();
+    expect(confirm.getByText(TASK.worktreePath)).toBeTruthy();
+    fireEvent.click(confirm.getByRole('button', { name: 'Finish task' }));
+    await waitFor(() => expect(onFinished).toHaveBeenCalled());
+    expect(api.closeTask).toHaveBeenCalledWith(TASK.id);
   });
 
   it('still refuses Close for any other reason beside ignored files', async () => {

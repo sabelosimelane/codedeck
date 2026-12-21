@@ -256,11 +256,14 @@ export async function openTaskTerminal(taskId, worktreeId) {
   return { sessionId: body.sessionId, taskId: body.taskId, project: body.project, worktreeId: body.worktreeId };
 }
 
-/** The body of a close: the owner's word that ignored files only the task holds are deleted with it, or none. */
+/** The body of a close records the owner's choice for unique ignored files, if any. */
 function closeBody(options) {
-  const value = options?.deleteIgnored;
-  if (value !== undefined && typeof value !== 'boolean') throw new TypeError('deleteIgnored must be true or false');
-  return value === true ? { body: { deleteIgnored: true } } : {};
+  const { deleteIgnored, preserveIgnored } = options ?? {};
+  if (deleteIgnored !== undefined && typeof deleteIgnored !== 'boolean') throw new TypeError('deleteIgnored must be true or false');
+  if (preserveIgnored !== undefined && typeof preserveIgnored !== 'boolean') throw new TypeError('preserveIgnored must be true or false');
+  if (preserveIgnored && deleteIgnored) throw new TypeError('preserveIgnored and deleteIgnored cannot both be true');
+  if (preserveIgnored) return { body: { preserveIgnored: true } };
+  return deleteIgnored ? { body: { deleteIgnored: true } } : {};
 }
 
 const requireTaskId = taskId => { if (typeof taskId !== 'string' || !UUID.test(taskId)) throw new TypeError('taskId must be a task id'); };
@@ -285,6 +288,7 @@ export function parseLanding(body) {
   guard(body.prUrl === null || (typeof body.prUrl === 'string' && /^https?:\/\//.test(body.prUrl)), 'prUrl');
   guard(typeof body.filesPresent === 'boolean', 'filesPresent');
   guard(typeof body.runActive === 'boolean', 'runActive');
+  guard(!Object.hasOwn(body, 'keepsCheckoutOnClose') || typeof body.keepsCheckoutOnClose === 'boolean', 'keepsCheckoutOnClose');
   guard(Array.isArray(body.uncommitted) && body.uncommitted.every(text), 'uncommitted');
   guard(count(body.uncommittedCount) && body.uncommittedCount >= body.uncommitted.length, 'uncommittedCount');
   guard(body.commitsAhead === null || count(body.commitsAhead), 'commitsAhead');
@@ -298,7 +302,7 @@ export function parseLanding(body) {
   guard(body.blockers !== null && typeof body.blockers === 'object', 'blockers');
   return {
     taskId: body.taskId, state: body.state, branch: body.branch, baseBranch: body.baseBranch, prUrl: body.prUrl,
-    filesPresent: body.filesPresent, runActive: body.runActive, uncommitted: [...body.uncommitted], uncommittedCount: body.uncommittedCount,
+    filesPresent: body.filesPresent, runActive: body.runActive, ...(Object.hasOwn(body, 'keepsCheckoutOnClose') ? { keepsCheckoutOnClose: body.keepsCheckoutOnClose } : {}), uncommitted: [...body.uncommitted], uncommittedCount: body.uncommittedCount,
     commitsAhead: body.commitsAhead, commitsBehind: body.commitsBehind, alreadyInBase: body.alreadyInBase, ignoredAtRisk: [...body.ignoredAtRisk], ignoredAtRiskCount: body.ignoredAtRiskCount, main: { branch: body.main.branch, dirty: body.main.dirty },
     remotes: body.remotes.map((remote) => {
       guard(text(remote?.name), 'remotes.name');
@@ -404,7 +408,7 @@ export async function closeTaskWorktree(taskId, worktreeId, options) {
   const body = await request(`/${taskId}/worktrees/${worktreeId}/close`, { method: 'POST', ...closeBody(options) });
   if (!text(body?.branchKept) || !count(body.unmergedCommits)) throw new Error('Invalid close response');
   const outcome = parseRepositoryOutcome(body, 'close');
-  return { task: parseTask(body.task), repository: outcome.repository, branchKept: body.branchKept, unmergedCommits: body.unmergedCommits, taskFinished: outcome.taskFinished, ...parseTerminals(body, 'close'), ...parseFolderRemoval(body, 'close') };
+  return { task: parseTask(body.task), repository: outcome.repository, branchKept: body.branchKept, unmergedCommits: body.unmergedCommits, taskFinished: outcome.taskFinished, ...parseTerminals(body, 'close'), ...parseFolderRemoval(body, 'close'), ...parseRetainedPaths(body) };
 }
 
 export async function getTaskLanding(taskId, { signal } = {}) {
@@ -432,6 +436,12 @@ function parseFolderRemoval(body, action) {
   return { folderRemoved: body.folderRemoved };
 }
 
+function parseRetainedPaths(body) {
+  if (!Object.hasOwn(body, 'retainedWorktreePaths')) return {};
+  if (!Array.isArray(body.retainedWorktreePaths) || !body.retainedWorktreePaths.every(absolute)) throw new Error('Invalid close response: retainedWorktreePaths');
+  return { retainedWorktreePaths: [...body.retainedWorktreePaths] };
+}
+
 export async function mergeTask(taskId) {
   requireTaskId(taskId);
   const body = await request(`/${taskId}/merge`, { method: 'POST' });
@@ -451,7 +461,7 @@ export async function closeTask(taskId, options) {
   requireTaskId(taskId);
   const body = await request(`/${taskId}/close`, { method: 'POST', ...closeBody(options) });
   if (!text(body?.branchKept) || !count(body.unmergedCommits)) throw new Error('Invalid close response');
-  return { task: parseTask(body.task), branchKept: body.branchKept, unmergedCommits: body.unmergedCommits, ...parseTerminals(body, 'close'), ...parseFolderRemoval(body, 'close') };
+  return { task: parseTask(body.task), branchKept: body.branchKept, unmergedCommits: body.unmergedCommits, ...parseTerminals(body, 'close'), ...parseFolderRemoval(body, 'close'), ...parseRetainedPaths(body) };
 }
 
 export async function renameTask(taskId, { title, revision }) {

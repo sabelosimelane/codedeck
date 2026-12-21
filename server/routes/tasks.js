@@ -120,6 +120,7 @@ function worktreeLandingView(view) {
     commitsAhead: view.commitsAhead,
     commitsBehind: view.commitsBehind,
     alreadyInBase: view.alreadyInBase,
+    keepsCheckoutOnClose: view.keepsCheckoutOnClose,
     ignoredAtRisk: [...view.ignoredAtRisk],
     ignoredAtRiskCount: view.ignoredAtRiskCount,
     main: { branch: view.main.branch, dirty: view.main.dirty },
@@ -146,11 +147,16 @@ export function createTasksRouter({ service, taskStore, landing, changes } = {})
     if (req.body !== undefined && Object.keys(requireBody(req.body, [])).length) throw fieldError('body', 'This request takes no body');
   };
 
-  /** Close takes no body, or `{deleteIgnored}`: the owner's word that ignored files only the task holds go with its folder. */
+  /** Close accepts an explicit decision to preserve or delete ignored files. */
   const closeOptions = (req) => {
-    if (req.body === undefined || Object.keys(requireBody(req.body, ['deleteIgnored'])).length === 0) return [];
-    if (typeof req.body.deleteIgnored !== 'boolean') throw fieldError('deleteIgnored', 'Use true or false');
-    return [{ deleteIgnored: req.body.deleteIgnored }];
+    if (req.body === undefined || Object.keys(requireBody(req.body, ['deleteIgnored', 'preserveIgnored'])).length === 0) return [];
+    for (const field of ['deleteIgnored', 'preserveIgnored']) {
+      if (Object.hasOwn(req.body, field) && typeof req.body[field] !== 'boolean') throw fieldError(field, 'Use true or false');
+    }
+    if (req.body.deleteIgnored === true && req.body.preserveIgnored === true) {
+      throw fieldError('preserveIgnored', 'Choose either to preserve or delete ignored files');
+    }
+    return [req.body];
   };
 
   const router = express.Router();

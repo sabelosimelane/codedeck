@@ -7,7 +7,8 @@ import AddRepositoryDialog from './AddRepositoryDialog.jsx';
 import LandingMenu from './LandingMenu.jsx';
 import { LANDING_ERROR, useLandingStatus } from './useLandingStatus.js';
 import { FINISH_TASK_LABEL, landingStatus, nextLandingStep, waitingReasons } from './landingSteps.js';
-import { closeArguments, closeRefusals, namedIgnored } from './ignoredFiles.js';
+import { closeRefusals, retainedFilesMessage } from './ignoredFiles.js';
+import CloseTaskDialog from './CloseTaskDialog.jsx';
 import './task-view.css';
 
 const plural = (number, word) => `${number} ${word}${number === 1 ? '' : 's'}`;
@@ -79,7 +80,8 @@ function TaskLanding({ task, canAddRepository, onChanged, onFinished }) {
     if (result.terminalsNotClosed.length > 0) {
       showToast({ type: 'error', message: `${plural(result.terminalsNotClosed.length, 'terminal')} could not be closed: ${result.terminalsNotClosed.join(', ')}. Close ${result.terminalsNotClosed.length === 1 ? 'it from its tab' : 'them from their tabs'}.` });
     }
-    if (result.folderRemoved === false) showToast({ type: 'error', message: 'The task folder was retained because it still contains files.' });
+    if (result.retainedWorktreePaths?.length) showToast({ type: 'success', message: retainedFilesMessage(result) });
+    else if (result.folderRemoved === false) showToast({ type: 'error', message: 'The task folder was retained because it still contains files.' });
     if (alive.current) setLanding(null);
     onChanged();
     onFinished(result);
@@ -99,13 +101,13 @@ function TaskLanding({ task, canAddRepository, onChanged, onFinished }) {
     if (opened) { onChanged(); refresh(); }
   };
 
-  const close = async () => {
-    const closed = await act('close', () => closeTask(task.id, ...closeArguments(deletesIgnored)), result => withClosed(result.unmergedCommits > 0 ? `Task closed. Branch ${result.branchKept} was kept.` : 'Task closed', result));
+  const close = async (options) => {
+    const closed = await act('close', () => closeTask(task.id, ...(options ? [options] : [])), result => withClosed(result.unmergedCommits > 0 ? `Task closed. Branch ${result.branchKept} was kept.` : 'Task closed', result));
     finished(closed);
   };
   const unmerged = landing?.commitsAhead ?? 0;
   // Ignored files that exist only here do not refuse Close; its dialog lists them and asks.
-  const deletesIgnored = landing !== null && landing.ignoredAtRiskCount > 0;
+  const hasIgnored = landing !== null && landing.ignoredAtRiskCount > 0;
   const closeRefused = landing ? closeRefusals(landing) : [];
 
   const messages = list => list.map(reason => reason.message);
@@ -134,7 +136,7 @@ function TaskLanding({ task, canAddRepository, onChanged, onFinished }) {
         {failure && <span role="alert" className="pipeline-run-danger">{failure}</span>}
         {status && <span className="task-landing-status" data-tone={status.tone}>{status.text}</span>}
         {landing && landing.commitsBehind > 0 && <span className="pipeline-run-muted">{`${landing.baseBranch} has moved on by ${plural(landing.commitsBehind, 'commit')}`}</span>}
-        {deletesIgnored && <span className="pipeline-run-muted">{`${plural(landing.ignoredAtRiskCount, 'ignored file')} only here`}</span>}
+        {hasIgnored && <span className="pipeline-run-muted">{`${plural(landing.ignoredAtRiskCount, 'ignored file')} only here`}</span>}
         {landing?.prUrl && <a href={landing.prUrl} target="_blank" rel="noreferrer noopener" className="task-landing-link">Pull request</a>}
         <div className="pipeline-run-actions">
           {primaryLabel && <Button size="small" variant="primary" onClick={ask(step)} disabled={busy !== null}>{primaryLabel}</Button>}
@@ -178,9 +180,9 @@ function TaskLanding({ task, canAddRepository, onChanged, onFinished }) {
         </ConfirmDialog>
       )}
       {asking === 'close' && (
-        <ConfirmDialog title={FINISH_TASK_LABEL} confirmLabel={deletesIgnored ? 'Delete files and close' : 'Finish task'} tone={deletesIgnored || (unmerged > 0 && landing.state !== 'pr_open') ? 'danger' : 'primary'} onConfirm={close} onCancel={() => setAsking(null)}>
-          {`"${task.title}" is closed, its copy of the project is removed and its terminals are closed.${unmerged > 0 && landing.state !== 'pr_open' ? ` Its ${plural(unmerged, 'commit')} stay on the branch ${landing.branch}, not merged.` : ''}${deletesIgnored ? ` Files Git ignores that exist only in this task are deleted with it: ${namedIgnored(landing)}.` : ''}`}
-        </ConfirmDialog>
+        <CloseTaskDialog title={FINISH_TASK_LABEL} confirmLabel="Finish task" entries={[{ ...landing, worktreePath: task.worktreePath }]} tone={unmerged > 0 && landing.state !== 'pr_open' ? 'danger' : 'primary'} onConfirm={close} onCancel={() => setAsking(null)}>
+          {`"${task.title}" is closed and its terminals are closed.${unmerged > 0 && landing.state !== 'pr_open' ? ` Its ${plural(unmerged, 'commit')} stay on the branch ${landing.branch}, not merged.` : ''}`}
+        </CloseTaskDialog>
       )}
     </div>
   );

@@ -99,7 +99,7 @@ async function setup({ openTerminal, landing, changes = [] } = {}) {
     worktrees: vi.fn(async taskId => real.get(taskId).worktrees.map(worktree => ({
       taskId, worktreeId: worktree.id, repository: worktree.repository, own: worktree.own, first: worktree.first, worktreePath: worktree.worktreePath,
       state: worktree.state, branch: worktree.branch, baseBranch: worktree.baseBranch, prUrl: worktree.prUrl, filesPresent: true, runActive: false,
-      uncommitted: ['a.txt'], uncommittedCount: 1, commitsAhead: 2, commitsBehind: 0, alreadyInBase: false, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, main: { branch: 'main', dirty: false, secret: 'never shown' },
+      uncommitted: ['a.txt'], uncommittedCount: 1, commitsAhead: 2, commitsBehind: 0, alreadyInBase: false, keepsCheckoutOnClose: false, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, main: { branch: 'main', dirty: false, secret: 'never shown' },
       remotes: [{ name: 'origin', host: 'github.com', tool: 'gh', url: 'never shown' }],
       blockers: { commit: [], merge: [{ code: 'uncommitted', message: 'Commit first.', internal: 'never shown' }], pullRequest: [], close: [] },
       secretColumn: 'never shown',
@@ -528,7 +528,7 @@ describe('tasks API — the repositories of a task', () => {
     expect(response.body.data[1]).toEqual({
       taskId: id(1), worktreeId: secondId, repository: 'mobile-app', own: false, first: false, worktreePath: '/tmp/worktrees/t-1-mobile',
       state: 'active', branch: 'task/t-1', baseBranch: 'main', prUrl: null, filesPresent: true, runActive: false,
-      uncommitted: ['a.txt'], uncommittedCount: 1, commitsAhead: 2, commitsBehind: 0, alreadyInBase: false, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, main: { branch: 'main', dirty: false },
+      uncommitted: ['a.txt'], uncommittedCount: 1, commitsAhead: 2, commitsBehind: 0, alreadyInBase: false, keepsCheckoutOnClose: false, ignoredAtRisk: ['logs/'], ignoredAtRiskCount: 1, main: { branch: 'main', dirty: false },
       remotes: [{ name: 'origin', host: 'github.com', tool: 'gh' }],
       blockers: { commit: [], merge: [{ code: 'uncommitted', message: 'Commit first.' }], pullRequest: [], close: [] },
     });
@@ -537,6 +537,16 @@ describe('tasks API — the repositories of a task', () => {
     expect(paged.body.data.map(entry => entry.repository)).toEqual(['mobile-app']);
     expect(paged.body.page).toEqual({ currentPage: 1, size: 1, totalElements: 2, totalPages: 2, hasNextPage: false });
     expect((await request(server).get(`${url}?sort=repository,desc`)).body.data.map(entry => entry.repository)).toEqual(['mobile-app', 'demo']);
+  });
+
+  it('exposes when an already merged repository keeps its base checkout on close', async () => {
+    const { server, landing } = await withTask();
+    const views = await landing.worktrees(id(1));
+    views[1].keepsCheckoutOnClose = true;
+    views[1].alreadyInBase = true;
+    landing.worktrees.mockResolvedValueOnce(views);
+    const response = await request(server).get(`${base}/${id(1)}/worktrees`);
+    expect(response.body.data[1]).toMatchObject({ keepsCheckoutOnClose: true, alreadyInBase: true });
   });
 
   it.each([
@@ -598,6 +608,19 @@ describe('tasks API — the repositories of a task', () => {
     expect(landing.closeWorktree).toHaveBeenLastCalledWith(id(1), secondId, { deleteIgnored: true });
     expect((await request(server).post(whole).send({ deleteIgnored: false })).status).toBe(200);
     expect(landing.close).toHaveBeenLastCalledWith(id(1), { deleteIgnored: false });
+  });
+
+  it('validates and forwards the preserve ignored option on both close routes', async () => {
+    const { server, landing, secondId } = await withTask();
+    const whole = `${base}/${id(1)}/close`;
+    const one = `${base}/${id(1)}/worktrees/${secondId}/close`;
+    for (const url of [whole, one]) {
+      expectProblem(await request(server).post(url).send({ preserveIgnored: 'yes' }), 400, url);
+      expectProblem(await request(server).post(url).send({ preserveIgnored: true, deleteIgnored: true }), 400, url);
+      expect((await request(server).post(url).send({ preserveIgnored: true })).status).toBe(200);
+    }
+    expect(landing.close).toHaveBeenLastCalledWith(id(1), { preserveIgnored: true });
+    expect(landing.closeWorktree).toHaveBeenLastCalledWith(id(1), secondId, { preserveIgnored: true });
   });
 
   it('closes one repository and returns only the task\'s public fields', async () => {
