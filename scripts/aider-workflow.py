@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 DSML = "｜｜DSML｜｜"
+DSML_MARKUP = re.compile(r"[|｜]{2}DSML[|｜]{2}|</?\s*DSML(?:\s|>)", re.I)
 CALLS = re.compile(r"<" + DSML + r"\s+calls>\s*(.*?)\s*</" + DSML + r"\s+calls>", re.S)
 BASH_CALL = re.compile(
     r"<" + DSML + r'\s+invoke\s+name="bash">\s*'
@@ -27,7 +28,10 @@ GUIDANCE = (
     "complete commands in a fenced bash block, one command per line. Do not "
     "use tool-call markup or invent tool APIs. The runtime executes explicit "
     "shell commands and returns their output and exit status. Continue the "
-    "workflow using that evidence. Follow the worktree and permission limits "
+    "workflow using that evidence. Use targeted source reads and do not add files "
+    "merely to inspect them. Start actionable changes and tests once you have "
+    "enough evidence; avoid dumping unrelated files into the context. "
+    "Follow the worktree and permission limits "
     "in the workflow instructions. Print the requested final iteration signal "
     "only after all work and validation for that status are finished."
 )
@@ -46,7 +50,7 @@ def decode_shell_calls(content):
         if match is None:
             return []
         command = match.group(1).strip()
-        if not command or DSML in command:
+        if not command or DSML_MARKUP.search(command):
             return []
         commands.append(command)
         position = match.end()
@@ -164,12 +168,41 @@ def run_workflow_command(command, *, error_print, cwd):
         return 1, str(error)
 
 
+def normalize_shell_commands(native, raw):
+    """Validate the entire shell batch before executing any command.
+
+    Aider may put raw tool markup into its parsed shell command list. Only a
+    complete, bash-only DSML envelope is an executable request; fragments,
+    quotations, and mixed content have no shell interpretation.
+    """
+    commands = []
+    native_envelopes = 0
+    for command in native:
+        if not DSML_MARKUP.search(command):
+            commands.append(command)
+            continue
+        decoded = decode_shell_calls(command)
+        if not decoded:
+            return None
+        native_envelopes += 1
+        commands.extend(decoded)
+
+    raw_calls = decode_shell_calls(raw)
+    if raw_calls:
+        commands.extend(raw_calls)
+    elif DSML_MARKUP.search(raw):
+        if not native_envelopes or DSML_MARKUP.search(without_shell_requests(raw)):
+            return None
+
+    return commands
+
+
 def execute_shell_commands(coder, run):
-    commands = list(coder.shell_commands)
+    native = list(coder.shell_commands)
     coder.shell_commands.clear()
     raw = coder.partial_response_content or ""
-    commands.extend(decode_shell_calls(raw))
-    if not commands and DSML in raw:
+    commands = normalize_shell_commands(native, raw)
+    if commands is None:
         coder.reflected_message = "Shell tool markup was rejected. Use the Aider fenced bash command format."
         return ""
     if not commands:

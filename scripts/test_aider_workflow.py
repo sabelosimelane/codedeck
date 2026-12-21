@@ -45,6 +45,59 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("hello", coder.reflected_message)
         self.assertEqual(coder.shell_commands, [])
 
+    def test_shell_batch_validates_all_native_dsml_before_execution(self):
+        invocation = '<｜｜DSML｜｜ invoke name="bash"> <｜｜DSML｜｜ parameter name="command" string="true">{command}</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke>'
+        envelope = (
+            '<｜｜DSML｜｜ calls> '
+            + invocation.format(command="printf one")
+            + " "
+            + invocation.format(command="printf two")
+            + ' </｜｜DSML｜｜ calls>'
+        )
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            return 0, ""
+
+        def coder_for(native, raw):
+            return SimpleNamespace(
+                shell_commands=native,
+                partial_response_content=raw,
+                root="/workspace",
+                io=SimpleNamespace(tool_output=lambda *a: None, tool_error=lambda *a: None,
+                                   add_to_input_history=lambda *a: None),
+                reflected_message=None,
+            )
+
+        coder = coder_for([envelope], "```bash\n" + envelope + "\n```")
+        adapter.execute_shell_commands(coder, run)
+        self.assertEqual(commands, ["printf one", "printf two"])
+        self.assertIn("exit 0", coder.reflected_message)
+
+        malformed = (
+            "ls; sed file</｜｜DSML｜｜ parameter> </｜｜DSML｜｜ invoke>",
+            "printf 'quoted " + envelope + "'",
+            envelope.replace('name="bash"', 'name="other"', 1),
+            envelope + " ; echo trailing",
+            envelope.replace("｜", "|"),
+        )
+        for command in malformed:
+            commands.clear()
+            coder = coder_for(["printf before", command], "```bash\n" + command + "\n```")
+            adapter.execute_shell_commands(coder, run)
+            self.assertEqual(commands, [])
+            self.assertEqual(coder.shell_commands, [])
+            self.assertIn("markup was rejected", coder.reflected_message)
+
+        # A quoted DSML example outside a bash fence cannot authorize the
+        # otherwise valid commands in the same response.
+        commands.clear()
+        coder = coder_for(["printf before"], "Example: " + envelope + "\n```bash\nprintf before\n```")
+        adapter.execute_shell_commands(coder, run)
+        self.assertEqual(commands, [])
+        self.assertIn("markup was rejected", coder.reflected_message)
+
     def test_failed_empty_output_is_feedback(self):
         coder = SimpleNamespace(
             shell_commands=["false"], partial_response_content="", root="/workspace",
