@@ -91,6 +91,7 @@ import { createRunViewBuilder } from '../pipelines/run-view.js';
 import { holdsWorktree, isOpenRun } from '../pipelines/run-worktree-hold.js';
 import { getProjectLocation, LOCAL_HOST, normalizeHostName, normalizeProject } from '../project-config.js';
 import { syncProjectLocation } from '../git-sync-service.js';
+import { findWorktreeProgressSuggestions } from '../pipelines/worktree-suggestions.js';
 
 const BASE = '/api/pipelines';
 const WORKTREE_SORT = ['path'];
@@ -1468,6 +1469,61 @@ export function createPipelinesRouter(deps) {
       repositories.push({ repository: entry.repository, role: entry.role, todo: entry.todo, input, listed: checkout !== null, present });
     }
     res.json({ ...plan, repositories });
+  }));
+
+  /**
+   * What a saved path workflow could continue from inside a worktree. Reads only the worktree's
+   * matching Markdown files; the path must be a current candidate or an open task's worktree.
+   */
+  router.get(`${BASE}/worktree-suggestions`, route(async (req, res) => {
+    const allowed = ['project', 'worktreePath', 'host'];
+    const errors = [];
+    const repeated = new Set();
+    for (const [field, value] of Object.entries(req.query)) {
+      if (!allowed.includes(field)) errors.push({ field, message: 'Unknown query field' });
+      else if (Array.isArray(value)) {
+        repeated.add(field);
+        errors.push({ field, message: 'Use one value' });
+      }
+    }
+    if (!repeated.has('project') && (typeof req.query.project !== 'string' || req.query.project.trim() === '' || req.query.project.length > 200)) {
+      errors.push({ field: 'project', message: 'A project name is required' });
+    }
+    if (!repeated.has('worktreePath') && (typeof req.query.worktreePath !== 'string' || req.query.worktreePath.length > 4096
+      || !path.isAbsolute(req.query.worktreePath) || req.query.worktreePath.includes('\0'))) {
+      errors.push({ field: 'worktreePath', message: 'Use the absolute path of a worktree' });
+    }
+    if (!repeated.has('host') && req.query.host !== undefined
+      && (typeof req.query.host !== 'string' || req.query.host.trim() === '' || req.query.host.length > 200)) {
+      errors.push({ field: 'host', message: 'Use a host name' });
+    }
+    if (errors.length) throw fieldErrors(errors);
+
+    const project = findProject(req.query.project);
+    if (!project) throw new PipelineError('Project not found', 404);
+    const host = req.query.host;
+    const worktreePath = path.resolve(req.query.worktreePath);
+    if (typeof taskService.listWorktreeCandidates !== 'function') {
+      throw new PipelineError('Worktree suggestions are unavailable.', 503);
+    }
+    const candidates = await taskService.listWorktreeCandidates(project.name, host === undefined ? undefined : { host });
+    if (!Array.isArray(candidates)) throw new Error('Task service returned an invalid worktree candidate list');
+    const candidate = candidates.find(entry => entry.path === worktreePath) ?? null;
+    let task = null;
+    if (!candidate && typeof taskStore.findOpenByWorktreePath === 'function') {
+      task = taskStore.findOpenByWorktreePath(worktreePath);
+      if (task && (task.project !== project.name || (host !== undefined && (task.host ?? LOCAL_HOST) !== host))) task = null;
+    }
+    if (!candidate && !task) throw new PipelineError('This folder is not a worktree of this project.', 404);
+    if (candidate && !candidate.selectable) {
+      throw new PipelineError(candidate.reason?.message ?? 'This worktree cannot take a run.', 409);
+    }
+
+    const local = host === undefined || host === LOCAL_HOST;
+    const suggestions = local
+      ? await findWorktreeProgressSuggestions({ worktreePath, workflows: workflowStore.list() })
+      : [];
+    res.json({ worktreePath, suggestions });
   }));
 
   router.get(`${BASE}/worktrees`, route(async (req, res) => {

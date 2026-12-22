@@ -515,6 +515,9 @@ export default function TerminalArea({
   const activePaneOfGroup = activeTab && tabGroupKey(activeTab) === visibleGroup
     ? (activeTab.panes.find(pane => pane.id === activePaneId) ?? activeTab.panes[0]) : null;
   const activePanePath = activePaneOfGroup ? sessionPathOf(activePaneOfGroup.sessionId) : null;
+  // The backend's live cwd can differ from where the terminal started: an agent may have changed
+  // into a linked worktree. Hand that directory to Run workflow so it can continue that work.
+  const activePaneCwd = activePaneOfGroup ? (sessionLookup.get(activePaneOfGroup.sessionId)?.cwd ?? activePanePath) : null;
   const activePaneRepoName = visibleGroupEntry?.isMain && activePanePath
     ? projectLocations.flatMap(loc => loc.repositories ?? []).find(r => r.path === activePanePath)?.name ?? null
     : null;
@@ -1421,7 +1424,7 @@ export default function TerminalArea({
         })}
         {canStartTask && <button type="button" className="worktree-switcher-button worktree-switcher-new" onClick={() => setShowWorktreeDialog(true)} disabled={isTerminalRuntimeBlocked && activeHost === 'local'} title={isTerminalRuntimeBlocked && activeHost === 'local' ? terminalRuntimeBlockedMessage : 'Start a task: work on something in its own copy of the project'}><Plus size={11} /><span className="worktree-switcher-title">New task</span></button>}
         {/* A run works in a task or in Main, so it is started here, beside them, and not among a tab's own actions. */}
-        {canStartTask && <button type="button" className="worktree-switcher-button worktree-switcher-new" onClick={() => onOpenRunWorkflow?.(activeHost)} title="Run a workflow in a new task, an open task or Main"><Play size={11} /><span className="worktree-switcher-title">Run workflow</span></button>}
+        {canStartTask && <button type="button" className="worktree-switcher-button worktree-switcher-new" onClick={() => onOpenRunWorkflow?.(activeHost, activePaneCwd ?? (visibleGroup === 'main' ? null : visibleGroupEntry?.path ?? null))} title="Run a workflow in a new task, an open task or Main"><Play size={11} /><span className="worktree-switcher-title">Run workflow</span></button>}
         {projectLocations.length > 1 && (
           <label
             className="worktree-switcher-button"

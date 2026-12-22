@@ -1,10 +1,10 @@
 import { workflowCapabilities, canMapVerification, missingVerification } from '../../../../shared/workflow-capabilities.mjs';
 import React, { useEffect, useRef, useState } from 'react';
-import { cleanupRun, getPipelineSettings, listTeams, listAgents, listWorkflows, listWorktrees, planRun, preflightProject } from '../../utils/pipelinesApi';
+import { cleanupRun, getPipelineSettings, listTeams, listAgents, listWorkflows, listWorktrees, planRun, preflightProject, worktreeSuggestions } from '../../utils/pipelinesApi';
 import { listProjectRepositories } from '../../utils/projectRepositoriesApi.js';
 import { listWorktreeCandidates, makeTaskFromWorktree } from '../../utils/tasksApi.js';
 import { useToast } from '../ToastContext';
-import { parseTeam, parseAgent, parseWorkflow, parsePreflight, parseRunPlan, parseSettings, parseWorktree } from '../../utils/pipelineRecords';
+import { parseTeam, parseAgent, parseWorkflow, parsePreflight, parseRunPlan, parseSettings, parseWorktree, parseWorktreeSuggestions } from '../../utils/pipelineRecords';
 import { openWorkflowBuilder } from '../../utils/workflowBuilder';
 import { assignedAgentId, BRANCH_NAME_RULE, composePrompt, isBranchName, isProgressFilePath, isTeamCompatible, loopTargetIndex, missingTeamRoles, requiredWorkflowRoles, runInputMode, teamMemberForRole, validateRunInputField, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
 import { Button, Dialog, Field, Note, SegmentedControl, Select, TextArea, TextInput } from '../ui/index.jsx';
@@ -15,6 +15,7 @@ import WorkflowAttachments from './WorkflowAttachments';
 import SyncConflictDialog from '../SyncConflictDialog.jsx';
 import { EffortField } from './definitionForm';
 import { launchCommandEfforts } from '../../../../shared/agent-presets.mjs';
+import { formatPhasePosition } from '../../utils/phaseLabel';
 
 function newRequestId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -54,13 +55,38 @@ function requireStarted(run) {
   if (typeof run?.id !== 'string' || !run.id) throw new Error('The server did not confirm the start. Retry the same submission.');
 }
 
+function containsPath(parent, child) {
+  const root = parent.replace(/\/+$/, '');
+  return child === root || child.startsWith(`${root}/`);
+}
+
+/** The closest worktree candidate that holds a terminal's working directory. */
+function candidateAtCwd(candidates, cwd) {
+  return candidates
+    .filter(entry => containsPath(entry.path, cwd))
+    .sort((a, b) => b.path.length - a.path.length)[0] ?? null;
+}
+
+/** The closest open-task worktree that holds a terminal's working directory. */
+function taskWorktreeAtCwd(tasks, projectName, cwd) {
+  let found = null;
+  for (const task of tasks) {
+    if (task.project !== projectName) continue;
+    for (const worktree of task.worktrees ?? []) {
+      if (typeof worktree.worktreePath !== 'string' || !containsPath(worktree.worktreePath, cwd)) continue;
+      if (!found || worktree.worktreePath.length > found.worktree.worktreePath.length) found = { task, worktree };
+    }
+  }
+  return found;
+}
+
 /**
  * `repositories`: the other repositories the project lists, beside its own. With any, the
  * owner also says which repository the run starts in, and which ones a new task includes. The todo
  * a new task works from can say this itself in its Repositories line; what it says is filled in
  * for the owner to change, and nothing starts before Start.
  */
-export default function RunWorkflowDialog({ projectName, host = 'local', locations = [], repositories = [], tasks = [], defaultTaskId = null, initialInput = '', initialRequestId, planDelay = PLAN_DELAY_MS, onClose, onStart }) {
+export default function RunWorkflowDialog({ projectName, host = 'local', locations = [], repositories = [], tasks = [], defaultTaskId = null, initialInput = '', initialCwd = null, initialRequestId, planDelay = PLAN_DELAY_MS, onClose, onStart }) {
   const { showToast } = useToast();
   const [selectedHost, setSelectedHost] = useState(host || 'local');
   const explicitHost = selectedHost && (selectedHost !== 'local' || locations.length > 1) ? selectedHost : undefined;
@@ -83,6 +109,11 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [candidates, setCandidates] = useState([]);
   const [candidatePath, setCandidatePath] = useState(null);
   const [adoptedTask, setAdoptedTask] = useState(null);
+  // The worktree the dialog was opened from, and what the lookup there found for a path workflow.
+  const [continuation, setContinuation] = useState(null);
+  const initialCwdApplied = useRef(false);
+  const workflowEdited = useRef(false);
+  const inputEdited = useRef(initialInput !== '');
   // Where the owner chose to work and in which task; null until they choose, and the dialog then
   // opens on the task they are looking at when it can take a run, or on a new task.
   const [place, setPlace] = useState(null);
@@ -186,7 +217,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   }, [projectName, selectedHost, repositories.length]);
 
   const projectTasks = [...tasks.filter(task => task.project === projectName), ...(adoptedTask ? [adoptedTask] : [])];
-  const candidate = candidates.find(entry => entry.path === candidatePath && entry.selectable) ?? candidates.find(entry => entry.selectable) ?? null;
+  const candidate = candidatePath === null
+    ? candidates.find(entry => entry.selectable) ?? null
+    : candidates.find(entry => entry.path === candidatePath) ?? null;
   const home = worktrees.find(worktree => worktree.current) ?? null;
   const several = projectRepositories.length > 1;
   const ownRepository = projectRepositories.find(entry => entry.own) ?? null;
@@ -206,6 +239,72 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const chosenTask = asked === OPEN_TASK ? projectTasks.find(task => task.id === taskId) ?? viewedTask ?? projectTasks.find(takesRun)
     ?? projectTasks.find(task => task.id === defaultTaskId) ?? projectTasks[0] ?? null : null;
   const where = asked === OPEN_TASK ? (chosenTask ? OPEN_TASK : NEW_TASK) : asked;
+
+  // When Run workflow was opened from a terminal, work in the worktree that terminal is in. This
+  // happens once, after the lists load, and never overrides a place the owner chose later.
+  useEffect(() => {
+    if (initialCwdApplied.current || loading || !initialCwd) return;
+    initialCwdApplied.current = true;
+    if (typeof initialCwd !== 'string' || !initialCwd.startsWith('/')) return;
+    const hit = candidateAtCwd(candidates, initialCwd);
+    if (hit) {
+      setCandidatePath(hit.path);
+      setPlace(EXISTING_WORKTREE);
+      setContinuation({ path: hit.path, label: hit.name, detail: hit.branch, status: hit.selectable ? 'loading' : 'unavailable', suggestions: [], error: null });
+      return;
+    }
+    const taskHit = taskWorktreeAtCwd(projectTasks, projectName, initialCwd);
+    if (taskHit) {
+      setPlace(OPEN_TASK);
+      setTaskId(taskHit.task.id);
+      setStartChoice(taskHit.worktree.repository ?? null);
+      setContinuation({ path: taskHit.worktree.worktreePath, label: taskHit.task.title, detail: null, status: 'loading', suggestions: [], error: null });
+    }
+  }, [loading, initialCwd, candidates, projectTasks, projectName]);
+
+  // Choosing an existing worktree by hand gets the same read-only todo lookup. Without a
+  // terminal context this is the only way the owner would otherwise have to retype the path.
+  const chosenExistingPath = where === EXISTING_WORKTREE && candidate?.selectable ? candidate.path : null;
+  useEffect(() => {
+    if (!chosenExistingPath || continuation?.path === chosenExistingPath) return;
+    setContinuation({
+      path: chosenExistingPath,
+      label: candidate.name,
+      detail: candidate.branch,
+      status: 'loading',
+      suggestions: [],
+      error: null,
+    });
+  }, [chosenExistingPath, continuation?.path, candidate?.name, candidate?.branch]);
+
+  const continuationPath = continuation?.path;
+  const continuationLoading = continuation?.status === 'loading';
+  useEffect(() => {
+    if (!continuationPath || !continuationLoading) return undefined;
+    const controller = new AbortController();
+    (async () => {
+      try {
+        const next = parseWorktreeSuggestions(await worktreeSuggestions({
+          project: projectName,
+          worktreePath: continuationPath,
+          ...(explicitHost ? { host: explicitHost } : {}),
+        }, { signal: controller.signal }));
+        if (controller.signal.aborted) return;
+        setContinuation(current => current?.path === continuationPath && current.status === 'loading'
+          ? { ...current, status: 'ready', suggestions: next.suggestions } : current);
+        const suggestion = next.suggestions[0];
+        if (!suggestion) return;
+        if (!workflowEdited.current && workflows.some(workflow => workflow.id === suggestion.workflowId)) setWorkflowId(suggestion.workflowId);
+        if (!inputEdited.current) setInput(suggestion.input);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        setContinuation(current => current?.path === continuationPath && current.status === 'loading'
+          ? { ...current, status: 'failed', error: failure?.message || 'The todo could not be looked up.' } : current);
+      }
+    })();
+    return () => controller.abort();
+  }, [continuationPath, continuationLoading, projectName, explicitHost, workflows]);
+
   // Where the run can start: the repositories of the project for a new task and for Main, the open ones of the task for an open task.
   const openParts = where === OPEN_TASK ? chosenTask.worktrees.filter(worktree => OPEN_STATES.includes(worktree.state)) : [];
   const startOptions = where === OPEN_TASK
@@ -429,9 +528,26 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     ? `This workflow reads its progress from ${selectedWorkflow.progressFile}. Type the part that replaces {input}, or the file's whole path inside the project. A full path from your disk is not accepted.`
     : 'A description of the work, or the path of a file its steps should work from.';
   const ready = !loading && !error;
+  // The context lasts only while its worktree, or that task, is still where the run would go.
+  const continuingHere = continuation && (
+    (where === EXISTING_WORKTREE && candidate?.path === continuation.path)
+    || (where === OPEN_TASK && chosenTask?.worktrees?.some(worktree => worktree.worktreePath === continuation.path))
+  ) ? continuation : null;
+  const continuingSuggestion = continuingHere?.status === 'ready' ? continuingHere.suggestions[0] ?? null : null;
+  const suggestionInUse = continuingSuggestion && continuingSuggestion.workflowId === workflowId && continuingSuggestion.input === input;
+  const continuationSubtitle = continuingHere
+    ? `Continue in ${continuingHere.label}${continuingHere.detail ? ` · ${continuingHere.detail}` : ''}`
+    : undefined;
+  const continuationNote = continuingSuggestion
+    ? `Found ${continuingSuggestion.progressFile}${continuingSuggestion.progress
+      ? ` — ${continuingSuggestion.progress.tasksDone} of ${continuingSuggestion.progress.tasksTotal} tasks done${continuingSuggestion.progress.phase
+        ? `; next is ${formatPhasePosition(continuingSuggestion.progress.phase, continuingSuggestion.progress.phaseCount)}${continuingSuggestion.progress.phase.title ? `: ${continuingSuggestion.progress.phase.title}` : ''}`
+        : '; every task is ticked'}`
+      : ''}.`
+    : null;
 
   return (
-    <Dialog title="Run workflow" closeLabel="Close run workflow" onClose={onClose} busy={starting || Boolean(submission?.primary)}
+    <Dialog title="Run workflow" subtitle={continuationSubtitle} closeLabel="Close run workflow" onClose={onClose} busy={starting || Boolean(submission?.primary)}
       footer={ready && <>
         <Button onClick={onClose} disabled={starting || Boolean(submission?.primary)}>{submission && !submission.primary ? 'Done' : 'Cancel'}</Button>
         {reservation && <Button onClick={closeReservation} disabled={starting}>Close failed start</Button>}
@@ -440,6 +556,10 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
       {loading && <span className="ui-field-hint" role="status">Loading…</span>}
       {error && <Note tone="danger" role="alert">{error}</Note>}
       {startFailure && <Note tone="danger" role="alert">{startFailure}</Note>}
+      {ready && continuingHere?.status === 'loading' && <span className="ui-field-hint" role="status">Looking for a todo in this worktree…</span>}
+      {ready && continuingHere?.status === 'failed' && <Note tone="warning">{`Could not look for a todo in this worktree: ${continuingHere.error} Choose a workflow and enter the input.`}</Note>}
+      {ready && continuingHere?.status === 'ready' && !continuingSuggestion && <span className="ui-field-hint">No todo for a workflow that reads a Progress file was found in this worktree. Choose a workflow and enter its input.</span>}
+      {ready && continuationNote && <Note>{`${continuationNote}${suggestionInUse ? ` ${continuingSuggestion.workflowName} and its input are filled in.` : ''}`}</Note>}
 
       {ready && (
         <fieldset className="workflow-launch-fields" disabled={locked} aria-busy={starting} aria-label="Workflow launch settings">
@@ -455,7 +575,13 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
           <Field label="Workflow"
             action={<Button variant="link" onClick={() => { onClose(); openWorkflowBuilder(); }}>Edit workflows…</Button>}
             hint={selectedWorkflow?.description || null}>
-            <Select label="Workflow" value={workflowId} onChange={id => { setWorkflowId(id); setOverrides({}); setStepEnabledOverrides({}); setVerificationRoles({}); }}>
+            <Select label="Workflow" value={workflowId} onChange={id => {
+              workflowEdited.current = true;
+              setWorkflowId(id);
+              setOverrides({});
+              setStepEnabledOverrides({});
+              setVerificationRoles({});
+            }}>
               {workflows.map(workflow => (
                 <option key={workflow.id} value={workflow.id}>{workflow.kind && workflow.kind !== 'other' ? `${workflow.name} — ${WORKFLOW_KIND_LABELS[workflow.kind]}` : workflow.name}</option>
               ))}
@@ -547,8 +673,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
 
           <Field label={inputRequired ? 'What is this run about? (required)' : 'What is this run about?'} hint={inputHint} error={inputError}>
             {pathInput && !/[\r\n]/.test(input)
-              ? <TextInput label="Input" value={input} onChange={setInput} maxLength={4096} disabled={locked} required={inputRequired} invalid={Boolean(inputError)} placeholder="e.g. docs/todos/replies.md" />
-              : <TextArea label="Input" value={input} onChange={setInput} maxLength={4096} rows={6} disabled={locked} required={inputRequired} invalid={Boolean(inputError)} placeholder="Describe what the workflow should do" />}
+              ? <TextInput label="Input" value={input} onChange={value => { inputEdited.current = true; setInput(value); }} maxLength={4096} disabled={locked} required={inputRequired} invalid={Boolean(inputError)} placeholder="e.g. docs/todos/replies.md" />
+              : <TextArea label="Input" value={input} onChange={value => { inputEdited.current = true; setInput(value); }} maxLength={4096} rows={6} disabled={locked} required={inputRequired} invalid={Boolean(inputError)} placeholder="Describe what the workflow should do" />}
           </Field>
           <WorkflowAttachments entries={attachments} onChange={setAttachments} onChecking={setCheckingFiles} disabled={locked} primaryOnly={extraRuns.length > 0} />
 

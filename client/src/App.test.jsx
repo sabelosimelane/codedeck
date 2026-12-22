@@ -32,6 +32,7 @@ vi.mock('./components/TerminalArea', () => ({
   default: ({ project, selectedWorktree, onOpenRunWorkflow, worktreeGroups, isTaskDismissed, onDismissTask, onTaskCreated }) => (
     <div>
       <button onClick={onOpenRunWorkflow}>Open run workflow</button>
+      <button onClick={() => onOpenRunWorkflow('local', '/srv/worktrees/example/docs')}>Open run workflow from worktree</button>
       {worktreeGroups?.filter(group => group.task && !isTaskDismissed?.(group.task)).map(({ task }) => (
         <button key={task.id} onClick={() => onDismissTask(task)}>Dismiss {task.title}</button>
       ))}
@@ -43,10 +44,12 @@ vi.mock('./components/TerminalArea', () => ({
 }));
 
 vi.mock('./components/pipelines/RunWorkflowDialog', () => ({
-  default: ({ onStart }) => (
+  default: ({ onStart, onClose, initialCwd }) => (
     <div>
+      <output data-testid="run-workflow-cwd">{initialCwd ?? ''}</output>
       <button onClick={() => onStart({ requestId: 'first' })}>Start first run</button>
       <button onClick={() => onStart({ requestId: 'other' }, { follow: false })}>Start another run</button>
+      <button onClick={onClose}>Close run workflow mock</button>
     </div>
   ),
 }));
@@ -334,6 +337,25 @@ describe('App polling', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Start another run' })); await vi.advanceTimersByTimeAsync(0); });
     expect(mocks.startRun.mock.calls.map(([request]) => request.requestId)).toEqual(['first', 'other']);
     expect(screen.getByTestId('selected-worktree').textContent).toBe('/tmp/worktrees/first');
+  });
+
+  it('passes the terminal cwd to Run workflow and clears it when the dialog closes', async () => {
+    global.fetch = vi.fn((url) => {
+      if (url === SYSTEM_RESOURCES_URL) return mockSystemResources();
+      if (url === '/api/projects') return okJson([{ name: 'Gamma', path: '/tmp/gamma', repositories: [] }]);
+      if (url === '/api/sessions') return okJson([]);
+      if (String(url).startsWith('/api/tasks')) return okJson({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
+      return Promise.reject(new Error(`unexpected fetch: ${url}`));
+    });
+    render(<App />);
+    await vi.advanceTimersByTimeAsync(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
+    await vi.advanceTimersByTimeAsync(0);
+    fireEvent.click(screen.getByRole('button', { name: 'Open run workflow from worktree' }));
+    expect(screen.getByTestId('run-workflow-cwd').textContent).toBe('/srv/worktrees/example/docs');
+    fireEvent.click(screen.getByRole('button', { name: 'Close run workflow mock' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open run workflow' }));
+    expect(screen.getByTestId('run-workflow-cwd').textContent).toBe('');
   });
 
   it('refreshes /api/sessions immediately when selecting a project', async () => {

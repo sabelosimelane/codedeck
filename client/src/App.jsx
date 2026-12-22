@@ -117,6 +117,7 @@ function AppContent() {
   const [sessionSearchHost, setSessionSearchHost] = useState(null);
   const [showRunWorkflow, setShowRunWorkflow] = useState(false);
   const [runWorkflowHost, setRunWorkflowHost] = useState(null);
+  const [runWorkflowCwd, setRunWorkflowCwd] = useState(null);
   const [showWorkflowBuilder, setShowWorkflowBuilder] = useState(false);
   useEffect(() => onOpenWorkflowBuilder(() => setShowWorkflowBuilder(true)), []);
   const [resumedSession, setResumedSession] = useState(null);
@@ -629,8 +630,9 @@ function AppContent() {
               setSessionSearchHost(typeof targetHost === 'string' && targetHost ? targetHost : null);
               setShowSessionSearch(true);
             }}
-            onOpenRunWorkflow={(targetHost) => {
+            onOpenRunWorkflow={(targetHost, cwd) => {
               setRunWorkflowHost(typeof targetHost === 'string' && targetHost ? targetHost : null);
+              setRunWorkflowCwd(typeof cwd === 'string' && cwd ? cwd : null);
               setShowRunWorkflow(true);
             }}
             adoptSessions={adoptSessions}
@@ -707,7 +709,8 @@ function AppContent() {
           repositories={activeProject.repositories}
           tasks={openTasks}
           defaultTaskId={worktreeGroupsByProject.get(activeProject.name)?.find(group => group.key === selectedWorktreeByProject[activeProject.name])?.task?.id ?? null}
-          onClose={() => { setShowRunWorkflow(false); setRunWorkflowHost(null); }}
+          initialCwd={runWorkflowCwd}
+          onClose={() => { setShowRunWorkflow(false); setRunWorkflowHost(null); setRunWorkflowCwd(null); }}
           onStart={async (request, { follow = true } = {}) => {
             const projectName = activeProject.name;
             const started = await startRun(request, { throwOnFailure: true });

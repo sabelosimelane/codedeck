@@ -131,6 +131,29 @@ describe('quality-requirements', () => {
     })).rejects.toThrow(/cycle/i);
   });
 
+  it('accepts a specification linking back to the todo that started the walk', async () => {
+    const { root, write } = await makeFixture();
+    await write('docs/todos/example.md', [
+      '# Example work',
+      '**Spec**: `docs/specifications/example.md`',
+      '',
+      '## Phase 1: Core',
+      '- [ ] Ship the control',
+    ].join('\n'));
+    await write('docs/specifications/example.md', [
+      '# Example specification',
+      '',
+      '[Implementation and acceptance](../todos/example.md)',
+      '',
+      '## Acceptance',
+      '- **AC-1**: The control reports its state after a reload.',
+    ].join('\n'));
+    const extracted = await extractRequirements({
+      host: 'local', roots: [root], input: 'work', progressFile: 'docs/todos/example.md',
+    });
+    expect(extracted.requirements.map(requirement => requirement.id)).toContain('AC-1');
+  });
+
   it('models explicit missing coverage separately from an empty requirement set', async () => {
     const { root, write } = await makeFixture();
     // Free-text request with no linked spec/acceptance document -> missing coverage (not silently empty)

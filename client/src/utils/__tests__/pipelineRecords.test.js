@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PipelineApiError } from '../pipelinesApi';
-import { loadDefinitions, parseTeam, parseAgent, parsePreflight, parseRunPlan, parseSettings, parseStepPreset, parseTemplate, parseWorkflow, parseWorktree } from '../pipelineRecords';
+import { loadDefinitions, parseTeam, parseAgent, parsePreflight, parseRunPlan, parseSettings, parseStepPreset, parseTemplate, parseWorkflow, parseWorktree, parseWorktreeSuggestions } from '../pipelineRecords';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 
@@ -342,6 +342,52 @@ describe('parseRunPlan', () => {
     expect(() => parseRunPlan(plan({ repositories: [entry({ role: 'minor' })] }))).toThrow('Invalid run plan field repositories[0].todo');
     expect(() => parseRunPlan(plan({ repositories: [entry({ todo: null })] }))).toThrow('Invalid run plan field repositories[0].todo');
     expect(() => parseRunPlan(plan({ repositories: [null] }))).toThrow('Invalid run plan field repositories[0]');
+  });
+});
+
+describe('parseWorktreeSuggestions', () => {
+  const suggestion = (patch = {}) => ({
+    workflowId: W1, workflowName: 'Build from spec', input: 'todos/example.md', progressFile: 'docs/todos/example.md',
+    modifiedAt: '2026-12-19T10:00:00.000Z',
+    progress: { phaseCount: 2, tasksDone: 1, tasksTotal: 2, phase: { number: 2, position: 2, title: 'Next' } },
+    ...patch,
+  });
+  const response = (patch = {}) => ({ worktreePath: '/srv/worktrees/example', suggestions: [suggestion()], ...patch });
+
+  it('returns the suggestions with only the fields it knows', () => {
+    expect(parseWorktreeSuggestions({ ...response(), extra: 1 })).toEqual(response());
+    expect(parseWorktreeSuggestions({ worktreePath: '/srv/worktrees/example', suggestions: [] })).toEqual({ worktreePath: '/srv/worktrees/example', suggestions: [] });
+    expect(parseWorktreeSuggestions(response({ suggestions: [suggestion({ progress: null, extra: 1 })] })).suggestions[0])
+      .toEqual(suggestion({ progress: null }));
+    expect(parseWorktreeSuggestions(response({ suggestions: [suggestion({ progress: { phaseCount: 1, tasksDone: 1, tasksTotal: 1, phase: null } })] })).suggestions[0].progress.phase).toBeNull();
+  });
+
+  it.each([
+    ['response', null], ['response', []], ['worktreePath', ''], ['worktreePath', 'relative'], ['suggestions', null], ['suggestions', {}],
+  ])('refuses an invalid %s response (%j)', (field, value) => {
+    expect(() => parseWorktreeSuggestions(field === 'response' ? value : response({ [field]: value })))
+      .toThrow(field === 'response' ? 'Invalid worktree suggestions from the pipelines API' : `Invalid worktree suggestions from the pipelines API: ${field}`);
+  });
+
+  it.each([
+    ['workflowId', 'not-a-uuid'], ['workflowName', ''], ['input', ''], ['progressFile', ''], ['modifiedAt', 'yesterday'], ['progress', undefined],
+  ])('refuses a suggestion with an invalid %s (%j)', (field, value) => {
+    expect(() => parseWorktreeSuggestions(response({ suggestions: [suggestion({ [field]: value })] })))
+      .toThrow(field === 'progress' ? 'Invalid worktree suggestion from the pipelines API: progress' : `Invalid worktree suggestion from the pipelines API: 0.${field}`);
+  });
+
+  it.each([
+    ['phaseCount', -1], ['tasksDone', -1], ['tasksTotal', -1], ['phaseCount', 'two'], ['phase', 'bad'],
+  ])('refuses progress with an invalid %s (%j)', (field, value) => {
+    expect(() => parseWorktreeSuggestions(response({ suggestions: [suggestion({ progress: { ...suggestion().progress, [field]: value } })] })))
+      .toThrow(`Invalid worktree suggestion from the pipelines API: progress.${field}`);
+  });
+
+  it('refuses a phase outside its phase count and more done than total', () => {
+    expect(() => parseWorktreeSuggestions(response({ suggestions: [suggestion({ progress: { ...suggestion().progress, phase: { number: 2, position: 3, title: 'Next' } } })] })))
+      .toThrow('Invalid worktree suggestion from the pipelines API: progress.phase.position');
+    expect(() => parseWorktreeSuggestions(response({ suggestions: [suggestion({ progress: { ...suggestion().progress, tasksDone: 3, tasksTotal: 2 } })] })))
+      .toThrow('Invalid worktree suggestion from the pipelines API: progress.tasksTotal');
   });
 });
 

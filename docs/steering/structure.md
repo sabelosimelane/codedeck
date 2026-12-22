@@ -237,6 +237,7 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   agents settled themselves (`pipeline_run_decisions`).
 - `server/pipelines/agent-reliability.js` with `shared/agent-reliability.mjs`: per saved agent, the passes whose prompt was lost or left unsent, at its current revision; `useAgentReliability.js` and `AgentReliability.jsx` show it in Agents, Teams and Change team.
 - `server/pipelines/run-progress.js`: asynchronously reads and caches a run's Markdown phase and task progress inside its worktree.
+- `server/pipelines/worktree-suggestions.js`: finds the newest worktree Markdown file that fits a saved path workflow's Progress file; `GET /api/pipelines/worktree-suggestions` returns the matching workflow, input and phase progress. The Run workflow dialog uses it when opened from a terminal's working directory.
 - `server/pipelines/run-notes.js`: prepares an ignored per-run notes folder and safely reads each step's note inside the worktree.
 - `server/pipelines/request-store.js`: reserves run start IDs with their original parameters before
   provisioning. A replay can resume an unfinished reservation using its recorded task.

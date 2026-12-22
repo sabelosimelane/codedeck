@@ -94,6 +94,30 @@ describe('TerminalArea new task', () => {
     expect(screen.getByLabelText('Main and tasks')).toBeTruthy();
   });
 
+  it('passes the active terminal cwd, not its starting worktree, to Run workflow', async () => {
+    const onOpenRunWorkflow = vi.fn();
+    function Harness() {
+      const [sessions, setSessions] = useState([]);
+      return <>
+        <TerminalArea project={{ name: 'Demo', path: '/tmp/demo' }} sessionStatus={sessions}
+          onSessionStatusRefresh={setSessions} onOpenRunWorkflow={onOpenRunWorkflow} />
+        <output data-testid="session-cwds">{sessions.map(session => session.cwd).join('|')}</output>
+      </>;
+    }
+    global.fetch = vi.fn(async url => {
+      if (url === '/api/health') return { ok: true, json: async () => ({ terminalCreationAllowed: true }) };
+      if (url === '/api/sessions') {
+        return { ok: true, json: async () => [{ sessionId: 'Demo-9', cwd: '/tmp/worktrees/demo-linked/docs', worktreePath: null, alive: true, startedAt: '2026-12-19T10:00:00.000Z' }] };
+      }
+      return { ok: true, json: async () => [] };
+    });
+    render(<Harness />);
+    await waitFor(() => expect(screen.getByTestId('session-cwds').textContent).toBe('/tmp/worktrees/demo-linked/docs'));
+    await waitFor(() => expect(screen.getByTestId('terminal-tab')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Run workflow' }));
+    expect(onOpenRunWorkflow).toHaveBeenCalledWith('local', '/tmp/worktrees/demo-linked/docs');
+  });
+
   it('opens a new active tab and toasts after creation', async () => {
     mocks.create.mockResolvedValue(TASK);
     const onSessionStatusRefresh = vi.fn();

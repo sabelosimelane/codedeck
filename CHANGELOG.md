@@ -1,5 +1,38 @@
 # Changelog
 
+## [2026-12-19] - Continue a started worktree with a workflow
+
+### Executive Summary
+* Opening **Run workflow** from a terminal that is inside a linked worktree now selects that
+  worktree, reads its newest phased todo, chooses a saved workflow that fits it, fills in the
+  input and shows the todo's next open phase. **Start** makes the worktree a task only then and
+  keeps its uncommitted work. Choosing **An existing worktree** by hand gets the same todo lookup.
+  Nothing is applied over a workflow or input the owner edits.
+
+### Technical Details
+* **✨ New Feature:**
+  * `server/pipelines/worktree-suggestions.js` — template matching, input derivation, path
+    containment and phase progress for worktree Markdown files.
+  * `server/routes/pipelines.js` — `GET /api/pipelines/worktree-suggestions`, validated against
+    the existing candidate list and open-task worktrees.
+  * `client/src/components/pipelines/RunWorkflowDialog.jsx` — initial cwd placement, one-time
+    suggestion application, continuation note and subtitles.
+  * `client/src/components/TerminalArea.jsx` and `client/src/App.jsx` — pass the active pane's
+    current directory to the dialog.
+  * `server/pipelines/quality-requirements.js` — accept a specification's link back to the active
+    todo, so the prefilled Feature Build from Spec can complete preflight instead of failing with
+    a false requirement-cycle validation error.
+  * `client/src/components/pipelines/DependencyPreview.jsx` — show the validation detail on a
+    refused dependency scan instead of only its generic problem title.
+* **🧪 Tests:**
+  * `server/__tests__/worktree-suggestions.test.js`, `server/__tests__/pipelines-api.test.js`,
+    `client/src/utils/__tests__/pipelineRecords.test.js`, `client/src/components/pipelines/__tests__/RunWorkflowDialog.test.jsx`,
+    `client/src/components/__tests__/TerminalAreaWorktree.test.jsx`, `client/src/App.test.jsx`.
+* **📚 Docs:**
+  * `docs/specifications/2026-12-19-continue-started-worktree-spec.md`,
+    `docs/todos/2026-12-19-continue-started-worktree.md`, `README.md`,
+    `docs/steering/product.md`, `docs/steering/structure.md`.
+
 ## [2026-12-16] - Browse, paste and open files on remote project hosts
 
 ### Executive Summary

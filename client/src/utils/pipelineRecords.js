@@ -241,6 +241,47 @@ export function parseWorktree(record) {
   return { path, name, branch, head, current, dirty, selectable, reason };
 }
 
+function parseWorktreeSuggestionProgress(record) {
+  if (record === null) return null;
+  const bad = field => invalid('worktree suggestion', `progress.${field}`);
+  if (!isObject(record)) throw invalid('worktree suggestion', 'progress');
+  const { phaseCount, tasksDone, tasksTotal, phase } = record;
+  if (!Number.isInteger(phaseCount) || phaseCount < 0) throw bad('phaseCount');
+  if (!Number.isInteger(tasksDone) || tasksDone < 0) throw bad('tasksDone');
+  if (!Number.isInteger(tasksTotal) || tasksTotal < 0 || tasksDone > tasksTotal) throw bad('tasksTotal');
+  if (phase === null) return { phaseCount, tasksDone, tasksTotal, phase: null };
+  if (!isObject(phase)) throw bad('phase');
+  if (!Number.isInteger(phase.number) || phase.number < 0) throw bad('phase.number');
+  if (!Number.isInteger(phase.position) || phase.position < 1 || phase.position > phaseCount) throw bad('phase.position');
+  if (typeof phase.title !== 'string') throw bad('phase.title');
+  return { phaseCount, tasksDone, tasksTotal, phase: { number: phase.number, position: phase.position, title: phase.title } };
+}
+
+/** GET /worktree-suggestions: saved path workflows that could continue from a worktree's files. */
+export function parseWorktreeSuggestions(record) {
+  if (!isObject(record)) throw invalid('worktree suggestions', 'response');
+  if (typeof record.worktreePath !== 'string' || !record.worktreePath.startsWith('/')) throw invalid('worktree suggestions', 'worktreePath');
+  if (!Array.isArray(record.suggestions)) throw invalid('worktree suggestions', 'suggestions');
+  const suggestions = record.suggestions.map((entry, index) => {
+    const bad = field => invalid('worktree suggestion', `${index}.${field}`);
+    if (!isObject(entry)) throw bad('suggestion');
+    if (!isUuid(entry.workflowId)) throw bad('workflowId');
+    if (!isText(entry.workflowName)) throw bad('workflowName');
+    if (!isText(entry.input)) throw bad('input');
+    if (!isText(entry.progressFile)) throw bad('progressFile');
+    if (typeof entry.modifiedAt !== 'string' || !Number.isFinite(Date.parse(entry.modifiedAt))) throw bad('modifiedAt');
+    return {
+      workflowId: entry.workflowId,
+      workflowName: entry.workflowName,
+      input: entry.input,
+      progressFile: entry.progressFile,
+      modifiedAt: entry.modifiedAt,
+      progress: parseWorktreeSuggestionProgress(entry.progress),
+    };
+  });
+  return { worktreePath: record.worktreePath, suggestions };
+}
+
 const PLAN_ROLES = ['this', 'minor', 'todo'];
 
 /** The POST /run-plans response: where a run's todo is and what its Repositories line asks for. */

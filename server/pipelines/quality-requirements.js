@@ -202,7 +202,11 @@ export async function extractRequirements(options) {
         if (/^(?:https?:|\/\/)/i.test(m[2]) || !/spec|acceptance|integration|plan|todo/i.test(m[1])) continue;
         if (path.isAbsolute(m[2])) invalid('Expected relative document reference');
         const target = path.posix.normalize(path.posix.join(path.posix.dirname(normalized), m[2]));
-        if (target !== normalized && active.has(target) && (/todo/i.test(m[1]) || (normalized.includes('integration/') && /spec/i.test(m[1])))) {
+        // A work document normally links back to the todo its requirements came from. Its label
+        // rarely says "todo" (for example "Implementation and acceptance"), so the todo's own
+        // folder is the reliable sign that this is a back-reference rather than a reference loop.
+        const backToTodo = /(?:^|\/)todos\/[^/]+\.md$/i.test(target);
+        if (target !== normalized && active.has(target) && (/todo/i.test(m[1]) || backToTodo || (normalized.includes('integration/') && /spec/i.test(m[1])))) {
           continue;
         }
         await visit(target);

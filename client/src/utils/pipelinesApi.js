@@ -75,6 +75,13 @@ export function listWorkflows({ signal } = {}) {
   return listAll('/workflows', { signal });
 }
 
+/** What saved path workflows could continue from inside one worktree. Reads only. */
+export function worktreeSuggestions({ project, worktreePath, host }, { signal } = {}) {
+  const query = new URLSearchParams({ project, worktreePath });
+  if (host) query.set('host', host);
+  return request(`/worktree-suggestions?${query}`, { signal });
+}
+
 export function listRoles({ signal } = {}) {
   return listAll('/roles', { signal });
 }

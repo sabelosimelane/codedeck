@@ -30,7 +30,15 @@ export default function DependencyPreview({intentKey,onResult}) {
         setStatus(result.ready ? 'Ready to start' : result.pendingCount+' unresolved '+(result.pendingCount===1?'dependency':'dependencies'));
         if(result.ready) onResult(intentKey,{digest:result.digest,decisions,additions:[]});
       } catch(e) {
-        if(!signal.aborted) {setStatus('Check incomplete');setError(e.message);}
+        if(!signal.aborted) {
+          // Field errors explain what was refused; the problem title alone ("One or more fields
+          // failed validation.") leaves the owner with no next step.
+          const details = Array.isArray(e.errors)
+            ? [...new Set(e.errors.map(item => typeof item?.message === 'string' ? item.message.trim() : '').filter(Boolean))]
+            : [];
+          setStatus('Check incomplete');
+          setError(details.length ? details.join(' ') : e.message);
+        }
       } finally {
         if(!signal.aborted) setScanning(false);
       }

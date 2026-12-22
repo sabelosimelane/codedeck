@@ -6775,3 +6775,120 @@ describe('A09 explicit built-in update', () => {
     expect(workflowStore.get(saved.id)).toEqual(saved);
   });
 });
+
+
+describe('pipelines API — worktree continuation suggestions', () => {
+  const url = `${base}/worktree-suggestions`;
+  const HEAD = 'a'.repeat(40);
+  const TODO = [
+    '# Example work',
+    '',
+    '## Phase 1: First',
+    '- [x] One',
+    '## Phase 2: Next',
+    '- [ ] Two',
+    '',
+  ].join('\n');
+
+  function makeWorktree() {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'codedeck-suggest-'));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(path.join(root, 'docs/todos'), { recursive: true });
+    writeFileSync(path.join(root, 'docs/todos/example.md'), TODO);
+    return root;
+  }
+
+  const candidate = (worktreePath, patch = {}) => ({
+    path: worktreePath, name: path.basename(worktreePath), repository: 'codedeck', own: true,
+    branch: 'feature/example', head: HEAD, uncommittedCount: 1, selectable: true, reason: null, ...patch,
+  });
+
+  async function suggestionFixture({ candidates = [] } = {}) {
+    const listWorktreeCandidates = vi.fn(async () => candidates);
+    const ctx = await setup({ taskService: {
+      plan: vi.fn(async () => { throw new Error('unexpected plan'); }),
+      createPlanned: vi.fn(async () => { throw new Error('unexpected create'); }),
+      listWorktreeCandidates,
+    } });
+    const agent = ctx.agentStore.create(agentBody());
+    const workflow = ctx.workflowStore.create({
+      name: 'Build from spec', agentsDecide: false, progressFile: 'docs/{input}',
+      nodes: [node(agent.id)], kind: 'build', description: '',
+    });
+    return { ...ctx, workflow, listWorktreeCandidates };
+  }
+
+  it('returns the matching workflow, input and phase progress for a selectable candidate', async () => {
+    const root = makeWorktree();
+    const ctx = await suggestionFixture({ candidates: [candidate(root)] });
+    const response = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      worktreePath: root,
+      suggestions: [{
+        workflowId: ctx.workflow.id,
+        workflowName: 'Build from spec',
+        input: 'todos/example.md',
+        progressFile: 'docs/todos/example.md',
+        modifiedAt: expect.any(String),
+        progress: { phaseCount: 2, tasksDone: 1, tasksTotal: 2, phase: { number: 2, position: 2, title: 'Next' } },
+      }],
+    });
+    expect(ctx.listWorktreeCandidates).toHaveBeenCalledWith('Demo', undefined);
+  });
+
+  it('accepts a worktree held by an open task, with the host checked', async () => {
+    const root = makeWorktree();
+    const ctx = await suggestionFixture({ candidates: [] });
+    await ctx.taskStore.create({ id: '7a000000-0000-4000-8000-000000000001', project: 'Demo', title: 'Existing work',
+      titleSource: 'owner', folder: null, repository: 'codedeck', repositoryPath: null, worktreePath: root,
+      branch: 'feature/example', baseBranch: 'main', baseCommit: HEAD });
+    const response = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root });
+    expect(response.status).toBe(200);
+    expect(response.body.suggestions[0]).toMatchObject({ input: 'todos/example.md', workflowId: ctx.workflow.id });
+    const remote = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root, host: 'other' });
+    expect(remote.status).toBe(404);
+  });
+
+  it('reports a listed worktree that cannot take a run without guessing around it', async () => {
+    const root = makeWorktree();
+    const reason = { code: 'in_use', message: 'An open workflow run is already using it.' };
+    const ctx = await suggestionFixture({ candidates: [candidate(root, { selectable: false, reason })] });
+    const response = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root });
+    expect(response.status).toBe(409);
+    expect(response.body.detail).toBe(reason.message);
+    expect(response.body.path).toBe(url);
+  });
+
+  it('returns no suggestions for a remote host and never reads local files there', async () => {
+    const root = makeWorktree();
+    const ctx = await suggestionFixture({ candidates: [candidate(root)] });
+    const response = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root, host: 'other' });
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ worktreePath: root, suggestions: [] });
+    expect(ctx.listWorktreeCandidates).toHaveBeenCalledWith('Demo', { host: 'other' });
+  });
+
+  it('refuses an unknown project, a folder that is not a worktree and invalid queries', async () => {
+    const root = makeWorktree();
+    const ctx = await suggestionFixture({ candidates: [] });
+    expect((await request(ctx.app).get(url).query({ project: 'Missing', worktreePath: root })).status).toBe(404);
+    expect((await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root })).status).toBe(404);
+
+    const missing = await request(ctx.app).get(url).query({ project: 'Demo' });
+    expect(missing.status).toBe(400);
+    expect(missing.body.errors).toContainEqual({ field: 'worktreePath', message: 'Use the absolute path of a worktree' });
+
+    const relative = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: 'docs/todos/example.md' });
+    expect(relative.status).toBe(400);
+    expect(relative.body.errors).toContainEqual({ field: 'worktreePath', message: 'Use the absolute path of a worktree' });
+
+    const unknown = await request(ctx.app).get(url).query({ project: 'Demo', worktreePath: root, extra: 'yes' });
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.errors).toContainEqual({ field: 'extra', message: 'Unknown query field' });
+
+    const repeated = await request(ctx.app).get(`${url}?project=Demo&project=Other&worktreePath=${encodeURIComponent(root)}`);
+    expect(repeated.status).toBe(400);
+    expect(repeated.body.errors).toContainEqual({ field: 'project', message: 'Use one value' });
+  });
+});
