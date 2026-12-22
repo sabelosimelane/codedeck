@@ -79,4 +79,4 @@ See [`docs/steering/structure.md`](docs/steering/structure.md) for the full layo
 - Describe what changed and why
 - Include tests if you're touching server code
 - Every `fetch()` in the frontend needs error handling and toast feedback
-- No `catch(() => {})` — errors must be handled or surfaced
+- No `catch(() => {})` — errors must be handled or surfaced. CI runs `npm run check:catches` and refuses an empty `catch {}` or `.catch(() => {})`; a catch that ignores an error on purpose says why in a comment inside it

@@ -162,6 +162,9 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     expect(request.command.indexOf(`INITIAL 1 ${digest}`)).toBeGreaterThanOrEqual(0);
     expect(request.command.indexOf('Independent Review')).toBe(0);
     expect(request.command.indexOf('Review the phase just built')).toBeGreaterThan(request.command.indexOf('AC-1'));
+    // The run's tracked todo is part of the candidate: Review is told to keep its notes out of it.
+    expect(request.command).toContain('Leave the tracked todo file docs/todo.md unchanged throughout Review');
+    expect(request.command.indexOf('Leave the tracked todo file')).toBeLessThan(request.command.indexOf('Review the phase just built'));
     expect(request.guidance).not.toContain('README.md before you start');
     expect(request.command + request.guidance).not.toContain('Test PASS');
 
@@ -844,6 +847,70 @@ describe('Phase 4 through the engine', () => {
     await vi.waitFor(()=>expect(state().error).toMatch(/evidence incomplete.*AC-1/),{timeout:2000});
     expect(decisions().map(d=>d.route)).toEqual(['test','test']);
     expect(state().steps[1].roundsCompleted).toBe(1);
+  });
+  it('A08 refuses a failed check proved again under another risk at submission, and accepts it under the original one',async()=>{
+    const {ctx,run,first,confirm} = await launch(false,{delivery:true,commit:true});
+    const quality = ctx.runStore.quality;
+    const snapshot = quality.latestSnapshot(run.id);
+    const earlier = {...proof,risk:'combination',outcome:'fail',observed:'Duplicate',disposition:'repair'};
+    quality.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'check',actor:'agent:Test',dedupeKey:'earlier-failure',
+      body:{protocol:'test-v1',stepIndex:1,attempt:1,pass:1,candidateDigest:'b'.repeat(64),snapshotDigest:snapshot.digest,
+        checkId:'AC-1',outcome:'fail',proof:earlier}});
+    first();
+    const refused = await confirm('COMPLETE');
+    expect(refused).toMatchObject({ok:false,stage:'test-initial'});
+    expect(refused.reason).toMatch(/AC-1 conflicts with a reserved check identity/);
+  });
+  // An item only Develop can close, while Test keeps reporting COMPLETE. After the stop, Resume
+  // starts Test again, which cannot close it: the owner's Resume sends it to Develop once more.
+  it('A08 after a stop, Resume sends a still-open item to its own step once, then stops again',async()=>{
+    const {ctx,run} = await launch(false,{delivery:true,commit:true,cap:9});
+    const quality = ctx.runStore.quality;
+    const snapshot = quality.latestSnapshot(run.id);
+    const unrepaired = {...proof,checkId:'sync-replay',outcome:'fail',observed:'Duplicate',disposition:'repair'};
+    quality.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'check',actor:'agent:Test',dedupeKey:'unrepaired',
+      body:{protocol:'test-v1',stepIndex:1,attempt:1,pass:1,candidateDigest:'b'.repeat(64),snapshotDigest:snapshot.digest,
+        checkId:'sync-replay',outcome:'fail',proof:unrepaired}});
+    const state = () => ctx.runStore.get(run.id);
+    const routes = () => quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body.route);
+    const stepStarted = async (index, attempt) => {
+      await vi.waitFor(()=>expect(state().steps[index]).toMatchObject({status:'running',attempt}),{timeout:3000});
+      // The engine has composed this step's prompt: Test's carries its attempt, Develop's no Test header.
+      await vi.waitFor(()=>expect(ctx.started().request.command.includes('TEST-PROOF '+attempt+' ')).toBe(index === 1),{timeout:3000});
+    };
+    // Test reports COMPLETE on its own proof; the earlier failure is never proved again.
+    async function test(attempt) {
+      await stepStarted(1, attempt);
+      const {request,options,notify} = ctx.started();
+      const header = request.command.match(/TEST-PROOF \d+ [a-f0-9]{64}/)[0];
+      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),[coverage,header,'PROOF '+JSON.stringify(proof)].join('\n'));
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,followUp:true});
+      // The open failure is reported as not run, so the note is complete and closure decides on it.
+      const open = {...proof,checkId:'sync-replay',outcome:'skip',observed:'Not run',disposition:'Still to be repaired'};
+      writeFileSync(path.join(dir,NOTES,'01-test.md'),header+'\nPROOF '+JSON.stringify(proof)+'\nPROOF '+JSON.stringify(open)+'\nRECONCILED '+attempt+'\n');
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+      notify({status:'complete',iteration:1});
+    }
+    async function develop(attempt) {
+      await stepStarted(0, attempt);
+      ctx.started().notify({status:'complete',iteration:1});
+    }
+    await test(1);
+    await develop(2);
+    await test(2);
+    await vi.waitFor(()=>expect(state().status).toBe('error'),{timeout:3000});
+    expect(state().error).toMatch(/Resolve and prove repair of sync-replay.*same open items/);
+    expect(routes()).toEqual(['repair','repair']);
+
+    await ctx.engine.resume(run.id);
+    await test(3);
+    await develop(3);
+    await test(4);
+    await vi.waitFor(()=>expect(state().status).toBe('error'),{timeout:3000});
+    expect(routes()).toEqual(['repair','repair','repair','repair']);
+    expect(state().steps[0].attempt).toBe(3);
+    expect(ctx.runStore.lastAuditKindOf(run.id,['resume','loop_back'])).toBe('loop_back');
+    expect(()=>ctx.runStore.lastAuditKindOf(run.id,['unknown'])).toThrow(/audit kinds/);
   });
   it('A08 a stale combined judgement cannot bypass the round limit',async()=>{
     const {state,decisions,close} = await deliver({cap:1},proof,true);

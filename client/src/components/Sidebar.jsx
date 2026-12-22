@@ -315,7 +315,9 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
       window.removeEventListener('keydown', primeNotificationAudio);
 
       if (notificationAudioRef.current && typeof notificationAudioRef.current.close === 'function') {
-        Promise.resolve(notificationAudioRef.current.close()).catch(() => {});
+        Promise.resolve(notificationAudioRef.current.close()).catch(() => {
+          // The sidebar is unmounting: an audio context that will not close (it may be closed already) leaves nothing to clean up or show.
+        });
       }
     };
   }, []);

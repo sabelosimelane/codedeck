@@ -949,6 +949,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     verificationAttempts: audit.verificationAttempts,
     lastAuditDetail: audit.lastDetail,
     lastAuditDetailOf: audit.lastDetailOf,
+    lastAuditKindOf: audit.lastKindOf,
     recordAudit(id, kind, detail = null) { audit.append(get(id), {kind,detail}, now()); },
     attribution: attribution.get,
     attributedIds: attribution.ids,

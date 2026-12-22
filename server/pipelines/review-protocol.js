@@ -181,6 +181,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       candidate,
       initialPath: initialReviewPath(run.definition, stepIndex),
       notesDir: run.definition.notesDir,
+      progressFile: run.definition.progressFile ?? null,
     });
     return { scope, independent, candidateDigest: candidate.digest, brief, limitation: null };
   }

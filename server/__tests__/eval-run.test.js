@@ -128,7 +128,10 @@ function scriptedPipeline() {
   const calls = { starts: [], stops: 0, closes: 0, setupRuns: 0 };
   const children = new Map();
   const runCommand = (command, cwd, env) => new Promise((resolve) => {
-    const child = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...env } });
+    // Its own process group, so stop() reaches what the shell started as well as the shell: a
+    // shell that does not replace itself with its command (dash) leaves that command running,
+    // holding the output pipe open, when only the shell is killed.
+    const child = spawn('sh', ['-c', command], { cwd, env: { ...process.env, ...env }, detached: true });
     let output = '';
     child.stdout.on('data', (chunk) => { output += chunk.toString(); });
     child.stderr.on('data', (chunk) => { output += chunk.toString(); });
@@ -174,7 +177,18 @@ function scriptedPipeline() {
         void definition;
         return { status: 'settled', signal, askedOwner, promptTaken: true, stepFailed: false, activeMs: Date.now() - startedAt };
       })();
-      return { pipelineRunId, waitSettled: () => settle, stepStart, stop: () => { calls.stops += 1; for (const child of children.values()) child.kill('SIGKILL'); } };
+      const stop = () => {
+        calls.stops += 1;
+        for (const child of children.values()) {
+          try {
+            process.kill(-child.pid, 'SIGKILL');
+          } catch (error) {
+            // The group ended between the listing and the kill; anything else is a real failure.
+            if (error.code !== 'ESRCH') throw error;
+          }
+        }
+      };
+      return { pipelineRunId, waitSettled: () => settle, stepStart, stop };
     },
     async closeTerminals() { calls.closes += 1; },
   };

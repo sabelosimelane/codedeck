@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { listAttachmentCopiesAtRisk, verifyAttachmentCopies } from '../pipelines/attachment-verify.js';
+import { permissionsDenyReads } from './helpers/file-permissions.js';
 
 const runCommand = promisify(execFile);
 const roots = [];
@@ -78,7 +79,35 @@ describe('verifyAttachmentCopies', () => {
     });
   });
 
-  it('reports a file-specific error when a copy is unreadable', async () => {
+  it('reports a file-specific error when opening a copy is refused', async () => {
+    // The same fault as the test below, raised by the filesystem handed in, so it is also
+    // checked where taking a file's permissions away denies nothing (running as root).
+    const root = await checkout();
+    const first = await writeCopy(root, `${NOTES}/attachments/01-a.txt`, 'alpha');
+    const target = path.join(root, first.path);
+    const refusing = {
+      ...fs,
+      open: async (file, ...rest) => {
+        if (file !== target) return fs.open(file, ...rest);
+        throw Object.assign(new Error(`EACCES: permission denied, open '${file}'`), { code: 'EACCES' });
+      },
+    };
+    await expect(verifyAttachmentCopies({
+      worktreePath: root,
+      attachments: [{ name: 'a.txt', ...first }],
+      fs: refusing,
+    })).rejects.toMatchObject({
+      message: expect.stringMatching(/a\.txt.*could not be read: EACCES/),
+      field: 'attachments[0]',
+    });
+    await expect(verifyAttachmentCopies({
+      worktreePath: root,
+      attachments: [{ name: 'a.txt', ...first }],
+      fs: { ...fs },
+    })).resolves.toBeUndefined();
+  });
+
+  it.skipIf(!permissionsDenyReads)('reports a file-specific error when a copy is unreadable', async () => {
     const root = await checkout();
     const first = await writeCopy(root, `${NOTES}/attachments/01-a.txt`, 'alpha');
     const target = path.join(root, first.path);
