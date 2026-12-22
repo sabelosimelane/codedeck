@@ -666,6 +666,48 @@ describe('workflow progress file persistence', () => {
     expect(reopened.nodes[1].prompt).toBe(custom);
   });
 
+  // The wording added to the Develop and Test steps: what could look fine and still be wrong.
+  const narrowFaults = 'a value just outside the rule, another field or case the rule covers, a second item';
+  const narrowFaultWording = [
+    `Aim each test at what could look fine and still be wrong: beside the obvious example, cover the fault most likely to slip past it (${narrowFaults}), and assert the result the rule names, not only that an error was thrown or a phrase appears.`,
+    `A test has such a gap too when it would still pass if the behaviour broke in a narrower way than its one example (${narrowFaults}), or asserts only that an error was thrown or a phrase appears.`,
+    `Check the tests this change added for what could look fine and still be wrong: a test has a gap when it would still pass if the behaviour broke in a narrower way than its one example (${narrowFaults}), or asserts only that an error was thrown or a phrase appears. Close each gap yourself by correcting the test or adding one beside it, and show in your note that it fails when the behaviour is wrong. In doing so change no code other than tests, and never edit a test the project marks as locked; add one beside it. If a corrected test shows that the behaviour itself is wrong, that is a failed check.`,
+  ];
+  const beforeNarrowFaults = prompt => narrowFaultWording.reduce((text, sentence) => text.replace(' ' + sentence, ''), prompt);
+
+  it.each([
+    ['bug-fix', 3, ['Develop', 'Test']],
+    ['quick-change', 5, ['Develop', 'Review & Test']],
+    ['feature-build', 5, ['Develop', 'Test']],
+    ['feature-build-from-spec', 6, ['Develop', 'Test']],
+    ['feature-from-requirements', 5, ['Develop', 'Test']],
+  ])('gives an unchanged linked %s the narrow-fault wording when its update is applied and leaves an edited copy as the owner wrote it', (templateId, previousVersion, stepNames) => {
+    const { id, version, ...current } = WORKFLOW_TEMPLATES.find(template => template.id === templateId);
+    const original = { ...current, nodes: current.nodes.map(item => ({ ...item, prompt: beforeNarrowFaults(item.prompt) })) };
+    const edited = { ...original, nodes: original.nodes.map(item => item.name === 'Develop' ? { ...item, prompt: `${item.prompt} Also run my smoke check.` } : item) };
+    const source = { kind: 'builtin', id, version: previousVersion, base: original, updatedAt: null };
+    expect(version).toBe(previousVersion + 1);
+
+    // A built-in links to one saved workflow, so each copy has a database of its own.
+    const unchanged = setup();
+    const unchangedCopy = unchanged.workflows.create(original, { source });
+    const reopened = createWorkflowStore(unchanged.db);
+    expect(reopened.applyBuiltinUpdates({ log: () => {} })).toEqual({ updated: [current.name] });
+    const updated = reopened.get(unchangedCopy.id);
+    expect(updated.source.version).toBe(version);
+    expect(updated.nodes.map(item => item.prompt)).toEqual(current.nodes.map(item => item.prompt));
+    // Exactly the named steps changed.
+    expect(updated.nodes.filter((item, index) => item.prompt !== original.nodes[index].prompt).map(item => item.name)).toEqual(stepNames);
+
+    const owned = setup();
+    const editedCopy = owned.workflows.create(edited, { source });
+    const reopenedOwned = createWorkflowStore(owned.db);
+    expect(reopenedOwned.applyBuiltinUpdates({ log: () => {} })).toEqual({ updated: [] });
+    const kept = reopenedOwned.get(editedCopy.id);
+    expect(kept.source.version).toBe(previousVersion);
+    expect(kept.nodes.map(item => item.prompt)).toEqual(edited.nodes.map(item => item.prompt));
+  });
+
   const focusedVerification = 'Run focused checks during repair; run the final suite once per changed repository on the final revision. ';
   const verificationSteps = [
     ['bug-fix', 'Test'],

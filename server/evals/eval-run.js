@@ -230,7 +230,9 @@ export async function runEvalRun({
   let cancellation;
   const cancelPipeline = () => {
     cancellation = Promise.resolve().then(() => stopHandle(handle));
-    cancellation.catch(() => {});
+    cancellation.catch(() => {
+      // Awaited below, where a failed stop is thrown; this only keeps the rejection from counting as unhandled until then.
+    });
   };
   if (abortSignal?.aborted) cancelPipeline();
   else abortSignal?.addEventListener('abort', cancelPipeline, { once: true });
@@ -247,8 +249,9 @@ export async function runEvalRun({
     }, manifest.timeLimitSec * 1000);
   };
   if (handle.stepStart && typeof handle.stepStart.then === 'function') {
-    // Setup failing settles the run on its own; no timer is needed for it.
-    handle.stepStart.then(startTimer, () => {});
+    handle.stepStart.then(startTimer, () => {
+      // Setup failing settles the run on its own; no timer is needed for it.
+    });
   } else {
     startTimer();
   }

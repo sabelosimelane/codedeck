@@ -45,7 +45,16 @@ const ownerOnly = 'a physical device, a real account or recipient, production';
 // A gap in a test or in recorded evidence is closed by Test itself; only a fault in the behaviour costs a Develop round.
 const repairsFirst = 'When the Test note lists repairs, make each one hold exactly as it is worded before anything else.';
 const checkTestWording = 'Before ticking a task that names a test, read its wording again and check that the test asserts every condition it names (the kind of test, the data, each account, state or viewport); a test that passes without asserting them does not complete the task.';
-const testGapRepair = 'Untick any task whose behaviour does not hold. For a task whose behaviour holds and whose only gap is a test that does not assert what the task names, or evidence you can produce that is not recorded, do not untick it: correct or add the test, or produce and record the evidence, yourself, show in your note that the test fails when the behaviour is wrong, and leave the task ticked. In doing so change no code other than tests, and never edit a test the project marks as locked; add one beside it.';
+// A rule tried with one example passes while a narrower fault slips through. The step that writes the
+// tests is told where such faults hide, and the step that checks them treats a test that would miss one as a gap.
+const narrowFaults = 'a value just outside the rule, another field or case the rule covers, a second item';
+const assertsTheResult = 'only that an error was thrown or a phrase appears';
+const testWhatCouldBeWrong = `Aim each test at what could look fine and still be wrong: beside the obvious example, cover the fault most likely to slip past it (${narrowFaults}), and assert the result the rule names, not ${assertsTheResult}.`;
+const narrowFaultGap = `would still pass if the behaviour broke in a narrower way than its one example (${narrowFaults}), or asserts ${assertsTheResult}`;
+const testRepairLimits = 'In doing so change no code other than tests, and never edit a test the project marks as locked; add one beside it.';
+const testGapRepair = `Untick any task whose behaviour does not hold. For a task whose behaviour holds and whose only gap is a test that does not assert what the task names, or evidence you can produce that is not recorded, do not untick it: correct or add the test, or produce and record the evidence, yourself, show in your note that the test fails when the behaviour is wrong, and leave the task ticked. ${testRepairLimits} A test has such a gap too when it ${narrowFaultGap}.`;
+// The same check for a Test step that has no plan tasks to leave ticked.
+const testNarrowFaults = `Check the tests this change added for what could look fine and still be wrong: a test has a gap when it ${narrowFaultGap}. Close each gap yourself by correcting the test or adding one beside it, and show in your note that it fails when the behaviour is wrong. ${testRepairLimits} If a corrected test shows that the behaviour itself is wrong, that is a failed check.`;
 const ownEnvironment = 'Set up what a check needs yourself (the app run from the worktree, test data, a test sign-in, an emulator or simulator); do not ask the owner for an environment or for evidence you can produce.';
 const acceptance = `Record the agreed acceptance checks in your note. For each, say how an agent will verify it itself on this machine: the command, or the app run from the worktree with test data, a test sign-in, an emulator or simulator. Mark a check owner-only only when it needs what no agent here can have (${ownerOnly}); give the reason and what an agent will verify of it instead, and list these under the heading Owner checks, each with what the owner should do and expect. The owner carries them out after the run; no step waits for them.`;
 const planOwnerChecks = `Say in each such task how an agent will verify it itself on this machine. A check that needs what no agent here can have (${ownerOnly}) is owner-only and is not a task: list it under ## Owner checks at the end of plan.md as a plain bullet without a box, with the reason, what the owner should do and expect, and what an agent verifies of it instead. The owner carries these out after the run; no step waits for them.`;
@@ -63,7 +72,7 @@ const commitOutcome = 'In your final note carry forward the verified outcome, ev
 // Test loop has rounds enough for every phase plus a fix each; a fix that will not fit is flagged in the
 // note the owner approves, before anything is built.
 const BUG_FIX_SPECIFY = 'Read the Analyse note. In your run note specify the fix for {input}: the behaviour to change, what must stay the same, likely files, and tests that will prove it. Change no code. ' + acceptance + ' Write plan.md in the run notes folder named by its README. Size the plan to the fix: a fix one developer can build and test in a single sitting is one phase. Add a phase only for a further piece of working behaviour that builds on the one before it, never a phase that only checks or adds tests, and use at most 4 phases. Put each agreed check that is not owner-only as a task in the phase that builds what it checks, and say in the task how an agent will verify it. Use ## Phase N: <title> sections with - [ ] tasks. The phases together must cover every agreed check. In your run note summarise the plan and say why it has as many phases as it has. If the agreed checks do not fit in 4 such phases, or the fix redesigns how a system works rather than correcting what goes wrong, do not stretch the phases: start your run note with a line beginning "Scope warning:" that says why, recommend narrowing the fix to the reported fault with the rest listed as follow-up work, or running the rest as a feature workflow, and plan only the narrowed fix. The owner reads this note before approving it.';
-const BUG_FIX_DEVELOP = 'Build the first phase in plan.md with unticked tasks, following the Specify note for {input}. Build all of that phase, not a slice of it. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed and what remains.';
+const BUG_FIX_DEVELOP = 'Build the first phase in plan.md with unticked tasks, following the Specify note for {input}. Build all of that phase, not a slice of it. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed and what remains. ' + testWhatCouldBeWrong;
 const BUG_FIX_REVIEW = 'Review the changes for the phase or fix just built (both uncommitted changes and any commits since the base commit) against plan.md and the Specify note. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified work. Fix every defect you find, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record your findings and fixes.';
 const BUG_FIX_TEST_INTRO = 'Test the phase just built against the agreed checks from the Specify note. Untick any task in plan.md that does not hold. While a phase in plan.md still has unticked tasks, run only the tests for that phase and report CONTINUE. When none is left, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Do not repeat passing tests on an unchanged diff. ';
 const UNPHASED_BUG_FIX_TEST_INTRO = 'Run tests covering the change and the agreed checks from the Specify note. ';
@@ -91,15 +100,18 @@ export const PREVIOUS_BUG_FIX_PROMPTS = Object.freeze({
 
 const closingEvidence = ' Record candidate evidence for each agreed check. Retain contrary results until the same check passes on the closing change. Only the owner can defer a named check.';
 
+const BUG_FIX_TEST = BUG_FIX_TEST_INTRO + testNarrowFaults + ' ' + verification + closingEvidence;
+
 // Preserve exact prompts used by installed copies and active runs when templates advance.
-export const VERIFICATION_NOTE_PROMPTS = Object.freeze(
-  [BUG_FIX_TEST_INTRO, TROUBLESHOOT_VERIFY_INTRO].flatMap(intro =>
+export const VERIFICATION_NOTE_PROMPTS = Object.freeze([
+  ...[BUG_FIX_TEST_INTRO, TROUBLESHOOT_VERIFY_INTRO].flatMap(intro =>
     [previousVerification, verification].flatMap(body => [intro + body, intro + body + closingEvidence])),
-);
+  BUG_FIX_TEST,
+]);
 
 export const WORKFLOW_TEMPLATES = Object.freeze([
   Object.freeze({
-    version: 3,
+    version: 4,
     id: 'bug-fix', name: 'Bug fix', kind: 'bugfix', description: 'Investigate, agree on a fix, build, review, test and commit.', agentsDecide: false, progressFile: null,
     nodes: Object.freeze([
       clarify(),
@@ -107,27 +119,27 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
       node('Specify', 'Planner', BUG_FIX_SPECIFY, once(), true, true),
       node('Develop', 'Developer', BUG_FIX_DEVELOP),
       node('Review', 'Reviewer', BUG_FIX_REVIEW),
-      node('Test', 'Tester', BUG_FIX_TEST_INTRO + verification + closingEvidence, loop(8), false, false, true),
+      node('Test', 'Tester', BUG_FIX_TEST, loop(8), false, false, true),
       node('Commit', 'Committer', commitReleaseNotes + ' Commit all work in the worktree to the current branch with a message describing the fix for {input}. Include untracked files. Do not push. Finish only when git status shows a clean tree. ' + commitOutcome),
     ]),
   }),
   Object.freeze({
-    version: 5,
+    version: 6,
     id: 'quick-change', name: 'Quick change', kind: 'build', description: 'Scope a small change, implement it, review and test in one pass, and commit.', agentsDecide: false, progressFile: null,
     nodes: Object.freeze([
       node('Scope', 'Analyst', 'Read {input} and the code it touches. Change nothing. Check whether any referenced or read-only repository must change, what behaviour must change, what must stay the same, likely files, and tests that will prove it. First look for each of these yourself in the code and documents. For anything you could not find and cannot safely assume, or if a repository is missing from this task\'s worktrees, ask the owner: use NEEDS_INPUT with one short question per item, each with the assumption you would otherwise make as its recommendation. Ask nothing you could find out yourself, and when nothing is missing ask nothing. In your run note record the scope and likely files. ' + acceptance, once(), true, false, true),
-      node('Develop', 'Developer', 'Implement the Scope note for {input}. Write a failing test first, then make it pass. Keep the change as small as the scope allows. Leave changes uncommitted for Review & Test and Commit; do not run git commit. Record what changed and what remains.'),
+      node('Develop', 'Developer', 'Implement the Scope note for {input}. Write a failing test first, then make it pass. Keep the change as small as the scope allows. Leave changes uncommitted for Review & Test and Commit; do not run git commit. Record what changed and what remains. ' + testWhatCouldBeWrong),
       uxVerification(),
-      node('Review & Test', 'Tester', QUICK_CHANGE_TEST_INTRO + verification + closingEvidence, loop(3), false, false, true),
+      node('Review & Test', 'Tester', QUICK_CHANGE_TEST_INTRO + testNarrowFaults + ' ' + verification + closingEvidence, loop(3), false, false, true),
       node('Commit', 'Committer', commitReleaseNotes + ' Commit all work in the worktree to the current branch with a message describing the change for {input}. Include untracked files. Do not push. Finish only when git status shows a clean tree. ' + commitOutcome),
     ]),
   }),
   Object.freeze({
-    version: 5,
+    version: 6,
     id: 'feature-build', name: 'Feature build', kind: 'build', description: 'Plan phases, build each one, review, test and commit.', agentsDecide: false, progressFile: null,
     nodes: Object.freeze([
       node('Plan', 'Planner', 'Read what {input} asks for and the code it touches. Change no code. Write plan.md in the run notes folder named by its README. Size the plan to the change: work one developer can build and test in a single sitting is one phase. Add a phase only for a further piece of working behaviour that builds on the one before it, never a phase that only checks or adds tests, and use at most 4 phases. Put each acceptance check as a task in the phase that builds what it checks. ' + planOwnerChecks + ' Use ## Phase N: <title> sections with - [ ] tasks. In your run note summarise the plan and say why it has as many phases as it has.', once(), true, true),
-      node('Develop', 'Developer', repairsFirst + ' Build the first phase in plan.md with unticked tasks. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed. ' + checkTestWording),
+      node('Develop', 'Developer', repairsFirst + ' Build the first phase in plan.md with unticked tasks. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed. ' + checkTestWording + ' ' + testWhatCouldBeWrong),
       node('Review', 'Reviewer', 'Review the feature changes for the phase or fix just built (both uncommitted changes and any commits since the base commit) against plan.md and the task. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified phases. Fix every defect, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record findings and fixes.'),
       uxVerification(),
       node('Test', 'Tester', 'Test the phase just built. ' + testGapRepair + ' While a phase in plan.md still has unticked tasks, run only the tests for that phase. ' + testOwnerChecks + ' When none is left, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Report CONTINUE while any phase in plan.md has unticked tasks. Report COMPLETE only when every task is ticked and the full test suite passes.' + closingEvidence, loop(8)),
@@ -136,23 +148,23 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
   }),
   // Builds from a todo file that already exists: the todo is the plan and the place progress is read from, so there is no planning step.
   Object.freeze({
-    version: 6,
+    version: 7,
     id: 'feature-build-from-spec', name: 'Feature Build from Spec', kind: 'build', description: 'Build a feature from a todo file that already exists, one phase per round: develop, review and test until every task is ticked.', agentsDecide: true, progressFile: 'docs/{input}',
     nodes: Object.freeze([
-      node('Develop', 'Developer', 'Read the todo file docs/{input}, its session notes and the specification it names. ' + repairsFirst + ' Build the first phase in it with unticked tasks, and only that phase. Write failing tests first, make them pass, tick each task when done, add to the todo\'s session notes what the next round needs to know, leave changes uncommitted for Review and Test (do not run git commit), and record what changed. ' + checkTestWording),
+      node('Develop', 'Developer', 'Read the todo file docs/{input}, its session notes and the specification it names. ' + repairsFirst + ' Build the first phase in it with unticked tasks, and only that phase. Write failing tests first, make them pass, tick each task when done, add to the todo\'s session notes what the next round needs to know, leave changes uncommitted for Review and Test (do not run git commit), and record what changed. ' + checkTestWording + ' ' + testWhatCouldBeWrong),
       node('Review', 'Reviewer', 'Review the changes for the phase just built in the todo file docs/{input} (both uncommitted changes and any commits since the base commit) against that phase and the specification the todo names. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified phases. Fix every defect, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record findings and fixes.'),
       uxVerification('Read the current phase and session notes in the todo file docs/{input}. '),
       node('Test', 'Tester', 'Test the phase just built in the todo file docs/{input} against the acceptance checks of the specification it names. ' + testGapRepair + ' While a phase in the todo still has unticked tasks, run only the tests for that phase. ' + ownEnvironment + ' If an unticked task turns out to need what no agent here can have (' + ownerOnly + '), use NEEDS_INPUT once with what you tried and the evidence collected so far, and ask whether the owner will check it themselves; when the owner says so, tick it, mark it "owner check" in the todo and list it in your note with what the owner should do and expect. Do not repeat passing tests on an unchanged diff. When no phase has unticked tasks, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Report CONTINUE while any phase in the todo has unticked tasks. Report COMPLETE only when every task is ticked and the full test suite passes.' + closingEvidence, phasedLoop(3, 40)),
     ]),
   }),
   Object.freeze({
-    version: 5,
+    version: 6,
     id: 'feature-from-requirements', name: 'Feature from requirements', kind: 'build', description: 'Settle the requirements, agree a specification, plan phases, build each one, review, test and commit.', agentsDecide: false, progressFile: null,
     nodes: Object.freeze([
       requirements(),
       // Not read-only: the specification is a file in the repository, committed with the feature; plan.md stays in the run notes folder.
       node('Specify', 'Planner', 'Read the Requirements note and the code it touches. Write the specification for {input} as a Markdown file beside the specifications this project already keeps, following their conventions; if it keeps none, put the file in its docs folder. Cover the behaviour in each case, the rules and their edge cases, changes to data and interfaces, what must stay the same, what is out of scope, and acceptance checks that can be tested. Then write plan.md in the run notes folder named by its README. Size the plan to the change: work one developer can build and test in a single sitting is one phase. Add a phase only for a further piece of working behaviour that builds on the one before it, never a phase that only checks or adds tests, and use at most 4 phases. Put each acceptance check as a task in the phase that builds what it checks. ' + planOwnerChecks + ' Use ## Phase N: <title> sections with - [ ] tasks. The phases together must cover every acceptance check. Change no code. In your run note give the path of the file, summarise the specification and the plan, say why it has as many phases as it has, and list every decision you made that the requirements did not settle.', once(), false, false),
-      node('Develop', 'Developer', repairsFirst + ' Build the first phase in plan.md with unticked tasks, following the specification named in the Specify note. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed. ' + checkTestWording),
+      node('Develop', 'Developer', repairsFirst + ' Build the first phase in plan.md with unticked tasks, following the specification named in the Specify note. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed. ' + checkTestWording + ' ' + testWhatCouldBeWrong),
       node('Review', 'Reviewer', 'Review the feature changes for the phase or fix just built (both uncommitted changes and any commits since the base commit) against plan.md and the specification named in the Specify note. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified phases. Fix every defect, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record findings and fixes.'),
       uxVerification(),
       node('Test', 'Tester', 'Test the phase just built against the acceptance checks in the specification named in the Specify note. ' + testGapRepair + ' While a phase in plan.md still has unticked tasks, run only the tests for that phase. ' + testOwnerChecks + ' When none is left, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Report CONTINUE while any phase in plan.md has unticked tasks. Report COMPLETE only when every task is ticked and the full test suite passes.' + closingEvidence, loop(8)),

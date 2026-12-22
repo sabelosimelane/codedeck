@@ -7,6 +7,15 @@ const index = value => Number.isSafeInteger(value) && value >= 0;
 const blocking = finding => ['critical','high'].includes(finding.severity);
 const waived = decision => ['defer','remove','narrow'].includes(decision?.action);
 
+/**
+ * What a check claims to fail on the base: the failure, the command and the commit. Null for any
+ * other outcome. A deferral covers the failure the owner saw, not every later one of the same check.
+ */
+export function baselineClaim(body) {
+  return body?.outcome === 'baseline'
+    ? JSON.stringify([body.proof?.observed ?? null, body.proof?.procedure ?? null, body.proof?.baseline?.base ?? null]) : null;
+}
+
 function obligations(snapshot, events) {
   if (!text(snapshot?.id) || !digest(snapshot.digest) || !Array.isArray(snapshot.body?.requirements) || !Array.isArray(events))
     throw new TypeError('Invalid closure snapshot or event history');
@@ -24,10 +33,17 @@ function obligations(snapshot, events) {
       throw new TypeError('Invalid closure dependency decision');
     if (dependencies.some(d => d.id === decision.id)) owner.set(decision.id, decision);
   }
+  const current = new Map();
+  for (const {kind,body} of events) if (kind === 'check' && text(body.checkId)) current.set(body.checkId, baselineClaim(body));
+  const seen = new Map();
   for (const {kind,actor,snapshotId,body} of events) {
+    if (kind === 'check' && text(body.checkId)) seen.set(body.checkId, baselineClaim(body));
     if (kind !== 'disposition' || actor !== 'owner' || snapshotId !== snapshot.id) continue;
     const id = body.requirementId ?? body.dependencyId ?? body.id;
-    if (text(id) && text(body.reason)) owner.set(id, body);
+    if (!text(id) || !text(body.reason)) continue;
+    // The check now fails on the base in another way than when the owner deferred it: ask again.
+    if (waived(body) && current.get(id) && current.get(id) !== seen.get(id)) continue;
+    owner.set(id, body);
   }
   const required = new Set();
   const deferrals = new Set();
@@ -86,6 +102,7 @@ function obligations(snapshot, events) {
       if (negative) {
         entry.failed = true;
         if (body.proof?.risk) pin(body.checkId,body.proof.risk);
+        entry.attempt = body.attempt;
       }
       cases.set(body.checkId,entry);
     }
@@ -121,6 +138,14 @@ export function deferralCandidates(snapshot, events) {
 
 export function requiredCheckRisks(snapshot, events) {
   return obligations(snapshot,events).risks;
+}
+
+function riskMismatch(id, entry, received) {
+  const origin = entry.failed
+    ? 'the check failed under that risk' + (Number.isSafeInteger(entry.attempt) ? ' in Test attempt ' + entry.attempt : '')
+    : 'the check was recorded under that risk';
+  return 'Check ' + id + ': field risk expected "' + entry.risk + '" (' + origin + '), received "' + (received ?? 'none') +
+    '". Repeat the check under the original conditions and record the observed result. Changing the label alone does not resolve it.';
 }
 
 function reviewed(events, snapshot, candidateDigest, reviewIndex) {
@@ -167,14 +192,16 @@ export function assessChecks({snapshot,events,candidateDigest,testIndex}) {
   return {scope,reusable,latest,wrongRisk};
 }
 
-function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete}) {
+function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen}) {
   if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
   const {required,owner,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
   const claimed = [];
   if (candidateDigest === null) issues.owner.push('Cannot identify the complete candidate.');
-  if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks.');
+  // The open count makes this blocker's progress visible to the repeat guard.
+  if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks' +
+    (Number.isSafeInteger(tasksOpen) && tasksOpen > 0 ? ' (' + tasksOpen + ' open).' : '.'));
   if (reviewIndex !== null && !reviewed(events,snapshot,candidateDigest,reviewIndex))
     issues.review.push('Independent whole-change review and reconciliation required on this candidate.');
   if (['unavailable','partial'].includes(snapshot.body.coverage?.status))
@@ -192,7 +219,7 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
     if (conflicts.has(id))
       issues.owner.push('Conflicting proof risks for ' + id + ' are ' + risks.get(id) + ' and ' + conflicts.get(id) + '. Reconcile the checks under distinct IDs.');
     else if (wrongRisk.has(id))
-      issues.test.push('Re-test ' + id + ' with risk ' + risks.get(id) + ' (received ' + body.proof.risk + '). Record fresh evidence under the original risk.');
+      issues.test.push(riskMismatch(id, {...cases.get(id), risk: risks.get(id)}, body.proof.risk));
     else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
     else {
       issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));

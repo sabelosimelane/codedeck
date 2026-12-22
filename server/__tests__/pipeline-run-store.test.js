@@ -167,7 +167,8 @@ describe('pipeline run store', () => {
   it('hydrates a pinned test capability and refuses unsupported versions', () => {
     const {store, db} = setup();
     const run = store.create(validRun());
-    for (const testCapability of ['test-v1', 'always', false, null]) {
+    // 'test-v2' is the nearest miss: the right shape, a version that is not supported.
+    for (const testCapability of ['test-v1', 'test-v2', 'always', false, null]) {
       const definition = {...run.definition,steps:[{...run.definition.steps[0],role:'Tester',testCapability}]};
       db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(definition),run.id);
       if (testCapability === 'test-v1') expect(store.get(run.id).definition.steps[0].testCapability).toBe(testCapability);

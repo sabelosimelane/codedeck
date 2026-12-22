@@ -66,6 +66,15 @@ function ancestryFor(manifest) {
   return ancestry;
 }
 
+const LIMIT_REASON = 'Round limit reached with work still open.';
+
+// What is open, independent of the candidate it was found on: the owner of the next
+// action and the set of reasons. Reasons name their check, field or open count, so a
+// change in any of them is progress and a new identity.
+function blockerIdentity(body) {
+  return JSON.stringify([body.route, [...new Set(body.reasons)].filter(reason => reason !== LIMIT_REASON).sort()]);
+}
+
 // Take the history after the filesystem reads, so negative results arriving during
 // inspection are included. Never reuse an old transition verdict as evidence.
 // With record false the decision is only read: nothing is stored, so a later real decision is
@@ -87,8 +96,9 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   const { snapshots, events, corruptRecords } = store.readRunHistory(run.id);
   const snapshot = snapshots.at(-1);
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
+  const tasksOpen = plan.status === 'phased' ? plan.phases.reduce((sum, phase) => sum + phase.total - phase.done, 0) : undefined;
   const judged = {snapshot, events, candidateDigest, testIndex,
-    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete};
+    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete, tasksOpen};
   const decision = decideClosure(judged);
   // Kept out of the stored closure record: it is derived from the same history on every read.
   let ownerPending = ownerOnlyBlockers(judged);
@@ -117,17 +127,20 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   }
   if (stage === 'limit') {
     decision.status = 'blocked';
-    decision.reasons.push('Round limit reached with work still open.');
+    decision.reasons.push(LIMIT_REASON);
   }
   const body = {version:1,stepIndex,attempt,stage,candidateDigest,...decision};
   if(stage==='completion' && decision.status!=='blocked'){
     const ancestry=ancestryFor(manifest);
     if(ancestry.length) Object.assign(body,{version:2,ancestry});
   }
-  const previous = events.findLast(e => e.kind === 'closure');
-  const repeated = previous?.body.status === 'blocked' && previous.body.candidateDigest === candidateDigest &&
-    previous.snapshotId === snapshot.id && previous.body.route === body.route &&
-    JSON.stringify(previous.body.reasons) === JSON.stringify(body.reasons);
+  // A repeat is the same open items after another attempt, whatever happened to the
+  // fingerprint in between: a note added to the plan or a reworded handoff changes the
+  // candidate without closing anything. A limit decision records a pause, not an attempt,
+  // so it neither counts as the previous attempt nor hides the one before it.
+  const previous = events.findLast(e => e.kind === 'closure' && e.body.stage !== 'limit');
+  const repeated = stage !== 'limit' && body.status === 'blocked' && previous?.body.status === 'blocked' &&
+    previous.snapshotId === snapshot.id && blockerIdentity(previous.body) === blockerIdentity(body);
   const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
   if (record) store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
   return { ...decision, candidateDigest, repeated, testIndex, reviewIndex, ownerPending };

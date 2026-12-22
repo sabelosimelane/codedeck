@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFile as cbExecFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -15,6 +15,26 @@ import { createProjectRepositories } from '../project-repositories.js';
 import { createTaskService } from '../tasks/task-service.js';
 import { syncProjectLocation } from '../git-sync-service.js';
 import { createProjectsRouter } from '../routes/projects.js';
+
+// These tests read back the address a repository's origin was given. Git rewrites that address
+// when the machine's own configuration has a `url.<base>.insteadOf` rule (in the environment, or
+// in the user's or the system's config file), so Git runs here with none of the three.
+const AMBIENT_GIT_CONFIG = ['GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
+const ambientGitConfig = new Map();
+
+beforeAll(() => {
+  for (const name of AMBIENT_GIT_CONFIG) ambientGitConfig.set(name, process.env[name]);
+  delete process.env.GIT_CONFIG_COUNT;
+  process.env.GIT_CONFIG_GLOBAL = os.devNull;
+  process.env.GIT_CONFIG_NOSYSTEM = '1';
+});
+
+afterAll(() => {
+  for (const [name, value] of ambientGitConfig) {
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
 
 function git(cwd, args) {
   return new Promise((resolve, reject) => {

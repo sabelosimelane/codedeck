@@ -162,6 +162,9 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     expect(request.command.indexOf(`INITIAL 1 ${digest}`)).toBeGreaterThanOrEqual(0);
     expect(request.command.indexOf('Independent Review')).toBe(0);
     expect(request.command.indexOf('Review the phase just built')).toBeGreaterThan(request.command.indexOf('AC-1'));
+    // The run's tracked todo is part of the candidate: Review is told to keep its notes out of it.
+    expect(request.command).toContain('Leave the tracked todo file docs/todo.md unchanged throughout Review');
+    expect(request.command.indexOf('Leave the tracked todo file')).toBeLessThan(request.command.indexOf('Review the phase just built'));
     expect(request.guidance).not.toContain('README.md before you start');
     expect(request.command + request.guidance).not.toContain('Test PASS');
 
@@ -224,11 +227,17 @@ describe('Phase 4 through the engine', () => {
     observed:'One record',outcome:'pass',procedure:'Run save test',evidence:'app.js',disposition:null,contract:null,baseline:null,repair:null};
   async function launch(combined = false, params = {}) {
     writeFileSync(path.join(dir,'.git/info/exclude'), '.codedeck/\n');
-    if (params.suite) writeFileSync(path.join(dir,'app.js'),'changed');
+    if (params.suite || params.closing) writeFileSync(path.join(dir,'app.js'),'changed');
     const ctx = setup({
       ...(params.renamed ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
       ...(params.channel ? {resolveHostTools:()=>({fs,execFile})} : {}),
       ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
+      ...(params.closing ? {
+        readProgress:r=>createRunProgressReader().read({worktreePath:dir,progressFile:r.definition.progressFile}),
+        fingerprintSources:async()=>createHash('sha256').update(await fs.readFile(path.join(dir,'app.js'))).digest('hex'),
+        listRunPlaces:async r=>({current:'app',readOnly:[],worktrees:[
+          {repository:'app',path:dir,repositoryPath:dir,branch:'main',baseCommit:r.baseCommit}]}),
+      } : {}),
     });
     const run = createRun(ctx.runStore, {testing:true,combined,...params});
     ctx.engine.start(run.id);
@@ -845,6 +854,70 @@ describe('Phase 4 through the engine', () => {
     expect(decisions().map(d=>d.route)).toEqual(['test','test']);
     expect(state().steps[1].roundsCompleted).toBe(1);
   });
+  it('A08 refuses a failed check proved again under another risk at submission, and accepts it under the original one',async()=>{
+    const {ctx,run,first,confirm} = await launch(false,{delivery:true,commit:true});
+    const quality = ctx.runStore.quality;
+    const snapshot = quality.latestSnapshot(run.id);
+    const earlier = {...proof,risk:'combination',outcome:'fail',observed:'Duplicate',disposition:'repair'};
+    quality.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'check',actor:'agent:Test',dedupeKey:'earlier-failure',
+      body:{protocol:'test-v1',stepIndex:1,attempt:1,pass:1,candidateDigest:'b'.repeat(64),snapshotDigest:snapshot.digest,
+        checkId:'AC-1',outcome:'fail',proof:earlier}});
+    first();
+    const refused = await confirm('COMPLETE');
+    expect(refused).toMatchObject({ok:false,stage:'test-initial'});
+    expect(refused.reason).toMatch(/AC-1 conflicts with a reserved check identity/);
+  });
+  // An item only Develop can close, while Test keeps reporting COMPLETE. After the stop, Resume
+  // starts Test again, which cannot close it: the owner's Resume sends it to Develop once more.
+  it('A08 after a stop, Resume sends a still-open item to its own step once, then stops again',async()=>{
+    const {ctx,run} = await launch(false,{delivery:true,commit:true,cap:9});
+    const quality = ctx.runStore.quality;
+    const snapshot = quality.latestSnapshot(run.id);
+    const unrepaired = {...proof,checkId:'sync-replay',outcome:'fail',observed:'Duplicate',disposition:'repair'};
+    quality.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'check',actor:'agent:Test',dedupeKey:'unrepaired',
+      body:{protocol:'test-v1',stepIndex:1,attempt:1,pass:1,candidateDigest:'b'.repeat(64),snapshotDigest:snapshot.digest,
+        checkId:'sync-replay',outcome:'fail',proof:unrepaired}});
+    const state = () => ctx.runStore.get(run.id);
+    const routes = () => quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body.route);
+    const stepStarted = async (index, attempt) => {
+      await vi.waitFor(()=>expect(state().steps[index]).toMatchObject({status:'running',attempt}),{timeout:3000});
+      // The engine has composed this step's prompt: Test's carries its attempt, Develop's no Test header.
+      await vi.waitFor(()=>expect(ctx.started().request.command.includes('TEST-PROOF '+attempt+' ')).toBe(index === 1),{timeout:3000});
+    };
+    // Test reports COMPLETE on its own proof; the earlier failure is never proved again.
+    async function test(attempt) {
+      await stepStarted(1, attempt);
+      const {request,options,notify} = ctx.started();
+      const header = request.command.match(/TEST-PROOF \d+ [a-f0-9]{64}/)[0];
+      writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),[coverage,header,'PROOF '+JSON.stringify(proof)].join('\n'));
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,followUp:true});
+      // The open failure is reported as not run, so the note is complete and closure decides on it.
+      const open = {...proof,checkId:'sync-replay',outcome:'skip',observed:'Not run',disposition:'Still to be repaired'};
+      writeFileSync(path.join(dir,NOTES,'01-test.md'),header+'\nPROOF '+JSON.stringify(proof)+'\nPROOF '+JSON.stringify(open)+'\nRECONCILED '+attempt+'\n');
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+      notify({status:'complete',iteration:1});
+    }
+    async function develop(attempt) {
+      await stepStarted(0, attempt);
+      ctx.started().notify({status:'complete',iteration:1});
+    }
+    await test(1);
+    await develop(2);
+    await test(2);
+    await vi.waitFor(()=>expect(state().status).toBe('error'),{timeout:3000});
+    expect(state().error).toMatch(/Resolve and prove repair of sync-replay.*same open items/);
+    expect(routes()).toEqual(['repair','repair']);
+
+    await ctx.engine.resume(run.id);
+    await test(3);
+    await develop(3);
+    await test(4);
+    await vi.waitFor(()=>expect(state().status).toBe('error'),{timeout:3000});
+    expect(routes()).toEqual(['repair','repair','repair','repair']);
+    expect(state().steps[0].attempt).toBe(3);
+    expect(ctx.runStore.lastAuditKindOf(run.id,['resume','loop_back'])).toBe('loop_back');
+    expect(()=>ctx.runStore.lastAuditKindOf(run.id,['unknown'])).toThrow(/audit kinds/);
+  });
   it('A08 a stale combined judgement cannot bypass the round limit',async()=>{
     const {state,decisions,close} = await deliver({cap:1},proof,true);
     writeFileSync(path.join(dir,'app.js'),'ux changed');
@@ -1082,6 +1155,56 @@ describe('Phase 4 through the engine', () => {
       expect(ctx.runStore.get(run.id)).toMatchObject({stopReason:'no_progress',error:null});
       expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({ownerChecks:['AC-2'],attempt:2});
       expect(audits(ctx,run,'loop_back')).toBe(0);
+    },15000);
+  });
+  describe('a full suite that already failed before the change',()=>{
+    const failure='2 tests fail: export.retry, export.timeout';
+    const requirements=[{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Full suite with npm test'}];
+    const loops=(ctx,run)=>ctx.db.prepare("SELECT COUNT(*) AS n FROM pipeline_run_audit WHERE runId=? AND kind='loop_back'").get(run.id).n;
+    async function verified(combined=false){
+      const launched=await launch(combined,{delivery:true,closing:true,progressFile:'docs/todo.md',requirements});
+      const {run,first,confirm}=launched;
+      const evidence=NOTES+'/evidence/suite.json';
+      const suite={...proof,checkId:'AC-2',risk:'suite',scenario:'Run the full suite',assertion:'Every test passes',expectedFailure:'A test fails',
+        observed:failure,outcome:'baseline',procedure:'npm test',evidence,disposition:'Both tests fail the same way on the base',
+        baseline:{base:run.baseCommit,checkId:'AC-2',environment:'local',failure}};
+      mkdirSync(path.join(dir,NOTES,'evidence'),{recursive:true});
+      writeFileSync(path.join(dir,evidence),JSON.stringify({base:run.baseCommit,checkId:'AC-2',procedure:'npm test',failure,
+        environment:'local',candidateEnvironment:'local'}));
+      first();
+      const reconciliation=await confirm('COMPLETE');
+      expect(reconciliation).toMatchObject({ok:false,correction:expect.stringContaining('also fails on the recorded base')});
+      return {...launched,suite};
+    }
+    const lines='VERDICT 1 PASS\nSUITE app | npm test | exit 1\n';
+    it.each([['COMPLETE',false],['CONTINUE',false],['COMPLETE',true],['CONTINUE',true]])(
+      'pauses for the owner after %s instead of another round of Develop, combined review %s',async(signal,combined)=>{
+      const {ctx,run,write,confirm,suite}=await verified(combined);
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines+(combined?'RECONCILED 1\nNO FINDINGS\n'+coverage:''));
+      expect(await confirm(signal)).toMatchObject({ok:true});
+      ctx.started().notify(signal==='COMPLETE'?{status:'complete',iteration:1}:{status:'stopped',limitReached:true,iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      expect(ctx.runStore.get(run.id)).toMatchObject({stopReason:'no_progress',currentStepIndex:1,error:null});
+      expect(ctx.runStore.get(run.id).steps[1].ownerChecks).toEqual(['AC-2']);
+      expect(loops(ctx,run)).toBe(0);
+    },15000);
+    it('completes on Resume once the owner deferred it, recorded as deferred and not as verified',async()=>{
+      const {ctx,run,request,write,confirm,suite}=await verified();
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      expect(recordOwnerDeferral({qualityStore:ctx.runStore.quality,runId:run.id,checkId:'AC-2',reason:'Known before this change'}).data)
+        .toMatchObject({checkId:'AC-2',action:'defer'});
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(ctx.started().request).toBe(request);
+      expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body).toMatchObject({status:'deferred',deferrals:['AC-2']});
+    },15000);
+    it('refuses to close on the failing suite without that proof, and names the form to use',async()=>{
+      const {write,confirm,suite}=await verified();
+      write(proof,'PROOF '+JSON.stringify({...suite,outcome:'skip',baseline:null})+'\n'+lines);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/failing suite.*outcome baseline/)});
     },15000);
   });
   it.each([false,true])('A08 restores Test confirmation after restart, changed inputs %s',async changed=>{

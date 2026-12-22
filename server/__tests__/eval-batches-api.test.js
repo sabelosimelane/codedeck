@@ -3,12 +3,13 @@ import express from 'express';
 import request from 'supertest';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createEvalRunStore } from '../evals/run-store.js';
 import { createEvalBatchService } from '../evals/batch-service.js';
 import { createEvalsRouter } from '../routes/evals.js';
+import { permissionsDenyReads } from './helpers/file-permissions.js';
 
 const base = '/api/evals';
 const roles = ['Developer', 'Reviewer', 'Tester'];
@@ -135,7 +136,21 @@ it('returns validation and missing-resource problem details without echoing inje
   problem(await request(app).post(base + '/batches/' + randomUUID() + '/cancellation'), 404);
 });
 
-it('refuses a batch atomically when a ready case folder cannot be read, without taking the process down', async () => {
+it('refuses a batch atomically when a ready case folder cannot be copied', async () => {
+  // The rollback of the test below, with a fault that needs no permissions (root reads a folder
+  // of mode 000): a link is neither a file nor a folder, so the copy of the second role's case stops.
+  const { app, body, runStore, cases, casesRoot, workRoot } = setup();
+  const victim = cases.find((row) => row.role === 'Reviewer');
+  symlinkSync('elsewhere', path.join(casesRoot, victim.id, 'link'));
+
+  problem(await request(app).post(base + '/batches').send(body), 500);
+  expect(runStore.listBatches()).toEqual([]);
+  expect(runStore.listRuns()).toEqual([]);
+  const batchesDir = path.join(workRoot, 'batches');
+  expect(existsSync(batchesDir) ? readdirSync(batchesDir) : []).toEqual([]);
+});
+
+it.skipIf(!permissionsDenyReads)('refuses a batch atomically when a ready case folder cannot be read, without taking the process down', async () => {
   const { app, body, runStore, cases, casesRoot, workRoot } = setup();
   const victim = cases.find((row) => row.role === 'Reviewer');
   const unreadable = path.join(casesRoot, victim.id, 'notes');

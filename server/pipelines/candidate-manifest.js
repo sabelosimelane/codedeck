@@ -3,6 +3,7 @@ import localFs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { runGit } from './run-worktree.js';
+import { findMovedCommit } from '../tasks/main-changes.js';
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -142,6 +143,7 @@ export async function buildCandidateManifest({
         baseCommit,
         originalBaseCommit,
         headCommit: null,
+        movedCommit: null,
         baseChanged: false,
         upstreamOnlyCommits: [],
         inheritedUncommitted: false,
@@ -192,6 +194,17 @@ export async function buildCandidateManifest({
         }
       } catch {
         missingInputs.push(`${repository}:committed_diff`);
+      }
+    }
+
+    // Work that was in Main before the task: it is part of the candidate, but not of what the run built.
+    let movedCommit = null;
+    if (baseCommit) {
+      try {
+        movedCommit = await findMovedCommit({ worktreePath, baseCommit, execFile });
+      } catch {
+        // Recorded as a missing input, which leaves the candidate without a digest and stops the check.
+        missingInputs.push(`${repository}:moved_changes`);
       }
     }
 
@@ -279,6 +292,7 @@ export async function buildCandidateManifest({
       baseCommit,
       originalBaseCommit,
       headCommit,
+      movedCommit,
       baseChanged,
       upstreamOnlyCommits,
       inheritedUncommitted,

@@ -71,6 +71,13 @@ export function createRunAudit(db) {
       const placeholders = ofKinds.map(() => '?').join(',');
       return db.prepare(`SELECT detail FROM pipeline_run_audit WHERE runId=? AND stepIndex=? AND kind IN (${placeholders}) ORDER BY id DESC LIMIT 1`).get(runId,stepIndex,...ofKinds)?.detail ?? null;
     },
+    // The most recent of these kinds for the run, whichever step it was filed under.
+    lastKindOf(runId,ofKinds) {
+      check('runId',isUuid(runId));
+      if (!Array.isArray(ofKinds) || ofKinds.length === 0 || !ofKinds.every(kind => kinds.has(kind))) throw new TypeError('Invalid run audit kinds');
+      const placeholders = ofKinds.map(() => '?').join(',');
+      return db.prepare(`SELECT kind FROM pipeline_run_audit WHERE runId=? AND kind IN (${placeholders}) ORDER BY id DESC LIMIT 1`).get(runId,...ofKinds)?.kind ?? null;
+    },
     page(runId, {page,size,direction,stepIndex}) {
       check('runId',isUuid(runId));
       check('page',Number.isSafeInteger(page) && page >= 0 && page <= 100000);

@@ -54,7 +54,10 @@ describe('closing evidence',()=>{
   it('keeps a failure across changes until specifically repaired',()=>{
     const events=[...review,check('X','fail',{candidateDigest:stale}),check(),check('X','skip'),disposition('X')];
     expect(decide(events).route).toBe('repair');
-    expect(decide([...events,check('X','pass',{proof:{risk:'suite'}})])).toMatchObject({status:'blocked',route:'test'});
+    // Proof under another risk keeps the failure open. Only Test can supply the
+    // missing evidence, so it is asked for it by check, field and value.
+    expect(decide([...events,check('X','pass',{proof:{risk:'suite'}})])).toEqual({status:'blocked',route:'test',deferrals:[],
+      reasons:[expect.stringMatching(/^Check X: field risk expected "recovery" \(the check failed under that risk in Test attempt 1\), received "suite"\./)]});
     expect(decide([...events,check('X')])).toEqual(verified);
   });
   it('keeps stale repair evidence with Develop even when the risk also differs',()=>{
@@ -135,7 +138,10 @@ describe('closing identities',()=>{
   });
   it('never clears a switched risk failure with an earlier category',()=>{
     const events=[...review,check(),check('A','fail',{proof:{risk:'boundary'}})];
-    expect(decide([...events,check()])).toMatchObject({status:'blocked',route:'test'});
+    const relabelled = decide([...events,check()]);
+    expect(relabelled).toMatchObject({status:'blocked',route:'test'});
+    expect(relabelled.reasons).toEqual([expect.stringContaining('Check A: field risk expected "boundary"')]);
+    expect(relabelled.reasons[0]).toContain('received "recovery"');
     expect(decide([...events,check('A','pass',{proof:{risk:'boundary'}})])).toEqual(verified);
   });
   it('does not treat an agent as owner or accept a fabricated pass',()=>{
@@ -319,6 +325,35 @@ describe('owner deferral of a check the agent named itself',()=>{
       {id:'extra',kind:'check',failed:false,deferred:true,outcome:'flaky',note:'Await investigation'},
     ]);
   });
+  describe('for a failure shown on the base',()=>{
+    const base='d'.repeat(40);
+    const known=(observed,commit=base,procedure='npm test')=>check('suite.app','baseline',{proof:{risk:'suite',observed,procedure,
+      baseline:{base:commit,checkId:'suite.app',environment:'local',failure:observed}}});
+    const first=known('2 tests fail: export.retry, export.timeout');
+    const pending=events=>ownerOnlyBlockers({snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true});
+    it('holds while later passes show the same failure',()=>{
+      expect(decide([...review,check(),first,defer('suite.app'),first])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+    });
+    it.each([
+      ['more tests fail',known('3 tests fail: export.retry, export.timeout, list.order')],
+      ['it is shown on another base',known('2 tests fail: export.retry, export.timeout','e'.repeat(40))],
+      ['another command was run',known('2 tests fail: export.retry, export.timeout',base,'npm run all')],
+    ])('asks the owner again when %s, and takes the new decision',(_,later)=>{
+      const events=[...review,check(),first,defer('suite.app'),later];
+      expect(decide(events)).toMatchObject({status:'blocked',deferrals:[]});
+      expect(pending(events)).toEqual([{id:'suite.app',outcome:'baseline'}]);
+      expect(deferralCandidates(snapshot,events).find(item=>item.id==='suite.app')).toMatchObject({deferred:false,failed:false});
+      expect(decide([...events,defer('suite.app')])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+    });
+    it('does not let a deferral given for a skipped suite cover a failure reported afterwards',()=>{
+      expect(decide([...review,check(),check('suite.app','skip',{proof:{risk:'suite'}}),defer('suite.app'),first]).status).toBe('blocked');
+    });
+    it('does so for a requirement too',()=>{
+      const claim=observed=>check('A','baseline',{proof:{risk:'suite',observed}});
+      expect(decide([...review,claim('one fails'),defer('A')]).status).toBe('deferred');
+      expect(decide([...review,claim('one fails'),defer('A'),claim('two fail')]).status).toBe('blocked');
+    });
+  });
   it('keeps a deferred check out of what Test is asked to prove again',()=>{
     const events=[...review,check(),check('extra','skip'),defer('extra')];
     expect(requiredCheckIds(snapshot,events)).toEqual(['A']);
@@ -356,5 +391,43 @@ describe('blockers only the owner can settle',()=>{
     const events=[...review,check('A','skip'),disposition('A')];
     expect(decide(events).status).toBe('deferred');
     expect(pending(events)).toBeNull();
+  });
+});
+// The shape of a run that never converged: a check failed under one risk, every later
+// pass claimed another, and Review had judged a candidate that changed afterwards.
+describe('a failure proved again under another risk, with a review of an earlier candidate',()=>{
+  const id = 'r3.sync.replay';
+  const failed = check(id,'fail',{attempt:3,candidateDigest:stale,proof:{risk:'combination'}});
+  const relabelled = check(id,'pass',{attempt:9,proof:{risk:'recovery'}});
+  const proved = check(id,'pass',{attempt:9,proof:{risk:'combination'}});
+  const earlierReview = review.map(e => event(e.kind,{...e.body,candidateDigest:stale},e.actor));
+  const field = expect.stringMatching(/^Check r3\.sync\.replay: field risk expected "combination" \(the check failed under that risk in Test attempt 3\), received "recovery"\. .*Changing the label alone does not resolve it\.$/);
+  const reviewNeeded = 'Independent whole-change review and reconciliation required on this candidate.';
+
+  it('names both open items, each with its owner, instead of asking Develop to repair',()=>{
+    expect(decide([...earlierReview,check(),failed,relabelled])).toEqual({status:'blocked',route:'review',deferrals:[],reasons:[reviewNeeded,field]});
+  });
+  it('asks Test for the one field when only that is open',()=>{
+    expect(decide([...review,check(),failed,relabelled])).toEqual({status:'blocked',route:'test',deferrals:[],reasons:[field]});
+  });
+  it('asks Review alone when only the review is of an earlier candidate',()=>{
+    expect(decide([...earlierReview,check(),failed,proved])).toEqual({status:'blocked',route:'review',deferrals:[],reasons:[reviewNeeded]});
+  });
+  it('verifies once the check passes under the original risk on the reviewed candidate',()=>{
+    expect(decide([...review,check(),failed,proved])).toEqual(verified);
+  });
+  it.each([
+    ['open tasks',[...review,check(),failed,proved],{tasksComplete:false},'repair'],
+    ['a later failure',[...review,check(),failed,proved,check(id,'fail',{attempt:10,proof:{risk:'combination'}})],{},'repair'],
+    ['a pass on another candidate',[...review,check(),failed,check(id,'pass',{candidateDigest:stale,proof:{risk:'combination'}})],{},'repair'],
+    ['a pass recorded before the failure',[...review,check(),proved,failed],{},'repair'],
+    ['a skipped rerun',[...review,check(),failed,proved,check(id,'skip')],{},'repair'],
+    ['a changed candidate',[...review,check(),failed,proved],{candidateDigest:'d'.repeat(64)},'repair'],
+  ])('still blocks on %s',(_,events,overrides,route)=>{
+    expect(decide(events,overrides)).toMatchObject({status:'blocked',route});
+  });
+  it('says how many tasks are open, so that progress on them is visible',()=>{
+    expect(decide([...review,check()],{tasksComplete:false}).reasons).toEqual(['Complete the remaining implementation tasks.']);
+    expect(decide([...review,check()],{tasksComplete:false,tasksOpen:3}).reasons).toEqual(['Complete the remaining implementation tasks (3 open).']);
   });
 });

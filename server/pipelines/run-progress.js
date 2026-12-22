@@ -235,6 +235,8 @@ export function parseSuiteLines(noteContent) {
 export function inspectClosingEvidence({ note, attempt, progress, suites, repos }) {
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('closing evidence: attempt must be a positive integer');
   if (!Array.isArray(suites) || !suites.every(item => item && typeof item === 'object')) throw new TypeError('closing evidence: suites must be an array');
+  // Set by the engine for a suite proved to fail the same way on its base; the owner settles that check.
+  if (suites.some(item => item.knownFailure !== undefined && typeof item.knownFailure !== 'boolean')) throw new TypeError('closing evidence: suites[].knownFailure must be a boolean');
   if (!Array.isArray(repos) || !repos.every(item => item && typeof item === 'object' && typeof item.repository === 'string')) {
     throw new TypeError('closing evidence: repos must be an array of { repository }');
   }
@@ -268,7 +270,7 @@ export function inspectClosingEvidence({ note, attempt, progress, suites, repos 
     if (!suite) {
       return form(`Closing Test decision is missing a final suite for ${repo.repository}; run the suite and record a line ${SUITE_FORM.replace('<repository>', repo.repository)} before closing`);
     }
-    if (suite.exitCode !== 0) {
+    if (suite.exitCode !== 0 && suite.knownFailure !== true) {
       return substance(`Closing Test decision reports a failed suite for ${repo.repository} (${suite.command} exit ${suite.exitCode}); fix it and rerun before closing`);
     }
   }

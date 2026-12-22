@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import express from 'express';
 import supertest from 'supertest';
-import { existsSync, mkdtempSync, mkdirSync, promises as fsPromises, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
+import { closeSync, existsSync, fstatSync, mkdtempSync, mkdirSync, openSync, promises as fsPromises, readdirSync, readFileSync, realpathSync, statSync, writeFileSync, symlinkSync, rmSync } from 'node:fs';
 import { execFile, execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
@@ -2143,6 +2143,7 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
   });
 
   describe('POST /runs/:id/finish', () => {
+    const asOwner = req => req.set({ Origin: 'http://localhost:43000', 'Sec-Fetch-Site': 'same-origin' });
     async function pausedAtClosing(ctx, overrides = {}) {
       const seeded = await seedRun(ctx);
       const run = ctx.runStore.get(seeded.id);
@@ -2160,11 +2161,11 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       const ctx = await setup();
       const { id, view } = await pausedAtClosing(ctx);
       expect((await view()).body.actions.finish).toBe(true);
-      const done = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      const done = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`));
       expect(done.status).toBe(200);
       expect(done.body).toMatchObject({ id, status: 'complete', actions: { finish: false } });
       expect(done.body.steps[1].status).toBe('limit_accepted');
-      const again = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      const again = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`));
       expect(again.status).toBe(409);
       expect(again.body).toMatchObject({ status: 409, traceId: expect.any(String), path: expect.stringContaining('/finish') });
       expect(ctx.engine.finish).toHaveBeenCalledTimes(2);
@@ -2173,8 +2174,8 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       const ctx = await setup();
       const { id, view } = await seedRun(ctx);
       expect((await view()).body.actions.finish).toBe(false);
-      expect((await request(ctx.app).post(`${base}/runs/${id}/finish`)).status).toBe(409);
-      const missing = await request(ctx.app).post(`${base}/runs/00000000-0000-4000-8000-00000000dead/finish`);
+      expect((await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`))).status).toBe(409);
+      const missing = await asOwner(request(ctx.app).post(`${base}/runs/00000000-0000-4000-8000-00000000dead/finish`));
       expect(missing.status).toBe(404);
       expect(missing.body.traceId).toEqual(expect.any(String));
     });
@@ -2186,7 +2187,7 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     ])('rejects a body with %s and changes nothing', async (_, body) => {
       const ctx = await setup();
       const { id } = await pausedAtClosing(ctx);
-      const response = await request(ctx.app).post(`${base}/runs/${id}/finish`).send(body);
+      const response = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).send(body);
       expect(response.status).toBe(400);
       expect(response.body.errors).toEqual([expect.objectContaining({ field: Object.keys(body)[0] })]);
       expect(JSON.stringify(response.body)).not.toContain('<script>');
@@ -2196,11 +2197,24 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     it('rejects malformed JSON with a problem body and accepts an empty object', async () => {
       const ctx = await setup();
       const { id } = await pausedAtClosing(ctx);
-      const broken = await request(ctx.app).post(`${base}/runs/${id}/finish`).set('Content-Type', 'application/json').send('{"force":');
+      const broken = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).set('Content-Type', 'application/json').send('{"force":');
       expect(broken.status).toBe(400);
       expect(ctx.runStore.get(id).status).toBe('limit_paused');
-      const ok = await request(ctx.app).post(`${base}/runs/${id}/finish`).send({});
+      const ok = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).send({});
       expect(ok.status).toBe(200);
+    });
+    it.each([
+      ['no browser provenance', {}],
+      ['no Origin', { 'Sec-Fetch-Site': 'same-origin' }],
+      ['a cross-site origin', { Origin: 'https://elsewhere.test', 'Sec-Fetch-Site': 'cross-site' }],
+    ])('refuses a request with %s and changes nothing', async (_, headers) => {
+      const ctx = await setup();
+      const { id } = await pausedAtClosing(ctx);
+      const response = await request(ctx.app).post(`${base}/runs/${id}/finish`).set(headers);
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject({ status: 403, traceId: expect.any(String) });
+      expect(ctx.engine.finish).not.toHaveBeenCalled();
+      expect(ctx.runStore.get(id).status).toBe('limit_paused');
     });
   });
 
@@ -5633,14 +5647,23 @@ describe('pipelines API — attached starts reserve, publish and close', () => {
       } } });
       const abandoned = ctx.post({ worktreePath: ctx.repo }).then(response => response);
       await stop.reached;
-      const inode = statSync(path.join(ctx.repo, published.attachments[0].path)).ino;
+      // Held open, the first copy keeps its inode after it is deleted. Without that a filesystem
+      // such as ext4 gives the same number to the next file, and a new copy looks like the old one.
+      const firstCopy = openSync(path.join(ctx.repo, published.attachments[0].path), 'r');
+      let retried;
+      try {
+        const inode = fstatSync(firstCopy).ino;
 
-      const app = await restart(ctx);
-      expect(readdirSync(path.join(ctx.repo, published.notesDir))).toEqual([]);
-      const retried = await ctx.post({ worktreePath: ctx.repo }, undefined, app);
-      expect(retried.status).toBe(201);
-      expect(retried.body.attachments.map(entry => entry.path)).toEqual(published.attachments.map(entry => entry.path));
-      expect(statSync(path.join(ctx.repo, published.attachments[0].path)).ino).not.toBe(inode);
+        const app = await restart(ctx);
+        expect(readdirSync(path.join(ctx.repo, published.notesDir))).toEqual([]);
+        expect(fstatSync(firstCopy).nlink).toBe(0);
+        retried = await ctx.post({ worktreePath: ctx.repo }, undefined, app);
+        expect(retried.status).toBe(201);
+        expect(retried.body.attachments.map(entry => entry.path)).toEqual(published.attachments.map(entry => entry.path));
+        expect(statSync(path.join(ctx.repo, published.attachments[0].path)).ino).not.toBe(inode);
+      } finally {
+        closeSync(firstCopy);
+      }
       expect(retried.body.attachments.map(entry => ctx.read(ctx.repo, entry))).toEqual(['alpha', 'second a']);
       expect(ctx.runStore.list()).toHaveLength(1);
       ctx.flushStart();
@@ -6688,7 +6711,8 @@ it('A13 excludes benchmark calls from delivery cost but keeps them visible in ac
 });
 
 describe('A09 explicit built-in update', () => {
-  async function fixture(edited = false) {
+  // `edited` names the field the owner changed in their copy: 'description', 'prompt', or null for none.
+  async function fixture(edited = null) {
     const ctx = await setup();
     const draft = buildTemplateDraft('quick-change');
     const previous = {
@@ -6699,7 +6723,8 @@ describe('A09 explicit built-in update', () => {
       {
         ...previous,
         name: 'My saved copy',
-        description: edited ? 'Owner description' : previous.description,
+        description: edited === 'description' ? 'Owner description' : previous.description,
+        nodes: previous.nodes.map((n, i) => (edited === 'prompt' && i === 1 ? { ...n, prompt: n.prompt + ' Also run my smoke check.' } : n)),
       },
       { source: { kind: 'builtin', id: 'quick-change', version: 1, base: previous, updatedAt: null } },
     );
@@ -6767,8 +6792,8 @@ describe('A09 explicit built-in update', () => {
     expect(body.conflict).toMatch(/baseline/i);
     await send({ digest: body.digest }).expect(409);
   });
-  it('refuses an edited baseline without overwriting custom settings', async () => {
-    const { app, path, send, saved, workflowStore } = await fixture(true);
+  it.each(['description', 'prompt'])('refuses an edited baseline without overwriting custom settings (edited %s)', async (edited) => {
+    const { app, path, send, saved, workflowStore } = await fixture(edited);
     const { body } = await request(app).get(path).expect(200);
     expect(body.conflict).toMatch(/edited/i);
     await send({ digest: body.digest }).expect(409);

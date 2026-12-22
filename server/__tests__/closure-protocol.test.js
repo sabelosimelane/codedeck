@@ -135,7 +135,7 @@ it('validates every recorded ancestry field and preserves historical v1', async 
   }
 });
 
-function awaitingOwner(note) {
+function awaitingOwner(note, fields = {}) {
   const db = new Database(':memory:');
   db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
   const store = createQualityStore(db);
@@ -148,9 +148,9 @@ function awaitingOwner(note) {
     repositories: [{ repository: 'app', baseCommit: '1'.repeat(40), headCommit: '2'.repeat(40), complete: true, inheritedUncommitted: false, committedFiles: [] }] };
   const proof = { checkId: 'D', outcome: 'skip', risk: 'boundary', scenario: 'field trial', assertion: 'device answers',
     expectedFailure: 'no answer', observed: 'not run', procedure: 'none', evidence: 'report.json',
-    disposition: 'Needs a device', contract: null, baseline: null, repair: null };
+    disposition: 'Needs a device', contract: null, baseline: null, repair: null, ...fields };
   store.appendEvent({ runId: id, snapshotId: snapshot.id, actor: 'agent:Tester', kind: 'check', dedupeKey: 'claim',
-    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: 'skip', proof,
+    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: proof.outcome, proof,
       snapshotDigest: snapshot.digest, candidateDigest: manifest.manifestDigest } });
   const inspect = () => inspectClosure({ run, store, noteStore: { lastContent: () => note(proof) },
     buildManifest: () => manifest, readPlan: () => ({ status: 'absent' }), stage: 'completion' });
@@ -165,9 +165,86 @@ it('names the checks only the owner can settle without storing them in the closu
   expect(Object.keys(stored.body).sort()).toEqual(
     ['attempt', 'candidateDigest', 'deferrals', 'reasons', 'route', 'stage', 'status', 'stepIndex', 'version'].sort());
 });
+it('puts a suite that also fails on the base to the owner, and one without that proof to the tester', async () => {
+  const failure = '2 tests fail: export.retry, export.timeout';
+  const known = { outcome: 'baseline', risk: 'suite', procedure: 'npm test', observed: failure,
+    disposition: 'Both fail the same way on the base',
+    baseline: { base: '1'.repeat(40), checkId: 'D', environment: 'local', failure } };
+  const note = (command) => (proof) => 'PROOF ' + JSON.stringify(proof) + '\nSUITE app | ' + command + ' | exit 1';
+  expect(await awaitingOwner(note('npm test'), known).inspect())
+    .toMatchObject({ status: 'blocked', route: 'test', ownerPending: [{ id: 'D', outcome: 'baseline' }] });
+  const other = await awaitingOwner(note('npm run e2e'), known).inspect();
+  expect(other.ownerPending).toBeNull();
+  expect(other.reasons.join(' ')).toContain('failing suite');
+});
 it('names no owner checks while the verification note itself is in doubt', async () => {
   const { inspect } = awaitingOwner(() => null);
   const result = await inspect();
   expect(result.status).toBe('blocked');
   expect(result.ownerPending).toBeNull();
+});
+
+// One run, one required check that is never proved. Each attempt has another candidate
+// fingerprint, as when a note is added to the tracked plan between attempts.
+function unproved(plan = { status: 'absent' }) {
+  const db = new Database(':memory:');
+  db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
+  const store = createQualityStore(db);
+  const id = randomUUID();
+  db.prepare('INSERT INTO pipeline_runs VALUES(?)').run(id);
+  const snapshot = body => store.appendSnapshot(id, { digest: 'a'.repeat(64), body: { requirements: [{ id: 'A' }], manifest: null, ...body } });
+  snapshot();
+  let attempt = 0;
+  const closures = () => store.readRunHistory(id).events.filter(e => e.kind === 'closure').map(e => e.body);
+  async function attemptAt(stage, { fingerprint = attempt + 1, phases = plan } = {}) {
+    if (stage !== 'limit' || attempt === 0) attempt++;
+    const run = { id, purpose: 'work', currentStepIndex: 0, steps: [{ attempt }],
+      definition: { closureCapability: 'delivery-v1', steps: [{ testCapability: 'test-v1' }] } };
+    return inspectClosure({ run, store, stage, noteStore: { lastContent: () => 'VERDICT ' + attempt + ' PASS' },
+      buildManifest: () => ({ complete: true, manifestDigest: String(fingerprint % 10).repeat(64), repositories: [{ baseCommit: '1'.repeat(40) }] }),
+      readPlan: () => phases });
+  }
+  return { attemptAt, closures, snapshot };
+}
+
+it('sees the same open items on another fingerprint as a repeat', async () => {
+  const { attemptAt, closures } = unproved();
+  const results = [];
+  for (let i = 0; i < 4; i++) results.push(await attemptAt('test'));
+  expect(results.map(r => r.repeated)).toEqual([false, true, true, true]);
+  expect(new Set(closures().map(c => c.candidateDigest)).size).toBe(4);
+  expect(results.every(r => r.status === 'blocked' && r.route === 'test')).toBe(true);
+  expect(results[0].reasons).toContain('Provide current passing proof for A');
+});
+
+it('does not let a limit decision hide or stand in for the previous attempt', async () => {
+  const { attemptAt } = unproved();
+  expect((await attemptAt('test')).repeated).toBe(false);
+  const limit = await attemptAt('limit');
+  expect(limit).toMatchObject({ status: 'blocked', repeated: false });
+  expect(limit.reasons).toContain('Round limit reached with work still open.');
+  expect((await attemptAt('test')).repeated).toBe(true);
+});
+
+it('counts a limit decision as no attempt at all', async () => {
+  const { attemptAt } = unproved();
+  expect((await attemptAt('limit')).repeated).toBe(false);
+  expect((await attemptAt('test', { fingerprint: 1 })).repeated).toBe(false);
+});
+
+it('treats a closed item, fewer open tasks or new requirements as progress', async () => {
+  const phased = (done) => ({ status: 'phased', phases: [{ done, total: 4 }, { done: 0, total: 1 }] });
+  const { attemptAt, snapshot } = unproved();
+  const reasons = async done => {
+    const result = await attemptAt('test', { phases: phased(done) });
+    return [result.repeated, result.route, result.reasons[0]];
+  };
+  expect(await reasons(1)).toEqual([false, 'repair', 'Complete the remaining implementation tasks (4 open).']);
+  expect(await reasons(3)).toEqual([false, 'repair', 'Complete the remaining implementation tasks (2 open).']);
+  expect(await reasons(3)).toEqual([true, 'repair', 'Complete the remaining implementation tasks (2 open).']);
+  expect((await attemptAt('test', { phases: { status: 'phased', phases: [{ done: 4, total: 4 }, { done: 1, total: 1 }] } })))
+    .toMatchObject({ repeated: false, route: 'test' });
+  expect((await attemptAt('test', { phases: { status: 'absent' } })).repeated).toBe(true);
+  snapshot({ requirements: [{ id: 'A' }, { id: 'B' }] });
+  expect((await attemptAt('test', { phases: { status: 'absent' } })).repeated).toBe(false);
 });

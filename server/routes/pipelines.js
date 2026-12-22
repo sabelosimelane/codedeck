@@ -2564,6 +2564,9 @@ export function createPipelinesRouter(deps) {
   // The owner finishes a run paused at its closing verification step with items still open.
   // Not offered to the assistant or any agent: it is not among the run actions they can propose.
   router.post(`${BASE}/runs/:id/finish`, route(async (req, res) => {
+    // Refuses callers without browser provenance. A local process can forge these headers.
+    if (!req.get('Origin') || req.get('Sec-Fetch-Site') !== 'same-origin')
+      throw new PipelineError('Finish this run in the owner browser.', 403);
     loadRun(req.params.id);
     const errors = validateRunFinishBody(req.body);
     if (errors.length > 0) throw fieldErrors(errors);

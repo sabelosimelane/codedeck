@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import net from 'node:net';
 import path from 'node:path';
-import { createPaneStatusWatcher } from '../program-status/watcher.js';
+import { createPaneStatusWatcher, pipeCommand } from '../program-status/watcher.js';
 
 const ESC = '\x1b';
 const osc = body => `${ESC}]7501;${body}${ESC}\\`;
@@ -58,7 +59,8 @@ describe('pane status watcher', () => {
     expect(calls).toHaveLength(1);
     const [verb, flag, target, command] = calls[0];
     expect([verb, flag, target]).toEqual(['pipe-pane', '-t', '%7']);
-    expect(command).toBe(`(echo ${tokenFrom(calls[0])}; cat) | nc -U '${socketPath}'`);
+    // `-N` closes the connection when the pane's output ends (Linux); a netcat without the flag falls back.
+    expect(command).toBe(`(echo ${tokenFrom(calls[0])}; cat) | { nc -N -U '${socketPath}' 2>/dev/null || nc -U '${socketPath}'; }`);
   });
 
   it('records what a piped pane reports', async () => {
@@ -181,5 +183,41 @@ describe('pane status watcher', () => {
   it('refuses to pipe before it listens', async () => {
     const { watcher } = setup();
     await expect(watcher.ensure('%7')).rejects.toThrow(/not started/);
+  });
+});
+
+// The command itself, run by a real shell as tmux runs it, with the pane's output on its input.
+describe('the pipe command, when the pane\'s output ends', () => {
+  // A stand-in for a netcat that does not know `-N` and closes by itself at the end of input, as on macOS.
+  const withoutFlag = `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('-N')) { console.error('nc: invalid option -- N'); process.exit(1); }
+const socket = require('node:net').createConnection(args.at(-1));
+process.stdin.pipe(socket);
+socket.on('close', () => process.exit(0));
+`;
+  async function pipe(paneOutput, shim) {
+    const { dir, socketPath, watcher, calls } = setup();
+    await watcher.start();
+    await watcher.ensure('%7');
+    if (shim) {
+      writeFileSync(path.join(dir, 'nc'), shim);
+      chmodSync(path.join(dir, 'nc'), 0o755);
+    }
+    const env = { ...process.env, ...(shim ? { PATH: dir + path.delimiter + process.env.PATH } : {}) };
+    const child = spawn('sh', ['-c', pipeCommand(tokenFrom(calls[0]), socketPath)], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+    cleanup.push(async () => child.kill('SIGKILL'));
+    child.stdin.write(paneOutput);
+    await until(() => watcher.status('%7')?.state === 'working', 'the report through the pipe');
+    child.stdin.end();
+    await until(() => watcher.status('%7') === null, 'the status to end with the pane\'s output');
+    await watcher.ensure('%7');
+    expect(calls).toHaveLength(2);
+  }
+  it('closes the connection with the netcat installed here', async () => {
+    await pipe(osc('state=working:app=demo'));
+  });
+  it('falls back, token included, to a netcat that does not know -N', async () => {
+    await pipe(osc('state=working:app=demo'), withoutFlag);
   });
 });
