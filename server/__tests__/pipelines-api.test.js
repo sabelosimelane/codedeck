@@ -2143,6 +2143,7 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
   });
 
   describe('POST /runs/:id/finish', () => {
+    const asOwner = req => req.set({ Origin: 'http://localhost:43000', 'Sec-Fetch-Site': 'same-origin' });
     async function pausedAtClosing(ctx, overrides = {}) {
       const seeded = await seedRun(ctx);
       const run = ctx.runStore.get(seeded.id);
@@ -2160,11 +2161,11 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       const ctx = await setup();
       const { id, view } = await pausedAtClosing(ctx);
       expect((await view()).body.actions.finish).toBe(true);
-      const done = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      const done = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`));
       expect(done.status).toBe(200);
       expect(done.body).toMatchObject({ id, status: 'complete', actions: { finish: false } });
       expect(done.body.steps[1].status).toBe('limit_accepted');
-      const again = await request(ctx.app).post(`${base}/runs/${id}/finish`);
+      const again = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`));
       expect(again.status).toBe(409);
       expect(again.body).toMatchObject({ status: 409, traceId: expect.any(String), path: expect.stringContaining('/finish') });
       expect(ctx.engine.finish).toHaveBeenCalledTimes(2);
@@ -2173,8 +2174,8 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
       const ctx = await setup();
       const { id, view } = await seedRun(ctx);
       expect((await view()).body.actions.finish).toBe(false);
-      expect((await request(ctx.app).post(`${base}/runs/${id}/finish`)).status).toBe(409);
-      const missing = await request(ctx.app).post(`${base}/runs/00000000-0000-4000-8000-00000000dead/finish`);
+      expect((await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`))).status).toBe(409);
+      const missing = await asOwner(request(ctx.app).post(`${base}/runs/00000000-0000-4000-8000-00000000dead/finish`));
       expect(missing.status).toBe(404);
       expect(missing.body.traceId).toEqual(expect.any(String));
     });
@@ -2186,7 +2187,7 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     ])('rejects a body with %s and changes nothing', async (_, body) => {
       const ctx = await setup();
       const { id } = await pausedAtClosing(ctx);
-      const response = await request(ctx.app).post(`${base}/runs/${id}/finish`).send(body);
+      const response = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).send(body);
       expect(response.status).toBe(400);
       expect(response.body.errors).toEqual([expect.objectContaining({ field: Object.keys(body)[0] })]);
       expect(JSON.stringify(response.body)).not.toContain('<script>');
@@ -2196,11 +2197,24 @@ describe('pipelines API — owner actions (Spec §8.8)', () => {
     it('rejects malformed JSON with a problem body and accepts an empty object', async () => {
       const ctx = await setup();
       const { id } = await pausedAtClosing(ctx);
-      const broken = await request(ctx.app).post(`${base}/runs/${id}/finish`).set('Content-Type', 'application/json').send('{"force":');
+      const broken = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).set('Content-Type', 'application/json').send('{"force":');
       expect(broken.status).toBe(400);
       expect(ctx.runStore.get(id).status).toBe('limit_paused');
-      const ok = await request(ctx.app).post(`${base}/runs/${id}/finish`).send({});
+      const ok = await asOwner(request(ctx.app).post(`${base}/runs/${id}/finish`)).send({});
       expect(ok.status).toBe(200);
+    });
+    it.each([
+      ['no browser provenance', {}],
+      ['no Origin', { 'Sec-Fetch-Site': 'same-origin' }],
+      ['a cross-site origin', { Origin: 'https://elsewhere.test', 'Sec-Fetch-Site': 'cross-site' }],
+    ])('refuses a request with %s and changes nothing', async (_, headers) => {
+      const ctx = await setup();
+      const { id } = await pausedAtClosing(ctx);
+      const response = await request(ctx.app).post(`${base}/runs/${id}/finish`).set(headers);
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject({ status: 403, traceId: expect.any(String) });
+      expect(ctx.engine.finish).not.toHaveBeenCalled();
+      expect(ctx.runStore.get(id).status).toBe('limit_paused');
     });
   });
 
