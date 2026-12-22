@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-22] - Stop the performance badge misreading verification notes
+
+### Executive Summary
+* The "to review" badge flagged a verified run because a test's name contained the word "pending", and kept flagging a run after the owner had deferred its only open check. Names no longer count as claims of missing proof, and a recorded deferral now answers for what the note says about that same check. Failures, checks nobody deferred and any other missing proof are flagged as before.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** the note classifier matched "pending" and "unverified" inside test names, file names and longer words such as "depending". It also read the sentence a tester wrote about a skipped check before the owner deferred it as a separate proof gap.
+  * **Solution:** `shared/workflow-improvements.mjs` ignores those words when they are part of a name or another word. `server/pipelines/evidence-classifier.js` leaves out the paragraphs that name a deferred check, or a file that only deferred checks mention.
+* **🧪 Tests:**
+  * `server/__tests__/performance-quality.test.js` — names and longer words, real claims beside a name, and a deferral that covers its own check but not another gap, an undeferred check, a failure or a shared file.
+
 ## [2026-12-22] - Keep the todo lookup fast for any Progress file
 
 ### Executive Summary

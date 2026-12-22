@@ -28,6 +28,17 @@ export function check(condition, field) {
 // trace (e.g. evidence.py:231) is not a statement about verification.
 const withoutReferences = (note) =>
   note.replace(/(?<!\S)[\w./-]{1,512}\.\w{1,16}:\d+\b/g, (ref) => ' '.repeat(ref.length));
+const blank = (text) => ' '.repeat(text.length);
+// "pending" inside orders.replaced-pending-answer, pending-orders.test.js, PendingAnswer or
+// "depending" is part of a name or another word. Only the word on its own says proof is missing.
+const withoutNames = (note) =>
+  note.replace(/[\w./-]+/g, (token) =>
+    /\w\.[a-z0-9]/.test(token)
+      ? token.replace(/pending|unverified/gi, blank)
+      : token.replace(/\w+/g, (word) =>
+          /^(?:pending|unverified)$/i.test(word) ? word : word.replace(/pending|unverified/gi, blank),
+        ),
+  );
 export function mentionsProofGap(note) {
   return /(?:phone|device|handset).{0,45}(?:still (?:sees nothing|fails|cannot)|does not (?:show|respond))|(?:device|phone|external|manual|acceptance|verification|evidence|proof|end.to.end).{0,70}(?:pending|unverified|not (?:tested|verified)|still required)|(?:not verified|unverified) on/i.test(
     note,
@@ -42,7 +53,7 @@ export function classifyEvidence(step, note) {
   )
     result.push('cleanCommit');
   if (/test|verify|proof|acceptance/i.test(step)) {
-    if (mentionsProofGap(withoutReferences(note))) result.push('proofGap');
+    if (mentionsProofGap(withoutNames(withoutReferences(note)))) result.push('proofGap');
     if (
       /symptom is not gone|(?:found|caught|reproduced) (?:a |the )?(?:regression|failure)|original symptom (?:persists|remains)/i.test(
         note,

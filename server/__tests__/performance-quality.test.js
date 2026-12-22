@@ -19,6 +19,25 @@ it('does not treat a file reference as a claim of pending verification', () => {
   expect(classifyEvidence('Verify', 'External device pending')).toContain('proofGap');
 });
 
+it.each([
+  ['a test name', 'Proof re-run (orders.replaced-pending-answer) | control true'],
+  ['a file name', 'evidence/v3/pending-orders.test.js passed'],
+  ['a longer word', 'Verification ran twice, depending on the platform'],
+  ['a code name', 'Evidence covers replacesPendingAnswer and test_unverified_login'],
+])('does not read %s as a claim of missing proof', (_, line) => {
+  expect(classifyEvidence('Verify', line)).toEqual([]);
+  expect(classifyEvidence('Verify', line + '\nExternal device pending')).toContain('proofGap');
+});
+
+it.each([
+  'Evidence in evidence/orders.txt is pending',
+  'Status: verification-pending',
+  'Verification pending.',
+  'acceptance.mobile was not tested',
+])('still reports missing proof next to a name: %s', (line) => {
+  expect(classifyEvidence('Verify', line)).toContain('proofGap');
+});
+
 it('rechecks stale filename alerts without clearing real, untraceable or independent risks', () => {
   const replay = (content, extra = [], status = 'verified') => {
     const history = { ...journal, events: [{ ...closure, body: { ...closure.body, status } }] };
@@ -110,4 +129,34 @@ it('uses structured outcomes instead of scenario text and keeps contradictory pr
       false,
     ).urgent,
   ).toEqual([]);
+});
+
+it('lets a recorded deferral answer for what the note says about that same check, and nothing else', () => {
+  const proof = (checkId, extra) => 'PROOF ' + JSON.stringify({
+    checkId, risk: 'suite', scenario: 'Import of old orders', assertion: 'Rows match', expectedFailure: 'Rows differ',
+    observed: 'Rows match', outcome: 'pass', procedure: 'npm test', evidence: 'evidence/run.txt', disposition: null,
+    contract: null, baseline: null, repair: null, ...extra,
+  });
+  const skipped = proof('import.old-orders', {
+    outcome: 'skip', observed: 'orders-dump.sql is absent', disposition: 'Needs the dump',
+  });
+  const assess = (content, status = 'deferred', deferrals = ['import.old-orders']) => reconcileUrgency(
+    delivery,
+    { ...journal, events: [{ ...closure, body: { stage: 'completion', status, deferrals } }] },
+    ['proofGap'],
+    { lastWritten: () => ({ summary: 'Done', content }) },
+  );
+  const byFile = 'orders-dump.sql was not found, an external file. Those comparisons remain unverified.';
+  const byId = 'Evidence for import.old-orders is unverified.';
+  expect(assess(byFile + '\n' + skipped)).toEqual([]);
+  expect(assess(byId + '\n' + skipped)).toEqual([]);
+
+  // Another gap, an undeferred check, a failure and a run that was not deferred all stay flagged.
+  expect(assess(byFile + '\nPhone proof pending\n' + skipped)).toContain('proofGap');
+  expect(assess(byFile + '\n' + skipped, 'deferred', ['another.check'])).toContain('proofGap');
+  expect(assess(byFile + '\n' + skipped + '\n' + proof('orders.total', { outcome: 'fail', disposition: 'repair' }))).toContain('proofGap');
+  expect(assess(byFile + '\n' + skipped, 'verified', [])).toContain('proofGap');
+  // A file that another check used as well does not say which check the sentence is about.
+  const shared = proof('orders.total', { observed: 'orders-dump.sql columns match' });
+  expect(assess(byFile + '\n' + skipped + '\n' + shared)).toContain('proofGap');
 });
