@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-22] - Keep the todo lookup fast for any Progress file
+
+### Executive Summary
+* When CodeDeck looks for a todo to continue from, a workflow whose Progress file used the input several times could make one awkward file name hold up the whole backend. The lookup now takes the same short time whatever the setting looks like, and it also finds files it used to miss when the input appears twice.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** `server/pipelines/worktree-suggestions.js` turned the Progress file template into a regular expression with one open group per `{input}`. It backtracked over every placeholder: five of them against one 200-character file name took about 8 seconds. It also rejected a file whose input contained the text between two placeholders.
+  * **Solution:** every placeholder stands for the same text, so its length follows from the lengths of the template and the path. The input is cut out at that length and checked by composing the path again, without a regular expression.
+* **🧪 Tests:**
+  * `server/__tests__/worktree-suggestions.test.js` — a template that is only the placeholder, an input used twice that contains the text between its placeholders, and a template with five placeholders against a long name.
+
 ## [2026-12-19] - Continue a started worktree with a workflow
 
 ### Executive Summary

@@ -18,8 +18,6 @@ const inside = (root, target) => {
   return relative === '' || (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 };
 
-const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /** The folder a Progress file template starts in, relative to the worktree. */
 function templateRoot(template) {
   const prefix = template.slice(0, template.indexOf('{input}'));
@@ -27,8 +25,19 @@ function templateRoot(template) {
   return slash === -1 ? '' : prefix.slice(0, slash);
 }
 
-function templatePattern(template) {
-  return new RegExp(`^${template.split('{input}').map(escape).join('(.+)')}$`);
+/**
+ * The input that turns a template into this path, or null. Every placeholder stands for the same
+ * text, so the lengths alone say how long it is. A regular expression would backtrack over every
+ * placeholder, and a template with many of them would hold up the whole backend.
+ */
+function inputForPath(template, rel) {
+  const pieces = template.split('{input}');
+  const placeholders = pieces.length - 1;
+  const inputLength = (rel.length - (template.length - placeholders * '{input}'.length)) / placeholders;
+  if (!Number.isInteger(inputLength) || inputLength < 1) return null;
+  const start = pieces[0].length;
+  const input = rel.slice(start, start + inputLength);
+  return pieces.join(input) === rel ? input : null;
 }
 
 async function listFiles({ worktreePath, realWorktree, rootRel, fs }) {
@@ -150,11 +159,9 @@ export async function findWorktreeProgressSuggestions({ worktreePath, workflows,
     if (typeof workflow.id !== 'string' || workflow.id === '' || typeof workflow.name !== 'string') continue;
     const template = workflow.progressFile;
     if (typeof template !== 'string' || !template.includes('{input}') || !isProgressFileTemplate(template)) continue;
-    const pattern = templatePattern(template);
     for (const file of await filesFrom(templateRoot(template))) {
-      const match = pattern.exec(file.rel);
-      if (!match) continue;
-      const input = match[1];
+      const input = inputForPath(template, file.rel);
+      if (input === null) continue;
       if (validateRunInputField(input, { mode: 'path' }) !== null) continue;
       const progressFile = composePrompt(template, input);
       if (progressFile !== file.rel || !isProgressFilePath(progressFile, 512)) continue;

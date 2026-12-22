@@ -147,6 +147,32 @@ describe('worktree progress suggestions', () => {
     })).toEqual([]);
   });
 
+  it('takes the whole path as the input of a template that is only the placeholder', async () => {
+    const root = await worktree({ 'plan.md': PHASED });
+    const suggestions = await findWorktreeProgressSuggestions({ worktreePath: root, workflows: [workflow('Any file', '{input}')] });
+    expect(suggestions.map(entry => entry.input)).toEqual(['plan.md']);
+  });
+
+  it('finds an input used twice even when it contains the text between the placeholders', async () => {
+    const root = await worktree({ 'docs/a-b-a-b.md': PHASED, 'docs/a-b-a-c.md': PHASED });
+    const suggestions = await findWorktreeProgressSuggestions({
+      worktreePath: root,
+      workflows: [workflow('Twice', 'docs/{input}-{input}.md')],
+    });
+    expect(suggestions.map(entry => [entry.input, entry.progressFile])).toEqual([['a-b', 'docs/a-b-a-b.md']]);
+  });
+
+  it('does not slow down with the number of placeholders in a template', async () => {
+    const root = await worktree({ [`${'a'.repeat(200)}.txt`]: PHASED });
+    const startedAt = performance.now();
+    const suggestions = await findWorktreeProgressSuggestions({
+      worktreePath: root,
+      workflows: [workflow('Many', `${Array(5).fill('{input}').join('a')}.md`)],
+    });
+    expect(suggestions).toEqual([]);
+    expect(performance.now() - startedAt).toBeLessThan(1000);
+  }, 30_000);
+
   it('rejects an invalid path or workflow list', async () => {
     await expect(findWorktreeProgressSuggestions({ worktreePath: 'relative', workflows: [] })).rejects.toThrow('absolute path');
     const root = await worktree({});
