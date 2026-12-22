@@ -128,6 +128,19 @@ describe('candidate-manifest', () => {
     expect(entry.untrackedFiles.map(f => f.path)).toContain('wip.js');
   });
 
+  it('names the commit that holds changes moved from Main, and none for other work', async () => {
+    const repo = await initRepo('manifest-moved-');
+    const build = () => buildCandidateManifest({ repositories: [{ repository: 'app', worktreePath: repo.dir, baseCommit: repo.baseCommit }] });
+    expect((await build()).repositories[0].movedCommit).toBeNull();
+    await fs.writeFile(path.join(repo.dir, 'app.js'), 'export const v = 2;\n');
+    await git(repo.dir, 'commit', '-am', 'Uncommitted changes moved from Main');
+    const moved = await git(repo.dir, 'rev-parse', 'HEAD');
+    await fs.writeFile(path.join(repo.dir, 'app.js'), 'export const v = 3;\n');
+    const manifest = await build();
+    expect(manifest.complete).toBe(true);
+    expect(manifest.repositories[0]).toMatchObject({ movedCommit: moved, baseCommit: repo.baseCommit });
+  });
+
   it('evaluates evidence applicability and invalidates stale checks on edited source, test, rebase, or missing inputs', () => {
     const baseManifest = {
       complete: true,

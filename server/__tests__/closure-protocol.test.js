@@ -135,7 +135,7 @@ it('validates every recorded ancestry field and preserves historical v1', async 
   }
 });
 
-function awaitingOwner(note) {
+function awaitingOwner(note, fields = {}) {
   const db = new Database(':memory:');
   db.exec('CREATE TABLE pipeline_runs(id TEXT PRIMARY KEY)');
   const store = createQualityStore(db);
@@ -148,9 +148,9 @@ function awaitingOwner(note) {
     repositories: [{ repository: 'app', baseCommit: '1'.repeat(40), headCommit: '2'.repeat(40), complete: true, inheritedUncommitted: false, committedFiles: [] }] };
   const proof = { checkId: 'D', outcome: 'skip', risk: 'boundary', scenario: 'field trial', assertion: 'device answers',
     expectedFailure: 'no answer', observed: 'not run', procedure: 'none', evidence: 'report.json',
-    disposition: 'Needs a device', contract: null, baseline: null, repair: null };
+    disposition: 'Needs a device', contract: null, baseline: null, repair: null, ...fields };
   store.appendEvent({ runId: id, snapshotId: snapshot.id, actor: 'agent:Tester', kind: 'check', dedupeKey: 'claim',
-    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: 'skip', proof,
+    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: proof.outcome, proof,
       snapshotDigest: snapshot.digest, candidateDigest: manifest.manifestDigest } });
   const inspect = () => inspectClosure({ run, store, noteStore: { lastContent: () => note(proof) },
     buildManifest: () => manifest, readPlan: () => ({ status: 'absent' }), stage: 'completion' });
@@ -164,6 +164,18 @@ it('names the checks only the owner can settle without storing them in the closu
   expect(stored.kind).toBe('closure');
   expect(Object.keys(stored.body).sort()).toEqual(
     ['attempt', 'candidateDigest', 'deferrals', 'reasons', 'route', 'stage', 'status', 'stepIndex', 'version'].sort());
+});
+it('puts a suite that also fails on the base to the owner, and one without that proof to the tester', async () => {
+  const failure = '2 tests fail: export.retry, export.timeout';
+  const known = { outcome: 'baseline', risk: 'suite', procedure: 'npm test', observed: failure,
+    disposition: 'Both fail the same way on the base',
+    baseline: { base: '1'.repeat(40), checkId: 'D', environment: 'local', failure } };
+  const note = (command) => (proof) => 'PROOF ' + JSON.stringify(proof) + '\nSUITE app | ' + command + ' | exit 1';
+  expect(await awaitingOwner(note('npm test'), known).inspect())
+    .toMatchObject({ status: 'blocked', route: 'test', ownerPending: [{ id: 'D', outcome: 'baseline' }] });
+  const other = await awaitingOwner(note('npm run e2e'), known).inspect();
+  expect(other.ownerPending).toBeNull();
+  expect(other.reasons.join(' ')).toContain('failing suite');
 });
 it('names no owner checks while the verification note itself is in doubt', async () => {
   const { inspect } = awaitingOwner(() => null);

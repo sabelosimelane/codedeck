@@ -24,6 +24,38 @@ const rules = [
   ['stale', /stale|cache|outdated|revision|invalidation/i],
 ];
 
+const MOVED_PREFIX = 'Moved from Main: ';
+
+// validateTestChanges refuses such a change and stops the run, so a step prompt cannot allow it.
+const productEditRule = 'Make no product source change in this step, however small: CodeDeck stops the run when it finds one. '
+  + 'This overrides any instruction to fix a defect yourself. Record the defect as a failing PROOF and write the exact change in its REPAIR line, so that Develop can apply it directly.';
+
+/**
+ * How to report a defect that was already in the changes moved from Main into the task. The run did
+ * not build that code, so the owner decides about it: a baseline PROOF pauses for the owner, where a
+ * failing PROOF, a FINDING or a REPAIR would start another round of Develop.
+ */
+function movedChangesRule(repositories) {
+  const moved = repositories.filter(repo => repo.movedCommit);
+  if (!moved.length) return null;
+  return [
+    'Changes moved from Main: ' + moved.map(repo => `${repo.repository} commit ${repo.movedCommit} (see them with git diff ${repo.baseCommit} ${repo.movedCommit})`).join(', ')
+      + '. The owner had this work in Main before the task began, so this run did not build it.',
+    'Before you record a defect in code that commit changed, run the same probe on an export of that commit (git archive) under the run evidence folder.',
+    'If it fails there in the same way and is critical or high, record it with outcome baseline, that commit as baseline.base, its receipt as evidence, and a disposition that starts with "' + MOVED_PREFIX + '" and says in plain words what goes wrong and the smallest fix. Write no FINDING, REPAIR or IMPACT line for it. This overrides the FINDING and failing PROOF instructions: CodeDeck asks the owner to decide. List a lesser one under Follow-ups in your note.',
+    'If it does not fail there, this run caused it: record it as a failing PROOF as usual.',
+  ].join('\n');
+}
+
+// A suite that was red before the change cannot be repaired by another round of Develop. Recorded as
+// a baseline PROOF it pauses for the owner; recorded as failed it could never be deferred.
+const knownSuiteRule = [
+  'A full suite whose failing tests all fail in the same way without this change also fails on the recorded base. Do not send that back to Develop, and do not record the suite as fail: a failed check cannot be deferred. This overrides any instruction to report CONTINUE for a failing suite.',
+  'To show it, run the same suite command on an export of the base (git archive) under the run evidence folder. A receipt of an earlier round for the same base, command and failing tests may be cited again. Then write one PROOF for the suite, under its required check ID if it has one, with risk suite, outcome baseline, procedure exactly the command of its SUITE line, observed naming every failing test, and that run as its receipt.',
+  'Keep the real exit code in the SUITE line and write no FINDING, REPAIR or IMPACT line for the suite. With nothing else open, signal COMPLETE with the passing VERDICT line: CodeDeck pauses and asks the owner to decide.',
+  'While something else still needs repair, record the suite as skip with the reason. A failing test that passes on the base is caused by this change: record it as a failing PROOF as usual.',
+].join('\n');
+
 function files(repo) {
   return new Map([...repo.committedFiles, ...repo.stagedFiles, ...repo.unstagedFiles, ...repo.untrackedFiles]
     .map(file => [file.path, file.digest]));
@@ -75,8 +107,12 @@ export function baselineProblem(proof, repositories, receipt) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt))
     return prefix + 'expected a JSON object';
   const problems = [];
-  if (!repositories.some(repo => repo.baseCommit === proof.baseline.base)) {
-    const bases = repositories.map(repo => repo.baseCommit)
+  const movedCommits = repositories.map(repo => repo.movedCommit).filter(Boolean);
+  if (movedCommits.includes(proof.baseline.base)) {
+    // The owner decides from this text, so it must say that the run did not build the code.
+    if (!proof.disposition?.startsWith(MOVED_PREFIX)) problems.push('PROOF.disposition must start with "' + MOVED_PREFIX + '"');
+  } else if (!repositories.some(repo => repo.baseCommit === proof.baseline.base)) {
+    const bases = [...repositories.map(repo => repo.baseCommit), ...movedCommits]
       .filter(base => typeof base === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base));
     problems.push('PROOF.baseline.base must match a recorded repository baseCommit' +
       (bases.length ? ' (' + bases.join(', ') + ')' : ' (none recorded)'));
@@ -110,6 +146,7 @@ function testBrief(header, risks, snapshot, plan) {
     scope === 'phase' ? 'Target this phase and affected interactions.' :
       'Reconcile the whole change. On feature closure run suites sequentially across changed repositories. Keep targeted workflows scoped. Respect project worker limits.',
     'Preserve stable check IDs. For each failed behaviour use CONTINUE and a matching REPAIR line. Change only unlocked tests. Record skipped and flaky outcomes with reasons.',
+    productEditRule,
     'For a baseline failure cite a JSON evidence file with base, checkId, procedure, failure, environment and candidateEnvironment. Use the recorded repository baseCommit. The receipt must match the PROOF exactly, including procedure, failure (observed) and both environments.',
     'Use existing test or evidence files. Record evidence outside product files. Include this exact line in your step note:',
     header,
@@ -237,6 +274,24 @@ function isDryRun(pass, options) {
   return options.dryRun;
 }
 
+/**
+ * Whether a failing suite is shown to fail the same way without the change: the note proves this very
+ * command, as a suite, on a base of the repository the SUITE line names. The receipt behind the proof
+ * is checked when the note is accepted (`baselineProblem`). It never makes the suite pass: closure
+ * still waits for the owner to defer the check.
+ */
+export function isKnownSuiteFailure(suite, proofs, repositories) {
+  for (const field of ['repository', 'command'])
+    if (typeof suite?.[field] !== 'string' || !suite[field].trim()) throw new TypeError('suite.' + field + ' must be text');
+  if (!Number.isSafeInteger(suite.exitCode)) throw new TypeError('suite.exitCode must be an integer');
+  if (!Array.isArray(proofs)) throw new TypeError('proofs must be an array');
+  if (!Array.isArray(repositories)) throw new TypeError('repositories must be an array');
+  const bases = repositories.filter(repo => repo.repository === suite.repository)
+    .flatMap(repo => [repo.baseCommit, repo.movedCommit]).filter(Boolean);
+  return suite.exitCode !== 0 && proofs.some(proof => proof.risk === 'suite' && proof.outcome === 'baseline'
+    && proof.procedure === suite.command && bases.includes(proof.baseline.base));
+}
+
 // The draft and the final journalled note must satisfy the same close rules.
 export function closingNoteProblem(content, attempt, step, manifest) {
   const verdicts = content.split(/\r?\n/).map(line => line.trim()).filter(line => /^VERDICT\b/.test(line));
@@ -246,7 +301,9 @@ export function closingNoteProblem(content, attempt, step, manifest) {
     const repairs = repairFindings(content,attempt);
     if (repairs.length) return 'Resolve outstanding repairs: ' + repairs.map(line=>line.split(' | ')[0]).join(', ');
     const suites = parseSuiteLines(content);
-    if (suites.some(suite => suite.exitCode !== 0)) return 'Resolve the failing suite in the verification note.';
+    const {proofs} = inspectTestProofs(content);
+    if (suites.some(suite => suite.exitCode !== 0 && !isKnownSuiteFailure(suite, proofs, manifest.repositories)))
+      return 'Resolve the failing suite in the verification note. If it fails the same way on the recorded base, prove it with a PROOF of risk suite and outcome baseline whose procedure is exactly the command of the SUITE line';
     if (step.suiteCapability) {
       for (const repo of manifest.repositories) {
         const changed = repo.inheritedUncommitted || repo.headCommit !== repo.baseCommit;
@@ -309,6 +366,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   const actor = 'agent:' + step.name.replace(/[^A-Za-z0-9 _-]/g,'').trim().slice(0,32);
   const initialFile = initialReviewPath(run.definition, stepIndex);
   const marker = 'Independent Test '+attempt+' '+before.manifestDigest;
+  const movedRule = movedChangesRule(before.repositories);
   const firstBrief = [
     marker,
     'Leave the tracked todo file unchanged throughout Test when task status is unchanged. Put session notes only in the run notes. Even a summary added to the todo invalidates the candidate. Defer any required task changes until reconciliation.',
@@ -319,6 +377,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
     'Use stable scenario IDs without run or round numbers. Give genuinely different checks distinct IDs. Keep the original risk category when retesting.',
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
+    ...(movedRule ? [movedRule] : []),
     ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
     retryInstructions,
     supportInstructions,
@@ -370,10 +429,13 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     return [
       'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and affected checks against this candidate.',
       'Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines.',
+      productEditRule,
+      ...(movedRule ? [movedRule] : []),
       ...(timing ? [timing.workflowGuidance(run)] : []),
       intermediate
         ? 'Intermediate phase. Run only affected checks and mandatory phase gates. Defer the full regression suite.'
         : 'Final acceptance. Reproduce outstanding failures first, then check affected behaviour. If these pass, run each required full suite once on the final candidate.',
+      ...(intermediate ? [] : [knownSuiteRule]),
       'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
       ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
       'Write a separate PROOF for each required ID exactly as listed, without the risk annotation. Grouped prose, ranges and renamed IDs do not count. Reuse matching current evidence and run only missing probes.',

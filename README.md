@@ -320,7 +320,10 @@ first commit, "Uncommitted changes moved from Main", and leaves Main clean; the 
 Nothing is pulled first, because the task must start from the commit the changes were made on, and
 nothing is pushed: the work, the specification and the todo leave with the task's own branch, by a
 merge or a pull request. Main is cleared only once the task holds the changes, and not at all if a
-file in Main changed in the meantime. **Keep them in Main** starts nothing. In a project with
+file in Main changed in the meantime. The run did not build that work, so when its Verify step finds
+a critical or high defect that the moved commit already has, it does not send it back to Develop: the
+run pauses and asks you, and the check's text starts with "Moved from Main:". Fix it, or defer it with
+a reason. **Keep them in Main** starts nothing. In a project with
 several repositories this is offered for the repository the run starts in. A new task cut from a
 base branch that Main is not at cannot take Main's changes, and the start says so.
 

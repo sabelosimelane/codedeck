@@ -227,11 +227,17 @@ describe('Phase 4 through the engine', () => {
     observed:'One record',outcome:'pass',procedure:'Run save test',evidence:'app.js',disposition:null,contract:null,baseline:null,repair:null};
   async function launch(combined = false, params = {}) {
     writeFileSync(path.join(dir,'.git/info/exclude'), '.codedeck/\n');
-    if (params.suite) writeFileSync(path.join(dir,'app.js'),'changed');
+    if (params.suite || params.closing) writeFileSync(path.join(dir,'app.js'),'changed');
     const ctx = setup({
       ...(params.renamed ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
       ...(params.channel ? {resolveHostTools:()=>({fs,execFile})} : {}),
       ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
+      ...(params.closing ? {
+        readProgress:r=>createRunProgressReader().read({worktreePath:dir,progressFile:r.definition.progressFile}),
+        fingerprintSources:async()=>createHash('sha256').update(await fs.readFile(path.join(dir,'app.js'))).digest('hex'),
+        listRunPlaces:async r=>({current:'app',readOnly:[],worktrees:[
+          {repository:'app',path:dir,repositoryPath:dir,branch:'main',baseCommit:r.baseCommit}]}),
+      } : {}),
     });
     const run = createRun(ctx.runStore, {testing:true,combined,...params});
     ctx.engine.start(run.id);
@@ -1149,6 +1155,56 @@ describe('Phase 4 through the engine', () => {
       expect(ctx.runStore.get(run.id)).toMatchObject({stopReason:'no_progress',error:null});
       expect(ctx.runStore.get(run.id).steps[1]).toMatchObject({ownerChecks:['AC-2'],attempt:2});
       expect(audits(ctx,run,'loop_back')).toBe(0);
+    },15000);
+  });
+  describe('a full suite that already failed before the change',()=>{
+    const failure='2 tests fail: export.retry, export.timeout';
+    const requirements=[{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Full suite with npm test'}];
+    const loops=(ctx,run)=>ctx.db.prepare("SELECT COUNT(*) AS n FROM pipeline_run_audit WHERE runId=? AND kind='loop_back'").get(run.id).n;
+    async function verified(combined=false){
+      const launched=await launch(combined,{delivery:true,closing:true,progressFile:'docs/todo.md',requirements});
+      const {run,first,confirm}=launched;
+      const evidence=NOTES+'/evidence/suite.json';
+      const suite={...proof,checkId:'AC-2',risk:'suite',scenario:'Run the full suite',assertion:'Every test passes',expectedFailure:'A test fails',
+        observed:failure,outcome:'baseline',procedure:'npm test',evidence,disposition:'Both tests fail the same way on the base',
+        baseline:{base:run.baseCommit,checkId:'AC-2',environment:'local',failure}};
+      mkdirSync(path.join(dir,NOTES,'evidence'),{recursive:true});
+      writeFileSync(path.join(dir,evidence),JSON.stringify({base:run.baseCommit,checkId:'AC-2',procedure:'npm test',failure,
+        environment:'local',candidateEnvironment:'local'}));
+      first();
+      const reconciliation=await confirm('COMPLETE');
+      expect(reconciliation).toMatchObject({ok:false,correction:expect.stringContaining('also fails on the recorded base')});
+      return {...launched,suite};
+    }
+    const lines='VERDICT 1 PASS\nSUITE app | npm test | exit 1\n';
+    it.each([['COMPLETE',false],['CONTINUE',false],['COMPLETE',true],['CONTINUE',true]])(
+      'pauses for the owner after %s instead of another round of Develop, combined review %s',async(signal,combined)=>{
+      const {ctx,run,write,confirm,suite}=await verified(combined);
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines+(combined?'RECONCILED 1\nNO FINDINGS\n'+coverage:''));
+      expect(await confirm(signal)).toMatchObject({ok:true});
+      ctx.started().notify(signal==='COMPLETE'?{status:'complete',iteration:1}:{status:'stopped',limitReached:true,iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      expect(ctx.runStore.get(run.id)).toMatchObject({stopReason:'no_progress',currentStepIndex:1,error:null});
+      expect(ctx.runStore.get(run.id).steps[1].ownerChecks).toEqual(['AC-2']);
+      expect(loops(ctx,run)).toBe(0);
+    },15000);
+    it('completes on Resume once the owner deferred it, recorded as deferred and not as verified',async()=>{
+      const {ctx,run,request,write,confirm,suite}=await verified();
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'),{timeout:3000});
+      expect(recordOwnerDeferral({qualityStore:ctx.runStore.quality,runId:run.id,checkId:'AC-2',reason:'Known before this change'}).data)
+        .toMatchObject({checkId:'AC-2',action:'defer'});
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(ctx.started().request).toBe(request);
+      expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body).toMatchObject({status:'deferred',deferrals:['AC-2']});
+    },15000);
+    it('refuses to close on the failing suite without that proof, and names the form to use',async()=>{
+      const {write,confirm,suite}=await verified();
+      write(proof,'PROOF '+JSON.stringify({...suite,outcome:'skip',baseline:null})+'\n'+lines);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/failing suite.*outcome baseline/)});
     },15000);
   });
   it.each([false,true])('A08 restores Test confirmation after restart, changed inputs %s',async changed=>{

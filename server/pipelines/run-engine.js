@@ -31,7 +31,8 @@ import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming,
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 import { stepCapturesPlan, captureGeneratedPlan } from './quality-service.js';
 import { openHandoffChannel } from './handoff-channel.js';
-import { prepareTest } from './test-protocol.js';
+import { isKnownSuiteFailure, prepareTest } from './test-protocol.js';
+import { inspectTestProofs } from './test-proof.js';
 import { createReviewProtocol, createLocalManifest, createLocalReviewCandidate } from './review-protocol.js';
 import { readRunPlanBreakdown } from './run-progress.js';
 
@@ -1416,6 +1417,12 @@ export function createRunEngine({
       suites = parseSuiteLines(note.content ?? '');
     } catch (error) {
       return { ok: false, kind: 'form', missing: error.message };
+    }
+    // Only a delivery run has the owner pause that settles a suite already failing on its base.
+    if (isDelivery(run) && suites.some(suite => suite.exitCode !== 0)) {
+      const { repositories } = await verificationInputs(run).buildManifest(run);
+      const { proofs } = inspectTestProofs(note.content);
+      suites = suites.map(suite => ({ ...suite, knownFailure: isKnownSuiteFailure(suite, proofs, repositories) }));
     }
     return inspectClosingEvidence({ note, attempt: note.attempt, progress: read, suites, repos: repos ?? await changedRepositories(run) });
   }

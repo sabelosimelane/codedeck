@@ -76,6 +76,20 @@ export async function snapshotMainChanges({ repoPath, execFile } = {}) {
   return snapshot;
 }
 
+/**
+ * The commit that holds the changes moved from Main into this task, or null when none were moved.
+ * They are always the first commit on the task's base; the same subject on a later commit is work
+ * of the task. Read from Git, so a run started before a restart is answered the same way.
+ */
+export async function findMovedCommit({ worktreePath, baseCommit, execFile } = {}) {
+  requirePath(worktreePath, 'worktreePath');
+  if (typeof baseCommit !== 'string' || !COMMIT_ID.test(baseCommit)) throw new TypeError('baseCommit must be a commit id');
+  requireExecFile(execFile);
+  const log = await git(execFile, worktreePath, ['--no-optional-locks', 'log', '--first-parent', '--format=%H%x09%P%x09%s', `${baseCommit}..HEAD`]);
+  const [commit, parents, subject] = (log.trim().split('\n').at(-1) ?? '').split('\t');
+  return parents === baseCommit && subject === MOVED_CHANGES_MESSAGE ? commit : null;
+}
+
 /** Fast-forwards the task's branch, which must be at the snapshot's parent with nothing uncommitted, to the snapshot. */
 export async function applyMainChanges({ worktreePath, snapshot, execFile } = {}) {
   requirePath(worktreePath, 'worktreePath');

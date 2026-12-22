@@ -299,6 +299,12 @@ describe('inspectClosingEvidence', () => {
     expect(close({ suites: [] })).toMatchObject({ ok: false, kind: 'form', missing: expect.stringMatching(/missing.*suite.*backend/) });
     expect(close({ suites: [{ ...suites[0], exitCode: 1 }] })).toMatchObject({ ok: false, kind: 'substance', missing: expect.stringMatching(/failed suite.*backend.*exit 1/) });
   });
+  it('closes over a failing suite only when it is known to fail on its base', () => {
+    const failing = { ...suites[0], exitCode: 1 };
+    expect(close({ suites: [{ ...failing, knownFailure: true }] })).toEqual({ ok: true });
+    expect(close({ suites: [{ ...failing, knownFailure: false }] })).toMatchObject({ ok: false, kind: 'substance' });
+    expect(() => close({ suites: [{ ...failing, knownFailure: 'yes' }] })).toThrow(/knownFailure/);
+  });
   it('requires a suite for every changed repository, named as CodeDeck names it', () => {
     const both = [...repos, { repository: 'mobile' }];
     expect(close({ repos: both }).missing).toMatch(/missing a final suite for mobile/);

@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { prepareTest } from '../pipelines/test-protocol.js';
+import { decideClosure, ownerOnlyBlockers } from '../pipelines/closure-decision.js';
 
 const dir = '.codedeck/runs/aaaaaaaa';
 const coverage = ['NO TRACE state | pure conversion','NO TRACE handoff | no transfer',
@@ -12,11 +13,11 @@ const proof = {checkId:'one',risk:'recovery',scenario:'Recovery probe',assertion
 const line = (fields = {}) => 'PROOF '+JSON.stringify({...proof,...fields});
 const dry = {dryRun:true};
 
-async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTests=[],plan={status:'absent',required:false,phases:[]}}={}) {
+async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTests=[],movedCommit=null,plan={status:'absent',required:false,phases:[]}}={}) {
   const step = {kind:'node',name:'Verify',agent:{name:'tester'},testCapability:'test-v1',readOnly};
   const run = {id:'example',host:'local',worktreePath:'/fixture',input:'x'.repeat(8000),
     definition:{steps:[step],notesDir:dir,progressFile,closureCapability:delivery?'delivery-v1':null}};
-  const repository = {worktreePath:run.worktreePath,acceptanceDigest:'a'.repeat(64),repository:'fixture',baseCommit:'b'.repeat(40),headCommit:'a'.repeat(40),
+  const repository = {worktreePath:run.worktreePath,acceptanceDigest:'a'.repeat(64),repository:'fixture',baseCommit:'b'.repeat(40),headCommit:'a'.repeat(40),movedCommit,
     committedFiles:[],stagedFiles:[],unstagedFiles:[],untrackedFiles:[]};
   const manifest = {complete:true,progressRetryDigest:'8'.repeat(64),manifestDigest:'f'.repeat(64),repositories:[repository]};
   const snapshot = {id:'snapshot',digest:'d'.repeat(64),body:{lockedTests,requirements:[{id:'required',excerpt:'Convert a value'}]}};
@@ -38,7 +39,7 @@ async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTest
   function final(lines=[line()]) { files.set(dir+'/00-verify.md',[test.header,'RECONCILED 1',...lines].join('\n')); }
   initial();
   final();
-  return {test,initial,final,events,store,files,buildManifest,manifest,repository};
+  return {test,initial,final,events,store,files,buildManifest,manifest,repository,snapshot};
 }
 
 it('replays a skipped local retry and five absent proofs in a single correction even with a long brief',async()=>{
@@ -287,4 +288,67 @@ it.each([0,1,2])('lists unresolved findings and failed checks with %i open phase
   expect(correction).toContain(dst+' [combination]');
   expect(correction.includes('old-green')).toBe(open===0);
   expect(correction.includes('Tasks of the plan are still unticked')).toBe(open>0);
+});
+
+const movedCommit = 'c'.repeat(40);
+const movedDefect = {checkId:'badge.order',risk:'duplicates',scenario:'Print two badges at once',assertion:'Badges print in queue order',
+  expectedFailure:'Badges swapped',observed:'Second badge printed first',outcome:'baseline',procedure:'Run the badge probe',
+  evidence:dir+'/evidence/moved.json',disposition:'Moved from Main: two badges can print out of order',
+  baseline:{base:movedCommit,checkId:'badge.order',environment:'local',failure:'Second badge printed first'}};
+const movedReceipt = JSON.stringify({base:movedCommit,checkId:'badge.order',procedure:'Run the badge probe',
+  failure:'Second badge printed first',environment:'local',candidateEnvironment:'local'});
+
+it('tells Verify to report a defect of code moved from Main to the owner, in both parts of the review',async()=>{
+  const {test} = await fixture({movedCommit});
+  const {correction} = await test.capture(1);
+  for (const brief of [test.firstBrief,correction]) {
+    expect(brief).toContain(movedCommit);
+    expect(brief).toContain('"Moved from Main: "');
+    expect(brief).toMatch(/no FINDING, REPAIR or IMPACT line/);
+  }
+  const plain = await fixture();
+  expect(plain.test.firstBrief).not.toContain('moved from Main');
+  expect((await plain.test.capture(1)).correction).not.toContain('moved from Main');
+});
+
+it('leaves a defect of moved code to the owner instead of sending it back for repair',async()=>{
+  const {test,initial,final,events,files,manifest,snapshot} = await fixture({movedCommit});
+  files.set(movedDefect.evidence,movedReceipt);
+  initial([...coverage,line(),line(movedDefect)]);
+  expect(await test.capture(1)).toMatchObject({recorded:true});
+  final([line(),line({checkId:'required'}),line(movedDefect)]);
+  expect(await test.confirm(1,'COMPLETE')).toBeNull();
+  const judged = {snapshot,events,candidateDigest:manifest.manifestDigest,testIndex:0,reviewIndex:null,tasksComplete:true};
+  expect(decideClosure(judged)).toMatchObject({status:'blocked',route:'test'});
+  expect(ownerOnlyBlockers(judged)).toEqual([{id:'badge.order',outcome:'baseline'}]);
+});
+
+it('refuses a moved-code claim that its receipt does not show on the moved commit',async()=>{
+  const {test,initial,events,files} = await fixture({movedCommit});
+  files.set(movedDefect.evidence,movedReceipt.replace(movedCommit,'b'.repeat(40)));
+  initial([...coverage,line(),line(movedDefect)]);
+  expect(await test.capture(1)).toMatchObject({action:'correct',report:expect.stringContaining('receipt.base must match')});
+  expect(events).toEqual([]);
+});
+
+it('says that a product fix is never made by this step, whatever the step prompt allows',async()=>{
+  for (const delivery of [true,false]) {
+    const {test} = await fixture({delivery});
+    expect(test.brief).toContain('This overrides any instruction to fix a defect yourself');
+    expect(test.brief).toContain('exact change in its REPAIR line');
+  }
+  const {test} = await fixture();
+  expect((await test.capture(1)).correction).toContain('This overrides any instruction to fix a defect yourself');
+});
+
+it('tells Verify how to report a suite that also fails on the base, only when full suites run',async()=>{
+  const {test} = await fixture();
+  expect(test.firstBrief).not.toContain('also fails on the recorded base');
+  const {correction} = await test.capture(1);
+  expect(correction).toContain('also fails on the recorded base');
+  expect(correction).toContain('procedure exactly the command of its SUITE line');
+  expect(correction).toMatch(/no FINDING, REPAIR or IMPACT line/);
+  const phases = [{number:1,title:'Store',done:1,total:1},{number:2,title:'Show',done:0,total:2}];
+  const partial = await fixture({plan:{status:'phased',required:true,phases}});
+  expect((await partial.test.capture(1)).correction).not.toContain('also fails on the recorded base');
 });

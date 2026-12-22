@@ -3,7 +3,7 @@ import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { applyMainChanges, clearMainChanges, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
+import { applyMainChanges, clearMainChanges, findMovedCommit, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
 import { createHostExecFile } from '../host-exec.js';
 
 function hasGit() {
@@ -86,6 +86,45 @@ describeLive('moving Main\'s uncommitted changes into a task', () => {
     } finally {
       rmSync(repos.base, { recursive: true, force: true });
     }
+  });
+
+  it('finds the commit that holds the moved changes, also under later commits of the task', async () => {
+    const repos = setup();
+    try {
+      await expect(findMovedCommit({ worktreePath: repos.task, baseCommit: repos.head, execFile })).resolves.toBeNull();
+      makeChanges(repos.main);
+      const snapshot = await snapshotMainChanges({ repoPath: repos.main, execFile });
+      await applyMainChanges({ worktreePath: repos.task, snapshot, execFile });
+      await expect(findMovedCommit({ worktreePath: repos.task, baseCommit: repos.head, execFile })).resolves.toBe(snapshot.commit);
+      write(repos.task, 'src/feature.js', 'export {};\n');
+      git(repos.task, ['add', '.']);
+      git(repos.task, ['commit', '-m', 'feature']);
+      await expect(findMovedCommit({ worktreePath: repos.task, baseCommit: repos.head, execFile })).resolves.toBe(snapshot.commit);
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('does not take the task\'s own commits for moved changes', async () => {
+    const repos = setup();
+    try {
+      write(repos.task, 'src/feature.js', 'export {};\n');
+      git(repos.task, ['add', '.']);
+      git(repos.task, ['commit', '-m', 'feature']);
+      await expect(findMovedCommit({ worktreePath: repos.task, baseCommit: repos.head, execFile })).resolves.toBeNull();
+      // The same subject on a later commit is work of the task: only a commit made directly on the base was moved.
+      git(repos.task, ['commit', '--allow-empty', '-m', 'Uncommitted changes moved from Main']);
+      await expect(findMovedCommit({ worktreePath: repos.task, baseCommit: repos.head, execFile })).resolves.toBeNull();
+    } finally {
+      rmSync(repos.base, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to look for moved changes without a worktree, a base commit or Git', async () => {
+    const baseCommit = 'b'.repeat(40);
+    await expect(findMovedCommit({ worktreePath: 'task', baseCommit, execFile })).rejects.toThrow('worktreePath must be an absolute path');
+    await expect(findMovedCommit({ worktreePath: '/task', baseCommit: 'main', execFile })).rejects.toThrow('baseCommit must be a commit id');
+    await expect(findMovedCommit({ worktreePath: '/task', baseCommit })).rejects.toThrow('execFile is required');
   });
 
   it('brings the task to that commit, then leaves Main clean with its ignored files kept', async () => {
