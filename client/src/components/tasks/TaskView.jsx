@@ -18,7 +18,10 @@ import RunQualityPanel from './RunQualityPanel.jsx';
 import '../pipelines/pipeline-runs.css';
 import './task-view.css';
 import { formatPhasePosition } from '../../utils/phaseLabel';
+import { phaseState } from '../../utils/phaseTrack';
+import PhaseTrack from '../PhaseTrack';
 
+const PHASE_STATUS = { done: 'Done', active: 'In progress', pending: 'Not started' };
 const STATE_ICON = { done: Check, current: CircleDot, failed: TriangleAlert, stopped: Square, pending: Circle };
 
 function progressLine(progress) {
@@ -43,8 +46,7 @@ function PhaseProgress({ progress, line }) {
       {content}<ChevronDown size={12} aria-hidden="true" />
     </button>
     {open && <ul className="task-phase-list" aria-label="Phases">{progress.phases.map(phase => {
-      const status = phase.tasksTotal > 0 && phase.tasksDone === phase.tasksTotal ? 'Done'
-        : phase.tasksDone > 0 || (progress.status === 'in_progress' && phase.position === progress.phase.position) ? 'In progress' : 'Not started';
+      const status = PHASE_STATUS[phaseState(phase, progress.status === 'in_progress' && phase.position === progress.phase.position)];
       const Icon = status === 'Done' ? CheckCircle2 : status === 'In progress' ? CircleDot : Circle;
       return <li key={phase.position} className="task-phase-row">
         <span className="task-phase-name">{`Phase ${phase.number}${phase.title ? `: ${phase.title}` : ''}`}</span>
@@ -321,6 +323,7 @@ export default function TaskView({
           </div>
         </div>
         <PhaseProgress key={run.id} progress={run.progress} line={progress} />
+        <PhaseTrack progress={run.progress} tone={status.tone} />
         <RunPerformance key={run.id} run={run} />
         <RunQualityPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} />
         {pause && run.actions?.continue && (

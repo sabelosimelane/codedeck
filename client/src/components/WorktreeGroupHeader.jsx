@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { describeWorktreeGroup } from '../utils/worktreeGroups';
 import { describeRunStatus } from '../utils/pipelineRunStatus';
 import { formatPhasePosition } from '../utils/phaseLabel';
+import PhaseTrack from './PhaseTrack';
 
 export default function WorktreeGroupHeader({ group, selected, onClick }) {
   const run = group.run;
@@ -31,6 +32,7 @@ export default function WorktreeGroupHeader({ group, selected, onClick }) {
         )}
       </span>
       {detail && <span className="worktree-group-header-detail">{detail}</span>}
+      {status && <PhaseTrack progress={run.progress} tone={status.tone} />}
     </button>
   );
 }

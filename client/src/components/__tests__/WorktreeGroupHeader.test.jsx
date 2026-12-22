@@ -37,6 +37,15 @@ describe('WorktreeGroupHeader', () => {
     const view = render(<WorktreeGroupHeader group={{ ...base, run: { ...run('running'), progress: { phase: { number: 17, position: 2 }, phaseCount: 4 } } }} selected={false} onClick={vi.fn()} />);
     expect(view.getByText('Phase 17 · 2 of 4')).toBeTruthy();
   });
+  it('draws the phase track under a run that has a plan', () => {
+    const progress = { status: 'in_progress', phaseCount: 3, phase: { number: 2, position: 2, tasksDone: 0, tasksTotal: 4 } };
+    const view = render(<WorktreeGroupHeader group={{ ...base, run: { ...run('running'), progress } }} selected={false} onClick={vi.fn()} />);
+    const bar = view.getByRole('img', { name: 'phase 2 of 3' });
+    expect(bar.getAttribute('data-tone')).toBe('active');
+    expect(bar.children).toHaveLength(3);
+    view.rerender(<WorktreeGroupHeader group={{ ...base, run: run('running') }} selected={false} onClick={vi.fn()} />);
+    expect(view.queryByRole('img')).toBeNull();
+  });
   it('names main and plain worktrees', () => {
     const view = render(<WorktreeGroupHeader group={{ ...base, key: 'main', path: '/repo/main', isMain: true, branch: null }} selected={false} onClick={vi.fn()} />);
     expect(view.getByText('Main')).toBeTruthy();

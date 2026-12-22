@@ -415,6 +415,13 @@ describe('TaskView', () => {
     expect(h.onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it('draws the phase track in the header, toned by how the run stands', () => {
+    const phases = [{ number: 1, position: 1, title: 'Plan', tasksDone: 2, tasksTotal: 2, rounds: null }, { number: 2, position: 2, title: 'Build', tasksDone: 0, tasksTotal: 3, rounds: null }];
+    view({ run: run({ status: 'stopped', stopReason: 'user', progress: { file: 'plan.md', status: 'in_progress', phaseCount: 2, phase: phases[1], phases } }) });
+    const bar = screen.getByRole('img', { name: '2 of 5 tasks done, phase 2 of 2' });
+    expect(bar.getAttribute('data-tone')).toBe('neutral');
+  });
+
   it('shows a closed phase list and expands statuses, tasks and rounds', () => {
     const phases = [
       { number: 1, position: 1, title: 'Start', tasksDone: 2, tasksTotal: 2, rounds: 2 },
