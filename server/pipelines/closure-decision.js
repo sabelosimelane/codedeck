@@ -7,6 +7,15 @@ const index = value => Number.isSafeInteger(value) && value >= 0;
 const blocking = finding => ['critical','high'].includes(finding.severity);
 const waived = decision => ['defer','remove','narrow'].includes(decision?.action);
 
+/**
+ * What a check claims to fail on the base: the failure, the command and the commit. Null for any
+ * other outcome. A deferral covers the failure the owner saw, not every later one of the same check.
+ */
+export function baselineClaim(body) {
+  return body?.outcome === 'baseline'
+    ? JSON.stringify([body.proof?.observed ?? null, body.proof?.procedure ?? null, body.proof?.baseline?.base ?? null]) : null;
+}
+
 function obligations(snapshot, events) {
   if (!text(snapshot?.id) || !digest(snapshot.digest) || !Array.isArray(snapshot.body?.requirements) || !Array.isArray(events))
     throw new TypeError('Invalid closure snapshot or event history');
@@ -24,10 +33,17 @@ function obligations(snapshot, events) {
       throw new TypeError('Invalid closure dependency decision');
     if (dependencies.some(d => d.id === decision.id)) owner.set(decision.id, decision);
   }
+  const current = new Map();
+  for (const {kind,body} of events) if (kind === 'check' && text(body.checkId)) current.set(body.checkId, baselineClaim(body));
+  const seen = new Map();
   for (const {kind,actor,snapshotId,body} of events) {
+    if (kind === 'check' && text(body.checkId)) seen.set(body.checkId, baselineClaim(body));
     if (kind !== 'disposition' || actor !== 'owner' || snapshotId !== snapshot.id) continue;
     const id = body.requirementId ?? body.dependencyId ?? body.id;
-    if (text(id) && text(body.reason)) owner.set(id, body);
+    if (!text(id) || !text(body.reason)) continue;
+    // The check now fails on the base in another way than when the owner deferred it: ask again.
+    if (waived(body) && current.get(id) && current.get(id) !== seen.get(id)) continue;
+    owner.set(id, body);
   }
   const required = new Set();
   const deferrals = new Set();

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { deferralCandidates } from './closure-decision.js';
+import { baselineClaim, deferralCandidates } from './closure-decision.js';
 
 const text = value => typeof value === 'string' && value.trim() !== '';
 const FIELD = { requirement: 'requirementId', dependency: 'dependencyId', check: 'checkId' };
@@ -27,7 +27,9 @@ export function recordOwnerDeferral({ qualityStore, runId, checkId, reason }) {
     return { error: 'This check failed in this run. A failed check is repaired and passed, not deferred.', status: 409 };
   }
   const body = { version: 1, action: 'defer', id: checkId, [FIELD[candidate.kind]]: checkId, reason };
-  const dedupeKey = 'disposition:' + createHash('sha256').update(JSON.stringify([snapshot.id, body])).digest('hex');
+  // The same reason for another failure of the check is a new decision, not a repeat of the last one.
+  const claim = baselineClaim(events.findLast(event => event.kind === 'check' && event.body.checkId === checkId)?.body);
+  const dedupeKey = 'disposition:' + createHash('sha256').update(JSON.stringify([snapshot.id, body, ...(claim ? [claim] : [])])).digest('hex');
   const { replayed, event } = qualityStore.appendEvent({
     runId, snapshotId: snapshot.id, kind: 'disposition', actor: 'owner', trustedOwner: true, dedupeKey, body,
   });

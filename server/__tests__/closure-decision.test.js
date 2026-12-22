@@ -325,6 +325,35 @@ describe('owner deferral of a check the agent named itself',()=>{
       {id:'extra',kind:'check',failed:false,deferred:true,outcome:'flaky',note:'Await investigation'},
     ]);
   });
+  describe('for a failure shown on the base',()=>{
+    const base='d'.repeat(40);
+    const known=(observed,commit=base,procedure='npm test')=>check('suite.app','baseline',{proof:{risk:'suite',observed,procedure,
+      baseline:{base:commit,checkId:'suite.app',environment:'local',failure:observed}}});
+    const first=known('2 tests fail: export.retry, export.timeout');
+    const pending=events=>ownerOnlyBlockers({snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true});
+    it('holds while later passes show the same failure',()=>{
+      expect(decide([...review,check(),first,defer('suite.app'),first])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+    });
+    it.each([
+      ['more tests fail',known('3 tests fail: export.retry, export.timeout, list.order')],
+      ['it is shown on another base',known('2 tests fail: export.retry, export.timeout','e'.repeat(40))],
+      ['another command was run',known('2 tests fail: export.retry, export.timeout',base,'npm run all')],
+    ])('asks the owner again when %s, and takes the new decision',(_,later)=>{
+      const events=[...review,check(),first,defer('suite.app'),later];
+      expect(decide(events)).toMatchObject({status:'blocked',deferrals:[]});
+      expect(pending(events)).toEqual([{id:'suite.app',outcome:'baseline'}]);
+      expect(deferralCandidates(snapshot,events).find(item=>item.id==='suite.app')).toMatchObject({deferred:false,failed:false});
+      expect(decide([...events,defer('suite.app')])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+    });
+    it('does not let a deferral given for a skipped suite cover a failure reported afterwards',()=>{
+      expect(decide([...review,check(),check('suite.app','skip',{proof:{risk:'suite'}}),defer('suite.app'),first]).status).toBe('blocked');
+    });
+    it('does so for a requirement too',()=>{
+      const claim=observed=>check('A','baseline',{proof:{risk:'suite',observed}});
+      expect(decide([...review,claim('one fails'),defer('A')]).status).toBe('deferred');
+      expect(decide([...review,claim('one fails'),defer('A'),claim('two fail')]).status).toBe('blocked');
+    });
+  });
   it('keeps a deferred check out of what Test is asked to prove again',()=>{
     const events=[...review,check(),check('extra','skip'),defer('extra')];
     expect(requiredCheckIds(snapshot,events)).toEqual(['A']);
