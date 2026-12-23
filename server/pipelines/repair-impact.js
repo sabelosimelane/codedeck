@@ -2,7 +2,8 @@ import { repairFindings } from './repair-evidence.js';
 
 export const MAINTENANCE_STOP = 'Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.';
 
-export function onlyMaintenance(note, attempt) {
+/** How each repair of this attempt is classified by its IMPACT line: product, test or evidence. */
+export function repairImpacts(note, attempt) {
   const ids = new Set(repairFindings(note, attempt).map(line => line.split(' | ')[0]));
   const classified = new Map();
   for (const line of note.split(/\r?\n/)) {
@@ -15,5 +16,11 @@ export function onlyMaintenance(note, attempt) {
     if (!ids.has(id) || classified.has(id)) throw new Error('IMPACT requires a unique current REPAIR ID');
     classified.set(id, impact);
   }
+  return classified;
+}
+
+export function onlyMaintenance(note, attempt) {
+  const ids = new Set(repairFindings(note, attempt).map(line => line.split(' | ')[0]));
+  const classified = repairImpacts(note, attempt);
   return ids.size > 0 && [...ids].every(id => classified.has(id) && classified.get(id) !== 'product');
 }

@@ -249,7 +249,7 @@ describe('Phase 4 through the engine', () => {
     writeFileSync(path.join(dir,'.git/info/exclude'), '.codedeck/\n');
     if (params.suite || params.closing) writeFileSync(path.join(dir,'app.js'),'changed');
     const ctx = setup({
-      ...(params.renamed ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
+      ...(params.renamed || params.fingerprint ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
       ...(params.channel ? {resolveHostTools:()=>({fs,execFile})} : {}),
       ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
       ...(params.closing ? {
@@ -383,6 +383,48 @@ describe('Phase 4 through the engine', () => {
     write(failure,'REPAIR 1 AC-1 | app.js | Duplicate');
     expect(await confirm('CONTINUE')).toMatchObject({ok:true});
     expect(checks()).toHaveLength(1);
+  });
+  describe('the neighbouring cases of a repair',()=>{
+    const failure = {...proof,outcome:'fail',observed:'Duplicate',disposition:'Repair the save'};
+    const repair = 'REPAIR 1 AC-1 | app.js | Duplicate';
+    const cases = 'CASES 1 AC-1 | A saved item is listed once | saved twice=fail; saved again after an error=fail; saved once=pass';
+    it('asks Verify for them and sends back a product repair that names none',async()=>{
+      const {write,confirm,request} = await launch(false,{fingerprint:true});
+      expect(request.command).toContain('CASES 1 <check-id> | <the rule> | <reported case>=fail; <other case>=<pass|fail>');
+      for (const impact of ['','\nIMPACT 1 AC-1 product']) {
+        write(failure,repair+impact);
+        expect(await confirm('CONTINUE')).toMatchObject({ok:false,action:'correct',stage:'note',
+          correction:expect.stringContaining('Add a CASES line for each product REPAIR: AC-1')});
+      }
+      write(failure,repair+'\nIMPACT 1 AC-1 product\n'+cases.replace('saved once=pass','saved once=passed'));
+      expect(await confirm('CONTINUE')).toMatchObject({ok:false,stage:'note',reason:expect.stringContaining('<case>=<pass|fail>')});
+      write(failure,repair+'\nIMPACT 1 AC-1 product\n'+cases);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    });
+    it('asks nothing more of a repair that only maintains a test',async()=>{
+      const {write,confirm} = await launch(false,{fingerprint:true});
+      write(failure,repair+'\nIMPACT 1 AC-1 test');
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    });
+    it('does not ask an attempt that started before this was part of its prompt',async()=>{
+      const {ctx,run,write,request} = await launch(false,{fingerprint:true});
+      const saved = ctx.runStore.get(run.id).workflowState;
+      const asked = request.command.split('\n').find(line=>line.startsWith('Before you write a REPAIR for a product defect'));
+      expect(asked).toBeTruthy();
+      ctx.runStore.update(run.id,{workflowState:{...saved,request:{...saved.request,command:request.command.replace('\n'+asked,'')}}});
+      const restarted = setup({db:ctx.db,fingerprintSources:async()=>'a'.repeat(64)});
+      expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
+      write(failure,repair+'\nIMPACT 1 AC-1 product');
+      expect(await restarted.started().options.confirmSignal(1,'CONTINUE')).toMatchObject({ok:true});
+    });
+    it('still asks after a restart an attempt whose prompt had it',async()=>{
+      const {ctx,run,write} = await launch(false,{fingerprint:true});
+      const restarted = setup({db:ctx.db,fingerprintSources:async()=>'a'.repeat(64)});
+      expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
+      write(failure,repair);
+      expect(await restarted.started().options.confirmSignal(1,'CONTINUE')).toMatchObject({ok:false,stage:'note',
+        reason:expect.stringContaining('Add a CASES line for each product REPAIR: AC-1')});
+    });
   });
   it('binds documented test-only changes to the repaired candidate',async()=>{
     const {write,checks,confirm,header} = await launch();

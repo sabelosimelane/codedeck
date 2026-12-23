@@ -3662,6 +3662,30 @@ describe('createRunEngine — a loop of steps', () => {
     expect(script.starts[3].command).toContain('Focused checks this round: AC2');
   });
 
+  it('points Develop to the rule and the probed cases of a repair, and gives the plain instruction when Verify recorded none', async () => {
+    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
+    const cases = 'CASES 1 AC2 | A chord needs both keys held | second key released early=fail; keys pressed in reverse=fail; both keys held=pass';
+    const start = async (extra) => {
+      let fingerprint = 0;
+      const {script} = await runLoop(['continue','continue','complete','complete'],{definition:def,overrides:{engineExtras:{
+        prepareNotes:vi.fn(), fingerprintSources:async()=> String(++fingerprint).padStart(64,'0'),
+        readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? 'REPAIR 1 AC2 | Detector.kt | chord fails'+extra : '# Changed'}),
+      }}});
+      return script.starts;
+    };
+    const starts = await start('\n'+cases);
+    expect(starts[1].command).toContain('CASES 1 <check-id> | <the rule>');
+    expect(starts[2].command).toContain('Address these checks with targeted regressions.\nAC2 | Detector.kt | chord fails');
+    expect(starts[2].command).toContain('Fix the rule where it is decided, not only the reported case');
+    expect(starts[2].command).toMatch(/\n1 of these repairs has a CASES line in \.codedeck\/runs\/abcdef12\/01-[\w-]+\.md:/);
+    expect(starts[2].command).not.toContain('second key released early');
+    // Verify gets its own instruction again, not Develop's.
+    expect(starts[3].command).not.toContain('Fix the rule where it is decided');
+    const plain = await start('');
+    expect(plain[2].command).toContain('Address these checks with targeted regressions.');
+    expect(plain[2].command).not.toContain('Fix the rule where it is decided');
+  });
+
   it('blocks an identical repair before a third developer launch', async () => {
     let attempt = 0;
     const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};

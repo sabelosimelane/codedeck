@@ -2,6 +2,7 @@ import { stalledVerification } from './verification-progress.js';
 import { resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
+import { repairCases, repairCasesDispatch, repairCasesInstruction } from './repair-cases.js';
 import { TEST_TIMING_GUIDANCE, parseTestTimings } from './test-timing.js';
 import path from 'node:path';
 import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
@@ -486,6 +487,8 @@ export function createRunEngine({
             parseTestTimings(note.content);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
+              // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
+              if (handle.casesAsked) repairCases(note.content, attempt);
               await repairTransferDispatch(current, attempt, note.content);
             }
           } catch (error) { return noteCorrection(error.message); }
@@ -1989,6 +1992,8 @@ export function createRunEngine({
                 : stepIndex === closer ? 'Verify these checks.'
                 : 'Review only the changes for these checks.';
               command += `\nRead the latest Test findings in ${notePath(current.definition, closer)}. ${instruction}\n${findings.join('\n')}`;
+              // A note written before Verify was asked for them has none, and Develop gets the plain instruction.
+              if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(noteStore.lastContent(runId, closer), latest.attempt, { complete: false }), notePath(current.definition, closer));
               if (stepIndex === closer) {
                 command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
@@ -2004,6 +2009,7 @@ export function createRunEngine({
           command += repairTransferInstruction(current, attempt);
           command += `\nFor each current REPAIR add IMPACT ${attempt} <check-id> <product|test|evidence> on its own line. Use product for any behaviour defect or uncertainty. Use test or evidence only for maintenance with no product defect.`;
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
+          command += repairCasesInstruction(attempt);
         }
       }
       if (current.definition.notesDir && current.purpose === 'work') {
@@ -2135,6 +2141,7 @@ export function createRunEngine({
         }
         command = prefix + '\n\n' + command;
       }
+      handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       workflow.start({
         requestId,
         command,
@@ -2788,6 +2795,7 @@ export function createRunEngine({
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }
             const handoff = await bindHandoff(run,stepIndex,step.attempt,testPass,workflow);
+            getHandle(run.id).casesAsked = savedState.request.command.includes(repairCasesInstruction(step.attempt));
             const prefix = 'Independent brief SHA-256: ';
             if (sent[0].startsWith(prefix)) {
               if (!handoff.restoreBrief) throw new Error('Cannot verify the saved independent brief');
