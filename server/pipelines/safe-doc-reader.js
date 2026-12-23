@@ -11,6 +11,18 @@ function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status });
 }
 
+/**
+ * Whether a reference only points back at a document already being read, which is navigation and
+ * not a reference loop: any document naming its todo, or an integration checklist naming its
+ * specification. `label` is the link's text or the name before the colon. The todo's folder counts
+ * too, because a link to it rarely says "todo" (for example "Delivery plan").
+ */
+export function isBackReference({ label, file, target, active }) {
+  if (target === file || !active.has(target)) return false;
+  return /todo/i.test(label) || /(?:^|\/)todos\/[^/]+\.md$/i.test(target) ||
+    (/(?:^|\/)integration\//.test(file) && /spec/i.test(label));
+}
+
 export function createSafeDocReader({
   roots,
   host,

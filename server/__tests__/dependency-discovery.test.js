@@ -196,6 +196,34 @@ describe('discoverDependencies', () => {
     expect(await discoverDependencies(args)).toEqual({ dependencies: [], sources: [] });
   });
 
+  it('accepts an integration checklist naming its specification and todo on plain lines', async () => {
+    const { write, args } = await fixture();
+    await write('docs/todos/example.md', '**Spec**: `docs/specifications/example.md`\n');
+    await write('docs/specifications/example.md', [
+      '[Delivery plan](../todos/example.md) · [Integration checklist](../integration/example.md)',
+      '',
+      '## Acceptance',
+      '- **AC-1**: The control reports its state after a reload.',
+    ].join('\n'));
+    await write('docs/integration/example.md', [
+      '**Spec:** docs/specifications/example.md',
+      '**Todo:** docs/todos/example.md',
+      '',
+      '- [ ] Exercise live replies',
+    ].join('\n'));
+    const result = await discoverDependencies({ ...args, progressFile: 'docs/todos/example.md' });
+    expect(result.sources.map(source => source.path)).toEqual([
+      'docs/todos/example.md', 'docs/specifications/example.md', 'docs/integration/example.md']);
+    expect(result.dependencies).toMatchObject([{ label: 'Exercise live replies' }]);
+  });
+
+  it('still refuses plain references that loop between ordinary documents', async () => {
+    const { write, args } = await fixture();
+    await write('docs/a.md', '**Spec**: `docs/b.md`');
+    await write('docs/b.md', '**Spec**: `docs/a.md`');
+    await expect(discoverDependencies({ ...args, progressFile: 'docs/a.md' })).rejects.toThrow(/cycle/);
+  });
+
   it('refuses missing linked documents, cycles, and unsafe fields', async () => {
     const { write, args } = await fixture();
     for (const input of [

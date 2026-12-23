@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-23] - Accept a checklist that names its specification
+
+### Executive Summary
+* **Run workflow** refused to start with "Dependency document cycle" when a todo's integration checklist named its specification on a plain `Spec:` line. That line only points back to the document the checklist belongs to, so the check now accepts it. Documents that really refer to each other in a loop are still refused.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** the dependency and requirement readers each accepted a back-reference written as a Markdown link, but not one on a plain `Spec:` or `Todo:` line.
+  * **Solution:** `isBackReference` in `server/pipelines/safe-doc-reader.js` holds the rule for both readers and both ways of writing a reference.
+* **🧪 Tests:**
+  * `dependency-discovery.test.js` and `quality-requirements.test.js` — a todo, specification and checklist that name each other, and a loop between ordinary documents that is still refused.
+
 ## [2026-12-23] - Keep a dialog open while selecting text in it
 
 ### Executive Summary

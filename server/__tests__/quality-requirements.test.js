@@ -131,6 +131,29 @@ describe('quality-requirements', () => {
     })).rejects.toThrow(/cycle/i);
   });
 
+  it('accepts an integration checklist naming its specification and todo on plain lines', async () => {
+    const { root, write } = await makeFixture();
+    await write('docs/todos/example.md', '**Spec**: `docs/specifications/example.md`\n');
+    await write('docs/specifications/example.md', [
+      '[Delivery plan](../todos/example.md) · [Integration checklist](../integration/example.md)',
+      '',
+      '## Acceptance',
+      '- **AC-1**: The control reports its state after a reload.',
+    ].join('\n'));
+    await write('docs/integration/example.md', [
+      '**Spec:** docs/specifications/example.md',
+      '**Todo:** docs/todos/example.md',
+      '',
+      '- [ ] Exercise live replies',
+    ].join('\n'));
+    const extracted = await extractRequirements({
+      host: 'local', roots: [root], input: 'work', progressFile: 'docs/todos/example.md',
+    });
+    expect(extracted.sources.map(source => source.path)).toEqual([
+      'docs/todos/example.md', 'docs/specifications/example.md', 'docs/integration/example.md']);
+    expect(extracted.requirements.map(requirement => requirement.id)).toContain('AC-1');
+  });
+
   it('accepts a specification linking back to the todo that started the walk', async () => {
     const { root, write } = await makeFixture();
     await write('docs/todos/example.md', [

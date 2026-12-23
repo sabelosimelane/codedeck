@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
-import { createSafeDocReader } from './safe-doc-reader.js';
+import { createSafeDocReader, isBackReference } from './safe-doc-reader.js';
 
 const sha256 = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -193,22 +193,18 @@ export async function extractRequirements(options) {
     for (const raw of loaded.text.split(/\r?\n/)) {
       const line = raw.replaceAll('**', '').trim();
       const ref = line.match(
-        /^(?:spec(?:ification)?|acceptance(?: criteria)?|integration(?: checklist)?|plan|todo)\s*:\s*`?([^`]+?\.md)`?$/i,
+        /^(spec(?:ification)?|acceptance(?: criteria)?|integration(?: checklist)?|plan|todo)\s*:\s*`?([^`]+?\.md)`?$/i,
       );
-      if (ref) {
-        await visit(ref[1].trim());
+      if (ref && !isBackReference({
+        label: ref[1], file: normalized, target: path.posix.normalize(ref[2].trim()), active,
+      })) {
+        await visit(ref[2].trim());
       }
       for (const m of line.matchAll(/\[([^\]]*)\]\(([^)#]+\.md)(?:#[^)]*)?\)/gi)) {
         if (/^(?:https?:|\/\/)/i.test(m[2]) || !/spec|acceptance|integration|plan|todo/i.test(m[1])) continue;
         if (path.isAbsolute(m[2])) invalid('Expected relative document reference');
         const target = path.posix.normalize(path.posix.join(path.posix.dirname(normalized), m[2]));
-        // A work document normally links back to the todo its requirements came from. Its label
-        // rarely says "todo" (for example "Implementation and acceptance"), so the todo's own
-        // folder is the reliable sign that this is a back-reference rather than a reference loop.
-        const backToTodo = /(?:^|\/)todos\/[^/]+\.md$/i.test(target);
-        if (target !== normalized && active.has(target) && (/todo/i.test(m[1]) || backToTodo || (normalized.includes('integration/') && /spec/i.test(m[1])))) {
-          continue;
-        }
+        if (isBackReference({ label: m[1], file: normalized, target, active })) continue;
         await visit(target);
       }
     }

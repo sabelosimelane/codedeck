@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
-import { createSafeDocReader } from './safe-doc-reader.js';
+import { createSafeDocReader, isBackReference } from './safe-doc-reader.js';
 
 const digest = (data) => createHash('sha256').update(data).digest('hex');
 function invalid(message, status = 400) {
@@ -122,20 +122,16 @@ export async function discoverDependencies(options) {
       const decision = file && /^dependency decisions$/i.test(section)
         ? specificationDecision(line, file, lineNumber, decisionLabels) : null;
       const reference = line.match(
-        /^(?:spec(?:ification)?|integration(?: checklist)?|todo)\s*:\s*`?([^\x60]+?\.md)`?$/i,
+        /^(spec(?:ification)?|integration(?: checklist)?|todo)\s*:\s*`?([^\x60]+?\.md)`?$/i,
       );
-      if (reference) await visit(reference[1]);
+      if (reference && !isBackReference({
+        label: reference[1], file, target: path.posix.normalize(reference[2]), active,
+      })) await visit(reference[2]);
       for (const m of line.matchAll(/\[([^\]]*)\]\(([^)#]+\.md)(?:#[^)]*)?\)/gi)) {
         if (/^(?:https?:|\/\/)/i.test(m[2]) || !/spec|integration|todo/i.test(m[1])) continue;
         if (path.isAbsolute(m[2])) invalid('Expected relative document reference');
         const target = path.join(file ? path.dirname(file) : '.', m[2]);
-        // A navigation link to an already inspected parent is not a new input.
-        if (
-          target !== file &&
-          active.has(target) &&
-          (/todo/i.test(m[1]) || (file.includes('integration/') && /spec/i.test(m[1])))
-        )
-          continue;
+        if (isBackReference({ label: m[1], file, target, active })) continue;
         await visit(target);
       }
 
