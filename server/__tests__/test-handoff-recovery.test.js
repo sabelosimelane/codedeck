@@ -347,6 +347,8 @@ it('tells Verify how to report a suite that also fails on the base, only when fu
   expect(test.firstBrief).not.toContain('also fails on the recorded base');
   const {correction} = await test.capture(1);
   expect(correction).toContain('also fails on the recorded base');
+  // One unlucky run on the base must not excuse a test the change made unreliable.
+  expect(correction).toMatch(/fails only sometimes.*at least 5 runs each.*same load.*both counts.*more often with the change.*flaky/);
   expect(correction).toContain('procedure exactly the command of its SUITE line');
   expect(correction).toMatch(/no FINDING, REPAIR or IMPACT line/);
   const phases = [{number:1,title:'Store',done:1,total:1},{number:2,title:'Show',done:0,total:2}];
