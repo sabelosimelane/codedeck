@@ -1,4 +1,5 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
+import { useOutsideClick } from '../hooks/useOutsideClick';
 
 const isMac = typeof navigator !== 'undefined' && /Mac/.test(navigator.platform);
 
@@ -26,8 +27,6 @@ const SHORTCUTS = [
 ];
 
 export default function ShortcutsOverlay({ onClose }) {
-  const modalRef = useRef(null);
-
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === 'Escape') {
@@ -39,15 +38,11 @@ export default function ShortcutsOverlay({ onClose }) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  const handleOverlayClick = (e) => {
-    if (modalRef.current && !modalRef.current.contains(e.target)) {
-      onClose();
-    }
-  };
+  const outsideClick = useOutsideClick(onClose);
 
   return (
-    <div className="shortcuts-overlay" onClick={handleOverlayClick}>
-      <div className="shortcuts-modal" ref={modalRef}>
+    <div className="shortcuts-overlay" {...outsideClick}>
+      <div className="shortcuts-modal">
         <div className="shortcuts-title">Keyboard Shortcuts</div>
         {SHORTCUTS.map(group => (
           <div key={group.category} className="shortcuts-section">

@@ -1,6 +1,7 @@
 import { readFileResponse, validateEntries } from '../utils/fileResponses';
 import { openEditor } from '../utils/openEditor';
-import React, { useEffect, useState, useRef } from 'react';
+import { useOutsideClick } from '../hooks/useOutsideClick';
+import React, { useEffect, useState } from 'react';
 import { IconButton } from './ui/index.jsx';
 import { ChevronRight, ChevronDown, ExternalLink, File, Folder, FolderOpen, X } from 'lucide-react';
 import { useToast } from './ToastContext';
@@ -114,7 +115,6 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
   const [loading, setLoading] = useState(true);
   const [expandedPaths, setExpandedPaths] = useState(() => new Set());
   const [contextMenu, setContextMenu] = useState(null);
-  const panelRef = useRef(null);
   const { showToast } = useToast();
 
   useEffect(() => {
@@ -149,11 +149,7 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
   }, [onClose]);
 
   // Click outside panel dismisses
-  const handleOverlayClick = (e) => {
-    if (panelRef.current && !panelRef.current.contains(e.target)) {
-      onClose();
-    }
-  };
+  const outsideClick = useOutsideClick(onClose);
 
   const handleFileClick = (filePath) => openEditor(filePath, project.host, showToast);
 
@@ -175,8 +171,8 @@ export default function FileBrowserPanel({ project, onPreviewFile, onClose }) {
   };
 
   return (
-    <div style={overlayStyle} onClick={handleOverlayClick}>
-      <div ref={panelRef} style={modalStyle}>
+    <div style={overlayStyle} {...outsideClick}>
+      <div style={modalStyle}>
         {/* Header */}
         <div style={headerStyle}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

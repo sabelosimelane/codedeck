@@ -59,7 +59,7 @@ it('keeps the tree directory picker on its project host', async () => {
 
 it.each([
   ['tree', host => <FileTree root="/repo" host={host} />],
-  ['panel', host => <FileBrowserPanel project={{ path: '/repo', name: 'repo', host }} />],
+  ['panel', host => <FileBrowserPanel onClose={() => {}} project={{ path: '/repo', name: 'repo', host }} />],
   ['preview', host => <PreviewPage filePath="/repo/file" host={host} />],
 ])('refreshes %s for identical paths across hosts', async (name, component) => {
   vi.stubGlobal('fetch', vi.fn(async url => {
@@ -87,7 +87,7 @@ const preview = { kind: 'text', format: 'text', content: 'data', size: 4, trunca
 const file = { type: 'file', path: '/repo/file', name: 'file' };
 const directory = { type: 'dir', path: '/repo/sub', name: 'sub', children: [] };
 const treeView = <FileTree root="/repo" host="box" />;
-const panelView = <FileBrowserPanel project={{ name: 'repo', path: '/repo', host: 'box' }} />;
+const panelView = <FileBrowserPanel onClose={() => {}} project={{ name: 'repo', path: '/repo', host: 'box' }} />;
 const previewView = <PreviewPage filePath="/repo/file" host="box" />;
 
 async function expectError(view, response, field) {

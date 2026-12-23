@@ -188,7 +188,7 @@ describe('App polling', () => {
       render(<App />);
     } else {
       const { default: Panel } = await vi.importActual('./components/FileBrowserPanel');
-      render(<Panel project={{ name: 'Project', path: '/repo', host: host === 'local' ? undefined : host }} />);
+      render(<Panel onClose={() => {}} project={{ name: 'Project', path: '/repo', host: host === 'local' ? undefined : host }} />);
     }
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     await act(async () => { fireEvent.click(screen.getByTitle('Open in editor')); });

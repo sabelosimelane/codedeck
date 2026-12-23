@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { X, Copy, Check, RefreshCw, Wifi, ArrowDownToLine, Paintbrush } from 'lucide-react';
 import { useToast } from './ToastContext';
+import { useOutsideClick } from '../hooks/useOutsideClick';
 
 const HEALTH_COLORS = {
   healthy: 'var(--accent)',
@@ -88,8 +89,10 @@ export default function TerminalInspector({ sessionId, onClose, onAction }) {
   const health = data?.health || 'unknown';
   const healthColor = HEALTH_COLORS[health] || 'var(--text-muted)';
 
+  const outsideClick = useOutsideClick(onClose);
+
   return (
-    <div style={overlayStyle} onClick={onClose}>
+    <div style={overlayStyle} {...outsideClick}>
       <div style={panelStyle} onClick={e => e.stopPropagation()}>
         {/* Header */}
         <div style={headerStyle}>
