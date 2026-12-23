@@ -137,14 +137,15 @@ export function baselineMatches(proof, repositories, receipt, environment) {
   return baselineProblem(proof, repositories, {...receipt, candidateEnvironment:environment}) === null;
 }
 
-function testBrief(header, risks, snapshot, plan) {
+function testBrief(header, risks, snapshot, plan, repairs = false) {
   const {scope} = selectReviewScope({plan});
   return [
-    'Before consulting prior passes, derive adverse cases from changed boundaries and their interactions across phases.',
+    repairs ? 'Derive adverse cases from the repairs and what they affect. Cover the kinds below only where a repair touches them.'
+      : 'Before consulting prior passes, derive adverse cases from changed boundaries and their interactions across phases.',
     'Check recovery, cancellation, changed permissions, races, duplicate delivery, stale support at action time, retry before and after persistence, disabled paths and sizes below, at and above limits.',
     'Trace producer → validator → consumer → visible outcome. Compare real versioned or independently pinned contracts with mocks. Use failing assertions or controlled local mutations only. Never change live data.',
     scope === 'phase' ? 'Target this phase and affected interactions.' :
-      'Reconcile the whole change. On feature closure run suites sequentially across changed repositories. Keep targeted workflows scoped. Respect project worker limits.',
+      (repairs ? 'Target the repairs and what they affect.' : 'Reconcile the whole change.') + ' On feature closure run suites sequentially across changed repositories. Keep targeted workflows scoped. Respect project worker limits.',
     'Preserve stable check IDs. For each failed behaviour use CONTINUE and a matching REPAIR line. Change only unlocked tests. Record skipped and flaky outcomes with reasons.',
     productEditRule,
     'For a baseline failure cite a JSON evidence file with base, checkId, procedure, failure, environment and candidateEnvironment. Use the recorded repository baseCommit. The receipt must match the PROOF exactly, including procedure, failure (observed) and both environments.',
@@ -342,16 +343,18 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
   const plan = await readPlan(run);
   const intermediate = selectReviewScope({plan}).scope === 'phase';
-  let brief = testBrief(header, risks, snapshot.body, plan);
+  let closingLines = '';
   if (delivery) {
-    brief += '\nVerification snapshot: ' + snapshot.digest;
+    closingLines += '\nVerification snapshot: ' + snapshot.digest;
 
     if (step.suiteCapability && !intermediate) {
-      brief += '\nOn final closure run each changed repository suite sequentially and record actual commands and exit codes using these forms:';
+      closingLines += '\nOn final closure run each changed repository suite sequentially and record actual commands and exit codes using these forms:';
       for (const repo of before.repositories)
-        brief += '\nSUITE ' + repo.repository + ' | <full-suite command> | exit <code>';
+        closingLines += '\nSUITE ' + repo.repository + ' | <full-suite command> | exit <code>';
     }
   }
+  // A repair round (review-protocol) asks for the same records about less of the change.
+  const briefFor = repairs => testBrief(header, risks, snapshot.body, plan, repairs) + closingLines;
   // Kept apart from the brief: the engine sends these lines inline when the command has room and
   // otherwise pins them, whole, in the brief file the agent is told to read first.
   const dependencyLines = [];
@@ -367,11 +370,12 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   const initialFile = initialReviewPath(run.definition, stepIndex);
   const marker = 'Independent Test '+attempt+' '+before.manifestDigest;
   const movedRule = movedChangesRule(before.repositories);
-  const firstBrief = [
+  const firstBriefFor = repairs => [
     marker,
     'Leave the tracked todo file unchanged throughout Test when task status is unchanged. Put session notes only in the run notes. Even a summary added to the todo invalidates the candidate. Defer any required task changes until reconciliation.',
     'Recorded baseline commits (use the applicable base, never assume HEAD): ' + JSON.stringify(before.repositories.map(({repository,baseCommit}) => ({repository,baseCommit}))),
-    'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
+    repairs ? 'Repair round: test the repairs and what they affect, as listed above. The earlier notes follow after your first judgement. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.'
+      : 'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
     'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
@@ -604,5 +608,6 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     }
     return problems.length ? declineFinal(problems) : null;
   }
-  return {brief, intermediate, dependencyBrief, confirm, header, snapshotDigest:snapshot.digest, ...(delivery ? {capture, firstBrief, marker, reconcile} : {})};
+  return {brief:briefFor(false), intermediate, dependencyBrief, confirm, header, snapshotDigest:snapshot.digest,
+    ...(delivery ? {capture, firstBrief:firstBriefFor(false), repairRound:{brief:briefFor(true), firstBrief:firstBriefFor(true)}, marker, reconcile} : {})};
 }

@@ -141,7 +141,7 @@ export function assessmentPacket(histories) {
       const observation = kind === 'check' && body.protocol === 'test-v1' ? body.proof.observed : null;
       const source = add(
         'event:' + ++event,
-        (observation ? observation + '\n' : '') + JSON.stringify({ runId, kind, snapshotId, body }),
+        (observation ? observation + '\n' : '') + JSON.stringify({ runId, kind, snapshotId, body: kind === 'scope' ? { ...body, inputs: undefined } : body }),
       );
       if (kind === 'finding' && ['critical', 'high'].includes(body.severity))
         open.add(body.findingKey ?? body.key ?? body.checkId ?? record.id);

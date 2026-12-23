@@ -116,6 +116,7 @@ export async function buildCandidateManifest({
 
   const missingInputs = [];
   const repoEntries = [];
+  const inputFiles = [];
   const retryEntries = [];
   let progressCount = 0;
 
@@ -284,6 +285,11 @@ export async function buildCandidateManifest({
       }
     }
 
+    // Every input behind the digests but the progress file, so two candidates can be compared by file.
+    const inputs = new Map(allByPath);
+    for (const item of contractItems) if (item.path !== normProgress) inputs.set(item.path, item.digest);
+    inputFiles.push([...inputs].map(([path, digest]) => ({ path, digest })).sort((a, b) => a.path.localeCompare(b.path)));
+
     const inheritedUncommitted = stagedFiles.length > 0 || unstagedFiles.length > 0 || untrackedFiles.length > 0;
 
     repoEntries.push({
@@ -339,7 +345,7 @@ export async function buildCandidateManifest({
     manifestDigest: complete ? sha256(JSON.stringify(canonicalPayload)) : null,
     progressRetryDigest: complete && progressCount === 1 && retryEntries.length === repoEntries.length
       ? sha256(JSON.stringify({repositories:retryEntries,checkParameters,environment})) : null,
-    repositories: repoEntries,
+    repositories: repoEntries.map((entry, i) => ({ ...entry, inputFiles: inputFiles[i] })),
   };
 }
 

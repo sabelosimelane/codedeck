@@ -9,7 +9,11 @@ const SHA256 = /^[a-f0-9]{64}$/;
 export const REVIEW_CAPABILITIES = Object.freeze(['independent', 'combined']);
 export const REVIEW_SCOPES = Object.freeze(['phase', 'whole_change']);
 // 'last_phase' is no longer selected; it stays valid because runs recorded scope events with it.
-const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable']);
+// 'repairs' is whole-change scope reached in steps: an earlier round of the same step reviewed the
+// whole change, and each round since reviews what changed after the round before it.
+const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable', 'repairs']);
+/** More inputs than this are not recorded, and the next round reviews the whole change again. */
+export const MAX_REVIEW_INPUTS = 1500;
 const PLAN_STATUSES = Object.freeze(['absent', 'unreadable', 'no_phases', 'phased']);
 export const FINDING_SEVERITIES = Object.freeze(['critical', 'high', 'medium', 'low']);
 const CONTEXTS = Object.freeze(['fresh', 'reused']);
@@ -281,6 +285,89 @@ export function composeIndependentBrief({ stepName, request, delivery = false, s
   return lines.join('\n');
 }
 
+/**
+ * What a review can compare its candidate with: the last round of this step that reviewed one to
+ * the end. Null when there is none, or when anything but repairs happened since: other
+ * requirements, a phase built again, another base, or inputs that were not recorded. Then the
+ * whole change is reviewed again.
+ */
+export function repairBaseline({ events, snapshotId, stepIndex, attempt, inputs }) {
+  if (!Array.isArray(events)) throw new TypeError('repairBaseline: events must be a list');
+  if (typeof snapshotId !== 'string' || !snapshotId) throw new TypeError('repairBaseline: snapshotId must be text');
+  if (!Number.isSafeInteger(stepIndex) || stepIndex < 0) throw new TypeError('repairBaseline: stepIndex must be a step index');
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('repairBaseline: attempt must be a positive integer');
+  if (inputs === null) return null;
+  const own = events.filter(event => event.body.stepIndex === stepIndex);
+  for (const { kind, body, snapshotId: recorded } of own.toReversed()) {
+    if (kind !== 'scope') continue;
+    if (body.scope !== 'whole_change' || body.completionBlocked || recorded !== snapshotId) return null;
+    const finished = body.independent && body.attempt < attempt && ['initial_review', 'reconciliation'].every(stage =>
+      own.some(event => event.kind === stage && event.body.attempt === body.attempt && event.body.candidateDigest === body.candidateDigest));
+    if (!finished) continue;
+    if (!body.inputs || body.inputs.length !== inputs.length ||
+        inputs.some((repo, i) => repo.repository !== body.inputs[i].repository || repo.baseCommit !== body.inputs[i].baseCommit)) return null;
+    const findings = own.findLast(event => event.kind === 'reconciliation' && event.body.attempt === body.attempt).body.findings ?? [];
+    const checks = new Map(own.filter(event => event.kind === 'check' && event.body.attempt === body.attempt).map(event => [event.body.checkId, event.body]));
+    return {
+      sinceAttempt: body.attempt, fullAttempt: body.repairs?.fullAttempt ?? body.attempt, findings,
+      failures: [...checks.values()].filter(check => check.outcome === 'fail')
+        .map(({ checkId, proof }) => ({ checkId, observed: proof.observed, procedure: proof.procedure })),
+      changes: inputs.flatMap((repo, i) => {
+        const before = new Map(body.inputs[i].files);
+        const now = new Map(repo.files);
+        return [...new Set([...before.keys(), ...now.keys()])].sort().filter(file => before.get(file) !== now.get(file))
+          .map(file => ({ repository: repo.repository, path: file, state: !now.has(file) ? 'reverted' : now.get(file) === 'DELETED' ? 'deleted' : 'changed' }));
+      }),
+    };
+  }
+  return null;
+}
+
+/**
+ * The first brief of a repair round. The whole change was reviewed in an earlier round, so this one
+ * judges the repairs and what they affect. It narrows where the reviewer searches, never what
+ * blocks completion: a failure that is seen is reported wherever it is.
+ */
+export function composeRepairBrief({ stepName, request, baseline, requirements, decisions, candidate, initialPath, attempt }) {
+  if (!Array.isArray(requirements) || !Array.isArray(decisions)) throw new TypeError('composeRepairBrief: requirements and decisions must be lists');
+  if (typeof candidate?.digest !== 'string' || !SHA256.test(candidate.digest)) throw new TypeError('composeRepairBrief: candidate needs a digest');
+  const { sinceAttempt, fullAttempt, findings, failures, changes } = baseline;
+  const notes = { changed: '', deleted: ' (deleted)', reverted: ' (no longer differs from the base)' };
+  const clip = value => String(value).replace(/\s+/g, ' ').slice(0, 400);
+  return [
+    `Independent ${stepName} of a repair round. The whole change was reviewed in attempt ${fullAttempt}. Review only what changed since attempt ${sinceAttempt}, listed below, and the behaviour it affects. Do not audit the unchanged rest again and do not look for new defects there. This overrides any wider scope in the instructions below.`,
+    progressInstructions,
+    'For every earlier finding and failed check, reproduce the original failure path and show that it now holds. Then read each changed file and follow its callers and consumers: does the repair break something that worked, or leave the same defect in another form within what the requirement names?',
+    'If you do see required behaviour fail outside the listed files, report it like any other finding, with its severity. An improvement or an unproven concern there goes under Follow-ups in your note, without a FINDING, PROOF or REPAIR line.',
+    changes.length > 0
+      ? `Changed since attempt ${sinceAttempt} (compared by CodeDeck):\n${changes.map(item => `- ${item.repository}: ${item.path}${notes[item.state]}`).join('\n')}`
+      : `No file changed since attempt ${sinceAttempt} (compared by CodeDeck): check only what was left open.`,
+    findings.length > 0
+      ? `Findings of attempt ${sinceAttempt}:\n${findings.map(f => `FINDING ${f.severity} | ${f.location} | ${f.consequence} | ${f.check}`).join('\n')}`
+      : `Findings of attempt ${sinceAttempt}: none.`,
+    failures.length > 0
+      ? `Failed checks of attempt ${sinceAttempt}, to repeat under the same ID:\n${failures.map(f => `- ${f.checkId}: ${clip(f.observed)} (${clip(f.procedure)})`).join('\n')}`
+      : `Failed checks of attempt ${sinceAttempt}: none.`,
+    'Original owner request (scope only): ' + JSON.stringify(request),
+    `Original requirements:\n${requirements.map(req => `- ${req.id}: ${String(req.excerpt ?? '').slice(0, 400)}`).join('\n') || '- none captured'}`,
+    `Owner decisions:\n${decisions.map(d => `- ${d.id}: ${d.action}${d.reason ? ` (${String(d.reason).slice(0, 200)})` : ''}`).join('\n') || '- none recorded'}`,
+    'The records below cover the changed files and what they affect. For a kind the repairs do not affect, use its NO form with that as the reason.',
+    traceInstructions,
+    boundaryInstructions,
+    `The earlier notes follow after your first judgement. Write that judgement to ${initialPath}: its first line exactly INITIAL ${attempt} ${candidate.digest}, then one line per concern, FINDING <${FINDING_SEVERITIES.join('|')}> | <location> | <consequence> | <falsifying check>, or the line NO FINDINGS. Then give your signal; CodeDeck answers with the earlier notes to reconcile.`,
+  ].join('\n');
+}
+
+/** Why the inputs of a scope event are unusable, or null. */
+function inputsProblem(inputs) {
+  if (!Array.isArray(inputs) || inputs.length === 0) return 'inputs must be a list of repositories';
+  const index = inputs.findIndex(repo => typeof repo?.repository !== 'string' || !repo.repository.trim()
+    || typeof repo.baseCommit !== 'string' || !/^[a-f0-9]{40,64}$/.test(repo.baseCommit) || !Array.isArray(repo.files)
+    || repo.files.some(file => !Array.isArray(file) || file.length !== 2 || typeof file[0] !== 'string' || !file[0].trim()
+      || (file[1] !== 'DELETED' && !(typeof file[1] === 'string' && SHA256.test(file[1])))));
+  return index < 0 ? null : `inputs[${index}] needs a repository, a baseCommit and files of [path, digest]`;
+}
+
 /** The second part, sent once the first judgement is recorded: the earlier notes, to reconcile. */
 export function composeReconciliationBrief({ notesDir, notePath, attempt, requireState = false, delivery = false }) {
   const evidence = requireState
@@ -328,6 +415,17 @@ export function validateReviewEventBody(kind, body) {
     if (body.phase !== null && (typeof body.phase !== 'object' || !Number.isSafeInteger(body.phase?.number) || typeof body.phase?.title !== 'string')) errors.push('phase must be null or { number, title }');
     if (!Number.isSafeInteger(body.openPhases) || body.openPhases < 0) errors.push('openPhases must be a non-negative integer');
     if (!CONTEXTS.includes(body.context)) errors.push('context must be fresh or reused');
+    const round = body.repairs;
+    if ((body.reason === 'repairs') !== (round !== undefined)) errors.push('repairs and the reason repairs go together');
+    else if (round !== undefined && (body.capability !== 'combined' || body.independent !== true || !body.inputs
+        || !Number.isSafeInteger(round?.sinceAttempt) || !Number.isSafeInteger(round.fullAttempt)
+        || round.fullAttempt < 1 || round.fullAttempt > round.sinceAttempt || round.sinceAttempt >= body.attempt)) {
+      errors.push('repairs needs an independent combined review with inputs and 1 <= fullAttempt <= sinceAttempt < attempt');
+    }
+    if (body.inputs !== undefined) {
+      const problem = inputsProblem(body.inputs);
+      if (problem) errors.push(problem);
+    }
     if (typeof body.independent !== 'boolean') errors.push('independent must be true or false');
     else if (body.independent && (body.context !== 'fresh' || body.scope !== 'whole_change')) errors.push('independent requires a fresh context at whole-change scope');
   } else {

@@ -462,3 +462,140 @@ describe('trade-relay Review pass 26: session notes written into the tracked tod
     expect(events(qualityStore, run.id, 'reconciliation').at(-1).body.candidateDigest).toBe(candidateDigest);
   });
 });
+
+describe('a repair round of a combined Verify reviews only what changed since the last reviewed round', () => {
+  const evidence = 'NO BOUNDARIES | no limits\nNO TRACE state | no state\nNO TRACE recovery | no retry\nNO TRACE handoff | no handoff';
+  const finding = 'FINDING low | src/app.js:1 | returns a constant | save twice and expect two ids';
+
+  async function start({ capability = 'combined' } = {}) {
+    const ctx = setup();
+    ctx.run.definition.closureCapability = 'delivery-v1';
+    Object.assign(ctx.run.definition.steps[1], { name: 'Verify', reviewCapability: capability });
+    if (capability === 'combined') ctx.run.definition.steps[1].testCapability = 'test-v1';
+    await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    await write('src/app.js', 'export const save = () => 2;\n');
+    await write('src/list.js', 'export const list = () => [];\n');
+    const params = attempt => ({ run: ctx.run, stepIndex: 1, attempt, pass: 1, signal: 'CONTINUE', context: 'fresh', reconcileTest: async () => 'Required check IDs: AC-1' });
+    const prepare = (attempt, extra = {}) => ctx.protocol.prepare({ ...params(attempt), ...extra });
+    async function finish(attempt, digest) {
+      await write(initialReviewPath(ctx.run.definition, 1), `INITIAL ${attempt} ${digest}\n${finding}\n${evidence}\n`);
+      expect(await ctx.protocol.confirm(params(attempt))).toMatchObject({ action: 'advance' });
+      await write(`${NOTES}/01-verify.md`, `RECONCILED ${attempt}\n${finding}\n${evidence}\n`);
+      expect(await ctx.protocol.confirm(params(attempt))).toBeNull();
+    }
+    async function review(attempt) {
+      const prepared = await prepare(attempt);
+      await finish(attempt, prepared.candidateDigest);
+      return prepared;
+    }
+    const scopes = () => events(ctx.qualityStore, ctx.run.id, 'scope').map(e => e.body);
+    return { ...ctx, prepare, review, scopes };
+  }
+
+  it('reviews the whole change once, then names the earlier findings and exactly the changed files', async () => {
+    const { prepare, review, scopes, qualityStore, run } = await start();
+    const first = await review(1);
+    expect(first.scope.reason).toBe('all_ticked');
+    expect(first.repairs).toBe(false);
+    await write('src/app.js', 'export const save = () => 3;\n');
+    await write('src/app.test.js', 'test');
+    const second = await prepare(2);
+    expect(second).toMatchObject({ independent: true, repairs: true, scope: { scope: 'whole_change', reason: 'repairs' } });
+    expect(second.candidateDigest).not.toBe(first.candidateDigest);
+    expect(second.brief).toContain(`INITIAL 2 ${second.candidateDigest}`);
+    expect(second.brief).toContain('- app: src/app.js');
+    expect(second.brief).toContain('- app: src/app.test.js');
+    expect(second.brief).not.toContain('- app: src/list.js');
+    expect(second.brief).toContain(finding);
+    expect(second.brief).toContain('AC-1');
+    expect(second.brief).not.toContain('Judge the complete change yourself');
+    // A failure that is seen is never dropped, whatever file it is in.
+    expect(second.brief).toMatch(/If you do see required behaviour fail[^.]*, report it/);
+    expect(scopes().at(-1).repairs).toEqual({ sinceAttempt: 1, fullAttempt: 1 });
+    // The run stays readable to everything that lists its review steps.
+    expect((await summarizeRunQuality({ run, qualityStore })).review.steps[0]).toMatchObject({ reason: 'repairs', independent: true });
+  });
+
+  it('lists checks that failed in the reviewed round with how to run them', async () => {
+    const { prepare, review, qualityStore, run } = await start();
+    const { candidateDigest } = await review(1);
+    const proof = { checkId: 'save.twice', risk: 'duplicates', scenario: 'Save twice', assertion: 'Two ids', expectedFailure: 'One id', observed: 'One id', outcome: 'fail', procedure: 'node probe.cjs', evidence: 'src/app.js', disposition: 'Repair', contract: null, baseline: null, repair: null };
+    const snapshot = qualityStore.latestSnapshot(run.id);
+    qualityStore.appendEvent({ runId: run.id, snapshotId: snapshot.id, kind: 'check', actor: 'agent:Verify', dedupeKey: 'check:1',
+      body: { protocol: 'test-v1', stepIndex: 1, attempt: 1, pass: 1, candidateDigest, snapshotDigest: snapshot.digest, checkId: proof.checkId, outcome: 'fail', proof } });
+    const { brief } = await prepare(2);
+    expect(brief).toContain('- save.twice: One id (node probe.cjs)');
+  });
+
+  it('chains rounds: the third compares with the second and still names the full review', async () => {
+    const { prepare, review, scopes } = await start();
+    await review(1);
+    await write('src/app.js', 'three');
+    await review(2);
+    await write('src/list.js', 'four');
+    const { brief } = await prepare(3);
+    expect(brief).toContain('- app: src/list.js');
+    expect(brief).not.toContain('- app: src/app.js');
+    expect(scopes().at(-1).repairs).toEqual({ sinceAttempt: 2, fullAttempt: 1 });
+  });
+
+  it('counts an unfinished round as not reviewed: its changes stay in the next one', async () => {
+    const { prepare, review } = await start();
+    await review(1);
+    await write('src/app.js', 'three');
+    await prepare(2);
+    await write('src/list.js', 'four');
+    const { brief, repairs } = await prepare(3);
+    expect(repairs).toBe(true);
+    expect(brief).toContain('- app: src/app.js');
+    expect(brief).toContain('- app: src/list.js');
+  });
+
+  it('names a file that went back to its base and one that was deleted', async () => {
+    const { prepare, review } = await start();
+    await review(1);
+    await write('src/app.js', 'export const save = () => 1;\n');
+    await fs.rm(path.join(dir, 'src/list.js'));
+    const { brief } = await prepare(2);
+    expect(brief).toContain('- app: src/app.js (no longer differs from the base)');
+    expect(brief).toContain('- app: src/list.js (no longer differs from the base)');
+  });
+
+  it('says so when no file changed', async () => {
+    const { prepare, review } = await start();
+    await review(1);
+    expect((await prepare(2)).brief).toContain('No file changed');
+  });
+
+  it.each([
+    ['the first review never finished', async ({ prepare }) => { await prepare(1); }],
+    ['the requirements changed', async ({ review, qualityStore, run }) => {
+      await review(1);
+      const { body } = qualityStore.latestSnapshot(run.id);
+      qualityStore.appendSnapshot(run.id, { digest: 'd'.repeat(64), body: { ...body, requirements: [{ id: 'AC-2', excerpt: 'New' }] } });
+    }],
+    ['a phase was built again since', async ({ review, prepare }) => {
+      await review(1);
+      await write('docs/todo.md', '## Phase 1: Store\n- [ ] save\n');
+      expect((await prepare(2)).scope.scope).toBe('phase');
+      await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n');
+    }],
+    ['the base moved', async ({ review, run }) => {
+      await review(1);
+      await git(dir, 'commit', '--allow-empty', '-m', 'next');
+      run.baseCommit = await git(dir, 'rev-parse', 'HEAD');
+    }],
+  ])('reviews the whole change again when %s', async (_, arrange) => {
+    const ctx = await start();
+    await arrange(ctx);
+    const next = await ctx.prepare(3);
+    expect(next).toMatchObject({ independent: true, repairs: false, scope: { reason: 'all_ticked' } });
+    expect(next.brief).toContain('Judge the complete change yourself');
+  });
+
+  it('leaves a dedicated Review step reviewing the whole change every round', async () => {
+    const { prepare, review } = await start({ capability: 'independent' });
+    await review(1);
+    expect(await prepare(2)).toMatchObject({ repairs: false, scope: { reason: 'all_ticked' } });
+  });
+});

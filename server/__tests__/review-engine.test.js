@@ -206,6 +206,21 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     }
   });
 
+  it.each([true, false])('words the test brief for the round the review is, repairs %s', async repairs => {
+    const ctx = setup({ reviewProtocol: { appliesTo: () => true, confirm: vi.fn(),
+      prepare: async () => ({ independent: true, repairs, brief: 'REVIEW BRIEF', scope: { scope: 'whole_change' } }) } });
+    const run = createRun(ctx.runStore, { combined: true, testing: true, delivery: true });
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
+    const { command } = ctx.started().request;
+    expect(command.startsWith('REVIEW BRIEF')).toBe(true);
+    expect(command).toMatch(/TEST-PROOF 1 [a-f0-9]{64}/);
+    expect(command.includes('test the repairs and what they affect')).toBe(repairs);
+    expect(command.includes('Target the repairs and what they affect.')).toBe(repairs);
+    expect(command.includes('Reconcile the whole change.')).toBe(!repairs);
+    expect(command.includes('First derive adverse cases from the owner request')).toBe(!repairs);
+  });
+
   it('asks the protocol before the other signal checks and passes its answer through', async () => {
     const reviewProtocol = {
       appliesTo: vi.fn(() => true),

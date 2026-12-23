@@ -79,6 +79,8 @@ export function createTestTiming(db) {
   const history =
     db.prepare(`SELECT * FROM workflow_test_timings WHERE workflow=? AND project=? AND host=? AND test=?
     AND seq<? ORDER BY seq DESC LIMIT 10`);
+  const sharedOrOwn = db.prepare(`SELECT COUNT(DISTINCT run) > 1 OR MAX(run=@run) AS usable FROM workflow_test_timings
+    WHERE workflow=@workflow AND project=@project AND host=@host AND test=@test`);
   const byRun = db.prepare('SELECT * FROM workflow_test_timings WHERE run=? ORDER BY seq DESC');
 
   const latest = db.prepare(`SELECT * FROM workflow_test_timings WHERE seq IN (
@@ -164,7 +166,11 @@ export function createTestTiming(db) {
       check(isUuid(run.workflowId), 'workflow id');
       check(name(run.project) && run.project.length <= 256, 'project');
       check(name(run.host), 'host');
-      return guidance(warnings(latest.all(run.workflowId, run.project, run.host)));
+      check(isUuid(run.id), 'run id');
+      // A suite only one other run has timed may exist on that run's branch alone.
+      const rows = latest.all(run.workflowId, run.project, run.host).filter(({ test }) =>
+        sharedOrOwn.get({ run: run.id, workflow: run.workflowId, project: run.project, host: run.host, test }).usable === 1);
+      return guidance(warnings(rows));
     },
   };
 }

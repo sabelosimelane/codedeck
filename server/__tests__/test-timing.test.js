@@ -149,3 +149,17 @@ it('carries the latest slow suite into the next comparable work run until recove
   timing.record(run(), 0, line(12));
   expect(timing.workflowGuidance(run())).toBe('');
 });
+
+it('does not send a run after a suite that only one other run ever timed: it may exist on that branch alone', () => {
+  const other = run();
+  for (const [i, ms] of [10, 11, 12, 40].entries()) {
+    other.steps[0].attempt = i + 1;
+    timing.record(other, 0, line(ms));
+  }
+  expect(timing.workflowGuidance(other)).toContain('Investigate lab.browser');
+  expect(timing.workflowGuidance(run())).toBe('');
+  // Once a second run has timed it, it is shared.
+  const second = run();
+  timing.record(second, 0, line(41));
+  expect(timing.workflowGuidance(run())).toContain('Investigate lab.browser');
+});

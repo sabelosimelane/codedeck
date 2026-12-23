@@ -334,3 +334,24 @@ describe('TRACE evidence corrections', () => {
     expect(parseInitialReview(note, {attempt:1,candidateDigest:DIGEST,requireTraces:true}).missing).toMatch(/line 4.*field 6 .*EXECUTED/);
   });
 });
+
+describe('a repairs scope event', () => {
+  const inputs = [{ repository: 'app', baseCommit: 'a'.repeat(40), files: [['src/app.js', 'b'.repeat(64)], ['src/gone.js', 'DELETED']] }];
+  const body = { version: 1, stepIndex: 1, stepName: 'Verify', attempt: 2, capability: 'combined', scope: 'whole_change', reason: 'repairs',
+    completionBlocked: false, phase: null, openPhases: 0, candidateDigest: 'c'.repeat(64), context: 'fresh', independent: true,
+    repairs: { sinceAttempt: 1, fullAttempt: 1 }, inputs };
+  it('accepts one with its baseline', () => expect(validateReviewEventBody('scope', body)).toBe(body));
+  it.each([
+    ['no baseline', { repairs: undefined }, /repairs/],
+    ['a baseline on another reason', { reason: 'all_ticked' }, /repairs/],
+    ['a later baseline', { repairs: { sinceAttempt: 2, fullAttempt: 1 } }, /repairs/],
+    ['a full review after the baseline', { attempt: 3, repairs: { sinceAttempt: 1, fullAttempt: 2 } }, /repairs/],
+    ['a dedicated reviewer', { capability: 'independent' }, /repairs/],
+    ['a review that is not independent', { independent: false, context: 'reused' }, /repairs/],
+    ['inputs that are not a list', { inputs: {} }, /inputs/],
+    ['inputs without a repository', { inputs: [{ ...inputs[0], repository: '' }] }, /inputs\[0\]/],
+    ['inputs without a base', { inputs: [{ ...inputs[0], baseCommit: 'x' }] }, /inputs\[0\]/],
+    ['a file without a path', { inputs: [{ ...inputs[0], files: [['', 'b'.repeat(64)]] }] }, /inputs\[0\]/],
+    ['a file without a digest', { inputs: [{ ...inputs[0], files: [['a.js', 'nope']] }] }, /inputs\[0\]/],
+  ])('rejects %s', (_, change, message) => expect(() => validateReviewEventBody('scope', { ...body, ...change })).toThrow(message));
+});

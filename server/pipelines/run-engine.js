@@ -1940,9 +1940,6 @@ export function createRunEngine({
             pin !== 'Test progress retry '+attempt+' '+testPass.header.split(' ').at(-1)+' '+testPass.snapshotDigest)
           throw new Error('Verification inputs changed before Test retry. Inspect changes before resuming.');
       }
-      if (testPass) command += '\n' + testPass.brief;
-      const dependencyData = testPass?.dependencyBrief ? '\n' + testPass.dependencyBrief : '';
-      command += dependencyData;
       const independentTest = !!testPass?.capture;
       let review = null;
       if (reviewProtocol?.appliesTo(current, stepIndex)) {
@@ -1951,6 +1948,11 @@ export function createRunEngine({
         if (handle.stopped) return;
       }
       const independentReview = review?.independent === true;
+      // After one full review of the change, a round tests the repairs and what they affect.
+      const testWords = review?.repairs === true && testPass?.repairRound ? testPass.repairRound : testPass;
+      if (testWords) command += '\n' + testWords.brief;
+      const dependencyData = testPass?.dependencyBrief ? '\n' + testPass.dependencyBrief : '';
+      command += dependencyData;
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       if (current.definition.notesDir && fingerprintSources) {
@@ -2098,7 +2100,7 @@ export function createRunEngine({
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
       if (handoff?.guidance) command += '\n' + handoff.guidance;
-      const independent = [independentReview && review.brief, independentTest && testPass.firstBrief].filter(Boolean).join('\n\n');
+      const independent = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean).join('\n\n');
       if (independent) {
         let prefix = independent;
         if (handoff?.pinBrief && independent.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {

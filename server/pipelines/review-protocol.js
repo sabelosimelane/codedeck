@@ -13,6 +13,9 @@ import {
   parseInitialReview,
   parseReconciliation,
   composeIndependentBrief,
+  composeRepairBrief,
+  repairBaseline,
+  MAX_REVIEW_INPUTS,
   composePhaseReviewBrief,
   composeReportBrief,
   composeReconciliationBrief,
@@ -100,9 +103,18 @@ export function createLocalReviewCandidate(options) {
     return {
       digest: manifest.manifestDigest ?? null,
       progressDigest: manifest.repositories.find(repo => repo.worktreePath === run.worktreePath)?.acceptanceDigest,
-      repositories: manifest.repositories.map(repo => ({ repository: repo.repository, baseCommit: repo.baseCommit ?? null, headCommit: repo.headCommit ?? null })),
+      repositories: manifest.repositories.map(repo => ({ repository: repo.repository, baseCommit: repo.baseCommit ?? null, headCommit: repo.headCommit ?? null,
+        files: repo.inputFiles.map(file => [file.path, file.digest]) })),
     };
   };
+}
+
+// The inputs a later repair round compares with. Null when a base is unknown or there are too many
+// to record: the next round then reviews the whole change again.
+function reviewInputs(repositories) {
+  const inputs = repositories.map(({ repository, baseCommit, files }) => ({ repository, baseCommit, files }));
+  return inputs.length > 0 && inputs.every(repo => repo.baseCommit)
+    && inputs.reduce((sum, repo) => sum + repo.files.length, 0) <= MAX_REVIEW_INPUTS ? inputs : null;
 }
 
 export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, readInitial, readStepNote }) {
@@ -152,6 +164,12 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     // pin for dedicated reviewers who may legitimately repair product code.
     const pinProgress = independent && !scope.completionBlocked && run.definition.closureCapability === 'delivery-v1'
       && run.definition.progressFile && step.reviewCapability === 'independent' && step.role.trim().toLowerCase() === 'reviewer';
+    const snapshot = snapshots.at(-1);
+    // Only the step that reviews and tests in one loop: a dedicated Review reads the whole change each round.
+    const inputs = independent && !scope.completionBlocked && step.reviewCapability === 'combined' && step.testCapability
+      && run.definition.closureCapability === 'delivery-v1' ? reviewInputs(candidate.repositories) : null;
+    const baseline = inputs && repairBaseline({ events, snapshotId: snapshot.id, stepIndex, attempt, inputs });
+    if (baseline) scope.reason = 'repairs';
     const body = {
       ...(pinProgress ? { version: 2, progressDigest: candidate.progressDigest } : { version: 1 }),
       stepIndex, stepName: step.name, attempt, capability: step.reviewCapability,
@@ -159,21 +177,25 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       candidateDigest: independent ? candidate.digest : null, context, independent,
       ...(scope.planDetail ? { planDetail: scope.planDetail } : {}),
       ...(limitation ? { limitation } : {}),
+      ...(baseline ? { repairs: { sinceAttempt: baseline.sinceAttempt, fullAttempt: baseline.fullAttempt } } : {}),
+      ...(inputs ? { inputs } : {}),
     };
     validateReviewEventBody('scope', body);
-    const snapshot = snapshots.at(-1);
     // Keyed on the whole body: a Resume of the same attempt that sees another plan records a new scope.
     const bodyHash = createHash('sha256').update(JSON.stringify(body)).digest('hex').slice(0, 32);
     qualityStore.appendEvent({ runId: run.id, snapshotId: snapshot.id, kind: 'scope', actor: 'server', dedupeKey: `scope:${stepIndex}:${attempt}:${bodyHash}`, body });
     if (!independent) {
       const brief = scope.scope === 'phase' && run.definition.closureCapability === 'delivery-v1'
         ? composePhaseReviewBrief() : null;
-      return { scope, independent, candidateDigest: null, brief, limitation };
+      return { scope, independent, repairs: false, candidateDigest: null, brief, limitation };
     }
     const requirements = snapshots[0].body.requirements;
     if (!Array.isArray(requirements)) throw new Error(`review protocol: launch snapshot.requirements of run ${run.id} must be a list`);
     const decisions = ownerDecisions(snapshot.body, events);
-    const brief = composeIndependentBrief({
+    const brief = baseline ? composeRepairBrief({
+      stepName: step.name, request: run.input, baseline, requirements, decisions, candidate, attempt,
+      initialPath: initialReviewPath(run.definition, stepIndex),
+    }) : composeIndependentBrief({
       stepName: step.name, scope, attempt,
       ...(needsReviewEvidence(run) ? { request: run.input, delivery: run.definition.closureCapability === 'delivery-v1' } : {}),
       requirements,
@@ -183,7 +205,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
       notesDir: run.definition.notesDir,
       progressFile: run.definition.progressFile ?? null,
     });
-    return { scope, independent, candidateDigest: candidate.digest, brief, limitation: null };
+    return { scope, independent, repairs: baseline !== null, candidateDigest: candidate.digest, brief, limitation: null };
   }
 
   /**

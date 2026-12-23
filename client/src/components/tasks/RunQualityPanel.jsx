@@ -11,6 +11,7 @@ const SCOPE_REASONS = {
   all_ticked: 'every task ticked',
   unphased: 'no phased plan',
   plan_unreadable: 'the required plan cannot be read',
+  repairs: 'reviewed in full earlier; this round checked the repairs and what they affect',
 };
 
 function reviewLine(step) {
