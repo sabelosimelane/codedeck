@@ -334,3 +334,11 @@ it('surfaces reconciled evidence to learning even when later records fill the ta
     {id:'event:2',text:'tail'}, {id:'event:3',text:'tail'}];
   expect(qualityExcerpts({packet:{sources}}).map(s=>s.id)).toContain('event:1');
 });
+
+it('gives reviewers a round\'s scope without the file list kept for the next round', () => {
+  const scope = { kind: 'scope', snapshotId: 's', body: { reason: 'repairs', repairs: { sinceAttempt: 1, fullAttempt: 1 },
+    inputs: [{ repository: 'app', baseCommit: 'd'.repeat(40), files: [['src/listed.js', 'e'.repeat(64)]] }] } };
+  const text = JSON.stringify(packet([scope, pass, closed]));
+  expect(text).toContain('sinceAttempt');
+  expect(text).not.toContain('src/listed.js');
+});

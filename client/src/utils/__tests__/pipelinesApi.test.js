@@ -417,6 +417,11 @@ describe('getRunQuality review block', () => {
     global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [step] }, deferrableChecks: [] }));
     await expect(pipelinesApi.getRunQuality('r1')).resolves.toMatchObject({ review: { steps: [step] } });
   });
+  it('accepts a repair round', async () => {
+    const round = { ...step, capability: 'combined', reason: 'repairs' };
+    global.fetch = vi.fn(async () => jsonResponse({ runId: 'r1', review: { steps: [round] }, deferrableChecks: [] }));
+    await expect(pipelinesApi.getRunQuality('r1')).resolves.toMatchObject({ review: { steps: [{ reason: 'repairs' }] } });
+  });
   it.each([
     ['an unknown scope reason', { reason: 'guess' }, /steps\[0\]\.reason/],
     ['a non-independent whole-change review without its limitation', { independent: false, limitation: null }, /steps\[0\]\.limitation/],

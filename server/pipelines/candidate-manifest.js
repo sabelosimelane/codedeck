@@ -138,6 +138,7 @@ export async function buildCandidateManifest({
       headCommit = (await git('rev-parse', 'HEAD')).trim();
     } catch {
       missingInputs.push(`${repository}:HEAD`);
+      inputFiles.push([]);
       repoEntries.push({
         repository,
         worktreePath,
@@ -179,14 +180,21 @@ export async function buildCandidateManifest({
     const normProgress = progressFile ? normalizeRel(progressFile) : null;
     // Committed changes between baseCommit and HEAD
     let committedFiles = [];
+    // Changed paths whose content is not in the digests: secrets, links, and names Git quotes.
+    const uncompared = [];
     if (baseCommit) {
       try {
         const diffNames = await git('diff', '--name-only', `${baseCommit}..HEAD`);
         const paths = diffNames.split(/\r?\n/).map(normalizeRel).filter(Boolean);
         for (const p of paths) {
-          if (p === normProgress || LOG_EXCLUDE_RE.test(p) || SECRET_FILE_RE.test(p)) continue;
+          if (p === normProgress || LOG_EXCLUDE_RE.test(p)) continue;
+          if (SECRET_FILE_RE.test(p) || p.startsWith('"')) uncompared.push(p);
+          if (SECRET_FILE_RE.test(p)) continue;
           const hashed = await hashFileIfReadable(worktreePath, p, fs);
-          if (hashed.skipped) continue;
+          if (hashed.skipped) {
+            uncompared.push(p);
+            continue;
+          }
           if (hashed.missing) {
             missingInputs.push(`${repository}:${p}`);
             continue;
@@ -221,12 +229,19 @@ export async function buildCandidateManifest({
       const y = entry[1];
       const rel = normalizeRel(entry.slice(3));
       if (!rel || rel.split('/').includes('..')) continue;
-      if (LOG_EXCLUDE_RE.test(rel) || SECRET_FILE_RE.test(rel)) continue;
+      if (LOG_EXCLUDE_RE.test(rel)) continue;
+      if (SECRET_FILE_RE.test(rel)) {
+        uncompared.push(rel);
+        continue;
+      }
       if (normProgress && rel === normProgress) continue; // tracked separately in acceptanceDigest
       if (x === '?' && y === '?' && RUNNER_OUTPUT_RE.test(rel)) continue;
 
       const hashed = await hashFileIfReadable(worktreePath, rel, fs);
-      if (hashed.skipped) continue;
+      if (hashed.skipped) {
+        uncompared.push(rel);
+        continue;
+      }
       if (hashed.missing) {
         missingInputs.push(`${repository}:${rel}`);
         continue;
@@ -288,6 +303,7 @@ export async function buildCandidateManifest({
     // Every input behind the digests but the progress file, so two candidates can be compared by file.
     const inputs = new Map(allByPath);
     for (const item of contractItems) if (item.path !== normProgress) inputs.set(item.path, item.digest);
+    for (const path of uncompared) inputs.set(path, 'UNCOMPARED');
     inputFiles.push([...inputs].map(([path, digest]) => ({ path, digest })).sort((a, b) => a.path.localeCompare(b.path)));
 
     const inheritedUncommitted = stagedFiles.length > 0 || unstagedFiles.length > 0 || untrackedFiles.length > 0;
