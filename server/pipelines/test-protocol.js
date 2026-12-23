@@ -47,12 +47,12 @@ function movedChangesRule(repositories) {
   ].join('\n');
 }
 
-// A suite that was red before the change cannot be repaired by another round of Develop. Recorded as
-// a baseline PROOF it pauses for the owner; recorded as failed it could never be deferred.
+// A test that was red before the change cannot be repaired by another round of Develop. Recorded as a
+// baseline PROOF it is listed and the run closes (closure-decision.js); recorded as failed it blocks for good.
 const knownSuiteRule = [
-  'A full suite whose failing tests all fail in the same way without this change also fails on the recorded base. Do not send that back to Develop, and do not record the suite as fail: a failed check cannot be deferred. This overrides any instruction to report CONTINUE for a failing suite.',
+  'A full suite whose failing tests all fail in the same way without this change also fails on the recorded base. Do not send that back to Develop, and do not record the suite as fail: a failed check always blocks. This overrides any instruction to report CONTINUE for a failing suite. The same holds for a single test file, also one that fails only sometimes: show the same failure at least once on the base.',
   'To show it, run the same suite command on an export of the base (git archive) under the run evidence folder. A receipt of an earlier round for the same base, command and failing tests may be cited again. Then write one PROOF for the suite, under its required check ID if it has one, with risk suite, outcome baseline, procedure exactly the command of its SUITE line, observed naming every failing test, and that run as its receipt.',
-  'Keep the real exit code in the SUITE line and write no FINDING, REPAIR or IMPACT line for the suite. With nothing else open, signal COMPLETE with the passing VERDICT line: CodeDeck pauses and asks the owner to decide.',
+  'Keep the real exit code in the SUITE line and write no FINDING, REPAIR or IMPACT line for the suite. With nothing else open, signal COMPLETE with the passing VERDICT line: CodeDeck lists the failure as one that predates the change and closes the run. Where the owner asked for that suite by name, CodeDeck asks the owner instead.',
   'While something else still needs repair, record the suite as skip with the reason. A failing test that passes on the base is caused by this change: record it as a failing PROOF as usual.',
 ].join('\n');
 
@@ -279,7 +279,7 @@ function isDryRun(pass, options) {
  * Whether a failing suite is shown to fail the same way without the change: the note proves this very
  * command, as a suite, on a base of the repository the SUITE line names. The receipt behind the proof
  * is checked when the note is accepted (`baselineProblem`). It never makes the suite pass: closure
- * still waits for the owner to defer the check.
+ * lists the failure, or waits for the owner when the scope names the check.
  */
 export function isKnownSuiteFailure(suite, proofs, repositories) {
   for (const field of ['repository', 'command'])

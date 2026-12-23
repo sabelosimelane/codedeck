@@ -102,7 +102,7 @@ function ClosureDecision({ body }) {
   } catch {
     return <p role="alert" className="pipeline-run-danger">Invalid closure evidence</p>;
   }
-  const { stage, status, reasons, deferrals, route, candidateDigest } = body;
+  const { stage, status, reasons, deferrals, route, candidateDigest, knownFailures } = body;
   let title = successfulStages[stage];
   if (status === 'blocked') title = stageLabels[stage] + ' · Blocked';
   if (status === 'deferred') title = stage === 'completion'
@@ -118,6 +118,10 @@ function ClosureDecision({ body }) {
       {deferrals.length > 0 && <>
         <p>Original scope unverified</p>
         <ul aria-label="Owner deferrals">{deferrals.map((item, i) => <li key={i}>{item}</li>)}</ul>
+      </>}
+      {knownFailures && <>
+        <p>Failures that predate this change</p>
+        <ul aria-label="Failures that predate this change">{knownFailures.map(({ id, observed }) => <li key={id}>{id}: {observed}</li>)}</ul>
       </>}
       {candidateDigest && <p>Candidate <code>{candidateDigest}</code></p>}
     </div>

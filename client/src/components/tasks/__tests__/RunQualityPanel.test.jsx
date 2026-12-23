@@ -292,6 +292,13 @@ describe('closure decisions', () => {
     expect(screen.getByText('A-4 report')).toBeTruthy();
   });
 
+  it('lists the test failures the run did not cause beside a verified completion', async () => {
+    await open({ ...valid, knownFailures: [{ id: 'suite.app', observed: '2 tests fail: export.retry, export.timeout' }] });
+    expect(screen.getByText('Completion verified')).toBeTruthy();
+    expect(screen.getByRole('list', { name: 'Failures that predate this change' }).textContent)
+      .toBe('suite.app: 2 tests fail: export.retry, export.timeout');
+  });
+
   it.each([['test', 'Test passed'], ['commit', 'Ready for Commit'], ['completion', 'Completion verified']])(
     'distinguishes %s from other closure stages', async (stage, expected) => {
       await open({ ...valid, stage });

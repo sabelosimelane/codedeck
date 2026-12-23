@@ -192,12 +192,33 @@ export function assessChecks({snapshot,events,candidateDigest,testIndex}) {
   return {scope,reusable,latest,wrongRisk};
 }
 
-function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen}) {
+/**
+ * Whether a check that did not pass is a test failure the run did not cause: Verify showed on this
+ * candidate that the same tests fail the same way on a repository's base (`baselineProblem` checked
+ * the receipt when the note was accepted). Another round cannot repair it and it asks nothing of the
+ * owner, so it is listed and does not keep the run open. It is never counted as a pass. A check
+ * the scope names stays the owner's, and so does work moved from Main, whose commit is no base.
+ */
+function isKnownFailure(event, {snapshot,candidateDigest,testIndex,baseCommits,named}) {
+  const body = event?.body;
+  return candidateDigest !== null && body?.protocol === 'test-v1' && body.outcome === 'baseline' &&
+    event.snapshotId === snapshot.id && body.snapshotDigest === snapshot.digest &&
+    body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
+    body.proof?.risk === 'suite' && text(body.proof.observed) && baseCommits.includes(body.proof.baseline?.base) &&
+    !named.has(body.checkId);
+}
+
+function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen,baseCommits}) {
+  if (!Array.isArray(baseCommits) || baseCommits.some(commit => typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)))
+    throw new TypeError('Invalid closure baseCommits, expected a list of commit hashes');
   if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
   const {required,owner,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
   const claimed = [];
+  const knownFailures = [];
+  const {requirements,dependencies = [],requiredSuites = []} = snapshot.body;
+  const named = new Set([...requirements,...dependencies,...gaps].map(item => item.id).concat(requiredSuites));
   if (candidateDigest === null) issues.owner.push('Cannot identify the complete candidate.');
   // The open count makes this blocker's progress visible to the repeat guard.
   if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks' +
@@ -212,7 +233,6 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
     if (dep.critical && !deferrals.has(dep.id) && owner.get(dep.id)?.action !== 'replace' && !dep.available)
       issues.owner.push('Supply local evidence or decide the scope of dependency ' + dep.id);
   }
-  if (!required.size && !deferrals.size) issues.test.push('Provide current passing test evidence.');
   for (const id of required) {
     if (reusable.has(id)) continue;
     const body = latest.get(id)?.body;
@@ -221,6 +241,8 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
     else if (wrongRisk.has(id))
       issues.test.push(riskMismatch(id, {...cases.get(id), risk: risks.get(id)}, body.proof.risk));
     else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
+    else if (isKnownFailure(latest.get(id), {snapshot,candidateDigest,testIndex,baseCommits,named}))
+      knownFailures.push({id,observed:body.proof.observed});
     else {
       issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
       // The tester looked at this check on this candidate and said it did not pass: only the owner can settle it.
@@ -229,11 +251,14 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
           text(body.outcome) && body.outcome !== 'pass') claimed.push({id,outcome:body.outcome});
     }
   }
+  // A failure shown on the base proves nothing about the change: something has to pass.
+  if (knownFailures.length === required.size && !deferrals.size) issues.test.push('Provide current passing test evidence.');
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;
   const status = route ? 'blocked' : deferrals.size ? 'deferred' : 'verified';
   const ownerOnly = claimed.length > 0 && issues.test.length === claimed.length &&
     !issues.owner.length && !issues.repair.length && !issues.review.length;
-  return {decision:{status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals]},ownerOnly:ownerOnly ? claimed : null};
+  return {decision:{status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals],
+    ...(knownFailures.length ? {knownFailures} : {})},ownerOnly:ownerOnly ? claimed : null};
 }
 
 export function decideClosure(input) {
@@ -243,7 +268,7 @@ export function decideClosure(input) {
 /**
  * The checks that alone keep a candidate from closing when another round cannot help: each
  * is a check the tester claimed, on this candidate, as something other than a pass (skipped,
- * flaky, failing before the change), and nothing else is open. Null when anything else blocks
+ * flaky, or failing before the change where the scope names it), and nothing else is open. Null when anything else blocks
  * the close, when a required check has no current claim, or when nothing blocks it: then the
  * loop goes on as before. Every ID listed is one the owner is offered for deferral.
  */

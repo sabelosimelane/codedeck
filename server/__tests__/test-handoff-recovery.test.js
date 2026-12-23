@@ -318,7 +318,8 @@ it('leaves a defect of moved code to the owner instead of sending it back for re
   expect(await test.capture(1)).toMatchObject({recorded:true});
   final([line(),line({checkId:'required'}),line(movedDefect)]);
   expect(await test.confirm(1,'COMPLETE')).toBeNull();
-  const judged = {snapshot,events,candidateDigest:manifest.manifestDigest,testIndex:0,reviewIndex:null,tasksComplete:true};
+  const judged = {snapshot,events,candidateDigest:manifest.manifestDigest,testIndex:0,reviewIndex:null,tasksComplete:true,
+    baseCommits:manifest.repositories.map(repo=>repo.baseCommit)};
   expect(decideClosure(judged)).toMatchObject({status:'blocked',route:'test'});
   expect(ownerOnlyBlockers(judged)).toEqual([{id:'badge.order',outcome:'baseline'}]);
 });

@@ -7,7 +7,7 @@ export function validateClosure(body) {
     body !== null &&
       typeof body === 'object' &&
       !Array.isArray(body) &&
-      Object.keys(body).length === (body.version === 2 ? 10 : 9),
+      Object.keys(body).length === (body.version === 2 ? 10 : 9) + (Object.hasOwn(body, 'knownFailures') ? 1 : 0),
     'fields',
   );
   check(body.version === 1 || body.version === 2, 'version');
@@ -46,6 +46,16 @@ export function validateClosure(body) {
     check(
       Array.isArray(body[key]) && body[key].every((item) => typeof item === 'string' && item.trim()),
       key,
+    );
+  }
+  // Test failures shown to exist without the change. Left out when there are none.
+  if (Object.hasOwn(body, 'knownFailures')) {
+    const words = (v) => typeof v === 'string' && v.trim() !== '';
+    check(
+      Array.isArray(body.knownFailures) && body.knownFailures.length > 0 &&
+        body.knownFailures.every((item) => item !== null && typeof item === 'object' &&
+          Object.keys(item).length === 2 && words(item.id) && words(item.observed)),
+      'knownFailures',
     );
   }
   if (body.status === 'blocked') check(body.reasons.length > 0, 'reasons');

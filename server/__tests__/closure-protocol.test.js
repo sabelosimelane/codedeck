@@ -149,12 +149,13 @@ function awaitingOwner(note, fields = {}) {
   const proof = { checkId: 'D', outcome: 'skip', risk: 'boundary', scenario: 'field trial', assertion: 'device answers',
     expectedFailure: 'no answer', observed: 'not run', procedure: 'none', evidence: 'report.json',
     disposition: 'Needs a device', contract: null, baseline: null, repair: null, ...fields };
-  store.appendEvent({ runId: id, snapshotId: snapshot.id, actor: 'agent:Tester', kind: 'check', dedupeKey: 'claim',
-    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: 'D', outcome: proof.outcome, proof,
+  const claim = (body) => store.appendEvent({ runId: id, snapshotId: snapshot.id, actor: 'agent:Tester', kind: 'check', dedupeKey: 'claim:' + body.checkId,
+    body: { protocol: 'test-v1', stepIndex: 0, attempt: 1, pass: 1, checkId: body.checkId, outcome: body.outcome, proof: body,
       snapshotDigest: snapshot.digest, candidateDigest: manifest.manifestDigest } });
+  claim(proof);
   const inspect = () => inspectClosure({ run, store, noteStore: { lastContent: () => note(proof) },
     buildManifest: () => manifest, readPlan: () => ({ status: 'absent' }), stage: 'completion' });
-  return { inspect, store, id };
+  return { inspect, store, id, claim };
 }
 it('names the checks only the owner can settle without storing them in the closure record', async () => {
   const { inspect, store, id } = awaitingOwner((proof) => 'PROOF ' + JSON.stringify(proof));
@@ -176,6 +177,22 @@ it('puts a suite that also fails on the base to the owner, and one without that 
   const other = await awaitingOwner(note('npm run e2e'), known).inspect();
   expect(other.ownerPending).toBeNull();
   expect(other.reasons.join(' ')).toContain('failing suite');
+});
+it('stores and returns the failures a run did not cause, and refuses a malformed list', async () => {
+  const failure = '2 tests fail: export.retry, export.timeout';
+  const passing = { outcome: 'pass', observed: 'device answers', disposition: null };
+  const known = { checkId: 'suite.app', outcome: 'baseline', risk: 'suite', scenario: 'full suite', assertion: 'every test passes', expectedFailure: 'one fails',
+    observed: failure, procedure: 'npm test', evidence: 'report.json', disposition: 'Both fail the same way on the base', contract: null,
+    baseline: { base: '1'.repeat(40), checkId: 'suite.app', environment: 'local', failure }, repair: null };
+  const { inspect, store, id, claim } = awaitingOwner(
+    (proof) => 'PROOF ' + JSON.stringify(proof) + '\nPROOF ' + JSON.stringify(known) + '\nSUITE app | npm test | exit 1', passing);
+  claim(known);
+  const knownFailures = [{ id: 'suite.app', observed: failure }];
+  expect(await inspect()).toMatchObject({ status: 'verified', knownFailures, ownerPending: null });
+  const { body } = store.readRunHistory(id).events.at(-1);
+  expect(body).toMatchObject({ status: 'verified', knownFailures });
+  for (const bad of [[], 'suite.app', [{ id: 'suite.app' }], [{ id: '', observed: failure }], [{ id: 'suite.app', observed: failure, extra: 1 }]])
+    expect(() => validateClosure({ ...body, knownFailures: bad })).toThrow(/knownFailures/);
 });
 it('names no owner checks while the verification note itself is in doubt', async () => {
   const { inspect } = awaitingOwner(() => null);

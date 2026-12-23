@@ -64,6 +64,7 @@ const close = (events, candidateDigest, scope = snapshot) =>
     snapshot: scope,
     events,
     candidateDigest,
+    baseCommits: ['1'.repeat(40)],
     reviewIndex: 1,
     testIndex: 2,
     tasksComplete: true,

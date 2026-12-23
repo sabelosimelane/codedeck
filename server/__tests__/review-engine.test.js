@@ -1181,15 +1181,16 @@ describe('Phase 4 through the engine', () => {
     const failure='2 tests fail: export.retry, export.timeout';
     const requirements=[{id:'AC-1',excerpt:'Saved items are listed'},{id:'AC-2',excerpt:'Full suite with npm test'}];
     const loops=(ctx,run)=>ctx.db.prepare("SELECT COUNT(*) AS n FROM pipeline_run_audit WHERE runId=? AND kind='loop_back'").get(run.id).n;
-    async function verified(combined=false){
-      const launched=await launch(combined,{delivery:true,closing:true,progressFile:'docs/todo.md',requirements});
+    async function verified(combined=false,id='AC-2'){
+      const launched=await launch(combined,{delivery:true,closing:true,progressFile:'docs/todo.md',
+        requirements:requirements.filter(item=>item.id==='AC-1'||item.id===id)});
       const {run,first,confirm}=launched;
       const evidence=NOTES+'/evidence/suite.json';
-      const suite={...proof,checkId:'AC-2',risk:'suite',scenario:'Run the full suite',assertion:'Every test passes',expectedFailure:'A test fails',
+      const suite={...proof,checkId:id,risk:'suite',scenario:'Run the full suite',assertion:'Every test passes',expectedFailure:'A test fails',
         observed:failure,outcome:'baseline',procedure:'npm test',evidence,disposition:'Both tests fail the same way on the base',
-        baseline:{base:run.baseCommit,checkId:'AC-2',environment:'local',failure}};
+        baseline:{base:run.baseCommit,checkId:id,environment:'local',failure}};
       mkdirSync(path.join(dir,NOTES,'evidence'),{recursive:true});
-      writeFileSync(path.join(dir,evidence),JSON.stringify({base:run.baseCommit,checkId:'AC-2',procedure:'npm test',failure,
+      writeFileSync(path.join(dir,evidence),JSON.stringify({base:run.baseCommit,checkId:id,procedure:'npm test',failure,
         environment:'local',candidateEnvironment:'local'}));
       first();
       const reconciliation=await confirm('COMPLETE');
@@ -1220,6 +1221,43 @@ describe('Phase 4 through the engine', () => {
       await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
       expect(ctx.started().request).toBe(request);
       expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body).toMatchObject({status:'deferred',deferrals:['AC-2']});
+    },15000);
+    it.each([false,true])('closes by itself when no requirement names the suite, and lists the failure, combined review %s',async combined=>{
+      const {ctx,run,write,confirm,suite}=await verified(combined,'suite.app');
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines+(combined?'RECONCILED 1\nNO FINDINGS\n'+coverage:''));
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(ctx.runStore.quality.listEvents(run.id).findLast(e=>e.kind==='closure').body)
+        .toMatchObject({status:'verified',deferrals:[],knownFailures:[{id:'suite.app',observed:failure}]});
+    },15000);
+    it('asks for COMPLETE instead of starting Develop again over that failure alone',async()=>{
+      const {ctx,run,write,confirm,suite}=await verified(false,'suite.app');
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:false,action:'correct',correction:expect.stringMatching(/suite\.app.*COMPLETE/s)});
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(loops(ctx,run)).toBe(0);
+    },15000);
+    it('releases on Resume a run that an earlier version had paused over that failure',async()=>{
+      const {ctx,run,request,write,confirm,suite}=await verified(false,'suite.app');
+      write(proof,'PROOF '+JSON.stringify(suite)+'\n'+lines);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'complete',iteration:1});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      // Put back what that version stored: the same attempt, blocked and waiting for the owner.
+      const quality=ctx.runStore.quality;
+      const {candidateDigest}=quality.listEvents(run.id).findLast(e=>e.kind==='check').body;
+      quality.appendEvent({runId:run.id,snapshotId:quality.latestSnapshot(run.id).id,kind:'closure',actor:'server',dedupeKey:'earlier-version',
+        body:{version:1,stepIndex:1,attempt:1,stage:'completion',candidateDigest,status:'blocked',route:'test',
+          reasons:['Provide current passing proof for suite.app (latest claim: baseline)'],deferrals:[]}});
+      ctx.runStore.update(run.id,{status:'stopped',stopReason:'no_progress',currentStepIndex:1,
+        steps:ctx.runStore.get(run.id).steps.map((step,i)=>i===1?{...step,status:'stopped',ownerChecks:['suite.app']}:step)});
+      expect(ctx.runStore.get(run.id).status).toBe('stopped');
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('complete'),{timeout:3000});
+      expect(ctx.started().request).toBe(request);
     },15000);
     it('refuses to close on the failing suite without that proof, and names the form to use',async()=>{
       const {write,confirm,suite}=await verified();

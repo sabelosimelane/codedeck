@@ -3,6 +3,7 @@ import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, defe
 
 const digest = 'a'.repeat(64);
 const stale = 'b'.repeat(64);
+const baseCommits = ['d'.repeat(40)];
 const snapshot = {id:'scope',digest:'c'.repeat(64),body:{
   requirements:[{id:'A',applicability:'required'},{id:'B',applicability:'optional'}],
   dependencies:[], decisions:[],
@@ -20,7 +21,7 @@ const check = (checkId='A',outcome='pass',overrides={}) => event('check',{
     disposition:outcome === 'pass' ? null : 'Await investigation', ...overrides.proof},
 });
 const decide = (events,overrides={}) => decideClosure({
-  snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,...overrides,
+  snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,baseCommits,...overrides,
 });
 const amended = body => ({snapshot:{...snapshot,body:{...snapshot.body,...body}}});
 const disposition = (id,actor='owner') => event('disposition',{action:'defer',requirementId:id,reason:'pending field trial'},actor);
@@ -330,9 +331,12 @@ describe('owner deferral of a check the agent named itself',()=>{
     const known=(observed,commit=base,procedure='npm test')=>check('suite.app','baseline',{proof:{risk:'suite',observed,procedure,
       baseline:{base:commit,checkId:'suite.app',environment:'local',failure:observed}}});
     const first=known('2 tests fail: export.retry, export.timeout');
-    const pending=events=>ownerOnlyBlockers({snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true});
+    // The owner asked for this suite by name, so only the owner can accept that it fails.
+    const asked=amended({requirements:[{id:'A'},{id:'suite.app'}]});
+    const decideAsked=events=>decide(events,asked);
+    const pending=events=>ownerOnlyBlockers({...asked,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,baseCommits});
     it('holds while later passes show the same failure',()=>{
-      expect(decide([...review,check(),first,defer('suite.app'),first])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+      expect(decideAsked([...review,check(),first,defer('suite.app'),first])).toMatchObject({status:'deferred',deferrals:['suite.app']});
     });
     it.each([
       ['more tests fail',known('3 tests fail: export.retry, export.timeout, list.order')],
@@ -340,13 +344,13 @@ describe('owner deferral of a check the agent named itself',()=>{
       ['another command was run',known('2 tests fail: export.retry, export.timeout',base,'npm run all')],
     ])('asks the owner again when %s, and takes the new decision',(_,later)=>{
       const events=[...review,check(),first,defer('suite.app'),later];
-      expect(decide(events)).toMatchObject({status:'blocked',deferrals:[]});
+      expect(decideAsked(events)).toMatchObject({status:'blocked',deferrals:[]});
       expect(pending(events)).toEqual([{id:'suite.app',outcome:'baseline'}]);
-      expect(deferralCandidates(snapshot,events).find(item=>item.id==='suite.app')).toMatchObject({deferred:false,failed:false});
-      expect(decide([...events,defer('suite.app')])).toMatchObject({status:'deferred',deferrals:['suite.app']});
+      expect(deferralCandidates(asked.snapshot,events).find(item=>item.id==='suite.app')).toMatchObject({deferred:false,failed:false});
+      expect(decideAsked([...events,defer('suite.app')])).toMatchObject({status:'deferred',deferrals:['suite.app']});
     });
     it('does not let a deferral given for a skipped suite cover a failure reported afterwards',()=>{
-      expect(decide([...review,check(),check('suite.app','skip',{proof:{risk:'suite'}}),defer('suite.app'),first]).status).toBe('blocked');
+      expect(decideAsked([...review,check(),check('suite.app','skip',{proof:{risk:'suite'}}),defer('suite.app'),first]).status).toBe('blocked');
     });
     it('does so for a requirement too',()=>{
       const claim=observed=>check('A','baseline',{proof:{risk:'suite',observed}});
@@ -362,7 +366,7 @@ describe('owner deferral of a check the agent named itself',()=>{
 
 describe('blockers only the owner can settle',()=>{
   const pending = (events,overrides={}) => ownerOnlyBlockers({
-    snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,...overrides,
+    snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,baseCommits,...overrides,
   });
   it('lists explicit skip and flaky claims on the current candidate when nothing else is open',()=>{
     const events=[...review,check('A','skip'),check('suite.slow','flaky')];
@@ -429,5 +433,57 @@ describe('a failure proved again under another risk, with a review of an earlier
   it('says how many tasks are open, so that progress on them is visible',()=>{
     expect(decide([...review,check()],{tasksComplete:false}).reasons).toEqual(['Complete the remaining implementation tasks.']);
     expect(decide([...review,check()],{tasksComplete:false,tasksOpen:3}).reasons).toEqual(['Complete the remaining implementation tasks (3 open).']);
+  });
+});
+
+describe('a test failure the run did not cause',()=>{
+  const [base]=baseCommits;
+  const observed='2 tests fail: export.retry, export.timeout';
+  const failing=(id='suite.app',overrides={},commit=base)=>check(id,'baseline',{...overrides,proof:{risk:'suite',observed,procedure:'npm test',
+    baseline:{base:commit,checkId:id,environment:'local',failure:observed},...overrides.proof}});
+  const known={...verified,knownFailures:[{id:'suite.app',observed}]};
+  const pending=(events,overrides={})=>ownerOnlyBlockers({snapshot,events,candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,baseCommits,...overrides});
+  it('is listed and does not keep the run open, nor ask the owner',()=>{
+    expect(decide([...review,check(),failing()])).toEqual(known);
+    expect(pending([...review,check(),failing()])).toBeNull();
+  });
+  it.each([
+    ['a requirement',{requirements:[{id:'A'},{id:'suite.app'}]}],
+    ['an optional requirement',{requirements:[{id:'A'},{id:'suite.app',applicability:'optional'}]}],
+    ['a dependency',{dependencies:[{id:'suite.app',critical:true,available:true}]}],
+    ['a required suite',{requiredSuites:['suite.app']}],
+  ])('stays the owner\'s to decide when it is %s',(_,body)=>{
+    const events=[...review,check(),failing()];
+    expect(decide(events,amended(body))).toMatchObject({status:'blocked'});
+    expect(pending(events,amended(body))).toEqual([{id:'suite.app',outcome:'baseline'}]);
+  });
+  it.each([
+    ['shown on work moved from Main, not on the base',failing('suite.app',{},'e'.repeat(40))],
+    ['a defect rather than a failing test',failing('suite.app',{proof:{risk:'permissions'}})],
+    ['claimed without its proof',failing('suite.app',{proof:{baseline:null}})],
+  ])('still asks the owner when it is %s',(_,claim)=>{
+    expect(decide([...review,check(),claim])).toMatchObject({status:'blocked',route:'test'});
+    expect(pending([...review,check(),claim])).toEqual([{id:'suite.app',outcome:'baseline'}]);
+  });
+  it.each([{candidateDigest:stale},{snapshotDigest:stale},{stepIndex:9}])('needs the claim on the current candidate, not %j',override=>{
+    expect(decide([...review,check(),failing('suite.app',override)])).toMatchObject({status:'blocked',route:'test'});
+  });
+  it('never excuses a check that failed, or that a blocking finding names',()=>{
+    expect(decide([...review,check(),check('suite.app','fail',{proof:{risk:'suite'}}),failing()]).route).toBe('repair');
+    expect(decide([...review,check(),event('finding',{findingKey:'suite.app',severity:'high',status:'open'}),failing()]).route).toBe('repair');
+  });
+  it('is no proof by itself: something has to pass',()=>{
+    const none=amended({requirements:[]});
+    expect(decide([...review,failing()],none)).toMatchObject({status:'blocked',route:'test',reasons:['Provide current passing test evidence.']});
+    expect(pending([...review,failing()],none)).toBeNull();
+  });
+  it('leaves the owner only what is theirs, and says so beside a deferral',()=>{
+    const events=[...review,check(),failing(),check('owner.device','skip')];
+    expect(pending(events)).toEqual([{id:'owner.device',outcome:'skip'}]);
+    expect(decide([...events,event('disposition',{action:'defer',id:'owner.device',reason:'after release'},'owner')]))
+      .toEqual({...known,status:'deferred',deferrals:['owner.device']});
+  });
+  it.each([undefined,'d'.repeat(40),['main']])('refuses base commits %j',value=>{
+    expect(()=>decide([...review,check()],{baseCommits:value})).toThrow(/baseCommits/);
   });
 });

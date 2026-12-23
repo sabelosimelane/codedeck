@@ -98,7 +98,9 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
   const tasksOpen = plan.status === 'phased' ? plan.phases.reduce((sum, phase) => sum + phase.total - phase.done, 0) : undefined;
   const judged = {snapshot, events, candidateDigest, testIndex,
-    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete, tasksOpen};
+    reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete, tasksOpen,
+    // Unknown bases leave the candidate without a digest, which already blocks the close.
+    baseCommits: manifest.repositories.map(repo => repo.baseCommit).filter(Boolean)};
   const decision = decideClosure(judged);
   // Kept out of the stored closure record: it is derived from the same history on every read.
   let ownerPending = ownerOnlyBlockers(judged);

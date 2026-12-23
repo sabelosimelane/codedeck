@@ -284,12 +284,26 @@ export function createRunEngine({
 
   /**
    * The checks that alone keep this step from closing and that only the owner can settle
-   * (skipped, flaky, failing before the change), or null. Read without recording a decision.
+   * (skipped, flaky, or failing before the change where the scope names it), or null. Read
+   * without recording a decision.
    */
   async function ownerOnlyChecks(run) {
     if (!isDelivery(run) || !run.definition.steps[run.currentStepIndex].testCapability) return null;
     const result = await inspectClosure({run, store:runStore.quality, noteStore, stage:exitStage(run), record:false, ...verificationInputs(run)});
     return result.status === 'blocked' && result.ownerPending?.length ? result.ownerPending.map(item => item.id) : null;
+  }
+
+  /**
+   * A tester that asks for another round when all that does not pass predates the change is told to
+   * finish: Develop has nothing to repair, so the round would only come back here.
+   */
+  async function finishDespiteKnownFailures(run, note) {
+    // The note is stored only once the signal is accepted, so the decision reads the one just written.
+    const written = { lastContent: () => note };
+    const result = await inspectClosure({run, store:runStore.quality, noteStore:written, stage:exitStage(run), record:false, ...verificationInputs(run)});
+    if (result.status === 'blocked' || !result.knownFailures) return null;
+    const reason = 'Nothing is left to repair. Only failures that predate this change remain: ' + result.knownFailures.map(item => item.id).join(', ');
+    return {ok:false, action:'correct', stage:'closure', reason, correction:reason + '. Another round cannot change them. Signal COMPLETE.'};
   }
 
   // No further round can produce what only the owner can decide: stop once, naming the checks.
@@ -533,6 +547,7 @@ export function createRunEngine({
       try { repairFindings(note.content, attempt); }
       catch (error) { return noteCorrection(error.message); }
     }
+    if (testPass && signal === 'CONTINUE' && isDelivery(run)) return await finishDespiteKnownFailures(run, note.content) ?? { ok: true };
     return { ok: true };
   }
 
@@ -1418,7 +1433,7 @@ export function createRunEngine({
     } catch (error) {
       return { ok: false, kind: 'form', missing: error.message };
     }
-    // Only a delivery run has the owner pause that settles a suite already failing on its base.
+    // Only a delivery run judges a suite that already fails on its base (closure-decision.js).
     if (isDelivery(run) && suites.some(suite => suite.exitCode !== 0)) {
       const { repositories } = await verificationInputs(run).buildManifest(run);
       const { proofs } = inspectTestProofs(note.content);
