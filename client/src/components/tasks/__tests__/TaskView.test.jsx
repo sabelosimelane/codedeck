@@ -415,6 +415,24 @@ describe('TaskView', () => {
     expect(h.onOpenTerminal).toHaveBeenCalledTimes(1);
   });
 
+  it('replaces the run rows when switching back and forth between two runs', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const runNamed = (id, title) => {
+      const phase = { number: 1, position: 1, title, tasksDone: 0, tasksTotal: 3, rounds: null };
+      return run({ id, progress: { file: 'plan.md', status: 'in_progress', phaseCount: 1, phase, phases: [phase] } });
+    };
+    const h = handlers();
+    const element = shown => <TaskView title="Task" tooltip="demo" run={shown} openSessionIds={new Set()} {...h}><div /></TaskView>;
+    const first = runNamed('run-1', 'Alpha');
+    const second = runNamed('run-2', 'Beta');
+    const { rerender } = render(element(first));
+    for (const shown of [second, first, second, first]) rerender(element(shown));
+    expect(screen.getAllByRole('button', { name: /tasks in this phase/ }).map(row => row.textContent)).toEqual(['Phase 1 of 1: Alpha · 0/3 tasks in this phase']);
+    expect(screen.getAllByRole('button', { name: /Requirements & evidence/ })).toHaveLength(1);
+    expect(errors.mock.calls.filter(([message]) => String(message).includes('same key'))).toEqual([]);
+  });
+
   it('draws the phase track in the header, toned by how the run stands', () => {
     const phases = [{ number: 1, position: 1, title: 'Plan', tasksDone: 2, tasksTotal: 2, rounds: null }, { number: 2, position: 2, title: 'Build', tasksDone: 0, tasksTotal: 3, rounds: null }];
     view({ run: run({ status: 'stopped', stopReason: 'user', progress: { file: 'plan.md', status: 'in_progress', phaseCount: 2, phase: phases[1], phases } }) });

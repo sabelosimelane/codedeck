@@ -322,10 +322,10 @@ export default function TaskView({
             )}
           </div>
         </div>
-        <PhaseProgress key={run.id} progress={run.progress} line={progress} />
+        <PhaseProgress key={`progress:${run.id}`} progress={run.progress} line={progress} />
         <PhaseTrack progress={run.progress} tone={status.tone} />
-        <RunPerformance key={run.id} run={run} />
-        <RunQualityPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} />
+        <RunPerformance key={`performance:${run.id}`} run={run} />
+        <RunQualityPanel key={`quality:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">
             <span className="pipeline-run-limit-words">{pause.words}</span>
