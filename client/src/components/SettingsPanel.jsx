@@ -7,6 +7,7 @@ import SessionNamingSettings from './SessionNamingSettings';
 import PipelineSettings from './pipelines/PipelineSettings';
 import AgentSettings from './pipelines/AgentSettings';
 import { useToast } from './ToastContext';
+import { useOutsideClick } from '../hooks/useOutsideClick';
 import { THEME_CHANGE_EVENT, getThemeMode, setThemeMode } from '../theme';
 import { getAssistantSettings, saveAssistantSettings } from '../utils/assistantApi';
 import { listAgents } from '../utils/pipelinesApi';
@@ -205,9 +206,11 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
     setShowBrowser(false);
   };
 
+  const outsideClick = useOutsideClick(requestClose);
+
   return (
     <>
-      <div style={overlayStyle} data-testid="settings-overlay" onClick={requestClose}>
+      <div style={overlayStyle} data-testid="settings-overlay" {...outsideClick}>
         <div style={panelStyle} role="dialog" aria-modal="true" aria-label="Settings" onClick={e => e.stopPropagation()}>
           {/* Header */}
           <div style={headerStyle}>

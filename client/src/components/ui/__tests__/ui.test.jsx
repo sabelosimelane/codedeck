@@ -20,6 +20,21 @@ describe('Dialog', () => {
     expect(onClose).toHaveBeenCalledTimes(3);
   });
 
+  it('stays open when a text selection drag starts inside and ends outside', () => {
+    const onClose = vi.fn();
+    render(<Dialog title="Run workflow" onClose={onClose}><TextInput label="Input" value="todos/a.md" onChange={() => {}} /></Dialog>);
+    const overlay = screen.getByRole('dialog').parentElement;
+    // The browser sends the click of such a drag to the nearest common ancestor: the overlay.
+    fireEvent.mouseDown(screen.getByLabelText('Input'));
+    fireEvent.mouseUp(overlay);
+    fireEvent.click(overlay);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.mouseDown(overlay);
+    fireEvent.mouseUp(overlay);
+    fireEvent.click(overlay);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('cannot be closed while busy', () => {
     const onClose = vi.fn();
     render(<Dialog title="Working" busy onClose={onClose}>x</Dialog>);

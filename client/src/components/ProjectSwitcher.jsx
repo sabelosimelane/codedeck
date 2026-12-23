@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { Search } from 'lucide-react';
+import { useOutsideClick } from '../hooks/useOutsideClick';
 
 export default function ProjectSwitcher({ projects, onSelect, onClose }) {
   const [query, setQuery] = useState('');
@@ -49,9 +50,7 @@ export default function ProjectSwitcher({ projects, onSelect, onClose }) {
     }
   };
 
-  const handleOverlayClick = (e) => {
-    if (e.target === e.currentTarget) onClose();
-  };
+  const outsideClick = useOutsideClick(onClose);
 
   // Truncate path for display: ~/... suffix
   const displayPath = (path) => {
@@ -61,7 +60,7 @@ export default function ProjectSwitcher({ projects, onSelect, onClose }) {
   };
 
   return (
-    <div className="project-switcher-overlay" onClick={handleOverlayClick} onKeyDown={handleKeyDown}>
+    <div className="project-switcher-overlay" {...outsideClick} onKeyDown={handleKeyDown}>
       <div className="project-switcher-modal">
         <div className="project-switcher-input-wrap">
           <Search size={14} style={{ color: 'var(--text-muted)', flexShrink: 0 }} />

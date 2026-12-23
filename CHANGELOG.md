@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-23] - Keep a dialog open while selecting text in it
+
+### Executive Summary
+* Selecting text in a dialog no longer closes it when the mouse is released outside the box. This covers every shared dialog, such as Run workflow, and also Settings, session search and the project switcher. Clicking outside still closes them.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a drag that starts in a field and ends on the overlay makes the browser send a click to the overlay, which the dialog took for a click outside.
+  * **Solution:** `client/src/hooks/useOutsideClick.js` closes only when the press did not start inside the dialog. The four overlays share it.
+* **🧪 Tests:**
+  * `ui.test.jsx`, `SessionSearch.test.jsx`, `SettingsPanelTabs.test.jsx` and `ProjectSwitcher.test.jsx` — a drag from a field to the overlay keeps the dialog open.
+
 ## [2026-12-22] - Stop the performance badge misreading verification notes
 
 ### Executive Summary

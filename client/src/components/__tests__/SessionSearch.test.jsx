@@ -34,6 +34,14 @@ describe('Session search', () => {
     expect(view.onClose).toHaveBeenCalledTimes(2);
   });
 
+  it('stays open when a text selection drag ends on the overlay', async () => {
+    const view = open();
+    await screen.findByText('Fix login');
+    fireEvent.mouseDown(screen.getByRole('textbox', { name: 'Search conversations' }));
+    fireEvent.click(screen.getByTestId('session-search-overlay'));
+    expect(view.onClose).not.toHaveBeenCalled();
+  });
+
   it('toggles all projects and filters by CLI', async () => {
     open();
     await screen.findByText('Fix login');

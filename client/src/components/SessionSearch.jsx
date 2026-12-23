@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { useToast } from './ToastContext';
+import { useOutsideClick } from '../hooks/useOutsideClick';
 import './session-search.css';
 
 const CLI_NAMES = { claude: 'Claude', codex: 'Codex', cursor: 'Cursor', agy: 'Antigravity' };
@@ -133,8 +134,10 @@ export default function SessionSearch({ project, activeHost = null, onClose, onR
   const showHostFilter = hosts.length > 1 || Boolean(hostFilter);
   const showHostBadge = hosts.length > 1 || rows.some(row => row.host && row.host !== 'local');
 
+  const outsideClick = useOutsideClick(onClose);
+
   return (
-    <div className="session-search-overlay" data-testid="session-search-overlay" onClick={event => { if (event.target === event.currentTarget) onClose(); }} onKeyDown={handleKeyDown}>
+    <div className="session-search-overlay" data-testid="session-search-overlay" {...outsideClick} onKeyDown={handleKeyDown}>
       <div className="session-search-modal" role="dialog" aria-modal="true" aria-label="Session search">
         <div className="session-search-heading"><span>Session search</span><button type="button" aria-label="Close session search" onClick={onClose}><X size={16} /></button></div>
         <div className="session-search-input-wrap"><Search size={16} /><input ref={inputRef} aria-label="Search conversations" placeholder="Search conversations…" value={query} onChange={event => { requestId.current++; resetSearch(); setQuery(event.target.value); }} /></div>

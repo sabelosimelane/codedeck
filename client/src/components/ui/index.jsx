@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useState } from 'react';
 import { X } from 'lucide-react';
+import { useOutsideClick } from '../../hooks/useOutsideClick';
 import './ui.css';
 
 /** A button with one of the app's looks. `variant`: secondary (default), primary, danger, ghost or link. */
@@ -23,8 +24,9 @@ export function Dialog({ title, subtitle, onClose, closeLabel = 'Close', footer,
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose, busy]);
+  const outsideClick = useOutsideClick(() => { if (!busy) onClose(); });
   return (
-    <div className="ui-overlay" onClick={(event) => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+    <div className="ui-overlay" {...outsideClick}>
       <div className="ui-dialog" role="dialog" aria-modal="true" aria-label={title} style={{ '--ui-dialog-width': `${width}px` }}>
         <div className="ui-dialog-header">
           <div>

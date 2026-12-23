@@ -29,4 +29,16 @@ describe('ProjectSwitcher', () => {
     fireEvent.click(screen.getByText('Beta'));
     expect(onSelect).toHaveBeenCalledWith({ name: 'Beta', path: '/tmp/beta', waiting: true });
   });
+
+  it('stays open when a text selection drag ends on the overlay, and closes on a click outside', () => {
+    const onClose = vi.fn();
+    const { container } = render(<ProjectSwitcher projects={[{ name: 'Gamma', path: '/tmp/gamma' }]} onSelect={vi.fn()} onClose={onClose} />);
+    const overlay = container.firstChild;
+    fireEvent.mouseDown(container.querySelector('input'));
+    fireEvent.click(overlay);
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.mouseDown(overlay);
+    fireEvent.click(overlay);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

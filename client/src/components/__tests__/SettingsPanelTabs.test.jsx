@@ -183,6 +183,13 @@ describe('SettingsPanel tabs', () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
+  it('stays open when a text selection drag ends on the backdrop', async () => {
+    const { onClose } = await renderPanel();
+    fireEvent.mouseDown(screen.getByPlaceholderText('code -r'));
+    fireEvent.click(screen.getByTestId('settings-overlay'));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('asks before closing from the backdrop too', async () => {
     const { onClose } = await renderPanel();
     fireEvent.change(screen.getByPlaceholderText('code -r'), { target: { value: 'vim' } });
