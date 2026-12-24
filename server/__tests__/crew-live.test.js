@@ -160,6 +160,7 @@ async function liveRun(ws, { steps = ['Build'], notesDir = null, worktree = null
     const sessions = new Map();
     const deleted = new Set();
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs, noteStore, answerStore,
       decisionStore: createDecisionStore(db), reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
@@ -167,6 +168,7 @@ async function liveRun(ws, { steps = ['Build'], notesDir = null, worktree = null
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgressCount: async () => null,
       listRunPlaces: async () => ({ current: checkout.repository, worktrees: [checkout], readOnly: [] }),
