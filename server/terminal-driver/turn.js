@@ -1,5 +1,5 @@
 // What one turn does, decided without touching a terminal, a store or a clock.
-import { DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
+import { DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { draftReadsWorking, draftShows } from './input-readers.js';
 import { isIdleAtPrompt, isUndisturbed, whoHasPane } from './stop-detector.js';
 
@@ -117,6 +117,23 @@ function onlyHintsWent(before, after) {
     else if (rest !== '') return false;
   }
   return next === after.length;
+}
+
+// A piece neither starts nor ends with a space, and never parts the two units of one character.
+const partsWell = (line, at) => !/\s/.test(line[at - 1]) && !/[\s\uDC00-\uDFFF]/.test(line[at]);
+/** The line in the pieces it is typed in, so that a CLI does not take it for pasted text. */
+export function typedPieces(line) {
+  const pieces = [];
+  let from = 0;
+  while (line.length - from > DRIVER_LIMITS.typedPiece) {
+    let to = from + DRIVER_LIMITS.typedPiece;
+    while (to > from + 1 && !partsWell(line, to)) to -= 1;
+    // Nothing but spaces: the piece goes on to where the next one can start.
+    if (!partsWell(line, to)) while (to < line.length && !partsWell(line, to)) to += 1;
+    pieces.push(line.slice(from, to));
+    from = to;
+  }
+  return from < line.length ? [...pieces, line.slice(from)] : pieces;
 }
 
 const WORK = ['agent_working', 'agent_delegated'];

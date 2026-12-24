@@ -447,7 +447,8 @@ try {
   terminals.get('demo-2').working = true;
   await until('the driver to go on', async () => await driver('demo-2').textContent() === '0/3');
   assert.equal(await sidebarMark('demo-2').getAttribute('title'), 'Driver on: 0 of 3 prompts');
-  assert.notEqual(await colour(driver('demo-2')), amber);
+  // The text changes at once, the colour fades.
+  await until('the amber to go', async () => await colour(driver('demo-2')) !== amber);
   agentAnswers('demo-2', 'Deployed version 4.');
   const fourth = await nextQuestion();
   assert.ok(fourth.text.includes('Approve the deploy?') && fourth.text.includes('Deployed version 4.'));

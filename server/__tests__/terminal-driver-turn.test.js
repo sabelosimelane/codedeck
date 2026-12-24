@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
-import { askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
+import { askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision, sessionEnded, stateUnverified, typedPieces } from '../terminal-driver/turn.js';
 import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
@@ -396,6 +396,22 @@ describe('3.4 the typed line before Enter', () => {
     for (const reading of Object.values(GONE)) expect(shows(reading())).toBe('gone');
     expect(shows(seen({ width: 60, draft: LINE }), { workflowOwned: true })).toBe('gone');
     expect(shows(seen({ width: 60, draft: LINE }), { closing: true })).toBe('unproved');
+  });
+});
+
+// Claude Code folds more than 800 characters that arrive at once into "[Pasted text #1]".
+describe('3.4 typing a long line in pieces', () => {
+  const SHORT = 'Which log line shows it?';
+  const WORDS = 'show each test failing before the fix and passing after ';
+  it.each([['a short line', SHORT], ['a long line', WORDS.repeat(35).trim()], ['one long word', 'x'.repeat(2000)], ['a wide gap', `a${' '.repeat(900)}b`], ['characters of two units', '😀'.repeat(900)]])('keeps %s whole', (_name, line) => {
+    const pieces = typedPieces(line);
+    expect(pieces.join('')).toBe(line);
+    for (const piece of pieces) {
+      expect(piece).toBe(piece.trim());
+      expect(piece.isWellFormed()).toBe(true);
+      if (!line.includes('  ')) expect(piece.length).toBeLessThanOrEqual(400);
+    }
+    if (line === SHORT) expect(pieces).toHaveLength(1);
   });
 });
 

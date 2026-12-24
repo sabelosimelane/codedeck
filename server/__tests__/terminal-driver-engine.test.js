@@ -462,6 +462,38 @@ describe('3.5 a reading the runtime did not answer while the driver only waits',
 const LITERAL = ['literal', 'demo-1', QUESTION];
 const ENTER = ['enter', 'demo-1'];
 describe('3.6 one turn', () => {
+  describe('a line of more than 400 characters', () => {
+    const LONG = 'show each test failing before the fix and passing after '.repeat(17).trim();
+    const typed = () => bench.inputs.filter(([name]) => name === 'literal').map(([, , text]) => text);
+    const answered = async () => { bench.terminals.add('demo-1'); const { id } = await deciding(); bench.calls[0].answer(prompt(LONG)); await settle(); return id; };
+
+    it('is typed in pieces and sent once', async () => {
+      const id = await answered();
+      expect(typed()).toHaveLength(1);
+      for (let step = 0; step < 4; step += 1) await bench.advance(100);
+      expect(typed()).toHaveLength(3);
+      expect(typed().join('')).toBe(LONG);
+      expect(bench.inputs.filter(([name]) => name === 'enter')).toHaveLength(1);
+      expect(stored(id)).toMatchObject({ state: 'driving', question: null });
+    });
+
+    it('stops between two pieces when its owner switches it off', async () => {
+      const id = await answered();
+      await bench.engine.stopByOwner(id, { traceId: 'trace-1' });
+      await bench.advance(40_000);
+      expect(typed()).toHaveLength(1);
+      expect(bench.inputs.some(([name]) => name === 'enter')).toBe(false);
+    });
+
+    it('presses no Enter when a later piece fails', async () => {
+      const id = await answered();
+      reads().before = async name => { if (name === 'literal') throw new Error('tmux: no server'); };
+      await bench.advance(40_000);
+      expect(bench.inputs.some(([name]) => name === 'enter')).toBe(false);
+      expect(stored(id)).toMatchObject({ state: 'driving', question: UNCONFIRMED });
+    });
+  });
+
   it('stores, types, waits 100 ms, checks, presses Enter once and sees the agent start', async () => {
     const { id } = await deciding();
     const order = [];

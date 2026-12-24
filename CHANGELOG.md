@@ -5,13 +5,15 @@
 ### Executive Summary
 * **What you name in the objective is approved.** An objective that includes a deployment now covers the commit, the push, the merge and that deployment, once the work is verified and the exact command is on the screen. The driver used to ask for each of them. It still asks about everything the objective does not name, such as a deletion, a payment or another live system. The Start dialog says so.
 * A prompt that was typed correctly is no longer taken for a doubt. In a new Claude Code conversation that happened every time, and otherwise about once in ten prompts: the text stood in the input and the driver called you to press Enter.
-* The same doubt no longer comes up when Claude Code shows a plan in a panel beside the conversation.
+* The same doubt no longer comes up when Claude Code shows a plan in a panel beside the conversation, or when the driver's prompt is longer than 800 characters.
+* The driver always asks before a person, an agent or a session gets more access, such as the right to merge or deploy, unless the objective names that access. That holds for temporary access too.
 * The grey suggestions that Claude Code writes into its empty input are no longer taken for something you typed and did not send.
 
 ### Technical Details
 * **🐛 Bug Fix:**
   * **Problem:** `turn.js` compared the rows above the input too strictly. An input that grows takes free rows from the middle of a new conversation, and Claude Code can blank the first row of a full screen.
   * **Solution:** `onlyMoved` in `turn.js` compares the rows that hold text, in their order, and lets only the first ones go. `driver.input_doubted` logs which check failed.
+  * `typedPieces` in `turn.js` types a long prompt in pieces: Claude Code folds more than 800 characters that arrive at once into `[Pasted text #1]`.
   * A panel beside the conversation stays in place while the conversation moves up, so the two are compared apart.
   * `withoutSuggestion` in `input-readers.js` leaves placeholders and suggestions out of the text the driver compares and sends.
 * **✨ Rule:** `brief.js` makes the objective the only source of a permission. It is an instruction to a model, not a lock.

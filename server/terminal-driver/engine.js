@@ -9,7 +9,7 @@ import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detecto
 import { TerminalUnavailableError } from './targets.js';
 import {
   answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision,
-  sessionEnded, stateUnverified, submits,
+  sessionEnded, stateUnverified, submits, typedPieces,
 } from './turn.js';
 
 const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
@@ -424,9 +424,13 @@ export function createDriverEngine(dependencies) {
     if (ends(watch, before)) return;
 
     const { paneId } = reserved;
-    const typed = await write(watch, 'literal', () => panes.typeLiteral(paneId, prompt));
-    if (watch.revoked) return;
-    if (!typed) { await giveUp(watch); return; }
+    for (const [index, piece] of typedPieces(prompt).entries()) {
+      if (index > 0) await pause(watch, DRIVER_TIMING.pieceMs);
+      if (watch.revoked) return;
+      const typed = await write(watch, 'literal', () => panes.typeLiteral(paneId, piece));
+      if (watch.revoked) return;
+      if (!typed) { await giveUp(watch); return; }
+    }
     await pause(watch, DRIVER_TIMING.echoMs);
     if (watch.revoked) return;
     const after = await look(watch);

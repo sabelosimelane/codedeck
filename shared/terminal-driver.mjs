@@ -14,6 +14,8 @@ export const DRIVER_LIMITS = Object.freeze({
   // Text lengths in UTF-16 code units.
   objective: 2000,
   prompt: 2000,
+  // Claude Code folds more than 800 characters that arrive at once into a placeholder, which proves nothing.
+  typedPiece: 400,
   reason: 1000,
   message: 4000,
   agentName: 64,
@@ -32,6 +34,7 @@ export const DRIVER_TIMING = Object.freeze({
   blockedMs: 2_000,
   runtimeMs: 2_000,
   echoMs: 100,
+  pieceMs: 50,
   acceptPollMs: 1_000,
   acceptMs: 30_000,
   decisionMs: 180_000,
