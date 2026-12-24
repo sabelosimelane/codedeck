@@ -182,6 +182,19 @@ function renderAssistantActivity(projectName, activities) {
   }}><Bot size={11} className={answering ? 'terminal-dot-busy' : undefined} />{answering ? (count ? `+${count}` : null) : count}</span>;
 }
 
+/** How many of a project's terminals a driver is on. Outlined, to stand apart from the assistant's filled mark. */
+function renderDriving(projectName, projSessions, drivenSessions) {
+  const count = projSessions.filter(session => drivenSessions.has(session.sessionId)).length;
+  if (count === 0) return null;
+  const label = `Driver on in ${count} ${count === 1 ? 'terminal' : 'terminals'}`;
+  return <span data-testid={`project-driving-${projectName}`} title={label} aria-label={label} style={{
+    flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3,
+    fontFamily: 'var(--font-mono)', fontSize: 10, lineHeight: 1,
+    padding: '1px 4px', borderRadius: 999,
+    color: 'var(--accent)', border: '1px solid var(--accent)',
+  }}><Bot size={11} />{count}</span>;
+}
+
 const STATUS_COLORS = {
   active: 'var(--accent)',
   finished: 'var(--warning)',
@@ -190,7 +203,7 @@ const STATUS_COLORS = {
   dead: 'var(--danger)',
 };
 
-export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), assistantActivity = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
+export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), assistantActivity = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), drivenSessions = new Map(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
   // Parked sessions stop pulsing and blinking here too — reusing the visual path
   // the mute drives, without joining the mute set the eye icon reports.
   const quietStatusSessionIds = getQuietStatusSessionIds(mutedStatusSessionIds, waitingSessionIds);
@@ -758,6 +771,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                   {!isCompact && renderWaitingCount(project.name, waitingSessionIds)}
                   {renderOpenRunCount(project.name, openRunCounts)}
                   {renderAssistantActivity(project.name, assistantActivity)}
+                  {renderDriving(project.name, projSessions, drivenSessions)}
                 </div>
                 {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
 
@@ -819,11 +833,11 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                     ) : (
                       <>
                         <WorktreeGroupHeader group={group} selected={selectedWorktreeByProject[project.name] === group.key} onClick={() => { if (!isActive) onSelect(project); onSelectWorktree(project.name, group.key); }} />
-                        <SidebarSessionRows sessions={sidebarSessionsForGroup(group, projSessions, session => getVisualTerminalStatus(session, finishedSessionIds, quietStatusSessionIds))} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} />
+                        <SidebarSessionRows sessions={sidebarSessionsForGroup(group, projSessions, session => getVisualTerminalStatus(session, finishedSessionIds, quietStatusSessionIds))} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} />
                       </>
                     )}
                   </React.Fragment>
-                )) : <SidebarSessionRows sessions={projSessions} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} />)}
+                )) : <SidebarSessionRows sessions={projSessions} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} />)}
               </div>
             );
           })}
@@ -958,6 +972,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                         </div>
                         {renderOpenRunCount(project.name, openRunCounts)}
                         {renderAssistantActivity(project.name, assistantActivity)}
+                        {renderDriving(project.name, projSessions, drivenSessions)}
                         {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
                         {!isRenaming && (
                           <div className="project-inline-actions">
@@ -1193,6 +1208,7 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                         </div>
                         {renderOpenRunCount(project.name, openRunCounts)}
                         {renderAssistantActivity(project.name, assistantActivity)}
+                        {renderDriving(project.name, projSessions, drivenSessions)}
                         {renderHostReachabilityBadges({ hostName, isHostUnreachable, lastError })}
                         {!isRenaming && (
                           <div className="project-inline-actions">

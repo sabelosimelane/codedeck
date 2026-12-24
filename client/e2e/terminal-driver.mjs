@@ -304,6 +304,13 @@ try {
   await tab('demo-1').getByTestId('terminal-tab-driver').waitFor();
   assert.equal(await tab('demo-3').getByTestId('terminal-tab-driver').count(), 0);
   assert.equal(await driver('demo-2').textContent(), '');
+  // The sidebar says so too: on the terminal's row, and on its project.
+  const sidebarMark = sessionId => page.getByTestId(`sidebar-session-driver-${sessionId}`);
+  assert.equal(await sidebarMark('demo-1').getAttribute('title'), 'Driver on: 0 of 3 prompts');
+  assert.equal(await sidebarMark('demo-2').count(), 0);
+  assert.equal(await page.getByTestId('project-driving-demo').getAttribute('title'), 'Driver on in 1 terminal');
+  assert.equal(await page.getByTestId('project-driving-other').count(), 0);
+  await picture('sidebar');
   assert.equal(keys.length, keysBefore, 'keys typed in the dialog reached a terminal');
   step('started with the keyboard, in one of two panes');
 
@@ -315,6 +322,7 @@ try {
   first.answer({ action: 'prompt', prompt: 'What does line 12 expect?', reason: 'The cause is not known yet' });
   await until('the wait for the agent', async () => await state.textContent() === 'Driving: waiting for the agent' && await panel.getByRole('listitem').count() === 1);
   await panel.getByText('1 of 3 prompts').waitFor();
+  await until('the count in the sidebar', async () => await sidebarMark('demo-1').textContent() === '1/3');
   assert.deepEqual(typed, [['literal', 'demo-1', 'What does line 12 expect?'], ['enter', 'demo-1']]);
   step('first prompt sent');
 
@@ -331,6 +339,8 @@ try {
   await until('the count to go', async () => await driver('demo-1').textContent() === '');
   assert.equal(typed.length, 2);
   assert.equal(await tab('demo-1').getByTestId('terminal-tab-driver').count(), 0);
+  assert.equal(await sidebarMark('demo-1').count(), 0);
+  assert.equal(await page.getByTestId('project-driving-demo').count(), 0);
   step('switched off during a decision');
 
   // Drive again from the record, to the end state, from another project.

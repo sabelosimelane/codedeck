@@ -1,4 +1,5 @@
 import React from 'react';
+import { Bot } from 'lucide-react';
 import { getDisplayTerminalStatus, getVisualTerminalStatus } from '../utils/terminalActivity';
 
 function formatTimeSince(isoString) {
@@ -11,7 +12,17 @@ function formatTimeSince(isoString) {
   return `${Math.floor(mins / 60)}h ago`;
 }
 
-export default function SidebarSessionRows({ sessions, finishedSessionIds, quietStatusSessionIds, mutedStatusSessionIds, waitingSessionIds }) {
+/** The mark of a driver that is on in a terminal, with its prompts sent of its limit, as on the terminal's own button. */
+function DrivingMark({ sessionId, driver }) {
+  const label = `Driver on: ${driver.promptsSent} of ${driver.promptCap} prompts`;
+  return (
+    <span data-testid={`sidebar-session-driver-${sessionId}`} title={label} aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '10px', lineHeight: 1 }}>
+      <Bot size={11} />{`${driver.promptsSent}/${driver.promptCap}`}
+    </span>
+  );
+}
+
+export default function SidebarSessionRows({ sessions, finishedSessionIds, quietStatusSessionIds, mutedStatusSessionIds, waitingSessionIds, drivenSessions = new Map() }) {
   return <>
                 {sessions.map(session => {
                   const termStatus = getDisplayTerminalStatus(session, finishedSessionIds);
@@ -43,6 +54,7 @@ export default function SidebarSessionRows({ sessions, finishedSessionIds, quiet
                         <span title={session.sessionId} style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
                           {session.title || session.sessionId}
                         </span>
+                        {drivenSessions.has(session.sessionId) && <DrivingMark sessionId={session.sessionId} driver={drivenSessions.get(session.sessionId)} />}
                         <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', flexShrink: 0, whiteSpace: 'nowrap' }}>
                           · {timeSince}
                         </span>

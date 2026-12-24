@@ -427,6 +427,7 @@ the project switch. It reads every active driver, 2 seconds after each finished 
 stopped record. `client/src/utils/terminalDriversApi.js` checks each response and never sends a Start twice.
 `client/src/components/drivers/useDriverControls.jsx` opens the Start dialog or the record from a fresh lookup of the
 terminal; `driverAgents.js` says which saved agents can decide, for the dialog and for Settings.
+`App.jsx` hands the same list to the sidebar (`drivenSessions`): `SidebarSessionRows.jsx` marks a driven terminal and `Sidebar.jsx` its project.
 `node client/e2e/terminal-driver.mjs` runs the whole journey in Chrome: the real App and the real driver service, over
 invented terminals and an invented agent. It needs `playwright-core` where Node can find it, and starts no CLI.
 

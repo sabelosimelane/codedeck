@@ -550,6 +550,7 @@ function AppContent() {
         onRepositoriesChanged={fetchProjects}
         openRunCounts={openRunCounts}
         assistantActivity={assistantActivity}
+        drivenSessions={drivers.activeBySession}
         worktreeGroupsByProject={worktreeGroupsByProject}
         selectedWorktreeByProject={selectedWorktreeByProject}
         onSelectWorktree={selectProjectWorktree}
