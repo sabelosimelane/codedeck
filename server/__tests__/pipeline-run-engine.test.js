@@ -290,6 +290,22 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     expect(ctx.runStore.get(run.id).status).toBe('complete');
   });
 
+  // The saved command stays the agent's: only what is typed into the run's terminal is lean.
+  it('starts a Claude Code agent of a run without the advisor and the account connectors', async () => {
+    vi.useFakeTimers();
+    const ctx = setupEngine();
+    const snapshot = definition();
+    const launchCommand = 'command claude --model sonnet --dangerously-skip-permissions';
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand, name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes[0]).toBe(`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ENABLE_CLAUDEAI_MCP_SERVERS=false SLASH_COMMAND_TOOL_CHAR_BUDGET=4000 ${launchCommand}`);
+    expect(ctx.runStore.get(run.id).definition.steps[0].agent.launchCommand).toBe(launchCommand);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
   it('pins a local pipeline terminal even when project defaults can change', async () => {
     vi.useFakeTimers();
     const ctx = setupEngine();
@@ -4865,7 +4881,7 @@ describe('createRunEngine — a step reuses the terminal of its agent', () => {
     expect(run.steps.map(s => s.sessionId)).toEqual(['Demo-1', 'Demo-1']);
     expect(attached).toEqual(['Demo-1', 'Demo-1']);
     // The agent is launched once; the second step clears it and sends its own prompt.
-    expect(ctx.writes.filter(data => data === 'claude --model fable')).toHaveLength(1);
+    expect(ctx.writes.filter(data => data.endsWith(' claude --model fable'))).toHaveLength(1);
     expect(script.starts.map(start => [start.command, start.resetFirst])).toEqual([['do Review', false], ['do Test', true]]);
   });
 

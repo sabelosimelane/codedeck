@@ -4256,6 +4256,21 @@ describe('pipelines API — what a step\'s agent is sent', () => {
     expect(response.body.prompt).toContain('## Dependency decisions');
   });
 
+  it('previews the file map a step built over several passes keeps in the progress file', async () => {
+    const ctx = await setup();
+    const draft = workflow({ progressFile: 'docs/todos/{input}' });
+    draft.nodes[1].repeat = { mode: 'until_complete', max: 8 };
+    const response = await request(ctx.app).post(url).send({ workflow: draft, nodeIndex: 1, input: 'replies.md' }).expect(200);
+    expect(response.body.prompt).toContain('Keep one file map in the session notes of docs/todos/replies.md:');
+    const unnamed = await request(ctx.app).post(url).send({ workflow: draft, nodeIndex: 1, input: '' }).expect(200);
+    expect(unnamed.body.prompt).toContain('Keep one file map in the session notes of docs/todos/{input}:');
+    const without = await request(ctx.app).post(url).send({ workflow: workflow(), nodeIndex: 1, input: 'replies.md' }).expect(200);
+    expect(without.body.prompt).not.toContain('file map');
+    const long = await request(ctx.app).post(url).send({ workflow: draft, nodeIndex: 1, input: `${'a'.repeat(600)}.md` });
+    expect(long.status).toBe(400);
+    expect(long.body.errors).toEqual([{ field: 'input', message: 'With this input the progress file path is longer than 512 characters' }]);
+  });
+
   it('explains the loop to the step that closes it, and who decides when agents decide', async () => {
     const ctx = await setup();
     const response = await request(ctx.app).post(url).send({ workflow: workflow({ agentsDecide: true }), nodeIndex: 2, input: '' });

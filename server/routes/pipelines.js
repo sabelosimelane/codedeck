@@ -1268,8 +1268,15 @@ export function createPipelinesRouter(deps) {
     if (errors.length) throw fieldErrors(errors);
 
     const previewSettings = settingsStore.get();
+    // A draft may leave the progress file out: it then has none. An empty example input keeps the placeholder.
+    const progressTemplate = typeof body.workflow.progressFile === 'string' ? body.workflow.progressFile.trim() : null;
+    const progressFile = progressTemplate === null ? null : composePrompt(progressTemplate, body.input === '' ? '{input}' : body.input);
+    if (progressFile !== null && progressFile.length > 512) {
+      throw fieldErrors([{ field: 'input', message: 'With this input the progress file path is longer than 512 characters' }]);
+    }
     const definition = {
       agentsDecide: body.workflow.agentsDecide,
+      progressFile,
       notesDir: PREVIEW.notesDir,
       steps: nodes.map((node, index) => ({
         kind: 'node',

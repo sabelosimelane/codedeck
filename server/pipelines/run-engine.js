@@ -36,6 +36,7 @@ import { isKnownSuiteFailure, prepareTest } from './test-protocol.js';
 import { inspectTestProofs } from './test-proof.js';
 import { createReviewProtocol, createLocalManifest, createLocalReviewCandidate } from './review-protocol.js';
 import { readRunPlanBreakdown } from './run-progress.js';
+import { leanLaunchCommand } from './lean-launch.js';
 
 // A run keeps the definition it started with, so a run begun before Bug fix was phased still verifies.
 const verificationPrompts = new Set([
@@ -53,7 +54,7 @@ function workflowLaunchCommand(agent, host) {
   // Aider's yes-always option declines shell commands that require explicit approval.
   // In a local workflow only, opting in to that option also enables the autonomous adapter.
   if (host !== 'local' || !/^(?:command[ \t]+)?aider(?=[ \t])/u.test(command)
-      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return command;
+      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return leanLaunchCommand(command);
   return command.replace(/^(?:command[ \t]+)?aider/u, `command python3 ${shellQuote(AIDER_WORKFLOW_SCRIPT)}`);
 }
 

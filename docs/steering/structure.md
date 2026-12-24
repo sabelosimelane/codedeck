@@ -235,6 +235,7 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   `step-guidance.js` builds what a looping or self-deciding step is told beyond the
   standard instruction; `decision-store.js` keeps the append-only record of requests
   agents settled themselves (`pipeline_run_decisions`).
+- `server/pipelines/lean-launch.js`: what a run types to start a Claude Code agent: the saved command with the advisor, the owner's account connectors and skill descriptions switched off by environment. The saved command is unchanged. `step-guidance.js` asks a step built over several passes (`until_complete`, with a progress file) to keep one file map in the progress file's session notes, since every pass starts in a cleared session.
 - `server/pipelines/agent-reliability.js` with `shared/agent-reliability.mjs`: per saved agent, the passes whose prompt was lost or left unsent, at its current revision; `useAgentReliability.js` and `AgentReliability.jsx` show it in Agents, Teams and Change team.
 - `server/pipelines/run-progress.js`: asynchronously reads and caches a run's Markdown phase and task progress inside its worktree.
 - `server/pipelines/worktree-suggestions.js`: finds the newest worktree Markdown file that fits a saved path workflow's Progress file; `GET /api/pipelines/worktree-suggestions` returns the matching workflow, input and phase progress. The Run workflow dialog uses it when opened from a terminal's working directory.

@@ -26,6 +26,14 @@ const OWN_ENVIRONMENT = 'You own the test environment: whatever a check needs th
 const DISCUSS_DEPENDENCIES = 'Settle which dependencies need local checks, which need independent contracts and which are rollout checks. Raise only unresolved choices that affect scope or feasibility with the owner.';
 const SPEC_DEPENDENCIES = 'Resolve dependencies now. In the spec (or plan.md if there is no separate spec), when needed add ## Dependency decisions with one unique bullet per dependency. Use "- Local check: name | method or simulation | expected result" for locally testable behaviour, "- Contract: relative/path.json" for an independent repository contract, "- Optional dependency: follow-up" for rollout only, or "- Required dependency: missing prerequisite" for a genuine blocker. Use at most 500 characters per field without extra pipes. Local checks still require proof. Never waive a required check or authorise live work. Mark separate integration checklists "Tracking — not a phase gate" only for rollout. Link the spec from the todo or plan.md with a standalone Spec: docs/specifications/filename.md line using its actual repository-relative path.';
 
+/**
+ * What a step built pass after pass is told about handing over: every pass starts in a cleared
+ * session, and in a measured run most of what a pass read was the code of the passes before it.
+ */
+function fileMapGuidance(progressFile) {
+  return `Each pass of this step starts in a fresh session that has to read earlier work again. Keep one file map in the session notes of ${progressFile}: each file later passes build on, with the exports or commands they need and a line on what it does. Correct that map each pass instead of adding another. Start from it: read the files it names and the parts you change, and read further only where it does not answer.`;
+}
+
 /** The record of how a run's worktree is tested and run: Setup writes it, later steps read and correct it. */
 export function environmentPath(notesDir) {
   if (typeof notesDir !== 'string' || !NOTES_DIR.test(notesDir)) throw new TypeError('step guidance: notesDir must be a run notes path to hold the test environment record');
@@ -88,6 +96,10 @@ export function buildStepGuidance(definition, stepIndex, options) {
   if (!Array.isArray(definition.steps)) throw new Error('step guidance: definition.steps must be an array');
   if (typeof definition.agentsDecide !== 'boolean') throw new Error('step guidance: definition.agentsDecide must be true or false');
   if (definition.notesDir !== null && (typeof definition.notesDir !== 'string' || !NOTES_DIR.test(definition.notesDir))) throw new TypeError('step guidance: definition.notesDir must be null or a run notes path');
+  if (definition.progressFile !== null && (typeof definition.progressFile !== 'string' || !definition.progressFile.trim()
+    || definition.progressFile.length > 512 || /[\x00-\x1f\x7f]/.test(definition.progressFile))) {
+    throw new TypeError('step guidance: definition.progressFile must be null or a path on one line');
+  }
   const step = Number.isInteger(stepIndex) ? definition.steps[stepIndex] : undefined;
   if (!step) throw new Error(`step guidance: stepIndex ${stepIndex} is not a step of the definition`);
   if (options === null || typeof options !== 'object' || Array.isArray(options)
@@ -155,6 +167,9 @@ export function buildStepGuidance(definition, stepIndex, options) {
     else if (step.kind === 'node' && step.readOnly === true) parts.push(`What can be tested and run in this worktree is recorded in ${record}, when that file exists.`);
     else if (step.kind === 'node') parts.push(`How this worktree is tested and run is recorded in ${record}; when that file is missing or wrong, work it out and write it there.`);
   }
+  // Each pass of such a step is a cleared session: without a map it reads the earlier passes' files whole.
+  if (step.kind === 'node' && !inEvalRepo && !independent && definition.progressFile !== null
+    && step.repeat?.mode === 'until_complete' && step.repeat.max > 1) parts.push(fileMapGuidance(definition.progressFile));
   if (step.kind === 'setup') parts.push(SETUP_DONE);
   // Setup and every node are pointed at the attachment manifest when the run has files.
   if (hasAttachments) parts.push(attachmentStepGuidance(definition.notesDir));
