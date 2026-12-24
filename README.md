@@ -289,6 +289,20 @@ effort beside a step's agent in a run's **Change team** dialog. **CLI's default*
 uses the command without an effort flag. Effort choices are available for presets
 with a separate effort flag and are pinned when a run starts or changes teams.
 
+**What a run's Claude Code agents start without.** A run starts a Claude Code agent with
+the advisor and your Claude account's connectors off and with skills listed by name only,
+so each pass begins with more room. Your own terminals are not affected, and the saved
+agent command is not changed. **Settings → Workflows → Defaults → Plugins off for run
+agents** adds to that: a list of Claude Code plugins, each as `name@marketplace`, whose
+hooks, skills and MCP servers are left out of those sessions. The list starts empty, so
+nothing is switched off until you add a plugin, and **Switch back on** removes one. A
+change applies the next time a run starts an agent; an agent already running keeps the
+plugins it started with. The list applies to every agent whose saved command starts
+`claude` or `command claude`, also after `NAME=value` settings of your own (those keep
+your environment and get no other switch). An agent whose saved command passes its own
+`--settings` cannot take the list: while the list has entries, a run stops at that agent
+and says so, until you remove `--settings` from the agent or empty the list.
+
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks
 ineligible projects. **Where to work** offers **A new task**, each open task of the

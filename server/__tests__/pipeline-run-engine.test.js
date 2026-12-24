@@ -201,6 +201,7 @@ function setupEngine(overrides = {}) {
   const phaseRoundStore = overrides.phaseRoundStore ?? createPhaseRoundStore(db);
 
   const engine = createRunEngine({
+    readAgentPluginsOff: Object.hasOwn(overrides, 'readAgentPluginsOff') ? overrides.readAgentPluginsOff : () => [],
     runStore,
     createWorktree,
     startSession,
@@ -305,6 +306,38 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     expect(ctx.writes[0]).toBe(`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ENABLE_CLAUDEAI_MCP_SERVERS=false SLASH_COMMAND_TOOL_CHAR_BUDGET=4000 ${launchCommand}`);
     expect(ctx.runStore.get(run.id).definition.steps[0].agent.launchCommand).toBe(launchCommand);
     expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
+  it('starts a Claude Code agent of a run without the plugins the owner switched off for run agents', async () => {
+    vi.useFakeTimers();
+    let pluginsOff = ['notes@example-market'];
+    const ctx = setupEngine({ readAgentPluginsOff: () => pluginsOff });
+    const snapshot = definition();
+    const launchCommand = 'command claude --model sonnet --dangerously-skip-permissions';
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand, name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes[0].endsWith(` ${launchCommand} --settings '{"enabledPlugins":{"notes@example-market":false}}'`)).toBe(true);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
+  it('fails a run whose stored plugin list cannot be typed into a shell', async () => {
+    vi.useFakeTimers();
+    const ctx = setupEngine({ readAgentPluginsOff: () => ["notes@example'; touch /srv/app/x; '"] });
+    const snapshot = definition();
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand: 'command claude --model sonnet', name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes).toEqual([]);
+    expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', error: expect.stringMatching(/lean launch: agentPluginsOff/) });
+  });
+
+  it('refuses to be created without a reader of the plugins switched off for run agents', () => {
+    expect(() => setupEngine({ readAgentPluginsOff: null })).toThrow('createRunEngine: readAgentPluginsOff must be a function');
   });
 
   it('pins a local pipeline terminal even when project defaults can change', async () => {
@@ -5695,6 +5728,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       return activeWorkflow;
     });
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: overrides.readTimeouts ?? (() => TIMEOUTS),
       runStore,
       createWorktree: vi.fn(async () => ({ baseCommit: BASE_COMMIT })),

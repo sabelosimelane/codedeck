@@ -49,12 +49,12 @@ const DEFAULT_ENTER_DELAY_MS = 100;
 const DEFAULT_DIALOG_POLL_MS = 2000;
 const AIDER_WORKFLOW_SCRIPT = fileURLToPath(new URL('../../scripts/aider-workflow.py', import.meta.url));
 
-function workflowLaunchCommand(agent, host) {
+function workflowLaunchCommand(agent, host, agentPluginsOff) {
   const command = agent.launchCommand;
   // Aider's yes-always option declines shell commands that require explicit approval.
   // In a local workflow only, opting in to that option also enables the autonomous adapter.
   if (host !== 'local' || !/^(?:command[ \t]+)?aider(?=[ \t])/u.test(command)
-      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return leanLaunchCommand(command);
+      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return leanLaunchCommand(command, agentPluginsOff);
   return command.replace(/^(?:command[ \t]+)?aider/u, `command python3 ${shellQuote(AIDER_WORKFLOW_SCRIPT)}`);
 }
 
@@ -239,6 +239,8 @@ export function createRunEngine({
   now = () => new Date().toISOString(),
   setTimeout: setTimeoutFn = setTimeout,
   readTimeouts,
+  // The plugins the owner switched off for the agents a run starts, read at each launch.
+  readAgentPluginsOff,
   readRoundLimits,
   readinessPollMs = DEFAULT_POLL_MS,
   readinessTimeoutMs,
@@ -378,6 +380,7 @@ export function createRunEngine({
   if (typeof inspectTerminal !== 'function') throw new Error('createRunEngine: inspectTerminal must be a function');
   if (typeof terminalInFolder !== 'function') throw new Error('createRunEngine: terminalInFolder must be a function');
   if (typeof readTimeouts !== 'function') throw new TypeError('createRunEngine: readTimeouts must be a function');
+  if (typeof readAgentPluginsOff !== 'function') throw new TypeError('createRunEngine: readAgentPluginsOff must be a function');
   if (!Number.isInteger(readinessPollMs) || readinessPollMs <= 0) throw new Error(`createRunEngine: readinessPollMs must be a positive integer, got ${readinessPollMs}`);
   if (readinessTimeoutMs !== undefined && (!Number.isInteger(readinessTimeoutMs) || readinessTimeoutMs <= 0)) throw new Error(`createRunEngine: readinessTimeoutMs must be a positive integer, got ${readinessTimeoutMs}`);
   if (promptPickupMs !== undefined && (!Number.isInteger(promptPickupMs) || promptPickupMs <= 0)) throw new Error(`createRunEngine: promptPickupMs must be a positive integer, got ${promptPickupMs}`);
@@ -1939,7 +1942,7 @@ export function createRunEngine({
 
       if (handle.stopped) return;
 
-      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local');
+      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', readAgentPluginsOff());
       const launchAgent = async () => {
         attachment.write(launchCommand);
         await delay(launchEnterDelayMs, setTimeoutFn);

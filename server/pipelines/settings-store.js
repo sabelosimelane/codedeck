@@ -1,5 +1,5 @@
 import { DEFAULT_ROUND_LIMITS, roundLimitErrors } from '../../shared/round-limits.mjs';
-import { validateSettingsBody, isBranchName, isUuid, RUN_TIMEOUT_LIMITS } from '../../shared/pipeline-definitions.mjs';
+import { validateSettingsBody, isBranchName, isUuid, RUN_TIMEOUT_LIMITS, agentPluginsOffErrors } from '../../shared/pipeline-definitions.mjs';
 
 const timeoutColumns = {
   agentReadySeconds: 'agent_ready_seconds',
@@ -47,6 +47,21 @@ function requireSetupEffort(id, value, setupAgentId) {
   return value;
 }
 
+// The plugins switched off for the agents a run starts, stored as a JSON list of plugin ids.
+function requireAgentPluginsOff(id, value) {
+  const fail = () => fieldError(id, 'agent_plugins_off', 'must be a JSON list of distinct plugin ids (name@marketplace)');
+  if (typeof value !== 'string') fail();
+  let list;
+  try {
+    list = JSON.parse(value);
+  } catch (err) {
+    // Not JSON at all: reported as the field it is, like any other stored value that is not valid.
+    fail();
+  }
+  if (agentPluginsOffErrors(list).length > 0) fail();
+  return list;
+}
+
 function assertValidBody(body) {
   const errors = validateSettingsBody(body);
   if (errors.length) {
@@ -70,6 +85,7 @@ function hydrate(row) {
     defaultBaseBranch: requireDefaultBaseBranch(id, row.default_base_branch),
     timeouts: Object.fromEntries(Object.entries(timeoutColumns).map(([field, column]) =>
       [field, requireTimeout(id, column, row[column], RUN_TIMEOUT_LIMITS[field])])),
+    agentPluginsOff: requireAgentPluginsOff(id, row.agent_plugins_off),
     revision: requireRevision(id, row.revision),
   };
 }
@@ -99,6 +115,10 @@ export function createSettingsStore(db) {
   if (!columns.has('setup_effort')) {
     db.exec('ALTER TABLE pipeline_settings ADD COLUMN setup_effort TEXT');
   }
+  // A table made before the list existed gets it empty: no plugin is switched off.
+  if (!columns.has('agent_plugins_off')) {
+    db.exec("ALTER TABLE pipeline_settings ADD COLUMN agent_plugins_off TEXT NOT NULL DEFAULT '[]'");
+  }
   db.prepare(`
     INSERT INTO pipeline_settings (id, setup_agent_id, revision)
     VALUES (1, NULL, 1)
@@ -110,7 +130,7 @@ export function createSettingsStore(db) {
     UPDATE pipeline_settings
     SET setup_agent_id = ?, setup_effort = ?, default_base_branch = ?,
       ${Object.values(roundColumns).map(column => `${column} = ?`).join(', ')},
-      ${Object.values(timeoutColumns).map(column => `${column} = ?`).join(', ')}, revision = ?
+      ${Object.values(timeoutColumns).map(column => `${column} = ?`).join(', ')}, agent_plugins_off = ?, revision = ?
     WHERE id = 1 AND revision = ?
   `);
 
@@ -130,9 +150,11 @@ export function createSettingsStore(db) {
       }
       // Older clients omit roundLimits on unrelated settings updates.
       const limits = Object.hasOwn(body, 'roundLimits') ? body.roundLimits : current.roundLimits;
+      // So do clients that do not know the plugin list.
+      const pluginsOff = Object.hasOwn(body, 'agentPluginsOff') ? body.agentPluginsOff : current.agentPluginsOff;
       const result = updateStmt.run(body.setupAgentId, body.setupEffort, body.defaultBaseBranch,
         ...Object.keys(roundColumns).map(field => limits[field]),
-        ...Object.keys(timeoutColumns).map(field => body.timeouts[field]), current.revision + 1, body.revision);
+        ...Object.keys(timeoutColumns).map(field => body.timeouts[field]), JSON.stringify(pluginsOff), current.revision + 1, body.revision);
       if (result.changes !== 1) {
         throw new Error('pipeline_settings row 1: revision conflict');
       }

@@ -399,8 +399,9 @@ export function getPipelineSettings({ signal } = {}) {
   return request('/settings', { signal });
 }
 
-export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, { signal } = {}) {
-  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, signal });
+// roundLimits and agentPluginsOff may be left out: the backend then keeps the saved value.
+export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits, agentPluginsOff }, { signal } = {}) {
+  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits, agentPluginsOff }, signal });
 }
 
 export function preflightProject(project, { host, signal } = {}) {

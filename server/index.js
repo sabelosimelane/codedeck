@@ -1024,6 +1024,7 @@ const pipelineRunEngine = createRunEngine({
   ),
   readRoundLimits: () => pipelineSettingsStore.get().roundLimits,
   readTimeouts: () => pipelineSettingsStore.get().timeouts,
+  readAgentPluginsOff: () => pipelineSettingsStore.get().agentPluginsOff,
   createWorkflow: ({ write, notify }) => {
     const { resetSettleSeconds, finalSignalIdleSeconds } = pipelineSettingsStore.get().timeouts;
     return createTerminalWorkflow({ write, notify, resetTimeoutMs: resetSettleSeconds * 1000, handoffIdleMs: finalSignalIdleSeconds * 1000 });

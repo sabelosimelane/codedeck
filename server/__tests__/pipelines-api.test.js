@@ -1144,6 +1144,47 @@ describe('pipelines API — workflows and settings', () => {
     await request(app).put(url).send({ ...body, revision: 2 }).expect(200);
     expect((await request(app).get(url).expect(200)).body.roundLimits).toEqual(valid);
   });
+  it('keeps the plugins switched off for run agents, validates each entry and survives legacy clients', async () => {
+    const { app } = await setup();
+    const url = base + '/settings';
+    const body = { setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 };
+    const send = (agentPluginsOff, revision = 1) => request(app).put(url).send({ ...body, revision, agentPluginsOff });
+    expect((await request(app).get(url).expect(200)).body.agentPluginsOff).toEqual([]);
+
+    const side = 'a'.repeat(100);
+    for (const bad of [null, '', 'notes@example-market', {}, 7, [null], [''], [7], [{}], [['notes@example-market']],
+      ['notes'], ['@example-market'], ['notes@'], ['notes@example market'], ["notes@example'market"], ['notes@example-market\n'],
+      ['-notes@example-market'], [`${side}a@example-market`], [`notes@${side}a`],
+      ['notes@example-market', 'notes@example-market'],
+      ["'; DROP TABLE pipeline_settings; --@example-market"], ['<script>bad()</script>@example-market'], ['$(touch /srv/app/x)@example-market'],
+      Array.from({ length: 21 }, (_, index) => `plugin-${index}@example-market`),
+      Array.from({ length: 5000 }, () => '<script>bad()</script>')]) {
+      const result = await send(bad).expect(400);
+      expect(result.body).toMatchObject({ status: 400, traceId: expect.any(String),
+        errors: expect.arrayContaining([expect.objectContaining({ field: expect.stringMatching(/^agentPluginsOff/) })]) });
+      expect(result.text).not.toContain('<script>');
+      expect(result.text).not.toContain('DROP TABLE');
+    }
+    // Every entry that is wrong is named, not only the first.
+    const several = await send(['notes', 'fine@example-market', 'fine@example-market', 'also bad']).expect(400);
+    expect(several.body.errors).toEqual([
+      { field: 'agentPluginsOff[0]', message: expect.stringContaining('name@marketplace') },
+      { field: 'agentPluginsOff[2]', message: 'This plugin is already in the list' },
+      { field: 'agentPluginsOff[3]', message: expect.stringContaining('name@marketplace') },
+    ]);
+    expect((await request(app).get(url).expect(200)).body).toMatchObject({ agentPluginsOff: [], revision: 1 });
+
+    const most = Array.from({ length: 20 }, (_, index) => `plugin-${index}@example-market`);
+    expect((await send(most).expect(200)).body).toMatchObject({ agentPluginsOff: most, revision: 2 });
+    // The same request again is a stale write, not a second change.
+    await send(most).expect(409);
+    const longest = [`${side}@${side}`, 'browser.tools@example_market-2'];
+    expect((await send(longest, 2).expect(200)).body.agentPluginsOff).toEqual(longest);
+    // A client that does not know the list leaves it as saved.
+    expect((await request(app).put(url).send({ ...body, revision: 3 }).expect(200)).body.agentPluginsOff).toEqual(longest);
+    expect((await send([], 4).expect(200)).body).toMatchObject({ agentPluginsOff: [], revision: 5 });
+    expect((await request(app).get(url).expect(200)).body.agentPluginsOff).toEqual([]);
+  });
   it('validates setup effort against the chosen preset and round trips it', async () => {
     const ctx = await setup();
     const agent = ctx.agentStore.create(agentBody({ launchCommand: 'command codex --model gpt-6-sol' }));
@@ -1165,7 +1206,7 @@ describe('pipelines API — workflows and settings', () => {
     expect(created.body.revision).toBe(1);
 
     const settings = await request(app).get(`${base}/settings`);
-    expect(settings.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
+    expect(settings.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [], setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
 
     const updated = await request(app).put(`${base}/settings`).send({
       setupAgentId: agent.id,
@@ -1175,7 +1216,7 @@ describe('pipelines API — workflows and settings', () => {
       revision: 1,
     });
     expect(updated.status).toBe(200);
-    expect(updated.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
+    expect(updated.body).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [], setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
 
     const unnamed = await request(app).put(`${base}/settings`).send({ setupAgentId: agent.id, setupEffort: null, revision: 2 });
     expect(unnamed.status).toBe(400);

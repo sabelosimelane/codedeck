@@ -70,6 +70,7 @@ function setup({ signal = 'CONTINUE', dialog = false, error = null, tookPrompt =
     steps: withSetup ? [{ ...node, role: '', name: 'Setup', kind: 'setup', askOwner: false, agent: { ...agent, id: randomUUID() } }, node] : [node],
   };
   const engine = createRunEngine({
+    readAgentPluginsOff: () => [],
     runStore, now, createWorktree, startSession, listRunPlaces, listDirtyPaths,
     attachBackground: async () => ({ write() {}, release() {} }),
     classifyReadiness: () => dialog ? 'needs_input' : 'ready',

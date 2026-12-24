@@ -50,7 +50,7 @@ function createBackend(seed = {}) {
     teams: seed.teams ?? [],
     agents: seed.agents ?? [],
     workflows: seed.workflows ?? [],
-    settings: { setupEffort: null, ...(seed.settings ?? { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) },
+    settings: { setupEffort: null, agentPluginsOff: [], ...(seed.settings ?? { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) },
     templates: seed.templates ?? [],
     'step-presets': seed.stepPresets ?? [],
     'agent-reliability': seed.reliability ?? [],
@@ -723,7 +723,7 @@ describe('PipelineSettings setup agent', () => {
 
   it('keeps the backend value and reloads when saving fails', async () => {
     await renderSettings({ agents: [codex(), cursor()], settings: { setupAgentId: A1, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
-    backend.state.settings = { setupAgentId: A2, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2 };
+    backend.state.settings = { setupAgentId: A2, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, agentPluginsOff: [], revision: 2 };
     type('Setup agent', '');
 
     await waitFor(() => toast('error', STALE));
@@ -763,6 +763,92 @@ describe('PipelineSettings default base branch', () => {
     type('Setup agent', A1);
     await waitFor(() => toast('success', 'Setup agent saved'));
     expect(backend.mutations()[0].body).toEqual({ setupAgentId: A1, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 1 });
+  });
+});
+
+describe('PipelineSettings plugins switched off for run agents', () => {
+  beforeEach(() => { startTab = 'Defaults'; });
+  const SAVED = { setupAgentId: A1, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS };
+  const section = () => within(screen.getByRole('region', { name: 'Plugins off for run agents' }));
+  const listed = () => section().queryAllByRole('listitem').map(item => item.querySelector('code').textContent);
+
+  it('says that no plugin is switched off until one is added', async () => {
+    await renderSettings({ agents: [codex()] });
+    expect(listed()).toEqual([]);
+    expect(section().getByText('No plugin is switched off: run agents start with all of yours.')).toBeTruthy();
+    expect(section().getByRole('button', { name: 'Switch off for run agents' }).disabled).toBe(true);
+  });
+
+  it('adds a plugin with the other settings kept, and shows what the backend saved', async () => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 3 } });
+    expect(listed()).toEqual(['notes@example-market']);
+    type('Plugin to switch off', '  browser.tools@example_market-2 ');
+    click('Switch off for run agents');
+    await waitFor(() => toast('success', 'browser.tools@example_market-2 is off for run agents'));
+    expect(backend.mutations()).toEqual([{ method: 'PUT', path: '/settings',
+      body: { ...SAVED, agentPluginsOff: ['notes@example-market', 'browser.tools@example_market-2'], revision: 3 } }]);
+    expect(listed()).toEqual(['notes@example-market', 'browser.tools@example_market-2']);
+    expect(screen.getByLabelText('Plugin to switch off').value).toBe('');
+    expect(lastDirty()).toBe(false);
+  });
+
+  it('removes a plugin and saves the rest', async () => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: ['notes@example-market', 'browser.tools@example_market-2'], revision: 1 } });
+    click('Switch notes@example-market back on for run agents');
+    await waitFor(() => toast('success', 'notes@example-market is back on for run agents'));
+    expect(backend.mutations()[0].body).toEqual({ ...SAVED, agentPluginsOff: ['browser.tools@example_market-2'], revision: 1 });
+    expect(listed()).toEqual(['browser.tools@example_market-2']);
+  });
+
+  it.each([
+    ['notes', /Use name@marketplace/],
+    ['notes@example market', /Use name@marketplace/],
+    ["notes@example'market", /Use name@marketplace/],
+    ['notes@example-market', /already in the list/],
+  ])('refuses %s before sending it', async (typed, message) => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 1 } });
+    type('Plugin to switch off', typed);
+    expect(section().getByRole('alert').textContent).toMatch(message);
+    expect(section().getByRole('button', { name: 'Switch off for run agents' }).disabled).toBe(true);
+    fireEvent.submit(screen.getByLabelText('Plugin to switch off').closest('form'));
+    expect(backend.mutations()).toEqual([]);
+    expect(lastDirty()).toBe(true);
+  });
+
+  it('takes no more than twenty plugins', async () => {
+    const full = Array.from({ length: 20 }, (_, index) => `plugin-${index}@example-market`);
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: full, revision: 1 } });
+    type('Plugin to switch off', 'one-more@example-market');
+    expect(section().getByRole('alert').textContent).toBe('Use at most 20 plugins');
+    expect(section().getByRole('button', { name: 'Switch off for run agents' }).disabled).toBe(true);
+  });
+
+  it('shows why the backend refused a plugin and keeps what was typed', async () => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: [], revision: 1 } });
+    backend.failNext('PUT', 'settings', { status: 400, message: 'Validation failed',
+      errors: [{ field: 'agentPluginsOff[0]', message: 'Use name@marketplace with letters, digits and . _ - only, at most 100 characters each side' }] });
+    type('Plugin to switch off', 'notes@example-market');
+    click('Switch off for run agents');
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('Use name@marketplace') }));
+    expect(listed()).toEqual([]);
+    expect(screen.getByLabelText('Plugin to switch off').value).toBe('notes@example-market');
+  });
+
+  it('reads the list again when another change got there first', async () => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: [], revision: 1 } });
+    backend.state.settings = { ...SAVED, agentPluginsOff: ['browser.tools@example_market-2'], revision: 2 };
+    type('Plugin to switch off', 'notes@example-market');
+    click('Switch off for run agents');
+    await waitFor(() => toast('error', STALE));
+    await waitFor(() => expect(listed()).toEqual(['browser.tools@example_market-2']));
+  });
+
+  it('says the server is unreachable when the request never arrives', async () => {
+    await renderSettings({ agents: [codex()], settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 1 } });
+    backend.failNext('PUT', 'settings', { network: true });
+    click('Switch notes@example-market back on for run agents');
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' })));
+    expect(listed()).toEqual(['notes@example-market']);
   });
 });
 

@@ -485,15 +485,48 @@ describe('pipeline settings store', () => {
       defaultBaseBranch: null,
       timeouts: TIMEOUTS,
       roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 },
+      agentPluginsOff: [],
       revision: 1,
     });
+  });
+
+  // Plugins of the owner's Claude Code that the agents a run starts are launched without.
+  const settingsBody = { setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS };
+  it('keeps the plugins switched off for run agents, in the order given', () => {
+    const { settings } = setup();
+    const list = ['notes@example-market', 'browser.tools@example_market-2'];
+    expect(settings.update({ ...settingsBody, agentPluginsOff: list, revision: 1 }).agentPluginsOff).toEqual(list);
+    expect(settings.get()).toMatchObject({ agentPluginsOff: list, revision: 2 });
+    // A client that does not know the list leaves it as it is.
+    expect(settings.update({ ...settingsBody, revision: 2 }).agentPluginsOff).toEqual(list);
+    expect(settings.update({ ...settingsBody, agentPluginsOff: [], revision: 3 }).agentPluginsOff).toEqual([]);
+  });
+  it.each([
+    [null], ['notes@example-market'], [{}], [['notes']], [['notes@example-market', 'notes@example-market']],
+    [['notes@example market']], [["notes@example'market"]], [[7]], [Array.from({ length: 21 }, (_, index) => `plugin-${index}@example-market`)],
+  ])('refuses a plugin list of %j', (agentPluginsOff) => {
+    const { settings } = setup();
+    expect(() => settings.update({ ...settingsBody, agentPluginsOff, revision: 1 })).toThrow(/pipeline_settings: agentPluginsOff/);
+    expect(settings.get()).toMatchObject({ agentPluginsOff: [], revision: 1 });
+  });
+  it('adds the plugin list, empty, to a settings table made before it existed', () => {
+    const db = new Database(':memory:');
+    db.exec('CREATE TABLE pipeline_settings (id INTEGER PRIMARY KEY CHECK (id = 1), setup_agent_id TEXT, revision INTEGER NOT NULL)');
+    db.prepare('INSERT INTO pipeline_settings (id, setup_agent_id, revision) VALUES (1, NULL, 4)').run();
+    expect(createSettingsStore(db).get()).toMatchObject({ agentPluginsOff: [], revision: 4 });
+    db.close();
+  });
+  it.each(['', 'not json', '{}', '"notes@example-market"', '[7]', '["notes"]', '["a@b","a@b"]', 'null'])('fails loudly on a stored plugin list of %s', (stored) => {
+    const { db, settings } = setup();
+    db.prepare('UPDATE pipeline_settings SET agent_plugins_off = ? WHERE id = 1').run(stored);
+    expect(() => settings.get()).toThrow(/pipeline_settings row 1 field agent_plugins_off/);
   });
 
   it('updates the setup agent when the revision matches', () => {
     const { agents, settings } = setup();
     const agent = agents.create(validAgent);
     const updated = settings.update({ setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
-    expect(updated).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2 });
+    expect(updated).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [], setupAgentId: agent.id, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2 });
     expect(settings.get()).toEqual(updated);
   });
 
@@ -506,7 +539,7 @@ describe('pipeline settings store', () => {
       setupEffort: null,
       defaultBaseBranch: null,
       timeouts: TIMEOUTS,
-      roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 },
+      roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [],
       revision: 3,
     });
   });
@@ -530,7 +563,7 @@ describe('pipeline settings store', () => {
   });
   it('saves and clears the default base branch', () => {
     const { settings } = setup();
-    expect(settings.update({ setupAgentId: null, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 1 })).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: null, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
+    expect(settings.update({ setupAgentId: null, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 1 })).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [], setupAgentId: null, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 2 });
     expect(settings.get().defaultBaseBranch).toBe('develop');
     expect(settings.update({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2 }).defaultBaseBranch).toBeNull();
     expect(() => settings.update({ setupAgentId: null, setupEffort: null, defaultBaseBranch: 'a b', timeouts: TIMEOUTS, revision: 3 })).toThrow(/defaultBaseBranch/);
@@ -540,7 +573,7 @@ describe('pipeline settings store', () => {
     const db = new Database(':memory:');
     db.exec('CREATE TABLE pipeline_settings (id INTEGER PRIMARY KEY CHECK (id = 1), setup_agent_id TEXT, revision INTEGER NOT NULL)');
     db.prepare('INSERT INTO pipeline_settings (id, setup_agent_id, revision) VALUES (1, NULL, 4)').run();
-    expect(createSettingsStore(db).get()).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 4 });
+    expect(createSettingsStore(db).get()).toEqual({ roundLimits: { max: 40, roundsPerPhase: 3, noProgressRounds: 2 }, agentPluginsOff: [], setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 4 });
     db.close();
   });
 

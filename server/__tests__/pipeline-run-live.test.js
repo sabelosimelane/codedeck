@@ -287,6 +287,7 @@ describeLive('pipeline run live (Phase 3)', () => {
     });
 
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -427,6 +428,7 @@ describeLive('pipeline run live notes', () => {
     });
     let sessionSeq = 0;
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -571,6 +573,7 @@ describeLive('pipeline run live — an agent that needs input', () => {
     };
 
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -840,6 +843,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     let sessionSeq = 0;
 
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -1042,6 +1046,7 @@ describeLive('pipeline run live — a dialog shown after the prompt was sent', (
     };
 
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -1206,6 +1211,7 @@ describeLive('pipeline run live — Resume', () => {
 
     const started = [];
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
