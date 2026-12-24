@@ -293,6 +293,7 @@ describeLive('pipeline run live (Phase 3)', () => {
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: (sessionId, muted) => {
         const state = runs.get(runId);
         muting.push({ sessionId, muted, status: state.status, step: state.currentStepIndex, worktreeState: state.worktreeState });
@@ -432,6 +433,7 @@ describeLive('pipeline run live notes', () => {
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgressCount: async () => null, decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db), noteStore: notes, reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
       createWorktree: async () => { throw new Error('existing worktree must be reused'); },
@@ -575,6 +577,7 @@ describeLive('pipeline run live — an agent that needs input', () => {
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgressCount: async () => null,
       decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
@@ -843,6 +846,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgress,
       readProgressCount: async run => {
@@ -1044,6 +1048,7 @@ describeLive('pipeline run live — a dialog shown after the prompt was sent', (
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgressCount: async () => null,
       decisionStore: decisions, answerStore: createAnswerStore(db),
@@ -1207,6 +1212,7 @@ describeLive('pipeline run live — Resume', () => {
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
       inspectTerminal: sessionId => runtime.inspectPaneAsync(sessionId),
+      listWorktreeTerminals: () => [],
       setTerminalMuted: () => true,
       readProgressCount: async () => null,
       decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),

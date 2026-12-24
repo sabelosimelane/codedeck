@@ -416,6 +416,12 @@ terminals are muted, until **Close run** closes them; one that stays open after
 that shows its status again. A change you make with the
 eye icon lasts until the run's next state change.
 
+Terminals that were already open in the task when the run started, such as the one you
+wrote its specification in, are muted too: the run has taken that work over. They show
+their status again after **Close run**. The eye icon shows one again meanwhile, and the
+run leaves that choice alone while it works. A terminal you open after the run started
+is not muted, and neither are terminals in Main.
+
 A task that an open run is already using, one with no branch checked out, or one
 whose files are no longer on disk cannot be chosen. A run never removes the place it
 works in. When a run in a task or in Main ends or is stopped, **Close run** closes

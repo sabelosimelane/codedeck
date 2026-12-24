@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isLiveRunStepSession, planRunTerminalMuting } from '../pipelines/run-terminal-muting.js';
+import { isLiveRunStepSession, planEarlierTerminalMuting, planRunTerminalMuting } from '../pipelines/run-terminal-muting.js';
 import { setObservedTerminalMuted } from '../pipelines/terminal-muting-adapter.js';
 
 const run = (patch = {}) => ({
@@ -39,6 +39,49 @@ describe('planRunTerminalMuting', () => {
     [{ worktreeState: 'bogus' }, 'worktreeState'],
   ])('rejects invalid edge input %j', (patch, message) => {
     expect(() => planRunTerminalMuting(patch === null ? null : run(patch))).toThrow(message);
+  });
+});
+
+describe('planEarlierTerminalMuting', () => {
+  const RUN_AT = '2026-03-01T10:00:00.000Z';
+  const placed = (patch = {}) => run({ id: 'r1', taskId: 't1', worktreePath: '/srv/app', worktreeState: 'external', createdAt: RUN_AT, ...patch });
+  const terminal = (patch = {}) => ({ sessionId: 'spec', createdAt: '2026-03-01T09:00:00.000Z', ...patch });
+  const plan = (target, runs = [target], terminals = [terminal()]) => [...planEarlierTerminalMuting({ run: target, runs, terminals })];
+
+  it.each(['pending', 'running', 'needs_input', 'stopped', 'complete'])('mutes a terminal opened before a %s run', status => {
+    expect(plan(placed({ status }))).toEqual([['spec', true]]);
+  });
+  it.each(['removed', 'released'])('shows it again once the run is %s', worktreeState => {
+    expect(plan(placed({ worktreeState, status: 'complete' }))).toEqual([['spec', false]]);
+  });
+  it('leaves a terminal opened after the run started alone', () => {
+    expect(plan(placed(), undefined, [terminal({ createdAt: '2026-03-01T10:00:01.000Z' })])).toEqual([]);
+  });
+  it('leaves the terminals of an open run to that run, and takes those of a closed one', () => {
+    const other = placed({ id: 'r0', steps: [{ sessionId: 'spec' }] });
+    expect(plan(placed(), [placed(), other])).toEqual([]);
+    expect(plan(placed(), [placed(), { ...other, worktreeState: 'released' }])).toEqual([['spec', true]]);
+    expect(plan(placed({ steps: [{ sessionId: 'spec' }] }))).toEqual([]);
+  });
+  it('keeps it muted when a run is closed while another is open in the same place', () => {
+    const closed = placed({ worktreeState: 'released', status: 'stopped' });
+    expect(plan(closed, [closed, placed({ id: 'r2' })])).toEqual([['spec', true]]);
+    expect(plan(closed, [closed, placed({ id: 'r2', taskId: null })])).toEqual([['spec', true]]);
+    expect(plan(closed, [closed, placed({ id: 'r2', taskId: 't2', worktreePath: '/srv/other' })])).toEqual([['spec', false]]);
+  });
+  it.each([
+    [{ run: placed({ id: '' }) }, 'id'],
+    [{ run: placed({ taskId: undefined }) }, 'taskId'],
+    [{ run: placed({ worktreePath: 'app' }) }, 'worktreePath'],
+    [{ run: placed({ createdAt: 'today' }) }, 'createdAt'],
+    [{ run: placed({ status: 'bogus' }) }, 'status'],
+    [{ runs: null }, 'runs'],
+    [{ terminals: null }, 'terminals'],
+    [{ terminals: [null] }, 'terminal 0'],
+    [{ terminals: [terminal({ sessionId: '' })] }, 'sessionId'],
+    [{ terminals: [terminal({ createdAt: null })] }, 'createdAt'],
+  ])('rejects invalid input %#', (patch, message) => {
+    expect(() => planEarlierTerminalMuting({ run: placed(), runs: [placed()], terminals: [terminal()], ...patch })).toThrow(message);
   });
 });
 

@@ -91,6 +91,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
       }
     }),
     terminalAvailable: () => true,
+    listWorktreeTerminals: () => [],
     setTerminalMuted: () => true,
     restartAgentTerminal: vi.fn(async () => {}),
     typeIntoTerminal: vi.fn(async () => {}),
