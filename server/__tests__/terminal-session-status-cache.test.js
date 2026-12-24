@@ -209,4 +209,17 @@ describe('createTerminalStatusCache', () => {
     expect(runtime.getSessionCwdAsync).not.toHaveBeenCalled();
     expect(runtime.getSessionExecutionStateAsync).not.toHaveBeenCalled();
   });
+
+  it('gives the terminals of a project whose name tmux cannot hold their own session ids', async () => {
+    // tmux lists "Harbor Local-9" as "Harbor_Local-9".
+    const runtime = { listSessionIdsAsync: vi.fn(async () => ['Harbor_Local-7', 'Harbor_Local-8', 'Harbor_Local-9', 'orphan_x-1']) };
+    const cache = createTerminalStatusCache({ runtime });
+    await cache.refreshSessionList();
+
+    expect(cache.getDetachedSessionIds({
+      projects: [{ name: 'Harbor Local', path: '/srv/harbor' }],
+      deletedSessionIds: new Set(['Harbor Local-7']),
+      seenSessionIds: new Set(['Harbor Local-8']),
+    })).toEqual(['Harbor Local-9']);
+  });
 });

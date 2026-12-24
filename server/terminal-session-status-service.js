@@ -1,3 +1,4 @@
+import { sessionIdForTmuxName } from './mobile-integration.js';
 import {
   getTerminalRuntimeStatus,
   TERMINAL_EXECUTION_DEAD,
@@ -127,7 +128,7 @@ export function listTerminalSessions({
 
   const detachedSessionIds = statusCache?.getDetachedSessionIds
     ? statusCache.getDetachedSessionIds({ projects, deletedSessionIds, seenSessionIds })
-    : runtime.listSessionIds?.() || [];
+    : (runtime.listSessionIds?.() || []).map(name => sessionIdForTmuxName(name, projects));
 
   for (const sessionId of detachedSessionIds) {
     if (seenSessionIds.has(sessionId)) continue;

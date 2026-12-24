@@ -172,6 +172,54 @@ describe('listTerminalSessions', () => {
     expect(result).toEqual([]);
   });
 
+  describe('a project whose name tmux cannot hold', () => {
+    // tmux takes only letters, digits, `_` and `-`, so "Harbor Local-9" is listed as "Harbor_Local-9".
+    const list = ({ names, sessions = new Map(), deleted = [], projects = [{ name: 'Harbor Local', path: '/srv/harbor' }] }) => {
+      const runtime = {
+        type: 'tmux',
+        listSessionIds: () => names,
+        getSessionCwd: vi.fn(() => '/srv/harbor'),
+        getSessionExecutionState: vi.fn(() => ({
+          executionStatus: 'idle', foregroundCommand: 'zsh', executionReason: 'shell_prompt', executionConfidence: 'high',
+        })),
+      };
+      const rows = listTerminalSessions({
+        sessions, runtime, projects, deletedSessionIds: new Set(deleted),
+        computeHealth: computeSessionHealth, computeStallReason, sanitizePreviewLine,
+      });
+      return { rows, runtime };
+    };
+
+    it('lists its unattached terminal under the project\'s own session id', () => {
+      const { rows, runtime } = list({ names: ['Harbor_Local-9'] });
+
+      expect(rows).toEqual([expect.objectContaining({ sessionId: 'Harbor Local-9', alive: true, wsAttached: false, executionStatus: 'idle' })]);
+      expect(runtime.getSessionExecutionState).toHaveBeenCalledWith('Harbor Local-9');
+    });
+
+    it('lists a terminal that is also open in the browser once', () => {
+      const sessions = new Map([['Harbor Local-9', {
+        cwd: '/srv/harbor', startedAt: null, lastOutputAt: null, lastOutputLine: '', alive: true, runtimeType: 'tmux', wsAttached: true,
+      }]]);
+
+      const { rows } = list({ names: ['Harbor_Local-9'], sessions });
+
+      expect(rows.map(row => [row.sessionId, row.wsAttached])).toEqual([['Harbor Local-9', true]]);
+    });
+
+    it('does not bring back a terminal that was deleted', () => {
+      expect(list({ names: ['Harbor_Local-9'], deleted: ['Harbor Local-9'] }).rows).toEqual([]);
+    });
+
+    it('leaves out a name two projects could own', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const projects = [{ name: 'Harbor Local', path: '/srv/harbor' }, { name: 'Harbor.Local', path: '/srv/other' }];
+        expect(list({ names: ['Harbor_Local-9'], projects }).rows).toEqual([]);
+      } finally { warn.mockRestore(); }
+    });
+  });
+
   it('uses cached status values without synchronous tmux lookups on the request path', () => {
     const sessions = new Map([
       ['Beta-39', {

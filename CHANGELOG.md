@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-25] - Reopened terminals of a project with a space in its name are listed
+
+### Executive Summary
+* A terminal that ran without being open in the browser, such as a resumed conversation, was missing from the sidebar and got no tab when its project had a space or a dot in its name. It is now listed like any other.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** tmux lists "Harbor Local-9" as "Harbor_Local-9". `terminal-session-status-cache.js` and `terminal-session-status-service.js` compared that name with the project's own and left the terminal out.
+  * **Solution:** both name it with `sessionIdForTmuxName`, as the phone's list already did, before they leave out open and deleted terminals. A name two projects could own stays out.
+* **🧪 Tests:** the listing with and without the status cache, a terminal that is also open, a deleted one, and an ambiguous name.
+
 ## [2026-12-25] - The tests can no longer close your terminals
 
 ### Executive Summary

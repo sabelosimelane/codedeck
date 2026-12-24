@@ -1,3 +1,4 @@
+import { sessionIdForTmuxName } from './mobile-integration.js';
 import {
   TERMINAL_EXECUTION_UNKNOWN,
 } from './terminal-runtime.js';
@@ -234,7 +235,8 @@ export function createTerminalStatusCache({
       refreshSessionList();
     }
 
-    return sessionList.ids.filter(sessionId => (
+    // Named first: the seen and deleted ids are the projects' own, not tmux's.
+    return sessionList.ids.map(name => sessionIdForTmuxName(name, projects)).filter(sessionId => (
       !seenSessionIds.has(sessionId)
       && !deletedSessionIds.has(sessionId)
       && doesSessionBelongToConfiguredProject(sessionId, projects)
