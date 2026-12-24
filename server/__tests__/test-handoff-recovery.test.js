@@ -302,7 +302,7 @@ it('tells Verify to report a defect of code moved from Main to the owner, in bot
   const {test} = await fixture({movedCommit});
   const {correction} = await test.capture(1);
   for (const brief of [test.firstBrief,correction]) {
-    expect(brief).toContain(movedCommit);
+    expect(brief).toContain(`git diff ${movedCommit}^ ${movedCommit}`);
     expect(brief).toContain('"Moved from Main: "');
     expect(brief).toMatch(/no FINDING, REPAIR or IMPACT line/);
   }

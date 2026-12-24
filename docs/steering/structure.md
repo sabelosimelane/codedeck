@@ -366,6 +366,10 @@ project's path when asked); another repository's checkout is stored on the row.
 - `server/pipelines/run-places.js` says, when a step starts, where a run may work (the open
   worktrees of its task, or the one checkout it runs in) and read (the project's other
   repositories). The step guidance, the run notes and the Setup guard all use it.
+- `server/pipelines/run-base.js` finds the commit a task run's changes are counted from: the newest commit of the base
+  branch its worktree holds, so a task that took in that branch is not judged on the branch's commits. It never passes a
+  commit made in the worktree (its reflog says which), and keeps the recorded base where Git cannot tell. `run-places.js`
+  returns it as `baseCommit`, beside the recorded `originalBaseCommit`; read a run's base there, not from the task's row.
 - The client keeps every worktree of a task in the task's one group and every repository of the
   project in Main (`groupKeyForPath` in `utils/worktreeGroups.js`); a group's key is still a path.
 - The phone reads tasks with `parseTaskSummary`, the fields every backend release sends, because

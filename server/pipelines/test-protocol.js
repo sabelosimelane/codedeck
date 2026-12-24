@@ -39,7 +39,7 @@ function movedChangesRule(repositories) {
   const moved = repositories.filter(repo => repo.movedCommit);
   if (!moved.length) return null;
   return [
-    'Changes moved from Main: ' + moved.map(repo => `${repo.repository} commit ${repo.movedCommit} (see them with git diff ${repo.baseCommit} ${repo.movedCommit})`).join(', ')
+    'Changes moved from Main: ' + moved.map(repo => `${repo.repository} commit ${repo.movedCommit} (see them with git diff ${repo.movedCommit}^ ${repo.movedCommit})`).join(', ')
       + '. The owner had this work in Main before the task began, so this run did not build it.',
     'Before you record a defect in code that commit changed, run the same probe on an export of that commit (git archive) under the run evidence folder.',
     'If it fails there in the same way and is critical or high, record it with outcome baseline, that commit as baseline.base, its receipt as evidence, and a disposition that starts with "' + MOVED_PREFIX + '" and says in plain words what goes wrong and the smallest fix. Write no FINDING, REPAIR or IMPACT line for it. This overrides the FINDING and failing PROOF instructions: CodeDeck asks the owner to decide. List a lesser one under Follow-ups in your note.',

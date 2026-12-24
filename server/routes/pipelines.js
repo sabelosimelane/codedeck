@@ -81,6 +81,7 @@ import {
   findTodosNamingSpec,
   buildSetupPromptForRepositories,
 } from '../pipelines/run-worktree.js';
+import { findRunBase } from '../pipelines/run-base.js';
 import { createRunPlaces } from '../pipelines/run-places.js';
 import { readStoredRepositories } from '../project-repositories.js';
 import { parseTodoRepositories } from '../../shared/todo-repositories.mjs';
@@ -2757,12 +2758,13 @@ export function createPipelinesRouter(deps) {
     if (run.host === 'local') {
       const task = run.taskId ? taskStore.get(run.taskId) : null;
       const candidates = task
-        ? task.worktrees.filter(w => ['active', 'pr_open'].includes(w.state)).map(w => ({
+        ? await Promise.all(task.worktrees.filter(w => ['active', 'pr_open'].includes(w.state)).map(async w => ({
             repository: w.repository,
             worktreePath: w.worktreePath,
-            baseCommit: w.baseCommit,
+            baseCommit: await findRunBase({ ...w, execFile: deps.execFile ?? defaultExecFile }),
+            originalBaseCommit: w.baseCommit,
             progressFile: w.worktreePath === run.worktreePath ? run.definition.progressFile : null,
-          }))
+          })))
         : [{
             repository: run.project,
             worktreePath: run.worktreePath,

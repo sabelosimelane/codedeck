@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026-12-25] - A run is no longer judged on commits from the base branch
+
+### Executive Summary
+* When a task took in its base branch while its run was open, for example by merging `main` into it, the run treated every commit of that branch as its own work: they were reviewed, tested and counted as changes. A run now counts only the task's own changes.
+* The first Verify round after such a merge is a full review again, because the code under the change is different. A failure that was proven to be older than the change has to be proven again on the new base.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a run compared its worktree with the commit the task started from, which never moves.
+  * **Solution:** `findRunBase` in `server/pipelines/run-base.js` finds the newest commit of the base branch that the worktree holds. `run-places.js` hands it to the engine, the notes, the review and the closing checks as `baseCommit`, with the commit the task started from as `originalBaseCommit`. The task's stored base is unchanged.
+  * A commit made in the task's worktree is never passed, so work the owner landed by hand stays under review. The worktree's reflog tells which commits those are. Where Git cannot tell, the commit the task started from stands.
+  * Changes moved from Main are still found after a merge or a rebase, and Verify is told to compare that commit with its parent.
+* **🧪 Tests:** a fast-forward, a merge, a rebase and `git pull --rebase`, work landed by hand, a missing reflog, branch or folder, the change list and the quality view.
+
 ## [2026-12-25] - Reopened terminals of a project with a space in its name are listed
 
 ### Executive Summary
