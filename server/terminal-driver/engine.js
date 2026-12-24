@@ -8,8 +8,8 @@ import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, inputUnconfirmed, resolveDecision,
-  sessionEnded, showsTypedLine, stateUnverified, submits,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision,
+  sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
 const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
@@ -418,7 +418,9 @@ export function createDriverEngine(dependencies) {
 
     const before = await look(watch);
     if (watch.revoked) return;
-    if (before.observation === undefined || watch.stale || compareStop(stop, before.observation, before.context) !== 'same') watch.failure = askAboutInput();
+    const doubt = by => { watch.failure = askAboutInput(); events.doubted(watch.driver, seq, by); };
+    if (before.observation === undefined) doubt('reading');
+    else if (watch.stale || compareStop(stop, before.observation, before.context) !== 'same') doubt('stop');
     if (ends(watch, before)) return;
 
     const { paneId } = reserved;
@@ -429,7 +431,8 @@ export function createDriverEngine(dependencies) {
     if (watch.revoked) return;
     const after = await look(watch);
     if (watch.revoked) return;
-    if (after.observation === undefined || showsTypedLine({ before: before.observation, after: after.observation, line: prompt, context: after.context }) !== 'shown') watch.failure = askAboutInput();
+    const unlike = after.observation === undefined ? 'reading' : doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, context: after.context });
+    if (unlike !== null) doubt(unlike);
     if (ends(watch, after)) return;
 
     const entered = await write(watch, 'enter', () => panes.pressEnter(paneId));

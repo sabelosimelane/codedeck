@@ -3,7 +3,7 @@
 import { DRIVER_TIMING, integerError, requireValid, textError } from '../../shared/terminal-driver.mjs';
 import { LOCAL_HOST } from '../project-config.js';
 import { agentCliError, incarnationError, paneError } from './driver-records.js';
-import { readInput } from './input-readers.js';
+import { readInput, withoutSuggestion } from './input-readers.js';
 import { withinDeadline } from './targets.js';
 
 const RUNTIME = ['readDriverPane', 'identifyDriverPanes', 'typeDriverLiteral', 'pressDriverEnter'];
@@ -48,8 +48,10 @@ function readObservation(sessionId, raw, observedAt) {
   for (const [field, check] of Object.entries(OBSERVED)) requireValid(entity, field, check(observation[field]));
   requireValid(entity, 'screenRows', integerError(raw.screenRows, 1));
   requireValid(entity, 'styledScreen', text(raw.styledScreen));
-  const rows = raw.capture.replace(/\n$/, '').split('\n').slice(-raw.screenRows);
-  return { ...observation, ...readInput(agentCli, { rows, styled: raw.styledScreen, cursorRow: raw.cursorRow, cursorColumn: raw.cursorColumn }) };
+  const captured = raw.capture.replace(/\n$/, '').split('\n');
+  const screen = { rows: captured.slice(-raw.screenRows), styled: raw.styledScreen, cursorRow: raw.cursorRow, cursorColumn: raw.cursorColumn };
+  const shown = [...captured.slice(0, -raw.screenRows), ...withoutSuggestion(agentCli, screen)].join('\n');
+  return { ...observation, text: raw.capture.endsWith('\n') ? `${shown}\n` : shown, ...readInput(agentCli, screen) };
 }
 
 /**

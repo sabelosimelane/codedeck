@@ -147,6 +147,17 @@ function cellsOf(text) {
 const UNREADABLE = Object.freeze({ input: Object.freeze({ kind: 'unreadable' }), around: null });
 
 /**
+ * The rows of a screen without what its CLI itself wrote into an empty input: a placeholder, or a
+ * suggestion for the next prompt. Nobody typed that, and in plain text it reads like a draft.
+ */
+export function withoutSuggestion(agentCli, screen) {
+  if (readInput(agentCli, screen).input.kind !== 'empty') return screen.rows;
+  const reader = READERS[agentCli];
+  const { start, end } = reader.box(screen.rows.map(row => row.replace(/\r/g, '').trimEnd()));
+  return screen.rows.map((row, index) => (index === start ? row.slice(0, reader.first).trimEnd() : index > start && index < end ? '' : row));
+}
+
+/**
  * `{ input, around }` of a visible screen. `input` is `{ kind: 'empty' }`, `{ kind: 'draft', text, cursorAtEnd }`
  * with one line per row, or `{ kind: 'unreadable' }`. `around` has every row above it and the rows
  * below it that are not blank, and `free` counts the blank rows that end the screen. Captured rows have lost the spaces at their end, so `cursorAtEnd` says

@@ -282,7 +282,7 @@ describe('3.1 pinned observations', () => {
     const seen = await panes().observe('demo-1');
     const { rows, cursorRow, cursorColumn } = agentScreen('codex');
     expect(seen).toEqual({
-      sessionId: 'demo-1', incarnationId: INCARNATION, paneId: '%3', observedAt: 5_000, text: `${rows.join('\n')}\n`, historyOmitted: true, cursorRow, cursorColumn,
+      sessionId: 'demo-1', incarnationId: INCARNATION, paneId: '%3', observedAt: 5_000, text: `${rows.join('\n').replace('› Ask Codex to do anything', '›')}\n`, historyOmitted: true, cursorRow, cursorColumn,
       inMode: false, inputDisabled: false, dead: false, foregroundCommand: 'codex', agentCli: 'codex', executionStatus: 'idle', executionReason: 'agent_prompt_idle',
       needsInput: false, backgroundAgents: 0, backgroundShells: 0, input: { kind: 'empty' }, around: expect.any(Object),
     });
@@ -328,6 +328,17 @@ describe('3.1 pinned observations', () => {
     expect((await panes().observe('demo-1')).input).toEqual({ kind: 'empty' });
     sessions.set('demo-1', session(pane('claude', screen)));
     expect((await panes().observe('demo-1')).input).toEqual({ kind: 'draft', text: 'run the tests', cursorAtEnd: false });
+  });
+
+  it('leaves out a suggestion of the CLI, which nobody typed, and keeps a draft', async () => {
+    const empty = agentScreen('claude');
+    const suggested = agentScreen('claude', { placeholder: 'yes, delete it' });
+    const styled = suggested.rows.map((row, index) => (index === suggested.cursorRow ? '❯\u00a0\x1b[7my\x1b[0m\x1b[2mes, delete it\x1b[0m' : row));
+    const textOf = async over => { sessions.set('demo-1', session(pane('claude', over))); return (await panes().observe('demo-1')).text; };
+    const plain = await textOf(empty);
+    expect(await textOf({ ...suggested, styled })).toBe(plain);
+    expect(await textOf(suggested)).toContain('yes, delete it');
+    expect(await textOf(agentScreen('claude', { draft: 'yes, delete it' }))).toContain('yes, delete it');
   });
 
   it.each([

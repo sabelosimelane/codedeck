@@ -54,13 +54,17 @@ const sameRows = (some, others) => some.length === others.length && some.every((
 const FREE_WHEN_FULL = 2;
 
 /**
- * Whether the rows above the input are the ones from before. On a full screen, an input that grew by
- * `grown` rows may have pushed as many off the top. A hint that went below may have let blank rows in.
+ * Whether the rows above the input are the ones from before. An input that grew by `grown` rows takes
+ * as many from above: free rows, or on a full screen the first ones. Claude Code may also blank the row
+ * that is then the first. Blank rows say nothing, so only the others are compared, in their order.
  */
 function onlyMoved(before, after, grown) {
-  const pushed = before.above.length - after.above.length;
-  if (pushed > 0) return pushed <= grown && before.free <= FREE_WHEN_FULL && sameRows(before.above.slice(pushed), after.above);
-  return after.above.slice(0, -pushed).every(row => row === '') && sameRows(before.above, after.above.slice(-pushed));
+  if (before.above.length - after.above.length > grown) return false;
+  const text = above => above.flatMap((row, index) => (row === '' ? [] : [{ row, index }]));
+  const [had, has] = [text(before.above), text(after.above)];
+  const lost = had.length - has.length;
+  if (lost < 0 || !sameRows(had.slice(lost).map(({ row }) => row), has.map(({ row }) => row))) return false;
+  return lost === 0 || (grown > 0 && before.free <= FREE_WHEN_FULL && had[lost - 1].index <= grown);
 }
 
 // The hints that CLIs draw below an empty input and take away while something stands in it.
@@ -103,18 +107,16 @@ export function answeredBy(observation, { ownerActed, provenByWork, context }) {
 const isOwnDraft = (observation, line) => draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft' && draftShows(observation.input.text, line);
 
 /**
- * Whether the pane shows exactly the typed line and everything else as it was, so that Enter may be pressed:
- * `shown`, `unproved` or `gone`. `before` is the last reading before the line was typed.
+ * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
+ * Enter may be pressed: the first of `pane`, `state`, `input`, `above` and `below` that differs, for the log.
+ * `before` is the last reading before the line was typed.
  */
-export function showsTypedLine({ before, after, line, context }) {
-  const who = whoHasPane(after, context);
-  if (who === 'gone') return 'gone';
-  const proved = who === 'agent' && after.agentCli === before.agentCli && after.foregroundCommand === before.foregroundCommand
-    && isUndisturbed(after) && (isIdleAtPrompt(after) || isOwnDraft(after, line))
-    && after.input.kind === 'draft' && after.input.cursorAtEnd && draftShows(after.input.text, line)
-    && before.around !== null && onlyMoved(before.around, after.around, after.input.text.split('\n').length - 1)
-    && onlyHintsWent(before.around.below, after.around.below);
-  return proved ? 'shown' : 'unproved';
+export function doubtAboutTyped({ before, after, line, context }) {
+  if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
+  if (!isUndisturbed(after) || !(isIdleAtPrompt(after) || isOwnDraft(after, line))) return 'state';
+  if (after.input.kind !== 'draft' || !after.input.cursorAtEnd || !draftShows(after.input.text, line)) return 'input';
+  if (before.around === null || !onlyMoved(before.around, after.around, after.input.text.split('\n').length - 1)) return 'above';
+  return onlyHintsWent(before.around.below, after.around.below) ? null : 'below';
 }
 
 /**

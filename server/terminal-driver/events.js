@@ -13,6 +13,11 @@ export function createDriverEvents(logger) {
     blocked: (driver, traceId = null) => logger.info('driver.blocked', { driverId: driver.id, sessionId: driver.sessionId, seq: driver.question.seq, time: new Date().toISOString(), traceId }),
     /** Its agent works again after the question with this number. `by` says what settled it: the `owner`, or only the `work`. */
     resumed: (driver, seq, by) => logger.info('driver.resumed', { driverId: driver.id, sessionId: driver.sessionId, seq, by, time: new Date().toISOString(), traceId: null }),
+    /**
+     * The typed line of this turn was not proved, so Enter was not pressed. `by` is the check that failed: `reading`,
+     * `stop` (before typing) or one of doubtAboutTyped.
+     */
+    doubted: (driver, seq, by) => logger.warn('driver.input_doubted', { driverId: driver.id, sessionId: driver.sessionId, seq, by, time: new Date().toISOString() }),
     discarded: driver => logger.warn('driver.discarded', { driverId: driver.id, sessionId: driver.sessionId, count: driver.discardCount, time: new Date().toISOString() }),
     /** Something the engine needs did not answer. Only the kind of error: its message can quote terminal text. */
     fault: (driver, operation, error) => logger.error('driver.fault', { driverId: driver.id, sessionId: driver.sessionId, operation, fault: error.name, time: new Date().toISOString() }),

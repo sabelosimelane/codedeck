@@ -140,7 +140,7 @@ describe('5.5 the record panel', () => {
 
   it('says that its limits are an instruction and that sent input stays sent', () => {
     show(driverRow({ promptsSent: 0 }));
-    expect(screen.getByText(/hand protected steps.*back to you\. That is an instruction, not a lock/)).toBeTruthy();
+    expect(screen.getByText(/may approve what your objective names, once it is verified, and asks you about anything else.*That is an instruction, not a lock/)).toBeTruthy();
     expect(screen.getByText(/cannot take back input that was already sent/)).toBeTruthy();
   });
   it('shows markup from the agent as text', () => {

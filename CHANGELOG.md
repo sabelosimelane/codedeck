@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026-12-24] - The terminal driver stops for you less often
+
+### Executive Summary
+* **What you name in the objective is approved.** An objective that includes a deployment now covers the commit, the push, the merge and that deployment, once the work is verified and the exact command is on the screen. The driver used to ask for each of them. It still asks about everything the objective does not name, such as a deletion, a payment or another live system. The Start dialog says so.
+* A prompt that was typed correctly is no longer taken for a doubt. In a new Claude Code conversation that happened every time, and otherwise about once in ten prompts: the text stood in the input and the driver called you to press Enter.
+* The grey suggestions that Claude Code writes into its empty input are no longer taken for something you typed and did not send.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** `turn.js` compared the rows above the input too strictly. An input that grows takes free rows from the middle of a new conversation, and Claude Code can blank the first row of a full screen.
+  * **Solution:** `onlyMoved` in `turn.js` compares the rows that hold text, in their order, and lets only the first ones go. `driver.input_doubted` logs which check failed.
+  * `withoutSuggestion` in `input-readers.js` leaves placeholders and suggestions out of the text the driver compares and sends.
+* **✨ Rule:** `brief.js` makes the objective the only source of a permission. It is an instruction to a model, not a lock.
+* **🧪 Tests:** both screen layouts as measured on Claude Code 2.1.355, the suggestions, the log line, the brief and the dialogs.
+
 ## [2026-12-24] - A terminal driver that needs you stays on and turns amber
 
 ### Executive Summary

@@ -652,8 +652,10 @@ describe('3.6 what changes between the typed line and Enter', () => {
     ['new output', terminal => { terminal.transcript.push('• Another job'); }], ['other output in its place', terminal => { terminal.transcript = ['• Another job']; }],
     ['a trailing space', terminal => { terminal.draft += ' '; }], ['several trailing spaces', terminal => { terminal.draft += '   '; }], ['a trailing no-break space', terminal => { terminal.draft += '\u00a0'; }],
     ['a key', terminal => { terminal.draft += 'x'; }], ['a leading space', terminal => { terminal.draft = [` ${terminal.draft}`]; }], ['a space inside', terminal => { terminal.draft = 'Check  this'; }], ['a deleted character', terminal => { terminal.draft = terminal.draft.slice(0, -1); }],
-  ])('leaves the line unconfirmed and never presses Enter after %s', async (_name, change) => {
+  ])('leaves the line unconfirmed and never presses Enter after %s', async (name, change) => {
     const { id } = await turnWith(change);
+    const by = /row|transcript|output/.test(name) ? 'above' : 'input';
+    expect(bench.logged('driver.input_doubted')).toEqual([{ driverId: id, sessionId: 'demo-1', seq: 1, by, time: expect.any(String) }]);
     expect(bench.inputs).toEqual([['literal', 'demo-1', LINE]]);
     expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', LINE, 'unconfirmed']));
     expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));

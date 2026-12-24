@@ -58,7 +58,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onSt
           ))}
         </ol>
       )}
-      <p className="ui-field-hint">A driver is told to hand protected steps, such as a deletion, a payment or a release, back to you. That is an instruction, not a lock. Switching off cannot take back input that was already sent.</p>
+      <p className="ui-field-hint">A driver may approve what your objective names, once it is verified, and asks you about anything else, such as a deletion or a payment. That is an instruction, not a lock. Switching off cannot take back input that was already sent.</p>
     </DriverDialog>
   );
 }

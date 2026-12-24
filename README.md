@@ -176,7 +176,7 @@ A **driver** stands in for you in one terminal. You say what you are after and w
 
 **When it needs you.** The driver stays on and is **blocked**. The robot turns amber on the pane (**Needs you**), on its tab, on the terminal's row in the sidebar and on its project, and stays amber until you act. **Driver needs you** is announced once for each question, and the terminal no longer counts as running, so the phone can call you. Click the robot to read the question, then answer the agent in the terminal, on the desktop or the phone. Once you pressed Enter there and the agent works, the driver goes on by itself. An agent that starts working on its own, for example when a background task ends, does not count as your answer. Only a doubt about whether a prompt arrived, or a terminal that could not be read, ends when the agent is seen at work. CodeDeck does not see what you type in a tmux client of your own: switch the driver off and drive again after that. It is blocked when:
 
-- it has a question, or a step needs your approval;
+- it has a question, or a step needs an approval that your objective does not give;
 - its next prompt would repeat the last one;
 - it has sent as many prompts as you allowed: switch off and drive again to go on;
 - the terminal showed no work within 30 seconds of a prompt, or a prompt could not be confirmed;
@@ -200,7 +200,7 @@ Older records can also say **Needs you**, **Prompt limit reached**, **Repeated p
 
 A prompt marked **Unconfirmed** may still stand in the terminal's input: look before you type. **Drive again** opens a new Start with the same objective.
 
-**Protected steps.** Naming a deployment in the objective does not approve it. The driver is told to ask you before credentials, deletion, payments, a release or anything that cannot be undone, with the exact command it proposes, and it never answers a permission dialog. That is an instruction to a model, not a lock: the agent in the terminal keeps the permissions you gave it.
+**What your objective approves.** What you name in the objective, you approve, with the ordinary steps that lead there. “Fix it, verify it, then deploy” covers the commit, the push, the merge and that deployment: the driver has the agent verify the work and show the exact command, then tells it to go ahead. To keep a step for yourself, leave it out or say so: “stop before the merge”. The driver is told to ask you about everything the objective does not name that deletes data, uses credentials, moves money, contacts people, changes a live system or cannot be undone, and never to let a change go out after a failed check. It never answers a permission dialog. That is an instruction to a model, not a lock: the agent in the terminal keeps the permissions you gave it, and it takes the driver's go-ahead for yours.
 
 **What leaves your machine.** The provider of the deciding agent receives the objective, the earlier prompts and reasons, and up to 400 lines of the terminal. Bearer tokens, labelled secrets and private keys are masked first, but patterns cannot recognise everything private. Do not drive a terminal whose contents may not go to that provider.
 

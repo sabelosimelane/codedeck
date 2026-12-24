@@ -7,6 +7,7 @@ import AgentChoice from './AgentChoice.jsx';
 import DriverDialog from './DriverDialog.jsx';
 import { choiceFault, eligibleAgents, readAgents } from './driverAgents.js';
 
+const APPROVAL = 'What you name here is approved. If that includes a merge or a deployment, the driver tells the agent to go ahead once it is verified. It asks you about everything else.';
 const DISCLOSURE = 'The selected provider receives your objective, earlier prompts and reasons, and redacted terminal text. Prompts go directly to this agent. Switch off before taking over. Records stay on this instance after the tab closes.';
 const PLACEHOLDER = 'What are we after, and where does it end? For example, find the cause, fix it, verify the fix, then deploy.';
 const NOBODY = { agentId: '', effort: null, revision: null };
@@ -137,6 +138,7 @@ export default function StartDriverDialog({ sessionId, title, target, refusal = 
           <TextArea label="Objective" value={objective} rows={5} placeholder={PLACEHOLDER} autoFocus invalid={errorOf('objective') !== null || (written && text.error !== null)}
             onChange={value => { setObjective(value); dropErrors('objective'); }} disabled={busy === 'starting'} />
         </Field>
+        <p className="ui-field-hint">{APPROVAL}</p>
         {facts === null && busy !== null && <Note>Reading the saved agents…</Note>}
         {facts !== null && eligibleAgents(facts.agents).length === 0 && (
           <Note tone="warning">Add a Claude Code or Codex preset in Settings → Agents. An agent whose command already sets an effort cannot drive.</Note>

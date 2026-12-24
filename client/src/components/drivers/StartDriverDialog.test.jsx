@@ -45,6 +45,7 @@ describe('5.4 a first Start', () => {
     expect(effort().options[0].textContent).toBe('CLI default');
     expect(screen.getByText('Stops after 12 prompts.')).toBeTruthy();
     expect(screen.getByText(DISCLOSURE)).toBeTruthy();
+    expect(screen.getByText('What you name here is approved. If that includes a merge or a deployment, the driver tells the agent to go ahead once it is verified. It asks you about everything else.')).toBeTruthy();
     expect(startButton().disabled).toBe(true);
   });
 

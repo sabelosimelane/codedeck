@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
-import { compareStop, NO_SAMPLES, observeStop } from '../terminal-driver/stop-detector.js';
-import { askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, inputUnconfirmed, resolveDecision, sessionEnded, showsTypedLine, stateUnverified } from '../terminal-driver/turn.js';
-import { agentScreen, observationOf } from './helpers/driver-screens.js';
+import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
+import { askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
+import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
 const context = (over = {}) => ({ driver: driver(), workflowOwned: false, closing: false, ...over });
@@ -204,6 +204,9 @@ describe('3.4 what a decision does', () => {
   });
 });
 
+/** What the driver does with a reading after typing: a lost terminal ends it, a doubt keeps it from pressing Enter. */
+const showsTypedLine = readings => (whoHasPane(readings.after, readings.context) === 'gone' ? 'gone' : doubtAboutTyped(readings) === null ? 'shown' : 'unproved');
+
 describe('3.4 the typed line before Enter', () => {
   const LINE = 'Which log line shows the first failure, and what does the failing test print when you run it alone?';
   const before = () => seen({ width: 60 });
@@ -249,11 +252,15 @@ describe('3.4 the typed line before Enter', () => {
 
     it.each([
       ['a row cut short', ['• The parser test', ...TRANSCRIPT.slice(1)]], ['a row that lost its start', ['  parser test fails on line 12.', ...TRANSCRIPT.slice(1)]], ['everything gone', []],
-      ['the first row gone', TRANSCRIPT.slice(1)], ['the last row gone', TRANSCRIPT.slice(0, -1)], ['a middle row gone', TRANSCRIPT.filter(row => row !== '  It prints:')], ['a blank row gone', TRANSCRIPT.filter(row => row !== '')],
+      ['the first row gone', TRANSCRIPT.slice(1)], ['the last row gone', TRANSCRIPT.slice(0, -1)], ['a middle row gone', TRANSCRIPT.filter(row => row !== '  It prints:')],
       ['a row blanked', TRANSCRIPT.map(row => (row === '  It prints:' ? '' : row))], ['a row moved to the left', TRANSCRIPT.map(row => row.replace(/^ {4}/, '  '))], ['a new row', [...TRANSCRIPT, '• Another job']], ['a repeated row', [...TRANSCRIPT, TRANSCRIPT.at(-1)]],
-      ['a blank row more', [...TRANSCRIPT, '']], ['rows exchanged', TRANSCRIPT.toReversed()],
+      ['rows exchanged', TRANSCRIPT.toReversed()],
     ])('not %s', (_name, then) => {
       for (const line of ['Why?', LINE]) expect(verdict({ line, then })).toBe('unproved');
+    });
+
+    it('blank rows, which say nothing: one gone, and one more', () => {
+      for (const line of ['Why?', LINE]) for (const then of [TRANSCRIPT.filter(row => row !== ''), [...TRANSCRIPT, '']]) expect(verdict({ line, then })).toBe('shown');
     });
 
     it('not a first row gone where the screen still had room below, and not more rows than the line took', () => {
@@ -289,6 +296,40 @@ describe('3.4 the typed line before Enter', () => {
         expect(verdict({ edit: below(change) })).toBe('unproved');
       }
     });
+  });
+
+  // Both measured on Claude Code 2.1.355 with an input that grew by one row.
+  describe('Claude Code with an input that grows', () => {
+    const RULE = '─'.repeat(60);
+    const claude = (above, input) => observationOf({
+      rows: [...above, RULE, ...input, RULE, '  ⏵⏵ auto mode on (shift+tab to cycle)'], cursorRow: above.length + input.length, cursorColumn: input.at(-1).length,
+    }, { command: 'claude' });
+    const [first, second] = wrapWords(LINE, 56);
+    const verdict = (above, then) => showsTypedLine({ before: claude(above, ['❯\u00a0']), after: claude(then, [`❯\u00a0${first}`, `  ${second}`]), line: LINE, context: context({ driver: driver({ agentCli: 'claude' }) }) });
+
+    it('takes the free rows between a new conversation and its input', () => {
+      expect(verdict([' ▐▛███▛█   Claude Code', '', '⚠ A notice', '', '', '', ''], [' ▐▛███▛█   Claude Code', '', '⚠ A notice', '', '', ''])).toBe('shown');
+      expect(verdict([' ▐▛███▛█   Claude Code', '', '⚠ A notice', '', '', '', ''], [' ▐▛███▛█   Claude Code', '', '⚠ Another', '', '', ''])).toBe('unproved');
+    });
+
+    it('may blank the row that moved to the top of a full screen, and no other', () => {
+      const rows = ['', '❯ Check the parser', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s'];
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s'])).toBe('shown');
+      expect(verdict(rows, ['', '', '', '  - Point 2', '', '✻ Brewed for 4s'])).toBe('unproved');
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', ''])).toBe('unproved');
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '✻ Brewed for 4s', '⏺ Another job ended'])).toBe('unproved');
+    });
+  });
+
+  it('says what it could not prove', () => {
+    const doubt = (after, over) => doubtAboutTyped({ before: before(), after, line: LINE, context: context(over) });
+    expect(doubt(seen({ width: 60, draft: LINE }))).toBeNull();
+    expect(doubt(seen({ width: 60, draft: LINE }), { closing: true })).toBe('pane');
+    expect(doubt(seen({ width: 60, draft: LINE, working: true }))).toBe('state');
+    expect(doubt(before())).toBe('input');
+    expect(doubt(seen({ width: 60, draft: LINE, transcript: ['• The parser test fails on line 12.', '• Something else happened.'] }))).toBe('above');
+    const screen = agentScreen('codex', { width: 60, draft: LINE });
+    expect(doubt(observationOf({ ...screen, rows: [...screen.rows, '  src/parser.js'] }))).toBe('below');
   });
 
   it('accepts the hint about running agents going, as Claude shows it beside the mode', () => {

@@ -470,7 +470,8 @@ takes up the others: a waiting one needs two new readings, a blocked one stays b
 the server listen. Records that cannot be read keep driving off: the log says `driver.storage_fault` and
 `driver.not_started`, a Start answers 503, and everything else runs. A table with another schema stops the backend.
 
-**Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. `driver.blocked` and `driver.resumed`
+**Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. `driver.input_doubted`
+names the check (`by`) that kept a typed prompt from being sent: see `doubtAboutTyped` in `turn.js`. `driver.blocked` and `driver.resumed`
 say when a driver asked its owner and went on. Look at
 `driver.fault`, `driver.storage_fault`, `driver.not_started`, `driver.request_failed` and `driver.circuit` with
 `state: open`. The counters `driver_circuit_transitions_total` and `driver_decisions_total` are kept per process
