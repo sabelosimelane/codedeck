@@ -1,0 +1,246 @@
+// A scripted stand-in for `claude -p`: reads its prompt, works through the board with `crew`, and
+// prints a result. STANDIN_MODE picks what a member does and STANDIN_REPORTER what the reporter
+// does; STANDIN_LOG records each turn.
+import { execFileSync, spawn } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const argv = process.argv.slice(2);
+const prompt = readFileSync(0, 'utf8');
+const session = argv[argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
+const mode = process.env.STANDIN_MODE || 'build';
+const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
+
+const done = () => process.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01, usage: { input_tokens: Number(process.env.STANDIN_TOKENS || 10), output_tokens: 5 } })}\n`);
+const limited = seconds => process.stdout.write(`${JSON.stringify({
+  type: 'result', subtype: 'success', is_error: true, session_id: session,
+  result: seconds ? `Claude AI usage limit reached|${Math.floor(Date.now() / 1000) + seconds}` : 'Claude AI usage limit reached',
+})}\n`);
+const once = name => {
+  const marker = `${process.env.STANDIN_LOG}.${name}`;
+  if (existsSync(marker)) return false;
+  writeFileSync(marker, '');
+  return true;
+};
+/** Two members wait for one another, so that both are surely at work at the same time. */
+async function together(you) {
+  writeFileSync(`${process.env.STANDIN_LOG}.at-${you}`, '');
+  for (let waited = 0; !['m1', 'm2'].every(id => existsSync(`${process.env.STANDIN_LOG}.at-${id}`)); waited += 1) {
+    if (waited > 300) throw new Error('the other member never started');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+}
+const crew = (...args) => JSON.parse(execFileSync('crew', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
+/** The command's refusal, or null when it was accepted. */
+const refusal = (...args) => {
+  try {
+    crew(...args);
+    return null;
+  } catch (error) {
+    return String(error.stderr);
+  }
+};
+const git = (...args) => execFileSync('git', args, { stdio: 'ignore' });
+
+const early = mode === 'garbage' || mode === 'lazy' || mode === 'sleep';
+const status = early ? null : crew('status');
+const reporter = status?.you === 'reporter';
+const entry = {
+  argv, prompt, pid: process.pid, port: process.env.APP_PORT ?? null,
+  member: status?.you ?? null, round: status?.round ?? null, cwd: process.cwd(), head: null,
+};
+if (status && !reporter) entry.files = ['owner.txt', 'verify.test.txt', 'started.txt'].filter(name => existsSync(name));
+appendFileSync(process.env.STANDIN_LOG, `${JSON.stringify(entry)}\n`);
+const note = found => appendFileSync(`${process.env.STANDIN_LOG}.refusals`, `${JSON.stringify(found)}\n`);
+
+if (mode === 'garbage') {
+  process.stdout.write('something went wrong\n');
+  process.exit(1);
+}
+if (mode === 'lazy') {
+  done();
+  process.exit(0);
+}
+if (mode === 'sleep') await new Promise(resolve => setTimeout(resolve, 60_000));
+
+const answered = () => crew('note', 'search').items.some(found => found.kind === 'owner');
+
+function report() {
+  const brief = crew('brief').brief;
+  if (reporting.includes('silent')) return;
+  if (reporting.includes('ask') && !answered()) {
+    note(refusal('report', '--status', 'needs_input', '--summary', 'nothing asked yet'));
+    crew('ask-owner', '--question', 'Which ledger should the export read?', '--recommended', '(a) it is complete', '--option', 'the current one', '--option', 'the archive');
+    crew('report', '--status', 'needs_input', '--summary', 'a question');
+    return;
+  }
+  const titles = crew('piece', 'list', '--size', '100').items.map(piece => piece.title);
+  const reopenAlways = reporting.includes('reopen-always');
+  if (reopenAlways || (reporting.includes('reopen') && !titles.includes('Missing part'))) {
+    const count = titles.filter(title => title === 'Missing part').length;
+    const refused = refusal('piece', 'add', '--title', 'Missing part', '--goal', 'The brief asks for it', '--covers', status.units[0].id, '--paths', `src/missing${count}/`);
+    if (refused) {
+      note(refused);
+      crew('report', '--status', 'needs_input', '--summary', 'still missing');
+    }
+    return;
+  }
+  const noteFile = [...brief.matchAll(/\.codedeck\/runs\/[0-9a-f]{8}\/00-[a-z0-9-]+\.md/g)].at(-1)?.[0];
+  if (noteFile) {
+    mkdirSync(path.dirname(noteFile), { recursive: true });
+    writeFileSync(noteFile, `# Built by the crew, round ${status.round}\n\nProcess ${process.pid}.\n`);
+  }
+  const plan = existsSync('docs/todo.md') ? readFileSync('docs/todo.md', 'utf8') : '';
+  const result = plan.includes('- [ ]') ? 'continue' : 'complete';
+  if (reporting.includes('meddle')) {
+    writeFileSync('meddled.txt', 'not the reporter’s to write\n');
+    note(refusal('report', '--status', result, '--summary', 'meddled'));
+    note(refusal('piece', 'add', '--title', 'x', '--goal', 'y', '--covers', status.units[0].id, '--paths', 'z/'));
+    rmSync('meddled.txt');
+  }
+  if (reporting.includes('overreach')) {
+    for (const args of [['claim', 'P1'], ['finish', '--summary', 'x'], ['update'], ['release', '--reason', 'x']]) note(refusal(...args));
+    appendFileSync('docs/todo.md', '\nSession notes.\n');
+  }
+  crew('report', '--status', result, '--summary', 'checked against the brief');
+}
+
+const until = async (what, holds) => {
+  for (let waited = 0; !holds(); waited += 1) {
+    if (waited > 600) throw new Error(`never happened: ${what}`);
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+};
+const statusOf = id => crew('status').members.find(member => member.id === id)?.status;
+const recruit = () => refusal('recruit', '--config', 'builder', '--reason', 'pieces can be built apart', '--handoff', 'Take any open piece.');
+
+/** The lead recruits to the limits; each newcomer is gone again before the lead builds the rest. */
+async function grow() {
+  if (recruit()) throw new Error('the first recruit was refused');
+  note(recruit());
+  await until('m2 retired', () => statusOf('m2') === 'retired');
+  if (recruit()) throw new Error('the recruit after a retirement was refused');
+  crew('retire', 'm3', '--reason', 'not needed after all');
+  note(recruit());
+}
+
+async function build() {
+  if (mode === 'grow' && crew('status').you === 'm2') {
+    const open = crew('piece', 'list').items.find(piece => piece.status === 'open');
+    crew('claim', open.id);
+    const [folder] = crew('piece', 'show', open.id).paths;
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, `${open.id}.txt`), `${open.id}\n`);
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', open.id);
+    crew('finish', '--summary', `built ${open.id}`);
+    writeFileSync('half.txt', 'half done\n');
+    crew('retire', '--reason', 'my part is done');
+    return;
+  }
+  for (let turn = 0; turn < 20; turn += 1) {
+    const now = crew('status');
+    const brief = crew('brief').brief;
+    const pieces = now.pieces.items;
+    if (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) {
+      const split = pieces.find(piece => piece.kind === 'split');
+      if (!now.holds) crew('claim', split.id);
+      if (mode === 'ask-seven' && !answered()) {
+        for (let n = 1; n <= 7; n += 1) crew('ask-owner', '--question', `Question ${n}?`, '--recommended', 'yes');
+        return;
+      }
+      if (mode === 'ask' && !answered()) {
+        crew('ask-owner', '--question', 'Which ledger should the export read?', '--recommended', '(a) it is complete', '--option', 'the current one', '--option', 'the archive');
+        note(refusal('report', '--status', 'complete', '--summary', 'not the reporter'));
+        return;
+      }
+      // The words CodeDeck adds to a repair prompt, with the failed checks under them.
+      const repair = /Address these checks/.test(brief);
+      const units = repair ? [{ id: 'B1', text: 'the repairs' }] : now.units;
+      const file = path.join(process.cwd(), '..', 'plan.json');
+      writeFileSync(file, JSON.stringify({
+        scope: repair ? 'follow_up' : 'phase', reason: repair ? 'the brief asks for repairs' : 'one piece a task',
+        pieces: units.map(unit => ({ key: unit.id.toLowerCase(), title: unit.text.slice(0, 100), goal: unit.text, covers: [unit.id], paths: [repair ? `repairs/${now.round}/` : `src/${unit.id}/`], depends_on: [] })),
+      }));
+      // Two pieces over one unit: dropping the second later leaves the unit with nothing to merge it.
+      if (mode === 'orphan') {
+        const [unit] = units;
+        writeFileSync(file, JSON.stringify({
+          scope: 'phase', reason: 'two halves', pieces: ['a', 'b'].map(key => ({ key, title: key, goal: key, covers: [unit.id], paths: [`src/${key}/`], depends_on: [] })),
+        }));
+      }
+      crew('plan', 'add', '--file', file);
+      if (mode === 'grow') await grow();
+      // One turn for the split, the next for the work.
+      if (mode === 'two-turns' || mode === 'stepwise') return;
+      continue;
+    }
+    if (mode.startsWith('limit') && now.you === 'm1' && once('limited')) {
+      limited(mode === 'limit-untimed' ? 0 : mode === 'limit-long' ? 3600 : 2);
+      process.exit(0);
+    }
+    if (mode === 'orphan' && pieces.some(piece => piece.id === 'P1' && piece.status === 'merged')) {
+      if (pieces.some(piece => piece.id === 'P2' && piece.status === 'open')) crew('piece', 'drop', 'P2');
+      return;
+    }
+    const next = now.holds ?? pieces.find(piece => piece.status === 'open');
+    if (!next) {
+      const covered = new Set(pieces.filter(piece => piece.status !== 'dropped').flatMap(piece => piece.covers));
+      const missing = now.units.filter(unit => !unit.done && !covered.has(unit.id));
+      if (missing.length === 0) return;
+      for (const unit of missing) crew('piece', 'add', '--title', unit.text.slice(0, 100), '--goal', unit.text, '--covers', unit.id, '--paths', `src/${unit.id}/`);
+      continue;
+    }
+    // The other member may have taken it meanwhile.
+    if (!now.holds && refusal('claim', next.id)) continue;
+    if (mode === 'hold') return;
+    if (mode === 'break-first' && now.you === 'm1') {
+      process.stdout.write('something went wrong\n');
+      process.exit(1);
+    }
+    if (mode === 'pair' || mode === 'clash' || mode === 'owner-edit') await together(now.you);
+    if (mode === 'overrun') {
+      await together(now.you);
+      if (now.you === 'm2') await new Promise(resolve => setTimeout(resolve, 3000));
+    }
+    if (mode === 'owner-edit' && once('owner')) writeFileSync(path.join(process.env.STANDIN_RUN_WORKTREE, 'by-owner.txt'), 'kept\n');
+    if (mode === 'stuck-once' && next.id === 'P1' && !answered()) {
+      crew('release', '--reason', 'the schema is not decided');
+      continue;
+    }
+    const { paths, kind } = crew('piece', 'show', next.id);
+    // Once: work left uncommitted, a process of its own, and a turn that does not end.
+    const hung = `${process.env.STANDIN_LOG}.hung`;
+    if (mode === 'hang' && !existsSync(hung)) {
+      mkdirSync(paths[0], { recursive: true });
+      writeFileSync(path.join(paths[0], 'half.txt'), 'half done\n');
+      const child = spawn('sleep', ['300'], { stdio: 'ignore' });
+      writeFileSync(hung, JSON.stringify([process.pid, child.pid]));
+      await new Promise(resolve => setTimeout(resolve, 300_000));
+    }
+    const folder = kind === 'repair' ? '.' : paths[0];
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
+    // Both write the same shared file, each its own line.
+    if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
+    git('add', '-A');
+    git('commit', '-q', '--no-verify', '-m', next.id);
+    for (let attempt = 1; ; attempt += 1) {
+      const refused = refusal('finish', '--summary', `built ${next.id}`);
+      if (!refused) break;
+      if (!refused.includes('crew update') || attempt > 4) throw new Error(refused);
+      const { conflicts } = crew('update');
+      if (conflicts.length === 0) continue;
+      note({ you: now.you, conflicts });
+      const both = readFileSync('shared.txt', 'utf8').split('\n').filter(line => /^P\d+$/.test(line)).sort();
+      writeFileSync('shared.txt', `${both.join('\n')}\n`);
+      git('add', '-A');
+      git('commit', '-q', '--no-verify', '-m', `${next.id}: resolve`);
+    }
+    if (mode === 'stepwise' || mode === 'overrun') return;
+  }
+}
+
+if (reporter) report();
+else await build();
+done();

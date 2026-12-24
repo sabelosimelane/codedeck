@@ -1,0 +1,257 @@
+#!/usr/bin/env node
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline/promises';
+import { openDatabase } from '../src/board/db.js';
+import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
+import { openCrew } from '../src/crew.js';
+import { createCrewDriver } from '../src/driver.js';
+import { writeExample } from '../src/profiles.js';
+import { askBoard, statsLines, statsOf } from '../src/report.js';
+import { EXIT, runBrief } from '../src/run.js';
+import { createServices } from '../src/services/stack.js';
+import { exportLines } from '../src/services/templates.js';
+import { checkNativeModule } from '../src/start-check.js';
+import { runTerminal } from '../src/terminal/program.js';
+
+const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+
+const crewHome = () => path.join(homedir(), '.codedeck-crew');
+const print = line => process.stdout.write(`${line}\n`);
+
+/** `--worktree <path>` and, for `env`, `--json`. */
+function options(args, allowed) {
+  const found = { worktree: process.cwd(), json: false };
+  for (let index = 0; index < args.length; index += 1) {
+    const name = args[index];
+    if (!allowed.includes(name)) throw new Error(`unknown option ${JSON.stringify(name)}`);
+    if (name === '--json') found.json = true;
+    else {
+      index += 1;
+      if (!args[index]) throw new Error('--worktree needs a path');
+      found.worktree = path.resolve(args[index]);
+    }
+  }
+  return found;
+}
+
+const describePorts = ports => Object.entries(ports).map(([name, port]) => `  ${name}=${port}`);
+
+async function servicesCommand(services, verb, args) {
+  if (!['up', 'env', 'status', 'down'].includes(verb)) throw new Error('services takes up, env, status or down');
+  const { worktree, json } = options(args, verb === 'env' ? ['--worktree', '--json'] : ['--worktree']);
+  if (verb === 'up') {
+    const { composeProject, ports } = await services.up(worktree);
+    print([`${composeProject}: up`, ...describePorts(ports)].join('\n'));
+  } else if (verb === 'env') {
+    const env = await services.env(worktree);
+    process.stdout.write(json ? `${JSON.stringify(env)}\n` : exportLines(env));
+  } else if (verb === 'status') {
+    const found = await services.status(worktree);
+    print([
+      `${found.composeProject}: ${found.status}`,
+      ...describePorts(found.ports),
+      ...found.services.map(one => `  ${one.service}: ${one.state}${one.health ? `, ${one.health}` : ''}${one.published.length ? `, port ${one.published.join(', ')}` : ''}`),
+    ].join('\n'));
+  } else {
+    const { composeProject } = await services.down(worktree);
+    print(`${composeProject}: down`);
+  }
+}
+
+/** The options of the commands that are asked about a run from another terminal. */
+function runOptions(args, flags, values) {
+  const found = {};
+  for (let index = 0; index < args.length; index += 1) {
+    const name = args[index];
+    if (flags.includes(name)) found[name.slice(2)] = true;
+    else if (values.includes(name)) {
+      index += 1;
+      if (!args[index]) throw new Error(`${name} needs a value`);
+      found[name.slice(2)] = args[index];
+    } else throw new Error(`unknown option ${JSON.stringify(name)}`);
+  }
+  const given = path.resolve(found.worktree ?? process.cwd());
+  // A worktree that is gone can still be named, to clean after it.
+  found.worktree = existsSync(given) ? realpathSync(given) : given;
+  return found;
+}
+
+async function withDatabase(work) {
+  const home = crewHome();
+  const file = path.join(home, 'crew.db');
+  if (!existsSync(file)) throw new Error('no crew has run on this machine yet');
+  const db = openDatabase(file);
+  try {
+    return await work(db, home);
+  } finally {
+    db.close();
+  }
+}
+
+const describeCleaned = done => [
+  ...done.removed.map(folder => `removed ${folder}`),
+  ...done.kept.map(ref => `kept work that was not merged at ${ref}`),
+  ...done.remaining.map(one => `${one.folder} stays: ${one.reason}`),
+];
+
+async function confirmForgetting(refs) {
+  const list = refs.join('\n');
+  if (!process.stdin.isTTY) throw new Error(`deleting kept work is agreed to at a terminal. Kept:\n${list}`);
+  const lines = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    return (await lines.question(`${list}\nDelete this work for good? [y/N] `)).trim().toLowerCase() === 'y';
+  } finally {
+    lines.close();
+  }
+}
+
+const cleanCommand = args => withDatabase(async (db, home) => {
+  const { worktree, run, 'forget-kept': forget } = runOptions(args, ['--forget-kept'], ['--worktree', '--run']);
+  const runIds = runsOf(db, { worktree, runId: run });
+  if (forget) {
+    const gone = await forgetKept({ db, runIds, confirm: confirmForgetting });
+    print(gone.length === 0 ? 'nothing was deleted' : gone.map(ref => `deleted ${ref}`).join('\n'));
+    return;
+  }
+  const services = createServices({ home });
+  const lines = [];
+  let remaining = 0;
+  for (const runId of runIds) {
+    const done = await cleanRun({ db, home, runId, services });
+    remaining += done.remaining.length;
+    lines.push(...describeCleaned(done));
+  }
+  print(lines.length === 0 ? 'nothing to remove' : lines.join('\n'));
+  if (remaining > 0) process.exitCode = EXIT.failed;
+});
+
+const statsCommand = args => withDatabase(async db => {
+  const { worktree, run, json } = runOptions(args, ['--json'], ['--worktree', '--run']);
+  const runId = runsOf(db, { worktree, runId: run }).at(-1);
+  if (!runId) throw new Error(`no crew has run in ${worktree}`);
+  const stats = statsOf(db, runId);
+  print(json ? JSON.stringify(stats) : statsLines(stats).join('\n'));
+});
+
+async function pruneCommand(services) {
+  const home = crewHome();
+  const lines = [];
+  if (existsSync(path.join(home, 'crew.db'))) {
+    await withDatabase(async db => {
+      for (const done of await pruneRuns({ db, home, services })) lines.push(...describeCleaned(done));
+    });
+  }
+  const { removed } = await services.prune();
+  lines.push(...removed.map(name => `removed ${name}`));
+  print(lines.length === 0 ? 'nothing to remove' : lines.join('\n'));
+}
+
+/**
+ * `run --profile <name>`: the terminal program an agent saved in CodeDeck launches (Spec §10).
+ * With `--brief <file>` it is one round for a person at the terminal (§10.1).
+ */
+async function runCommand(args) {
+  const found = {};
+  for (let index = 0; index < args.length; index += 2) {
+    const name = args[index];
+    if (!['--brief', '--profile'].includes(name)) throw new Error(`unknown option ${JSON.stringify(name)}`);
+    if (!args[index + 1]) throw new Error(`${name} needs a value`);
+    found[name.slice(2)] = args[index + 1];
+  }
+  if (!found.profile) throw new Error('run needs --profile <name>');
+  if (!found.brief) return terminalCommand(found.profile);
+  let brief;
+  try {
+    brief = readFileSync(path.resolve(found.brief), 'utf8');
+  } catch (error) {
+    throw new Error(`cannot read the brief ${found.brief}: ${error.code}`);
+  }
+  if (brief.trim() === '') throw new Error(`the brief ${found.brief} is empty`);
+
+  const stop = new AbortController();
+  for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => stop.abort());
+  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, brief, print, signal: stop.signal });
+  process.exitCode = code;
+}
+
+async function terminalCommand(profileName) {
+  // Before anything is read or made: without a terminal there is nobody to run for.
+  if (!process.stdin.isTTY) throw new Error('the crew needs a terminal for its input; without one, give it a brief with `run --brief <file>`');
+  let session = null;
+  let driver = null;
+  // A terminal that closed takes its output with it; the crew still has to clear up.
+  process.stdout.on('error', error => { if (!['EIO', 'EPIPE'].includes(error.code)) throw error; });
+  const crew = await openCrew({
+    worktree: process.cwd(), home: crewHome(), profileName,
+    print: line => (session ? String(line).split('\n').forEach(one => session.event(one)) : print(line)),
+    onCounts: counts => session?.counts(counts),
+  });
+  try {
+    const terminal = runTerminal({
+      input: process.stdin,
+      output: process.stdout,
+      version,
+      createDriver: given => {
+        session = given;
+        // What goes wrong is shown above the status line, not written across it.
+        driver = createCrewDriver(crew, given, { onError: error => given.event(`The crew stopped: ${error?.message || error}`) });
+        return driver;
+      },
+    });
+    // Not `once`: a second signal would end the process in the middle of clearing up.
+    for (const name of ['SIGHUP', 'SIGTERM']) process.on(name, terminal.hangUp);
+    process.on('SIGINT', () => {
+      // Ctrl-C is read from the terminal. One pressed while clearing up must not cut it short.
+    });
+    await terminal;
+  } finally {
+    driver?.stop();
+    await driver?.settled();
+    session = null;
+    try {
+      await crew.leave();
+    } finally {
+      await crew.close();
+    }
+  }
+}
+
+async function main(args) {
+  if (args.length === 1 && args[0] === '--version') {
+    print(`codedeck-crew ${version}`);
+    return;
+  }
+  checkNativeModule();
+  if (args[0] === 'run') return runCommand(args.slice(1));
+  if (args[0] === 'init-profile') {
+    if (args.length > 1) throw new Error('init-profile takes no options');
+    const file = writeExample(crewHome());
+    print(`Wrote ${file}. The launch line of the agent to save in CodeDeck, with /clear as its reset command:`);
+    print(`  node ${fileURLToPath(import.meta.url)} run --profile standard`);
+    return;
+  }
+  if (args[0] === 'clean') return cleanCommand(args.slice(1));
+  if (args[0] === 'stats') return statsCommand(args.slice(1));
+  if (args[0] === 'board') {
+    const { worktree } = runOptions(args.slice(1), [], ['--worktree']);
+    print((await askBoard(crewHome(), worktree)).join('\n'));
+    return;
+  }
+  if (args[0] === 'services' || args[0] === 'prune') {
+    const services = createServices({ home: crewHome() });
+    if (args[0] === 'services') return servicesCommand(services, args[1], args.slice(2));
+    options(args.slice(1), []);
+    return pruneCommand(services);
+  }
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, run, board, stats, clean, services, prune`);
+}
+
+try {
+  await main(process.argv.slice(2));
+} catch (error) {
+  process.stderr.write(`codedeck-crew: ${error?.message || error}\n`);
+  process.exitCode = EXIT.failed;
+}

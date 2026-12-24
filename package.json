@@ -24,10 +24,12 @@
   },
   "workspaces": [
     "server",
-    "client"
+    "client",
+    "crew"
   ],
   "scripts": {
     "check:catches": "node scripts/check-empty-catches.mjs",
+    "check:crew": "node scripts/check-crew-boundary.mjs",
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper 2>/dev/null || true"
   },
   "devDependencies": {

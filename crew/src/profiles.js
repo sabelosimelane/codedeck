@@ -1,0 +1,139 @@
+/** `profiles.json`: who is in a crew (Spec §5.1). It belongs to the machine. */
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { adapterOf, PROVIDERS } from './adapters/index.js';
+import { ProblemsError } from './errors.js';
+import { absolute, isObject, text } from './guard.js';
+
+export const PROFILES_FILE = 'profiles.json';
+const NAME = /^[a-z0-9-]{1,32}$/;
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+const FIELDS = ['staffing', 'members', 'reporter', 'skipPermissions', 'limits'];
+const MEMBER_FIELDS = ['name', 'provider', 'model', 'effort', 'count'];
+const NO_SKIP = 'must be true: a member runs without a terminal and cannot ask for permission, so its CLI runs with its skip-permissions flag, '
+  + 'which gives it your own access to this machine';
+
+const EXAMPLE = {
+  version: 1,
+  profiles: {
+    standard: {
+      staffing: 'fixed',
+      members: [
+        { name: 'builder', provider: 'claude', model: 'opus', effort: 'high', count: 2 },
+        { name: 'second', provider: 'codex', model: 'gpt-6-sol', effort: 'medium', count: 1 },
+      ],
+      reporter: 'builder',
+      skipPermissions: true,
+      limits: { active: 3, total: 3, minutes: 240, turnMinutes: 45, turnsPerPiece: 8, tokens: null },
+    },
+  },
+};
+
+/** The problems of one profile, each with its path in the file below `at`. */
+export function profileProblems(profile, at = 'profile') {
+  const problems = [];
+  const bad = (field, what) => { problems.push(`${field}: ${what}`); };
+  if (!isObject(profile)) return [`${at}: must be an object`];
+  const unknown = (object, prefix, known) => {
+    for (const key of Object.keys(object)) if (!known.includes(key)) bad(`${prefix}.${key}`, 'unknown field');
+  };
+  const whole = (value, field, least, most) => {
+    if (!Number.isInteger(value) || value < least || value > most) bad(field, `must be a whole number from ${least} to ${most}`);
+  };
+
+  unknown(profile, at, FIELDS);
+  if (!['fixed', 'self'].includes(profile.staffing)) bad(`${at}.staffing`, 'must be fixed or self');
+
+  const names = [];
+  if (!Array.isArray(profile.members) || profile.members.length === 0) bad(`${at}.members`, 'must be a list of at least one member');
+  else {
+    profile.members.forEach((member, index) => {
+      const here = `${at}.members[${index}]`;
+      if (!isObject(member)) { bad(here, 'must be an object'); return; }
+      unknown(member, here, MEMBER_FIELDS);
+      if (typeof member.name !== 'string' || !NAME.test(member.name)) bad(`${here}.name`, 'must be 1 to 32 of a-z, 0-9 and -');
+      else if (names.includes(member.name)) bad(`${here}.name`, 'is used twice');
+      names.push(member.name);
+      const known = PROVIDERS.includes(member.provider);
+      if (!known) bad(`${here}.provider`, `must be one of ${PROVIDERS.join(', ')}`);
+      if (typeof member.model !== 'string' || !MODEL.test(member.model)) bad(`${here}.model`, `must match ${MODEL.source}`);
+      if (member.effort === undefined) bad(`${here}.effort`, 'is required: an effort or null');
+      else if (member.effort !== null && known && !adapterOf(member.provider).efforts.includes(member.effort)) {
+        bad(`${here}.effort`, `must be null or one of ${adapterOf(member.provider).efforts.join(', ')}`);
+      }
+      whole(member.count, `${here}.count`, 1, 8);
+    });
+  }
+  if (!names.includes(profile.reporter)) bad(`${at}.reporter`, 'must be the name of one entry of members');
+  if (profile.skipPermissions !== true) bad(`${at}.skipPermissions`, NO_SKIP);
+
+  if (!isObject(profile.limits)) bad(`${at}.limits`, 'must be an object');
+  else {
+    const limits = profile.limits;
+    const here = `${at}.limits`;
+    unknown(limits, here, ['active', 'total', 'minutes', 'turnMinutes', 'turnsPerPiece', 'tokens']);
+    whole(limits.active, `${here}.active`, 1, 8);
+    whole(limits.total, `${here}.total`, Number.isInteger(limits.active) ? limits.active : 1, 32);
+    whole(limits.minutes, `${here}.minutes`, 10, 1440);
+    whole(limits.turnMinutes, `${here}.turnMinutes`, 5, 180);
+    whole(limits.turnsPerPiece, `${here}.turnsPerPiece`, 1, 30);
+    if (limits.tokens !== null && !(Number.isSafeInteger(limits.tokens) && limits.tokens >= 100_000)) {
+      bad(`${here}.tokens`, 'must be a whole number of at least 100000, or null for no limit');
+    }
+  }
+  return problems;
+}
+
+/** The profiles of a parsed file, by name. Every problem is reported at once. */
+export function validateProfiles(value) {
+  const problems = [];
+  if (!isObject(value)) throw new ProblemsError(`${PROFILES_FILE} is not valid`, [`${PROFILES_FILE}: must be an object`]);
+  for (const key of Object.keys(value)) if (!['version', 'profiles'].includes(key)) problems.push(`${key}: unknown field`);
+  if (value.version !== 1) problems.push('version: must be 1');
+  if (!isObject(value.profiles) || Object.keys(value.profiles).length === 0) problems.push('profiles: must be an object with at least one profile');
+  else {
+    for (const [name, profile] of Object.entries(value.profiles)) {
+      if (!NAME.test(name)) problems.push(`profiles.${name}: a name is 1 to 32 of a-z, 0-9 and -`);
+      problems.push(...profileProblems(profile, `profiles.${name}`));
+    }
+  }
+  if (problems.length > 0) throw new ProblemsError(`${PROFILES_FILE} is not valid`, problems);
+  return value.profiles;
+}
+
+export function loadProfile(home, name) {
+  absolute(home, 'loadProfile: home');
+  text(name, 'the name of the profile');
+  const file = path.join(home, PROFILES_FILE);
+  let source;
+  try {
+    source = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    throw new Error(`there is no ${file}: \`codedeck-crew init-profile\` writes an example`);
+  }
+  let value;
+  try {
+    value = JSON.parse(source);
+  } catch (error) {
+    throw new Error(`${file} is not JSON: ${error.message}`);
+  }
+  const profiles = validateProfiles(value);
+  if (!Object.hasOwn(profiles, name)) throw new Error(`there is no profile ${JSON.stringify(name)} in ${file}: it has ${Object.keys(profiles).join(', ')}`);
+  return profiles[name];
+}
+
+/** Writes the example and replaces nothing. Returns the file. */
+export function writeExample(home) {
+  absolute(home, 'writeExample: home');
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  chmodSync(home, 0o700);
+  const file = path.join(home, PROFILES_FILE);
+  try {
+    writeFileSync(file, `${JSON.stringify(EXAMPLE, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Error(`${file} is already there, and it is not replaced`);
+  }
+  return file;
+}

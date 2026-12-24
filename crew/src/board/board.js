@@ -1,0 +1,831 @@
+/**
+ * The board of a crew run: pieces, claims, notes and messages (Spec §7 to §9). Every operation is
+ * synchronous and, when it writes, one transaction: that is what makes a claim atomic.
+ */
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { absolute, demand, isObject, text } from '../guard.js';
+import { Refused } from './errors.js';
+import { overlap, touches } from './paths.js';
+import { MOST_PIECES, planProblems, scopeUnits } from './plan.js';
+import { insert, readRows, update } from './rows.js';
+import { configFor } from '../staffing.js';
+import { isReady } from '../worktrees.js';
+
+const RELEASES_BEFORE_STUCK = 3;
+const STATUS_PIECES = 100;
+const GONE = ['retired', 'failed'];
+const REPORTER = 'reporter';
+const MESSAGE = 2000;
+const SUPERSEDED = 'Closed without an answer: a new brief replaced this question.';
+const cut = (value, most) => (value.length <= most ? value : `${value.slice(0, most - 6)} (cut)`);
+
+const sha = value => createHash('sha256').update(value).digest('hex');
+const number = id => Number(id.slice(1));
+const paged = (all, { page, size }, show) => ({ total: all.length, page, size, items: all.slice((page - 1) * size, page * size).map(show) });
+const summary = ({ id, kind, title, status, claimed_by, covers, depends_on }) => ({ id, kind, title, status, claimed_by, covers, depends_on });
+const shown = ({ run_id, ...row }) => row;
+
+/** Where the worktree of a run's member is (§7.1). */
+export const memberFolder = (home, runId, memberId) => path.join(home, 'worktrees', runId.slice(0, 8), memberId);
+
+export function createBoard({ db, home, now = () => new Date() } = {}) {
+  demand(isObject(db) && typeof db.prepare === 'function', 'createBoard: db must be an open database');
+  absolute(home, 'createBoard: home');
+  const time = () => now().toISOString();
+  const transaction = work => db.transaction(work)();
+
+  const briefFile = (runId, round) => path.join(home, 'runs', runId, 'briefs', `${round}.md`);
+  const runOf = runId => {
+    const [run] = readRows(db, 'crew_runs', { id: runId });
+    demand(run, 'no such crew run');
+    return run;
+  };
+  const piecesOf = run => readRows(db, 'pieces', { run_id: run.id, round: run.round }).sort((a, b) => number(a.id) - number(b.id));
+  const unitsOf = run => readRows(db, 'units', { run_id: run.id, round: run.round });
+  // The reporter has no number: it comes after the members.
+  const membersOf = runId => readRows(db, 'members', { run_id: runId })
+    .sort((a, b) => (a.id === REPORTER) - (b.id === REPORTER) || (a.id === REPORTER ? 0 : number(a.id) - number(b.id)));
+  const openQuestions = run => readRows(db, 'questions', { run_id: run.id, round: run.round })
+    .filter(one => one.answer === null).sort((a, b) => number(a.id) - number(b.id));
+  const post = (runId, from, to, body) => insert(db, 'messages', {
+    run_id: runId, from_member: from, to_member: to, body: cut(body, 2000), delivered_at: null, created_at: time(),
+  });
+  /** The reporter checks and reports; it builds nothing, so its worktree, the run worktree, is left as it is. */
+  const demandBuilder = member => {
+    if (member.id === REPORTER) throw new Refused('the reporter does not build: add a piece for what is missing, and a member builds it');
+  };
+  const notesOf = runId => readRows(db, 'notes', { run_id: runId });
+
+  const found = (all, kind, id, list) => {
+    const one = all.find(entry => entry.id === id);
+    if (!one) throw new Refused(`there is no ${kind} ${id}: ${list} shows them`);
+    return one;
+  };
+  /** The run and the member asking, both read and checked for every request. */
+  const context = ({ runId, memberId }) => {
+    const run = runOf(runId);
+    const member = found(membersOf(runId), 'member', memberId, 'crew status');
+    demand(!GONE.includes(member.status), `${memberId} is no longer a member`);
+    return { run, member };
+  };
+
+  const event = (runId, actor, kind, subject, detail = '') => insert(db, 'events', { run_id: runId, at: time(), actor, kind, subject, detail });
+  /** Ids are never given twice, so that the history of a deleted note stays its own. */
+  const nextNumber = (runId, name, first) => {
+    const [counter] = readRows(db, 'counters', { run_id: runId, name });
+    if (!counter) insert(db, 'counters', { run_id: runId, name, next: first + 1 });
+    else update(db, 'counters', { run_id: runId, name }, { next: counter.next + 1 });
+    return counter?.next ?? first;
+  };
+  const setPiece = (run, id, changes) => update(db, 'pieces', { run_id: run.id, id }, changes);
+  const pieceNow = (run, id) => shown(found(piecesOf(run), 'piece', id, 'crew piece list'));
+
+  function createRun({ runWorktree, gitDir, profile, projectConfig, tree, commit }) {
+    absolute(runWorktree, 'createRun: runWorktree');
+    absolute(gitDir, 'createRun: gitDir');
+    demand(isObject(profile), 'createRun: profile must be an object');
+    demand(isObject(projectConfig), 'createRun: projectConfig must be an object');
+    text(tree, 'createRun: tree');
+    text(commit, 'createRun: commit');
+    const id = randomUUID();
+    const at = time();
+    insert(db, 'crew_runs', {
+      id, run_worktree: runWorktree, git_dir: gitDir, round: 1, status: 'preparing', phase_source: null, phase_heading: null, scope: null,
+      profile, project_config: projectConfig, last_applied_tree: tree, integration_commit: commit, reopened: 0, worked_ms: 0, created_at: at, updated_at: at,
+    });
+    return id;
+  }
+
+  const demandPlan = (brief, plan, what) => {
+    text(brief, `${what}: brief`);
+    demand(isObject(plan) && Array.isArray(plan.units) && plan.units.length > 0, `${what}: found must hold units`);
+  };
+  const keepBrief = (runId, round, brief) => {
+    mkdirSync(path.dirname(briefFile(runId, round)), { recursive: true, mode: 0o700 });
+    writeFileSync(briefFile(runId, round), brief, { mode: 0o600 });
+  };
+  /** The units and the split piece of a round that begins. */
+  function begin(run, plan, brief) {
+    const { id: runId, round } = run;
+    keepBrief(runId, round, brief);
+    for (const unit of plan.units) insert(db, 'units', { run_id: runId, round, ...unit, done: 0 });
+    insert(db, 'pieces', {
+      run_id: runId, id: `P${nextNumber(runId, 'piece', 0)}`, round, kind: 'split', title: 'Split the work into pieces',
+      goal: 'Read the brief and the phase, then add every piece in one `crew plan add`.', covers: [], paths: ['./'], depends_on: [],
+      status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: 'service',
+    });
+    update(db, 'crew_runs', { id: runId }, { status: 'working', phase_source: plan.source, phase_heading: plan.heading, scope: null, updated_at: time() });
+  }
+
+  /** Keeps the brief, records the units and creates the round's split piece (§9.1). */
+  function startRound(runId, { brief, found: plan }) {
+    demandPlan(brief, plan, 'startRound');
+    transaction(() => {
+      const run = runOf(runId);
+      demand(piecesOf(run).length === 0, 'startRound: this round has already started');
+      begin(run, plan, brief);
+    });
+  }
+
+  /** The round after a reported one: notes and earlier pieces stay, conversations and counts start again (§10.2). */
+  function newRound(runId, { brief, found: plan, profile, projectConfig }) {
+    demandPlan(brief, plan, 'newRound');
+    demand(isObject(profile), 'newRound: profile must be an object');
+    demand(isObject(projectConfig), 'newRound: projectConfig must be an object');
+    transaction(() => {
+      const run = runOf(runId);
+      demand(run.status === 'reported', 'newRound: the last round must be reported');
+      const round = run.round + 1;
+      update(db, 'crew_runs', { id: runId }, { round, reopened: 0, worked_ms: 0, profile, project_config: projectConfig, updated_at: time() });
+      let room = profile.limits.active;
+      // The places of the profile go to those that can work, in the order the crew chooses them.
+      const kept = membersOf(runId).filter(member => member.id !== REPORTER && member.status !== 'retired'
+        && (isReady(member.worktree) || !existsSync(member.worktree)));
+      const places = [...kept.filter(one => isReady(one.worktree)), ...kept.filter(one => !isReady(one.worktree))].map(one => one.id);
+      for (const member of membersOf(runId)) {
+        setMember(runId, member.id, { config: configFor(member, profile, places.indexOf(member.id)), conversation_id: null, failed_turns: 0 });
+        // Those it starts with count towards the round's limit, as the recruited ones do.
+        if (member.id !== REPORTER && member.status !== 'retired' && isReady(member.worktree) && room > 0) {
+          room -= 1;
+          joined(runId, member.id, round);
+        }
+      }
+      begin({ ...run, round }, plan, brief);
+      record(runId, 'round', String(round));
+    });
+  }
+
+  /**
+   * A new brief for a round that is not over (§10.2). Units are matched by digest, so that a kept
+   * one keeps its id and whether it is done. A follow-up's one unit stays, and so does a phase that
+   * is wholly done: its tasks are ticked, so the plan no longer shows them.
+   */
+  function rebrief(runId, { brief, found: plan }) {
+    demandPlan(brief, plan, 'rebrief');
+    transaction(() => {
+      const run = runOf(runId);
+      keepBrief(runId, run.round, brief);
+      const units = unitsOf(run);
+      if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
+        let next = Math.max(0, ...[...units.map(unit => unit.id), ...piecesOf(run).flatMap(piece => piece.covers)]
+          .filter(id => id.startsWith('T')).map(number));
+        const byDigest = new Map(units.map(unit => [unit.digest, unit]));
+        for (const unit of units) {
+          if (unit.done === 0 && !plan.units.some(one => one.digest === unit.digest)) {
+            db.prepare('DELETE FROM units WHERE run_id = ? AND round = ? AND id = ?').run(runId, run.round, unit.id);
+          }
+        }
+        for (const unit of plan.units) {
+          const kept = byDigest.get(unit.digest);
+          if (kept) update(db, 'units', { run_id: runId, round: run.round, id: kept.id }, { line: unit.line });
+          else insert(db, 'units', { run_id: runId, round: run.round, ...unit, id: plan.source === null ? unit.id : `T${next += 1}`, done: 0 });
+        }
+        update(db, 'crew_runs', { id: runId }, { phase_source: plan.source, phase_heading: plan.heading });
+      }
+      for (const question of openQuestions(run)) update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
+      for (const member of membersOf(runId).filter(one => !GONE.includes(one.status))) {
+        post(runId, 'service', member.id, 'The brief changed: read it again with `crew brief`, and check the units with `crew status`.');
+      }
+      setRun(runId, { status: 'working' });
+      record(runId, 'brief_changed', String(run.round));
+    });
+  }
+
+  const joined = (runId, id, round) => event(runId, 'service', 'joined', id, String(round));
+  /** How many members were started in the round, retired ones included (§13). */
+  const startedIn = runId => new Set(readRows(db, 'events', { run_id: runId, kind: 'joined', detail: String(runOf(runId).round) }).map(one => one.subject)).size;
+
+  const newMember = (runId, id, config, worktree, recruited = { by: null, reason: null }) => {
+    const token = randomBytes(32).toString('hex');
+    const at = time();
+    insert(db, 'members', {
+      run_id: runId, id, config, status: 'idle', worktree, conversation_id: null, token_hash: sha(token),
+      recruited_by: recruited.by, recruit_reason: recruited.reason, failed_turns: 0, created_at: at, updated_at: at,
+    });
+    if (id !== REPORTER) joined(runId, id, runOf(runId).round);
+    return { id, token };
+  };
+
+  function addReporter(runId, { config, worktree }) {
+    demand(isObject(config), 'addReporter: config must be an object');
+    absolute(worktree, 'addReporter: worktree');
+    return transaction(() => {
+      runOf(runId);
+      return newMember(runId, REPORTER, config, worktree);
+    });
+  }
+
+  /** A new token for a member of a run that another program goes on with; the old one stops working. */
+  function renewToken(runId, memberId) {
+    const token = randomBytes(32).toString('hex');
+    transaction(() => {
+      found(membersOf(runId), 'member', memberId, 'crew status');
+      setMember(runId, memberId, { token_hash: sha(token) });
+    });
+    return token;
+  }
+
+  function addMember(runId, { config, worktree }) {
+    demand(isObject(config), 'addMember: config must be an object');
+    absolute(worktree, 'addMember: worktree');
+    return transaction(() => {
+      runOf(runId);
+      return newMember(runId, `m${nextNumber(runId, 'member', 1)}`, config, worktree);
+    });
+  }
+
+  /** The member a token belongs to, or null. A retired member's token no longer works. */
+  function memberOfToken(runId, token) {
+    text(token, 'memberOfToken: token');
+    const given = Buffer.from(sha(token), 'hex');
+    const owner = membersOf(runId).find(member => timingSafeEqual(Buffer.from(member.token_hash, 'hex'), given));
+    return owner && !GONE.includes(owner.status) ? owner.id : null;
+  }
+
+  function endMember(runId, memberId, status) {
+    demand(GONE.includes(status), 'endMember: status must be retired or failed');
+    transaction(() => {
+      const run = runOf(runId);
+      found(membersOf(runId), 'member', memberId, 'crew status');
+      update(db, 'members', { run_id: runId, id: memberId }, { status, updated_at: time() });
+      // One in the merge queue stays there: the queue merges it, or gives it back (refuseFinish).
+      for (const piece of piecesOf(run).filter(one => one.claimed_by === memberId && one.status === 'claimed')) setPiece(run, piece.id, { status: 'open', claimed_by: null });
+      event(runId, 'service', status, memberId);
+    });
+  }
+
+  const isActive = member => member.id !== REPORTER && !GONE.includes(member.status);
+  /** The three commands by which members change the crew are for `self` staffing alone (§13). */
+  const selfStaffed = who => {
+    const found_ = context(who);
+    if (found_.run.profile.staffing !== 'self') {
+      throw new Refused('this crew has fixed staffing: the service adds members, and members neither recruit, wake nor retire');
+    }
+    demandBuilder(found_.member);
+    return found_;
+  };
+  const other = (runId, id) => found(membersOf(runId).filter(isActive), 'member', id, 'crew status');
+
+  function recruit(who, { config: name, reason, piece, handoff }) {
+    return transaction(() => {
+      const { run, member } = selfStaffed(who);
+      const { members: configs, limits } = run.profile;
+      const config = configs.find(one => one.name === name);
+      if (!config) throw new Refused(`there is no configuration ${name}: the profile has ${configs.map(one => one.name).join(', ')}`);
+      const active = membersOf(run.id).filter(isActive).length;
+      if (active >= limits.active) throw new Refused(`${active} members are active, the most at once: wait until one retires`);
+      const started = startedIn(run.id);
+      if (started >= limits.total) throw new Refused(`${started} members were started in this round, the most there may be: build with those there are`);
+      const pieces = piecesOf(run);
+      if (!pieces.some(one => one.kind !== 'split' && one.status === 'open')) throw new Refused('no piece is open, so a newcomer would have nothing to do');
+      if (piece !== undefined) {
+        const suggested = found(pieces, 'piece', piece, 'crew piece list');
+        if (suggested.status !== 'open') throw new Refused(`${piece} is ${suggested.status}: suggest an open piece`);
+      }
+      const id = `m${nextNumber(run.id, 'member', 1)}`;
+      newMember(run.id, id, config, memberFolder(home, run.id, id), { by: member.id, reason });
+      setMember(run.id, id, { status: 'preparing' });
+      const first = piece === undefined ? handoff : `Suggested piece: ${piece}\n${handoff}`;
+      // A message holds less than a handoff may.
+      for (let from = 0; from < first.length; from += MESSAGE) post(run.id, member.id, id, first.slice(from, from + MESSAGE));
+      event(run.id, member.id, 'recruit', id, reason);
+      return { recruited: id };
+    });
+  }
+
+  function wake(who, { id, text: body }) {
+    return transaction(() => {
+      const { run, member } = selfStaffed(who);
+      if (id === member.id) throw new Refused('you cannot wake yourself');
+      const target = other(run.id, id);
+      if (target.status !== 'waiting') throw new Refused(`${id} is ${target.status}, not waiting: \`crew say\` sends a message to any member`);
+      post(run.id, member.id, id, body);
+      return { woken: id };
+    });
+  }
+
+  function retire(who, { id, reason }) {
+    return transaction(() => {
+      const { run, member } = selfStaffed(who);
+      const target = other(run.id, id ?? member.id);
+      const held = piecesOf(run).find(piece => piece.claimed_by === target.id) ?? null;
+      if (held && target.id !== member.id) throw new Refused(`${target.id} holds ${held.id}: only a member that holds no piece can be retired by another`);
+      if (held?.status === 'merging') throw new Refused(`${held.id} is being merged: retire once it is`);
+      // One that is still being prepared has no worktree yet for the final check.
+      if (!membersOf(run.id).some(one => one.id !== target.id && isActive(one) && one.status !== 'preparing')) {
+        throw new Refused(`${target.id} is the last active member, and the round is open until its final check has passed`);
+      }
+      if (held) giveBack(run, held, target.id, reason);
+      setMember(run.id, target.id, { status: 'retired' });
+      event(run.id, member.id, 'retired', target.id, reason);
+      // The name its work is kept under (§14.1).
+      event(run.id, 'service', 'kept_as', target.id, held?.id ?? target.id);
+      return { retired: target.id, released: held?.id ?? null };
+    });
+  }
+
+  const keptAs = (runId, memberId) => readRows(db, 'events', { run_id: runId, kind: 'kept_as', subject: memberId }).at(-1)?.detail ?? memberId;
+
+  /** The last turn of a member, and for how long it has been waiting (§13). */
+  const activity = (run, one) => {
+    const last = readRows(db, 'turns', { run_id: run.id, round: run.round, member_id: one.id }).at(-1);
+    return {
+      last_turn: last ? { number: last.number, started_at: last.started_at, ended_at: last.ended_at, outcome: last.outcome } : null,
+      waiting_seconds: one.status === 'waiting' ? Math.max(0, Math.round((now().getTime() - Date.parse(one.updated_at)) / 1000)) : null,
+    };
+  };
+
+  function status(who) {
+    const { run, member } = context(who);
+    const pieces = piecesOf(run);
+    const held = pieces.find(piece => piece.claimed_by === member.id);
+    return {
+      you: member.id, round: run.round, state: run.status, scope: run.scope,
+      phase: run.phase_source === null ? null : { source: run.phase_source, heading: run.phase_heading },
+      units: unitsOf(run).map(unit => ({ id: unit.id, text: unit.text, done: unit.done === 1 })),
+      pieces: { total: pieces.length, items: pieces.slice(0, STATUS_PIECES).map(summary) },
+      members: membersOf(run.id).map(one => ({
+        id: one.id, name: one.config.name, provider: one.config.provider, model: one.config.model, status: one.status,
+        piece: pieces.find(piece => piece.claimed_by === one.id)?.id ?? null, ...activity(run, one),
+      })),
+      limits: run.profile.limits ?? null,
+      holds: held ? shown(held) : null,
+      unread: readRows(db, 'messages', { run_id: run.id, to_member: member.id }).filter(message => message.delivered_at === null).length,
+    };
+  }
+
+  function brief(who) {
+    const { run } = context(who);
+    return { round: run.round, brief: readFileSync(briefFile(run.id, run.round), 'utf8') };
+  }
+
+  /** The rules of the whole plan, over every piece that still counts. */
+  function demandSound(run, pieces, before = null) {
+    const units = unitsOf(run).map(unit => unit.id);
+    const covered = list => new Set(list.filter(piece => piece.status !== 'dropped').flatMap(piece => piece.covers));
+    const counted = pieces.filter(piece => piece.kind !== 'split' && piece.status !== 'dropped').map(piece => {
+      const covers = piece.covers.filter(unit => units.includes(unit));
+      const orphaned = covers.length === 0 && piece.covers.length > 0;
+      return { ref: piece.id, kind: orphaned ? 'repair' : piece.kind, covers, depends_on: piece.depends_on };
+    });
+    const problems = planProblems({ pieces: counted, units, known: pieces.filter(piece => piece.kind === 'split').map(piece => piece.id) })
+      // A unit a new brief added is uncovered until a member adds its piece: only a change that
+      // takes a cover away is refused for it.
+      .filter(problem => !problem.startsWith('no piece covers '));
+    const lost = before === null ? [] : units.filter(unit => covered(before).has(unit) && !covered(pieces).has(unit));
+    if (lost.length > 0) problems.push(`no piece covers ${lost.join(', ')}: every unit must be covered`);
+    if (problems.length > 0) throw new Refused(problems.join('; '));
+  }
+
+  const demandSplit = (run, pieces) => {
+    if (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) {
+      throw new Refused('the split piece is not finished: claim it and add every piece with `crew plan add`');
+    }
+  };
+
+  const newPiece = (run, member, id, given) => ({
+    run_id: run.id, id, round: run.round, kind: 'work', title: given.title, goal: given.goal, covers: given.covers, paths: given.paths,
+    depends_on: given.depends_on, status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: member.id,
+  });
+
+  function planAdd(who, { scope, reason, pieces: given }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const split = piecesOf(run).find(piece => piece.kind === 'split');
+      if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
+      const units = scopeUnits({ scope, units: unitsOf(run) });
+      const problems = planProblems({
+        pieces: given.map(piece => ({ ref: piece.key, covers: piece.covers, depends_on: piece.depends_on })),
+        units: units.map(unit => unit.id), least: 1, most: MOST_PIECES,
+      });
+      if (problems.length > 0) throw new Refused(`the plan is refused whole: ${problems.join('; ')}`);
+
+      if (scope === 'follow_up') {
+        db.prepare('DELETE FROM units WHERE run_id = ? AND round = ?').run(run.id, run.round);
+        for (const unit of units) insert(db, 'units', { run_id: run.id, round: run.round, id: unit.id, text: unit.text, line: unit.line, digest: unit.digest, done: 0 });
+      }
+      const ids = Object.fromEntries(given.map(piece => [piece.key, `P${nextNumber(run.id, 'piece', 0)}`]));
+      for (const piece of given) {
+        insert(db, 'pieces', newPiece(run, member, ids[piece.key], { ...piece, depends_on: piece.depends_on.map(key => ids[key]) }));
+      }
+      setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
+      update(db, 'crew_runs', { id: run.id }, { scope, updated_at: time() });
+      event(run.id, member.id, 'scope', scope, reason);
+      event(run.id, member.id, 'plan', split.id, `${given.length} pieces`);
+      return { scope, pieces: ids };
+    });
+  }
+
+  function pieceAdd(who, given) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandSplit(run, piecesOf(run));
+      const id = `P${nextNumber(run.id, 'piece', 0)}`;
+      insert(db, 'pieces', newPiece(run, member, id, given));
+      demandSound(run, piecesOf(run));
+      event(run.id, member.id, 'piece_add', id);
+      return pieceNow(run, id);
+    });
+  }
+
+  /** The claimed piece whose paths these overlap, described for the refusal. */
+  function inTheWay(run, pieces, id, paths) {
+    for (const other of pieces) {
+      if (other.id === id || !['claimed', 'merging'].includes(other.status)) continue;
+      const at = overlap(paths, other.paths, run.project_config.sharedPaths);
+      if (at) return `its paths overlap those of ${other.id} (claimed by ${other.claimed_by}) at ${at}`;
+    }
+    return null;
+  }
+
+  function pieceAmend(who, { id, ...changes }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const pieces = piecesOf(run);
+      demandSplit(run, pieces);
+      const piece = found(pieces, 'piece', id, 'crew piece list');
+      if (piece.kind === 'split') throw new Refused('the split piece cannot be changed');
+      if (!['open', 'claimed', 'stuck'].includes(piece.status)) throw new Refused(`${id} is ${piece.status}: only an open, claimed or stuck piece can be amended`);
+      if (piece.status === 'claimed') {
+        const blocker = changes.paths && inTheWay(run, pieces, id, changes.paths);
+        if (blocker) throw new Refused(`${id} cannot take those paths: ${blocker}`);
+        const unmerged = (changes.depends_on ?? []).find(other => pieces.find(one => one.id === other)?.status !== 'merged');
+        if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
+      }
+      setPiece(run, id, changes);
+      demandSound(run, piecesOf(run), pieces);
+      event(run.id, member.id, 'piece_amend', id, Object.keys(changes).join(', '));
+      return pieceNow(run, id);
+    });
+  }
+
+  function pieceDrop(who, { id }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const pieces = piecesOf(run);
+      const piece = found(pieces, 'piece', id, 'crew piece list');
+      if (piece.kind === 'split') throw new Refused('the split piece cannot be dropped');
+      demandSplit(run, pieces);
+      if (piece.status !== 'open') throw new Refused(`${id} is ${piece.status}: only an open piece can be dropped`);
+      const dependent = pieces.find(other => other.status !== 'dropped' && other.depends_on.includes(id));
+      if (dependent) throw new Refused(`${dependent.id} depends on ${id}: amend or drop ${dependent.id} first`);
+      setPiece(run, id, { status: 'dropped' });
+      demandSound(run, piecesOf(run), pieces);
+      event(run.id, member.id, 'piece_drop', id);
+      return pieceNow(run, id);
+    });
+  }
+
+  const pieceList = (who, page) => paged(piecesOf(context(who).run), page, summary);
+  const pieceShow = (who, { id }) => pieceNow(context(who).run, id);
+
+  function claim(who, { id }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const pieces = piecesOf(run);
+      const piece = found(pieces, 'piece', id, 'crew piece list');
+      const against = [];
+      const held = pieces.find(other => other.claimed_by === member.id);
+      if (held) against.push(`you already hold ${held.id}: finish or release it first`);
+      if (piece.status !== 'open') against.push(`${id} is ${piece.status}${piece.claimed_by ? ` by ${piece.claimed_by}` : ''}, not open`);
+      for (const other of piece.depends_on) {
+        const needed = pieces.find(one => one.id === other);
+        if (needed?.status !== 'merged') against.push(`${id} waits for ${other} (${needed?.status ?? 'unknown'}), which must be merged`);
+      }
+      const blocker = inTheWay(run, pieces, id, piece.paths);
+      if (blocker) against.push(blocker);
+      if (against.length > 0) throw new Refused(`${id} cannot be claimed: ${against.join('; ')}`);
+      setPiece(run, id, { status: 'claimed', claimed_by: member.id });
+      event(run.id, member.id, 'claim', id);
+      return pieceNow(run, id);
+    });
+  }
+
+  function release(who, { reason }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const piece = piecesOf(run).find(one => one.claimed_by === member.id && one.status === 'claimed');
+      if (!piece) throw new Refused('you hold no piece to release');
+      giveBack(run, piece, member.id, reason);
+      return pieceNow(run, piece.id);
+    });
+  }
+
+  /** The turns are counted anew for whoever takes it next; the third time it is given back it is stuck. */
+  function giveBack(run, piece, actor, reason) {
+    const releases = piece.releases + 1;
+    setPiece(run, piece.id, { status: releases >= RELEASES_BEFORE_STUCK ? 'stuck' : 'open', claimed_by: null, releases, turns_used: 0 });
+    event(run.id, actor, 'release', piece.id, reason);
+  }
+
+  /** A piece the service takes back, such as one that used all its turns (§9.5). */
+  const releaseByService = (runId, id, reason) => transaction(() => {
+    const run = runOf(runId);
+    const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
+    demand(piece.status === 'claimed', 'releaseByService: the piece must be claimed');
+    giveBack(run, piece, 'service', reason);
+  });
+
+  /**
+   * Failed members that may try again: a new round, or the owner's answer (§10.2, §11.4). No more
+   * of them than `limits.active` leaves room for.
+   */
+  const revive = (runId, ids) => transaction(() => {
+    const members = membersOf(runId);
+    const room = Math.max(0, runOf(runId).profile.limits.active - members.filter(isActive).length);
+    for (const member of members.filter(one => ids.includes(one.id) && one.status === 'failed').slice(0, room)) {
+      setMember(runId, member.id, { status: 'idle', failed_turns: 0 });
+      event(runId, 'service', 'revived', member.id);
+      joined(runId, member.id, runOf(runId).round);
+    }
+  });
+
+  /** The members with a message they have not been given. */
+  const unread = runId => new Set(readRows(db, 'messages', { run_id: runId }).filter(message => message.delivered_at === null).map(message => message.to_member));
+
+  const setStatus = (runId, id, status) => setMember(runId, id, { status });
+
+  /**
+   * Called by the merge queue: the piece is merged, and notes about its files may be out of date
+   * (§8.4). The new integration commit and the units it completes are recorded in the same
+   * transaction, so that a killed crew never holds only some of them.
+   */
+  function merged(runId, { piece: id, changedFiles, commit, summary: told, done = [] }) {
+    demand(Array.isArray(changedFiles) && changedFiles.every(file => typeof file === 'string' && file !== ''), 'merged: changedFiles must be a list of files');
+    text(commit, 'merged: commit');
+    text(told, 'merged: summary');
+    return transaction(() => {
+      const run = runOf(runId);
+      const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
+      demand(['claimed', 'merging'].includes(piece.status), 'merged: the piece must be claimed');
+      setPiece(run, id, { status: 'merged', claimed_by: null, summary: told, merged_commit: commit });
+      setRun(runId, { integration_commit: commit });
+      for (const unit of done) update(db, 'units', { run_id: runId, round: run.round, id: unit }, { done: 1 });
+      const marked = notesOf(runId).filter(note => note.paths.some(entry => changedFiles.some(file => touches(entry, file))));
+      for (const note of marked) update(db, 'notes', { run_id: runId, id: note.id }, { possibly_outdated_by: id });
+      event(runId, 'service', 'merged', id);
+      return marked.map(note => shown({ ...note, possibly_outdated_by: id }));
+    });
+  }
+
+  function addNote(runId, author, { kind, body, paths }) {
+    const id = `N${nextNumber(runId, 'note', 1)}`;
+    const at = time();
+    insert(db, 'notes', { run_id: runId, id, kind, body, paths, author, possibly_outdated_by: null, revision: 1, created_at: at, updated_at: at });
+    return shown(found(notesOf(runId), 'note', id, 'crew note search'));
+  }
+
+  const noteAdd = (who, given) => transaction(() => {
+    const { run, member } = context(who);
+    if (given.kind === 'owner') throw new Refused('only the owner writes owner notes: use another kind');
+    return addNote(run.id, member.id, given);
+  });
+
+  /** An answer of the owner's, kept for every member (§11.4). */
+  const ownerNote = (runId, { body }) => transaction(() => {
+    runOf(runId);
+    return addNote(runId, 'owner', { kind: 'owner', body, paths: [] });
+  });
+
+  /** A change to an existing note; the owner's answers are theirs alone. */
+  const onNote = (who, id, work) => transaction(() => {
+    const { run, member } = context(who);
+    return work(run, member, found(notesOf(run.id), 'note', id, 'crew note search'));
+  });
+  const demandNotOwner = note => { if (note.kind === 'owner') throw new Refused(`${note.id} holds the owner's answer: add a note of your own instead`); };
+  const changeNote = (run, id, changes) => {
+    update(db, 'notes', { run_id: run.id, id }, changes);
+    return shown(found(notesOf(run.id), 'note', id, 'crew note search'));
+  };
+
+  const noteEdit = (who, { id, ...changes }) => onNote(who, id, (run, member, note) => {
+    demandNotOwner(note);
+    if (changes.kind === 'owner') throw new Refused('only the owner writes owner notes: use another kind');
+    event(run.id, member.id, 'note_edit', id, note.body);
+    return changeNote(run, id, { ...changes, revision: note.revision + 1, possibly_outdated_by: null, updated_at: time() });
+  });
+
+  const noteDelete = (who, { id }) => onNote(who, id, (run, member, note) => {
+    demandNotOwner(note);
+    event(run.id, member.id, 'note_delete', id, note.body);
+    db.prepare('DELETE FROM notes WHERE run_id = ? AND id = ?').run(run.id, id);
+    return { id, deleted: true };
+  });
+
+  const noteConfirm = (who, { id }) => onNote(who, id, run => changeNote(run, id, { possibly_outdated_by: null, updated_at: time() }));
+
+  /** Current notes first, then the possibly outdated ones; the newest first in each. */
+  function noteSearch(who, { text: wanted, ...page }) {
+    const { run } = context(who);
+    const needle = wanted?.toLowerCase();
+    const matching = notesOf(run.id)
+      .filter(note => !needle || [note.body, ...note.paths].some(value => value.toLowerCase().includes(needle)))
+      .sort((a, b) => (a.possibly_outdated_by === null ? 0 : 1) - (b.possibly_outdated_by === null ? 0 : 1) || number(b.id) - number(a.id));
+    return paged(matching, page, shown);
+  }
+
+  function say(who, { to, text: body }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      const others = membersOf(run.id).filter(one => !GONE.includes(one.status));
+      if (to === member.id) throw new Refused('a message to yourself reaches nobody: name another member, or all');
+      if (to !== 'all' && !others.some(one => one.id === to)) throw new Refused(`there is no member ${to} to hear it: crew status shows them`);
+      const receivers = to === 'all' ? others.filter(one => one.id !== member.id && one.id !== 'reporter').map(one => one.id) : [to];
+      for (const receiver of receivers) {
+        insert(db, 'messages', { run_id: run.id, from_member: member.id, to_member: receiver, body, delivered_at: null, created_at: time() });
+      }
+      return { sent: receivers };
+    });
+  }
+
+  /** Newest first; what a page shows is delivered. */
+  function inbox(who, page) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      const mine = readRows(db, 'messages', { run_id: run.id, to_member: member.id }).reverse();
+      const listed = paged(mine, page, message => ({
+        id: message.id, from: message.from_member, text: message.body, at: message.created_at, new: message.delivered_at === null,
+      }));
+      for (const message of listed.items) if (message.new) update(db, 'messages', { id: message.id }, { delivered_at: time() });
+      return listed;
+    });
+  }
+
+  const wait = who => transaction(() => {
+    const { run, member } = context(who);
+    update(db, 'members', { run_id: run.id, id: member.id }, { status: 'waiting', updated_at: time() });
+    return { waiting: true };
+  });
+
+  /** Everything of a run the service process decides on. */
+  function read(runId) {
+    const run = runOf(runId);
+    return { run, units: unitsOf(run), pieces: piecesOf(run), members: membersOf(runId), questions: openQuestions(run) };
+  }
+
+  function askOwner(who, { question, recommended, options = [] }) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      return { asked: addQuestion(run, member.id, { question, recommended, options }) };
+    });
+  }
+
+  function addQuestion(run, asker, { question, recommended, options }) {
+    const id = `Q${nextNumber(run.id, 'question', 1)}`;
+    insert(db, 'questions', {
+      run_id: run.id, round: run.round, id, asked_by: asker, question, options, recommended, answer: null, created_at: time(), answered_at: null,
+    });
+    event(run.id, asker, 'question', id);
+    return id;
+  }
+
+  /**
+   * The owner's answer to the questions that were put (§11.4): given to whoever asked, kept as an
+   * owner note, and stuck pieces are open again with their counts started afresh.
+   */
+  function answer(runId, { ids, text: given, note }) {
+    demand(Array.isArray(ids) && ids.length > 0, 'answer: ids must name the questions that were put');
+    text(given, 'answer: text');
+    text(note, 'answer: note');
+    transaction(() => {
+      const run = runOf(runId);
+      const asked = openQuestions(run).filter(question => ids.includes(question.id));
+      for (const question of asked) {
+        update(db, 'questions', { run_id: runId, id: question.id }, { answer: cut(given, 4000), answered_at: time() });
+        if (question.asked_by !== 'service') post(runId, 'owner', question.asked_by, `The owner answered your question "${cut(question.question, 500)}": ${given}`);
+      }
+      addNote(runId, 'owner', { kind: 'owner', body: cut(note, 2000), paths: [] });
+      for (const piece of piecesOf(run).filter(one => one.status === 'stuck')) setPiece(run, piece.id, { status: 'open', releases: 0, turns_used: 0 });
+      setRun(runId, { reopened: 0 });
+    });
+  }
+
+  /** Why a piece was last given back. */
+  const releaseReason = (runId, id) => readRows(db, 'events', { run_id: runId, kind: 'release', subject: id }).at(-1)?.detail ?? '';
+  const answeredQuestions = runId => readRows(db, 'questions', { run_id: runId, round: runOf(runId).round }).filter(one => one.answer !== null);
+  /** What the split called the round's work, and why; null while it is not split. */
+  const scopeOf = runId => {
+    const { scope } = runOf(runId);
+    if (scope === null) return null;
+    return { scope, reason: readRows(db, 'events', { run_id: runId, kind: 'scope' }).at(-1)?.detail ?? '' };
+  };
+  const summaries = runId => piecesOf(runOf(runId)).filter(piece => piece.status === 'merged' && piece.kind !== 'split')
+    .map(({ id, title, summary: told }) => ({ id, title, summary: told }));
+  const notes = runId => notesOf(runId).map(shown);
+  const message = (runId, { from, to, body }) => transaction(() => {
+    runOf(runId);
+    post(runId, from, to, body);
+  });
+  const setConversation = (runId, id, conversationId) => setMember(runId, id, { conversation_id: conversationId });
+
+  const setRun = (runId, changes) => update(db, 'crew_runs', { id: runId }, { ...changes, updated_at: time() });
+  const setMember = (runId, id, changes) => update(db, 'members', { run_id: runId, id }, { ...changes, updated_at: time() });
+  const record = (runId, kind, subject, detail = '') => event(runId, 'service', kind, subject, detail.slice(0, 2000));
+
+  /** Takes the member's claimed piece into the merge queue. */
+  function beginFinish(who) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      const piece = piecesOf(run).find(one => one.claimed_by === member.id);
+      if (!piece) throw new Refused('you hold no piece to finish: claim one first');
+      if (piece.kind === 'split') throw new Refused('the split piece is finished by `crew plan add`');
+      if (piece.status === 'merging') throw new Refused(`${piece.id} is already being merged`);
+      setPiece(run, piece.id, { status: 'merging' });
+      return { run, member, piece: pieceNow(run, piece.id) };
+    });
+  }
+
+  /** A refused piece goes back to its member, or is open again when that member is gone. */
+  function refuseFinish(runId, id, reason) {
+    transaction(() => {
+      const run = runOf(runId);
+      const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
+      if (piece.status !== 'merging') return;
+      const gone = GONE.includes(membersOf(runId).find(member => member.id === piece.claimed_by)?.status);
+      setPiece(run, id, gone ? { status: 'open', claimed_by: null } : { status: 'claimed' });
+      record(runId, 'finish_refused', id, reason);
+    });
+  }
+
+  /** A piece over the whole repository, so that nothing is claimed beside it (§11.2). */
+  function addRepair(runId, goal) {
+    return transaction(() => {
+      const run = runOf(runId);
+      const id = `P${nextNumber(runId, 'piece', 0)}`;
+      insert(db, 'pieces', { ...newPiece(run, { id: 'service' }, id, { title: 'Repair the final check', goal, covers: [], paths: ['./'], depends_on: [] }), kind: 'repair' });
+      record(runId, 'repair', id);
+      return id;
+    });
+  }
+
+  /** A question of the service's own for the owner (§11.4). */
+  const ask = (runId, { question, recommended }) => transaction(() => addQuestion(runOf(runId), 'service', {
+    question: cut(question, 1000), recommended: cut(recommended, 1000), options: [],
+  }));
+
+  /** The messages a member has not seen, oldest first; they are delivered with its next turn (§8.5). */
+  function deliver(runId, memberId) {
+    return transaction(() => {
+      const waiting = readRows(db, 'messages', { run_id: runId, to_member: memberId }).filter(message => message.delivered_at === null);
+      for (const message of waiting) update(db, 'messages', { id: message.id }, { delivered_at: time() });
+      return waiting;
+    });
+  }
+
+  /** Records a turn and counts it against the piece held. Returns its number. */
+  function startTurn(runId, memberId) {
+    return transaction(() => {
+      const run = runOf(runId);
+      const number_ = readRows(db, 'turns', { run_id: runId, round: run.round, member_id: memberId }).length + 1;
+      insert(db, 'turns', {
+        run_id: runId, round: run.round, member_id: memberId, number: number_, started_at: time(), ended_at: null, exit_code: null, outcome: null,
+        input_tokens: null, output_tokens: null, cost_usd: null,
+      });
+      const held = piecesOf(run).find(piece => piece.claimed_by === memberId);
+      if (held) setPiece(run, held.id, { turns_used: held.turns_used + 1 });
+      setMember(runId, memberId, { status: 'working' });
+      return number_;
+    });
+  }
+
+  function endTurn(runId, memberId, number_, { outcome, exitCode, tokens, costUsd, conversationId }) {
+    transaction(() => {
+      const run = runOf(runId);
+      update(db, 'turns', { run_id: runId, round: run.round, member_id: memberId, number: number_ }, {
+        ended_at: time(), outcome, exit_code: exitCode, input_tokens: tokens?.input ?? null, output_tokens: tokens?.output ?? null, cost_usd: costUsd,
+      });
+      const member = found(membersOf(runId), 'member', memberId, 'crew status');
+      // An interrupted turn and one that met a usage limit are nobody's failure.
+      const failed = ['failed', 'timed_out'].includes(outcome) ? member.failed_turns + 1 : member.failed_turns;
+      // A member retired during its own turn stays retired.
+      const next = member.status === 'retired' ? 'retired' : 'idle';
+      setMember(runId, memberId, { status: next, conversation_id: conversationId, failed_turns: outcome === 'ok' ? 0 : failed });
+    });
+  }
+
+  /** Turns a killed crew never saw end. */
+  function endUnfinishedTurns(runId) {
+    transaction(() => {
+      for (const turn of readRows(db, 'turns', { run_id: runId }).filter(one => one.ended_at === null)) {
+        update(db, 'turns', { run_id: runId, round: turn.round, member_id: turn.member_id, number: turn.number }, { ended_at: time(), outcome: 'stopped' });
+      }
+      for (const member of membersOf(runId).filter(one => one.status === 'working')) setMember(runId, member.id, { status: 'idle' });
+    });
+  }
+
+  return {
+    read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
+    askOwner, answer, message, releaseByService, revive, unread, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
+    createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
+    status, brief, planAdd, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
+    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn,
+  };
+}

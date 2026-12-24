@@ -1,0 +1,22 @@
+{
+  "name": "codedeck-crew",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "codedeck-crew": "bin/codedeck-crew.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "test": "vitest run --maxWorkers=1",
+    "test:docker": "vitest run --config vitest.docker.config.js --maxWorkers=1"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.8.0"
+  },
+  "devDependencies": {
+    "acorn": "^8.16.0"
+  }
+}
