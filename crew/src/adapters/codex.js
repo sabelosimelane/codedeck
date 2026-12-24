@@ -6,6 +6,8 @@ export const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 /** Codex names its own conversation, in its first event. */
 export const newConversationId = () => null;
 export const env = () => ({});
+/** The usage it reports is that of the conversation so far, earlier turns included. */
+export const totals = { tokens: true, cost: false };
 
 export function args({ model, effort, conversationId, resume }) {
   const settings = [

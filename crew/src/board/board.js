@@ -796,9 +796,30 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
     });
   }
 
-  function endTurn(runId, memberId, number_, { outcome, exitCode, tokens, costUsd, conversationId }) {
+  /**
+   * What one turn used, where its CLI gives the total of the conversation. The last totals are kept as
+   * an event, so that a crew started again still knows them. After one that fell, or that is not
+   * given, the turn's own use is unknown.
+   */
+  function usedSince(runId, memberId, conversationId, { tokens, costUsd }, totals) {
+    const last = readRows(db, 'events', { run_id: runId, kind: 'conversation_used', subject: memberId })
+      .map(one => JSON.parse(one.detail)).findLast(one => one.conversationId === conversationId) ?? { input: 0, output: 0, costUsd: 0 };
+    const now_ = { conversationId, input: tokens?.input ?? last.input, output: tokens?.output ?? last.output, costUsd: costUsd ?? last.costUsd };
+    record(runId, 'conversation_used', memberId, JSON.stringify(now_));
+    const fell = now_.input < last.input || now_.output < last.output;
+    return {
+      tokens: !totals.tokens || tokens === null ? tokens : fell ? null : { input: tokens.input - last.input, output: tokens.output - last.output },
+      costUsd: !totals.cost || costUsd === null ? costUsd : costUsd < last.costUsd ? null : costUsd - last.costUsd,
+    };
+  }
+
+  /** `totals` says which of `tokens` and `costUsd` are those of the conversation so far, and not of this turn alone. */
+  function endTurn(runId, memberId, number_, { outcome, exitCode, conversationId, totals, ...figures }) {
+    demand(typeof totals?.tokens === 'boolean' && typeof totals.cost === 'boolean', 'endTurn: totals must say whether tokens and cost are the conversation\'s');
     transaction(() => {
       const run = runOf(runId);
+      const { tokens, costUsd } = (totals.tokens || totals.cost) && conversationId !== null
+        ? usedSince(runId, memberId, conversationId, figures, totals) : figures;
       update(db, 'turns', { run_id: runId, round: run.round, member_id: memberId, number: number_ }, {
         ended_at: time(), outcome, exit_code: exitCode, input_tokens: tokens?.input ?? null, output_tokens: tokens?.output ?? null, cost_usd: costUsd,
       });

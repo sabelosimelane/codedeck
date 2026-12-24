@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { isCount, isId, LIMIT, parsed, unreadable } from './result.js';
 
 export const command = 'claude';
+/** A resumed conversation reports its tokens for the turn alone, and its cost for all turns so far. */
+export const totals = { tokens: false, cost: true };
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const newConversationId = () => randomUUID();
 

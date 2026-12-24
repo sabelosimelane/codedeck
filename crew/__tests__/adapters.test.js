@@ -87,6 +87,12 @@ describe('the Codex adapter', () => {
     ]);
   });
 
+  it('says which figures are those of the whole conversation, as the others do', () => {
+    expect(['claude', 'codex', 'opencode'].map(name => adapterOf(name).totals)).toEqual([
+      { tokens: false, cost: true }, { tokens: true, cost: false }, { tokens: false, cost: false },
+    ]);
+  });
+
   it('reads the conversation and the tokens; it reports no cost', () => {
     expect(codex.read({ stdout: `Reading prompt from stdin...\n${codexTurn}\n` })).toEqual({ conversationId: ID, outcome: 'ok', tokens: { input: 900, output: 70 }, costUsd: null });
   });

@@ -387,16 +387,17 @@ export async function openCrew({
     const number = board.startTurn(runId, member.id);
     print(`${member.id}: turn ${number}`);
     const conversationId = member.conversation_id;
+    const adapter = adapterOf(member.config.provider);
     let result = { conversationId, outcome: 'failed', exitCode: null, tokens: null, costUsd: null };
     try {
       result = await runTurn({
-        adapter: adapterOf(member.config.provider), model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
+        adapter, model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
         env: memberEnv(member.id, variables),
         logFile: path.join(home, 'runs', runId, 'members', member.id, `${state().run.round}-turn-${number}.log`),
         timeoutMs: profile.limits.turnMinutes * 60_000, signal, processes,
       });
     } finally {
-      board.endTurn(runId, member.id, number, result);
+      board.endTurn(runId, member.id, number, { ...result, totals: adapter.totals });
     }
     return result;
   }

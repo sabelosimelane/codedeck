@@ -135,7 +135,7 @@ describe('retire', () => {
     crew({ members: 2 });
     const number = run.board.startTurn(run.runId, 'm2');
     run.board.retire(run.as('m2'), { reason: 'done' });
-    run.board.endTurn(run.runId, 'm2', number, { outcome: 'ok', exitCode: 0, tokens: null, costUsd: null, conversationId: null });
+    run.board.endTurn(run.runId, 'm2', number, { outcome: 'ok', exitCode: 0, tokens: null, costUsd: null, conversationId: null, totals: { tokens: false, cost: false } });
     expect(members()[1].status).toBe('retired');
   });
 });
@@ -158,7 +158,7 @@ describe('crew status', () => {
     run.board.claim(run.as('m1'), { id: 'P1' });
     const number = run.board.startTurn(run.runId, 'm2');
     at += 60_000;
-    run.board.endTurn(run.runId, 'm2', number, { outcome: 'ok', exitCode: 0, tokens: null, costUsd: null, conversationId: null });
+    run.board.endTurn(run.runId, 'm2', number, { outcome: 'ok', exitCode: 0, tokens: null, costUsd: null, conversationId: null, totals: { tokens: false, cost: false } });
     run.board.setStatus(run.runId, 'm2', 'waiting');
     at += 90_000;
 

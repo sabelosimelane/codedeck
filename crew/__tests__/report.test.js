@@ -25,6 +25,72 @@ const turn = (member, number, from, to, figures) => insert(run.db, 'turns', {
   input_tokens: null, output_tokens: null, cost_usd: null, ...figures,
 });
 
+describe('the figures of a turn whose CLI counts its whole conversation', () => {
+  const ended = (input, output, more = {}) => {
+    const number = run.board.startTurn(run.runId, 'm1');
+    run.board.endTurn(run.runId, 'm1', number, {
+      outcome: 'ok', exitCode: 0, tokens: input === null ? null : { input, output }, costUsd: null, conversationId: 'talk-1', totals: { tokens: true, cost: false }, ...more,
+    });
+  };
+  const counted = () => run.board.read(run.runId) && run.db.prepare('SELECT input_tokens, output_tokens FROM turns ORDER BY number').raw().all();
+
+  it('are what it adds to the turns before', () => {
+    run = scriptedRun();
+    ended(1000, 50);
+    ended(2500, 80);
+    ended(2500, 80);
+    expect(counted()).toEqual([[1000, 50], [1500, 30], [0, 0]]);
+  });
+
+  it('hold what a turn without figures used, once the next one reports', () => {
+    run = scriptedRun();
+    ended(1000, 50);
+    ended(null, null, { outcome: 'timed_out' });
+    ended(4000, 90);
+    expect(counted()).toEqual([[1000, 50], [null, null], [3000, 40]]);
+  });
+
+  it('start again with another conversation', () => {
+    run = scriptedRun();
+    ended(1000, 50);
+    ended(700, 20, { conversationId: 'talk-2' });
+    ended(900, 25, { conversationId: 'talk-2' });
+    expect(counted()).toEqual([[1000, 50], [700, 20], [200, 5]]);
+  });
+
+  it('are taken as they are from a CLI that counts each turn', () => {
+    run = scriptedRun();
+    ended(1000, 50, { totals: { tokens: false, cost: false } });
+    ended(1200, 60, { totals: { tokens: false, cost: false } });
+    expect(counted()).toEqual([[1000, 50], [1200, 60]]);
+  });
+
+  it('are not reported for a turn after which the total fell, and are counted from there', () => {
+    run = scriptedRun();
+    ended(1000, 50);
+    ended(400, 60);
+    ended(600, 65);
+    expect(counted()).toEqual([[1000, 50], [null, null], [200, 5]]);
+  });
+
+  it('are told apart: a cost of the whole conversation beside tokens of the turn', () => {
+    run = scriptedRun();
+    const costly = (input, costUsd) => ended(input, 10, { costUsd, totals: { tokens: false, cost: true } });
+    costly(1000, 1.5);
+    costly(3000, 1.75);
+    costly(500, null);
+    costly(200, 2.25);
+    expect(counted()).toEqual([[1000, 10], [3000, 10], [500, 10], [200, 10]]);
+    expect(run.db.prepare('SELECT cost_usd FROM turns ORDER BY number').pluck().all()).toEqual([1.5, 0.25, null, 0.5]);
+  });
+
+  it('need to be told which of the two they are', () => {
+    run = scriptedRun();
+    expect(() => ended(1000, 50, { totals: undefined })).toThrow(/totals/);
+    expect(() => ended(1000, 50, { totals: { tokens: true } })).toThrow(/totals/);
+  });
+});
+
 describe('stats', () => {
   it('counts time, turns, tokens and cost by member, and says "not reported" where a CLI gave none', () => {
     run = scriptedRun();

@@ -2,6 +2,8 @@
 import { isCount, isId, LIMIT, parsed, unreadable } from './result.js';
 
 export const command = 'opencode';
+/** The usage it reports is that of the turn alone. */
+export const totals = { tokens: false, cost: false };
 /** The model's variant, which OpenCode takes as `provider/model#variant`. */
 export const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 /** OpenCode names its own conversation, in every event. */
