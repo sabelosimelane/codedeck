@@ -53,12 +53,48 @@ const sameRows = (some, others) => some.length === others.length && some.every((
 // Some CLIs leave up to two rows free at the end of a screen that is full.
 const FREE_WHEN_FULL = 2;
 
+// Claude Code can open a panel beside the conversation, for example with a plan. A divider sets it apart in
+// every row down to the line that starts the input, which is the last row above it.
+const DIVIDER = '│';
+function panelColumn(above) {
+  const rows = above.slice(0, -1);
+  if (rows.length === 0) return -1;
+  for (let column = rows[0].indexOf(DIVIDER); column !== -1; column = rows[0].indexOf(DIVIDER, column + 1)) {
+    if (rows.every(row => row[column] === DIVIDER)) return column;
+  }
+  return -1;
+}
+const withoutPanel = (above, column) => above.map((row, index) => (index === above.length - 1 ? row : row.slice(0, column).trimEnd()));
+const panelRows = (above, column) => above.slice(0, -1).map(row => row.slice(column + 1).trim());
+
+const HIDDEN = /^↓ \d+ more$/;
+const button = row => /^\[ [^\]]+ \]/.exec(row ?? '')?.[0];
+/**
+ * Whether a panel shows the rows from before, or fewer of them. It stays at the top while the conversation
+ * moves up. Only the row that counts what is hidden, and what stands behind its button, change with the input.
+ */
+function showsLess(before, after) {
+  const parts = rows => {
+    const text = rows.filter(row => row !== '');
+    const name = button(text.at(-1));
+    return { name, shown: text.slice(0, name === undefined ? undefined : -1).filter(row => !HIDDEN.test(row)) };
+  };
+  const [had, has] = [parts(before), parts(after)];
+  return had.name === has.name && has.shown.length <= had.shown.length && has.shown.every((row, index) => row === had.shown[index]);
+}
+
 /**
  * Whether the rows above the input are the ones from before. An input that grew by `grown` rows takes
  * as many from above: free rows, or on a full screen the first ones. Claude Code may also blank the row
  * that is then the first. Blank rows say nothing, so only the others are compared, in their order.
  */
 function onlyMoved(before, after, grown) {
+  const column = panelColumn(before.above);
+  if (column !== panelColumn(after.above)) return false;
+  if (column !== -1) {
+    return showsLess(panelRows(before.above, column), panelRows(after.above, column))
+      && onlyMoved({ ...before, above: withoutPanel(before.above, column) }, { ...after, above: withoutPanel(after.above, column) }, grown);
+  }
   if (before.above.length - after.above.length > grown) return false;
   const text = above => above.flatMap((row, index) => (row === '' ? [] : [{ row, index }]));
   const [had, has] = [text(before.above), text(after.above)];

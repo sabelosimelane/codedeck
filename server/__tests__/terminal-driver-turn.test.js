@@ -319,6 +319,38 @@ describe('3.4 the typed line before Enter', () => {
       expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', ''])).toBe('unproved');
       expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '✻ Brewed for 4s', '⏺ Another job ended'])).toBe('unproved');
     });
+
+    // Measured with a plan open beside the conversation: it stays at the top, shows fewer rows and changes its last two.
+    describe('beside an open panel', () => {
+      const beside = (left, right, column = 40) => left.map((row, index) => `${row.padEnd(column)}│${right[index] === '' ? '' : `   ${right[index]}`}`);
+      const talk = ['', '⏺ Both checks passed.', '', '⏺ The plan is ready. Shall I start it?', '', '✻ Worked for 12s', ''];
+      const plan = ['Parser drill', '', 'Steps', '1. Record the starting point', '2. Run the parser', '↓ 6 more', '[ Start ]  enter to start · esc to close'];
+      const shorter = ['Parser drill', '', 'Steps', '1. Record the starting point', '↓ 7 more', '[ Start ]  clear the prompt to comment'];
+      const was = beside(talk, plan);
+      it('lets the conversation move up and the panel show less of the same', () => {
+        expect(verdict(was, beside(talk.slice(1), shorter))).toBe('shown');
+      });
+      it.each([
+        ['new output in the conversation', beside([...talk.slice(1, 5), '⏺ Another job ended', ''], shorter)],
+        ['another text in the panel', beside(talk.slice(1), ['Parser drill', '', 'Steps', '1. Delete the parser', '↓ 7 more', '[ Start ]  clear the prompt to comment'])],
+        ['another button', beside(talk.slice(1), [...shorter.slice(0, -1), '[ Delete ]  clear the prompt to comment'])],
+        ['a panel that says more', beside(talk.slice(1), [...shorter.slice(0, 4), 'The parser drill has started', shorter[5]])],
+        ['a panel that is wider', beside(talk.slice(1), shorter, 44)],
+        ['a panel that closed', talk.slice(1)],
+      ])('does not prove it with %s', (_name, then) => {
+        expect(verdict(was, then)).toBe('unproved');
+      });
+      it('does not prove it with a panel that opened', () => {
+        expect(verdict(talk, beside(talk.slice(1), shorter))).toBe('unproved');
+      });
+      it('does not take a bar before every row for a panel', () => {
+        for (const indent of ['', '  ']) {
+          const bar = rows => rows.map(row => `${indent}│ ${row}`.trimEnd());
+          expect(verdict(bar(talk), bar([...talk.slice(1, 5), '⏺ Another job ended', '']))).toBe('unproved');
+          expect(verdict(bar(talk), bar(talk.slice(1, 5)))).toBe('unproved');
+        }
+      });
+    });
   });
 
   it('says what it could not prove', () => {
