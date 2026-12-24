@@ -8,11 +8,13 @@ export const sessionEnded = () => ({ reason: 'session_ended', message: "The term
 export const inputUnconfirmed = () => ({ reason: 'driver_failed', message: 'Input could not be confirmed. Inspect the terminal before continuing.' });
 export const stateUnverified = () => ({ reason: 'driver_failed', message: 'The driver could not verify terminal or stored state.' });
 
-// What keeps a driver from going on until its owner has looked: `{ effect: 'ask', message, reason, input }`,
-// as the store's `ask` takes it. The driver stays on. `input` is what becomes of a prompt still pending.
-const asking = (message, reason, input = null) => ({ effect: 'ask', message, reason, input });
-export const askAboutInput = () => asking(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed');
-export const askAboutReading = () => asking(stateUnverified().message, 'The terminal could not be read');
+// What keeps a driver from going on until its owner has looked: `{ effect: 'ask', message, reason, input, provenByWork }`,
+// the first four as the store's `ask` takes them. The driver stays on. `input` is what becomes of a prompt still
+// pending. `provenByWork` marks a doubt that ends when the agent is seen at work; all else only the owner can answer.
+const asking = (message, reason, input = null) => ({ effect: 'ask', message, reason, input, provenByWork: false });
+const doubting = (...question) => ({ ...asking(...question), provenByWork: true });
+export const askAboutInput = () => doubting(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed');
+export const askAboutReading = () => doubting(stateUnverified().message, 'The terminal could not be read');
 export const askAboutDecision = message => asking(message, 'There is no decision to go on with');
 export const askAboutChanges = () => asking('The terminal changed during three consecutive decisions.', 'No decision fitted the terminal any more');
 
@@ -27,10 +29,12 @@ const comparable = prompt => prompt.trim().replace(/\s+/gu, ' ').toLowerCase();
 /**
  * What a valid decision does, given how the stop it was made for compares with the terminal now
  * (`same`, `changed` or `gone`): `{ effect: 'discard' | 'reserve' | 'ask' | 'stop', ... }` with the
- * arguments of the store's method of that name.
+ * arguments of the store's method of that name. `ownerActed` says whether the owner sent something
+ * after the last question.
  */
-export function resolveDecision({ driver, turns, decision, stop }) {
+export function resolveDecision({ driver, turns, decision, stop, ownerActed }) {
   const { lastSeq } = driver;
+  if (typeof ownerActed !== 'boolean') throw new Error('terminal driver turn field ownerActed: must be true or false');
   if (stop === 'gone') return { effect: 'stop', ...sessionEnded() };
   if (stop === 'changed') return { effect: 'discard', lastSeq };
   if (stop !== 'same') throw new Error('terminal driver turn field stop: must be same, changed or gone');
@@ -38,9 +42,9 @@ export function resolveDecision({ driver, turns, decision, stop }) {
   if (action === 'ask_owner') return asking(decision.message, reason);
   if (action === 'done') return { effect: 'stop', reason: 'end_state_reached', message: decision.message, closing: { lastSeq, reason } };
   if (action !== 'prompt') throw new Error('terminal driver turn field action: must be a known action');
-  const last = turns.at(-1);
-  // After a question the owner has acted, so the same prompt can make sense again.
-  if (last?.action === 'prompt' && comparable(last.prompt) === comparable(decision.prompt)) return asking('The next prompt repeated the last one.', reason);
+  // Once the owner spoke after a question, the same prompt can make sense again.
+  const last = ownerActed && turns.at(-1)?.action === 'ask_owner' ? undefined : turns.findLast(turn => turn.action === 'prompt');
+  if (last !== undefined && comparable(last.prompt) === comparable(decision.prompt)) return asking('The next prompt repeated the last one.', reason);
   return { effect: 'reserve', lastSeq, prompt: decision.prompt, reason };
 }
 
@@ -79,6 +83,22 @@ const WORK = ['agent_working', 'agent_delegated'];
 export const isAtWork = (observation, context) => whoHasPane(observation, context) === 'agent' && WORK.includes(observation.executionReason)
   && !(draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft');
 
+// What a terminal sends for pasted text. The line breaks in it submit nothing.
+const PASTED = /\x1b\[200~[\s\S]*?(?:\x1b\[201~|$)/g;
+/** Whether these keys submit what stands in the input. Escape before Enter only breaks the line. */
+export const submits = data => /(?:^|[^\x1b])\r/.test(data.replace(PASTED, ''));
+
+/**
+ * Whether the driver may go on from its question at this reading: `owner`, `work` or null. An agent can
+ * start by itself, for example when a background task of it ends, so its work alone answers nothing but
+ * the doubt whether a prompt arrived or the terminal can be read, and not while text is left in the input.
+ */
+export function answeredBy(observation, { ownerActed, provenByWork, context }) {
+  if (!isAtWork(observation, context)) return null;
+  if (ownerActed) return 'owner';
+  return provenByWork && observation.input.kind !== 'draft' ? 'work' : null;
+}
+
 /** Whether this reading's working status is only the driver's own line standing in the input. */
 const isOwnDraft = (observation, line) => draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft' && draftShows(observation.input.text, line);
 
@@ -112,4 +132,4 @@ export function confirmSent({ observation, elapsedMs, line, otherProgram, contex
   // While the terminal is being closed the outcome of that comes first, not the deadline.
   return { verdict: who !== 'held' && elapsedMs >= DRIVER_TIMING.acceptMs ? 'late' : 'wait', otherProgram: other };
 }
-confirmSent.late = Object.freeze(asking('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));
+confirmSent.late = Object.freeze(doubting('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));

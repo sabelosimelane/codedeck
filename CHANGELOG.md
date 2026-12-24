@@ -4,14 +4,14 @@
 
 ### Executive Summary
 * A driver that needed its owner announced it once and switched itself off, so nothing showed which terminal had called. It now stays on, **blocked**, and its robot turns amber on the pane, the tab, the terminal's row and the project until you act.
-* Click the robot to read the question and answer in the terminal. When the agent works again, the driver goes on by itself. While it is blocked, the terminal no longer counts as running, so the phone can call you.
+* Click the robot to read the question and answer in the terminal, on the desktop or the phone. Once you pressed Enter there and the agent works, the driver goes on by itself. An agent that starts on its own does not count as your answer. While it is blocked, the terminal no longer counts as running, so the phone can call you.
 * This also holds for a repeated prompt, the prompt limit, a prompt that was not taken up or not confirmed, an agent that gave no valid answer, and a terminal that could not be read. A driver still ends at your end state, when you switch it off, when its terminal is gone, or when its saved agent was changed.
 * **Driver needs you** now always means a blocked driver. One that ended by itself is announced as **Driver stopped**.
 
 ### Technical Details
 * **🐛 Bug Fix:**
   * **Problem:** every `ask_owner` decision, and every doubt, closed the driver for good. The desktop lists only drivers that are on, so the marks went with it. Two drivers that each had a question about a minute apart looked as if one had switched off the other.
-  * **Solution:** `turn.js` answers these cases with a question instead of a stop. `terminal_driver_questions`, a new table, holds it; an unanswered one makes the driver `blocked`. `engine.js` then only watches, and goes on when the driven agent is seen at work.
+  * **Solution:** `turn.js` answers these cases with a question instead of a stop. `terminal_driver_questions`, a new table, holds it; an unanswered one makes the driver `blocked`. `engine.js` then only watches, and goes on when the driven agent works on what the owner sent. The keys come from the terminal socket (`ownerInput`); work alone settles only a doubt about a prompt or a reading.
   * An answer of the deciding agent that arrives after the driver was blocked is ignored.
 * **✨ API:** `activity` can be `blocked`, with the question in `message`, and each turn has a `message`. See `docs/steering/api-standards.md`.
 * **⚠️ Going back:** an earlier build refuses the records of drivers that asked. `docs/steering/structure.md` says what to do first.

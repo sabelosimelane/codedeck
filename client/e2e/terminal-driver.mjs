@@ -188,7 +188,7 @@ try {
       const message = JSON.parse(raw);
       if (message.type === 'resume') send({ type: 'replay', chunks: [], overflow: false, missedCount: 0 });
       if (message.type === 'claim_control') send({ type: 'control_state', requestId: message.requestId, controllerId: attachmentId, controlRevision: 1, cols: message.cols, rows: message.rows });
-      if (message.type === 'input') keys.push([sessionId, message.data]);
+      if (message.type === 'input') { keys.push([sessionId, message.data]); service.ownerInput(sessionId, message.data); }
     });
     send({
       type: 'session', protocol: 2, attachmentId, controllerId: null, controlRevision: 0, ...size, sessionId, existing: true,
@@ -433,8 +433,18 @@ try {
   assert.equal(questions.length, 0, 'a blocked driver asked its agent');
   step('maximized pane, failed polls and a driver that stays on, blocked');
 
-  // The owner answers in the terminal, and the driver goes on by itself.
-  Object.assign(terminals.get('demo-2'), { working: true });
+  // Its agent works by itself for a while. Nobody answered, so the question stands.
+  terminals.get('demo-2').working = true;
+  await new Promise(resolve => { setTimeout(resolve, 1_500); });
+  terminals.get('demo-2').working = false;
+  assert.equal(await driver('demo-2').textContent(), 'Needs you');
+
+  // The owner answers in the terminal, and the driver goes on.
+  await page.locator('[data-testid="terminal-pane-card"][data-session-id="demo-2"] .xterm-helper-textarea').focus();
+  await page.keyboard.type('Yes');
+  await page.keyboard.press('Enter');
+  await until('the answer to reach the terminal', () => keys.filter(([id]) => id === 'demo-2').map(([, data]) => data).join('').endsWith('Yes\r'));
+  terminals.get('demo-2').working = true;
   await until('the driver to go on', async () => await driver('demo-2').textContent() === '0/3');
   assert.equal(await sidebarMark('demo-2').getAttribute('title'), 'Driver on: 0 of 3 prompts');
   assert.notEqual(await colour(driver('demo-2')), amber);

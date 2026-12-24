@@ -139,6 +139,7 @@ describe('3.8 an investigation through the API', () => {
     expect(terminals.inputs).toEqual([]);
     expect(packets).toHaveLength(1);
 
+    app.engine.ownerInput('demo-1', 'Yes\r');
     terminals.get('demo-1').working = true;
     await clock.advance(2_000);
     expect(await read(id)).toMatchObject({ state: 'driving', activity: 'waiting_for_agent', message: null });

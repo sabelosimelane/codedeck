@@ -420,8 +420,11 @@ puts the parts together and `server/index.js` gives it the backend's own; the HT
   (`DRIVER_LIMITS.unansweredReadings`) block it.
 - A driver that needs its owner is **blocked**, not stopped: `turn.js` says what is asked (`effect: 'ask'`), `store.ask`
   writes an `ask_owner` turn with its question in `terminal_driver_questions`, and an open question is what makes the
-  driver blocked. The engine then only looks, every 2 seconds, and `store.resume` closes the question when the driven
-  agent is seen at work (`isAtWork`). A driver still ends for good at `done`, a switch-off, a lost terminal, a changed
+  driver blocked. The engine then only looks, every 2 seconds, and `store.resume` closes the question when
+  `answeredBy` says so: the driven agent is at work and the owner pressed Enter in that terminal since
+  (`ownerInput`, fed by the socket handler's `onInput`; kept in memory, so after a restart the owner must send
+  something again). An agent can start by itself, so its work alone settles only a doubt about a prompt or a reading
+  (`provenByWork`). `driver.resumed` logs which it was (`by`). A driver still ends for good at `done`, a switch-off, a lost terminal, a changed
   saved agent, or a record that could not be stored.
 - `projection.js` publishes a driven agent's pause as work, for the desktop list and, separately, the phone's
   refresh; not while its driver is blocked, so that the owner is called. The status cache, workflows and the driver itself keep the raw reading, and so does

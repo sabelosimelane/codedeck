@@ -157,48 +157,50 @@ const turns = (...prompts) => prompts.map((text, index) => ({ seq: index + 1, ac
 describe('3.4 what a decision does', () => {
   it('asks the owner, not the agent, once the prompt limit is reached', () => {
     expect(beforeDecision(driver({ promptsSent: 4, promptCap: 5 }))).toBeNull();
-    expect(beforeDecision(driver({ promptsSent: 5, promptCap: 5 }))).toEqual({ effect: 'ask', message: 'The limit of 5 prompts is used up. Switch off and drive again to go on.', reason: 'The prompt limit is reached', input: null });
+    expect(beforeDecision(driver({ promptsSent: 5, promptCap: 5 }))).toEqual({ effect: 'ask', message: 'The limit of 5 prompts is used up. Switch off and drive again to go on.', reason: 'The prompt limit is reached', input: null, provenByWork: false });
     expect(beforeDecision(driver({ promptsSent: 1, promptCap: 1 }))).toMatchObject({ effect: 'ask', message: 'The limit of 1 prompt is used up. Switch off and drive again to go on.' });
   });
 
   it.each([['prompt', prompt()], ['ask_owner', ask], ['done', done], ['a repeated prompt', prompt('Why?')]])('discards a stale %s', (_name, decision) => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision, stop: 'changed' })).toEqual({ effect: 'discard', lastSeq: 1 });
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision, stop: 'changed', ownerActed: false })).toEqual({ effect: 'discard', lastSeq: 1 });
   });
 
   it.each([['prompt', prompt()], ['ask_owner', ask], ['done', done]])('lets a lost terminal win over a %s', (_name, decision) => {
-    expect(resolveDecision({ driver: driver(), turns: [], decision, stop: 'gone' })).toEqual({ effect: 'stop', ...sessionEnded() });
+    expect(resolveDecision({ driver: driver(), turns: [], decision, stop: 'gone', ownerActed: false })).toEqual({ effect: 'stop', ...sessionEnded() });
   });
 
   it('reserves a new prompt after the last turn', () => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Where?'), decision: prompt(), stop: 'same' })).toEqual({ effect: 'reserve', lastSeq: 2, prompt: 'Which log line?', reason: 'No evidence yet' });
-    expect(resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'same' }).effect).toBe('reserve');
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Where?'), decision: prompt(), stop: 'same', ownerActed: false })).toEqual({ effect: 'reserve', lastSeq: 2, prompt: 'Which log line?', reason: 'No evidence yet' });
+    expect(resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'same', ownerActed: false }).effect).toBe('reserve');
   });
 
   it('asks the owner on a handoff and closes on the end state, with their own words', () => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision: ask, stop: 'same' })).toEqual({ effect: 'ask', message: 'Approve the deploy?', reason: 'It needs the owner', input: null });
-    expect(resolveDecision({ driver: driver(), turns: [], decision: done, stop: 'same' })).toEqual({ effect: 'stop', reason: 'end_state_reached', message: 'The cause is a stale index.', closing: { lastSeq: 0, reason: 'The test passes' } });
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision: ask, stop: 'same', ownerActed: false })).toEqual({ effect: 'ask', message: 'Approve the deploy?', reason: 'It needs the owner', input: null, provenByWork: false });
+    expect(resolveDecision({ driver: driver(), turns: [], decision: done, stop: 'same', ownerActed: false })).toEqual({ effect: 'stop', reason: 'end_state_reached', message: 'The cause is a stale index.', closing: { lastSeq: 0, reason: 'The test passes' } });
   });
 
   it.each(['Which log line?', 'which LOG line?', 'Which  log \u00a0 line?', 'Which\u3000log\u2003line?', ' Which log line? '])('asks the owner when %j repeats the last prompt', text => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same' })).toEqual({ effect: 'ask', message: 'The next prompt repeated the last one.', reason: 'No evidence yet', input: null });
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same', ownerActed: false })).toEqual({ effect: 'ask', message: 'The next prompt repeated the last one.', reason: 'No evidence yet', input: null, provenByWork: false });
   });
 
   it('folds case without a locale', () => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('LIST ITEMS'), decision: prompt('list items'), stop: 'same' }).effect).toBe('ask');
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('LIST ITEMS'), decision: prompt('list items'), stop: 'same', ownerActed: false }).effect).toBe('ask');
   });
 
   it('does not take a prompt for a repeat when the owner was asked in between', () => {
     const asked = [...turns('Which log line?'), { seq: 2, action: 'ask_owner', message: 'Approve?', reason: 'r' }];
-    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: asked, decision: prompt(), stop: 'same' })).toMatchObject({ effect: 'reserve', lastSeq: 2 });
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: asked, decision: prompt(), stop: 'same', ownerActed: true })).toMatchObject({ effect: 'reserve', lastSeq: 2 });
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: asked, decision: prompt(), stop: 'same', ownerActed: false })).toMatchObject({ effect: 'ask' });
+    expect(() => resolveDecision({ driver: driver({ lastSeq: 2 }), turns: asked, decision: prompt(), stop: 'same' })).toThrow('ownerActed');
   });
 
   it.each(['Which log line', 'Which log lines?', 'Why?'])('does not take %j for a repeat of the last prompt', text => {
-    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same' }).effect).toBe('reserve');
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same', ownerActed: false }).effect).toBe('reserve');
   });
 
   it('refuses a comparison or an action it does not know', () => {
-    expect(() => resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'maybe' })).toThrow('stop');
-    expect(() => resolveDecision({ driver: driver(), turns: [], decision: { action: 'wait' }, stop: 'same' })).toThrow('action');
+    expect(() => resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'maybe', ownerActed: false })).toThrow('stop');
+    expect(() => resolveDecision({ driver: driver(), turns: [], decision: { action: 'wait' }, stop: 'same', ownerActed: false })).toThrow('action');
   });
 });
 
@@ -364,10 +366,11 @@ describe('3.4 closing words', () => {
     expect(sessionEnded()).toEqual({ reason: 'session_ended', message: "The terminal ended, changed or left the driver's control." });
     expect(inputUnconfirmed()).toEqual({ reason: 'driver_failed', message: 'Input could not be confirmed. Inspect the terminal before continuing.' });
     expect(stateUnverified()).toEqual({ reason: 'driver_failed', message: 'The driver could not verify terminal or stored state.' });
-    const question = (message, reason, input) => ({ effect: 'ask', message, reason, input });
-    expect(confirmSent.late).toEqual(question('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));
-    expect(askAboutInput()).toEqual(question(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed'));
-    expect(askAboutReading()).toEqual(question(stateUnverified().message, 'The terminal could not be read', null));
+    const question = (message, reason, input) => ({ effect: 'ask', message, reason, input, provenByWork: false });
+    const doubt = (...parts) => ({ ...question(...parts), provenByWork: true });
+    expect(confirmSent.late).toEqual(doubt('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));
+    expect(askAboutInput()).toEqual(doubt(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed'));
+    expect(askAboutReading()).toEqual(doubt(stateUnverified().message, 'The terminal could not be read', null));
     expect(askAboutDecision('Agent Reviewer did not return a valid decision.')).toEqual(question('Agent Reviewer did not return a valid decision.', 'There is no decision to go on with', null));
     expect(askAboutChanges()).toEqual(question('The terminal changed during three consecutive decisions.', 'No decision fitted the terminal any more', null));
     for (const { message, reason } of [confirmSent.late, askAboutInput(), askAboutReading(), askAboutChanges(), beforeDecision(driver({ promptsSent: 50, promptCap: 50 }))]) expect([textError('message', message), textError('reason', reason)]).toEqual([null, null]);

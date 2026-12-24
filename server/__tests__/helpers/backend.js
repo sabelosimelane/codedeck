@@ -112,6 +112,7 @@ export function backendWorld(world) {
     async advance(ms) {
       for (let passed = 0; passed < ms; passed += 100) { vi.advanceTimersByTime(100); await settle(); }
     },
+    port: () => running.server.address().port,
     logged: name => output.filter(([event]) => event === name).map(([, fields]) => fields),
     /** The saved agent and store of the same database, as another process would read them. */
     agent() {

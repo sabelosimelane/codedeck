@@ -1,6 +1,7 @@
 import Database from 'better-sqlite3';
 import express from 'express';
 import request from 'supertest';
+import { WebSocket } from 'ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { isDriverPath } from '../routes/terminal-drivers.js';
@@ -294,6 +295,40 @@ describe('in the real server/index.js', () => {
       for (const place of ['database', 'log']) for (const text of ['Unmasked screen text', 'Invalid reply text']) expect(places[place].includes(text), `${text} in ${place}`).toBe(false);
       // Masked or not, what was decided belongs to the record alone.
       for (const text of ['Why is password', 'It said Bearer', 'Replace secret', OBJECTIVE]) expect(places.log.includes(text), `${text} in log`).toBe(false);
+    });
+
+    it('goes on after a question only when the owner sent something in that terminal', async () => {
+      const typed = [];
+      const plain = world.runtime;
+      const spawn = () => ({ pid: 1, onData() {}, onExit() {}, resize() {}, kill() {}, write: data => { typed.push(data); } });
+      world.runtime = real => ({
+        ...plain(real), spawn, spawnAsync: async () => spawn(), resizeSession() {}, getSessionIncarnation: id => deck.terminals.get(id).incarnationId,
+        captureSessionSnapshot: () => ({ data: '', lineCount: 0, windowLines: 10_000, historyGuaranteed: true, historyWarningReason: null, historyWarningMessage: null }),
+      });
+      await deck.boot();
+      deck.answers.push(askOwner());
+      const { id } = (await start()).body;
+      const activity = async () => (await deck.send('get', `${LIST}/${id}`)).body.activity;
+      await deck.advance(6_000);
+      expect(await activity()).toBe('blocked');
+      // Its agent works by itself for a while: nobody answered.
+      deck.terminals.get('demo-1').working = true;
+      await deck.advance(4_000);
+      expect(await activity()).toBe('blocked');
+
+      const socket = new WebSocket(`ws://127.0.0.1:${deck.port()}/ws/terminal?sessionId=demo-1&cols=80&rows=24&protocol=2`, { headers: { Host: 'localhost:43000', Origin: 'http://localhost:43000' } });
+      const received = [];
+      socket.on('message', data => received.push(JSON.parse(data)));
+      const seen = type => vi.waitFor(async () => { await settle(); const found = received.find(message => message.type === type); if (!found) throw new Error(`no ${type} in ${JSON.stringify(received)}`); return found; });
+      await seen('attachment_ready');
+      socket.send(JSON.stringify({ type: 'claim_control', requestId: 'one', cols: 80, rows: 24 }));
+      const { controlRevision } = await seen('control_state');
+      socket.send(JSON.stringify({ type: 'input', data: 'Yes, go ahead\r', controlRevision }));
+      await vi.waitFor(() => expect(typed).toEqual(['Yes, go ahead\r']));
+      await deck.advance(3_000);
+      expect(await activity()).toBe('waiting_for_agent');
+      expect(deck.logged('driver.resumed')).toEqual([expect.objectContaining({ driverId: id, seq: 1, by: 'owner' })]);
+      socket.terminate();
     });
 
     it('does not take a status from before the last Enter for the end of the work when the owner switches off', async () => {

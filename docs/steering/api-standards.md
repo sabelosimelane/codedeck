@@ -114,7 +114,7 @@ While the driver is blocked, both see the terminal as it is.
 **Driver.** `id`, `sessionId`, `objective`, `agentId`, `agentName`, `agentRevision`, `effort`, `promptCap`,
 `promptsSent`, `state`, `activity`, `stopReason`, `message`, `currentTerminal`, `createdAt`, `stoppedAt`.
 `activity` is `waiting_for_agent`, `deciding`, `sending` or `blocked`, and null once stopped. A `blocked` driver is
-`driving`: it asked its owner, `message` is the question, and it goes on when its agent is seen at work again.
+`driving`: it asked its owner, `message` is the question, and it goes on when its agent works on what the owner sent.
 Otherwise `message` is null while driving, and what the driver said once stopped (null for `owner`). `currentTerminal` says
 whether the terminal it was started in still exists; a session ID that was reused gives false. A turn is
 `{seq, action, prompt, message, reason, status, createdAt}`; `prompt` is null for all but a `prompt`, and `message` is

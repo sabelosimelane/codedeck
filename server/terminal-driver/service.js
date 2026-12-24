@@ -56,6 +56,8 @@ export function createTerminalDriverService({ db, http, logger, runtime, client,
     }),
     /** What a terminal is published as, for the desktop list and the phone (projection.js). */
     projectStatus: createDriverProjection({ driving: engine.driving }).reading,
+    /** Told of all keys that arrive for a terminal through CodeDeck: `(sessionId, data)`. */
+    ownerInput: engine.ownerInput,
     /** For the terminal deleter (closing.js). */
     deletion: fence.hooks(engine),
     /** This process's counters. They are not served anywhere. */

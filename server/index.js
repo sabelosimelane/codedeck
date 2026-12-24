@@ -1352,7 +1352,7 @@ sessionPruneTimer.unref?.();
 const terminalWsOptions = {
   resolveHostRuntime,
   getReachability: hostReachability.getReachability,
-  onInput: (sessionId, data) => { sessionAttention.touch(sessionId); namingService.input(sessionId, data); },
+  onInput: (sessionId, data) => { terminalDrivers.ownerInput(sessionId, data); sessionAttention.touch(sessionId); namingService.input(sessionId, data); },
   onDesktopActivity: () => { lastDesktopActivityAt = Date.now(); },
   getSessionIncarnation: (id, { create } = {}) => create ? mobileStore.ensureIncarnation(id) : mobileStore.currentIncarnation(id),
   onSessionEnded: sessionId => { mobileStore.retireSession(sessionId); terminalSessionWorktreeStore.clear(sessionId); },
