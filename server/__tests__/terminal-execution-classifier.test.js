@@ -500,4 +500,107 @@ describe('terminal execution classifier', () => {
       executionConfidence: 'high',
     });
   });
+
+  // Claude Code 2.1.355, which tmux reports as `claude`. The prompt is back, yet work the agent
+  // started is still running: the count after the mode, and the line that ends the turn, say so.
+  describe('Claude Code at its prompt with work still in the background', () => {
+    const rule = '────────────────────────────────────────────────────────────────────────';
+    const claudeScreen = ({ transcript, footer }) => [
+      ...transcript,
+      '',
+      rule,
+      '❯ ',
+      rule,
+      '  dev ~/work/demo Opus 5.6 | ctx: 12% used',
+      `  ${footer}`,
+      '',
+      '  ● main',
+      '  ○ helper  Reading the parser module                                   4m 10s · ↓ 12.5k tokens',
+    ].join('\n');
+    const classify = (screen, quietSeconds = 45) => classifyTerminalExecution({
+      paneCurrentCommand: 'claude', paneDead: '0', subagentPanes: [], quietSeconds, snapshotText: claudeScreen(screen),
+    });
+
+    it('keeps running while it waits for a background agent, however long the pane has been quiet', () => {
+      expect(classify({
+        transcript: ['⏺ The check is still running.', '', '✻ Waiting for 1 background agent to finish'],
+        footer: '⏵⏵ bypass permissions on · 3 background tasks · ← 2 agents · ↓ to manage',
+      }, 600)).toMatchObject({
+        executionStatus: TERMINAL_EXECUTION_RUNNING,
+        executionReason: 'agent_delegated',
+        agentCli: 'claude',
+        backgroundAgents: 1,
+        backgroundShells: 3,
+        needsInput: false,
+      });
+    });
+
+    it('reads the waiting line whatever glyph it opens with', () => {
+      expect(classify({
+        transcript: ['※ Waiting for 1 background agent to finish'],
+        footer: '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents',
+      })).toMatchObject({ executionStatus: TERMINAL_EXECUTION_RUNNING, executionReason: 'agent_delegated', backgroundAgents: 1 });
+    });
+
+    it('counts every agent the waiting line names', () => {
+      expect(classify({
+        transcript: ['✻ Waiting for 2 background agents to finish'],
+        footer: '⏵⏵ bypass permissions on · 2 background tasks · ← 3 agents · ↓ to manage',
+      })).toMatchObject({ executionStatus: TERMINAL_EXECUTION_RUNNING, executionReason: 'agent_delegated', backgroundAgents: 2 });
+    });
+
+    it('keeps running on the waiting line alone when a narrow pane cuts the footer short', () => {
+      expect(classify({
+        transcript: ['✻ Waiting for 1 background agent to finish'],
+        footer: '⏵⏵ bypass permissions on (shift+tab to cy…',
+      })).toMatchObject({
+        executionStatus: TERMINAL_EXECUTION_RUNNING,
+        executionReason: 'agent_delegated',
+        backgroundAgents: 1,
+        backgroundShells: 0,
+      });
+    });
+
+    it('keeps running on the footer count of background tasks alone', () => {
+      expect(classify({
+        transcript: ['✻ Baked for 24s · done 22:05'],
+        footer: '⏵⏵ bypass permissions on · 3 background tasks · ← 2 agents · ↓ to manage',
+      })).toMatchObject({
+        executionStatus: TERMINAL_EXECUTION_RUNNING,
+        executionReason: 'agent_background_shells',
+        backgroundAgents: 0,
+        backgroundShells: 3,
+      });
+      expect(classify({
+        transcript: ['✻ Baked for 24s · done 22:05'],
+        footer: '⏵⏵ bypass permissions on · 1 background task · ↓ to manage',
+      })).toMatchObject({ executionReason: 'agent_background_shells', backgroundShells: 1 });
+    });
+
+    it('is idle once a later turn has ended below an old waiting line', () => {
+      expect(classify({
+        transcript: ['✻ Waiting for 1 background agent to finish', '', '⏺ The check passed.', '', '✻ Baked for 24s · done 22:05'],
+        footer: '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents',
+      })).toMatchObject({
+        executionStatus: TERMINAL_EXECUTION_IDLE,
+        executionReason: 'agent_prompt_idle',
+        backgroundAgents: 0,
+        backgroundShells: 0,
+      });
+    });
+
+    it('is idle when the footer only offers the agent list', () => {
+      expect(classify({
+        transcript: ['∷ Compacted while idle, before the prompt cache expired'],
+        footer: '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents',
+      })).toMatchObject({ executionStatus: TERMINAL_EXECUTION_IDLE, executionReason: 'agent_prompt_idle' });
+    });
+
+    it('does not take a reply that quotes the waiting line for the line itself', () => {
+      expect(classify({
+        transcript: ['⏺ It printed "Waiting for 1 background agent to finish" and stopped.'],
+        footer: '⏵⏵ bypass permissions on (shift+tab to cycle) · ← 2 agents',
+      })).toMatchObject({ executionStatus: TERMINAL_EXECUTION_IDLE, executionReason: 'agent_prompt_idle' });
+    });
+  });
 });
