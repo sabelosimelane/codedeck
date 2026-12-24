@@ -358,6 +358,10 @@ describe('pipelinesApi', () => {
 
       await updatePipelineSettings({ setupAgentId: AGENT_ID, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
       expect(lastCall()).toEqual({ url: '/api/pipelines/settings', method: 'PUT', body: { setupAgentId: AGENT_ID, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
+
+      // The plugin list is sent only when the caller changes it: left out, the backend keeps the saved one.
+      await updatePipelineSettings({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2, agentPluginsOff: ['notes@example-market'] });
+      expect(lastCall().body).toEqual({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2, agentPluginsOff: ['notes@example-market'] });
     });
 
     it('carries the status, message and field errors of a refused mutation', async () => {

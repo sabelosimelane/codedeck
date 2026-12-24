@@ -211,6 +211,7 @@ try {
           setupAgentId: null,
           setupEffort: null,
           defaultBaseBranch: null,
+          agentPluginsOff: [],
           timeouts: {
             agentReadySeconds: 120,
             resetSettleSeconds: 15,

@@ -382,7 +382,7 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
                   {(index > 0 || loops) && <option value="loop_back">Loop back to an earlier node until the agent reports COMPLETE</option>}
                 </SelectField>
                 {node.mode === 'until_complete' && (
-                  <TextField type="number" min="1" max="100" step="1" inputMode="numeric" label={`Node ${number} maximum passes`} caption="Maximum passes, then pause for me" value={node.max} onChange={setNodeField(index, 'max')} error={errors[`${prefix}.repeat.max`]} placeholder="1–100" />
+                  <TextField type="number" min="1" max="100" step="1" inputMode="numeric" label={`Node ${number} maximum passes`} caption="Passes before pausing for me; a todo with phases gets two per open phase" value={node.max} onChange={setNodeField(index, 'max')} error={errors[`${prefix}.repeat.max`]} placeholder="1–100" />
                 )}
               </div>
               {loops && (

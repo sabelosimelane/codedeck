@@ -4,7 +4,7 @@ import { buildStepGuidance } from '../pipelines/step-guidance.js';
 const agent = { id: 'c410a1b2-3456-4789-8abc-def012345678', name: 'codex', launchCommand: 'codex', resetCommand: '/clear' };
 const step = (name, repeat = { mode: 'once' }, kind = 'node') => ({ kind, name, prompt: `do ${name}`, repeat, agent });
 const definition = (agentsDecide, ...steps) => ({
-  workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide, notesDir: null, steps,
+  workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide, progressFile: null, notesDir: null, steps,
 });
 const loop = toStepIndex => ({ mode: 'loop_back', toStepIndex, max: 20 });
 
@@ -25,6 +25,32 @@ const SETUP_RECORD = `Write the test environment record your instructions ask fo
 const BOUNDARY = "Work only inside this run's worktree, /tmp/worktrees/run, which is your current directory. Do not create, change or delete files outside it. You may read files outside it that your instructions, your skills or the project's documents refer to. If the files of the task itself are not in the worktree, do not look for them in other repositories: use NEEDS_INPUT and say what is missing.";
 
 describe('buildStepGuidance', () => {
+  // Every pass of a step that builds phase after phase starts in a cleared session.
+  const fileMap = file => `Each pass of this step starts in a fresh session that has to read earlier work again. Keep one file map in the session notes of ${file}: each file later passes build on, with the exports or commands they need and a line on what it does. Correct that map each pass instead of adding another. Start from it: read the files it names and the parts you change, and read further only where it does not answer.`;
+  const phased = (...steps) => ({ ...definition(false, ...steps), progressFile: 'docs/todos/feature.md', notesDir: '.codedeck/runs/abcdef12' });
+
+  it('asks a step built over several fresh passes to keep a file map for the next pass', () => {
+    const def = phased(step('Develop', { mode: 'until_complete', max: 8 }), step('Verify', loop(0)));
+    const guidance = buildStepGuidance(def, 0, OPTIONS);
+    expect(guidance).toContain(`${RECIPE} ${fileMap('docs/todos/feature.md')}`);
+    expect(buildStepGuidance(def, 1, OPTIONS)).not.toContain('file map');
+  });
+
+  it.each([
+    ['runs once', phased(step('Develop')), {}],
+    ['is limited to one pass', phased(step('Develop', { mode: 'until_complete', max: 1 })), {}],
+    ['has no progress file', { ...phased(step('Develop', { mode: 'until_complete', max: 8 })), progressFile: null }, {}],
+    ['prepares the worktree', phased(step('Setup', { mode: 'until_complete', max: 3 }, 'setup')), {}],
+    ['is measured in an eval', phased(step('Develop', { mode: 'until_complete', max: 8 })), { purpose: 'eval' }],
+  ])('asks for no file map from a step that %s', (_, def, options) => {
+    expect(buildStepGuidance(def, 0, { ...OPTIONS, ...options })).not.toContain('file map');
+  });
+
+  it.each([undefined, '', '  ', 7, 'docs/todos/a\nb.md'])('refuses a definition whose progress file is %j', (progressFile) => {
+    const def = { ...phased(step('Develop', { mode: 'until_complete', max: 8 })), progressFile };
+    expect(() => buildStepGuidance(def, 0, OPTIONS)).toThrow(/definition\.progressFile must be null or a path on one line/);
+  });
+
   it.each([step('Specify'), step('Plan'), { ...step('Draft'), prompt: '/feature-spec {input}' },
     { ...step('Draft'), prompt: '$feature-spec {input}' }])('settles local verification when authoring $name', node => {
     const def = definition(false, node);

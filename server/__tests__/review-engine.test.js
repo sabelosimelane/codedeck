@@ -64,6 +64,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
       passIdentifiers:['abc'],issuedIdentifiers:['abc'],request:started.request}),
   }));
   const engine = createRunEngine({
+    readAgentPluginsOff: () => [],
     resolveHostTools,
     runStore,
     createWorktree: vi.fn(async () => ({ baseCommit: 'a'.repeat(40) })),
@@ -91,6 +92,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
       }
     }),
     terminalAvailable: () => true,
+    listWorktreeTerminals: () => [],
     setTerminalMuted: () => true,
     restartAgentTerminal: vi.fn(async () => {}),
     typeIntoTerminal: vi.fn(async () => {}),

@@ -51,7 +51,7 @@ function mockApi({ preflight = eligible(), worktrees = [HOME, worktree()], candi
   global.fetch = vi.fn(async (url) => {
     const target = String(url);
     const json = body => ({ ok: true, status: 200, json: async () => body });
-    if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch, timeouts: TIMEOUTS, revision: 1 });
+    if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch, timeouts: TIMEOUTS, agentPluginsOff: [], revision: 1 });
     if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? teams : agentList, page: { hasNextPage: false } }) };
     if (target.includes('/workflows')) return json({ data: workflowList, page: { hasNextPage: false } });
     if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
@@ -614,7 +614,7 @@ describe('RunWorkflowDialog', () => {
   it('shows the API message when worktrees cannot be listed', async () => {
     global.fetch = vi.fn(async (url) => {
       const target = String(url);
-      if (target.endsWith('/pipelines/settings')) return { ok: true, json: async () => ({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) };
+      if (target.endsWith('/pipelines/settings')) return { ok: true, json: async () => ({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, agentPluginsOff: [], revision: 1 }) };
       if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? [team] : agents, page: { hasNextPage: false } }) };
       if (target.includes('/workflows')) return { ok: true, json: async () => ({ data: workflows, page: { hasNextPage: false } }) };
       if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
@@ -808,7 +808,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
         const answer = typeof plans === 'function' ? plans(body) : plans[body.input] ?? NOTHING;
         return answer instanceof Error ? { ok: false, status: 409, json: async () => ({ message: answer.message }) } : json(answer);
       }
-      if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 });
+      if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, agentPluginsOff: [], revision: 1 });
       if (target.includes('/agents') || target.includes('/teams')) return { ok: true, json: async () => ({ data: target.includes('/teams') ? [team] : agents, page: { hasNextPage: false } }) };
       if (target.includes('/workflows')) return json({ data: TEMPLATED, page: { hasNextPage: false } });
       if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});

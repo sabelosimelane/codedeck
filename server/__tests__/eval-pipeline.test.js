@@ -70,6 +70,7 @@ function setup({ signal = 'CONTINUE', dialog = false, error = null, tookPrompt =
     steps: withSetup ? [{ ...node, role: '', name: 'Setup', kind: 'setup', askOwner: false, agent: { ...agent, id: randomUUID() } }, node] : [node],
   };
   const engine = createRunEngine({
+    readAgentPluginsOff: () => [],
     runStore, now, createWorktree, startSession, listRunPlaces, listDirtyPaths,
     attachBackground: async () => ({ write() {}, release() {} }),
     classifyReadiness: () => dialog ? 'needs_input' : 'ready',
@@ -81,7 +82,7 @@ function setup({ signal = 'CONTINUE', dialog = false, error = null, tookPrompt =
     noteStore: { add: vi.fn(), lastContent: () => '', hasPass: () => false, latestByStep: () => new Map() },
     reviewStore: { add: vi.fn(), listSentBack: () => [] },
     phaseRoundStore: { append: vi.fn(), listByRun: () => [] },
-    createWorkflow, terminalAvailable: async () => true, setTerminalMuted() {},
+    createWorkflow, terminalAvailable: async () => true, setTerminalMuted() {}, listWorktreeTerminals: () => [],
     restartAgentTerminal: async () => {}, typeIntoTerminal: async () => {}, inspectTerminal: async () => ({}),
     terminalInFolder: async () => false, readinessPollMs: 1, launchEnterDelayMs: 1, dialogPollMs: 1,
     readTimeouts: () => ({ agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 }),

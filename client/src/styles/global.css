@@ -241,62 +241,126 @@ input:focus {
   position: relative;
 }
 
-/* ─── Terminal activity dot pulse ───────────────────────────── */
-@keyframes terminalPulse {
-  0%, 100% { opacity: 0.4; box-shadow: 0 0 0 0 var(--accent); }
-  50% { opacity: 1; box-shadow: 0 0 6px 2px var(--accent); }
+/* ─── Terminal activity indicators ──────────────────────────── */
+/* Working and finished move differently, not only in colour: an arc orbits a
+   working dot, a finished one pops once and then pings. */
+span.terminal-dot-busy,
+span.terminal-dot-finished {
+  position: relative;
 }
 
-.terminal-dot-busy {
+span.terminal-dot-busy {
+  /* The colour and glow are inline styles, so these have to win over them. */
+  background-clip: content-box !important;
+  box-shadow: none !important;
+  padding: 1.5px;
+}
+
+span.terminal-dot-busy::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border: 1.5px solid transparent;
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+span.terminal-dot-finished {
+  animation: terminalPop 0.45s ease-out;
+}
+
+span.terminal-dot-finished::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--warning);
+  border-radius: 50%;
+  animation: terminalPing 2.2s ease-out infinite;
+}
+
+/* The assistant's robot icon carries the busy class too; an SVG has no
+   pseudo-element to orbit, so it keeps a pulse. */
+svg.terminal-dot-busy {
   animation: terminalPulse 1.5s ease-in-out infinite;
 }
 
-/* "Just finished" — slow amber blink to call for attention until acknowledged */
-@keyframes terminalFinishedBlink {
-  0%, 40%, 100% { opacity: 1; box-shadow: 0 0 6px 2px var(--warning); }
-  60%, 90% { opacity: 0.2; box-shadow: 0 0 0 0 var(--warning); }
+@keyframes terminalPulse {
+  0%, 100% { opacity: 0.4; }
+  50% { opacity: 1; }
 }
 
-.terminal-dot-finished {
-  animation: terminalFinishedBlink 2s ease-in-out infinite;
+@keyframes terminalPop {
+  0% { transform: scale(0.2); }
+  60% { transform: scale(1.5); }
+  100% { transform: scale(1); }
+}
+
+@keyframes terminalPing {
+  0% { transform: scale(1); opacity: 1; }
+  55%, 100% { transform: scale(2.6); opacity: 0; }
 }
 
 .terminal-tab {
   position: relative;
 }
 
-.terminal-tab-busy::after {
-  content: '';
-  position: absolute;
-  left: 10px;
-  right: 10px;
-  bottom: -6px;
-  height: 2px;
-  border-radius: 999px;
-  background: linear-gradient(90deg, rgba(95, 224, 186, 0), rgba(95, 224, 186, 0.9), rgba(95, 224, 186, 0));
-  opacity: 0.75;
-}
-
+.terminal-tab-busy::after,
 .terminal-tab-finished::after {
   content: '';
   position: absolute;
   left: 10px;
-  right: 10px;
-  bottom: -6px;
+  bottom: -1px;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(251, 191, 36, 0), rgba(251, 191, 36, 0.9), rgba(251, 191, 36, 0));
+}
+
+/* A segment 40% of the line wide travels the other 60%, so it never leaves the tab. */
+.terminal-tab-busy::after {
+  width: calc((100% - 20px) * 0.4);
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: terminalSweep 1.4s linear infinite;
+}
+
+.terminal-tab-finished::after {
+  right: 10px;
+  background: linear-gradient(90deg, transparent, var(--warning), transparent);
   opacity: 0.75;
+  animation: terminalLineGrow 0.5s ease-out;
+}
+
+@keyframes terminalSweep {
+  0% { transform: translateX(0); opacity: 0; }
+  20% { transform: translateX(30%); opacity: 1; }
+  80% { transform: translateX(120%); opacity: 1; }
+  100% { transform: translateX(150%); opacity: 0; }
+}
+
+@keyframes terminalLineGrow {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .terminal-dot-busy,
-  .terminal-dot-finished {
+  /* Still pictures that keep the two states apart: a broken ring, and a halo. */
+  svg.terminal-dot-busy,
+  span.terminal-dot-busy::after,
+  span.terminal-dot-finished,
+  .terminal-tab-finished::after {
     animation: none;
-    opacity: 1;
+  }
+
+  span.terminal-dot-finished::after {
+    animation: none;
+    transform: scale(1.7);
+    opacity: 0.5;
   }
 
   .terminal-tab-busy::after {
+    animation: none;
+    width: auto;
+    right: 10px;
     opacity: 0.45;
   }
 

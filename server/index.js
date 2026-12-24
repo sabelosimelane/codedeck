@@ -70,6 +70,8 @@ import { classify as classifyAgentReadiness } from './pipelines/agent-readiness.
 import { createPipelinesRouter } from './routes/pipelines.js';
 import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
 import { createAgentReliability } from './pipelines/agent-reliability.js';
+import { createAgentPluginsRouter } from './routes/agent-plugins.js';
+import { createClaudePlugins } from './pipelines/claude-plugins.js';
 import {
   createHostTerminalRuntime,
   createTerminalRuntime,
@@ -945,6 +947,12 @@ const pipelineRunEngine = createRunEngine({
     taskNaming.noteWritten(note).catch(error => console.warn(`[task-naming] run=${note.runId} error=${error?.message || error}`));
   },
   setTerminalMuted: (sessionId, muted) => setObservedTerminalMuted(sessionAttention, sessionId, muted),
+  // A task's terminals are shown together, so a run in one of its worktrees takes over those of all of them.
+  listWorktreeTerminals: run => {
+    const task = run.taskId === null ? null : taskStore.get(run.taskId);
+    const paths = new Set([run.worktreePath, ...(task?.worktrees ?? []).map(worktree => worktree.worktreePath)]);
+    return terminalSessionWorktreeStore.all().filter(record => record.project === run.project && paths.has(record.worktreePath));
+  },
   restartAgentTerminal: (sessionId, cwd) => runtimeForSession(sessionId).respawnMainPaneAsync(sessionId, cwd),
   typeIntoTerminal: (sessionId, text) => runtimeForSession(sessionId).typeLineAsync(sessionId, text),
   terminalInFolder: pipelineTerminalInFolder,
@@ -1034,6 +1042,7 @@ const pipelineRunEngine = createRunEngine({
   ),
   readRoundLimits: () => pipelineSettingsStore.get().roundLimits,
   readTimeouts: () => pipelineSettingsStore.get().timeouts,
+  readAgentPluginsOff: () => pipelineSettingsStore.get().agentPluginsOff,
   createWorkflow: ({ write, notify }) => {
     const { resetSettleSeconds, finalSignalIdleSeconds } = pipelineSettingsStore.get().timeouts;
     return createTerminalWorkflow({ write, notify, resetTimeoutMs: resetSettleSeconds * 1000, handoffIdleMs: finalSignalIdleSeconds * 1000 });
@@ -1217,6 +1226,11 @@ const pipelinesRouter = createPipelinesRouter({
 // Created after the pipelines router has created the audit and attempt tables it reads, and
 // mounted in front of it: the pipelines router answers 404 for any path of its own it does not know.
 app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
+// The Claude Code plugins installed on this machine, for the list of plugins switched off for run agents.
+app.use(createAgentPluginsRouter({ service: createClaudePlugins({
+  installedPath: path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'),
+  settingsPath: path.join(os.homedir(), '.claude', 'settings.json'),
+}) }));
 app.use(pipelinesRouter);
 
 const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, phaseRoundStore: pipelinePhaseRoundStore, progressReader: pipelineProgressReader, resolveHostTools });

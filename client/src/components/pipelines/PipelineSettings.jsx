@@ -6,6 +6,7 @@ import { BRANCH_NAME_RULE, isBranchName, RUN_TIMEOUT_LIMITS, DEFAULT_RUN_TIMEOUT
 import { listTeams, updatePipelineSettings } from '../../utils/pipelinesApi';
 import { loadDefinitions, parseTeam, parseSettings } from '../../utils/pipelineRecords';
 import { useToast } from '../ToastContext';
+import AgentPluginsOff from './AgentPluginsOff';
 import EvalCases from './EvalCases';
 import RoleList from './RoleList';
 import TeamList from './TeamList';
@@ -330,6 +331,8 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
                 </div>
               </div>
             </section>}
+            <AgentPluginsOff settings={definitions.settings} onRefused={load} active={active}
+              onSaved={settings => setDefinitions(current => ({ ...current, settings }))} />
             <section className="pipeline-section">
               <button type="button" className="pipeline-advanced-toggle" aria-expanded={advancedOpen}
                 aria-controls="pipeline-timeout-settings" onClick={() => setAdvancedOpen(open => !open)}>

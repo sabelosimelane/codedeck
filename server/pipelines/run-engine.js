@@ -1,5 +1,5 @@
 import { stalledVerification } from './verification-progress.js';
-import { resolveRoundLimits } from '../../shared/round-limits.mjs';
+import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
 import { repairCases, repairCasesDispatch, repairCasesInstruction } from './repair-cases.js';
@@ -25,7 +25,7 @@ import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
 import { buildStepGuidance } from './step-guidance.js';
-import { planRunTerminalMuting } from './run-terminal-muting.js';
+import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
@@ -36,6 +36,7 @@ import { isKnownSuiteFailure, prepareTest } from './test-protocol.js';
 import { inspectTestProofs } from './test-proof.js';
 import { createReviewProtocol, createLocalManifest, createLocalReviewCandidate } from './review-protocol.js';
 import { readRunPlanBreakdown } from './run-progress.js';
+import { leanLaunchCommand } from './lean-launch.js';
 
 // A run keeps the definition it started with, so a run begun before Bug fix was phased still verifies.
 const verificationPrompts = new Set([
@@ -48,12 +49,12 @@ const DEFAULT_ENTER_DELAY_MS = 100;
 const DEFAULT_DIALOG_POLL_MS = 2000;
 const AIDER_WORKFLOW_SCRIPT = fileURLToPath(new URL('../../scripts/aider-workflow.py', import.meta.url));
 
-function workflowLaunchCommand(agent, host) {
+function workflowLaunchCommand(agent, host, agentPluginsOff) {
   const command = agent.launchCommand;
   // Aider's yes-always option declines shell commands that require explicit approval.
   // In a local workflow only, opting in to that option also enables the autonomous adapter.
   if (host !== 'local' || !/^(?:command[ \t]+)?aider(?=[ \t])/u.test(command)
-      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return command;
+      || !/(?:^|[ \t])--yes-always(?:[ \t]|$)/u.test(command)) return leanLaunchCommand(command, agentPluginsOff);
   return command.replace(/^(?:command[ \t]+)?aider/u, `command python3 ${shellQuote(AIDER_WORKFLOW_SCRIPT)}`);
 }
 
@@ -211,6 +212,7 @@ export function createRunEngine({
   answerStore,
   terminalAvailable,
   setTerminalMuted,
+  listWorktreeTerminals,
   // Starts the terminal of an agent that takes no input again with a fresh shell, ending the agent.
   restartAgentTerminal,
   // Types a line into a terminal's pane directly, not through an attachment, and presses Enter.
@@ -237,6 +239,8 @@ export function createRunEngine({
   now = () => new Date().toISOString(),
   setTimeout: setTimeoutFn = setTimeout,
   readTimeouts,
+  // The plugins the owner switched off for the agents a run starts, read at each launch.
+  readAgentPluginsOff,
   readRoundLimits,
   readinessPollMs = DEFAULT_POLL_MS,
   readinessTimeoutMs,
@@ -370,11 +374,13 @@ export function createRunEngine({
   if (typeof answerStore?.add !== 'function' || typeof answerStore?.list !== 'function') throw new Error('createRunEngine: answerStore is required');
   if (typeof terminalAvailable !== 'function') throw new Error('createRunEngine: terminalAvailable is required');
   if (typeof setTerminalMuted !== 'function') throw new Error('createRunEngine: setTerminalMuted is required');
+  if (typeof listWorktreeTerminals !== 'function') throw new Error('createRunEngine: listWorktreeTerminals must be a function');
   if (typeof restartAgentTerminal !== 'function') throw new Error('createRunEngine: restartAgentTerminal must be a function');
   if (typeof typeIntoTerminal !== 'function') throw new Error('createRunEngine: typeIntoTerminal must be a function');
   if (typeof inspectTerminal !== 'function') throw new Error('createRunEngine: inspectTerminal must be a function');
   if (typeof terminalInFolder !== 'function') throw new Error('createRunEngine: terminalInFolder must be a function');
   if (typeof readTimeouts !== 'function') throw new TypeError('createRunEngine: readTimeouts must be a function');
+  if (typeof readAgentPluginsOff !== 'function') throw new TypeError('createRunEngine: readAgentPluginsOff must be a function');
   if (!Number.isInteger(readinessPollMs) || readinessPollMs <= 0) throw new Error(`createRunEngine: readinessPollMs must be a positive integer, got ${readinessPollMs}`);
   if (readinessTimeoutMs !== undefined && (!Number.isInteger(readinessTimeoutMs) || readinessTimeoutMs <= 0)) throw new Error(`createRunEngine: readinessTimeoutMs must be a positive integer, got ${readinessTimeoutMs}`);
   if (promptPickupMs !== undefined && (!Number.isInteger(promptPickupMs) || promptPickupMs <= 0)) throw new Error(`createRunEngine: promptPickupMs must be a positive integer, got ${promptPickupMs}`);
@@ -399,23 +405,44 @@ export function createRunEngine({
   const progressWarnings = new Set();
   const mutingWarnings = new Set();
 
-  function syncTerminalMuting(runId, stored) {
-    for (const [sessionId, muted] of planRunTerminalMuting(stored)) {
+  function warnMutingOnce(runId, sessionId, error) {
+    const key = JSON.stringify([runId, sessionId]);
+    if (mutingWarnings.has(key)) return;
+    mutingWarnings.add(key);
+    console.warn(`[pipeline-terminal-muting] run=${runId} session=${sessionId} error=${error?.message || error}`);
+  }
+
+  function applyTerminalMuting(runId, plan) {
+    for (const [sessionId, muted] of plan) {
       try {
         setTerminalMuted(sessionId, muted);
       } catch (error) {
-        const key = JSON.stringify([runId, sessionId]);
-        if (!mutingWarnings.has(key)) {
-          mutingWarnings.add(key);
-          console.warn(`[pipeline-terminal-muting] run=${runId} session=${sessionId} error=${error?.message || error}`);
-        }
+        warnMutingOnce(runId, sessionId, error);
       }
+    }
+  }
+
+  function syncTerminalMuting(runId, stored) {
+    applyTerminalMuting(runId, planRunTerminalMuting(stored));
+  }
+
+  /**
+   * Terminals that were open in the worktree before the run. Called when the run starts and when it
+   * takes or lets go of the worktree, not on every transition, so the owner can show one again meanwhile.
+   */
+  function syncEarlierTerminalMuting(run) {
+    try {
+      applyTerminalMuting(run.id, planEarlierTerminalMuting({ run, runs: runStore.list(), terminals: listWorktreeTerminals(run) }));
+    } catch (error) {
+      // The display of other terminals must not stop the run.
+      warnMutingOnce(run.id, 'earlier', error);
     }
   }
 
   function updateRun(runId, patch, audit) {
     const stored = runStore.update(runId, patch, audit ? {audit} : undefined);
     syncTerminalMuting(runId, stored);
+    if (patch.worktreeState !== undefined) syncEarlierTerminalMuting(stored);
     if (stored.purpose === 'eval') evalObservers.get(runId)?.(stored, audit);
     return stored;
   }
@@ -720,6 +747,34 @@ export function createRunEngine({
       }
       return { progress: null, readFailed: true };
     }
+  }
+
+  /**
+   * The check a pass-capped step runs before each further pass over a phased todo. A pass that ticks
+   * no task is counted, and once as many follow one another as a loop may run without progress, the
+   * step stops for the owner: the pass limit covers the work the todo needs, so it is this count,
+   * not the limit, that ends a step going nowhere. `tasksDone` is the count when the step was
+   * prompted, or null when the check is taken up again after a restart and its first read sets it.
+   */
+  function passStallCheck(runId, stepIndex, attempt, stepName, tasksDone) {
+    let last = tasksDone;
+    let idle = 0;
+    return async () => {
+      const progress = await readProgress(runStore.get(runId));
+      if (!Number.isSafeInteger(progress?.tasksDone) || !Number.isSafeInteger(progress.tasksTotal)) {
+        last = null;
+        idle = 0;
+        return;
+      }
+      idle = last === null || progress.tasksDone > last ? 0 : idle + 1;
+      last = progress.tasksDone;
+      const allowed = readRoundLimits ? readRoundLimits().noProgressRounds : NO_PROGRESS_ROUNDS;
+      if (!Number.isInteger(allowed) || allowed < 1) throw new TypeError('pipeline run: settings roundLimits.noProgressRounds must be a whole number of at least 1');
+      if (idle < allowed) return;
+      const reason = `${stepName} ticked no task in ${idle} passes in a row: ${progress.tasksDone} of ${progress.tasksTotal} tasks are ticked.`;
+      getHandle(runId).passStall = { stepIndex, attempt, reason };
+      throw new Error(reason);
+    };
   }
 
   function persistTransition(runId, event) {
@@ -1544,6 +1599,16 @@ export function createRunEngine({
       blocked = {route:'test',testIndex:retry.stepIndex,reasons:[retry.pin],progressRetry:true};
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
+    // The check before a pass ended the workflow because passes stopped ticking tasks: the work
+    // is not broken, so the run stops for the owner to look and Resume instead of failing.
+    const stall = owner.passStall;
+    if (snapshot.status === 'error' && stall && stall.reason === snapshot.error && !owner.stopRequested
+        && current.status === 'running' && current.currentStepIndex === stall.stepIndex
+        && current.steps[stall.stepIndex].attempt === stall.attempt) {
+      owner.passStall = null;
+      persistTransition(runId, { type: 'stop', reason: 'no_progress', repairKey: stall.reason, at: now() });
+      return { terminal: true };
+    }
     if (snapshot.status === 'error') {
       failRun(runId, snapshot.error || 'Workflow error');
       return { terminal: true };
@@ -1915,7 +1980,7 @@ export function createRunEngine({
 
       if (handle.stopped) return;
 
-      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local');
+      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', readAgentPluginsOff());
       const launchAgent = async () => {
         attachment.write(launchCommand);
         await delay(launchEnterDelayMs, setTimeoutFn);
@@ -2036,6 +2101,20 @@ export function createRunEngine({
         command += `\nFor Gradle verification run node ${verifier} ${stepIndex} ${attempt} <task names> from the build root. Preserve native task history. CodeDeck collects the build exit code and Gradle's task reuse decisions.`;
       }
       const completedPass = step.iteration;
+      // One pass builds one phase, so a todo with more open phases than the saved limit covers
+      // would pause the step with work it was always going to need: the limit follows the todo.
+      let stallCheck = null;
+      if (defStep.kind === 'node' && defStep.repeat?.mode === 'until_complete') {
+        const progress = await readProgress(current);
+        if (handle.stopped) return;
+        if (progress?.phases) stallCheck = passStallCheck(runId, stepIndex, attempt, defStep.name, progress.tasksDone);
+        const openPhases = (progress?.phases ?? []).filter(phase => phase.tasksDone < phase.tasksTotal).length;
+        const max = passLimitFor({ max: defStep.repeat.max, granted: step.extraRounds ?? 0, passesRun: completedPass, openPhases });
+        if (max > defStep.repeat.max) {
+          const detail = `${openPhases} phases of the todo are open: ${max} passes allowed instead of ${defStep.repeat.max}`;
+          current = persistTransition(runId, { type: 'pass_limit', max, reason: detail, at: now() });
+        }
+      }
       await rememberNoteBeforePrompt(runId, current, stepIndex, attempt, completedPass + 1);
       // With notes, the new terminal reads the brief and review files. Without notes,
       // carry the most recent relevant owner messages directly in the dispatched prompt.
@@ -2053,7 +2132,7 @@ export function createRunEngine({
       }
       // A granted pass runs past the configured maximum: the workflow gets the same extension.
       // A loop's extra rounds are counted by the run, and each of its passes stays one.
-      const maxIterations = maxIterationsFor(defStep.repeat)
+      const maxIterations = maxIterationsFor(current.definition.steps[stepIndex].repeat)
         + (defStep.repeat?.mode === 'until_complete' ? (current.steps[stepIndex].extraRounds ?? 0) : 0);
       const requestId = `run-${runId}-${stepIndex}-${attempt}`;
       const guidance = buildStepGuidance(current.definition, stepIndex, {
@@ -2156,13 +2235,19 @@ export function createRunEngine({
       }, {
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
         ...(handoff && { confirmSignal: handoff.submit }),
-        ...(run.attachments.length > 0 && {
-          // A repeat pass drives the agent again: its copies are checked first.
-          beforePass: () => verifyAttachments({
-            worktreePath: run.worktreePath,
-            attachments: run.attachments,
-            notesDir: run.definition.notesDir,
-          }),
+        ...((run.attachments.length > 0 || stallCheck) && {
+          // A repeat pass drives the agent again: its copies are checked first, then whether
+          // the passes so far still tick tasks.
+          beforePass: async () => {
+            if (run.attachments.length > 0) {
+              await verifyAttachments({
+                worktreePath: run.worktreePath,
+                attachments: run.attachments,
+                notesDir: run.definition.notesDir,
+              });
+            }
+            if (stallCheck) await stallCheck();
+          },
         }),
       });
       persistWorkflowState(runId, workflow);
@@ -2365,6 +2450,8 @@ export function createRunEngine({
       const handle = getHandle(runId);
       handle.stopped = false;
       handle.stopRequested = false;
+      const run = runStore.get(runId);
+      if (run) syncEarlierTerminalMuting(run);
       return enqueue(runId, () => runStep(runId));
     },
 
@@ -2721,13 +2808,22 @@ export function createRunEngine({
         handle.dialogPause = run.status === 'needs_input' && run.inputRequest === null;
         syncTerminalMuting(run.id, run);
 
+        // The count of passes without a ticked task did not survive the restart: it starts again.
+        const reattached = run.definition.steps[run.currentStepIndex];
+        const passCapped = reattached.kind === 'node' && reattached.repeat?.mode === 'until_complete';
+        const stallCheck = passCapped ? passStallCheck(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, reattached.name, null) : null;
         const workflowOptions = {
           beforeDispatch: pass => switchAgentBeforeDispatch(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, pass),
-          ...(run.attachments.length > 0 && { beforePass: () => verifyAttachments({
-            worktreePath: run.worktreePath,
-            attachments: run.attachments,
-            notesDir: run.definition.notesDir,
-          }) }),
+          ...((run.attachments.length > 0 || passCapped) && { beforePass: async () => {
+            if (run.attachments.length > 0) {
+              await verifyAttachments({
+                worktreePath: run.worktreePath,
+                attachments: run.attachments,
+                notesDir: run.definition.notesDir,
+              });
+            }
+            if (stallCheck) await stallCheck();
+          } }),
         };
 
         let settled = false;

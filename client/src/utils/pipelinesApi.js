@@ -3,6 +3,7 @@ import { teamScoreResponse } from '../../../shared/team-score-responses.mjs';
 import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
 import { parseAgentReliability } from './agentReliability';
+import { parseAgentPlugin } from './agentPlugins';
 
 const BASE = '/api/pipelines';
 
@@ -112,6 +113,12 @@ export function deleteTeam(id) {
 export async function listAgentReliability({ days = 14, signal } = {}) {
   const rows = await listAll('/agent-reliability', { signal, query: { days: String(days) } });
   return rows.map(parseAgentReliability);
+}
+
+/** The Claude Code plugins installed on the backend's machine. */
+export async function listAgentPlugins({ signal } = {}) {
+  const rows = await listAll('/agent-plugins', { signal });
+  return rows.map(parseAgentPlugin);
 }
 
 export function listAgents({ signal } = {}) {
@@ -399,8 +406,9 @@ export function getPipelineSettings({ signal } = {}) {
   return request('/settings', { signal });
 }
 
-export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, { signal } = {}) {
-  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits }, signal });
+// roundLimits and agentPluginsOff may be left out: the backend then keeps the saved value.
+export function updatePipelineSettings({ setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits, agentPluginsOff }, { signal } = {}) {
+  return request('/settings', { method: 'PUT', body: { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts, roundLimits, agentPluginsOff }, signal });
 }
 
 export function preflightProject(project, { host, signal } = {}) {

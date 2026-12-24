@@ -201,6 +201,7 @@ function setupEngine(overrides = {}) {
   const phaseRoundStore = overrides.phaseRoundStore ?? createPhaseRoundStore(db);
 
   const engine = createRunEngine({
+    readAgentPluginsOff: Object.hasOwn(overrides, 'readAgentPluginsOff') ? overrides.readAgentPluginsOff : () => [],
     runStore,
     createWorktree,
     startSession,
@@ -221,6 +222,7 @@ function setupEngine(overrides = {}) {
     pathExists,
     terminalAvailable,
     setTerminalMuted,
+    listWorktreeTerminals: () => [],
     restartAgentTerminal: overrides.restartAgentTerminal ?? vi.fn(async () => {}),
     typeIntoTerminal: vi.fn(async () => {}),
     inspectTerminal: vi.fn(async () => ({})),
@@ -290,6 +292,54 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     expect(ctx.runStore.get(run.id).status).toBe('complete');
   });
 
+  // The saved command stays the agent's: only what is typed into the run's terminal is lean.
+  it('starts a Claude Code agent of a run without the advisor and the account connectors', async () => {
+    vi.useFakeTimers();
+    const ctx = setupEngine();
+    const snapshot = definition();
+    const launchCommand = 'command claude --model sonnet --dangerously-skip-permissions';
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand, name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes[0]).toBe(`CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1 ENABLE_CLAUDEAI_MCP_SERVERS=false SLASH_COMMAND_TOOL_CHAR_BUDGET=4000 ${launchCommand}`);
+    expect(ctx.runStore.get(run.id).definition.steps[0].agent.launchCommand).toBe(launchCommand);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
+  it('starts a Claude Code agent of a run without the plugins the owner switched off for run agents', async () => {
+    vi.useFakeTimers();
+    let pluginsOff = ['notes@example-market'];
+    const ctx = setupEngine({ readAgentPluginsOff: () => pluginsOff });
+    const snapshot = definition();
+    const launchCommand = 'command claude --model sonnet --dangerously-skip-permissions';
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand, name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes[0].endsWith(` ${launchCommand} --settings '{"enabledPlugins":{"notes@example-market":false}}'`)).toBe(true);
+    expect(ctx.runStore.get(run.id).status).toBe('complete');
+  });
+
+  it('fails a run whose stored plugin list cannot be typed into a shell', async () => {
+    vi.useFakeTimers();
+    const ctx = setupEngine({ readAgentPluginsOff: () => ["notes@example'; touch /srv/app/x; '"] });
+    const snapshot = definition();
+    snapshot.steps[0].agent = { ...snapshot.steps[0].agent, launchCommand: 'command claude --model sonnet', name: 'Test agent' };
+    const run = ctx.runStore.create(validRun({ definition: snapshot }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(1500);
+    await done;
+    expect(ctx.writes).toEqual([]);
+    expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', error: expect.stringMatching(/lean launch: agentPluginsOff/) });
+  });
+
+  it('refuses to be created without a reader of the plugins switched off for run agents', () => {
+    expect(() => setupEngine({ readAgentPluginsOff: null })).toThrow('createRunEngine: readAgentPluginsOff must be a function');
+  });
+
   it('pins a local pipeline terminal even when project defaults can change', async () => {
     vi.useFakeTimers();
     const ctx = setupEngine();
@@ -324,6 +374,9 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
   it('requires a positive whole number of milliseconds for a prompt to be taken', () => {
     expect(() => setupEngine({ engineExtras: { promptPickupMs: 0 } })).toThrow('createRunEngine: promptPickupMs must be a positive integer, got 0');
     expect(() => setupEngine({ engineExtras: { promptPickupMs: 1.5 } })).toThrow('createRunEngine: promptPickupMs must be a positive integer, got 1.5');
+  });
+  it('requires a way to list the terminals of a run\'s worktree', () => {
+    expect(() => setupEngine({ engineExtras: { listWorktreeTerminals: undefined } })).toThrow('createRunEngine: listWorktreeTerminals must be a function');
   });
   it('requires a terminal muting function at construction', () => {
     expect(() => setupEngine({ engineExtras: { setTerminalMuted: undefined } })).toThrow('createRunEngine: setTerminalMuted is required');
@@ -1351,6 +1404,139 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
 
     expect(ctx.getWorkflowStartArgs().maxIterations).toBe(7);
     expect(ctx.getWorkflowStartArgs().command).toBe('Implement ship it');
+  });
+
+  describe('pass limit of a step that works through a phased todo', () => {
+    const phases = (...done) => done.map((tasksDone, index) => ({ number: index + 1, position: index + 1, title: `Phase ${index + 1}`, tasksDone, tasksTotal: 2 }));
+    const todo = (...done) => {
+      const list = phases(...done);
+      const open = list.find(phase => phase.tasksDone < phase.tasksTotal) ?? null;
+      return { file: 'docs/todo.md', status: open ? 'in_progress' : 'all_done', phaseCount: list.length, phases: list, phase: open,
+        tasksDone: list.reduce((sum, phase) => sum + phase.tasksDone, 0), tasksTotal: list.length * 2 };
+    };
+    const develop = (overrides = {}) => ({
+      kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Develop', prompt: 'Build the next phase',
+      repeat: { mode: 'until_complete', max: 8 },
+      agent: { id: AGENT_ID, name: 'codex', launchCommand: 'codex', resetCommand: '/clear' },
+      ...overrides,
+    });
+    async function started(progress, step = develop()) {
+      const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { readProgress: vi.fn(async () => progress) } });
+      const run = ctx.runStore.create(validRun({ definition: definition({ steps: [step] }) }));
+      const done = ctx.engine.start(run.id);
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(1000);
+      await done;
+      const audit = ctx.runStore.auditPage(run.id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data;
+      return { ctx, run: ctx.runStore.get(run.id), limits: audit.filter(entry => entry.kind === 'pass_limit') };
+    }
+
+    it('allows two passes per open phase and records it on the run', async () => {
+      const { ctx, run, limits } = await started(todo(0, 0, 0, 0, 0, 0, 0, 0, 0));
+      expect(ctx.getWorkflowStartArgs().maxIterations).toBe(18);
+      expect(run.definition.steps[0].repeat).toEqual({ mode: 'until_complete', max: 18 });
+      expect(limits).toHaveLength(1);
+      expect(limits[0].detail).toBe('9 phases of the todo are open: 18 passes allowed instead of 8');
+    });
+
+    it('counts only the phases with unticked tasks', async () => {
+      const { ctx, run, limits } = await started(todo(2, 2, 2, 0, 1, 0, 0, 0, 0, 0, 0));
+      expect(ctx.getWorkflowStartArgs().maxIterations).toBe(16);
+      expect(run.definition.steps[0].repeat.max).toBe(16);
+      expect(limits[0].detail).toBe('8 phases of the todo are open: 16 passes allowed instead of 8');
+    });
+
+    it.each([
+      ['fits the saved limit', todo(2, 2, 0, 0)],
+      ['has every task ticked', todo(2, 2, 2)],
+      ['has no phases', { file: 'docs/todo.md', status: 'no_phases', phaseCount: null, phases: null, phase: null, tasksDone: null, tasksTotal: null }],
+      ['is not there', null],
+    ])('keeps the saved limit when the todo %s', async (_, progress) => {
+      const { ctx, run, limits } = await started(progress);
+      expect(ctx.getWorkflowStartArgs().maxIterations).toBe(8);
+      expect(run.definition.steps[0].repeat.max).toBe(8);
+      expect(limits).toHaveLength(0);
+    });
+
+    // A stuck agent must not spend the larger limit: passes that tick nothing are what stop the step.
+    async function working(progressOf, extras = {}) {
+      const startOptions = [];
+      let notify;
+      const ctx = setupEngine({
+        readinessQueue: [executionState()],
+        engineExtras: { readProgress: vi.fn(async () => progressOf()), ...extras },
+        createWorkflow: vi.fn((options) => {
+          notify = options.notify;
+          return {
+            start(args, startOption) { startOptions.push({ args, options: startOption }); },
+            stop() {},
+            snapshot: () => ({ status: 'stopped', active: false, error: null, requestId: null, iteration: 0, limitReached: false }),
+          };
+        }),
+      });
+      const run = ctx.runStore.create(validRun({ definition: definition({ steps: [develop()] }) }));
+      const done = ctx.engine.start(run.id);
+      await vi.advanceTimersByTimeAsync(100);
+      await vi.advanceTimersByTimeAsync(1000);
+      const fail = async (error, iteration) => {
+        notify({ status: 'error', active: false, error, requestId: startOptions[0].args.requestId, iteration, limitReached: false });
+        await done;
+      };
+      return { ctx, run, beforePass: startOptions[0].options.beforePass, fail };
+    }
+
+    it('stops the step, to be resumed, after two passes in a row that tick no task', async () => {
+      let ticked = [0, 0, 0, 0, 0, 0, 0, 0, 0];
+      const { ctx, run, beforePass, fail } = await working(() => todo(...ticked));
+      ticked = [2, 0, 0, 0, 0, 0, 0, 0, 0];
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).resolves.toBeUndefined();
+      const stall = await beforePass().then(() => null, error => error);
+      expect(stall?.message).toBe('Develop ticked no task in 2 passes in a row: 2 of 18 tasks are ticked.');
+      await fail(stall.message, 3);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'stopped', stopReason: 'no_progress', error: null });
+      const audit = ctx.runStore.auditPage(run.id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data;
+      expect(audit.at(-1)).toMatchObject({ kind: 'stop', detail: stall.message });
+    });
+
+    it('starts the count again when a pass ticks a task', async () => {
+      let ticked = [0, 0, 0];
+      const { beforePass } = await working(() => todo(...ticked));
+      await expect(beforePass()).resolves.toBeUndefined();
+      ticked = [1, 0, 0];
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).resolves.toBeUndefined();
+      ticked = [2, 1, 0];
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).rejects.toThrow(/ticked no task in 2 passes in a row/);
+    });
+
+    it('waits for as many idle passes as the settings ask', async () => {
+      const { beforePass } = await working(() => todo(0, 0, 0), { readRoundLimits: () => ({ max: 40, roundsPerPhase: 3, noProgressRounds: 3 }) });
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).resolves.toBeUndefined();
+      await expect(beforePass()).rejects.toThrow(/ticked no task in 3 passes in a row/);
+    });
+
+    it('keeps a failure of the step that is not this stop a failure', async () => {
+      const { ctx, run, beforePass, fail } = await working(() => todo(0, 0, 0));
+      await beforePass();
+      await fail('The terminal stopped answering.', 1);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', error: 'The terminal stopped answering.' });
+    });
+
+    it('does not count passes while the todo has no phases to tick', async () => {
+      const { beforePass } = await working(() => null);
+      expect(beforePass).toBeUndefined();
+    });
+
+    it('leaves the Setup step at its saved limit', async () => {
+      const { ctx, run, limits } = await started(todo(0, 0, 0, 0, 0, 0, 0, 0, 0), develop({ kind: 'setup', name: 'Setup', repeat: { mode: 'until_complete', max: 3 } }));
+      expect(ctx.getWorkflowStartArgs().maxIterations).toBe(3);
+      expect(run.definition.steps[0].repeat.max).toBe(3);
+      expect(limits).toHaveLength(0);
+    });
   });
 
   it('rejects a readiness timeout or poll interval that is not a positive integer', () => {
@@ -4865,7 +5051,7 @@ describe('createRunEngine — a step reuses the terminal of its agent', () => {
     expect(run.steps.map(s => s.sessionId)).toEqual(['Demo-1', 'Demo-1']);
     expect(attached).toEqual(['Demo-1', 'Demo-1']);
     // The agent is launched once; the second step clears it and sends its own prompt.
-    expect(ctx.writes.filter(data => data === 'claude --model fable')).toHaveLength(1);
+    expect(ctx.writes.filter(data => data.endsWith(' claude --model fable'))).toHaveLength(1);
     expect(script.starts.map(start => [start.command, start.resetFirst])).toEqual([['do Review', false], ['do Test', true]]);
   });
 
@@ -4923,6 +5109,29 @@ describe('createRunEngine — a step reuses the terminal of its agent', () => {
     expect(calls.at(-2)).toEqual(['Demo-1', false]);
     expect(calls.at(-1)).toEqual(['Demo-2', false]);
     expect(calls.some(([id]) => id === 'Other-1')).toBe(false);
+  });
+
+  it('mutes a terminal opened in the worktree before the run once, and shows it again when the run is closed', async () => {
+    const calls = [];
+    const { ctx } = engineWith({
+      setTerminalMuted: vi.fn((id, muted) => { calls.push([id, muted]); return true; }),
+      engineExtras: { listWorktreeTerminals: () => [{ sessionId: 'Spec-1', createdAt: '2020-01-01T00:00:00.000Z' }] },
+    });
+    const run = await runToEnd(ctx, { definition: definition({ steps: [node('Develop', CODEX), node('Review', FABLE)] }) });
+    // Once: a change the owner makes with the eye icon is not undone by the run's next transition.
+    expect(calls.filter(([id]) => id === 'Spec-1')).toEqual([['Spec-1', true]]);
+    await ctx.engine.cleanup(run.id);
+    expect(calls.filter(([id]) => id === 'Spec-1')).toEqual([['Spec-1', true], ['Spec-1', false]]);
+  });
+
+  it('reports terminals it cannot list and still finishes the run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { ctx } = engineWith({ engineExtras: { listWorktreeTerminals: () => { throw new Error('store unavailable'); } } });
+      const run = await runToEnd(ctx, { definition: definition({ steps: [node('Develop', CODEX)] }) });
+      expect(run.status).toBe('complete');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/\[pipeline-terminal-muting\].*store unavailable/));
+    } finally { warn.mockRestore(); }
   });
 
   it('retries an unobserved terminal on the next transition', async () => {
@@ -5652,6 +5861,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       return activeWorkflow;
     });
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       readTimeouts: overrides.readTimeouts ?? (() => TIMEOUTS),
       runStore,
       createWorktree: vi.fn(async () => ({ baseCommit: BASE_COMMIT })),
@@ -5679,6 +5889,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       pathExists: vi.fn(async () => true),
       terminalAvailable: overrides.terminalAvailable ?? vi.fn(() => true),
       setTerminalMuted: vi.fn(() => true),
+      listWorktreeTerminals: () => [],
       restartAgentTerminal: vi.fn(async () => {}),
       typeIntoTerminal: vi.fn(async () => {}),
       inspectTerminal: vi.fn(async () => ({})),

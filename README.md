@@ -335,6 +335,23 @@ effort beside a step's agent in a run's **Change team** dialog. **CLI's default*
 uses the command without an effort flag. Effort choices are available for presets
 with a separate effort flag and are pinned when a run starts or changes teams.
 
+**What a run's Claude Code agents start without.** A run starts a Claude Code agent with
+the advisor and your Claude account's connectors off and with skills listed by name only,
+so each pass begins with more room. Your own terminals are not affected, and the saved
+agent command is not changed. **Settings → Workflows → Defaults → Plugins off for run
+agents** adds to that: it lists the Claude Code plugins installed on this machine, the
+ones you have on first, each with **Switch off**. A plugin switched off there is left out
+of those sessions with its hooks, skills and MCP servers. Nothing is switched off until
+you switch one, and **Switch back on** undoes it. A plugin that is already off in your own
+Claude Code settings says so, and one that is switched off but no longer installed here
+(or installed only on the remote host a run uses) stays listed until you switch it back on. A
+change applies the next time a run starts an agent; an agent already running keeps the
+plugins it started with. The list applies to every agent whose saved command starts
+`claude` or `command claude`, also after `NAME=value` settings of your own (those keep
+your environment and get no other switch). An agent whose saved command passes its own
+`--settings` cannot take the list: while the list has entries, a run stops at that agent
+and says so, until you remove `--settings` from the agent or empty the list.
+
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks
 ineligible projects. **Where to work** offers **A new task**, each open task of the
@@ -462,6 +479,12 @@ terminals are muted, until **Close run** closes them; one that stays open after
 that shows its status again. A change you make with the
 eye icon lasts until the run's next state change.
 
+Terminals that were already open in the task when the run started, such as the one you
+wrote its specification in, are muted too: the run has taken that work over. They show
+their status again after **Close run**. The eye icon shows one again meanwhile, and the
+run leaves that choice alone while it works. A terminal you open after the run started
+is not muted, and neither are terminals in Main.
+
 A task that an open run is already using, one with no branch checked out, or one
 whose files are no longer on disk cannot be chosen. A run never removes the place it
 works in. When a run in a task or in Main ends or is stopped, **Close run** closes
@@ -525,7 +548,11 @@ automation; the agent may still be working. **Resume** starts the current step a
 in its own terminal: it waits for the agent there to reach its prompt, clears it with the
 agent's reset command and sends the prompt again. If the agent has exited there, it is
 started again in the same tab. A new tab is opened only when that terminal was closed.
-At the pass limit, **Continue** advances to the next
+A step that repeats until COMPLETE pauses at its pass limit. Over a todo with phases the
+limit follows the todo: two passes for each phase still open when the step is prompted,
+never fewer than the workflow's saved number and never more than 100. Such a step stops as **Stopped: no progress** once as many passes in a row
+tick no task as Settings → Workflows → Defaults allows rounds without progress (2 at first);
+**Resume** starts it again. At the pass limit, **Continue** advances to the next
 step. Runs survive browser disconnects. A backend restart marks active runs
 **interrupted**, ready for an explicit Resume. The sidebar counts each project's
 runs that are not finished. The count turns to the warning colour while any of them

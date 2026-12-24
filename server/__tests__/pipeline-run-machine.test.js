@@ -919,6 +919,42 @@ describe('applyEvent continue — one more bounded round (limit recovery)', () =
     expect(next.finishedAt).toBeNull();
   });
 
+  describe('pass_limit', () => {
+    const working = (overrides = {}) => run({
+      status: 'running',
+      currentStepIndex: 0,
+      definition: untilDef(8),
+      steps: [step({ status: 'running', attempt: 1, iteration: 0, startedAt: AT, ...overrides })],
+    });
+
+    it('raises the limit in the run\'s own copy of its workflow and leaves the step as it was', () => {
+      const state = working();
+      const next = applyEvent(state, { type: 'pass_limit', max: 14, at: AT });
+      expect(next.definition.steps[0].repeat).toEqual({ mode: 'until_complete', max: 14 });
+      expect(next.steps[0]).toEqual(state.steps[0]);
+      expect(next.status).toBe('running');
+      expect(state.definition.steps[0].repeat.max).toBe(8);
+    });
+
+    it.each([8, 7, 0, 14.5, '14', undefined])('refuses a limit of %s, which does not raise the current one', (max) => {
+      expect(() => applyEvent(working(), { type: 'pass_limit', max, at: AT })).toThrow(/pass_limit event: max/);
+    });
+
+    it('refuses a limit that passes 100 with the passes the owner granted', () => {
+      expect(() => applyEvent(working({ extraRounds: 2 }), { type: 'pass_limit', max: 99, at: AT })).toThrow(/pass_limit event: max/);
+      expect(applyEvent(working({ extraRounds: 2 }), { type: 'pass_limit', max: 98, at: AT }).definition.steps[0].repeat.max).toBe(98);
+    });
+
+    it('refuses a step that is not working or does not repeat until complete', () => {
+      expect(() => applyEvent(working({ status: 'launching' }), { type: 'pass_limit', max: 14, at: AT })).toThrow(/illegal|step:launching/i);
+      expect(() => applyEvent(run({ status: 'limit_paused', currentStepIndex: 0, definition: untilDef(8),
+        steps: [step({ status: 'limit_reached', attempt: 1, iteration: 8 })] }), { type: 'pass_limit', max: 14, at: AT })).toThrow(/limit_paused/);
+      expect(() => applyEvent(run({ status: 'running', currentStepIndex: 0,
+        definition: { steps: [{ name: 'Develop', repeat: { mode: 'once' } }] },
+        steps: [step({ status: 'running', attempt: 1 })] }), { type: 'pass_limit', max: 14, at: AT })).toThrow(/pass_limit event: only a step that repeats until complete/);
+    });
+  });
+
   it('refuses a grant bound to a different pause than the one on screen', () => {
     expect(() => applyEvent(pausedLoop(), { type: 'continue', at: AT, grant: { stepIndex: 2, roundsCompleted: 6 } }))
       .toThrow(/pause/i);

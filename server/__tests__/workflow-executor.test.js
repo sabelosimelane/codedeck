@@ -356,6 +356,7 @@ it('runs a saved multi-step definition through the real engine with scripted age
     const closeSession = vi.fn();
     let session = 0;
     const engine = createRunEngine({
+      readAgentPluginsOff: () => [],
       runStore,
       startSession: async ({ cwd }) => {
         expect(cwd.startsWith(config.workRoot)).toBe(true);
@@ -382,6 +383,7 @@ it('runs a saved multi-step definition through the real engine with scripted age
       reviewStore: { add: vi.fn(), listSentBack: () => [] },
       phaseRoundStore: { append: vi.fn(), listByRun: () => [] },
       terminalAvailable: async () => true,
+      listWorktreeTerminals: () => [],
       setTerminalMuted() {},
       restartAgentTerminal: async () => {},
       typeIntoTerminal: async () => {},

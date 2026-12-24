@@ -1,5 +1,5 @@
 import { roundLimitErrors } from '../../../shared/round-limits.mjs';
-import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, workflowOverrideErrors, workflowOverridesOf, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS } from '../../../shared/pipeline-definitions.mjs';
+import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, workflowOverrideErrors, workflowOverridesOf, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS, agentPluginsOffErrors } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4 } from '../../../shared/workflow-package.mjs';
 import { PipelineApiError, getPipelineSettings, isImportTimestamp as isTimestamp, listAgents, listRoles, listStepPresets, listTemplates, listWorkflows } from './pipelinesApi';
 
@@ -203,7 +203,10 @@ export function parseSettings(record) {
   for (const field of Object.keys(timeouts)) {
     if (!Object.hasOwn(RUN_TIMEOUT_LIMITS, field)) throw invalid('settings', `timeouts.${field}`);
   }
-  const settings = { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts: { ...timeouts } };
+  // The Claude Code plugins switched off for the agents a run starts; the backend always sends the list.
+  const [pluginIssue] = agentPluginsOffErrors(record.agentPluginsOff);
+  if (pluginIssue) throw invalid('settings', pluginIssue.field);
+  const settings = { setupAgentId, setupEffort, defaultBaseBranch, revision, timeouts: { ...timeouts }, agentPluginsOff: [...record.agentPluginsOff] };
   if (Object.hasOwn(record, 'roundLimits')) {
     const [issue] = roundLimitErrors(record.roundLimits);
     if (issue) throw invalid('settings', issue.field);

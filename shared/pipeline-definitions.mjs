@@ -523,9 +523,31 @@ export function isBranchName(value) {
   return value.split('/').every(part => !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
+// A Claude Code plugin as its settings name it (name@marketplace). The characters are the ones a
+// launch command can carry unquoted, since the list is typed into a shell.
+export const PLUGIN_ID_RULE = 'Use name@marketplace with letters, digits and . _ - only, at most 100 characters each side';
+export const AGENT_PLUGINS_OFF_MAX = 20;
+const PLUGIN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}@[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
+
+export function isPluginId(value) {
+  return typeof value === 'string' && PLUGIN_ID.test(value);
+}
+
+/** What is wrong with a list of plugins switched off for the agents a run starts; empty when nothing is. */
+export function agentPluginsOffErrors(value) {
+  if (!Array.isArray(value)) return [{ field: 'agentPluginsOff', message: 'Use a list of plugins' }];
+  if (value.length > AGENT_PLUGINS_OFF_MAX) return [{ field: 'agentPluginsOff', message: `Use at most ${AGENT_PLUGINS_OFF_MAX} plugins` }];
+  const errors = [];
+  value.forEach((id, index) => {
+    if (!isPluginId(id)) errors.push({ field: `agentPluginsOff[${index}]`, message: PLUGIN_ID_RULE });
+    else if (value.indexOf(id) !== index) errors.push({ field: `agentPluginsOff[${index}]`, message: 'This plugin is already in the list' });
+  });
+  return errors;
+}
+
 export function validateSettingsBody(body) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['setupAgentId', 'setupEffort', 'defaultBaseBranch', 'revision', 'timeouts', 'roundLimits'])) return errors;
+  if (!rejectUnknown(errors, body, ['setupAgentId', 'setupEffort', 'defaultBaseBranch', 'revision', 'timeouts', 'roundLimits', 'agentPluginsOff'])) return errors;
   if (body.setupAgentId !== null && !isUuid(body.setupAgentId)) {
     add(errors, 'setupAgentId', 'Use null or a UUID of an existing agent');
   }
@@ -540,6 +562,8 @@ export function validateSettingsBody(body) {
   requireRevision(errors, body.revision, true);
   errors.push(...validateRunTimeouts(body.timeouts));
   if (Object.hasOwn(body, 'roundLimits')) errors.push(...roundLimitErrors(body.roundLimits));
+  // A client that does not know the list leaves it out, and it stays as saved.
+  if (Object.hasOwn(body, 'agentPluginsOff')) errors.push(...agentPluginsOffErrors(body.agentPluginsOff));
   return errors;
 }
 

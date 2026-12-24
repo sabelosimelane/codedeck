@@ -4,6 +4,7 @@ import {
   resolveRoundLimits,
   roundLimitErrors,
   roundOverrideErrors,
+  passLimitFor,
 } from '../../shared/round-limits.mjs';
 import { loopLimitReached } from '../../shared/pipeline-definitions.mjs';
 const phased = { mode: 'loop_back', max: 6, roundsPerPhase: 2 };
@@ -52,4 +53,27 @@ it('counts final checks toward overall only, preserving phase limits', () => {
   expect(loopLimitReached(repeat, step)).toBeNull();
   expect(loopLimitReached(repeat, { ...step, roundsCompleted: 39 })).toBe('overall');
   expect(loopLimitReached(repeat, { ...step, phaseBudget: { ...step.phaseBudget, position: 1 } })).toBe('phase');
+});
+
+// One pass builds one phase, so the limit follows the phases still open, not a saved number.
+it.each([
+  // max, granted, passesRun, openPhases, expected
+  [8, 0, 0, 9, 18],   // nine phases: two passes each
+  [8, 0, 0, 1, 8],    // the saved limit is the least a step gets
+  [3, 0, 0, 1, 3],
+  [3, 0, 0, 2, 4],
+  [3, 0, 0, 4, 8],
+  [1, 0, 0, 1, 3],    // the margin is never less than two passes
+  [8, 0, 0, 0, 8],    // nothing open: the saved limit stands
+  [8, 1, 8, 4, 15],   // counted on from the passes run; the owner's granted pass is part of the total
+  [8, 0, 0, 80, 100], // no step runs more than 100 passes
+  [8, 2, 90, 30, 98], // nor does it with the passes the owner granted
+])('gives a step with max %i, %i granted and %i passes run %i open phases a limit of %i', (max, granted, passesRun, openPhases, expected) => {
+  expect(passLimitFor({ max, granted, passesRun, openPhases })).toBe(expected);
+});
+it.each([
+  ['max', 0], ['max', 101], ['max', '8'], ['granted', -1], ['granted', 1.5], ['passesRun', -1], ['passesRun', null],
+  ['openPhases', -1], ['openPhases', undefined],
+])('refuses a pass limit for a bad %s %s', (key, value) => {
+  expect(() => passLimitFor({ max: 8, granted: 0, passesRun: 0, openPhases: 9, [key]: value })).toThrow(new RegExp('passLimitFor: ' + key));
 });

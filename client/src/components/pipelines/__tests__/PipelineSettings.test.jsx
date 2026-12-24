@@ -50,10 +50,11 @@ function createBackend(seed = {}) {
     teams: seed.teams ?? [],
     agents: seed.agents ?? [],
     workflows: seed.workflows ?? [],
-    settings: { setupEffort: null, ...(seed.settings ?? { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) },
+    settings: { setupEffort: null, agentPluginsOff: [], ...(seed.settings ?? { setupAgentId: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 }) },
     templates: seed.templates ?? [],
     'step-presets': seed.stepPresets ?? [],
     'agent-reliability': seed.reliability ?? [],
+    'agent-plugins': seed.plugins ?? [],
   };
   const requests = [];
   const failures = [];
@@ -157,8 +158,9 @@ let startTab = null;
 /** Shows one section of Settings → Workflows, the way the owner does: by its tab. */
 const openTab = name => fireEvent.click(screen.getByRole('tab', { name: new RegExp(`^${name}`) }));
 
-async function renderSettings(seed, { tab = startTab } = {}) {
+async function renderSettings(seed, { tab = startTab, failFirst = null } = {}) {
   backend = createBackend(seed);
+  if (failFirst) backend.failNext(...failFirst);
   vi.stubGlobal('fetch', backend.fetch);
   onDirtyChange = vi.fn();
   if (tab === 'Agents') {
@@ -723,7 +725,7 @@ describe('PipelineSettings setup agent', () => {
 
   it('keeps the backend value and reloads when saving fails', async () => {
     await renderSettings({ agents: [codex(), cursor()], settings: { setupAgentId: A1, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
-    backend.state.settings = { setupAgentId: A2, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 2 };
+    backend.state.settings = { setupAgentId: A2, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, agentPluginsOff: [], revision: 2 };
     type('Setup agent', '');
 
     await waitFor(() => toast('error', STALE));
@@ -763,6 +765,126 @@ describe('PipelineSettings default base branch', () => {
     type('Setup agent', A1);
     await waitFor(() => toast('success', 'Setup agent saved'));
     expect(backend.mutations()[0].body).toEqual({ setupAgentId: A1, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS, revision: 1 });
+  });
+});
+
+describe('PipelineSettings plugins switched off for run agents', () => {
+  beforeEach(() => { startTab = 'Defaults'; });
+  const SAVED = { setupAgentId: A1, setupEffort: null, defaultBaseBranch: 'develop', timeouts: TIMEOUTS };
+  const plugin = (id, enabled = true, switchable = true) => ({ id, enabled, switchable });
+  const INSTALLED = [plugin('browser.tools@example_market-2'), plugin('notes@example-market'), plugin('old-helper@example-market', false), plugin('spell-check@example-market', null)];
+  const section = () => within(screen.getByRole('region', { name: 'Plugins off for run agents' }));
+  /** Each row as the owner reads it: the plugin, what is said about it, and what its button would do. */
+  const rows = () => section().queryAllByRole('listitem').map(item => [
+    item.querySelector('code').textContent,
+    [...item.querySelectorAll('.pipeline-item-meta')].map(note => note.textContent).join(' | '),
+    item.querySelector('button')?.textContent ?? null,
+  ]);
+  const settled = () => waitFor(() => expect(section().queryByText('Reading the plugins installed in Claude Code…')).toBeNull());
+
+  it('lists the installed plugins, the ones on in Claude Code first, with what a run agent gets', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 1 } });
+    await settled();
+    expect(rows()).toEqual([
+      ['browser.tools@example_market-2', 'On for run agents', 'Switch off'],
+      ['notes@example-market', 'Off for run agents', 'Switch back on'],
+      ['spell-check@example-market', 'On for run agents | Not set in your Claude Code settings', 'Switch off'],
+      ['old-helper@example-market', 'Already off in your Claude Code settings', 'Switch off'],
+    ]);
+    expect(backend.mutations()).toEqual([]);
+  });
+
+  it('switches a plugin off with the other settings kept, and shows what the backend saved', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 3 } });
+    await settled();
+    click('Switch browser.tools@example_market-2 off for run agents');
+    await waitFor(() => toast('success', 'browser.tools@example_market-2 is off for run agents'));
+    expect(backend.mutations()).toEqual([{ method: 'PUT', path: '/settings',
+      body: { ...SAVED, agentPluginsOff: ['notes@example-market', 'browser.tools@example_market-2'], revision: 3 } }]);
+    expect(rows()[0]).toEqual(['browser.tools@example_market-2', 'Off for run agents', 'Switch back on']);
+  });
+
+  it('switches a plugin back on and saves the rest', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: ['notes@example-market', 'browser.tools@example_market-2'], revision: 1 } });
+    await settled();
+    click('Switch notes@example-market back on for run agents');
+    await waitFor(() => toast('success', 'notes@example-market is back on for run agents'));
+    expect(backend.mutations()[0].body).toEqual({ ...SAVED, agentPluginsOff: ['browser.tools@example_market-2'], revision: 1 });
+    expect(rows()[1]).toEqual(['notes@example-market', 'On for run agents', 'Switch off']);
+  });
+
+  // Still applied at every launch, so it has to be seen and be removable: uninstalled here, or
+  // installed only on the remote host a run uses.
+  it('shows a plugin that is switched off but not installed on this machine', async () => {
+    await renderSettings({ agents: [codex()], plugins: [plugin('notes@example-market')], settings: { ...SAVED, agentPluginsOff: ['gone@example-market'], revision: 1 } });
+    await settled();
+    expect(rows()).toEqual([
+      ['notes@example-market', 'On for run agents', 'Switch off'],
+      ['gone@example-market', 'Off for run agents | Not installed in Claude Code on this machine', 'Switch back on'],
+    ]);
+    click('Switch gone@example-market back on for run agents');
+    await waitFor(() => toast('success', 'gone@example-market is back on for run agents'));
+    expect(rows()).toEqual([['notes@example-market', 'On for run agents', 'Switch off']]);
+  });
+
+  it('offers no switch for a plugin whose name a launch command cannot carry', async () => {
+    await renderSettings({ agents: [codex()], plugins: [plugin('notes plus@example-market', true, false)] });
+    await settled();
+    expect(rows()).toEqual([['notes plus@example-market', 'On for run agents | Its name cannot be passed to a run agent, so it cannot be switched off here', null]]);
+  });
+
+  it('says so when Claude Code has no plugins installed', async () => {
+    await renderSettings({ agents: [codex()] });
+    await settled();
+    expect(rows()).toEqual([]);
+    expect(section().getByText('Claude Code has no plugins installed on this machine.')).toBeTruthy();
+  });
+
+  it('takes no more than twenty plugins', async () => {
+    const full = Array.from({ length: 20 }, (_, index) => `plugin-${String(index).padStart(2, '0')}@example-market`);
+    await renderSettings({ agents: [codex()], plugins: [...full.map(id => plugin(id)), plugin('zz-one-more@example-market')], settings: { ...SAVED, agentPluginsOff: full, revision: 1 } });
+    await settled();
+    expect(section().getByRole('button', { name: 'Switch zz-one-more@example-market off for run agents' }).disabled).toBe(true);
+    expect(section().getByText('The list is full at 20 plugins: switch one back on to switch off another.')).toBeTruthy();
+    expect(section().getByRole('button', { name: 'Switch plugin-00@example-market back on for run agents' }).disabled).toBe(false);
+  });
+
+  it('shows the switched-off plugins and a retry when the installed ones cannot be read', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 1 } }, { failFirst: ['GET', 'agent-plugins', { status: 500, message: 'The plugins installed in Claude Code could not be read' }] });
+    await waitFor(() => expect(section().getByRole('alert').textContent).toBe('The plugins installed in Claude Code could not be read'));
+    expect(rows()).toEqual([['notes@example-market', 'Off for run agents', 'Switch back on']]);
+    fireEvent.click(section().getByRole('button', { name: 'Read the installed plugins again' }));
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(section().queryByRole('alert')).toBeNull();
+  });
+
+  it('shows why the backend refused a change and leaves the row as it was', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: [], revision: 1 } });
+    await settled();
+    backend.failNext('PUT', 'settings', { status: 400, message: 'Validation failed',
+      errors: [{ field: 'agentPluginsOff[0]', message: 'Use name@marketplace with letters, digits and . _ - only, at most 100 characters each side' }] });
+    click('Switch notes@example-market off for run agents');
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('Use name@marketplace') }));
+    expect(rows()[1]).toEqual(['notes@example-market', 'On for run agents', 'Switch off']);
+  });
+
+  it('reads the list again when another change got there first', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: [], revision: 1 } });
+    await settled();
+    backend.state.settings = { ...SAVED, agentPluginsOff: ['browser.tools@example_market-2'], revision: 2 };
+    click('Switch notes@example-market off for run agents');
+    await waitFor(() => toast('error', STALE));
+    await waitFor(() => expect(rows()[0]).toEqual(['browser.tools@example_market-2', 'Off for run agents', 'Switch back on']));
+    expect(rows()[1]).toEqual(['notes@example-market', 'On for run agents', 'Switch off']);
+  });
+
+  it('says the server is unreachable when the request never arrives', async () => {
+    await renderSettings({ agents: [codex()], plugins: INSTALLED, settings: { ...SAVED, agentPluginsOff: ['notes@example-market'], revision: 1 } });
+    await settled();
+    backend.failNext('PUT', 'settings', { network: true });
+    click('Switch notes@example-market back on for run agents');
+    await waitFor(() => toast('error', 'Server unreachable'));
+    expect(rows()[1]).toEqual(['notes@example-market', 'Off for run agents', 'Switch back on']);
   });
 });
 
