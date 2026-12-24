@@ -113,6 +113,8 @@ cd server && npx vitest __tests__/api/projects.test.js --maxWorkers=1
 cd client && npx vitest --maxWorkers=1
 ```
 
+The server suite never sees the tmux server of the terminal it is run in: `server/vitest.tmux-isolation.js` removes `TMUX` and sets a private `TMUX_TMPDIR` before any test starts. A live test may use its own folder on top of that, but must not rely on restoring `TMUX` in `finally`: a test that times out keeps running beside the next one.
+
 ## Rules
 
 1. **Every API route must have at least a happy path and one error path test.**
