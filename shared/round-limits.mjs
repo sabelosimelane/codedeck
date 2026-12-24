@@ -38,3 +38,28 @@ export function resolveRoundLimits(repeat, defaults) {
   if (problem) throw new Error(problem.field + ': ' + problem.message);
   return effective;
 }
+
+// No step runs more passes than this, whatever its plan needs or the owner grants.
+export const PASS_CEILING = 100;
+
+/**
+ * The pass limit of a step that works through a phased todo, one phase per pass: two passes for
+ * each phase still open (never fewer than two beyond one each), so that a pass that is lost or
+ * leaves its phase unfinished does not pause the step, counted on from the passes already run.
+ * Passes that tick nothing are stopped by the engine's own check, not by this number. A saved number cannot know how many
+ * phases a todo has, so it is only the least a step gets. `granted` passes are the owner's and count
+ * towards the total, which never passes PASS_CEILING.
+ */
+export function passLimitFor({ max, granted, passesRun, openPhases }) {
+  const whole = (name, value, least) => {
+    if (!Number.isInteger(value) || value < least) throw new TypeError(`passLimitFor: ${name} must be a whole number of at least ${least}`);
+  };
+  whole('max', max, 1);
+  if (max > PASS_CEILING) throw new TypeError(`passLimitFor: max must be at most ${PASS_CEILING}`);
+  whole('granted', granted, 0);
+  whole('passesRun', passesRun, 0);
+  whole('openPhases', openPhases, 0);
+  if (openPhases === 0) return max;
+  const needed = Math.max(2 * openPhases, openPhases + 2);
+  return Math.max(max, Math.min(PASS_CEILING, passesRun + needed) - granted);
+}

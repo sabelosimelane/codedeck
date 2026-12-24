@@ -1,5 +1,5 @@
 import { stalledVerification } from './verification-progress.js';
-import { resolveRoundLimits } from '../../shared/round-limits.mjs';
+import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
 import { repairCases, repairCasesDispatch, repairCasesInstruction } from './repair-cases.js';
@@ -747,6 +747,34 @@ export function createRunEngine({
       }
       return { progress: null, readFailed: true };
     }
+  }
+
+  /**
+   * The check a pass-capped step runs before each further pass over a phased todo. A pass that ticks
+   * no task is counted, and once as many follow one another as a loop may run without progress, the
+   * step stops for the owner: the pass limit covers the work the todo needs, so it is this count,
+   * not the limit, that ends a step going nowhere. `tasksDone` is the count when the step was
+   * prompted, or null when the check is taken up again after a restart and its first read sets it.
+   */
+  function passStallCheck(runId, stepIndex, attempt, stepName, tasksDone) {
+    let last = tasksDone;
+    let idle = 0;
+    return async () => {
+      const progress = await readProgress(runStore.get(runId));
+      if (!Number.isSafeInteger(progress?.tasksDone) || !Number.isSafeInteger(progress.tasksTotal)) {
+        last = null;
+        idle = 0;
+        return;
+      }
+      idle = last === null || progress.tasksDone > last ? 0 : idle + 1;
+      last = progress.tasksDone;
+      const allowed = readRoundLimits ? readRoundLimits().noProgressRounds : NO_PROGRESS_ROUNDS;
+      if (!Number.isInteger(allowed) || allowed < 1) throw new TypeError('pipeline run: settings roundLimits.noProgressRounds must be a whole number of at least 1');
+      if (idle < allowed) return;
+      const reason = `${stepName} ticked no task in ${idle} passes in a row: ${progress.tasksDone} of ${progress.tasksTotal} tasks are ticked.`;
+      getHandle(runId).passStall = { stepIndex, attempt, reason };
+      throw new Error(reason);
+    };
   }
 
   function persistTransition(runId, event) {
@@ -1571,6 +1599,16 @@ export function createRunEngine({
       blocked = {route:'test',testIndex:retry.stepIndex,reasons:[retry.pin],progressRetry:true};
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
+    // The check before a pass ended the workflow because passes stopped ticking tasks: the work
+    // is not broken, so the run stops for the owner to look and Resume instead of failing.
+    const stall = owner.passStall;
+    if (snapshot.status === 'error' && stall && stall.reason === snapshot.error && !owner.stopRequested
+        && current.status === 'running' && current.currentStepIndex === stall.stepIndex
+        && current.steps[stall.stepIndex].attempt === stall.attempt) {
+      owner.passStall = null;
+      persistTransition(runId, { type: 'stop', reason: 'no_progress', repairKey: stall.reason, at: now() });
+      return { terminal: true };
+    }
     if (snapshot.status === 'error') {
       failRun(runId, snapshot.error || 'Workflow error');
       return { terminal: true };
@@ -2063,6 +2101,20 @@ export function createRunEngine({
         command += `\nFor Gradle verification run node ${verifier} ${stepIndex} ${attempt} <task names> from the build root. Preserve native task history. CodeDeck collects the build exit code and Gradle's task reuse decisions.`;
       }
       const completedPass = step.iteration;
+      // One pass builds one phase, so a todo with more open phases than the saved limit covers
+      // would pause the step with work it was always going to need: the limit follows the todo.
+      let stallCheck = null;
+      if (defStep.kind === 'node' && defStep.repeat?.mode === 'until_complete') {
+        const progress = await readProgress(current);
+        if (handle.stopped) return;
+        if (progress?.phases) stallCheck = passStallCheck(runId, stepIndex, attempt, defStep.name, progress.tasksDone);
+        const openPhases = (progress?.phases ?? []).filter(phase => phase.tasksDone < phase.tasksTotal).length;
+        const max = passLimitFor({ max: defStep.repeat.max, granted: step.extraRounds ?? 0, passesRun: completedPass, openPhases });
+        if (max > defStep.repeat.max) {
+          const detail = `${openPhases} phases of the todo are open: ${max} passes allowed instead of ${defStep.repeat.max}`;
+          current = persistTransition(runId, { type: 'pass_limit', max, reason: detail, at: now() });
+        }
+      }
       await rememberNoteBeforePrompt(runId, current, stepIndex, attempt, completedPass + 1);
       // With notes, the new terminal reads the brief and review files. Without notes,
       // carry the most recent relevant owner messages directly in the dispatched prompt.
@@ -2080,7 +2132,7 @@ export function createRunEngine({
       }
       // A granted pass runs past the configured maximum: the workflow gets the same extension.
       // A loop's extra rounds are counted by the run, and each of its passes stays one.
-      const maxIterations = maxIterationsFor(defStep.repeat)
+      const maxIterations = maxIterationsFor(current.definition.steps[stepIndex].repeat)
         + (defStep.repeat?.mode === 'until_complete' ? (current.steps[stepIndex].extraRounds ?? 0) : 0);
       const requestId = `run-${runId}-${stepIndex}-${attempt}`;
       const guidance = buildStepGuidance(current.definition, stepIndex, {
@@ -2183,13 +2235,19 @@ export function createRunEngine({
       }, {
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
         ...(handoff && { confirmSignal: handoff.submit }),
-        ...(run.attachments.length > 0 && {
-          // A repeat pass drives the agent again: its copies are checked first.
-          beforePass: () => verifyAttachments({
-            worktreePath: run.worktreePath,
-            attachments: run.attachments,
-            notesDir: run.definition.notesDir,
-          }),
+        ...((run.attachments.length > 0 || stallCheck) && {
+          // A repeat pass drives the agent again: its copies are checked first, then whether
+          // the passes so far still tick tasks.
+          beforePass: async () => {
+            if (run.attachments.length > 0) {
+              await verifyAttachments({
+                worktreePath: run.worktreePath,
+                attachments: run.attachments,
+                notesDir: run.definition.notesDir,
+              });
+            }
+            if (stallCheck) await stallCheck();
+          },
         }),
       });
       persistWorkflowState(runId, workflow);
@@ -2750,13 +2808,22 @@ export function createRunEngine({
         handle.dialogPause = run.status === 'needs_input' && run.inputRequest === null;
         syncTerminalMuting(run.id, run);
 
+        // The count of passes without a ticked task did not survive the restart: it starts again.
+        const reattached = run.definition.steps[run.currentStepIndex];
+        const passCapped = reattached.kind === 'node' && reattached.repeat?.mode === 'until_complete';
+        const stallCheck = passCapped ? passStallCheck(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, reattached.name, null) : null;
         const workflowOptions = {
           beforeDispatch: pass => switchAgentBeforeDispatch(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, pass),
-          ...(run.attachments.length > 0 && { beforePass: () => verifyAttachments({
-            worktreePath: run.worktreePath,
-            attachments: run.attachments,
-            notesDir: run.definition.notesDir,
-          }) }),
+          ...((run.attachments.length > 0 || passCapped) && { beforePass: async () => {
+            if (run.attachments.length > 0) {
+              await verifyAttachments({
+                worktreePath: run.worktreePath,
+                attachments: run.attachments,
+                notesDir: run.definition.notesDir,
+              });
+            }
+            if (stallCheck) await stallCheck();
+          } }),
         };
 
         let settled = false;

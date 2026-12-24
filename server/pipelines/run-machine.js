@@ -3,7 +3,7 @@
  * flags (Spec §8.8).
  */
 import { phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
-import { roundLimitErrors } from '../../shared/round-limits.mjs';
+import { PASS_CEILING, roundLimitErrors } from '../../shared/round-limits.mjs';
 
 const STOPPABLE = new Set(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted']);
 const RESUMABLE = new Set(['interrupted', 'stopped', 'error']);
@@ -94,6 +94,25 @@ function applyStepRunning(run, event) {
   const step = currentStep(run);
   if (step.status !== 'launching') illegal(`step:${step.status}`, event.type);
   step.status = 'running';
+  return run;
+}
+
+/**
+ * The step's todo has more open phases than its saved pass limit covers: the run's own copy of
+ * the limit is raised before the step is prompted. It is never lowered, and with the passes the
+ * owner granted it stays within the most a step may run.
+ */
+function applyPassLimit(run, event) {
+  if (run.status !== 'running') illegal(run.status, event.type);
+  const step = currentStep(run);
+  if (step.status !== 'running') illegal(`step:${step.status}`, event.type);
+  const repeat = run.definition?.steps[run.currentStepIndex]?.repeat;
+  if (repeat?.mode !== 'until_complete') throw new Error('pass_limit event: only a step that repeats until complete has a pass limit');
+  if (!Number.isInteger(event.max) || event.max <= repeat.max || event.max + (step.extraRounds ?? 0) > PASS_CEILING) {
+    throw new Error(`pass_limit event: max must be a whole number above ${repeat.max} and, with the granted passes, at most ${PASS_CEILING}`);
+  }
+  run.definition = { ...run.definition, steps: run.definition.steps.map((item, index) =>
+    index === run.currentStepIndex ? { ...item, repeat: { ...repeat, max: event.max } } : item) };
   return run;
 }
 
@@ -558,6 +577,7 @@ function applyQuotaTakeover(run, event) {
 const HANDLERS = {
   start: applyStart,
   step_running: applyStepRunning,
+  pass_limit: applyPassLimit,
   needs_input: applyNeedsInput,
   input_received: applyInputReceived,
   step_complete: applyStepComplete,

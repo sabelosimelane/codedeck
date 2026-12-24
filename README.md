@@ -502,7 +502,11 @@ automation; the agent may still be working. **Resume** starts the current step a
 in its own terminal: it waits for the agent there to reach its prompt, clears it with the
 agent's reset command and sends the prompt again. If the agent has exited there, it is
 started again in the same tab. A new tab is opened only when that terminal was closed.
-At the pass limit, **Continue** advances to the next
+A step that repeats until COMPLETE pauses at its pass limit. Over a todo with phases the
+limit follows the todo: two passes for each phase still open when the step is prompted,
+never fewer than the workflow's saved number and never more than 100. Such a step stops as **Stopped: no progress** once as many passes in a row
+tick no task as Settings → Workflows → Defaults allows rounds without progress (2 at first);
+**Resume** starts it again. At the pass limit, **Continue** advances to the next
 step. Runs survive browser disconnects. A backend restart marks active runs
 **interrupted**, ready for an explicit Resume. The sidebar counts each project's
 runs that are not finished. The count turns to the warning colour while any of them
