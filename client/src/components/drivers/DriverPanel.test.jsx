@@ -1,7 +1,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { closingTurn, driverRow, promptTurn, stoppedRow } from '../../utils/__tests__/driverFixture.js';
+import { askTurn, blockedRow, closingTurn, driverRow, promptTurn, stoppedRow } from '../../utils/__tests__/driverFixture.js';
 import DriverPanel from './DriverPanel.jsx';
 
 const WARNING = 'Input may remain in the terminal. Inspect it before typing.';
@@ -65,8 +65,44 @@ describe('5.5 the record panel', () => {
     expect(rows()[0].textContent).toContain('Handed back to you');
   });
 
+  it('shows what a blocked driver asks and how it goes on, and can only be switched off', () => {
+    const { onStop } = show(blockedRow({ promptsSent: 1, message: 'Approve\nthe deploy?' }), [promptTurn(1), askTurn(2, { message: 'Approve\nthe deploy?' })]);
+    expect([status(), screen.getByTestId('driver-state').dataset.state]).toEqual(['Blocked: needs you', 'blocked']);
+    expect(screen.getByTestId('driver-message').textContent).toBe('Approve\nthe deploy?');
+    expect(screen.getByText('Answer in the terminal. The driver goes on when the agent works again.')).toBeTruthy();
+    expect(button('Drive again')).toBeNull();
+    fireEvent.click(button('Switch off'));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+  it('gives that hint to no driver that is not blocked', () => {
+    for (const driver of [driverRow({ promptsSent: 0 }), stoppedRow({ promptsSent: 0 })]) {
+      show(driver);
+      expect(screen.queryByText(/The driver goes on when/)).toBeNull();
+      cleanup();
+    }
+  });
+  it('keeps every question it asked in the list, told apart from a prompt', () => {
+    show(driverRow({ promptsSent: 1 }), [askTurn(1), promptTurn(2)]);
+    expect(rows()[0].textContent).toContain('Approve the deploy?');
+    expect(rows()[0].textContent).toContain('It needs you');
+    expect(within(rows()[0]).getByTestId('turn-status').textContent).toBe('Asked you');
+    expect(within(rows()[1]).queryByTestId('turn-status')).toBeNull();
+  });
+  it('warns about input that may be left only until the owner has acted', () => {
+    const turns = [promptTurn(1, { status: 'unconfirmed' }), askTurn(2)];
+    const { update } = show(blockedRow({ promptsSent: 1 }), turns);
+    expect(screen.getByText(WARNING)).toBeTruthy();
+    update({ driver: driverRow({ promptsSent: 1 }) });
+    expect(screen.queryByText(WARNING)).toBeNull();
+    // It went on and asked something else.
+    update({ driver: blockedRow({ promptsSent: 1 }), turns: [...turns, askTurn(3)] });
+    expect(screen.queryByText(WARNING)).toBeNull();
+    update({ driver: stoppedRow({ promptsSent: 2 }), turns: [...turns, promptTurn(3)] });
+    expect(screen.queryByText(WARNING)).toBeNull();
+  });
+
   it.each([['pending', 'Pending'], ['unconfirmed', 'Unconfirmed'], ['not_accepted', 'Not accepted']])('labels a %s prompt', (state, label) => {
-    show(driverRow({ promptsSent: 2 }), [promptTurn(1), promptTurn(2, { status: state })]);
+    show(state === 'pending' ? driverRow({ promptsSent: 2, activity: 'sending' }) : blockedRow(), [promptTurn(1), promptTurn(2, { status: state }), ...(state === 'pending' ? [] : [askTurn(3)])]);
     expect(within(rows()[1]).getByText(label)).toBeTruthy();
     expect(within(rows()[0]).queryByTestId('turn-status')).toBeNull();
     expect(screen.queryByText(WARNING) !== null).toBe(state === 'unconfirmed');

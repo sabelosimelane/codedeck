@@ -99,6 +99,7 @@ The spec is `docs/specifications/2026-12-24-115139-agent-driver-spec.md`.
 `server/index.js` mounts them through `server/terminal-driver/service.js`, with the trace before private
 access and the global JSON parser skipping both families. While a terminal is driven, `GET /api/sessions` shows
 its pauses as `executionStatus: running` with `executionReason: driver_active`; the phone sees only `running`.
+While the driver is blocked, both see the terminal as it is.
 
 | Method and path | Contract |
 | --- | --- |
@@ -112,9 +113,14 @@ its pauses as `executionStatus: running` with `executionReason: driver_active`; 
 
 **Driver.** `id`, `sessionId`, `objective`, `agentId`, `agentName`, `agentRevision`, `effort`, `promptCap`,
 `promptsSent`, `state`, `activity`, `stopReason`, `message`, `currentTerminal`, `createdAt`, `stoppedAt`.
-`activity` is `waiting_for_agent`, `deciding` or `sending`, and null once stopped. `currentTerminal` says
+`activity` is `waiting_for_agent`, `deciding`, `sending` or `blocked`, and null once stopped. A `blocked` driver is
+`driving`: it asked its owner, `message` is the question, and it goes on when its agent is seen at work again.
+Otherwise `message` is null while driving, and what the driver said once stopped (null for `owner`). `currentTerminal` says
 whether the terminal it was started in still exists; a session ID that was reused gives false. A turn is
-`{seq, action, prompt, reason, status, createdAt}`; `prompt` is null for a closing turn.
+`{seq, action, prompt, message, reason, status, createdAt}`; `prompt` is null for all but a `prompt`, and `message` is
+the question of an `ask_owner` turn. An `ask_owner` turn with a null `message` is the last one of an older driver that
+ended with it; the stop reasons `needs_owner`, `prompt_cap`, `no_progress`, `prompt_not_accepted` and
+`terminal_changing` are found only in such records.
 
 **Start is bound to what was shown.** GET the list with both `sessionId` and `currentTerminal=true`: for a
 live local terminal the response carries `X-Driver-Target`, 64 lowercase hexadecimal characters, even when
@@ -146,7 +152,7 @@ A Stop commits before its response is built, so read the driver again after a 50
 Start on a lost response: read the list first.
 
 Coverage: `server/__tests__/terminal-driver-api.test.js`, `terminal-driver-start.test.js`,
-`terminal-driver-store.test.js` and `terminal-driver-journey.test.js`.
+`terminal-driver-store.test.js`, `terminal-driver-blocked.test.js` and `terminal-driver-journey.test.js`.
 
 ## Terminal worktrees
 

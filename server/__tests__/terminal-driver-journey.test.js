@@ -59,7 +59,7 @@ const start = async (sessionId = 'demo-1', over = {}) => {
   return app.send('post', LIST, { sessionId, objective: OBJECTIVE, agentId: app.agent.id, effort: 'high', agentRevision: 1, promptCap: 15, target, ...over });
 };
 const read = async id => (await app.send('get', `${LIST}/${id}`)).body;
-const turns = async id => (await app.send('get', `${LIST}/${id}/turns`)).body.data.map(({ seq, action, prompt: line, reason, status }) => [seq, action, line, reason, status]);
+const turns = async id => (await app.send('get', `${LIST}/${id}/turns`)).body.data.map(({ seq, action, prompt: line, message, reason, status }) => [seq, action, line ?? message, reason, status]);
 /** One settled stop, the prompt that follows and the agent's reply to it. */
 async function turn(reply) {
   await clock.advance(5_000);
@@ -122,32 +122,44 @@ describe('3.8 an investigation through the API', () => {
       ['driver.turn', { ...base, seq: 1, action: 'prompt', status: 'pending', time, traceId: null }],
       ['driver.turn', { ...base, seq: 1, action: 'prompt', status: 'sent', time, traceId: null }],
       ['driver.turn', { ...base, seq: 2, action: 'ask_owner', status: 'applied', time, traceId: null }],
-      ['driver.stopped', { ...base, stopReason: 'needs_owner', time, traceId: null }],
+      ['driver.blocked', { ...base, seq: 2, time, traceId: null }],
     ]);
     expect(logger.warn.mock.calls).toEqual([]);
     expect(logger.error.mock.calls).toEqual([]);
     for (const text of ['Private', FIRST, OBJECTIVE]) expect(JSON.stringify(logs())).not.toContain(text);
   });
 
-  it('hands back to the owner and types nothing', async () => {
+  it('hands back to the owner, types nothing meanwhile, and goes on after the answer', async () => {
     answers.push(askOwner('Approve the invented deploy?', 'Only the owner can'));
     const { id } = (await start()).body;
     await clock.advance(60_000);
-    expect(await read(id)).toMatchObject({ state: 'stopped', stopReason: 'needs_owner', message: 'Approve the invented deploy?', promptsSent: 0 });
-    expect(await turns(id)).toEqual([[1, 'ask_owner', null, 'Only the owner can', 'applied']]);
+    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', stopReason: null, stoppedAt: null, message: 'Approve the invented deploy?', promptsSent: 0 });
+    expect((await app.send('get', `${LIST}?state=driving`)).body.data.map(driver => [driver.id, driver.activity])).toEqual([[id, 'blocked']]);
+    expect(await turns(id)).toEqual([[1, 'ask_owner', 'Approve the invented deploy?', 'Only the owner can', 'applied']]);
     expect(terminals.inputs).toEqual([]);
     expect(packets).toHaveLength(1);
+
+    terminals.get('demo-1').working = true;
+    await clock.advance(2_000);
+    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'waiting_for_agent', message: null });
+    answers.push(done('It is deployed.', 'The version shows it'));
+    terminals.answer('demo-1', 'Deployed');
+    await clock.advance(10_000);
+    expect(packets[1]).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message: 'Approve the invented deploy?', reason: 'Only the owner can' }] });
+    expect(await read(id)).toMatchObject({ state: 'stopped', activity: null, stopReason: 'end_state_reached', message: 'It is deployed.' });
+    expect((await turns(id)).map(row => row.slice(0, 3))).toEqual([[1, 'ask_owner', 'Approve the invented deploy?'], [2, 'done', null]]);
   });
 
   it.each([
     ['a CLI command', prompt('/clear')], ['a shell command', prompt('!ls')], ['two lines', prompt('one\ntwo')], ['a private key', prompt('Use -BEGIN PRIVATE KEY- now')],
     ['a field too many', { ...prompt(FIRST), confidence: 1 }], ['text around it', `Sure: ${JSON.stringify(prompt(FIRST))}`],
-  ])('refuses a prompt with %s: no turn, no input, no second call', async (_name, answer) => {
+  ])('refuses a prompt with %s: a question to the owner, no input, no second call', async (_name, answer) => {
     answers.push(answer);
     const { id } = (await start()).body;
     await clock.advance(60_000);
-    expect(await read(id)).toMatchObject({ state: 'stopped', stopReason: 'driver_failed', message: 'Agent Reviewer did not return a valid decision.', promptsSent: 0 });
-    expect(await turns(id)).toEqual([]);
+    const message = 'Agent Reviewer did not return a valid decision.';
+    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', message, promptsSent: 0 });
+    expect(await turns(id)).toEqual([[1, 'ask_owner', message, 'There is no decision to go on with', 'applied']]);
     expect(terminals.inputs).toEqual([]);
     expect(packets).toHaveLength(1);
   });
@@ -157,8 +169,8 @@ describe('3.8 an investigation through the API', () => {
     terminals.get('demo-1').onEnter = 'ignore';
     const { id } = (await start()).body;
     await clock.advance(60_000);
-    expect(await read(id)).toMatchObject({ stopReason: 'prompt_not_accepted', message: 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.' });
-    expect((await turns(id)).map(row => row.at(-1))).toEqual(['not_accepted']);
+    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', message: 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.' });
+    expect((await turns(id)).map(row => row.at(-1))).toEqual(['not_accepted', 'applied']);
     expect(terminals.inputs).toEqual([['literal', 'demo-1', FIRST], ['enter', 'demo-1']]);
   });
 

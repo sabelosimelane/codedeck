@@ -19,13 +19,14 @@ function requireText(name, field, value) {
 
 function readTurn(turn, index) {
   const at = `turns[${index}]`;
-  requireExactKeys(at, turn, ['seq', 'action', 'prompt', 'reason']);
+  // A driver that still decides has only prompts and answered questions behind it.
+  const said = turn?.action === 'ask_owner' ? 'message' : 'prompt';
+  requireExactKeys(at, turn, ['seq', 'action', said, 'reason']);
   check(`${at}.seq`, turn.seq === index + 1 ? null : 'Must follow the previous turn without a gap, starting at 1');
-  // Any other action closes its driver, so a driver that still asks has only prompts behind it.
-  check(`${at}.action`, turn.action === 'prompt' ? null : 'Must be a prompt');
-  requireText('prompt', `${at}.prompt`, turn.prompt);
+  check(`${at}.action`, ['prompt', 'ask_owner'].includes(turn.action) ? null : 'Must be a prompt or a question to the owner');
+  requireText(said, `${at}.${said}`, turn[said]);
   requireText('reason', `${at}.reason`, turn.reason);
-  return { seq: turn.seq, action: turn.action, prompt: turn.prompt, reason: turn.reason };
+  return { seq: turn.seq, action: turn.action, [said]: turn[said], reason: turn.reason };
 }
 
 /** The end of the redacted capture that fits, and whether anything before it is missing. */
@@ -43,7 +44,7 @@ function clip({ text, historyOmitted }) {
 }
 
 /**
- * `{ text, packet }` for one decision. `turns` are the driver's earlier prompts, oldest first, and
+ * `{ text, packet }` for one decision. `turns` are the driver's earlier prompts and questions, oldest first, and
  * `capture` is the pinned stop: its raw text and whether history before it could not be read.
  */
 export function buildDecisionPacket(input) {
@@ -53,7 +54,7 @@ export function buildDecisionPacket(input) {
   check('promptCap', integerError(promptCap, DRIVER_LIMITS.promptCapMin, DRIVER_LIMITS.promptCapMax));
   check('turns', Array.isArray(turns) ? null : 'Must be a list');
   const history = turns.map(readTurn);
-  const promptsLeft = promptCap - history.length;
+  const promptsLeft = promptCap - history.filter(turn => turn.action === 'prompt').length;
   check('promptsLeft', integerError(promptsLeft, 1, promptCap));
   requireExactKeys('capture', capture, ['text', 'historyOmitted']);
   check('capture.text', typeof capture.text === 'string' && capture.text.trim() !== '' ? null : 'Must be a nonempty capture');

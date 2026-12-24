@@ -1,7 +1,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DRIVER_ID, TARGET, driverBackend, driverRow, problem, stoppedRow, uuid } from '../../utils/__tests__/driverFixture.js';
+import { DRIVER_ID, TARGET, blockedRow, driverBackend, driverRow, problem, stoppedRow, uuid } from '../../utils/__tests__/driverFixture.js';
 
 const mocks = vi.hoisted(() => ({ showToast: vi.fn(), focused: [] }));
 vi.mock('../Terminal', async () => {
@@ -87,6 +87,28 @@ describe('5.6 the button and the tab', () => {
     expect([driverButton('demo-1').textContent, driverButton('demo-1').dataset.driving, driverButton('demo-2').dataset.driving]).toEqual(['', 'false', 'true']);
     expect([within(tab('demo-1')).queryByTestId('terminal-tab-driver'), within(tab('demo-2')).queryByTestId('terminal-tab-driver') !== null]).toEqual([null, true]);
   });
+  it('turns amber and says that it needs the owner while the driver is blocked, on the pane and its tab only', async () => {
+    backend.drivers = [driverRow({ sessionId: 'demo-2', promptsSent: 3 }), driverRow({ id: uuid(3), sessionId: 'demo-1' })];
+    await show();
+    await waitFor(() => expect(driverButton('demo-2').textContent).toBe('3/15'));
+    backend.block(DRIVER_ID);
+    await waitFor(() => expect(driverButton('demo-2').textContent).toBe('Needs you'), { timeout: 5_000 });
+    expect([driverButton('demo-2').getAttribute('aria-label'), driverButton('demo-2').dataset.driving, driverButton('demo-2').dataset.blocked]).toEqual(['Driver for demo-2: needs you, 3 of 15 prompts', 'true', 'true']);
+    const icon = id => within(tab(id)).getByTestId('terminal-tab-driver');
+    expect([icon('demo-2').getAttribute('aria-label'), icon('demo-2').dataset.blocked]).toEqual(['Driver needs you:', 'true']);
+    expect([icon('demo-1').getAttribute('aria-label'), icon('demo-1').dataset.blocked, driverButton('demo-1').dataset.blocked]).toEqual(['Driver on:', 'false', 'false']);
+    expect(toasts()).toEqual(['Driver needs you: demo-2']);
+    backend.goOn(DRIVER_ID);
+    await waitFor(() => expect(driverButton('demo-2').textContent).toBe('3/15'), { timeout: 5_000 });
+    expect(icon('demo-2').dataset.blocked).toBe('false');
+  }, 15_000);
+  it('opens the question of a blocked driver from its button', async () => {
+    backend.drivers = [blockedRow()];
+    await show();
+    await click(driverButton('demo-1'));
+    await dialog('Driver — Parser fix');
+    expect([screen.getByTestId('driver-state').textContent, screen.getByTestId('driver-message').textContent]).toEqual(['Blocked: needs you', 'Approve the deploy?']);
+  });
   it('marks a tab when only its second pane is driven', async () => {
     split();
     backend.drivers = [driverRow({ sessionId: 'demo-2' })];
@@ -141,8 +163,8 @@ describe('5.6 opening', () => {
   });
   it('opens the stopped record of a terminal this page never saw driven', async () => {
     backend.drivers = [stoppedRow({ stopReason: 'needs_owner', message: 'Approve the deploy?' })];
-    backend.turns.set(DRIVER_ID, [1, 2].map(seq => ({ seq, action: 'prompt', prompt: `Question ${seq}`, reason: 'Why', status: 'sent', createdAt: `2026-12-24T10:00:0${seq}.000Z` }))
-      .concat({ seq: 3, action: 'ask_owner', prompt: null, reason: 'It needs you', status: 'applied', createdAt: '2026-12-24T10:00:03.000Z' }));
+    backend.turns.set(DRIVER_ID, [1, 2].map(seq => ({ seq, action: 'prompt', prompt: `Question ${seq}`, message: null, reason: 'Why', status: 'sent', createdAt: `2026-12-24T10:00:0${seq}.000Z` }))
+      .concat({ seq: 3, action: 'ask_owner', prompt: null, message: null, reason: 'It needs you', status: 'applied', createdAt: '2026-12-24T10:00:03.000Z' }));
     await show();
     await click(driverButton('demo-1'));
     await dialog('Driver — Parser fix');

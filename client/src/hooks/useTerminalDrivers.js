@@ -8,6 +8,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
  * Everything this page knows about terminal drivers, read from the backend and kept only in memory.
+ * A blocked driver is one that is on: it stays in `active` and is announced once for each question.
  * A driver only ever goes from driving to stopped, so an ID in `ended` never comes back, however
  * late an older answer arrives.
  */
@@ -38,10 +39,15 @@ function createObserver({ publish, toast }) {
     publish({ activeBySession: shown, stale, record, stopping: new Set(stopping.keys()) });
   }
 
+  const nameOf = driver => titles.get(driver.id) ?? driver.sessionId;
+  /** Whether this is a question the page has not seen, of a driver it saw going on before. */
+  const asksAnew = (driver, before) => driver.activity === 'blocked' && before !== undefined
+    && !['activity', 'message', 'promptsSent'].every(field => before[field] === driver[field]);
+
   function announce(driver) {
-    const name = titles.get(driver.id) ?? driver.sessionId;
+    const name = nameOf(driver);
     if (driver.stopReason === 'end_state_reached') toast({ type: 'success', message: `Driver finished: ${name}` });
-    else toast({ type: 'warning', message: `Driver needs you: ${name}` });
+    else toast({ type: 'warning', message: `Driver stopped: ${name}` });
   }
   /** `own` is the confirmed answer to this page's own request, which alone may replace the usual toast. */
   function end(driver, { own = false } = {}) {
@@ -61,8 +67,10 @@ function createObserver({ publish, toast }) {
   function note(driver) {
     if (driver.state === 'stopped') return end(driver);
     if (ended.has(driver.id) || held.has(driver.id)) return undefined;
+    const before = active.get(driver.id);
     active.set(driver.id, driver);
     rememberTitle(driver);
+    if (asksAnew(driver, before) && !stopping.has(driver.id)) toast({ type: 'warning', message: `Driver needs you: ${nameOf(driver)}` });
     return undefined;
   }
 

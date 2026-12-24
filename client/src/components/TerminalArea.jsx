@@ -1496,6 +1496,7 @@ export default function TerminalArea({
                   ? projectLocations.flatMap(loc => loc.repositories ?? []).find(r => r.path === firstPanePath)?.name ?? null
                   : null))
               : null;
+            const tabDrivers = tab.panes.map(pane => drivers.activeBySession.get(pane.sessionId)).filter(driver => driver !== undefined);
             const isActive = tab.id === activeTabId;
             const waitingKey = getTabWaitingKey(tab);
             const isWaiting = isTabWaiting(tab, waitingSessionIds);
@@ -1556,7 +1557,7 @@ export default function TerminalArea({
                     style={{ fontSize: '10px', padding: '0 4px', borderRadius: 3, background: 'var(--bg-hover)', color: 'var(--text-secondary)', flexShrink: 0 }}
                   >{tabRepository}</span>
                 )}
-                {tab.panes.some(pane => drivers.activeBySession.has(pane.sessionId)) && <DriverTabIcon />}
+                {tabDrivers.length > 0 && <DriverTabIcon blocked={tabDrivers.some(driver => driver.activity === 'blocked')} />}
                 <span
                   data-testid="terminal-tab-label"
                   style={{

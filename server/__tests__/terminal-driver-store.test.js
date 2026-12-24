@@ -10,7 +10,6 @@ import {
   DRIVER_STATES,
   DRIVER_STOP_REASONS,
   DRIVER_TURN_STATUSES,
-  TERMINAL_CHANGING_MESSAGE,
 } from '../../shared/terminal-driver.mjs';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import {
@@ -25,7 +24,9 @@ import { createDriverSettingsStore, DriverSettingsError } from '../terminal-driv
 
 const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const INCARNATION = '22222222-2222-4222-8222-222222222222';
-const TABLES = ['terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
+const TABLES = ['terminal_driver_questions', 'terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
+// The one that came later: a database without it is an earlier one, not a damaged one.
+const ADDED = 'terminal_driver_questions';
 const INDEXES = ['terminal_drivers_created', 'terminal_drivers_driving', 'terminal_drivers_session'];
 const T0 = Date.parse('2026-12-24T10:00:00.000Z');
 
@@ -45,6 +46,7 @@ const snapshot = (over = {}) => ({
 });
 const names = type => db.prepare("SELECT name FROM sqlite_master WHERE type=? AND name LIKE 'terminal_driver%' ORDER BY name").all(type).map(row => row.name);
 const row = id => db.prepare('SELECT * FROM terminal_drivers WHERE id=?').get(id);
+const questionRows = id => db.prepare('SELECT * FROM terminal_driver_questions WHERE driver_id=? ORDER BY seq').all(id);
 const turnRows = id => db.prepare('SELECT * FROM terminal_driver_turns WHERE driver_id=? ORDER BY seq').all(id);
 const store = () => createDriverStore(db, { now });
 const begin = (s, over) => s.start(() => snapshot(over));
@@ -70,14 +72,14 @@ function driven(s, count, over) {
 describe('2.1 schema', () => {
   it('pins the stored vocabularies', () => {
     expect(DRIVER_STATES).toEqual(['driving', 'stopped']);
-    expect(DRIVER_ACTIVITIES).toEqual(['waiting_for_agent', 'deciding', 'sending']);
+    expect(DRIVER_ACTIVITIES).toEqual(['waiting_for_agent', 'deciding', 'sending', 'blocked']);
     expect(DRIVER_ACTIONS).toEqual(['prompt', 'ask_owner', 'done']);
     expect(DRIVER_TURN_STATUSES).toEqual(['pending', 'sent', 'unconfirmed', 'not_accepted', 'applied']);
     expect(DRIVER_STOP_REASONS).toEqual(['owner', 'needs_owner', 'end_state_reached', 'prompt_cap', 'no_progress', 'prompt_not_accepted', 'terminal_changing', 'session_ended', 'driver_failed']);
     for (const list of [DRIVER_STATES, DRIVER_ACTIVITIES, DRIVER_ACTIONS, DRIVER_TURN_STATUSES, DRIVER_STOP_REASONS]) expect(Object.isFrozen(list)).toBe(true);
   });
 
-  it('creates the three tables and their indexes in an empty database', () => {
+  it('creates the four tables and their indexes in an empty database', () => {
     store();
     expect(names('table')).toEqual(TABLES);
     expect(names('index')).toEqual(INDEXES);
@@ -90,6 +92,9 @@ describe('2.1 schema', () => {
     expect(db.prepare('PRAGMA table_info(terminal_driver_turns)').all().map(column => [column.name, column.type, column.notnull, column.pk])).toEqual([
       ['driver_id', 'TEXT', 1, 1], ['seq', 'INTEGER', 1, 2], ['action', 'TEXT', 1, 0], ['prompt', 'TEXT', 0, 0],
       ['reason', 'TEXT', 1, 0], ['status', 'TEXT', 1, 0], ['created_at', 'TEXT', 1, 0],
+    ]);
+    expect(db.prepare('PRAGMA table_info(terminal_driver_questions)').all().map(column => [column.name, column.type, column.notnull, column.pk])).toEqual([
+      ['driver_id', 'TEXT', 1, 1], ['seq', 'INTEGER', 1, 2], ['message', 'TEXT', 1, 0], ['answered_at', 'TEXT', 0, 0],
     ]);
   });
 
@@ -128,12 +133,31 @@ describe('2.1 schema', () => {
     expect(db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all()).toEqual(before);
   });
 
-  it.each([...TABLES.map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
+  it.each([...TABLES.filter(name => name !== ADDED).map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
     store();
     db.pragma('foreign_keys = OFF');
     db.exec(`DROP ${type} ${name}`);
     db.pragma('foreign_keys = ON');
     expect(() => store()).toThrow(new RegExp(`terminal driver schema: ${name} does not match`));
+  });
+
+  it('refuses a table of questions that is not this one, and creates no other', () => {
+    store();
+    db.exec(`DROP TABLE ${ADDED}; CREATE TABLE ${ADDED} (driver_id TEXT NOT NULL, seq INTEGER NOT NULL, message TEXT)`);
+    expect(() => store()).toThrow(new RegExp(`${ADDED} does not match`));
+  });
+
+  it('SQLite refuses a question without its turn, a second one and one without words, and removes it with its driver', () => {
+    const s = store();
+    const { id } = begin(s);
+    const insert = (seq, message) => db.prepare('INSERT INTO terminal_driver_questions VALUES (?,?,?,NULL)').run(id, seq, message);
+    expect(() => insert(1, 'Approve?')).toThrow(/FOREIGN KEY constraint/);
+    s.ask(id, { lastSeq: 0, message: 'Approve?', reason: 'why' });
+    expect(questionRows(id)).toEqual([{ driver_id: id, seq: 1, message: 'Approve?', answered_at: null }]);
+    expect(() => insert(1, 'Again?')).toThrow(/UNIQUE constraint/);
+    expect(() => db.prepare('UPDATE terminal_driver_questions SET message=NULL').run()).toThrow(/NOT NULL constraint/);
+    db.prepare('DELETE FROM terminal_drivers WHERE id=?').run(id);
+    expect(questionRows(id)).toEqual([]);
   });
 
   it('refuses a driving index that is not limited to active drivers', () => {
@@ -244,7 +268,7 @@ describe('2.2 guarded reads', () => {
     objective: 'Find the cause', agent_id: AGENT_ID, agent_name: 'Reviewer', agent_revision: 2, effort: 'high', prompt_cap: 5, discard_count: 0,
     state: 'driving', stop_reason: null, message: null, created_at: '2026-12-24T10:00:00.000Z', stopped_at: null, ...over,
   });
-  const turn = (over = {}) => ({ driver_id: record().id, seq: 1, action: 'prompt', prompt: 'Next', reason: 'why', status: 'sent', created_at: '2026-12-24T10:00:01.000Z', ...over });
+  const turn = (over = {}) => ({ driver_id: record().id, seq: 1, action: 'prompt', prompt: 'Next', reason: 'why', status: 'sent', created_at: '2026-12-24T10:00:01.000Z', message: null, answered_at: null, ...over });
 
   it('maps a valid row, field by field', () => {
     expect(hydrateDriver(record())).toEqual({
@@ -252,7 +276,11 @@ describe('2.2 guarded reads', () => {
       agentId: AGENT_ID, agentName: 'Reviewer', agentRevision: 2, effort: 'high', promptCap: 5, discardCount: 0, state: 'driving',
       stopReason: null, message: null, createdAt: '2026-12-24T10:00:00.000Z', stoppedAt: null,
     });
-    expect(hydrateTurn(turn())).toEqual({ driverId: record().id, seq: 1, action: 'prompt', prompt: 'Next', reason: 'why', status: 'sent', createdAt: '2026-12-24T10:00:01.000Z' });
+    expect(hydrateTurn(turn())).toEqual({ driverId: record().id, seq: 1, action: 'prompt', prompt: 'Next', message: null, reason: 'why', status: 'sent', createdAt: '2026-12-24T10:00:01.000Z' });
+    const question = { action: 'ask_owner', prompt: null, status: 'applied', message: 'Approve?' };
+    for (const answered_at of [null, '2026-12-24T10:00:01.000Z']) expect(hydrateTurn(turn({ ...question, answered_at }))).toMatchObject({ action: 'ask_owner', prompt: null, message: 'Approve?', status: 'applied' });
+    // From before drivers stayed on: the question is the message of the driver it stopped.
+    expect(hydrateTurn(turn({ ...question, message: null })).message).toBeNull();
     expect(hydrateDriver(record({ effort: null })).effort).toBeNull();
   });
 
@@ -398,7 +426,7 @@ describe('2.2 atomic commits', () => {
       expect(isDriven('demo-1')).toBe(false);
       return snapshot();
     });
-    expect(created).toEqual({ ...hydrateDriver(row(created.id)), promptsSent: 0, lastSeq: 0, pending: false });
+    expect(created).toEqual({ ...hydrateDriver(row(created.id)), promptsSent: 0, lastSeq: 0, pending: false, question: null });
     expect(created).toMatchObject({ state: 'driving', discardCount: 0, createdAt: now(), stoppedAt: null, sessionId: 'demo-1' });
     expect(created.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     s.start(({ isDriven }) => { expect(isDriven('demo-1')).toBe(true); return snapshot({ sessionId: 'demo-2' }); });
@@ -460,15 +488,14 @@ describe('2.2 atomic commits', () => {
     expect(turnRows(id)[0].status).toBe('sent');
   });
 
-  it('stops at the third discard in a row, in the same commit', () => {
+  it('counts no third discard in a row: the owner is asked, and that clears the count', () => {
     const s = store();
     const { id } = begin(s);
     expect(s.discard(id, { lastSeq: 0 }).driver.discardCount).toBe(1);
     expect(s.discard(id, { lastSeq: 1 }).applied).toBe(false);
     expect(s.discard(id, { lastSeq: 0 }).driver.discardCount).toBe(2);
-    expect(s.discard(id, { lastSeq: 0 }).driver).toMatchObject({ discardCount: 3, state: 'stopped', stopReason: 'terminal_changing', message: TERMINAL_CHANGING_MESSAGE, stoppedAt: now() });
-    expect(s.discard(id, { lastSeq: 0 }).applied).toBe(false);
-    expect(TERMINAL_CHANGING_MESSAGE).toBe('The terminal changed during three consecutive decisions.');
+    expect(s.discard(id, { lastSeq: 0 })).toMatchObject({ applied: false, driver: { state: 'driving', discardCount: 2 } });
+    expect(s.ask(id, { lastSeq: 0, message: 'It keeps changing.', reason: 'why' })).toMatchObject({ applied: true, driver: { state: 'driving', discardCount: 0, question: { seq: 1, message: 'It keeps changing.' } } });
   });
 
   it.each([['needs_owner', 'ask_owner'], ['end_state_reached', 'done']])('closes for %s with its final turn', (reason, action) => {

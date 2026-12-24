@@ -3,21 +3,30 @@ import { DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { draftReadsWorking, draftShows } from './input-readers.js';
 import { isIdleAtPrompt, isUndisturbed, whoHasPane } from './stop-detector.js';
 
-// How a driver closes: `{ reason, message }`, as the store takes it.
+// How a driver closes for good: `{ reason, message }`, as the store's `stop` takes it.
 export const sessionEnded = () => ({ reason: 'session_ended', message: "The terminal ended, changed or left the driver's control." });
 export const inputUnconfirmed = () => ({ reason: 'driver_failed', message: 'Input could not be confirmed. Inspect the terminal before continuing.' });
 export const stateUnverified = () => ({ reason: 'driver_failed', message: 'The driver could not verify terminal or stored state.' });
 
-/** The stop that takes the place of a decision, or null when the agent may be asked. */
+// What keeps a driver from going on until its owner has looked: `{ effect: 'ask', message, reason, input }`,
+// as the store's `ask` takes it. The driver stays on. `input` is what becomes of a prompt still pending.
+const asking = (message, reason, input = null) => ({ effect: 'ask', message, reason, input });
+export const askAboutInput = () => asking(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed');
+export const askAboutReading = () => asking(stateUnverified().message, 'The terminal could not be read');
+export const askAboutDecision = message => asking(message, 'There is no decision to go on with');
+export const askAboutChanges = () => asking('The terminal changed during three consecutive decisions.', 'No decision fitted the terminal any more');
+
+/** The question that takes the place of a decision, or null when the agent may be asked. */
 export function beforeDecision({ promptsSent, promptCap }) {
-  return promptsSent < promptCap ? null : { reason: 'prompt_cap', message: `Stopped after ${promptsSent} prompt attempts.` };
+  return promptsSent < promptCap ? null
+    : asking(`The limit of ${promptCap} ${promptCap === 1 ? 'prompt' : 'prompts'} is used up. Switch off and drive again to go on.`, 'The prompt limit is reached');
 }
 
 const comparable = prompt => prompt.trim().replace(/\s+/gu, ' ').toLowerCase();
 
 /**
  * What a valid decision does, given how the stop it was made for compares with the terminal now
- * (`same`, `changed` or `gone`): `{ effect: 'discard' | 'reserve' | 'stop', ... }` with the
+ * (`same`, `changed` or `gone`): `{ effect: 'discard' | 'reserve' | 'ask' | 'stop', ... }` with the
  * arguments of the store's method of that name.
  */
 export function resolveDecision({ driver, turns, decision, stop }) {
@@ -26,13 +35,12 @@ export function resolveDecision({ driver, turns, decision, stop }) {
   if (stop === 'changed') return { effect: 'discard', lastSeq };
   if (stop !== 'same') throw new Error('terminal driver turn field stop: must be same, changed or gone');
   const { action, reason } = decision;
-  if (action === 'ask_owner') return { effect: 'stop', reason: 'needs_owner', message: decision.message, closing: { lastSeq, reason } };
+  if (action === 'ask_owner') return asking(decision.message, reason);
   if (action === 'done') return { effect: 'stop', reason: 'end_state_reached', message: decision.message, closing: { lastSeq, reason } };
   if (action !== 'prompt') throw new Error('terminal driver turn field action: must be a known action');
   const last = turns.at(-1);
-  if (last !== undefined && comparable(last.prompt) === comparable(decision.prompt)) {
-    return { effect: 'stop', reason: 'no_progress', message: 'The next prompt repeated the last one.' };
-  }
+  // After a question the owner has acted, so the same prompt can make sense again.
+  if (last?.action === 'prompt' && comparable(last.prompt) === comparable(decision.prompt)) return asking('The next prompt repeated the last one.', reason);
   return { effect: 'reserve', lastSeq, prompt: decision.prompt, reason };
 }
 
@@ -66,6 +74,11 @@ function onlyHintsWent(before, after) {
   return next === after.length;
 }
 
+const WORK = ['agent_working', 'agent_delegated'];
+/** Whether the driven agent is seen at work, not only a draft that its CLI draws as work. */
+export const isAtWork = (observation, context) => whoHasPane(observation, context) === 'agent' && WORK.includes(observation.executionReason)
+  && !(draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft');
+
 /** Whether this reading's working status is only the driver's own line standing in the input. */
 const isOwnDraft = (observation, line) => draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft' && draftShows(observation.input.text, line);
 
@@ -93,10 +106,10 @@ export function confirmSent({ observation, elapsedMs, line, otherProgram, contex
   const other = who === 'other';
   if (who === 'gone' || (other && otherProgram)) return { verdict: 'gone', otherProgram: other };
   if (who === 'agent') {
-    const works = ['agent_working', 'agent_delegated'].includes(observation.executionReason) && !isOwnDraft(observation, line);
+    const works = WORK.includes(observation.executionReason) && !isOwnDraft(observation, line);
     if (observation.needsInput || works) return { verdict: 'sent', otherProgram: false };
   }
   // While the terminal is being closed the outcome of that comes first, not the deadline.
   return { verdict: who !== 'held' && elapsedMs >= DRIVER_TIMING.acceptMs ? 'late' : 'wait', otherProgram: other };
 }
-confirmSent.late = Object.freeze({ reason: 'prompt_not_accepted', message: 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.' });
+confirmSent.late = Object.freeze(asking('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));

@@ -61,7 +61,8 @@ export function parseDriver(value) {
   const stopped = driver.state === 'stopped';
   check(driver.promptsSent <= driver.promptCap);
   check((driver.activity === null) === stopped && (driver.stopReason !== null) === stopped && (driver.stoppedAt !== null) === stopped);
-  check((driver.message === null) === (!stopped || driver.stopReason === 'owner'));
+  // What the owner is asked now, or what a driver said when it ended.
+  check((driver.message !== null) === (stopped ? driver.stopReason !== 'owner' : driver.activity === 'blocked'));
   check(!stopped || driver.stoppedAt >= driver.createdAt);
   check(driver.stopReason !== 'prompt_cap' || driver.promptsSent === driver.promptCap);
   check(driver.promptsSent > 0 || (driver.activity !== 'sending' && !NEEDS_A_PROMPT.includes(driver.stopReason)));
@@ -69,28 +70,38 @@ export function parseDriver(value) {
 }
 
 const TURN_FIELDS = {
-  seq: passes(integerError, 1), action: oneOf(DRIVER_ACTIONS), prompt: nullable(text('prompt')), reason: text('reason'),
+  seq: passes(integerError, 1), action: oneOf(DRIVER_ACTIONS), prompt: nullable(text('prompt')), message: nullable(text('message')), reason: text('reason'),
   status: oneOf(DRIVER_TURN_STATUSES), createdAt: passes(timestampError),
 };
 function parseTurn(value) {
   const turn = parseFields(value, TURN_FIELDS);
   check((turn.action === 'prompt') === (turn.prompt !== null) && (turn.action === 'prompt') === (turn.status !== 'applied'));
+  check(turn.message === null || turn.action === 'ask_owner');
   return turn;
 }
 
 const CLOSING_ACTIONS = { needs_owner: 'ask_owner', end_state_reached: 'done' };
+/** A question the driver stayed on with. One without words is from before that: it closed the driver. */
+const isQuestion = turn => turn?.action === 'ask_owner' && turn.message !== null;
+/** Whether a driver can go on after this turn. The owner is asked about every prompt in doubt before it does. */
+const goesOn = (turn, next) => isQuestion(turn) || turn.status === 'sent' || (['unconfirmed', 'not_accepted'].includes(turn.status) && isQuestion(next));
+
 /** The turns must be the whole history of this driver. One that is on may have gone on since it was read. */
 function checkHistory(driver, turns) {
   turns.forEach((turn, index) => {
     check(turn.seq === index + 1);
-    check(index === turns.length - 1 || (turn.action === 'prompt' && turn.status !== 'pending'));
+    check(index === turns.length - 1 || goesOn(turn, turns[index + 1]));
   });
   const prompts = turns.filter(turn => turn.action === 'prompt').length;
   check(prompts <= driver.promptCap);
-  if (driver.state === 'driving') return check(prompts >= driver.promptsSent);
-  check(prompts === driver.promptsSent && turns.at(-1)?.status !== 'pending');
-  const closing = turns.find(turn => turn.action !== 'prompt')?.action;
-  check(closing === CLOSING_ACTIONS[driver.stopReason]);
+  const last = turns.at(-1);
+  const closing = last === undefined || last.action === 'prompt' || isQuestion(last) ? undefined : last.action;
+  if (driver.state === 'driving') {
+    check(prompts >= driver.promptsSent && closing !== 'ask_owner');
+    return check(driver.activity !== 'blocked' || turns.some(turn => isQuestion(turn) && turn.message === driver.message));
+  }
+  check(prompts === driver.promptsSent && last?.status !== 'pending');
+  return check(closing === CLOSING_ACTIONS[driver.stopReason]);
 }
 
 function parsePage(body, { page, size }, parseRow) {

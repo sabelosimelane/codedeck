@@ -9,6 +9,10 @@ export function createDriverEvents(logger) {
     stopped: (driver, traceId) => logger.info('driver.stopped', { driverId: driver.id, sessionId: driver.sessionId, stopReason: driver.stopReason, time: driver.stoppedAt, traceId }),
     /** A turn that was written or settled just now. `status` is what the row says after the commit. */
     turn: (driver, { seq, action, status }, traceId) => logger.info('driver.turn', { driverId: driver.id, sessionId: driver.sessionId, seq, action, status, time: new Date().toISOString(), traceId }),
+    /** The driver asked its owner, and stays on. */
+    blocked: (driver, traceId = null) => logger.info('driver.blocked', { driverId: driver.id, sessionId: driver.sessionId, seq: driver.question.seq, time: new Date().toISOString(), traceId }),
+    /** Its agent works again after the question with this number. */
+    resumed: (driver, seq) => logger.info('driver.resumed', { driverId: driver.id, sessionId: driver.sessionId, seq, time: new Date().toISOString(), traceId: null }),
     discarded: driver => logger.warn('driver.discarded', { driverId: driver.id, sessionId: driver.sessionId, count: driver.discardCount, time: new Date().toISOString() }),
     /** Something the engine needs did not answer. Only the kind of error: its message can quote terminal text. */
     fault: (driver, operation, error) => logger.error('driver.fault', { driverId: driver.id, sessionId: driver.sessionId, operation, fault: error.name, time: new Date().toISOString() }),

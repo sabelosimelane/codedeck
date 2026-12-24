@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DriverApiError, getDriver, getDriverRecord, getDriverSettings, latestDriver, listDriving, saveDriverSettings, startDriver, stopDriver,
 } from './terminalDriversApi.js';
-import { DRIVER_ID, TARGET, TRACE_ID, closingTurn, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from './__tests__/driverFixture.js';
+import { DRIVER_ID, TARGET, TRACE_ID, askTurn, blockedRow, closingTurn, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from './__tests__/driverFixture.js';
 
 const FALLBACK = 'Something went wrong. Please try again.';
 const start = (over = {}) => ({
@@ -100,6 +100,9 @@ describe('5.1 driver fields', () => {
   ])('refuses a stopped record with %s', async (_name, over) => {
     await expectInvalid(() => getDriver(DRIVER_ID), reply(stoppedRow(over)));
   });
+  it.each([['no question', { message: null }], ['a blank question', { message: ' ' }], ['a stop reason', { stopReason: 'needs_owner' }], ['a stop time', { stoppedAt: '2026-12-24T10:05:00.000Z' }]])('refuses a blocked record with %s', async (_name, over) => {
+    await expectInvalid(() => getDriver(DRIVER_ID), reply(blockedRow(over)));
+  });
   it('refuses a prompt under way that was never counted', async () => {
     await expectInvalid(() => getDriver(DRIVER_ID), reply(driverRow({ activity: 'sending', promptsSent: 0 })));
   });
@@ -111,7 +114,7 @@ describe('5.1 driver fields', () => {
   });
   it('accepts every activity, stop reason and nullable value the server may send', async () => {
     const rows = [
-      ...['waiting_for_agent', 'deciding', 'sending'].map(activity => driverRow({ activity })), driverRow({ effort: null }), stoppedRow(),
+      ...['waiting_for_agent', 'deciding', 'sending'].map(activity => driverRow({ activity })), driverRow({ effort: null }), blockedRow(), blockedRow({ promptsSent: 0, message: 'Two\nlines' }), stoppedRow(),
       ...['needs_owner', 'end_state_reached', 'no_progress', 'prompt_not_accepted', 'terminal_changing', 'session_ended', 'driver_failed']
         .map(stopReason => stoppedRow({ stopReason, message: 'Two\nlines' })),
       stoppedRow({ stopReason: 'prompt_cap', message: 'Over', promptsSent: 15 }),
@@ -133,6 +136,24 @@ describe('5.1 turn fields', () => {
     const { turns: read_, turnsError } = await read(driver, turns);
     expect([read_, turnsError?.kind]).toEqual([null, 'invalid']);
   };
+  it('reads questions to the owner anywhere in a history, and the doubtful prompts they are about', async () => {
+    const turns = [askTurn(1), promptTurn(2), askTurn(3), promptTurn(4, { status: 'unconfirmed' }), askTurn(5), promptTurn(6, { status: 'not_accepted' }), askTurn(7, { message: 'Is it safe?' })];
+    const wanted = { turns, turnsError: null };
+    for (const driver of [blockedRow({ promptsSent: 3, message: 'Is it safe?' }), driverRow({ promptsSent: 3 }), stoppedRow({ promptsSent: 3 })]) expect(await read(driver, turns)).toMatchObject(wanted);
+    // The driver went on between the two reads.
+    expect(await read(driverRow({ promptsSent: 0 }), [askTurn(1)])).toMatchObject({ turnsError: null });
+  });
+  it.each([
+    ['a question without words in a driver that is on', driverRow({ promptsSent: 0 }), [askTurn(1, { message: null })]],
+    ['a question without words before another turn', stoppedRow({ promptsSent: 1 }), [askTurn(1, { message: null }), promptTurn(2)]],
+    ['blank words', driverRow({ promptsSent: 0 }), [askTurn(1, { message: ' ' })]],
+    ['words on a prompt', driverRow({ promptsSent: 1 }), [promptTurn(1, { message: 'Approve?' })]],
+    ['words on the end', driverRow({ promptsSent: 0 }), [closingTurn(1, 'done', { message: 'Fixed' })]],
+    ['a doubtful prompt nobody was asked about', driverRow({ promptsSent: 2 }), [promptTurn(1, { status: 'unconfirmed' }), promptTurn(2)]],
+    ['a refused prompt nobody was asked about', driverRow({ promptsSent: 2 }), [promptTurn(1, { status: 'not_accepted' }), promptTurn(2)]],
+    ['no turn for the question it is blocked on', blockedRow({ promptsSent: 1 }), [promptTurn(1)]],
+    ['a question in a driver that says it handed back', stoppedRow({ promptsSent: 0, stopReason: 'needs_owner', message: 'Approve?' }), [askTurn(1)]],
+  ])('refuses %s', async (_name, driver, turns) => { await refused(driver, turns); });
   it.each([
     ['seq', 0], ['seq', '1'], ['seq', 2], ['action', 'say'], ['prompt', null], ['prompt', 'two\nlines'], ['prompt', '/clear'], ['reason', ''],
     ['reason', null], ['status', 'applied'], ['status', 'lost'], ['createdAt', 'now'],

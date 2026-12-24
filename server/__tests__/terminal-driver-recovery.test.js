@@ -13,6 +13,9 @@ const UNVERIFIED = 'The driver could not verify terminal or stored state.';
 const LITERAL = ['literal', 'demo-1', QUESTION];
 const ENTER = ['enter', 'demo-1'];
 const LEFT = [[1, 'prompt', QUESTION, 'unconfirmed']];
+/** Still on, with the prompt nobody could confirm and the question about it. */
+const IN_DOUBT = ['driving', null, [...LEFT, [2, 'ask_owner', null, 'applied']]];
+const questionOf = (bench, id) => bench.store.get(id).question?.message ?? null;
 
 let dir;
 let file;
@@ -59,7 +62,7 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     'before the agent was seen to start': [() => {}, 600, [LITERAL, ENTER]],
   };
 
-  it.each(Object.keys(BOUNDARIES))('%s: the next one closes the driver and types nothing', async name => {
+  it.each(Object.keys(BOUNDARIES))('%s: the next one asks the owner and types nothing', async name => {
     const [prepare, ms, inputs] = BOUNDARIES[name];
     const first = newProcess();
     first.engine.start();
@@ -72,18 +75,22 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     kill(first);
 
     const second = newProcess(first);
-    let looked = 0;
-    second.terminals.hooks.before = async () => { looked += 1; };
+    const pendingAtLook = [];
+    second.terminals.hooks.before = async () => { pendingAtLook.push(second.store.get(id).pending); };
     second.engine.start();
-    // Closed before anything else happens, and without a look at a screen that could suggest the prompt arrived.
-    expect(second.record(id)).toEqual(['stopped', 'driver_failed', LEFT]);
-    expect(second.store.get(id).message).toBe(UNCONFIRMED);
+    // Settled before anything else happens: no look at a screen can suggest that the prompt arrived.
+    expect(pendingAtLook.every(pending => pending === false)).toBe(true);
+    expect(second.record(id)).toEqual(IN_DOUBT);
+    expect(questionOf(second, id)).toBe(UNCONFIRMED);
+    expect(second.logged('driver.blocked')).toEqual([{ driverId: id, sessionId: 'demo-1', seq: 2, time: expect.any(String), traceId: null }]);
+    expect(second.logged('driver.turn')).toEqual([expect.objectContaining({ seq: 1, status: 'unconfirmed' }), expect.objectContaining({ seq: 2, action: 'ask_owner' })]);
     await second.advance(60_000);
-    expect(looked).toBe(0);
+    // Never sent again. Where Enter had arrived, the agent at work is the answer.
+    expect(second.record(id)).toEqual(IN_DOUBT);
+    expect(questionOf(second, id)).toBe(inputs.includes(ENTER) ? null : UNCONFIRMED);
     expect(second.inputs).toEqual(inputs);
     expect(second.calls).toHaveLength(0);
-    expect(second.logged('driver.stopped')).toEqual([{ driverId: id, sessionId: 'demo-1', stopReason: 'driver_failed', time: expect.any(String), traceId: null }]);
-    expect(second.logged('driver.turn')).toEqual([expect.objectContaining({ seq: 1, status: 'unconfirmed' })]);
+    expect(second.logged('driver.stopped')).toEqual([]);
   });
 
   it.each([['while waiting', 0], ['while deciding', 5_000]])('%s: the next one goes on, after two new readings', async (_name, ms) => {
@@ -100,7 +107,8 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     expect(second.calls).toHaveLength(1);
     second.calls[0].answer(askOwner());
     await settle();
-    expect(second.record(id)).toEqual(['stopped', 'needs_owner', [[1, 'ask_owner', null, 'applied']]]);
+    expect(second.record(id)).toEqual(['driving', null, [[1, 'ask_owner', null, 'applied']]]);
+    expect(questionOf(second, id)).toBe(askOwner().message);
     expect(second.inputs).toEqual([]);
   });
 
@@ -163,20 +171,19 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     expect(second.logged('driver.storage_fault')).toEqual([{ driverId: expect.any(String), field: expect.stringContaining(field), time: expect.any(String), traceId: null }]);
   });
 
-  it('does not start driving when an interrupted prompt cannot be closed', async () => {
+  it('does not start driving when the owner cannot be asked about an interrupted prompt', async () => {
     const first = newProcess();
     const { id } = first.seed('demo-1');
     first.seed('demo-2');
     first.store.reserve(id, { lastSeq: 0, prompt: QUESTION, reason: 'r' });
     kill(first);
     const second = newProcess(first);
-    second.faulty.stop = () => { throw Object.assign(new Error('disk full'), { code: 'SQLITE_FULL' }); };
+    second.faulty.ask = () => { throw Object.assign(new Error('disk full'), { code: 'SQLITE_FULL' }); };
     expect(() => second.engine.start()).toThrow('disk full');
     await second.advance(60_000);
     expect(second.calls).toHaveLength(0);
     expect(second.logged('driver.storage_fault')).toHaveLength(1);
     // The owner can still switch off what was left.
-    second.faulty.stop = second.store.stop;
     expect((await second.engine.stopByOwner(id)).driver).toMatchObject({ state: 'stopped', stopReason: 'owner' });
   });
 
@@ -206,7 +213,7 @@ describe('3.7 records that cannot be written', () => {
     expect(bench.store.get(id).message).toBe(UNVERIFIED);
   });
 
-  it.each([['the acceptance', 'accept', prompt(QUESTION), LEFT, UNCONFIRMED], ['the discard', 'discard', done(), [], UNVERIFIED], ['the history', 'history', null, [], UNVERIFIED]])('stops when %s fails', async (_name, method, answer, turns, message) => {
+  it.each([['the acceptance', 'accept', prompt(QUESTION), LEFT, UNCONFIRMED], ['the discard', 'discard', done(), [], UNVERIFIED], ['the question', 'ask', askOwner(), [], UNVERIFIED], ['the history', 'history', null, [], UNVERIFIED]])('stops when %s fails', async (_name, method, answer, turns, message) => {
     const bench = newProcess();
     bench.engine.start();
     bench.faulty[method] = fail;
@@ -287,7 +294,7 @@ describe('3.7 shutting down', () => {
     expect(() => bench.engine.watch(bench.seed('demo-4'))).toThrow('not running');
   });
 
-  it.each([['literal', 0, [LITERAL]], ['enter', 100, [LITERAL, ENTER]]])('waits for a %s that tmux already has, writes no more, and the next process closes the driver', async (operation, ms, inputs) => {
+  it.each([['literal', 0, [LITERAL]], ['enter', 100, [LITERAL, ENTER]]])('waits for a %s that tmux already has, writes no more, and the next process asks the owner', async (operation, ms, inputs) => {
     const first = newProcess();
     first.engine.start();
     const { id } = await deciding(first);
@@ -308,7 +315,8 @@ describe('3.7 shutting down', () => {
     const second = newProcess(first);
     second.engine.start();
     await second.advance(60_000);
-    expect(second.record(id)).toEqual(['stopped', 'driver_failed', LEFT]);
+    expect(second.record(id)).toEqual(IN_DOUBT);
+    expect(questionOf(second, id)).toBe(operation === 'enter' ? null : UNCONFIRMED);
     expect(second.inputs).toEqual(inputs);
   });
 });
@@ -440,8 +448,8 @@ describe('4.3 closing a driven terminal', () => {
     expect((await removal).message).toBe('permission denied');
     await bench.advance(60_000);
     expect(bench.inputs).toEqual(inputs);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', LEFT]);
-    expect(bench.store.get(id).message).toBe(UNCONFIRMED);
+    expect(bench.record(id)).toEqual(IN_DOUBT);
+    expect(questionOf(bench, id)).toBe(UNCONFIRMED);
   });
 
   it('keeps the fence while any one of several deletions is under way', async () => {

@@ -1,7 +1,7 @@
 // The drivers and their turns in SQLite. Every read is guarded and every change is one short
 // transaction that re-reads what it wrote: a change that would not read back is rolled back.
 import { randomUUID } from 'node:crypto';
-import { DRIVER_LIMITS, integerError, requireValid, TERMINAL_CHANGING_MESSAGE, textError, uuidError } from '../../shared/terminal-driver.mjs';
+import { DRIVER_LIMITS, integerError, requireValid, textError, uuidError } from '../../shared/terminal-driver.mjs';
 import { ensureDriverSchema, requireDatabase } from './driver-schema.js';
 import { DriverRecordError, hydrateDriver, hydrateTurn, orderedTurns, withTurns } from './driver-records.js';
 import { secretError } from './redaction.js';
@@ -16,15 +16,31 @@ export class DriverAlreadyActiveError extends Error {
   }
 }
 
+const TURN_ROWS = `SELECT t.*, q.message, q.answered_at
+  FROM terminal_driver_turns t LEFT JOIN terminal_driver_questions q ON q.driver_id = t.driver_id AND q.seq = t.seq`;
+
 // One statement for a whole page: what the turns of each driver add up to, and which one is last.
+// A turn is open while it is unsettled: a pending prompt, one in doubt that the owner was not asked
+// about, a question without an answer, and a closing turn. Only the last one may be.
 const TOTALS = `
-  SELECT t.*, last.action AS last_action, last.status AS last_status
+  WITH read AS (
+    ${TURN_ROWS} WHERE t.driver_id IN (SELECT value FROM json_each(?))
+  ), marked AS (
+    SELECT *, CASE
+      WHEN message IS NOT NULL THEN answered_at IS NULL
+      WHEN status IN ('unconfirmed', 'not_accepted') THEN lead(message) OVER (PARTITION BY driver_id ORDER BY seq) IS NULL
+      ELSE status <> 'sent' END AS open
+    FROM read
+  )
+  SELECT t.*, last.action AS last_action, last.status AS last_status, last.open AS last_open,
+    last.created_at AS last_created_at, last.message AS last_message, last.answered_at AS last_answered_at
   FROM (
     SELECT driver_id, count(*) AS turns, min(seq) AS first_seq, max(seq) AS last_seq,
-      min(created_at) AS first_at, max(created_at) AS last_at,
-      count(*) FILTER (WHERE action = 'prompt') AS prompts, count(*) FILTER (WHERE status <> 'sent') AS open_turns
-    FROM terminal_driver_turns WHERE driver_id IN (SELECT value FROM json_each(?)) GROUP BY driver_id
-  ) t JOIN terminal_driver_turns last ON last.driver_id = t.driver_id AND last.seq = t.last_seq`;
+      min(created_at) AS first_at, max(max(created_at, coalesce(answered_at, ''))) AS last_at,
+      count(*) FILTER (WHERE action = 'prompt') AS prompts, sum(open) AS open_turns,
+      count(*) FILTER (WHERE message IS NOT NULL AND action <> 'ask_owner') AS stray_questions
+    FROM marked GROUP BY driver_id
+  ) t JOIN marked last ON last.driver_id = t.driver_id AND last.seq = t.last_seq`;
 
 const SNAPSHOT_COLUMNS = {
   sessionId: 'session_id', incarnationId: 'incarnation_id', paneId: 'pane_id', agentCli: 'agent_cli', objective: 'objective',
@@ -34,6 +50,8 @@ const COLUMNS = [
   'id', ...Object.values(SNAPSHOT_COLUMNS), 'discard_count', 'state', 'stop_reason', 'message', 'created_at', 'stopped_at',
 ];
 const SORT_COLUMNS = { createdAt: 'created_at', sessionId: 'session_id' };
+// What becomes of a prompt nobody saw taken up.
+const IN_DOUBT = ['unconfirmed', 'not_accepted'];
 const CLOSING_ACTION = { needs_owner: 'ask_owner', end_state_reached: 'done' };
 
 // Rows of [session ID, incarnation] that are live now.
@@ -67,10 +85,12 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
   const insertDriver = db.prepare(`INSERT INTO terminal_drivers (${COLUMNS.join(', ')}) VALUES (${COLUMNS.map(name => `@${name}`).join(', ')})`);
   const insertTurn = db.prepare('INSERT INTO terminal_driver_turns (driver_id, seq, action, prompt, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
   const settleTurn = db.prepare("UPDATE terminal_driver_turns SET status = ? WHERE driver_id = ? AND seq = ? AND status = 'pending'");
+  const insertQuestion = db.prepare('INSERT INTO terminal_driver_questions (driver_id, seq, message, answered_at) VALUES (?, ?, ?, NULL)');
+  const answerQuestion = db.prepare('UPDATE terminal_driver_questions SET answered_at = ? WHERE driver_id = ? AND seq = ? AND answered_at IS NULL');
   const setDiscards = db.prepare('UPDATE terminal_drivers SET discard_count = ? WHERE id = ?');
   const setStopped = db.prepare("UPDATE terminal_drivers SET state = 'stopped', stop_reason = ?, message = ?, discard_count = ?, stopped_at = ? WHERE id = ? AND state = 'driving'");
   const allActive = db.prepare("SELECT * FROM terminal_drivers WHERE state = 'driving' ORDER BY created_at, id");
-  const allTurns = db.prepare('SELECT * FROM terminal_driver_turns WHERE driver_id = ? ORDER BY seq');
+  const allTurns = db.prepare(`${TURN_ROWS} WHERE t.driver_id = ? ORDER BY t.seq`);
 
   const readTotals = ids => new Map(totalsFor.all(JSON.stringify(ids)).map(totals => [totals.driver_id, totals]));
 
@@ -97,7 +117,7 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
   }).immediate;
 
   const requireSeq = value => requireValid('terminal driver', 'lastSeq', integerError(value, 0));
-  const isNext = (driver, lastSeq) => driver.lastSeq === lastSeq && !driver.pending;
+  const isNext = (driver, lastSeq) => driver.lastSeq === lastSeq && !driver.pending && driver.question === null;
 
   const insertStarted = db.transaction(prepare => {
     const snapshot = prepare({ isDriven: sessionId => activeFor.get(sessionId) !== undefined });
@@ -174,10 +194,10 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
 
   const readTurns = db.transaction((id, query) => {
     if (get(id) === null) return null;
-    const where = ['driver_id = @id', ...['action', 'status'].filter(name => query.filters[name] !== undefined).map(name => `${name} = @${name}`)].join(' AND ');
+    const where = ['t.driver_id = @id', ...['action', 'status'].filter(name => query.filters[name] !== undefined).map(name => `t.${name} = @${name}`)].join(' AND ');
     const params = { id, ...query.filters };
-    const { total } = db.prepare(`SELECT count(*) AS total FROM terminal_driver_turns WHERE ${where}`).get(params);
-    const rows = db.prepare(`SELECT * FROM terminal_driver_turns WHERE ${where} ORDER BY seq ${direction(query.direction)} LIMIT @limit OFFSET @offset`).all(pageParams(query, params));
+    const { total } = db.prepare(`SELECT count(*) AS total FROM terminal_driver_turns t WHERE ${where}`).get(params);
+    const rows = db.prepare(`${TURN_ROWS} WHERE ${where} ORDER BY t.seq ${direction(query.direction)} LIMIT @limit OFFSET @offset`).all(pageParams(query, params));
     return { total, turns: rows.map(hydrateTurn) };
   });
 
@@ -199,16 +219,39 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
     /** `prepare({ isDriven })` runs inside the transaction: it re-checks what it must and returns the snapshot, or throws. */
     start: prepare => insertStarted(prepare),
 
-    /** Counts a decision that came too late. The third in a row stops the driver. */
+    /** Counts a decision that came too late. The last one of the limit is not counted but asked about. */
     discard(id, { lastSeq }) {
       requireSeq(lastSeq);
-      return update(id, (driver, stamp) => {
-        if (!isNext(driver, lastSeq)) return false;
-        const count = driver.discardCount + 1;
-        if (count < DRIVER_LIMITS.discards) setDiscards.run(count, id);
-        else setStopped.run('terminal_changing', TERMINAL_CHANGING_MESSAGE, count, stamp, id);
+      return update(id, driver => {
+        if (!isNext(driver, lastSeq) || driver.discardCount + 1 >= DRIVER_LIMITS.discards) return false;
+        setDiscards.run(driver.discardCount + 1, id);
         return true;
       });
+    },
+
+    /**
+     * The driver cannot go on without its owner. It stays on, and nothing else is recorded for it
+     * before `resume`. A prompt still pending is settled in the same commit, as `input` says.
+     */
+    ask(id, { lastSeq, message, reason, input = null }) {
+      requireSeq(lastSeq);
+      if (input !== null && !IN_DOUBT.includes(input)) throw new Error(`terminal driver store: input must be null, ${IN_DOUBT.join(' or ')}`);
+      requireSafeText('terminal_driver_questions', id, 'message', 'message', message);
+      requireSafeText('terminal_driver_turns', id, 'reason', 'reason', reason);
+      return update(id, (driver, stamp) => {
+        if (driver.lastSeq !== lastSeq || driver.question !== null || driver.pending !== (input !== null)) return false;
+        if (input !== null) settleTurn.run(input, id, lastSeq);
+        insertTurn.run(id, lastSeq + 1, 'ask_owner', null, reason, 'applied', stamp);
+        insertQuestion.run(id, lastSeq + 1, message);
+        setDiscards.run(0, id);
+        return true;
+      });
+    },
+
+    /** The terminal went on from the question with this number: the driver may, too. */
+    resume(id, seq) {
+      requireValid('terminal driver', 'seq', integerError(seq, 1));
+      return update(id, (_driver, stamp) => answerQuestion.run(stamp, id, seq).changes === 1);
     },
 
     /** Records a prompt before any of it is typed. */

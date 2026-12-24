@@ -1,4 +1,4 @@
-// The three tables of the terminal driver. They are created together or found exactly as written here.
+// The four tables of the terminal driver. They are created together or found exactly as written here.
 const DEFINITIONS = [
   ['terminal_drivers', `CREATE TABLE terminal_drivers (
     id TEXT NOT NULL PRIMARY KEY,
@@ -39,10 +39,21 @@ const DEFINITIONS = [
     id INTEGER PRIMARY KEY CHECK (id = 1),
     value TEXT NOT NULL
   )`],
+  ['terminal_driver_questions', `CREATE TABLE terminal_driver_questions (
+    driver_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    message TEXT NOT NULL,
+    answered_at TEXT,
+    PRIMARY KEY (driver_id, seq),
+    FOREIGN KEY (driver_id, seq) REFERENCES terminal_driver_turns(driver_id, seq) ON DELETE CASCADE
+  )`],
   ['terminal_drivers_session', 'CREATE INDEX terminal_drivers_session ON terminal_drivers (session_id)'],
   ['terminal_drivers_driving', "CREATE UNIQUE INDEX terminal_drivers_driving ON terminal_drivers (session_id) WHERE state = 'driving'"],
   ['terminal_drivers_created', 'CREATE INDEX terminal_drivers_created ON terminal_drivers (created_at DESC, id ASC)'],
 ];
+
+// Came after the others: a database from before it gets it, and none of its rows change.
+const ADDED = 'terminal_driver_questions';
 
 const collapse = sql => sql.replace(/\s+/g, ' ').trim();
 
@@ -52,7 +63,7 @@ export function requireDatabase(db) {
   }
 }
 
-/** Creates the schema in a database that has none of it. A partial or different one is refused, never repaired. */
+/** Creates the schema in a database that has none of it, or adds what came later. Any other partial or different one is refused, never repaired. */
 export function ensureDriverSchema(db) {
   requireDatabase(db);
   if (db.pragma('foreign_keys', { simple: true }) !== 1) throw new Error('terminal driver schema: foreign keys must be enforced on this connection');
@@ -64,9 +75,12 @@ export function ensureDriverSchema(db) {
       return;
     }
     DEFINITIONS.forEach(([name, sql], index) => {
+      if (name === ADDED && found[index] === null) return;
       if (found[index] === null || collapse(found[index]) !== collapse(sql)) {
         throw new Error(`terminal driver schema: ${name} does not match this version of CodeDeck`);
       }
     });
+    const added = DEFINITIONS.findIndex(([name]) => name === ADDED);
+    if (found[added] === null) db.exec(DEFINITIONS[added][1]);
   }).immediate();
 }

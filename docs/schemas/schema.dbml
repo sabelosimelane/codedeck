@@ -923,7 +923,20 @@ Table terminal_driver_turns {
     (driver_id, seq) [pk]
   }
 
-  Note: 'Append-only record of what a driver did and why. Only status changes after insert.'
+  Note: 'Append-only record of what a driver did and why. Only status changes after insert. The words of an ask_owner turn are in terminal_driver_questions.'
+}
+
+Table terminal_driver_questions {
+  driver_id text [not null]
+  seq integer [not null]
+  message text [not null]
+  answered_at text
+
+  indexes {
+    (driver_id, seq) [pk]
+  }
+
+  Note: 'What a driver that stays on asks its owner, one row per ask_owner turn. While answered_at is null the driver is blocked. It is set once, when the agent in the terminal is seen at work again. An ask_owner turn without a row is from before 2026-12-24, when a question stopped the driver.'
 }
 
 Table terminal_driver_settings {
@@ -938,3 +951,4 @@ Table terminal_driver_settings {
 }
 
 Ref: terminal_driver_turns.driver_id > terminal_drivers.id [delete: cascade]
+Ref: terminal_driver_questions.(driver_id, seq) > terminal_driver_turns.(driver_id, seq) [delete: cascade]

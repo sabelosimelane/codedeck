@@ -128,9 +128,13 @@ describe('4.6 the load of the trial, through the same composition', () => {
       await settle();
     }
     expect(calls).toHaveLength(20);
-    expect(logger.info.mock.calls.filter(([event]) => event === 'driver.stopped').map(([, { sessionId }]) => sessionId)).toEqual(queued);
+    expect(logger.info.mock.calls.filter(([event]) => event === 'driver.blocked').map(([, { sessionId }]) => sessionId)).toEqual(queued);
+    expect(logger.info.mock.calls.filter(([event]) => event === 'driver.stopped')).toEqual([]);
     expect(service.metrics()).toEqual({ driver_circuit_transitions_total: { open: 0, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 20, failure: 0, rejected: 0 } });
-    expect(clock.pending()).toBe(0);
+    // Every one still watches its terminal for the owner's answer, and asks nothing more.
+    expect(clock.pending()).toBe(20);
+    await clock.advance(60_000);
+    expect(calls).toHaveLength(20);
     expect(terminals.inputs).toEqual([]);
   });
 
@@ -266,11 +270,11 @@ describe('in the real server/index.js', () => {
       await deck.advance(6_100);
       deck.terminals.answer('demo-1', 'It was refused');
       await deck.advance(11_000);
-      expect(deck.record(id)).toEqual(['stopped', 'needs_owner', [[1, 'prompt', 'sent'], [2, 'ask_owner', 'applied']]]);
+      expect(deck.record(id)).toEqual(['driving', null, [[1, 'prompt', 'sent'], [2, 'ask_owner', 'applied']]]);
       deck.answers.push('Invalid reply text');
       const failed = (await start('demo-2')).body.id;
       await deck.advance(6_000);
-      expect(deck.record(failed)).toEqual(['stopped', 'driver_failed', []]);
+      expect(deck.record(failed)).toEqual(['driving', null, [[1, 'ask_owner', 'applied']]]);
 
       const tables = deck.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map(({ name }) => name);
       const places = {
@@ -285,7 +289,7 @@ describe('in the real server/index.js', () => {
       expect(places.terminal).toContain('Why is password=[redacted] refused?');
       expect(places.database).toContain('It said Bearer [redacted]');
       expect(places.database).toContain('Replace secret: [redacted]');
-      expect(places.log).toContain('driver.stopped');
+      expect(places.log).toContain('driver.blocked');
       for (const [place, text] of Object.entries(places)) for (const value of [...SCREEN, ...AGENT]) expect(text.includes(value), `${value} in ${place}`).toBe(false);
       for (const place of ['database', 'log']) for (const text of ['Unmasked screen text', 'Invalid reply text']) expect(places[place].includes(text), `${text} in ${place}`).toBe(false);
       // Masked or not, what was decided belongs to the record alone.
@@ -382,7 +386,7 @@ describe('in the real server/index.js', () => {
       deck.packets.length = 0;
       await deck.boot();
       // Settled before the first request can arrive, and never sent again.
-      expect(deck.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', 'unconfirmed']]]);
+      expect(deck.record(id)).toEqual(['driving', null, [[1, 'prompt', 'unconfirmed'], [2, 'ask_owner', 'applied']]]);
       expect(deck.record(waiting)).toEqual(['driving', null, []]);
       await deck.advance(6_000);
       expect(deck.packets).toHaveLength(1);
@@ -417,7 +421,7 @@ describe('in the real server/index.js', () => {
       for (let number = 2; number <= 25; number += 1) deck.terminals.add(`demo-${number}`);
       await deck.boot();
       const before = others();
-      // Two that stopped in the middle of a line, and the rest waiting.
+      // One in the middle of a line, one that asks its owner, and the rest waiting.
       deck.answers.push(prompt(FIRST), askOwner());
       for (let number = 1; number <= 25; number += 1) expect((await start(`demo-${number}`)).status).toBe(201);
       const gate = deferred();
@@ -430,7 +434,7 @@ describe('in the real server/index.js', () => {
         active.push(...body.data.map(driver => driver.id));
         more = body.page.hasNextPage;
       }
-      expect(active).toHaveLength(24);
+      expect(active).toHaveLength(25);
       gate.resolve();
       for (const id of active) expect((await deck.send('put', `${LIST}/${id}`, { state: 'stopped' })).body.state).toBe('stopped');
       expect((await deck.send('get', `${LIST}?state=driving`)).body.page.totalElements).toBe(0);

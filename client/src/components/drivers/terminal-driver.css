@@ -1,6 +1,8 @@
 /* Terminal driver: the pane button, the tab icon and the two dialogs. Colours come from the theme only. */
 .driver-button[data-driving="true"] { display: inline-flex; align-items: center; gap: 4px; width: auto; padding-inline: 6px; color: var(--accent); font-family: var(--font-mono); font-size: 11px; }
+.driver-button[data-blocked="true"] { color: var(--warning); font-weight: 600; }
 .driver-tab-icon { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.driver-tab-icon[data-blocked="true"] { color: var(--warning); }
 .driver-stale { padding: 4px 12px; color: var(--warning); font-size: 11px; }
 
 .driver-dialog, .driver-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -9,6 +11,7 @@
 .driver-check { display: flex; align-items: center; gap: 10px; }
 .driver-state { color: var(--text-primary); font-size: 14px; font-weight: 600; }
 .driver-state[data-state="driving"] { color: var(--accent); }
+.driver-state[data-state="blocked"] { color: var(--warning); }
 .driver-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .driver-message { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-elevated); font-size: 13px; line-height: 1.5; }
 .driver-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13px; }

@@ -14,8 +14,12 @@ export const driverRow = (over = {}) => ({
 });
 export const stoppedRow = (over = {}) => driverRow({ state: 'stopped', activity: null, stopReason: 'owner', stoppedAt: '2026-12-24T10:05:00.000Z', ...over });
 
-export const promptTurn = (seq, over = {}) => ({ seq, action: 'prompt', prompt: `Question ${seq}`, reason: `Why ${seq}`, status: 'sent', createdAt: at(seq), ...over });
-export const closingTurn = (seq, action, over = {}) => ({ seq, action, prompt: null, reason: 'The test passes', status: 'applied', createdAt: at(seq), ...over });
+export const blockedRow = (over = {}) => driverRow({ activity: 'blocked', message: 'Approve the deploy?', ...over });
+
+export const promptTurn = (seq, over = {}) => ({ seq, action: 'prompt', prompt: `Question ${seq}`, message: null, reason: `Why ${seq}`, status: 'sent', createdAt: at(seq), ...over });
+export const closingTurn = (seq, action, over = {}) => ({ seq, action, prompt: null, message: null, reason: 'The test passes', status: 'applied', createdAt: at(seq), ...over });
+/** A question to the owner of a driver that stays on. */
+export const askTurn = (seq, over = {}) => closingTurn(seq, 'ask_owner', { message: 'Approve the deploy?', reason: 'It needs you', ...over });
 
 export function envelope(data, { currentPage = 0, size = 1, totalElements = data.length } = {}) {
   return { data, page: { currentPage, size, totalElements, totalPages: Math.ceil(totalElements / size), hasNextPage: (currentPage + 1) * size < totalElements } };
@@ -57,6 +61,9 @@ export function driverBackend() {
     stop(id, stopReason = 'owner', message = stopReason === 'owner' ? null : 'It is over') {
       backend.change(id, { state: 'stopped', activity: null, stopReason, message, stoppedAt: '2026-12-24T10:05:00.000Z' });
     },
+    /** The driver asks its owner and waits; `goOn` is what it does once the agent was seen at work again. */
+    block(id, message = 'Approve the deploy?') { backend.change(id, { activity: 'blocked', message }); },
+    goOn(id) { backend.change(id, { activity: 'waiting_for_agent', message: null }); },
     /** `[method, path and query]` of every request so far, the body third when there was one. */
     sent: (method = null) => backend.calls.filter(call => method === null || call.method === method).map(call => [call.method, call.url, ...(call.body === undefined ? [] : [call.body])]),
   };
@@ -92,7 +99,10 @@ export function driverBackend() {
     }
     const driver = backend.find(id);
     if (driver === undefined) return refuse(404, 'Driver not found');
-    if (part === 'turns') return reply(page(backend.turns.get(id) ?? Array.from({ length: driver.promptsSent }, (_, index) => promptTurn(index + 1)), url));
+    if (part === 'turns') return reply(page(backend.turns.get(id) ?? [
+      ...Array.from({ length: driver.promptsSent }, (_, index) => promptTurn(index + 1)),
+      ...(driver.activity === 'blocked' ? [askTurn(driver.promptsSent + 1, { message: driver.message })] : []),
+    ], url));
     if (method === 'PUT' && driver.state === 'driving') backend.stop(id);
     return reply(backend.find(id));
   }

@@ -7,13 +7,15 @@ import { agentStillFits, DriverDecisionError } from './model.js';
 import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
-import { beforeDecision, confirmSent, inputUnconfirmed, resolveDecision, sessionEnded, showsTypedLine, stateUnverified } from './turn.js';
+import {
+  askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, inputUnconfirmed, isAtWork, resolveDecision,
+  sessionEnded, showsTypedLine, stateUnverified,
+} from './turn.js';
 
-const failedWith = message => ({ reason: 'driver_failed', message });
-const agentChanged = ({ agentName }) => failedWith(new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message);
+const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
 
 const DEPENDENCIES = {
-  store: ['active', 'history', 'discard', 'reserve', 'accept', 'stop'],
+  store: ['active', 'history', 'discard', 'reserve', 'accept', 'ask', 'resume', 'stop'],
   panes: ['observe', 'typeLiteral', 'pressEnter'],
   model: ['decide', 'close'],
   agentStore: ['get'],
@@ -24,7 +26,7 @@ const DEPENDENCIES = {
 /**
  * `isClosing(sessionId)` says whether that terminal is being closed right now: nothing is typed,
  * asked or decided for it meanwhile. `onReleased(sessionId)` is told when a terminal is not driven
- * any more. `clock.now()` is in milliseconds and never goes back.
+ * any more, and when its driver asked the owner. `clock.now()` is in milliseconds and never goes back.
  */
 export function createDriverEngine(dependencies) {
   for (const [name, methods] of Object.entries(DEPENDENCIES)) {
@@ -61,10 +63,10 @@ export function createDriverEngine(dependencies) {
     if (watches.delete(watch.driver.id)) onReleased(watch.driver.sessionId);
   }
 
-  /** Back to waiting for a new pair of samples. */
+  /** Back to waiting: for a new pair of samples or, after a question, for the owner. */
   function rest(watch) {
     if (queue.includes(watch)) queue.splice(queue.indexOf(watch), 1);
-    Object.assign(watch, { phase: 'waiting', stop: null, stale: false, sampling: NO_SAMPLES, epoch: watch.epoch + 1 });
+    Object.assign(watch, { phase: phaseOf(watch.driver), stop: null, stale: false, sampling: NO_SAMPLES, epoch: watch.epoch + 1 });
     if (watch.timer === null) schedule(watch);
   }
 
@@ -72,7 +74,7 @@ export function createDriverEngine(dependencies) {
     watch.timer = clock.setTimeout(() => {
       schedule(watch);
       run(watch, () => sample(watch));
-    }, DRIVER_TIMING.observationMs);
+    }, watch.phase === 'blocked' ? DRIVER_TIMING.blockedMs : DRIVER_TIMING.observationMs);
   }
 
   /** Every flow starts here, so that no error is lost and none keeps a driver looking alive. */
@@ -94,6 +96,31 @@ export function createDriverEngine(dependencies) {
   // Closing a driver
   // -------------------------------------------------------------------------
 
+  /** What was settled in one commit with a question, and the question itself. */
+  function logQuestion(driver, input) {
+    const { seq } = driver.question;
+    if (input !== null) events.turn(driver, { seq: seq - 1, action: 'prompt', status: input }, null);
+    events.turn(driver, { seq, action: 'ask_owner', status: 'applied' }, null);
+    events.blocked(driver);
+  }
+
+  /** The driver cannot go on without its owner. It stays on, and does nothing until its agent is seen at work again. */
+  function block(watch, { message, reason, input }) {
+    const driver = commit(watch, 'ask', () => store.ask(watch.driver.id, { lastSeq: watch.driver.lastSeq, message, reason, input }));
+    if (driver === null) return;
+    logQuestion(driver, input);
+    Object.assign(watch, { failure: null, unanswered: 0, unread: false });
+    rest(watch);
+    // From here on the pause is the owner's.
+    onReleased(driver.sessionId);
+  }
+
+  /** Puts it to the owner where that is enough, and closes the driver where nothing can go on. */
+  function conclude(watch, outcome) {
+    if (outcome.effect === 'ask') block(watch, outcome);
+    else close(watch, { reason: outcome.reason, message: outcome.message, closing: outcome.closing ?? null });
+  }
+
   /** An unproved input is the first thing to tell the owner about, whatever failed after it. */
   const failureOf = (watch, failure) => (watch.driver.pending ? inputUnconfirmed() : failure);
 
@@ -102,8 +129,8 @@ export function createDriverEngine(dependencies) {
     if (result.driver !== null && result.driver.state !== 'stopped') throw new Error('terminal driver engine: the driver did not stop');
     if (result.applied) {
       const { lastSeq: seq } = result.driver;
-      if (stop.closing) events.turn(result.driver, { seq, action: stop.reason === 'end_state_reached' ? 'done' : 'ask_owner', status: 'applied' }, traceId);
-      else if (driver.pending) events.turn(result.driver, { seq, action: 'prompt', status: stop.reason === 'prompt_not_accepted' ? 'not_accepted' : 'unconfirmed' }, traceId);
+      if (stop.closing) events.turn(result.driver, { seq, action: 'done', status: 'applied' }, traceId);
+      else if (driver.pending) events.turn(result.driver, { seq, action: 'prompt', status: 'unconfirmed' }, traceId);
     }
     return result;
   }
@@ -156,7 +183,11 @@ export function createDriverEngine(dependencies) {
     let failed = false;
     // The runtime did not answer: nothing is known about the terminal, which is not the same as a wrong reading.
     let unanswered = false;
-    const fail = (operation, error) => { failed = true; if (!watch.revoked) events.fault(driver, operation, error); };
+    const fail = (operation, error) => {
+      failed = true;
+      // A question can stand for hours, so what goes on failing meanwhile is logged once.
+      if (!watch.revoked && !(watch.phase === 'blocked' && watch.unread)) events.fault(driver, operation, error);
+    };
     try {
       observation = await panes.observe(driver.sessionId);
     } catch (error) {
@@ -178,13 +209,13 @@ export function createDriverEngine(dependencies) {
     return { at, observation, failed, unanswered: unanswered && observation === undefined, agentFits, context: { driver: watch.driver, workflowOwned, closing: isClosing(driver.sessionId) } };
   }
 
-  /** What ends or holds the driver at this reading, in the order of §9.2: a stop, `held`, or null. */
+  /** What ends, blocks or holds the driver at this reading, in the order of §9.2: a stop, a question, `held`, or null. */
   function obstacleAt(watch, { observation, failed, agentFits, context }) {
     if (context.closing) return 'held';
     if (context.workflowOwned || (observation !== undefined && whoHasPane(observation, context) === 'gone')) return sessionEnded();
-    if (watch.driver.pending) return watch.failure !== null || failed ? inputUnconfirmed() : null;
+    if (watch.driver.pending) return watch.failure !== null || failed ? askAboutInput() : null;
     if (!agentFits) return agentChanged(watch.driver);
-    return watch.failure ?? (failed ? stateUnverified() : null);
+    return watch.failure ?? (failed ? askAboutReading() : null);
   }
 
   /**
@@ -203,8 +234,26 @@ export function createDriverEngine(dependencies) {
     const obstacle = obstacleAt(watch, seen);
     if (obstacle === null) return false;
     if (obstacle === 'held') rest(watch);
-    else close(watch, obstacle);
+    else conclude(watch, obstacle);
     return true;
+  }
+
+  /**
+   * One reading while the owner is asked. Only two things count: the terminal is lost, or its agent
+   * works again. Whatever else the owner does there, a draft or a resized pane, is not an answer yet.
+   */
+  function awaitOwner(watch, { observation, failed, context }) {
+    watch.unread = failed;
+    if (failed || context.closing) return;
+    const { state: sampling, verdict } = observeStop(watch.sampling, observation, context);
+    watch.sampling = sampling;
+    if (verdict === 'gone') { close(watch, sessionEnded()); return; }
+    if (!isAtWork(observation, context)) return;
+    const { seq } = watch.driver.question;
+    const driver = commit(watch, 'resume', () => store.resume(watch.driver.id, seq));
+    if (driver === null) return;
+    events.resumed(driver, seq);
+    rest(watch);
   }
 
   /** The scheduled reading. It goes on while an answer is awaited, so that no change is missed. */
@@ -219,6 +268,7 @@ export function createDriverEngine(dependencies) {
       watch.observing = false;
     }
     if (watch.revoked || watch.epoch !== epoch) return;
+    if (watch.phase === 'blocked') { awaitOwner(watch, seen); return; }
     if (watch.phase === 'sending') {
       // Begun before the prompt was reserved. The reading after the reservation decides; this one can only object.
       if (seen.observation === undefined || compareStop(watch.stop, seen.observation, seen.context) !== 'same') watch.stale = true;
@@ -242,7 +292,7 @@ export function createDriverEngine(dependencies) {
     if (watch.phase === 'waiting') {
       if (verdict !== 'settled') return;
       const capped = beforeDecision(watch.driver);
-      if (capped !== null) { close(watch, capped); return; }
+      if (capped !== null) { conclude(watch, capped); return; }
       Object.assign(watch, { phase: 'queued', stop, stale: false });
       queue.push(watch);
       admit();
@@ -287,20 +337,21 @@ export function createDriverEngine(dependencies) {
     }
     const { objective, promptCap, agentId, agentName, agentRevision, effort } = watch.driver;
     const { text, historyOmitted } = stop.observation;
-    const turns = history.turns.map(({ seq, action, prompt, reason }) => ({ seq, action, prompt, reason }));
+    const turns = history.turns.map(({ seq, action, prompt, message, reason }) => (action === 'prompt' ? { seq, action, prompt, reason } : { seq, action, message, reason }));
     watch.phase = 'deciding';
     try {
       const decision = await model.decide({ agentId, agentName, agentRevision, effort, packet: { objective, promptCap, turns, capture: { text, historyOmitted } } });
       return { decision, turns };
     } catch (error) {
-      if (watch.revoked) return null;
+      if (watch.revoked || watch.stop !== stop) return null;
       if (!(error instanceof DriverDecisionError)) throw error;
-      watch.failure = failedWith(error.message);
+      watch.failure = askAboutDecision(error.message);
       return { decision: null, turns };
     }
   }
 
   async function decide(watch) {
+    const { stop } = watch;
     let asked;
     try {
       asked = await ask(watch);
@@ -308,24 +359,20 @@ export function createDriverEngine(dependencies) {
       // The call is over, whatever becomes of its answer.
       freeSlot();
     }
-    if (asked === null || watch.revoked) return;
+    // The owner may have been asked meanwhile: then the answer is to a stop that is over.
+    if (asked === null || watch.revoked || watch.stop !== stop) return;
     // Whatever was decided was decided for the stop, so the terminal is read once more before any use of it.
     const seen = await look(watch);
-    if (watch.revoked || ends(watch, seen)) return;
-    const { stop } = watch;
+    if (watch.revoked || watch.stop !== stop || ends(watch, seen)) return;
     const outcome = resolveDecision({ driver: watch.driver, turns: asked.turns, decision: asked.decision, stop: watch.stale ? 'changed' : compareStop(stop, seen.observation, seen.context) });
-    if (outcome.effect === 'stop') {
-      const { reason, message, closing = null } = outcome;
-      close(watch, { reason, message, closing });
-    } else if (outcome.effect === 'discard') {
+    if (outcome.effect === 'reserve') await send(watch, outcome);
+    else if (outcome.effect !== 'discard') conclude(watch, outcome);
+    else if (watch.driver.discardCount + 1 >= DRIVER_LIMITS.discards) block(watch, askAboutChanges());
+    else {
       const driver = commit(watch, 'discard', () => store.discard(watch.driver.id, { lastSeq: outcome.lastSeq }));
       if (driver === null) return;
       events.discarded(driver);
-      if (driver.state === 'driving') { rest(watch); return; }
-      release(watch);
-      events.stopped(driver, null);
-    } else {
-      await send(watch, outcome);
+      rest(watch);
     }
   }
 
@@ -353,7 +400,7 @@ export function createDriverEngine(dependencies) {
 
   /** The input is in doubt: nothing more is typed. The terminal is read once, because its loss comes first. */
   async function giveUp(watch) {
-    watch.failure = inputUnconfirmed();
+    watch.failure = askAboutInput();
     const seen = await look(watch);
     if (!watch.revoked) ends(watch, seen);
   }
@@ -369,7 +416,7 @@ export function createDriverEngine(dependencies) {
 
     const before = await look(watch);
     if (watch.revoked) return;
-    if (before.observation === undefined || watch.stale || compareStop(stop, before.observation, before.context) !== 'same') watch.failure = inputUnconfirmed();
+    if (before.observation === undefined || watch.stale || compareStop(stop, before.observation, before.context) !== 'same') watch.failure = askAboutInput();
     if (ends(watch, before)) return;
 
     const { paneId } = reserved;
@@ -380,7 +427,7 @@ export function createDriverEngine(dependencies) {
     if (watch.revoked) return;
     const after = await look(watch);
     if (watch.revoked) return;
-    if (after.observation === undefined || showsTypedLine({ before: before.observation, after: after.observation, line: prompt, context: after.context }) !== 'shown') watch.failure = inputUnconfirmed();
+    if (after.observation === undefined || showsTypedLine({ before: before.observation, after: after.observation, line: prompt, context: after.context }) !== 'shown') watch.failure = askAboutInput();
     if (ends(watch, after)) return;
 
     const entered = await write(watch, 'enter', () => panes.pressEnter(paneId));
@@ -407,7 +454,7 @@ export function createDriverEngine(dependencies) {
       const result = confirmSent({ observation: seen.observation, elapsedMs: seen.at - enteredAt, line: prompt, otherProgram, context: seen.context });
       ({ otherProgram } = result);
       if (result.verdict === 'gone') { close(watch, sessionEnded()); return; }
-      if (result.verdict === 'late') { close(watch, confirmSent.late); return; }
+      if (result.verdict === 'late') { conclude(watch, confirmSent.late); return; }
       if (result.verdict === 'sent') {
         const driver = commit(watch, 'accept', () => store.accept(watch.driver.id, seq));
         if (driver === null) return;
@@ -422,13 +469,14 @@ export function createDriverEngine(dependencies) {
   // From outside
   // -------------------------------------------------------------------------
 
+  const phaseOf = driver => (driver.question === null ? 'waiting' : 'blocked');
   const watchOf = sessionId => [...watches.values()].find(({ driver }) => driver.sessionId === sessionId);
 
   function watch(driver) {
     if (state !== 'running') throw new Error('terminal driver engine: it is not running');
     if (watches.has(driver.id)) throw new Error('terminal driver engine: the driver is already watched');
     const created = {
-      driver, phase: 'waiting', stop: null, stale: false, failure: null, sampling: NO_SAMPLES, epoch: 0, unanswered: 0,
+      driver, phase: phaseOf(driver), stop: null, stale: false, failure: null, sampling: NO_SAMPLES, epoch: 0, unanswered: 0, unread: false,
       revoked: false, observing: false, writing: null, timer: null, pauseTimer: null, endPause: null,
     };
     watches.set(driver.id, created);
@@ -438,32 +486,36 @@ export function createDriverEngine(dependencies) {
 
   return {
     isRunning: () => state === 'running',
-    /** The active driver of a terminal, or null. A driver that waits for the next start still counts. */
+    /** The driver at work in a terminal, or null, also while it waits for its owner. One that waits for the next start still counts. */
     driving(sessionId) {
-      return watchOf(sessionId)?.driver ?? null;
+      const driver = watchOf(sessionId)?.driver ?? null;
+      return driver === null || driver.question !== null ? null : driver;
     },
     isDeciding: id => watches.get(id)?.phase === 'deciding',
 
     /**
      * Takes up the drivers the last process left. A prompt that was under way then is never sent
-     * again: its driver is closed before anything is watched. Records that cannot be read or
-     * closed keep the engine off.
+     * again: the owner is asked about it before anything is watched. Records that cannot be read or
+     * written keep the engine off.
      */
     start() {
       if (state !== 'new') throw new Error('terminal driver engine: it was already started');
       let active;
       try {
-        active = store.active();
-        for (const driver of active.filter(({ pending }) => pending)) {
-          const result = commitStop(driver, inputUnconfirmed(), null);
-          if (result.applied) events.stopped(result.driver, null);
-        }
+        active = store.active().map(driver => {
+          if (!driver.pending) return driver;
+          const { message, reason, input } = askAboutInput();
+          const asked = store.ask(driver.id, { lastSeq: driver.lastSeq, message, reason, input });
+          if (!asked.applied) throw new Error('terminal driver engine: the owner could not be asked');
+          logQuestion(asked.driver, input);
+          return asked.driver;
+        });
       } catch (error) {
         events.storageFault({ driverId: error.driverId ?? null, field: error.field ?? 'recovery' }, null);
         throw error;
       }
       state = 'running';
-      for (const driver of active) if (!driver.pending) watch(driver);
+      active.forEach(watch);
     },
 
     /** Takes up a driver that was just stored. */
@@ -503,7 +555,7 @@ export function createDriverEngine(dependencies) {
     sessionKept(sessionId) {
       const watched = watchOf(sessionId);
       if (watched === undefined || watched.revoked) return;
-      if (watched.phase === 'waiting' || watched.phase === 'queued') rest(watched);
+      if (['waiting', 'queued', 'blocked'].includes(watched.phase)) rest(watched);
       else Object.assign(watched, { stale: true, sampling: NO_SAMPLES });
     },
 

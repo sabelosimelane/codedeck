@@ -12,7 +12,11 @@
 
 ## 0. Open questions for the user
 
-None blocking. Review the assumptions in §20 before implementation, especially the stop after an interrupted send (A9), the Start contract (A12) and retention (A11). Deployment can be the goal. The driver cannot supply the owner's required approval (§11).
+None blocking. Review the assumptions in §20 before implementation, especially the question after an interrupted send (A9), the Start contract (A12) and retention (A11). Deployment can be the goal. The driver cannot supply the owner's required approval (§11).
+
+### 0.1 Revision of 2026-12-24: a driver that needs its owner is blocked, not stopped
+
+The owner's trial showed that a driver that needed them announced it once and switched itself off. Its marks went with it, and the owner could not tell which terminal had called. The owner decided that it must stay on, in a blocked state with an amber icon. §§4–12 below say how; where §§17–20 still speak of a hand-back that stops the driver, this revision applies.
 
 ## 1. Goal
 
@@ -26,7 +30,7 @@ Each identifier has one final verification task. All proof uses local fixtures (
 - **V2** A valid Start snapshots the displayed choices. Every refusal, page, trace, access decision, settings change and repeated Stop matches §§5–7 and 11. A concurrent Start pair produces one active row.
 - **V3** Only a stable, empty prompt on the pinned local agent accepts input. A three-prompt investigation ends with an ordered closing record. Every wait, cap, repeat, stale result and failure follows §§4, 9–10.
 - **V4** Stop, deletion, replacement, shutdown and restart cannot initiate a second send or let a late decision affect a successor. Each stored field and transaction survives the corruption and interruption tests in §§7, 9 and 17.
-- **V5** Three driven pauses generate no intermediate idle event. An observed eligible hand-back generates one. Real input requests, death, unknown status and the released phone contract remain intact.
+- **V5** Three driven pauses generate no intermediate idle event. An observed eligible question to the owner, or end, generates one. Real input requests, death, unknown status and the released phone contract remain intact.
 - **V6** In the desktop fixture the owner can configure, start, watch, stop and drive again, including split panes, cold history, exclusions, delayed responses and partial polling failures.
 - **V7** The privacy, workload, breaker, rollback and compatibility checks pass, the local regression suite and build pass, and the published-in-repo instructions match the verified scope.
 
@@ -50,12 +54,12 @@ Remote terminals, workflows, a global enable switch, typing as takeover, editing
 1. Resolve the requested session against CodeDeck's live or detached local tmux sessions. A project name, historical naming row or reserved ID alone cannot prove existence. Resolve host before touching local tmux. Remote sessions are ineligible. Keep detached but live sessions eligible.
 2. **ASSUMPTION: A2.** Pin the pane and require direct foreground and editable input evidence. A leftover screen can resemble a live agent. Bind the runtime incarnation UUID and the main pane's stable tmux ID (lowest pane index in window 0). Use the same ID for status, capture, literal input and Enter, even when another pane is active. Match the command against the profile's command-only rule in `server/agent-profiles/index.js` and require agreement with the raw `agentCli`. Reject known shells, screen-only matches, ambiguous matches, dead or missing panes, and profiles without a tested empty-input and draft reader. A reported idle state alone cannot establish an empty input. Require positive and negative input fixtures for the direct command variants of `claude`, `codex`, `muse`, `kiro`, `cursor`, `aider`, `agy` and `opencode`. Refuse shell-integrated and screen-only variants. Newly registered profiles require equivalent evidence before eligibility.
 3. Exclude any `sessionId` in `steps[].sessionId` or `steps[].priorSessionIds` of `pipelineRunStore.list().filter(isOpenRun)` using `server/pipelines/run-worktree-hold.js`. A shared project or worktree alone does not confer ownership.
-4. **ASSUMPTION: A3.** Allow only Claude Code and Codex presets as decision makers. Bind the saved revision because editing a preset can redirect private data. Resolve with `pipelineAgentStore.get` and `parseLaunchCommand` in `shared/agent-presets.mjs`. Only exact presets count. The terminal agent can differ from the decision maker. Enforce §5 before Start, before each call and before applying its result. A missing or changed saved revision after Start ends the driver with `driver_failed`.
+4. **ASSUMPTION: A3.** Allow only Claude Code and Codex presets as decision makers. Bind the saved revision because editing a preset can redirect private data. Resolve with `pipelineAgentStore.get` and `parseLaunchCommand` in `shared/agent-presets.mjs`. Only exact presets count. The terminal agent can differ from the decision maker. Enforce §5 before Start, before each call and before applying its result. A missing or changed saved revision after Start ends the driver with `driver_failed`, except while it is blocked: then it is found once the driver goes on.
 5. Start may observe a working or idle agent, including a dialog. Check §6 conflicts and commit one active row. Never ask a model inside POST. An existing driver cannot be edited or reactivated.
 
 ### 4.2 Which observation permits a turn
 
-**ASSUMPTION: A7.** Wait for two stable samples, discard stale decisions and stop on the third consecutive discard to bound wasted calls. Use fresh unprojected readings every 5,000 ms per active driver, skipping overlapping reads. Sample immediately on activation or recovery. Compare consecutive samples at least 5,000 ms apart. Apply the first matching row during observation. During pending delivery §4.4 governs acceptance. Repeat identity and safety checks while queued and immediately before consuming **any** answer, including `done` and `ask_owner`.
+**ASSUMPTION: A7.** Wait for two stable samples, discard stale decisions and ask the owner at the third consecutive discard to bound wasted calls. Use fresh unprojected readings every 5,000 ms per active driver, skipping overlapping reads. Sample immediately on activation or recovery. Compare consecutive samples at least 5,000 ms apart. Apply the first matching row during observation. During pending delivery §4.4 governs acceptance. Repeat identity and safety checks while queued and immediately before consuming **any** answer, including `done` and `ask_owner`.
 
 | Observation | Effect |
 | --- | --- |
@@ -69,17 +73,17 @@ Compare the raw, unredacted capture including visible screen, retained history w
 
 ### 4.3 One turn
 
-1. At a settled stop count all `prompt` rows. At the cap stop immediately with `prompt_cap`. Otherwise enter the queue (§9), recheck the stop on admission, then call §8 once. A changed queued sample costs no call or discard.
-2. **ASSUMPTION: A4.** Use independent calls with redacted screen history. A screen works across CLIs but can omit earlier evidence. Build §5.3 from the pinned stop. Validate the answer per §5.4. Apply §9 precedence. A successful but stale answer writes no turn, increments the durable discard count and returns to observation. The third consecutive discard stops with `terminal_changing`. Reset only when a decision takes effect.
-3. **ASSUMPTION: A5.** Leave dialogs to the owner. A stuck agent or missing evidence requires handoff because prompting cannot supply authority. A dialog leaves the driver on. `ask_owner` or `done` appends an `applied` last turn and closes atomically with `needs_owner` or `end_state_reached` and the validated message.
-4. **ASSUMPTION: A6.** Keep the cap in Settings at 15 by default, range 1–50. Count attempts to bound even uncertain writes. Compare a proposed prompt with the last stored prompt after trimming, collapsing each Unicode whitespace run to one space and applying locale-independent lowercase. Equality stops with `no_progress` without another row. Otherwise follow §4.4.
+1. At a settled stop count all `prompt` rows. At the cap ask the owner (§4.8) without a call. Otherwise enter the queue (§9), recheck the stop on admission, then call §8 once. A changed queued sample costs no call or discard.
+2. **ASSUMPTION: A4.** Use independent calls with redacted screen history. A screen works across CLIs but can omit earlier evidence. Build §5.3 from the pinned stop. Validate the answer per §5.4. Apply §9 precedence. A successful but stale answer writes no turn, increments the durable discard count and returns to observation. The third consecutive discard asks the owner. Reset when a decision takes effect or the owner is asked.
+3. **ASSUMPTION: A5.** Leave dialogs to the owner. A stuck agent or missing evidence requires handoff because prompting cannot supply authority. A dialog leaves the driver on. `ask_owner` appends an `applied` turn with the validated message and blocks the driver (§4.8). `done` appends an `applied` last turn and closes atomically with `end_state_reached` and the validated message.
+4. **ASSUMPTION: A6.** Keep the cap in Settings at 15 by default, range 1–50. Count attempts to bound even uncertain writes. Compare a proposed prompt with the last stored prompt after trimming, collapsing each Unicode whitespace run to one space and applying locale-independent lowercase. Equality asks the owner without a prompt row. A prompt right after a question is not compared, because the owner has acted in between. Otherwise follow §4.4.
 5. The closing record is the stopped driver plus its ordered turns. Discarded, failed, repeated and over-cap proposals create no turn. A completion message records a model judgment, never independent proof of a deploy.
 
 ### 4.4 Sending and acceptance
 
 - Commit a `pending` row first. Revalidate the same driver, pinned target, writable empty prompt, raw stop and owner fence after commit. Dispatch the exact validated redacted line as one literal tmux argument with option termination, shell disabled. Never interpolate text into a command, use a clipboard, or call the workflow helper that submits Enter immediately.
 - Wait 100 ms after successful literal input. Re-read the same pane. Require the same foreground, eligibility and writable input, no intervening foreign input or dialog, and the exact expected editable draft including wrapped text. Only the expected echo and cursor movement may differ. If the draft cannot be proved, do not press Enter. Follow §10. Never clear someone's draft.
-- Issue Enter once. Sample every 1,000 ms from successful Enter through 30,000 ms inclusive. First fresh same-agent `agent_working`, `agent_delegated` or `needsInput=true` marks `sent`. Preserve a dialog. A stale marker, background shell alone or unchanged idle is insufficient. At the deadline evaluate the final sample first, then mark `not_accepted` and stop with `prompt_not_accepted` if unconfirmed. No repeat Enter. Death, takeover and errors preempt the deadline.
+- Issue Enter once. Sample every 1,000 ms from successful Enter through 30,000 ms inclusive. First fresh same-agent `agent_working`, `agent_delegated` or `needsInput=true` marks `sent`. Preserve a dialog. A stale marker, background shell alone or unchanged idle is insufficient. At the deadline evaluate the final sample first, then mark `not_accepted` and ask the owner if unconfirmed. No repeat Enter. Death, takeover and errors preempt the deadline.
 - Count a prompt from reservation even if literal input never reached the pane. Show uncertain status in the panel. tmux input and process changes cannot be made atomic with SQLite. §9 defines what cancellation can guarantee.
 
 ### 4.5 Status and hand-back
@@ -91,15 +95,15 @@ Compare the raw, unredacted capture including visible screen, retained history w
 | Matching agent idle with `agent_prompt_idle` or `agent_marker_stale` | `executionStatus=running`, desktop `executionReason=driver_active` |
 | Dialog, work, other foreground, stale cache yielding unknown, death, unreachable or different incarnation | Original status, reason, freshness, `needsInput` and reachability unchanged |
 
-On stop remove projection immediately. With a fresh observed running baseline and an eligible observed idle transition, `server/session-attention.js` sets finished, clears waiting via landing and `server/mobile-notifications.js` creates one existing idle event. Repeated idle samples create none. Preserve existing mute, desktop suppression, recipient and delivery rules. No synthetic landing on Stop during work, death or missing baseline. Preserve existing unknown transitions and input-requested events. Event creation does not prove phone delivery.
+On stop, and while the driver is blocked, remove projection immediately. With a fresh observed running baseline and an eligible observed idle transition, `server/session-attention.js` sets finished, clears waiting via landing and `server/mobile-notifications.js` creates one existing idle event. Repeated idle samples create none. Preserve existing mute, desktop suppression, recipient and delivery rules. No synthetic landing on Stop during work, death or missing baseline. Preserve existing unknown transitions and input-requested events. Event creation does not prove phone delivery.
 
 ### 4.6 Desktop journey
 
-- Mount `useTerminalDrivers` once in `client/src/App.jsx` above project switches. In `client/src/components/TerminalArea.jsx` put an accessible Driver button beside each Maximize control, including split and maximized panes. Use existing CSS variables, a tab icon if any pane is driven, and an accent button with `promptsSent/promptCap` for a driving pane. Give the button a session-specific accessible name. Preserve terminal focus on close, trap dialog focus, allow Escape and Cancel, and keep controls usable by keyboard.
+- Mount `useTerminalDrivers` once in `client/src/App.jsx` above project switches. In `client/src/components/TerminalArea.jsx` put an accessible Driver button beside each Maximize control, including split and maximized panes. Use existing CSS variables, a tab icon if any pane is driven, and an accent button with `promptsSent/promptCap` for a driving pane. While its driver is blocked, the button reads “Needs you”, and the button, the tab icon, the terminal's row in the sidebar and its project's mark use `--warning` and say so in their accessible names. Give the button a session-specific accessible name. Preserve terminal focus on close, trap dialog focus, allow Escape and Cancel, and keep controls usable by keyboard.
 - **ASSUMPTION: A11.** Retain records after closure so the owner can judge the trial. Limit the desktop to the current incarnation. On click resolve the latest current record with `sessionId`, `currentTerminal=true`, `size=1` and default order. Prefer a confirmed active driver over history. With no record open **Drive this terminal**. With an active or stopped record open the panel. Never use another incarnation's objective or turns. For an active record, verify `currentTerminal` again before showing it. A failed lookup shows the refusal and leaves Start disabled. Re-read current history when choosing Drive again and require its latest ID to match the displayed record. Never copy a closed record into a new target.
 - Start shows a required objective with counter out of 2,000 and placeholder “What are we after, and where does it end? For example, find the cause, fix it, verify the fix, then deploy.” List eligible agents by name from `listAgents` in `client/src/utils/pipelinesApi.js`, provider and model (or “CLI default”), effort selector with “CLI default”, and “Stops after N prompts.” Use the current settings cap. Show the §15 disclosure before enabling Start. If none qualify, direct the owner to add a Claude Code or Codex preset in Settings → Agents.
 - First start uses Settings and a blank objective. **Drive again** opens a new Start with the latest current record's objective, agent and effort. If a referenced agent is missing, revised since that driver, ineligible, or effort incompatible, retain the objective, show why and require a new selection. Never silently select the first agent. Changing agent clears effort to null. Refresh saved agents on entry and after agent edits. Disable Start during loading, submission or validation failure. Show 400s by field, any other refusal as a message toast. On 409 refresh facts without resubmission. On 201 close and show “Driver on”.
-- Panel shows objective, agent, effort, count, “Driving: waiting for the agent”, “Driving: deciding”, “Driving: sending a prompt” or “Stopped” with §10 reason in words. Render all turns in numeric order with number, prompt or “Handed back to you” / “End state reached”, reason, and explicit pending, unconfirmed or not accepted label. Show the closing message when present. **Switch off** remains available during a decision, send or turns error. Disable duplicate submissions. A confirmed owner stop shows “Driver off”. A competing stop displays the winning record. Only stopped records offer Drive again.
+- Panel shows objective, agent, effort, count, “Driving: waiting for the agent”, “Driving: deciding”, “Driving: sending a prompt”, “Blocked: needs you” or “Stopped” with §10 reason in words. While blocked show the question and “Answer in the terminal. The driver goes on when the agent works again.” Render all turns in numeric order with number, prompt, question (“Asked you”) or “End state reached”, reason, and explicit pending, unconfirmed or not accepted label. Show the closing message when present. **Switch off** remains available during a decision, send or turns error. Disable duplicate submissions. A confirmed owner stop shows “Driver off”. A competing stop displays the winning record. Only stopped records offer Drive again.
 - Settings → General beside Project Assistant in `client/src/components/SettingsPanel.jsx` uses the shared dirty, invalid, Save, Revert and unsaved-close behavior. Session naming stays in its own tab. Permit no default agent, require null effort in that case and restrict cap to integers 1–50. Show stale references as unavailable until cleared or reselected. A failed load must not substitute defaults. A failed save retains edits. Toast on success and failure.
 
 ### 4.7 Refresh and reconciliation
@@ -108,7 +112,17 @@ On stop remove projection immediately. With a fresh observed running baseline an
 
 - Resolve any previously active ID missing from a complete snapshot by GET ID, even after rapid replacement. Only a validated stopped record proves a stop. Deduplicate repeated IDs. A failed page, inconsistent totals or invalid response cannot clear good data or imply a stop. Show a stale-data warning until the next complete scheduled cycle. No extra automatic retry.
 - Refresh the open driver and all turn pages on each cycle and once at closure, even if the count is unchanged. Never pair turns with a different driver. Discard a panel response on target loss, close the stale view and require a new click. Do not overwrite an edited objective with a poll.
-- Once per observed active → stopped ID per page, toast “Driver finished” for `end_state_reached`, otherwise “Driver needs you”, including the last known terminal title or session ID if untitled. Suppress this toast only for the page's own confirmed owner stop. Hold the transition while that PUT is unresolved. Never toast initial history. Preserve independent existing sidebar notification rules.
+- Once per observed active → stopped ID per page, toast “Driver finished” for `end_state_reached`, otherwise “Driver stopped”. Once per question of a driver this page saw going on, toast “Driver needs you”. Both include the last known terminal title or session ID if untitled. Suppress this toast only for the page's own confirmed owner stop. Hold the transition while that PUT is unresolved. Never toast initial history, nor a question that stood when the page opened. Preserve independent existing sidebar notification rules.
+
+### 4.8 Asking the owner
+
+A driver that cannot go on without its owner stays `driving` and becomes blocked. It never switches itself off for that.
+
+- **When.** `ask_owner`, a repeated prompt, the cap, the third consecutive discard, no valid decision or an open breaker, a prompt not accepted in time, input that could not be confirmed (also one found pending at start-up), and a terminal that could not be read (§10).
+- **Recording it.** One commit settles a pending prompt as `unconfirmed` or `not_accepted`, appends an `applied` `ask_owner` turn and its message, and resets the discard count. An unanswered question is what makes the driver blocked. Only a stop or the answer can be recorded after it.
+- **While blocked.** No call, no input. Read the terminal every 2,000 ms, because an agent can take up an answer and be done within seconds. A failed read changes nothing and is logged once per question. §4.2's lost terminal still ends the driver with `session_ended`.
+- **What ends it.** The driven agent is seen at work (`agent_working` or `agent_delegated`, never only a draft). Drafts, dialogs, resizes and an idle screen are no answer. Then record the time of the answer and return to observation with a new pair of samples. The earlier question goes to the decider with the later turns (§5.3). What the owner did approves nothing beyond itself.
+- **Limits.** Work that starts and ends between two readings is missed and the driver stays blocked. It can be switched off at any time. The cap still counts all prompts, so a driver at its cap asks again at the next stop.
 
 ## 5. Inputs
 
@@ -135,7 +149,7 @@ Effort is required and nullable. Null omits CLI effort. Claude accepts `low`, `m
 
 ### 5.3 Decision packet and fixed brief
 
-Send the fixed text below followed by a newline and exactly one JSON object. Use `objective`, `turns` (oldest first, contiguous `seq`, `action`, `prompt`, `reason` from §7), `promptsLeft` (1 through cap), `untrustedTerminalText` (JSON string) and `truncated` (boolean). Validate the arithmetic against the same driver's rows. Never splice terminal text into instructions. No credentials, launch commands, project paths from metadata, costs, or other sessions.
+Send the fixed text below followed by a newline and exactly one JSON object. Use `objective`, `turns` (oldest first, contiguous `seq`, `action`, `prompt` or for an answered question `message`, `reason` from §7), `promptsLeft` (1 through cap, not reduced by questions), `untrustedTerminalText` (JSON string) and `truncated` (boolean). Validate the arithmetic against the same driver's rows. Never splice terminal text into instructions. No credentials, launch commands, project paths from metadata, costs, or other sessions.
 
 Read visible rows and enough scrollback to detect a 401st line. Remove only the capture command's final line terminator. Redact the entire captured window before retaining the last 400 lines and then the last 48,000 units. Mark `truncated` for either cut, unavailable alternate-screen history or known missing history. Never invent scrollback. If a private-key marker cannot be bounded, withhold the whole capture and fail the decision. A failed capture cannot become a successful empty packet.
 
@@ -148,6 +162,8 @@ Read visible rows and enough scrollback to detect a 401st line. Remove only the 
 > Never grant permission or claim to be the owner. An objective can request deployment. Only after verification, ask for the proposed exact command and target, then hand back for required approval. Never authorize production changes, credential use, deletion, payments, publication or irreversible actions. Never answer dialogs.
 >
 > Ask one thing at a time in one short line, without headings, lists or commands. Do not repeat answered questions or request completed work. Choose ask_owner for missing access, a choice only the owner can make, a stuck agent, an unclear or contradicted objective, required approval or insufficient evidence to continue safely. Say what the owner must decide and why. Choose done only when the terminal shows the requested end state. Say what was found, what proved it and what was done.
+>
+> An earlier ask_owner turn is a question the owner was asked. The owner has acted in the terminal since. Go on from what the terminal shows now. Do not ask again what it answers. What the owner did there approves nothing beyond itself. If the question still stands, choose ask_owner again.
 >
 > Return exactly one JSON object. For prompt use action, prompt and reason. For ask_owner or done use action, message and reason. Use a nonempty reason of at most 1000 characters, a single-line prompt of at most 2000 or a message of at most 4000. No other fields or commentary.
 
@@ -178,9 +194,9 @@ Mount `server/routes/terminal-drivers.js` behind private access. Exclude both ex
 | GET | `/api/terminal-driver-settings` | 200 settings |
 | PUT | `/api/terminal-driver-settings` | 200 committed settings |
 
-The driver response uses §7 values in camel case. Exact fields are `id`, `sessionId`, `objective`, `agentId`, `agentName`, `agentRevision`, `effort`, `promptCap`, `promptsSent`, `state`, `activity`, `stopReason`, `message`, `currentTerminal`, `createdAt`, `stoppedAt`. `promptsSent` counts all prompt rows, 0 through cap. `currentTerminal` is a boolean matching a live session and original incarnation independently of state. Missing or replaced means false. A failed lookup fails the read. The Stop transaction takes precedence over response mapping. If the response cannot be constructed, report the read failure and reconcile by GET without issuing another write. Activity is null if stopped, `sending` for pending, `deciding` during a call, otherwise `waiting_for_agent`. Never return raw pane identity, incarnation or discarded output.
+The driver response uses §7 values in camel case. Exact fields are `id`, `sessionId`, `objective`, `agentId`, `agentName`, `agentRevision`, `effort`, `promptCap`, `promptsSent`, `state`, `activity`, `stopReason`, `message`, `currentTerminal`, `createdAt`, `stoppedAt`. `promptsSent` counts all prompt rows, 0 through cap. `currentTerminal` is a boolean matching a live session and original incarnation independently of state. Missing or replaced means false. A failed lookup fails the read. The Stop transaction takes precedence over response mapping. If the response cannot be constructed, report the read failure and reconcile by GET without issuing another write. Activity is null if stopped, `blocked` for an unanswered question, `sending` for pending, `deciding` during a call, otherwise `waiting_for_agent`. While blocked `message` is the question. Never return raw pane identity, incarnation or discarded output.
 
-The turn response has only `seq`, `action`, `prompt`, `reason`, `status`, `createdAt`. Read closing text from the parent. The settings response is §5.2's save body. Validate every response, including nullable keys, at both mapping and consumption.
+The turn response has only `seq`, `action`, `prompt`, `message`, `reason`, `status`, `createdAt`. `message` is the question of an `ask_owner` turn and otherwise null. Read closing text from the parent. The settings response is §5.2's save body. Validate every response, including nullable keys, at both mapping and consumption.
 
 ### 6.2 Lists
 
@@ -211,7 +227,7 @@ Conflict order and exact messages are “This terminal is already driven”, “
 
 ## 7. Data model and persistence
 
-Use the existing SQLite connection from `server/index.js`. The [proposed DBML](../schemas/schema.dbml) has three tables. **Implementation delta** for the developer is to add `pane_id`, `agent_cli`, `agent_revision` and `discard_count` to the proposal and the ordering index below in the same change as the store. The DBML is documentation. No migration runs during specification.
+Use the existing SQLite connection from `server/index.js`. The [proposed DBML](../schemas/schema.dbml) has four tables. **Implementation delta** for the developer is to add `pane_id`, `agent_cli`, `agent_revision` and `discard_count` to the proposal and the ordering index below in the same change as the store. The DBML is documentation. No migration runs during specification.
 
 ### 7.1 `terminal_drivers`
 
@@ -223,8 +239,8 @@ Every field is required and non-null unless identified below. Generate an immuta
 | `session_id`, `incarnation_id`, `pane_id`, `agent_cli` TEXT | §5 session ID and incarnation, literal percent followed by decimal digits, registered terminal profile ID respectively. Immutable. |
 | `objective`, `agent_id`, `agent_name` TEXT | Canonical objective, saved UUID and canonical 1–64 unit single-line name snapshot. No foreign key to mutable agents or sessions. |
 | `agent_revision` INTEGER, `effort` TEXT nullable | Positive revision, null or §5 effort. Validate membership in the union on historical read and provider compatibility against the pinned live revision at use. |
-| `prompt_cap`, `discard_count` INTEGER | Settings snapshot 1–50. Count 0–3 initially 0. Value 3 iff stopped for `terminal_changing`. |
-| `state`, `stop_reason`, `message` TEXT | `driving` requires null reason and message. `stopped` requires §10 reason. Only `owner` among stops has null message. Others require 1–4,000 multiline units. |
+| `prompt_cap`, `discard_count` INTEGER | Settings snapshot 1–50. Count 0–3 initially 0. Value 3 only in older records stopped for `terminal_changing`. |
+| `state`, `stop_reason`, `message` TEXT | `driving` requires null reason and message, also while blocked (§7.4 holds the question). `stopped` requires §10 reason. Only `owner` among stops has null message. Others require 1–4,000 multiline units. |
 | `created_at`, `stopped_at` TEXT | Creation time, nullable stop time present exactly when stopped and no earlier than creation. |
 
 Keep `terminal_drivers_session` on `session_id` and partial unique `terminal_drivers_driving` on `session_id` for `driving`. Add `terminal_drivers_created` on `created_at` descending then `id` ascending. Allow only the one-way state transition. Never rewrite history on an agent edit.
@@ -232,12 +248,16 @@ Keep `terminal_drivers_session` on `session_id` and partial unique `terminal_dri
 ### 7.2 `terminal_driver_turns`
 
 - `driver_id` TEXT UUID references `terminal_drivers.id` with cascade as proposed. `seq` INTEGER starts at 1 with no gaps per driver. Composite primary key on both. `created_at` TEXT within driver lifetime, nondecreasing. `reason` TEXT per §5.4. All non-null.
-- `action` and `status` TEXT non-null. `prompt` TEXT is nullable. Action `prompt` requires canonical §5.4 prompt and status `pending`, `sent`, `unconfirmed` or `not_accepted`. Only the last row of an active driver can be pending. Only pending may transition, once. Unconfirmed or not accepted is terminal. Only `prompt_not_accepted` has a not accepted row.
-- `ask_owner` and `done` require null prompt and `applied`. Only the last row can have either action. The parent must have the matching stop reason and message. No more than cap prompt rows and at most one closing action. No editable or deleted turns. Validate whole ordered history before packet building, including count, identity, sequence and terminal relationships.
+- `action` and `status` TEXT non-null. `prompt` TEXT is nullable. Action `prompt` requires canonical §5.4 prompt and status `pending`, `sent`, `unconfirmed` or `not_accepted`. Only the last row of an active driver can be pending. Only pending may transition, once. An unconfirmed or not accepted row is final. A question follows it, unless the driver stopped there.
+- `ask_owner` and `done` require null prompt and `applied`. An `ask_owner` row with a question (§7.4) can stand anywhere. `done`, and an older `ask_owner` row without a question, can only be last, and the parent must have the matching stop reason and message. No more than cap prompt rows and at most one closing action. No editable or deleted turns. Validate whole ordered history before packet building, including count, identity, sequence and terminal relationships.
 
 ### 7.3 `terminal_driver_settings`
 
 Singleton `id` INTEGER primary key constrained to 1, `value` TEXT non-null JSON with exactly §5.2 settings. Absent row alone means `agentId` empty, `effort` null, `promptCap` 15. Validate on write and hydration, including reference shape even after deletion. Retain stale but well-formed references for explicit correction. Do not revalidate historical rows against unrelated current agent names or revisions.
+
+### 7.4 `terminal_driver_questions`
+
+`driver_id` and `seq` are the primary key and reference one `ask_owner` turn, with cascade. `message` TEXT non-null per §5.4. `answered_at` TEXT is null while the driver is blocked and is set once, no earlier than the turn. Only the last turn of a driver can be unanswered, and a driver that was stopped while blocked keeps it unanswered. The table is separate so that a database from before it gets it without changing a row.
 
 ## 8. External integrations
 
@@ -247,7 +267,7 @@ Create `decide` in `server/cli-naming-client.js` independent of naming and `revi
 
 - Derive only provider and model from the validated preset. Omit a blank model and omit null effort. Never run saved launch/reset commands or inherit permission bypass flags. Use a fresh empty temporary working directory, shell disabled, stdin only, no transcript file, project context, session reuse, tools, search, hooks, skills or MCP servers. Restrict child environment to runtime and existing provider sign-in requirements. Do not forward terminal or application environment wholesale. Close the child and release temporary resources on all exits.
 - Require zero exit, valid UTF-8 and one success. Claude requires `type=result`, `is_error=false`, and one string `result`. Codex requires JSON objects with string event types, one completed `agent_message` with string `item.text` and a final `turn.completed` after it. Allow only lifecycle metadata (`thread.started`, `turn.started`, `item.started`, `item.completed`, `turn.completed`) and reasoning or agent-message items. Validate item type on every item event. Never accept errors, tool events, duplicate finals, missing completion or trailing garbage. Discard provider metadata outside these consumed fields. Validate §5.4 inside the breaker. Never add review rubric or cost to the answer.
-- **ASSUMPTION: A8.** Use a single writer, two FIFO decision slots and no retry. A failed or open dependency must be visible. Use a separate `opossum` breaker around Driver decisions with capacity 2, 185,000 ms timeout, 180,000 ms reset, volume threshold 3, error threshold 60%, 10,000 ms rolling window. At most one half-open probe. Kill a child at 180,000 ms or above 1,048,576 bytes per output stream. An open circuit starts zero children. The engine stops that driver, and a new eligible call after cooldown can probe. Keep naming and review behavior unchanged.
+- **ASSUMPTION: A8.** Use a single writer, two FIFO decision slots and no retry. A failed or open dependency must be visible. Use a separate `opossum` breaker around Driver decisions with capacity 2, 185,000 ms timeout, 180,000 ms reset, volume threshold 3, error threshold 60%, 10,000 ms rolling window. At most one half-open probe. Kill a child at 180,000 ms or above 1,048,576 bytes per output stream. An open circuit starts zero children. The engine asks that driver's owner, and a new eligible call after cooldown can probe. Keep naming and review behavior unchanged.
 
 ### 8.2 Terminal and repository boundaries
 
@@ -264,39 +284,52 @@ Use short synchronous SQLite transactions, never wait on tmux or CLI inside one.
 | Commit | Atomic changes |
 | --- | --- |
 | Start | Recheck ownership, target evidence, revision, settings and active state, then insert immutable snapshot. |
-| Discard | Increment consecutive count and, on three, stop in the same transaction. |
+| Discard | Increment consecutive count below three. The third is asked about instead. |
+| Ask | Recheck sequence and state. Settle a pending prompt, append the question's turn and message, reset the discard count (§4.8). |
+| Resume | Set the answer time of the same unanswered question, once. |
 | Reserve | Recheck cap, sequence and state. Insert pending and reset discard count. No terminal input before commit. |
 | Accept | Transition only the same pending row to sent. |
-| Stop | First stop wins. Close with time, reason and message, append final applied turn if applicable, otherwise finalize pending as unconfirmed unless the explicit deadline sets not accepted. Retain all other rows. |
+| Stop | First stop wins. Close with time, reason and message, append final applied turn if applicable, otherwise finalize pending as unconfirmed. Retain all other rows. |
 
 ### 9.2 Cancellation and lifecycle
 
 - In priority order, check shutdown or existing stop, deletion in progress, confirmed target loss, agent/configuration or dependency failure, then changed stop. A stale successful decision may never close a new driver. A failed call does not become an automatic second attempt. Fence in-flight completion on every await boundary.
 - Under a per-session write gate, check the generation immediately before dispatch of each tmux operation. Stop revokes further sends immediately, waits for an already dispatched write to settle or time out, commits §9.1 and responds. Never hold the gate across the 100 ms pause or the model call. Already dispatched input cannot be recalled. Switching off mid-line may leave text. Show the unconfirmed row and warning even on an owner stop with null message.
 - Fence a session before kill in `server/routes/terminal-delete.js`, including project deletion. Only commit `session_ended` after confirmed closure alongside waiting-state cleanup. On kill failure release the fence and require fresh evidence. If input was interrupted use §10's uncertain-write rule. Detaching a browser does not stop the driver.
-- **ASSUMPTION: A9.** Resume ordinary waits after restart. Stop on an interrupted send because the backend cannot prove what reached tmux. On SIGINT or SIGTERM stop admitting work, invalidate operations, cancel timers and Driver children, drain initiated writes within their deadline, close the breaker and preserve `taskLanding.idle()` in `server/index.js` and `server/shutdown.js`. Do not stop unaffected waiting drivers. Before any new dispatch on boot, atomically mark each leftover pending row `unconfirmed` and close its driver with `driver_failed`. Never infer delivery from current screen text or resend a reservation.
+- **ASSUMPTION: A9.** Resume ordinary waits and unanswered questions after restart. Ask the owner about an interrupted send because the backend cannot prove what reached tmux. On SIGINT or SIGTERM stop admitting work, invalidate operations, cancel timers and Driver children, drain initiated writes within their deadline, close the breaker and preserve `taskLanding.idle()` in `server/index.js` and `server/shutdown.js`. Do not stop unaffected waiting drivers. Before any new dispatch on boot, atomically mark each leftover pending row `unconfirmed` and block its driver. Never infer delivery from current screen text or resend a reservation.
 - Reconcile all other active rows against the live target, saved revision and ownership. Clear in-memory samples and queue state. Preserve committed cap, turns and consecutive discards. An interrupted decision with no reservation may be asked afresh only after two new samples. A reboot can cost a second model call. No exactly-once provider billing guarantee.
 
 ## 10. Failure modes and error handling
 
-Each stop persists the reason and the message below. Interpolate counts in decimal and the validated agent name only. No retries, substitute models, substituted defaults, second Enter, automatic Drive again or fabricated success.
+A driver that needs its owner is blocked with one of these messages (§4.8), and stays on:
+
+| Cause | Question |
+| --- | --- |
+| `ask_owner` | its `message` |
+| Repeated prompt | “The next prompt repeated the last one.” |
+| Cap reached | “The limit of N prompts is used up. Switch off and drive again to go on.” |
+| No work or dialog within 30 seconds of Enter | “No work or dialog was observed within 30 seconds. Check the terminal before continuing.” |
+| Third consecutive discard | “The terminal changed during three consecutive decisions.” |
+| Rules 1, 3 and 4 below, an open breaker and unreadable terminal | the message of that rule |
+
+Each stop persists the reason and the message below. The reasons marked † are found only in records from before the revision (§0.1). Interpolate counts in decimal and the validated agent name only. No retries, substitute models, substituted defaults, second Enter, automatic Drive again or fabricated success.
 
 | Reason | Panel label | Message or source |
 | --- | --- | --- |
 | `owner` | Switched off | null |
-| `needs_owner` | Needs you | `ask_owner.message` |
+| `needs_owner` † | Needs you | `ask_owner.message` |
 | `end_state_reached` | End state reached | `done.message` |
-| `prompt_cap` | Prompt limit reached | “Stopped after N prompt attempts.” |
-| `no_progress` | Repeated prompt | “The next prompt repeated the last one.” |
-| `prompt_not_accepted` | Prompt not accepted | “No work or dialog was observed within 30 seconds. Check the terminal before continuing.” |
-| `terminal_changing` | Terminal kept changing | “The terminal changed during three consecutive decisions.” |
+| `prompt_cap` † | Prompt limit reached | “Stopped after N prompt attempts.” |
+| `no_progress` † | Repeated prompt | “The next prompt repeated the last one.” |
+| `prompt_not_accepted` † | Prompt not accepted | “No work or dialog was observed within 30 seconds. Check the terminal before continuing.” |
+| `terminal_changing` † | Terminal kept changing | “The terminal changed during three consecutive decisions.” |
 | `session_ended` | Terminal no longer eligible | “The terminal ended, changed or left the driver's control.” |
-| `driver_failed` | Driver failed | Select the first applicable message below. |
+| `driver_failed` | Driver failed | Select the first applicable message below. Only a missing or changed saved agent and a failed write to storage still stop; the other rules block. |
 
-1. Interrupted pending write, failed literal or Enter, changed draft, or lost observation during confirmation → “Input could not be confirmed. Inspect the terminal before continuing.” Mark unconfirmed. An owner stop or confirmed target loss takes precedence over the uncertain-write message. Always show “Input may remain in the terminal. Inspect it before typing.” for unconfirmed.
+1. Interrupted pending write, failed literal or Enter, changed draft, or lost observation during confirmation → “Input could not be confirmed. Inspect the terminal before continuing.” Mark unconfirmed. An owner stop or confirmed target loss takes precedence over the uncertain-write message. Show “Input may remain in the terminal. Inspect it before typing.” for an unconfirmed prompt until the driver has gone on from the question about it.
 2. Saved agent deleted, changed or breaker open → “Agent NAME is unavailable or changed.”
 3. Timeout, CLI failure, output limit or invalid packet/answer → “Agent NAME did not return a valid decision.”
-4. Other failed runtime read or write to storage → “The driver could not verify terminal or stored state.” One exception: a scheduled observation that the terminal runtime did not answer (a tmux failure or the read deadline), while the driver only waits or its stop is queued, ends nothing. Its samples are dropped, so the next stop needs two new readings, and a queued stop is given up without a call. The sixth such observation in a row is this failure. A malformed reading, and any failed read while a decision or a prompt is under way, is this failure at once.
+4. Other failed runtime read or write to storage → “The driver could not verify terminal or stored state.” One exception: a scheduled observation that the terminal runtime did not answer (a tmux failure or the read deadline), while the driver only waits or its stop is queued, ends nothing. Its samples are dropped, so the next stop needs two new readings, and a queued stop is given up without a call. The sixth such observation in a row blocks the driver with this message. A malformed reading, and any failed read while a decision is under way, does so at once. A failed read while a prompt is under way is rule 1.
 
 A database failure aborts the transaction. Send nothing on a failed reservation. If the failure prevents durable stop, fence the affected driver for the process lifetime, emit the §12 error and fail affected API requests until reconciliation succeeds. Never report a successful Stop without a commit. Abort startup of driving on corrupt recovery state. Storage repair belongs to the maintainer. Explicitly inspect outstanding states before restart after such a fault. HTTP errors use §6.3. A scheduled observation seeing valid unknown status waits without sending.
 
@@ -311,7 +344,7 @@ Respect shared working agreements at every step. Credentials, keys, deletion, pa
 ## 12. Observability
 
 - Generate a request UUID before authorization for Driver paths. One WARN `driver.request_refused` per 4xx with trace ID, method, route template, status and safe field names only. Use `unknown` for attacker-supplied keys in logs. One ERROR `driver.request_failed` per 5xx with the same correlation. Do not log a second generic refusal.
-- INFO `driver.started`, `driver.turn`, `driver.stopped` after commits with driver ID, session ID, event time, applicable sequence/action/status, stop reason and originating request trace ID if present. WARN `driver.discarded` with count. ERROR `driver.storage_fault` with driver ID if known, safe field or operation and time.
+- INFO `driver.started`, `driver.turn`, `driver.stopped` after commits with driver ID, session ID, event time, applicable sequence/action/status, stop reason and originating request trace ID if present. INFO `driver.blocked` and `driver.resumed` with the question's sequence. WARN `driver.discarded` with count. ERROR `driver.storage_fault` with driver ID if known, safe field or operation and time.
 - INFO `driver.circuit` on `open`, `halfOpen`, `close`. Expose process-local `driver_circuit_transitions_total` by those three states and `driver_decisions_total` by `success`, `failure`, `rejected` through the driver's internal metrics snapshot. No IDs as metric labels. No new HTTP metrics route, trace vendor, pager or external telemetry. Maintainer inspects errors and opens during trial (§18).
 
 ## 13. Configuration
@@ -337,7 +370,7 @@ Settings belong to the instance owner. Store only §7.3 defaults. Put field limi
 
 ## 16. Backwards compatibility and migration
 
-Create the three tables and indexes transactionally at store initialization on a new or existing workspace, before recovery. Verify expected columns, checks, foreign key enforcement and partial index on reopen. An incompatible partial schema fails loudly. No existing rows require backfill. No changes to existing stored agents, workflows, session IDs, naming, review callers, or released mobile payloads. Additive desktop reason `driver_active` applies only under §4.5. Replay existing mobile requests unchanged. The proposed Start additions precede any released Driver client. Preserve existing API versioning and deprecation rules afterward.
+Create the four tables and indexes transactionally at store initialization on a new or existing workspace, before recovery. Add `terminal_driver_questions` alone to a database that has the other three. Verify expected columns, checks, foreign key enforcement and partial index on reopen. An incompatible partial schema fails loudly. No existing rows require backfill. No changes to existing stored agents, workflows, session IDs, naming, review callers, or released mobile payloads. Additive desktop reason `driver_active` applies only under §4.5. Replay existing mobile requests unchanged. The proposed Start additions precede any released Driver client. Preserve existing API versioning and deprecation rules afterward.
 
 ## 17. Testing strategy
 
@@ -366,7 +399,7 @@ Keep incomplete slices off the running owner instance. Wire mutation routes to t
 
 For an approved trial, start one non-sensitive local investigation. Monitor the first three stops or until hand-back, whichever comes first. Inspect target, attempted input, status and breaker events. On a wrong target, unexpected draft, repeated send, leaked text or missing stop, Switch off immediately and inspect the pane. Stop does not cancel work already accepted by the terminal agent.
 
-Before downgrade, list every active page, switch off by ID, verify zero active rows and inspect unconfirmed input. If control is unavailable, halt the managed backend before any further dispatch. Keep the database intact. Restore the previous build through the existing lifecycle. It must ignore the additive tables. Before re-enabling an upgraded or restored database, reconcile any outstanding drivers offline with execution disabled and obtain owner direction for uncertain state. Never auto-resume a restored backup against live terminals.
+Before downgrade, list every active page, switch off by ID, verify zero active rows and inspect unconfirmed input. If control is unavailable, halt the managed backend before any further dispatch. Keep the database intact. Restore the previous build through the existing lifecycle. It must ignore the additive tables. A build from before the revision refuses the records of drivers that asked their owner; `docs/steering/structure.md` says what that leaves working. Before re-enabling an upgraded or restored database, reconcile any outstanding drivers offline with execution disabled and obtain owner direction for uncertain state. Never auto-resume a restored backup against live terminals.
 
 ## 19. Documentation
 
@@ -382,9 +415,9 @@ The following decisions are reviewable defaults. Sections cited below define the
 - **ASSUMPTION: A4.** Use independent calls with redacted screen history. A screen works across CLIs but can omit earlier evidence. (§4)
 - **ASSUMPTION: A5.** Leave dialogs to the owner. A stuck agent or missing evidence requires handoff because prompting cannot supply authority. (§4)
 - **ASSUMPTION: A6.** Keep the cap in Settings at 15 by default, range 1–50. Count attempts to bound even uncertain writes. (§4)
-- **ASSUMPTION: A7.** Wait for two stable samples, discard stale decisions and stop on the third consecutive discard to bound wasted calls. (§4)
+- **ASSUMPTION: A7.** Wait for two stable samples, discard stale decisions and ask the owner at the third consecutive discard to bound wasted calls. (§4)
 - **ASSUMPTION: A8.** Use a single writer, two FIFO decision slots and no retry. A failed or open dependency must be visible. (§8)
-- **ASSUMPTION: A9.** Resume ordinary waits after restart. Stop on an interrupted send because the backend cannot prove what reached tmux. (§9)
+- **ASSUMPTION: A9.** Resume ordinary waits after restart. Ask the owner about an interrupted send because the backend cannot prove what reached tmux. (§9)
 - **ASSUMPTION: A10.** Project driven idle and stale markers as working to prevent false completion. Use only existing phone events. (§4)
 - **ASSUMPTION: A11.** Retain records after closure so the owner can judge the trial. Limit the desktop to the current incarnation. (§4)
 - **ASSUMPTION: A12.** Bind Start to the displayed target, saved revision and cap. An old dialog must not authorize a replacement. (§5)

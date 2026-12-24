@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTerminalDrivers } from './useTerminalDrivers.js';
-import { DRIVER_ID, TARGET, closingTurn, driverBackend, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from '../utils/__tests__/driverFixture.js';
+import { DRIVER_ID, TARGET, blockedRow, closingTurn, driverBackend, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from '../utils/__tests__/driverFixture.js';
 
 const LIST = '/api/terminal-drivers?state=driving&page=0&size=100';
 const OTHER = uuid(3);
@@ -126,9 +126,9 @@ describe('5.2 the page-wide poll', () => {
 
 describe('5.2 the toast at the end', () => {
   it.each([
-    ['end_state_reached', 'success', 'Driver finished: Parser fix'], ['needs_owner', 'warning', 'Driver needs you: Parser fix'],
-    ['prompt_cap', 'warning', 'Driver needs you: Parser fix'], ['driver_failed', 'warning', 'Driver needs you: Parser fix'],
-    ['owner', 'warning', 'Driver needs you: Parser fix'],
+    ['end_state_reached', 'success', 'Driver finished: Parser fix'],
+    ['session_ended', 'warning', 'Driver stopped: Parser fix'], ['driver_failed', 'warning', 'Driver stopped: Parser fix'],
+    ['owner', 'warning', 'Driver stopped: Parser fix'],
   ])('says once that a driver ended with %s', async (reason, type, message) => {
     backend.drivers = [driverRow({ promptCap: 2 })];
     await mount({ 'demo-1': { title: 'Parser fix' } });
@@ -144,7 +144,7 @@ describe('5.2 the toast at the end', () => {
     backend.stop(DRIVER_ID, 'needs_owner');
     backend.stop(OTHER, 'needs_owner');
     await wait(2_000);
-    expect(toasts().map(toast => toast.message).sort()).toEqual(['Driver needs you: Index check', 'Driver needs you: demo-1']);
+    expect(toasts().map(toast => toast.message).sort()).toEqual(['Driver stopped: Index check', 'Driver stopped: demo-1']);
   });
 
   it('does not give a replaced terminal the title of its successor', async () => {
@@ -155,7 +155,7 @@ describe('5.2 the toast at the end', () => {
     view.rerender({ sessionTitles: { 'demo-1': { title: 'New work' } } });
     backend.stop(DRIVER_ID, 'session_ended');
     await wait(2_000);
-    expect(toasts().map(toast => toast.message)).toEqual(['Driver needs you: Old work']);
+    expect(toasts().map(toast => toast.message)).toEqual(['Driver stopped: Old work']);
   });
 
   it('says nothing about drivers that had ended before the page opened', async () => {
@@ -173,6 +173,55 @@ describe('5.2 the toast at the end', () => {
     await wait(2_000);
     expect(shown(view)).toEqual([['demo-1', OTHER]]);
     expect(toasts().map(toast => toast.message)).toEqual(['Driver finished: demo-1']);
+  });
+});
+
+describe('a driver that asks its owner', () => {
+  const title = { 'demo-1': { title: 'Parser fix' } };
+  const NEEDS_YOU = { type: 'warning', message: 'Driver needs you: Parser fix' };
+
+  it('stays shown as blocked, and says so once for each question', async () => {
+    backend.drivers = [driverRow()];
+    const view = await mount(title);
+    backend.block(DRIVER_ID);
+    await wait(10_000);
+    expect(view.result.current.activeBySession.get('demo-1')).toMatchObject({ id: DRIVER_ID, activity: 'blocked', message: 'Approve the deploy?' });
+    expect(toasts()).toEqual([NEEDS_YOU]);
+    // The next question can follow before the page has seen the driver go on.
+    backend.block(DRIVER_ID, 'And the second one?');
+    await wait(4_000);
+    expect(toasts()).toEqual([NEEDS_YOU, NEEDS_YOU]);
+    backend.goOn(DRIVER_ID);
+    await wait(4_000);
+    expect(view.result.current.activeBySession.get('demo-1').activity).toBe('waiting_for_agent');
+    backend.block(DRIVER_ID, 'And the second one?');
+    await wait(4_000);
+    expect(toasts()).toHaveLength(3);
+  });
+
+  it('says nothing about a question from before the page opened, but shows it', async () => {
+    backend.drivers = [blockedRow()];
+    const view = await mount(title);
+    await wait(4_000);
+    expect(view.result.current.activeBySession.get('demo-1').activity).toBe('blocked');
+    expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing for the other drivers', async () => {
+    backend.drivers = [driverRow(), driverRow({ id: OTHER, sessionId: 'demo-2' })];
+    const view = await mount(title);
+    backend.block(DRIVER_ID);
+    await wait(4_000);
+    expect(shown(view)).toEqual([['demo-1', DRIVER_ID], ['demo-2', OTHER]]);
+    expect(view.result.current.activeBySession.get('demo-2').activity).toBe('waiting_for_agent');
+    expect(toasts()).toEqual([NEEDS_YOU]);
+  });
+
+  it('is switched off like any other', async () => {
+    backend.drivers = [blockedRow()];
+    const view = await mount(title);
+    await act(async () => { await view.result.current.stop(DRIVER_ID); });
+    expect([shown(view), toasts()]).toEqual([[], [{ type: 'success', message: 'Driver off' }]]);
   });
 });
 
@@ -258,7 +307,7 @@ describe('5.2 switching off', () => {
     await wait(9_999);
     expect(showToast).not.toHaveBeenCalled();
     await wait(1);
-    expect(toasts().map(toast => toast.message)).toEqual(['The server did not answer within 10 seconds', 'Driver needs you: demo-1']);
+    expect(toasts().map(toast => toast.message)).toEqual(['The server did not answer within 10 seconds', 'Driver stopped: demo-1']);
   });
 
   it('ignores a list that was read before the stop and arrives after it', async () => {

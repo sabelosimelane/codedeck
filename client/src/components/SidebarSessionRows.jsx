@@ -14,10 +14,11 @@ function formatTimeSince(isoString) {
 
 /** The mark of a driver that is on in a terminal, with its prompts sent of its limit, as on the terminal's own button. */
 function DrivingMark({ sessionId, driver }) {
-  const label = `Driver on: ${driver.promptsSent} of ${driver.promptCap} prompts`;
+  const blocked = driver.activity === 'blocked';
+  const label = `Driver ${blocked ? 'needs you' : 'on'}: ${driver.promptsSent} of ${driver.promptCap} prompts`;
   return (
-    <span data-testid={`sidebar-session-driver-${sessionId}`} title={label} aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, color: 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '10px', lineHeight: 1 }}>
-      <Bot size={11} />{`${driver.promptsSent}/${driver.promptCap}`}
+    <span data-testid={`sidebar-session-driver-${sessionId}`} title={label} aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, color: blocked ? 'var(--warning)' : 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '10px', lineHeight: 1 }}>
+      <Bot size={11} />{/* Short, because the title beside it says which terminal it is. */ blocked ? '!' : `${driver.promptsSent}/${driver.promptCap}`}
     </span>
   );
 }

@@ -320,6 +320,13 @@ describe('2.6 start, read, switch off and settings', () => {
     app.store.reserve(id, { lastSeq: 0, prompt: 'Next', reason: 'why' });
     app.deciding.delete(id);
     expect(await activity()).toBe('sending');
+    app.store.ask(id, { lastSeq: 1, message: 'Is it safe to go on?', reason: 'why', input: 'unconfirmed' });
+    const asked = expectOk(await app.send('get', `${LIST}/${id}`));
+    expect(asked).toMatchObject({ state: 'driving', activity: 'blocked', stopReason: null, message: 'Is it safe to go on?', stoppedAt: null });
+    expect(Object.keys(asked)).toEqual(DRIVER_FIELDS);
+    expect(expectOk(await app.send('get', `${LIST}/${id}/turns?action=ask_owner`)).data[0]).toMatchObject({ prompt: null, message: 'Is it safe to go on?' });
+    app.store.resume(id, 2);
+    expect(expectOk(await app.send('get', `${LIST}/${id}`))).toMatchObject({ activity: 'waiting_for_agent', message: null });
     app.stop(id);
     app.deciding.add(id);
     expect(await activity()).toBeNull();
@@ -605,8 +612,8 @@ describe('2.7 lists', () => {
     const first = await turns('');
     expect(first.data.map(turn => turn.seq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect(first.page).toEqual(page(0, 20, 11));
-    expect(first.data[1]).toEqual({ seq: 2, action: 'prompt', prompt: 'Question 2', reason: 'Evidence is missing', status: 'sent', createdAt: expect.any(String) });
-    expect(Object.keys(first.data[0])).toEqual(['seq', 'action', 'prompt', 'reason', 'status', 'createdAt']);
+    expect(first.data[1]).toEqual({ seq: 2, action: 'prompt', prompt: 'Question 2', message: null, reason: 'Evidence is missing', status: 'sent', createdAt: expect.any(String) });
+    expect(Object.keys(first.data[0])).toEqual(['seq', 'action', 'prompt', 'message', 'reason', 'status', 'createdAt']);
     expect((await turns('?sort=seq,desc&size=3')).data.map(turn => turn.seq)).toEqual([11, 10, 9]);
     const paged = [];
     for (let index = 0; index < 3; index += 1) paged.push(...(await turns(`?size=5&page=${index}`)).data.map(turn => turn.seq));

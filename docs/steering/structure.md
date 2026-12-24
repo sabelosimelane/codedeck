@@ -417,10 +417,15 @@ puts the parts together and `server/index.js` gives it the backend's own; the HT
   `turn.js` and `start-rules.js` are its pure rules, `pane.js` and `targets.js` its checked view of tmux,
   `model.js` the saved agent behind a circuit breaker, `driver-store.js` the record. While a driver only waits,
   a reading tmux did not answer in time is skipped and logged (`driver.fault`); six in a row
-  (`DRIVER_LIMITS.unansweredReadings`) end it with `driver_failed`.
+  (`DRIVER_LIMITS.unansweredReadings`) block it.
+- A driver that needs its owner is **blocked**, not stopped: `turn.js` says what is asked (`effect: 'ask'`), `store.ask`
+  writes an `ask_owner` turn with its question in `terminal_driver_questions`, and an open question is what makes the
+  driver blocked. The engine then only looks, every 2 seconds, and `store.resume` closes the question when the driven
+  agent is seen at work (`isAtWork`). A driver still ends for good at `done`, a switch-off, a lost terminal, a changed
+  saved agent, or a record that could not be stored.
 - `projection.js` publishes a driven agent's pause as work, for the desktop list and, separately, the phone's
-  refresh. The status cache, workflows and the driver itself keep the raw reading, and so does
-  `/api/debug/terminal-health`. When a driver ends, the cached status is read again at once
+  refresh; not while its driver is blocked, so that the owner is called. The status cache, workflows and the driver itself keep the raw reading, and so does
+  `/api/debug/terminal-health`. When a driver ends or blocks, the cached status is read again at once
   (`renewSession`), so a reading from before its last Enter never counts as the end of the work.
 - `closing.js` fences a terminal while `server/routes/terminal-delete.js` closes it, for a project or a task as
   well: nothing is typed, and the driver ends (`session_ended`) only when the terminal is confirmed gone. After a
@@ -430,26 +435,31 @@ puts the parts together and `server/index.js` gives it the backend's own; the HT
 
 The desktop part keeps no state of its own. `client/src/hooks/useTerminalDrivers.js` is mounted once in `App.jsx`, above
 the project switch. It reads every active driver, 2 seconds after each finished cycle, and announces a stop only from a
-stopped record. `client/src/utils/terminalDriversApi.js` checks each response and never sends a Start twice.
+stopped record, and a question once, when a driver it knew becomes blocked. `client/src/utils/terminalDriversApi.js` checks each response and never sends a Start twice.
 `client/src/components/drivers/useDriverControls.jsx` opens the Start dialog or the record from a fresh lookup of the
 terminal; `driverAgents.js` says which saved agents can decide, for the dialog and for Settings.
-`App.jsx` hands the same list to the sidebar (`drivenSessions`): `SidebarSessionRows.jsx` marks a driven terminal and `Sidebar.jsx` its project.
+`App.jsx` hands the same list to the sidebar (`drivenSessions`): `SidebarSessionRows.jsx` marks a driven terminal and `Sidebar.jsx` its project,
+both amber while a driver is blocked, as `DriverButton.jsx` does on the pane and its tab.
 `node client/e2e/terminal-driver.mjs` runs the whole journey in Chrome: the real App and the real driver service, over
 invented terminals and an invented agent. It needs `playwright-core` where Node can find it, and starts no CLI.
 
 **Recovery order at start-up.** The tables are created or checked, then the workflow runs are reconciled, then
-`terminalDrivers.start()` closes every driver whose prompt was under way (`unconfirmed`, `driver_failed`; never
-sent again) and takes up the waiting ones, which need two new readings. Only then do phone notifications start and
+`terminalDrivers.start()` blocks every driver whose prompt was under way (`unconfirmed`, never sent again) and
+takes up the others: a waiting one needs two new readings, a blocked one stays blocked. Only then do phone notifications start and
 the server listen. Records that cannot be read keep driving off: the log says `driver.storage_fault` and
 `driver.not_started`, a Start answers 503, and everything else runs. A table with another schema stops the backend.
 
-**Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. Look at
+**Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. `driver.blocked` and `driver.resumed`
+say when a driver asked its owner and went on. Look at
 `driver.fault`, `driver.storage_fault`, `driver.not_started`, `driver.request_failed` and `driver.circuit` with
 `state: open`. The counters `driver_circuit_transitions_total` and `driver_decisions_total` are kept per process
 in `service.metrics()` and are served nowhere. During the trial watch the first three stops; on a wrong target, a
 repeated prompt or unexpected text, switch the driver off and look at the terminal.
 
-**Going back to an earlier build.** Keep the database; an earlier build ignores the three `terminal_driver*` tables.
+**Going back to an earlier build.** Keep the database; an earlier build ignores the four `terminal_driver*` tables. A build
+from before drivers could be blocked does not know the fourth and refuses the record of every driver that asked its
+owner. With one still on, driving stays off there, so do step 1 first. After it, driving works, but the Driver button
+of a terminal whose driver had asked answers 500 until that terminal is replaced. Everything else runs.
 
 1. List every page of `GET /api/terminal-drivers?state=driving`, and switch each off by its ID
    (`PUT /api/terminal-drivers/:id` with `{"state":"stopped"}`), until the list is empty.

@@ -211,7 +211,7 @@ const envelope = (data, { page, size }, total) => ({
 });
 
 const isCurrent = (driver, identity) => identity !== null && identity.incarnationId === driver.incarnationId;
-const turnView = ({ seq, action, prompt, reason, status, createdAt }) => ({ seq, action, prompt, reason, status, createdAt });
+const turnView = ({ seq, action, prompt, message, reason, status, createdAt }) => ({ seq, action, prompt, message, reason, status, createdAt });
 
 /** `engine` drives what is started here and switches it off; see terminal-driver/engine.js. */
 export function createTerminalDriversRouter({ store, settingsStore, rules, targets, http, logger, engine }) {
@@ -228,6 +228,7 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
 
   function activityOf(driver) {
     if (driver.state === 'stopped') return null;
+    if (driver.question !== null) return 'blocked';
     if (driver.pending) return 'sending';
     return engine.isDeciding(driver.id) ? 'deciding' : 'waiting_for_agent';
   }
@@ -235,7 +236,7 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
   const driverView = (driver, identity) => ({
     id: driver.id, sessionId: driver.sessionId, objective: driver.objective, agentId: driver.agentId, agentName: driver.agentName,
     agentRevision: driver.agentRevision, effort: driver.effort, promptCap: driver.promptCap, promptsSent: driver.promptsSent,
-    state: driver.state, activity: activityOf(driver), stopReason: driver.stopReason, message: driver.message,
+    state: driver.state, activity: activityOf(driver), stopReason: driver.stopReason, message: driver.question?.message ?? driver.message,
     currentTerminal: isCurrent(driver, identity), createdAt: driver.createdAt, stoppedAt: driver.stoppedAt,
   });
   const identityOf = async sessionId => (await targets.identify([sessionId])).get(sessionId);

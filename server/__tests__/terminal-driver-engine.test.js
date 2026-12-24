@@ -15,8 +15,12 @@ let bench;
 beforeEach(() => { bench = driverBench(); bench.engine.start(); });
 afterEach(async () => { await bench.engine.close(); bench.db.close(); });
 
-const stored = id => { const { state, stopReason, message, discardCount } = bench.store.get(id); return { state, stopReason, message, discardCount }; };
-const stoppedWith = (stopReason, message) => expect.objectContaining({ state: 'stopped', stopReason, message });
+const stored = id => { const { state, stopReason, message, question, discardCount } = bench.store.get(id); return { state, stopReason, message, question: question?.message ?? null, discardCount }; };
+const stoppedWith = (stopReason, message) => expect.objectContaining({ state: 'stopped', stopReason, message, question: null });
+/** Still on, and waiting for its owner with this question. */
+const blockedWith = question => expect.objectContaining({ state: 'driving', stopReason: null, message: null, question });
+/** The record of a driver that is on, whose last turn put it to the owner. */
+const askedAfter = (...turns) => ['driving', null, [...turns, [turns.length + 1, 'ask_owner', null, 'applied']]];
 const reads = () => bench.terminals.hooks;
 /** What tmux does when it fails or is too late: nothing is known about the terminal. */
 const unanswered = async () => { throw Object.assign(new Error('Private terminal text'), { code: 'TMUX_FAILED' }); };
@@ -126,7 +130,7 @@ describe('3.5 scheduling', () => {
     bench.calls[0].answer(askOwner());
     await settle();
     expect(bench.calls[2].packet.untrustedTerminalText).toContain('This is demo-4');
-    expect(stored(drivers[2].id)).toEqual({ state: 'driving', stopReason: null, message: null, discardCount: 0 });
+    expect(stored(drivers[2].id)).toEqual({ state: 'driving', stopReason: null, message: null, question: null, discardCount: 0 });
     bench.calls[1].answer(askOwner());
     await bench.advance(5_000);
     expect(bench.calls[3].packet.untrustedTerminalText).toContain('One more line');
@@ -154,15 +158,15 @@ describe('3.5 scheduling', () => {
     expect(bench.calls).toHaveLength(2);
   });
 
-  it('stops at the prompt limit before it would ask', async () => {
+  it('puts the prompt limit to the owner before it would ask', async () => {
     const { id } = await deciding('demo-1', { promptCap: 1 });
     bench.calls[0].answer(prompt(QUESTION));
     await bench.advance(1_100);
     bench.terminals.answer('demo-1', 'Line 12');
     await bench.advance(15_000);
     expect(bench.calls).toHaveLength(1);
-    expect(bench.record(id)).toEqual(['stopped', 'prompt_cap', [[1, 'prompt', QUESTION, 'sent']]]);
-    expect(stored(id).message).toBe('Stopped after 1 prompt attempts.');
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'sent']));
+    expect(stored(id)).toEqual(blockedWith('The limit of 1 prompt is used up. Switch off and drive again to go on.'));
   });
 
   it('sends exactly two prompts at a limit of two, and asks for no third', async () => {
@@ -178,8 +182,8 @@ describe('3.5 scheduling', () => {
     bench.terminals.answer('demo-1', 'A comma');
     await bench.advance(60_000);
     expect(bench.calls).toHaveLength(2);
-    expect(bench.record(id)).toEqual(['stopped', 'prompt_cap', [[1, 'prompt', QUESTION, 'sent'], [2, 'prompt', 'What does it expect?', 'sent']]]);
-    expect(stored(id).message).toBe('Stopped after 2 prompt attempts.');
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'sent'], [2, 'prompt', 'What does it expect?', 'sent']));
+    expect(stored(id)).toEqual(blockedWith('The limit of 2 prompts is used up. Switch off and drive again to go on.'));
     expect(bench.inputs.filter(([kind]) => kind === 'enter')).toHaveLength(2);
   });
 
@@ -246,13 +250,14 @@ describe('3.5 a terminal that changes while the agent decides', () => {
     await settle();
   }
 
-  it('stops at the third discard in a row', async () => {
+  it('asks the owner at the third discard in a row', async () => {
     const { id } = bench.drive('demo-1');
     for (const index of [0, 1, 2]) await discard(index);
-    expect(bench.record(id)).toEqual(['stopped', 'terminal_changing', []]);
-    expect(stored(id).message).toBe('The terminal changed during three consecutive decisions.');
-    expect(bench.logged('driver.discarded').map(line => line.count)).toEqual([1, 2, 3]);
-    expect(bench.logged('driver.stopped')).toHaveLength(1);
+    expect(bench.record(id)).toEqual(askedAfter());
+    expect(stored(id)).toEqual(blockedWith('The terminal changed during three consecutive decisions.'));
+    expect(bench.logged('driver.discarded').map(line => line.count)).toEqual([1, 2]);
+    expect(bench.logged('driver.blocked')).toHaveLength(1);
+    expect(bench.logged('driver.stopped')).toEqual([]);
     await bench.advance(60_000);
     expect(bench.calls).toHaveLength(3);
   });
@@ -321,12 +326,12 @@ describe('3.5 a decision agent that fails or changes', () => {
     expect(stored(id).message).toBe(UNAVAILABLE);
   });
 
-  it.each([['fails', call => call.reject(new Error('Private terminal text'))], ['answers nonsense', call => call.resolve('Sure! Private terminal text')], ['answers a CLI command', call => call.answer(prompt('/clear'))]])('stops once when the agent %s, and asks no second time', async (_name, end) => {
+  it.each([['fails', call => call.reject(new Error('Private terminal text'))], ['answers nonsense', call => call.resolve('Sure! Private terminal text')], ['answers a CLI command', call => call.answer(prompt('/clear'))]])('asks the owner once when the agent %s, and the agent no second time', async (_name, end) => {
     const { id } = await deciding();
     end(bench.calls[0]);
     await bench.advance(60_000);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', []]);
-    expect(stored(id).message).toBe(NO_DECISION);
+    expect(bench.record(id)).toEqual(askedAfter());
+    expect(stored(id)).toEqual(blockedWith(NO_DECISION));
     expect(bench.calls).toHaveLength(1);
     expect(JSON.stringify(Object.values(bench.logger).map(level => level.mock.calls))).not.toContain('Private');
   });
@@ -342,10 +347,10 @@ describe('3.5 a decision agent that fails or changes', () => {
     bench.terminals.answer('demo-2', 'One more line');
     bench.calls[1].reject(new Error('invented'));
     await settle();
-    expect(stored(second.id)).toEqual({ ...stoppedWith('driver_failed', NO_DECISION).sample, discardCount: 0 });
+    expect(stored(second.id)).toEqual({ ...blockedWith(NO_DECISION).sample, discardCount: 0 });
   });
 
-  it('stops every further driver while the breaker is open, without a call', async () => {
+  it('asks the owner of every further driver while the breaker is open, without a call', async () => {
     const ids = [];
     for (const sessionId of ['demo-1', 'demo-2', 'demo-3', 'demo-4']) {
       ids.push(bench.drive(sessionId).id);
@@ -354,16 +359,16 @@ describe('3.5 a decision agent that fails or changes', () => {
       await settle();
     }
     expect(bench.calls).toHaveLength(3);
-    expect(ids.map(id => stored(id).message)).toEqual([NO_DECISION, NO_DECISION, NO_DECISION, UNAVAILABLE]);
+    expect(ids.map(id => stored(id).question)).toEqual([NO_DECISION, NO_DECISION, NO_DECISION, UNAVAILABLE]);
     expect(bench.metrics.snapshot()).toEqual({ driver_circuit_transitions_total: { open: 1, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 3, rejected: 1 } });
   });
 
-  it('stops when its terminal cannot be read while it is being decided about', async () => {
+  it('asks the owner when its terminal cannot be read while it is being decided about', async () => {
     const { id } = bench.drive('demo-1');
     await bench.advance(5_000);
     reads().before = unanswered;
     await bench.advance(5_000);
-    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
+    expect(stored(id)).toEqual(blockedWith(UNVERIFIED));
     expect(bench.logged('driver.fault')).toEqual([{ driverId: id, sessionId: 'demo-1', operation: 'observe', fault: 'TerminalUnavailableError', time: expect.any(String) }]);
   });
 });
@@ -396,14 +401,14 @@ describe('3.5 a reading the runtime did not answer while the driver only waits',
     expect(bench.inputs).toEqual([]);
   });
 
-  it('stops at the sixth unanswered reading in a row', async () => {
+  it('asks the owner at the sixth unanswered reading in a row', async () => {
     const { id } = bench.drive('demo-1');
     await settle();
     unansweredTimes(6);
     await bench.advance(25_000);
     expect(stored(id)).toMatchObject({ state: 'driving' });
     await bench.advance(5_000);
-    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
+    expect(stored(id)).toEqual(blockedWith(UNVERIFIED));
     expect(bench.logged('driver.fault')).toHaveLength(6);
     expect(bench.calls).toHaveLength(0);
   });
@@ -444,12 +449,12 @@ describe('3.5 a reading the runtime did not answer while the driver only waits',
     expect(stored(id)).toEqual(stoppedWith('driver_failed', UNAVAILABLE));
   });
 
-  it('stops at once on a reading that is malformed, which is not an unanswered one', async () => {
+  it('asks the owner at once about a reading that is malformed, which is not an unanswered one', async () => {
     const { id } = bench.drive('demo-1');
     await settle();
     reads().before = async () => { throw new Error('terminal driver tmux reading: fields are missing'); };
     await bench.advance(5_000);
-    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
+    expect(stored(id)).toEqual(blockedWith(UNVERIFIED));
   });
 });
 
@@ -496,10 +501,10 @@ describe('3.6 one turn', () => {
     await bench.advance(30_099);
     expect(bench.store.get(id).pending).toBe(true);
     await bench.advance(1);
-    expect(bench.record(id)).toEqual(['stopped', 'prompt_not_accepted', [[1, 'prompt', QUESTION, 'not_accepted']]]);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'not_accepted']));
     await bench.advance(60_000);
     expect(bench.inputs).toEqual([LITERAL, ENTER]);
-    expect(bench.logged('driver.turn').at(-1)).toMatchObject({ seq: 1, status: 'not_accepted' });
+    expect(bench.logged('driver.turn').slice(-2)).toEqual([expect.objectContaining({ seq: 1, status: 'not_accepted' }), expect.objectContaining({ seq: 2, action: 'ask_owner', status: 'applied' })]);
   });
 
   it('takes a dialog for a start and leaves it to the owner', async () => {
@@ -512,7 +517,7 @@ describe('3.6 one turn', () => {
     expect(bench.calls).toHaveLength(1);
   });
 
-  it('stops at a prompt that repeats the last one, without a row or input', async () => {
+  it('asks the owner instead of repeating the last prompt', async () => {
     const { id } = await deciding();
     bench.calls[0].answer(prompt(QUESTION));
     await bench.advance(1_100);
@@ -521,7 +526,8 @@ describe('3.6 one turn', () => {
     expect(bench.calls[1].packet.turns).toEqual([{ seq: 1, action: 'prompt', prompt: QUESTION, reason: 'Evidence is missing' }]);
     bench.calls[1].answer(prompt('WHICH log   line shows it?'));
     await settle();
-    expect(bench.record(id)).toEqual(['stopped', 'no_progress', [[1, 'prompt', QUESTION, 'sent']]]);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'sent']));
+    expect(stored(id)).toEqual(blockedWith('The next prompt repeated the last one.'));
     expect(bench.inputs).toEqual([LITERAL, ENTER]);
   });
 
@@ -530,8 +536,8 @@ describe('3.6 one turn', () => {
     reads().after = async name => { if (name === 'literal') bench.terminals.get('demo-1').draft = '[Pasted Content 24 chars]'; };
     bench.calls[0].answer(prompt(QUESTION));
     await bench.advance(60_000);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
-    expect(stored(id).message).toBe(UNCONFIRMED);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     expect(bench.inputs).toEqual([LITERAL]);
   });
 
@@ -551,8 +557,11 @@ describe('3.6 one turn', () => {
     FOREIGN[name](bench.terminals.get('demo-1'));
     await bench.advance(60_000);
     expect(bench.inputs).toEqual([LITERAL]);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
-    expect(stored(id).message).toBe(UNCONFIRMED);
+    const turns = askedAfter([1, 'prompt', QUESTION, 'unconfirmed'])[2];
+    // The owner is asked in every case. A lost agent then ends the driver, and one at work lets it go on.
+    if (name === 'a shell') expect([bench.record(id)[2], stored(id)]).toEqual([turns, stoppedWith('session_ended', SESSION_ENDED)]);
+    else expect([bench.record(id)[2], stored(id)]).toEqual([turns, blockedWith(name === 'the owner sent it' ? null : UNCONFIRMED)]);
+    expect(bench.logged('driver.blocked')).toHaveLength(1);
   });
 
   it('types nothing when the terminal changed right after the prompt was stored', async () => {
@@ -561,7 +570,8 @@ describe('3.6 one turn', () => {
     bench.calls[0].answer(prompt(QUESTION));
     await bench.advance(60_000);
     expect(bench.inputs).toEqual([]);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     expect(bench.terminals.get('demo-1').draft).toBe('my own words');
   });
 
@@ -571,8 +581,9 @@ describe('3.6 one turn', () => {
     bench.calls[0].answer(prompt(QUESTION));
     await bench.advance(60_000);
     expect(bench.inputs).toEqual(inputs);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
-    expect(stored(id).message).toBe(UNCONFIRMED);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
+    // The Enter arrived although tmux said otherwise, and the agent at work answers the question.
+    expect(stored(id)).toEqual(blockedWith(name === 'enter' ? null : UNCONFIRMED));
   });
 
   it.each([['the check after typing', 100, [LITERAL]], ['the confirmation', 1_100, [LITERAL, ENTER]]])('leaves the prompt unconfirmed when %s cannot be read, or the terminal ended by then', async (_name, ms, inputs) => {
@@ -581,7 +592,7 @@ describe('3.6 one turn', () => {
     await bench.advance(ms - 1);
     reads().before = async () => { throw Object.assign(new Error('invented'), { code: 'TMUX_FAILED' }); };
     await bench.advance(1);
-    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNCONFIRMED));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     expect(bench.inputs).toEqual(inputs);
     reads().before = async () => {};
     const second = bench.drive('demo-2');
@@ -644,8 +655,8 @@ describe('3.6 what changes between the typed line and Enter', () => {
   ])('leaves the line unconfirmed and never presses Enter after %s', async (_name, change) => {
     const { id } = await turnWith(change);
     expect(bench.inputs).toEqual([['literal', 'demo-1', LINE]]);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', LINE, 'unconfirmed']]]);
-    expect(stored(id).message).toBe(UNCONFIRMED);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', LINE, 'unconfirmed']));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
   });
 });
 
@@ -680,8 +691,8 @@ describe('3.6 the spaces around a break in the typed line', () => {
   ]))('never presses Enter when %s', async (_name, draft) => {
     const id = await turnShowing(draft);
     expect(bench.inputs).toEqual([['literal', 'demo-1', `${FIRST} tests`]]);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', `${FIRST} tests`, 'unconfirmed']]]);
-    expect(stored(id).message).toBe(UNCONFIRMED);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', `${FIRST} tests`, 'unconfirmed']));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
   });
 });
 
@@ -945,7 +956,7 @@ describe('3.6 a terminal that is being closed', () => {
     expect(stored(id).state).toBe('driving');
     bench.closing.delete('demo-1');
     await bench.advance(5_000);
-    expect(stored(id)).toEqual(stoppedWith('driver_failed', NO_DECISION));
+    expect(stored(id)).toEqual(blockedWith(NO_DECISION));
     expect(bench.calls).toHaveLength(1);
   });
 
@@ -962,7 +973,7 @@ describe('3.6 a terminal that is being closed', () => {
       if (ends) bench.terminals.remove(sessionId);
       bench.closing.delete(sessionId);
       await bench.advance(5_000);
-      expect(bench.record(id)).toEqual(['stopped', ends ? 'session_ended' : 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+      expect(bench.record(id)).toEqual(ends ? ['stopped', 'session_ended', [[1, 'prompt', QUESTION, 'unconfirmed']]] : askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
       expect(bench.inputs.filter(input => input[1] === sessionId).map(input => input[0])).toEqual(inputs.map(input => input[0]));
     }
   });
@@ -984,7 +995,8 @@ describe('3.6 a terminal that is being closed', () => {
     expect(bench.inputs).toEqual(inputs);
     bench.closing.delete('demo-1');
     await bench.advance(5_000);
-    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
   });
 
   it('after Enter: a closing that failed leaves the start to be seen', async () => {
@@ -1000,18 +1012,26 @@ describe('3.6 a terminal that is being closed', () => {
   });
 });
 
-describe('3.6 closing records', () => {
-  it('hands back and reports the end with one last turn', async () => {
-    for (const [index, [answer, reason, action]] of [[askOwner(), 'needs_owner', 'ask_owner'], [done(), 'end_state_reached', 'done']].entries()) {
-      const { id } = bench.drive(`demo-${index + 1}`);
-      await bench.advance(5_000);
-      bench.calls[index].answer(answer);
-      await settle();
-      expect(bench.record(id)).toEqual(['stopped', reason, [[1, action, null, 'applied']]]);
-      expect(stored(id).message).toBe(answer.message);
-      expect(bench.logged('driver.turn').at(-1)).toMatchObject({ driverId: id, seq: 1, action, status: 'applied' });
-      expect(bench.logged('driver.stopped').at(-1)).toMatchObject({ driverId: id, stopReason: reason, traceId: null });
-    }
+describe('3.6 the last turn', () => {
+  it('reports the end and closes, and hands back without closing', async () => {
+    const finished = bench.drive('demo-1');
+    await bench.advance(5_000);
+    bench.calls[0].answer(done());
+    await settle();
+    expect(bench.record(finished.id)).toEqual(['stopped', 'end_state_reached', [[1, 'done', null, 'applied']]]);
+    expect(stored(finished.id).message).toBe(done().message);
+    expect(bench.logged('driver.turn').at(-1)).toMatchObject({ driverId: finished.id, seq: 1, action: 'done', status: 'applied' });
+    expect(bench.logged('driver.stopped')).toEqual([expect.objectContaining({ driverId: finished.id, stopReason: 'end_state_reached', traceId: null })]);
+
+    const asking = bench.drive('demo-2');
+    await bench.advance(5_000);
+    bench.calls[1].answer(askOwner());
+    await settle();
+    expect(bench.record(asking.id)).toEqual(askedAfter());
+    expect(stored(asking.id)).toEqual(blockedWith(askOwner().message));
+    expect(bench.logged('driver.turn').at(-1)).toMatchObject({ driverId: asking.id, seq: 1, action: 'ask_owner', status: 'applied' });
+    expect(bench.logged('driver.blocked')).toEqual([expect.objectContaining({ driverId: asking.id, seq: 1 })]);
+    expect(bench.logged('driver.stopped')).toHaveLength(1);
     expect(bench.inputs).toEqual([]);
   });
 });

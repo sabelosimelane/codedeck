@@ -34,7 +34,8 @@ export function mountPrivateAccess(app, { access, logger }) {
 
 /**
  * `runtime` is the local tmux runtime, `client.decide` asks a saved agent, `hostOf(sessionId)` names
- * a terminal's host, and `onReleased(sessionId)` is told when a terminal is not driven any more.
+ * a terminal's host, and `onReleased(sessionId)` is told when a terminal is not driven any more, or not
+ * before its owner has acted.
  * Nothing is driven before `start()`.
  */
 export function createTerminalDriverService({ db, http, logger, runtime, client, agentStore, runStore, hostOf, onReleased, clock = PROCESS_CLOCK }) {

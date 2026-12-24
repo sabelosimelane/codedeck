@@ -7,9 +7,9 @@ import { isUuid } from './pipeline-definitions.mjs';
 export const DRIVER_LIMITS = Object.freeze({
   promptCapMin: 1,
   promptCapMax: 50,
-  // The driver stops on this many consecutive discarded decisions.
+  // The driver asks its owner at this many consecutive discarded decisions.
   discards: 3,
-  // A driver that only waits stops on this many consecutive readings the terminal runtime did not answer.
+  // A driver that only waits asks its owner at this many consecutive readings the terminal runtime did not answer.
   unansweredReadings: 6,
   // Text lengths in UTF-16 code units.
   objective: 2000,
@@ -28,6 +28,8 @@ export const DRIVER_LIMITS = Object.freeze({
 
 export const DRIVER_TIMING = Object.freeze({
   observationMs: 5_000,
+  // While the owner is asked. Short, because an agent can take up an answer and be done within seconds.
+  blockedMs: 2_000,
   runtimeMs: 2_000,
   echoMs: 100,
   acceptPollMs: 1_000,
@@ -47,9 +49,12 @@ export const DRIVER_BREAKER = Object.freeze({
 export const DRIVER_SETTINGS_DEFAULTS = Object.freeze({ agentId: '', effort: null, promptCap: 15 });
 
 export const DRIVER_STATES = Object.freeze(['driving', 'stopped']);
-export const DRIVER_ACTIVITIES = Object.freeze(['waiting_for_agent', 'deciding', 'sending']);
+/** What a driver that is on does. `blocked`: it asked its owner, and does nothing until its agent works again. */
+export const DRIVER_ACTIVITIES = Object.freeze(['waiting_for_agent', 'deciding', 'sending', 'blocked']);
 export const DRIVER_ACTIONS = Object.freeze(['prompt', 'ask_owner', 'done']);
 export const DRIVER_TURN_STATUSES = Object.freeze(['pending', 'sent', 'unconfirmed', 'not_accepted', 'applied']);
+// Five of these are only found in older records: such a driver now stays on and asks its owner
+// (`needs_owner`, `prompt_cap`, `no_progress`, `prompt_not_accepted`, `terminal_changing`).
 export const DRIVER_STOP_REASONS = Object.freeze([
   'owner', 'needs_owner', 'end_state_reached', 'prompt_cap', 'no_progress', 'prompt_not_accepted', 'terminal_changing', 'session_ended', 'driver_failed',
 ]);
@@ -67,8 +72,6 @@ export const DRIVER_STOP_LABELS = Object.freeze({
 });
 /** Shown with every prompt that stayed unconfirmed. */
 export const INPUT_LEFT_WARNING = 'Input may remain in the terminal. Inspect it before typing.';
-// Written in the same commit as the third discard, so the store needs it.
-export const TERMINAL_CHANGING_MESSAGE = 'The terminal changed during three consecutive decisions.';
 
 export const DRIVER_PROVIDERS = Object.freeze(['claude', 'codex']);
 

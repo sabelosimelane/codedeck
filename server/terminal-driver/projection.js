@@ -3,7 +3,10 @@
 // The driver itself, the status cache and workflows go on using the raw reading.
 const PAUSES = ['agent_prompt_idle', 'agent_marker_stale'];
 
-/** `driving(sessionId)` answers `{ incarnationId, agentCli }` of the terminal's active driver, or null. */
+/**
+ * `driving(sessionId)` answers `{ incarnationId, agentCli }` of the driver at work in the terminal, or
+ * null. One that asked its owner is not at work: that pause is the owner's, so it is published as read.
+ */
 export function createDriverProjection({ driving }) {
   if (typeof driving !== 'function') throw new Error('terminal driver projection: driving must be a function');
 

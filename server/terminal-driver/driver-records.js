@@ -16,6 +16,7 @@ import { incarnationValue } from '../terminal-runtime.js';
 
 const DRIVERS = 'terminal_drivers';
 const TURNS = 'terminal_driver_turns';
+const QUESTIONS = 'terminal_driver_questions';
 
 /** Stored driver data is wrong. It names the row and the field and never the value. */
 export class DriverRecordError extends Error {
@@ -95,6 +96,16 @@ export function hydrateDriver(row) {
   };
 }
 
+/** What the owner is, or was, asked: the row that goes with an `ask_owner` turn, joined to it. */
+function checkQuestion({ driver_id: driverId, created_at: createdAt, message, answered_at: answeredAt }) {
+  const check = checker(QUESTIONS, driverId);
+  check('message', textError('message', message));
+  if (answeredAt === null) return;
+  check('answered_at', timestampError(answeredAt));
+  check('answered_at', answeredAt >= createdAt ? null : 'Must not be before the question');
+}
+
+/** `message` and `answered_at` come from the question of the turn; both are null without one. */
 export function hydrateTurn(row) {
   checker(TURNS, null)('driver_id', uuidError(row?.driver_id));
   const check = checker(TURNS, row.driver_id);
@@ -106,10 +117,15 @@ export function hydrateTurn(row) {
   check('status', memberError(DRIVER_TURN_STATUSES, row.status));
   check('status', isPrompt === (row.status !== 'applied') ? null : 'Must agree with the action');
   check('created_at', timestampError(row.created_at));
-  return { driverId: row.driver_id, seq: row.seq, action: row.action, prompt: row.prompt, reason: row.reason, status: row.status, createdAt: row.created_at };
+  if (row.action === 'ask_owner' && row.message !== null) checkQuestion(row);
+  else for (const field of ['message', 'answered_at']) checker(QUESTIONS, row.driver_id)(field, row[field] === null ? null : 'Must belong to a question to the owner');
+  return { driverId: row.driver_id, seq: row.seq, action: row.action, prompt: row.prompt, message: row.message, reason: row.reason, status: row.status, createdAt: row.created_at };
 }
 
-const NO_TURNS = Object.freeze({ turns: 0, first_seq: null, last_seq: 0, first_at: null, last_at: null, prompts: 0, open_turns: 0, last_action: null, last_status: null });
+const NO_TURNS = Object.freeze({
+  turns: 0, first_seq: null, last_seq: 0, first_at: null, last_at: null, prompts: 0, open_turns: 0, stray_questions: 0,
+  last_action: null, last_status: null, last_created_at: null, last_message: null, last_answered_at: null,
+});
 const CLOSING_REASON = { ask_owner: 'needs_owner', done: 'end_state_reached' };
 // A send can only be cut short by the owner, by the terminal or by a failure.
 const INTERRUPTING = ['owner', 'session_ended', 'driver_failed'];
@@ -118,7 +134,10 @@ const INTERRUPTING = ['owner', 'session_ended', 'driver_failed'];
 function stopStoryError(driver, totals) {
   const { stopReason: reason } = driver;
   const only = (when, expected) => when === (reason === expected);
-  if (!only(totals.last_action === 'ask_owner', 'needs_owner') || !only(totals.last_action === 'done', 'end_state_reached')) return 'Must agree with the closing turn';
+  const asked = totals.last_message !== null;
+  if (asked && totals.last_answered_at === null && !INTERRUPTING.includes(reason)) return 'Must agree with the open question';
+  // A last turn that hands back without a question of its own is from before drivers stayed on.
+  if (!only(totals.last_action === 'ask_owner' && !asked, 'needs_owner') || !only(totals.last_action === 'done', 'end_state_reached')) return 'Must agree with the closing turn';
   if (!only(totals.last_status === 'not_accepted', 'prompt_not_accepted')) return 'Must agree with the last prompt';
   if (totals.last_status === 'unconfirmed' && !INTERRUPTING.includes(reason)) return 'Must agree with the last prompt';
   if (reason === 'prompt_cap' && totals.prompts !== driver.promptCap) return 'Must agree with the number of prompts';
@@ -126,23 +145,30 @@ function stopStoryError(driver, totals) {
   return null;
 }
 
-/** Checks a driver against the totals of its turns and adds what they say: `promptsSent`, `lastSeq`, `pending`. */
+/**
+ * Checks a driver against the totals of its turns and adds what they say: `promptsSent`, `lastSeq`,
+ * `pending`, and `question`, the `{ seq, message }` its owner is asked now, or null.
+ */
 export function withTurns(driver, totals = NO_TURNS) {
   const turn = checker(TURNS, driver.id);
   if (totals.turns > 0) {
     turn('seq', totals.first_seq === 1 && totals.last_seq === totals.turns ? null : 'Must count from 1 without a gap');
     turn('created_at', totals.first_at >= driver.createdAt && (driver.stoppedAt === null || totals.last_at <= driver.stoppedAt) ? null : 'Must lie within the life of the driver');
     turn('action', totals.prompts <= driver.promptCap ? null : 'Must not exceed the prompt limit');
-    turn('status', totals.open_turns === 0 || (totals.open_turns === 1 && totals.last_status !== 'sent') ? null : 'Only the last turn may be anything but sent');
+    turn('status', totals.open_turns === 0 || (totals.open_turns === 1 && totals.last_open === 1) ? null : 'Only the last turn may be unsettled');
+    turn('action', totals.stray_questions === 0 ? null : 'A question must belong to a question to the owner');
   }
+  const asked = totals.last_message !== null;
+  if (asked) checkQuestion({ driver_id: driver.id, created_at: totals.last_created_at, message: totals.last_message, answered_at: totals.last_answered_at });
   if (driver.state === 'driving') {
-    turn('action', totals.last_action in CLOSING_REASON ? 'A closing turn belongs to a stopped driver' : null);
+    turn('action', totals.last_action in CLOSING_REASON && !asked ? 'A closing turn belongs to a stopped driver' : null);
     turn('status', ['unconfirmed', 'not_accepted'].includes(totals.last_status) ? 'Must be sent or pending while driving' : null);
   } else {
     turn('status', totals.last_status === 'pending' ? 'Must not be pending after a stop' : null);
     checker(DRIVERS, driver.id)('stop_reason', stopStoryError(driver, totals));
   }
-  return { ...driver, promptsSent: totals.prompts, lastSeq: totals.last_seq, pending: totals.last_status === 'pending' };
+  const question = driver.state === 'driving' && asked && totals.last_answered_at === null ? { seq: totals.last_seq, message: totals.last_message } : null;
+  return { ...driver, promptsSent: totals.prompts, lastSeq: totals.last_seq, pending: totals.last_status === 'pending', question };
 }
 
 /** The whole history of one driver, oldest first. */
