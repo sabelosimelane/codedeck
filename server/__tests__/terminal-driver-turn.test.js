@@ -323,18 +323,24 @@ describe('3.4 the typed line before Enter', () => {
     // Measured with a plan open beside the conversation: it stays at the top, shows fewer rows and changes its last two.
     describe('beside an open panel', () => {
       const beside = (left, right, column = 40) => left.map((row, index) => `${row.padEnd(column)}│${right[index] === '' ? '' : `   ${right[index]}`}`);
-      const talk = ['', '⏺ Both checks passed.', '', '⏺ The plan is ready. Shall I start it?', '', '✻ Worked for 12s', ''];
-      const plan = ['Parser drill', '', 'Steps', '1. Record the starting point', '2. Run the parser', '↓ 6 more', '[ Start ]  enter to start · esc to close'];
-      const shorter = ['Parser drill', '', 'Steps', '1. Record the starting point', '↓ 7 more', '[ Start ]  clear the prompt to comment'];
+      const talk = ['', '⏺ Both checks passed.', '', '⏺ The plan is ready. Shall I start it?', '', '✻ Worked for 12s', '', ''];
+      const plan = ['Parser drill', '', 'Steps', '1. Record the starting point', '2. Run the parser', '↓ 6 more', '', '[ Start ]  enter to start · esc to close'];
+      const shorter = ['Parser drill', '', 'Steps', '1. Record the starting point', '↓ 7 more', '', '[ Start ]  clear the prompt to comment'];
       const was = beside(talk, plan);
       it('lets the conversation move up and the panel show less of the same', () => {
         expect(verdict(was, beside(talk.slice(1), shorter))).toBe('shown');
       });
+      it('takes a panel that is scrolled and has no button left', () => {
+        const [scrolled, then] = [['1. Record the starting point', '2. Run the parser', '3. Compare', '4. Restore', '', '↑ 3 more · ↓ 2 more', '', '→ to comment · esc to close'], ['1. Record the starting point', '2. Run the parser', '3. Compare', '', '↑ 3 more · ↓ 3 more', '', 'clear the prompt to comment']];
+        expect(verdict(beside(talk, scrolled), beside(talk.slice(1), then))).toBe('shown');
+        expect(verdict(beside(talk, scrolled), beside(talk.slice(1), [...then.slice(0, 2), '3. Delete', ...then.slice(3)]))).toBe('unproved');
+        expect(verdict(beside(talk, scrolled), beside(talk.slice(1), [...then.slice(0, -1), '[ Start ]  clear the prompt to comment']))).toBe('unproved');
+      });
       it.each([
-        ['new output in the conversation', beside([...talk.slice(1, 5), '⏺ Another job ended', ''], shorter)],
-        ['another text in the panel', beside(talk.slice(1), ['Parser drill', '', 'Steps', '1. Delete the parser', '↓ 7 more', '[ Start ]  clear the prompt to comment'])],
+        ['new output in the conversation', beside([...talk.slice(1, 5), '⏺ Another job ended', '', ''], shorter)],
+        ['another text in the panel', beside(talk.slice(1), ['Parser drill', '', 'Steps', '1. Delete the parser', '↓ 7 more', '', '[ Start ]  clear the prompt to comment'])],
         ['another button', beside(talk.slice(1), [...shorter.slice(0, -1), '[ Delete ]  clear the prompt to comment'])],
-        ['a panel that says more', beside(talk.slice(1), [...shorter.slice(0, 4), 'The parser drill has started', shorter[5]])],
+        ['a panel that says more', beside(talk.slice(1), [...shorter.slice(0, 4), 'The parser drill has started', '', shorter[6]])],
         ['a panel that is wider', beside(talk.slice(1), shorter, 44)],
         ['a panel that closed', talk.slice(1)],
       ])('does not prove it with %s', (_name, then) => {

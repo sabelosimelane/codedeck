@@ -67,17 +67,18 @@ function panelColumn(above) {
 const withoutPanel = (above, column) => above.map((row, index) => (index === above.length - 1 ? row : row.slice(0, column).trimEnd()));
 const panelRows = (above, column) => above.slice(0, -1).map(row => row.slice(column + 1).trim());
 
-const HIDDEN = /^↓ \d+ more$/;
+const HIDDEN = /^(?:↑ \d+ more)?(?: · )?(?:↓ \d+ more)?$/;
 const button = row => /^\[ [^\]]+ \]/.exec(row ?? '')?.[0];
 /**
  * Whether a panel shows the rows from before, or fewer of them. It stays at the top while the conversation
- * moves up. Only the row that counts what is hidden, and what stands behind its button, change with the input.
+ * moves up. Only the row that counts what is hidden, and the footer below a blank row, change with the input;
+ * a button in that footer stays the same.
  */
 function showsLess(before, after) {
   const parts = rows => {
-    const text = rows.filter(row => row !== '');
-    const name = button(text.at(-1));
-    return { name, shown: text.slice(0, name === undefined ? undefined : -1).filter(row => !HIDDEN.test(row)) };
+    const last = rows.findLastIndex(row => row !== '');
+    const footer = last > 0 && rows[last - 1] === '' ? last : rows.length;
+    return { name: button(rows[footer]), shown: rows.slice(0, footer).filter(row => !HIDDEN.test(row)) };
   };
   const [had, has] = [parts(before), parts(after)];
   return had.name === has.name && has.shown.length <= had.shown.length && has.shown.every((row, index) => row === had.shown[index]);
