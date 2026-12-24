@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 const RUN_STATUSES = new Set(['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused', 'interrupted', 'stopped', 'error', 'complete']);
 const LIVE_STATUSES = new Set(['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused']);
 const WORKTREE_STATES = new Set(['not_created', 'present', 'removed', 'removal_blocked', 'external', 'released']);
@@ -22,6 +24,50 @@ export function planRunTerminalMuting(run) {
   const closed = run.worktreeState === 'removed' || run.worktreeState === 'released';
   const live = !closed && LIVE_STATUSES.has(run.status) ? run.steps[run.currentStepIndex].sessionId : null;
   return new Map([...sessions].map(sessionId => [sessionId, closed ? false : sessionId !== live]));
+}
+
+const isClosed = run => run.worktreeState === 'removed' || run.worktreeState === 'released';
+function timeOf(value, field) {
+  const time = typeof value === 'string' ? Date.parse(value) : NaN;
+  if (Number.isNaN(time)) throw new TypeError(`run terminal muting: ${field} must be a timestamp (${String(value)})`);
+  return time;
+}
+function requirePlacedRun(run) {
+  planRunTerminalMuting(run);
+  if (typeof run.id !== 'string' || !run.id.trim()) throw new TypeError('run terminal muting: id must be nonempty text');
+  if (run.taskId !== null && (typeof run.taskId !== 'string' || !run.taskId.trim())) throw new TypeError(`run terminal muting: taskId must be null or nonempty text for run ${run.id}`);
+  if (typeof run.worktreePath !== 'string' || !path.isAbsolute(run.worktreePath)) throw new TypeError(`run terminal muting: worktreePath must be absolute for run ${run.id}`);
+  timeOf(run.createdAt, `createdAt of run ${run.id}`);
+}
+
+/**
+ * The status display of the terminals that were already open where a run works, such as the one its
+ * specification was written in. The run took that work over, so they are muted until it is closed.
+ * A terminal opened after the run started is the owner's current work, and one that is a step of an
+ * open run belongs to that run: neither is in the answer.
+ *
+ * @param {{ run: object, runs: object[], terminals: Array<{ sessionId: string, createdAt: string }> }} input
+ *   `terminals`: the ones started in the run's worktree, or in any worktree of its task
+ */
+export function planEarlierTerminalMuting({ run, runs, terminals }) {
+  requirePlacedRun(run);
+  if (!Array.isArray(runs)) throw new TypeError('run terminal muting: runs must be an array');
+  if (!Array.isArray(terminals)) throw new TypeError('run terminal muting: terminals must be an array');
+  const others = runs.filter(other => { requirePlacedRun(other); return other.id !== run.id && !isClosed(other); });
+  const stepSessions = new Set([run, ...others].flatMap(entry => entry.steps.map(step => step.sessionId)));
+  const holding = [...(isClosed(run) ? [] : [run]), ...others.filter(other => (
+    other.worktreePath === run.worktreePath || (run.taskId !== null && other.taskId === run.taskId)
+  ))];
+  const startedAt = timeOf(run.createdAt, 'createdAt');
+  const plan = new Map();
+  terminals.forEach((terminal, index) => {
+    if (!terminal || typeof terminal !== 'object') throw new TypeError(`run terminal muting: terminal ${index} must be an object`);
+    if (typeof terminal.sessionId !== 'string' || !terminal.sessionId.trim()) throw new TypeError(`run terminal muting: terminal ${index} sessionId must be nonempty text`);
+    const openedAt = timeOf(terminal.createdAt, `createdAt of terminal ${terminal.sessionId}`);
+    if (openedAt >= startedAt || stepSessions.has(terminal.sessionId)) return;
+    plan.set(terminal.sessionId, holding.some(holder => openedAt < Date.parse(holder.createdAt)));
+  });
+  return plan;
 }
 
 const WORKING_STATUSES = new Set(['pending', 'running']);

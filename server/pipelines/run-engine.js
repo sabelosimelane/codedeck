@@ -25,7 +25,7 @@ import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
 import { buildStepGuidance } from './step-guidance.js';
-import { planRunTerminalMuting } from './run-terminal-muting.js';
+import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
@@ -211,6 +211,7 @@ export function createRunEngine({
   answerStore,
   terminalAvailable,
   setTerminalMuted,
+  listWorktreeTerminals,
   // Starts the terminal of an agent that takes no input again with a fresh shell, ending the agent.
   restartAgentTerminal,
   // Types a line into a terminal's pane directly, not through an attachment, and presses Enter.
@@ -370,6 +371,7 @@ export function createRunEngine({
   if (typeof answerStore?.add !== 'function' || typeof answerStore?.list !== 'function') throw new Error('createRunEngine: answerStore is required');
   if (typeof terminalAvailable !== 'function') throw new Error('createRunEngine: terminalAvailable is required');
   if (typeof setTerminalMuted !== 'function') throw new Error('createRunEngine: setTerminalMuted is required');
+  if (typeof listWorktreeTerminals !== 'function') throw new Error('createRunEngine: listWorktreeTerminals must be a function');
   if (typeof restartAgentTerminal !== 'function') throw new Error('createRunEngine: restartAgentTerminal must be a function');
   if (typeof typeIntoTerminal !== 'function') throw new Error('createRunEngine: typeIntoTerminal must be a function');
   if (typeof inspectTerminal !== 'function') throw new Error('createRunEngine: inspectTerminal must be a function');
@@ -399,23 +401,44 @@ export function createRunEngine({
   const progressWarnings = new Set();
   const mutingWarnings = new Set();
 
-  function syncTerminalMuting(runId, stored) {
-    for (const [sessionId, muted] of planRunTerminalMuting(stored)) {
+  function warnMutingOnce(runId, sessionId, error) {
+    const key = JSON.stringify([runId, sessionId]);
+    if (mutingWarnings.has(key)) return;
+    mutingWarnings.add(key);
+    console.warn(`[pipeline-terminal-muting] run=${runId} session=${sessionId} error=${error?.message || error}`);
+  }
+
+  function applyTerminalMuting(runId, plan) {
+    for (const [sessionId, muted] of plan) {
       try {
         setTerminalMuted(sessionId, muted);
       } catch (error) {
-        const key = JSON.stringify([runId, sessionId]);
-        if (!mutingWarnings.has(key)) {
-          mutingWarnings.add(key);
-          console.warn(`[pipeline-terminal-muting] run=${runId} session=${sessionId} error=${error?.message || error}`);
-        }
+        warnMutingOnce(runId, sessionId, error);
       }
+    }
+  }
+
+  function syncTerminalMuting(runId, stored) {
+    applyTerminalMuting(runId, planRunTerminalMuting(stored));
+  }
+
+  /**
+   * Terminals that were open in the worktree before the run. Called when the run starts and when it
+   * takes or lets go of the worktree, not on every transition, so the owner can show one again meanwhile.
+   */
+  function syncEarlierTerminalMuting(run) {
+    try {
+      applyTerminalMuting(run.id, planEarlierTerminalMuting({ run, runs: runStore.list(), terminals: listWorktreeTerminals(run) }));
+    } catch (error) {
+      // The display of other terminals must not stop the run.
+      warnMutingOnce(run.id, 'earlier', error);
     }
   }
 
   function updateRun(runId, patch, audit) {
     const stored = runStore.update(runId, patch, audit ? {audit} : undefined);
     syncTerminalMuting(runId, stored);
+    if (patch.worktreeState !== undefined) syncEarlierTerminalMuting(stored);
     if (stored.purpose === 'eval') evalObservers.get(runId)?.(stored, audit);
     return stored;
   }
@@ -2365,6 +2388,8 @@ export function createRunEngine({
       const handle = getHandle(runId);
       handle.stopped = false;
       handle.stopRequested = false;
+      const run = runStore.get(runId);
+      if (run) syncEarlierTerminalMuting(run);
       return enqueue(runId, () => runStep(runId));
     },
 

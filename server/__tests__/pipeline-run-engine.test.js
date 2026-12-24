@@ -221,6 +221,7 @@ function setupEngine(overrides = {}) {
     pathExists,
     terminalAvailable,
     setTerminalMuted,
+    listWorktreeTerminals: () => [],
     restartAgentTerminal: overrides.restartAgentTerminal ?? vi.fn(async () => {}),
     typeIntoTerminal: vi.fn(async () => {}),
     inspectTerminal: vi.fn(async () => ({})),
@@ -324,6 +325,9 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
   it('requires a positive whole number of milliseconds for a prompt to be taken', () => {
     expect(() => setupEngine({ engineExtras: { promptPickupMs: 0 } })).toThrow('createRunEngine: promptPickupMs must be a positive integer, got 0');
     expect(() => setupEngine({ engineExtras: { promptPickupMs: 1.5 } })).toThrow('createRunEngine: promptPickupMs must be a positive integer, got 1.5');
+  });
+  it('requires a way to list the terminals of a run\'s worktree', () => {
+    expect(() => setupEngine({ engineExtras: { listWorktreeTerminals: undefined } })).toThrow('createRunEngine: listWorktreeTerminals must be a function');
   });
   it('requires a terminal muting function at construction', () => {
     expect(() => setupEngine({ engineExtras: { setTerminalMuted: undefined } })).toThrow('createRunEngine: setTerminalMuted is required');
@@ -4925,6 +4929,29 @@ describe('createRunEngine — a step reuses the terminal of its agent', () => {
     expect(calls.some(([id]) => id === 'Other-1')).toBe(false);
   });
 
+  it('mutes a terminal opened in the worktree before the run once, and shows it again when the run is closed', async () => {
+    const calls = [];
+    const { ctx } = engineWith({
+      setTerminalMuted: vi.fn((id, muted) => { calls.push([id, muted]); return true; }),
+      engineExtras: { listWorktreeTerminals: () => [{ sessionId: 'Spec-1', createdAt: '2020-01-01T00:00:00.000Z' }] },
+    });
+    const run = await runToEnd(ctx, { definition: definition({ steps: [node('Develop', CODEX), node('Review', FABLE)] }) });
+    // Once: a change the owner makes with the eye icon is not undone by the run's next transition.
+    expect(calls.filter(([id]) => id === 'Spec-1')).toEqual([['Spec-1', true]]);
+    await ctx.engine.cleanup(run.id);
+    expect(calls.filter(([id]) => id === 'Spec-1')).toEqual([['Spec-1', true], ['Spec-1', false]]);
+  });
+
+  it('reports terminals it cannot list and still finishes the run', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const { ctx } = engineWith({ engineExtras: { listWorktreeTerminals: () => { throw new Error('store unavailable'); } } });
+      const run = await runToEnd(ctx, { definition: definition({ steps: [node('Develop', CODEX)] }) });
+      expect(run.status).toBe('complete');
+      expect(warn).toHaveBeenCalledWith(expect.stringMatching(/\[pipeline-terminal-muting\].*store unavailable/));
+    } finally { warn.mockRestore(); }
+  });
+
   it('retries an unobserved terminal on the next transition', async () => {
     const calls = [];
     const { ctx } = engineWith({ setTerminalMuted: vi.fn((id, muted) => { calls.push([id, muted]); return calls.length > 1; }) });
@@ -5679,6 +5706,7 @@ describe('CLI and UI sync — restart recovery & mid-pass exit detection', () =>
       pathExists: vi.fn(async () => true),
       terminalAvailable: overrides.terminalAvailable ?? vi.fn(() => true),
       setTerminalMuted: vi.fn(() => true),
+      listWorktreeTerminals: () => [],
       restartAgentTerminal: vi.fn(async () => {}),
       typeIntoTerminal: vi.fn(async () => {}),
       inspectTerminal: vi.fn(async () => ({})),

@@ -929,6 +929,12 @@ const pipelineRunEngine = createRunEngine({
     taskNaming.noteWritten(note).catch(error => console.warn(`[task-naming] run=${note.runId} error=${error?.message || error}`));
   },
   setTerminalMuted: (sessionId, muted) => setObservedTerminalMuted(sessionAttention, sessionId, muted),
+  // A task's terminals are shown together, so a run in one of its worktrees takes over those of all of them.
+  listWorktreeTerminals: run => {
+    const task = run.taskId === null ? null : taskStore.get(run.taskId);
+    const paths = new Set([run.worktreePath, ...(task?.worktrees ?? []).map(worktree => worktree.worktreePath)]);
+    return terminalSessionWorktreeStore.all().filter(record => record.project === run.project && paths.has(record.worktreePath));
+  },
   restartAgentTerminal: (sessionId, cwd) => runtimeForSession(sessionId).respawnMainPaneAsync(sessionId, cwd),
   typeIntoTerminal: (sessionId, text) => runtimeForSession(sessionId).typeLineAsync(sessionId, text),
   terminalInFolder: pipelineTerminalInFolder,
