@@ -496,6 +496,10 @@ function createSessionEntry({ pty, ws, cwd, cols, rows, incarnation, runtimeType
     lastOutputLine: '',
     alive: true,
     clientDetached: false,
+    // Whether the terminal last ended because its whole tmux server died (set on every exit).
+    tmuxServerLost: false,
+    // Whether CodeDeck itself closed the terminal (set by the runtime before it ends the client).
+    closedByCodeDeck: false,
     // Runtime type (Phase 5 — durable sessions)
     runtimeType,
     snapshotWindowLines: runtimeType === 'tmux' ? TERMINAL_SNAPSHOT_WINDOW_LINES : null,
@@ -594,6 +598,17 @@ function registerPtyDataHandler(ptyProcess, sessionId, sessions) {
 }
 
 const intentionallyDetachedPtys = new WeakSet();
+
+/**
+ * Whether a tmux client ended because its server died, taking every terminal with it. Its exit code
+ * says so: 1 when it lost its server, 0 when its session was closed, also when that was the last one
+ * and the server exits with it. ssh passes the code on. What the client prints is no evidence, because
+ * its last words can be lost on a busy machine, and neither is a missing server, because it may have
+ * exited with its last session. A client CodeDeck killed can end with 1 too, but its entry says so.
+ */
+function endedWithTmuxServer(entry, exit, sessionStillThere) {
+  return entry.runtimeType === 'tmux' && exit?.exitCode === 1 && !sessionStillThere && !entry.closedByCodeDeck;
+}
 
 /** Release a tmux client attachment while leaving its durable session alive. */
 function detachTmuxClient(entry) {
@@ -928,7 +943,7 @@ export function computeStallReason(entry) {
  * Limited to MAX_TMUX_REATTACH attempts to prevent infinite loops.
  */
 function registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, rows, reattachCount = 0) {
-  ptyProcess.onExit(() => {
+  ptyProcess.onExit((exit) => {
     const s = sessions.get(sessionId);
     if (!s) return;
 
@@ -939,7 +954,8 @@ function registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, 
     if (s.pty !== ptyProcess) return;
 
     // In tmux mode, check if the underlying session survived
-    if (reattachCount < MAX_TMUX_REATTACH && runtime.isSessionRecoverable(sessionId)) {
+    const recoverable = runtime.isSessionRecoverable(sessionId);
+    if (reattachCount < MAX_TMUX_REATTACH && recoverable) {
       pushTimelineEvent(s, 'tmux_client_exited', `tmux session still alive — re-attaching (attempt ${reattachCount + 1}/${MAX_TMUX_REATTACH})`);
       console.log(`[terminal] tmux_client_exited session=${sessionId} — re-attaching (${reattachCount + 1}/${MAX_TMUX_REATTACH})`);
       try {
@@ -959,18 +975,19 @@ function registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, 
       }
     }
 
-    if (reattachCount >= MAX_TMUX_REATTACH && runtime.isSessionRecoverable(sessionId)) {
+    if (reattachCount >= MAX_TMUX_REATTACH && recoverable) {
       pushTimelineEvent(s, 'tmux_reattach_exhausted', `max re-attach attempts (${MAX_TMUX_REATTACH}) reached`);
       console.log(`[terminal] tmux_reattach_exhausted session=${sessionId}`);
     }
 
+    s.tmuxServerLost = endedWithTmuxServer(s, exit, recoverable);
     s.workflow?.stop();
     s.alive = false;
     s.clientDetached = false;
     s.wsAttached = false;
     s.onSessionEnded?.(sessionId);
-    pushTimelineEvent(s, 'pty_exited');
-    console.log(`[terminal] pty_exited session=${sessionId}`);
+    pushTimelineEvent(s, 'pty_exited', s.tmuxServerLost ? 'the tmux server died' : undefined);
+    console.log(`[terminal] pty_exited session=${sessionId}${s.tmuxServerLost ? ' reason=tmux_server_died' : ''}`);
     for (const attachment of s.attachments?.values() ?? []) attachment.ws.close();
   });
 }
@@ -1494,7 +1511,7 @@ function sendSpawnError(ws, { reason, message, host }) {
  * recoverable detach and the browser socket stays open.
  */
 function registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRuntime, cols, rows, reattachCount = 0) {
-  ptyProcess.onExit(() => {
+  ptyProcess.onExit((exit) => {
     const s = sessions.get(sessionId);
     if (!s) return;
 
@@ -1514,14 +1531,15 @@ function registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRunti
       // Do NOT close the browser socket — the session is suspended, not dead.
     };
 
-    const markDead = () => {
+    const markDead = (recoverable) => {
+      s.tmuxServerLost = endedWithTmuxServer(s, exit, recoverable);
       s.workflow?.stop();
       s.alive = false;
       s.clientDetached = false;
       s.wsAttached = false;
       s.onSessionEnded?.(sessionId);
-    pushTimelineEvent(s, 'pty_exited');
-      console.log(`[terminal] pty_exited session=${sessionId} host=${s.host}`);
+      pushTimelineEvent(s, 'pty_exited', s.tmuxServerLost ? 'the tmux server died' : undefined);
+      console.log(`[terminal] pty_exited session=${sessionId} host=${s.host}${s.tmuxServerLost ? ' reason=tmux_server_died' : ''}`);
       for (const attachment of s.attachments?.values() ?? []) attachment.ws.close();
     };
 
@@ -1572,7 +1590,7 @@ function registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRunti
           pushTimelineEvent(s, 'tmux_reattach_exhausted', `max re-attach attempts (${MAX_TMUX_REATTACH}) reached`);
         }
 
-        markDead();
+        markDead(recoverable);
       })
       .catch(markRemoteDetached);
   });

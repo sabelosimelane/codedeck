@@ -2424,6 +2424,140 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     expect(finished.stopReason).toBe('terminal');
   });
 
+  describe('when the tmux server dies under a run', () => {
+    // Each start of the step's workflow takes the next outcome: 'lost' ends its terminal with the
+    // whole server, 'closed' ends that terminal alone, 'complete' finishes the step.
+    function losing(outcomes, overrides = {}) {
+      const entries = [];
+      const ctx = setupEngine({
+        terminalAvailable: vi.fn(() => false),
+        attachBackground: vi.fn(() => {
+          const entry = { alive: true, tmuxServerLost: false };
+          entries.push(entry);
+          return { entry, write: () => {}, release: () => {} };
+        }),
+        createWorkflow: vi.fn(({ notify }) => ({
+          start(args) {
+            const outcome = outcomes.shift();
+            queueMicrotask(() => {
+              if (outcome === 'pass, then lost') ctx.runStore.recordAudit(ctx.runStore.list()[0].id, 'signal_accepted');
+              Object.assign(entries.at(-1), { alive: outcome === 'complete', tmuxServerLost: outcome.endsWith('lost') });
+              notify({
+                status: outcome === 'complete' ? 'complete' : 'stopped', active: false, error: null,
+                requestId: args.requestId, iteration: 1, limitReached: false,
+              });
+            });
+          },
+          stop() {},
+          snapshot: () => ({ status: 'stopped' }),
+        })),
+        ...overrides,
+      });
+      return ctx;
+    }
+    const settle = async () => { for (let i = 0; i < 8; i += 1) await vi.advanceTimersByTimeAsync(1100); };
+    const run = (ctx, overrides = {}) => ctx.runStore.create(validRun({ worktreeState: 'external', baseCommit: BASE_COMMIT, ...overrides }));
+    const kinds = (ctx, id) => ctx.runStore.auditPage(id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data
+      .map(event => event.kind).filter(kind => ['stop', 'resume', 'terminal_reopened'].includes(kind));
+
+    it('starts the step again in a new terminal', async () => {
+      const ctx = losing(['lost', 'complete']);
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+
+      const finished = ctx.runStore.get(id);
+      expect(finished).toMatchObject({ status: 'complete', stopReason: null, error: null });
+      expect(finished.steps[0]).toMatchObject({ sessionId: 'Demo-2', priorSessionIds: ['Demo-1'], attempt: 2 });
+      // The record says that CodeDeck did this, not the owner.
+      expect(kinds(ctx, id)).toEqual(['stop', 'terminal_reopened']);
+      expect(ctx.runStore.lastAuditDetail(id, 0, 'stop')).toMatch(/tmux server/);
+    });
+
+    it('leaves a run stopped when only its own terminal was closed', async () => {
+      const ctx = losing(['closed', 'complete']);
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'stopped', stopReason: 'terminal' });
+      expect(ctx.startSession).toHaveBeenCalledTimes(1);
+      expect(kinds(ctx, id)).toEqual(['stop']);
+    });
+
+    it('leaves the run stopped when the server dies again before a pass is finished, until the owner resumes it', async () => {
+      const ctx = losing(['lost', 'lost', 'lost', 'complete']);
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'stopped', stopReason: 'terminal' });
+      expect(ctx.startSession).toHaveBeenCalledTimes(2);
+      expect(ctx.runStore.lastAuditDetail(id, 0, 'stop')).toMatch(/again/);
+
+      await ctx.engine.resume(id);
+      await settle();
+      expect(ctx.runStore.get(id).status).toBe('complete');
+      expect(kinds(ctx, id)).toEqual(['stop', 'terminal_reopened', 'stop', 'resume', 'stop', 'terminal_reopened']);
+    });
+
+    it('reopens again once the agent has finished a pass in between', async () => {
+      const ctx = losing(['lost', 'pass, then lost', 'complete']);
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id).status).toBe('complete');
+      expect(ctx.startSession).toHaveBeenCalledTimes(3);
+    });
+
+    it('starts the step again when the server dies while its agent is still starting', async () => {
+      let polls = 0;
+      const ctx = losing(['complete'], {
+        attachBackground: vi.fn(() => ({ entry: { alive: polls > 0, tmuxServerLost: polls === 0 }, write: () => {}, release: () => {} })),
+        readExecutionState: vi.fn(async () => { polls += 1; return executionState({ isAlive: polls > 1 }); }),
+        createWorkflow: undefined,
+      });
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'complete', error: null });
+      expect(ctx.runStore.get(id).steps[0]).toMatchObject({ sessionId: 'Demo-2', priorSessionIds: ['Demo-1'] });
+    });
+
+    it('still fails a run for its own reason in a terminal that came back after an earlier server died', async () => {
+      const ctx = losing([], {
+        attachBackground: vi.fn(() => ({ entry: { alive: true, tmuxServerLost: true }, write: () => {}, release: () => {} })),
+        createWorkflow: vi.fn(() => ({ start() { throw new Error('The prompt is too long.'); }, stop() {}, snapshot: () => ({ status: 'stopped' }) })),
+      });
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'error', error: 'The prompt is too long.' });
+      expect(ctx.startSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start an eval run again: its result is a measurement', async () => {
+      const ctx = losing(['lost', 'complete']);
+      const { id } = run(ctx, { purpose: 'eval' });
+      ctx.engine.start(id);
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'stopped', stopReason: 'terminal' });
+      expect(ctx.startSession).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the run stopped, and says so in the log, when it cannot be started again', async () => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let there = true;
+      const ctx = losing(['lost', 'complete'], { pathExists: vi.fn(async () => there) });
+      const { id } = run(ctx);
+      ctx.engine.start(id);
+      await vi.advanceTimersByTimeAsync(100);
+      there = false;
+      await settle();
+      expect(ctx.runStore.get(id)).toMatchObject({ status: 'stopped', stopReason: 'terminal' });
+      expect(error.mock.calls.flat().join(' ')).toMatch(/could not be reopened/);
+      error.mockRestore();
+    });
+  });
+
   describe('a run in a task with several repositories', () => {
     const places = (worktreePath) => ({
       current: 'mobile-app',

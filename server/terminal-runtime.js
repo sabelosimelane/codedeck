@@ -176,6 +176,20 @@ function sanitizeTmuxName(sessionId) {
 /**
  * Check whether a tmux session with the given name exists.
  */
+/**
+ * Ends the client of a terminal CodeDeck has closed. A client killed this way can end with the same
+ * exit code as one whose tmux server died, so the entry says first that this one was closed.
+ */
+function endTmuxClient(entry) {
+  if (!entry?.pty) return;
+  entry.closedByCodeDeck = true;
+  try {
+    entry.pty.kill();
+  } catch {
+    // PTY wrapper may already be gone
+  }
+}
+
 function tmuxSessionExists(tmuxName) {
   try {
     // A bare target prefix-matches (`demo-1` finds `demo-15`); `=` is exact.
@@ -1132,13 +1146,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
         }
         if (!alreadyGone && tmuxSessionExists(tmuxName)) throw new Error(`tmux session ${sessionId} still exists after kill-session`);
       }
-      if (entry?.pty) {
-        try {
-          entry.pty.kill();
-        } catch {
-          // PTY wrapper may already be gone
-        }
-      }
+      endTmuxClient(entry);
     },
 
     /**
@@ -1196,9 +1204,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
         if (remaining.length) throw new Error(`tmux session ${sessionId} still has surviving processes: ${remaining.join(', ')}`);
         if (survivors.length) console.log(`[terminal] force-killed session=${sessionId} count=${survivors.length}`);
       }
-      if (entry?.pty) {
-        try { entry.pty.kill(); } catch { /* PTY wrapper may already be gone */ }
-      }
+      endTmuxClient(entry);
     },
 
     /**
@@ -1716,13 +1722,7 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
       const remaining = await waitForProcessExit(survivors, isAlive, now, sleep, 1000);
       if (remaining.length) throw new Error(`tmux session ${sessionId} still has surviving processes: ${remaining.join(', ')}`);
       if (survivors.length) console.log(`[terminal] force-killed session=${sessionId} count=${survivors.length}`);
-      if (entry?.pty) {
-        try {
-          entry.pty.kill();
-        } catch {
-          // PTY wrapper may already be gone
-        }
-      }
+      endTmuxClient(entry);
     },
 
     /**

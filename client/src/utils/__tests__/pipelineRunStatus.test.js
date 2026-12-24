@@ -207,6 +207,14 @@ it('totals recorded intervals per attempt, with owner, handoff and unobserved ti
   ]);
 });
 
+it('counts the time from a terminal reopened by CodeDeck to its prompt as launch time, as for a Resume', async () => {
+  const { describeAuditIntervals } = await import('../pipelineRunStatus');
+  expect(describeAuditIntervals([
+    { kind: 'terminal_reopened', attempt: 2, createdAt: new Date(0).toISOString() },
+    { kind: 'prompt_submitted', attempt: 2, createdAt: new Date(4000).toISOString() },
+  ])).toEqual([{ attempt: 2, words: 'Launch 4s' }]);
+});
+
 describe('describeLimitPause', () => {
   it('names the capped step, its cap, any grant, and the round or pass wording', () => {
     const paused = (step, extra = {}) => ({

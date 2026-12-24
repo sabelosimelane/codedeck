@@ -548,6 +548,9 @@ automation; the agent may still be working. **Resume** starts the current step a
 in its own terminal: it waits for the agent there to reach its prompt, clears it with the
 agent's reset command and sends the prompt again. If the agent has exited there, it is
 started again in the same tab. A new tab is opened only when that terminal was closed.
+When the whole tmux server dies, taking every terminal with it, a run does this by itself
+in a new tab, once. If the server dies again before the agent finishes a pass, the run stays
+stopped: something it starts may be the cause.
 A step that repeats until COMPLETE pauses at its pass limit. Over a todo with phases the
 limit follows the todo: two passes for each phase still open when the step is prompted,
 never fewer than the workflow's saved number and never more than 100. Such a step stops as **Stopped: no progress** once as many passes in a row

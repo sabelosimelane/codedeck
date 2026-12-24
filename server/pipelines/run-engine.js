@@ -808,6 +808,39 @@ export function createRunEngine({
     return persistTransition(runId, { type: 'error', error: String(message).slice(0, 2000), at: now() });
   }
 
+  /**
+   * Whether the terminal of the run ended with its whole tmux server, rather than being closed. The
+   * entry keeps that mark when the terminal is brought back under its name, so only a dead one counts.
+   */
+  function tmuxServerLost(runId) {
+    const entry = getHandle(runId).attachment?.entry;
+    return entry?.alive === false && entry.tmuxServerLost === true;
+  }
+
+  /**
+   * The tmux server died under the run: nobody closed its terminal, so the step is started again in
+   * a new one, as Resume does. Once: when the server dies again before the agent has finished a pass,
+   * the run may be what kills it (its own tests can), and it stays stopped for the owner. An eval run
+   * stays stopped too, because an attempt started twice measures nothing.
+   */
+  function stopForLostServer(runId) {
+    const run = runStore.get(runId);
+    if (!run || !['pending', 'running', 'needs_input'].includes(run.status)) return;
+    const again = runStore.lastAuditKindOf(runId, ['terminal_reopened', 'resume', 'signal_accepted']) === 'terminal_reopened';
+    const reopen = run.purpose === 'work' && !again;
+    persistTransition(runId, {
+      type: 'stop', reason: 'terminal', at: now(),
+      repairKey: again
+        ? 'The tmux server died again before the agent finished a pass, so the terminal was not reopened. Something this run starts may be closing it.'
+        : 'The tmux server died and closed every terminal.',
+    });
+    console.warn(`[pipeline-run] ${runId}: the tmux server died under its terminal; ${reopen ? 'opening a new one' : 'the run stays stopped'}`);
+    if (!reopen) return;
+    resumeRun(runId, 'terminal_reopened').catch((err) => {
+      console.error(`[pipeline-run] ${runId}: its terminal could not be reopened, the run stays stopped:`, err?.message || err);
+    });
+  }
+
   function quotaError(step, reason) {
     return `The agent ${step.agent.name} reached its usage limit during step ${step.name}: ${reason} Change the step's agent with Change team, or Resume once the limit resets.`;
   }
@@ -1031,6 +1064,10 @@ export function createRunEngine({
       lostReadings = 0;
 
       if (result === 'closed') {
+        if (tmuxServerLost(runId)) {
+          stopForLostServer(runId);
+          return { ok: false, reason: 'closed' };
+        }
         failRun(runId, returningStep === null || launched
           ? `The terminal closed while launching agent ${agentName}.`
           : terminalGoneMessage(returningStep));
@@ -1749,7 +1786,9 @@ export function createRunEngine({
       if (getHandle(runId).stopRequested || getHandle(runId).agentRestart || getHandle(runId).agentSwitch) {
         return { terminal: true };
       }
-      if (['pending', 'running', 'needs_input', 'limit_paused', 'interrupted'].includes(current.status)) {
+      if (tmuxServerLost(runId) && ['pending', 'running', 'needs_input'].includes(current.status)) {
+        stopForLostServer(runId);
+      } else if (['pending', 'running', 'needs_input', 'limit_paused', 'interrupted'].includes(current.status)) {
         persistTransition(runId, { type: 'stop', reason: 'terminal', at: now() });
       }
       return { terminal: true };
@@ -2271,7 +2310,9 @@ export function createRunEngine({
       await handle.transitions;
     } catch (err) {
       const message = String(err?.message || err || 'Run failed').slice(0, 2000);
-      failRun(runId, message);
+      // Typing into a terminal that has just died with its server fails before anything else notices.
+      if (tmuxServerLost(runId)) stopForLostServer(runId);
+      else failRun(runId, message);
     } finally {
       try {
         attachment?.release?.();
@@ -2427,6 +2468,89 @@ export function createRunEngine({
     return run;
   }
 
+  /**
+   * Starts the current step of a stopped run again: the owner's Resume (`resume`), or CodeDeck
+   * after the tmux server died (`terminal_reopened`), which is recorded as such.
+   */
+  async function resumeRun(runId, eventType) {
+    const initial = runStore.get(runId);
+    if (!initial) throw new Error(`pipeline run ${runId}: not found`);
+    const reclaimable = initial.worktreeState === 'released' && canReclaimReleasedTaskWorktree(initial) === true;
+    assertActionAllowed(reclaimable ? { ...initial, reclaimableTaskWorktree: true } : initial, 'resume');
+    return enqueue(runId, async () => {
+      let run = runStore.get(runId);
+      if (run?.worktreeState === 'released') {
+        if (canReclaimReleasedTaskWorktree(run) !== true) {
+          const err = new Error('The task no longer owns this worktree, or another run is using it.');
+          err.code = 'ACTION_REFUSED';
+          throw err;
+        }
+        if (!await (run.host && run.host !== 'local' ? pathExists(run.worktreePath, run.host) : pathExists(run.worktreePath))) {
+          const err = new Error('The task worktree directory is missing');
+          err.code = 'WORKTREE_MISSING';
+          throw err;
+        }
+        run = updateRun(runId, { worktreeState: 'external', worktreeDetail: null });
+      }
+      run = loadActionRun(runId, 'resume');
+      if (['present', 'external'].includes(run.worktreeState)) {
+        const exists = await (run.host && run.host !== 'local' ? pathExists(run.worktreePath, run.host) : pathExists(run.worktreePath));
+        if (!exists) {
+          const err = new Error('The worktree directory is missing');
+          err.code = 'WORKTREE_MISSING';
+          throw err;
+        }
+      }
+      // The step returns to its own terminal, where its agent is cleared with the reset
+      // command before the prompt is sent again. It gets a new one only when there is no
+      // terminal to return to.
+      const latest = loadActionRun(runId, 'resume');
+      // A step paused for checks only the owner can settle closes as it stood once they are
+      // settled: the tester has nothing left to do, so it gets no further pass. Only a pause
+      // that followed the tester's accepted COMPLETE qualifies, which recorded a closing
+      // decision for this attempt; one that followed CONTINUE never passed the gates a
+      // COMPLETE passes, so its tester gets the closing pass.
+      const pausedStep = latest.steps[latest.currentStepIndex];
+      const lastClosure = pausedStep.ownerChecks && isDelivery(latest)
+        ? runStore.quality.listEvents(runId).findLast(event => event.kind === 'closure')?.body : null;
+      if (latest.status === 'stopped' && latest.stopReason === 'no_progress' && pausedStep.ownerChecks
+          && lastClosure?.stepIndex === latest.currentStepIndex && lastClosure.attempt === pausedStep.attempt
+          && lastClosure.stage === exitStage(latest)
+          && !latest.definition.steps[latest.currentStepIndex].approval) {
+        const settling = getHandle(runId);
+        settling.stopped = false;
+        settling.stopRequested = false;
+        const needsDecision = await inspectPlanHandoff(latest, pausedStep.iteration);
+        if (!needsDecision && !(await checkExit(latest, exitStage(latest)))) {
+          persistTransition(runId, { type: 'owner_checks_settled', at: now() });
+          const settled = runStore.get(runId);
+          if (settled.status === 'complete') return finishComplete(runId);
+          enqueue(runId, () => runStep(runId)).catch((err) => {
+            console.error(`[pipeline-run] execution after settled owner checks failed for ${runId}:`, err);
+          });
+          return settled;
+        }
+      }
+      const { sessionId } = latest.steps[latest.currentStepIndex];
+      const newTerminal = sessionId === null || !(await terminalStillThere(sessionId));
+      const handle = getHandle(runId);
+      handle.stopped = false;
+      handle.stopRequested = false;
+      handle.lastTasksDone = null;
+      handle.untrackedLoopStarted = false;
+      handle.roundsWithoutProgress = 0;
+      persistTransition(runId, {
+        type: eventType, newTerminal: newTerminal || runStore.get(runId).steps[latest.currentStepIndex].sessionId === null, at: now(),
+      });
+      const updated = runStore.get(runId);
+      // Acknowledge Resume immediately; keep execution on the same chain.
+      enqueue(runId, () => runStep(runId)).catch((err) => {
+        console.error(`[pipeline-run] resume execution failed for ${runId}:`, err);
+      });
+      return updated;
+    });
+  }
+
   return {
     health(runId) {
       const handle = handles.get(runId);
@@ -2571,84 +2695,7 @@ export function createRunEngine({
       });
     },
 
-    async resume(runId) {
-      const initial = runStore.get(runId);
-      if (!initial) throw new Error(`pipeline run ${runId}: not found`);
-      const reclaimable = initial.worktreeState === 'released' && canReclaimReleasedTaskWorktree(initial) === true;
-      assertActionAllowed(reclaimable ? { ...initial, reclaimableTaskWorktree: true } : initial, 'resume');
-      return enqueue(runId, async () => {
-        let run = runStore.get(runId);
-        if (run?.worktreeState === 'released') {
-          if (canReclaimReleasedTaskWorktree(run) !== true) {
-            const err = new Error('The task no longer owns this worktree, or another run is using it.');
-            err.code = 'ACTION_REFUSED';
-            throw err;
-          }
-          if (!await (run.host && run.host !== 'local' ? pathExists(run.worktreePath, run.host) : pathExists(run.worktreePath))) {
-            const err = new Error('The task worktree directory is missing');
-            err.code = 'WORKTREE_MISSING';
-            throw err;
-          }
-          run = updateRun(runId, { worktreeState: 'external', worktreeDetail: null });
-        }
-        run = loadActionRun(runId, 'resume');
-        if (['present', 'external'].includes(run.worktreeState)) {
-          const exists = await (run.host && run.host !== 'local' ? pathExists(run.worktreePath, run.host) : pathExists(run.worktreePath));
-          if (!exists) {
-            const err = new Error('The worktree directory is missing');
-            err.code = 'WORKTREE_MISSING';
-            throw err;
-          }
-        }
-        // The step returns to its own terminal, where its agent is cleared with the reset
-        // command before the prompt is sent again. It gets a new one only when there is no
-        // terminal to return to.
-        const latest = loadActionRun(runId, 'resume');
-        // A step paused for checks only the owner can settle closes as it stood once they are
-        // settled: the tester has nothing left to do, so it gets no further pass. Only a pause
-        // that followed the tester's accepted COMPLETE qualifies, which recorded a closing
-        // decision for this attempt; one that followed CONTINUE never passed the gates a
-        // COMPLETE passes, so its tester gets the closing pass.
-        const pausedStep = latest.steps[latest.currentStepIndex];
-        const lastClosure = pausedStep.ownerChecks && isDelivery(latest)
-          ? runStore.quality.listEvents(runId).findLast(event => event.kind === 'closure')?.body : null;
-        if (latest.status === 'stopped' && latest.stopReason === 'no_progress' && pausedStep.ownerChecks
-            && lastClosure?.stepIndex === latest.currentStepIndex && lastClosure.attempt === pausedStep.attempt
-            && lastClosure.stage === exitStage(latest)
-            && !latest.definition.steps[latest.currentStepIndex].approval) {
-          const settling = getHandle(runId);
-          settling.stopped = false;
-          settling.stopRequested = false;
-          const needsDecision = await inspectPlanHandoff(latest, pausedStep.iteration);
-          if (!needsDecision && !(await checkExit(latest, exitStage(latest)))) {
-            persistTransition(runId, { type: 'owner_checks_settled', at: now() });
-            const settled = runStore.get(runId);
-            if (settled.status === 'complete') return finishComplete(runId);
-            enqueue(runId, () => runStep(runId)).catch((err) => {
-              console.error(`[pipeline-run] execution after settled owner checks failed for ${runId}:`, err);
-            });
-            return settled;
-          }
-        }
-        const { sessionId } = latest.steps[latest.currentStepIndex];
-        const newTerminal = sessionId === null || !(await terminalStillThere(sessionId));
-        const handle = getHandle(runId);
-        handle.stopped = false;
-        handle.stopRequested = false;
-        handle.lastTasksDone = null;
-        handle.untrackedLoopStarted = false;
-        handle.roundsWithoutProgress = 0;
-        persistTransition(runId, {
-          type: 'resume', newTerminal: newTerminal || runStore.get(runId).steps[latest.currentStepIndex].sessionId === null, at: now(),
-        });
-        const updated = runStore.get(runId);
-        // Acknowledge Resume immediately; keep execution on the same chain.
-        enqueue(runId, () => runStep(runId)).catch((err) => {
-          console.error(`[pipeline-run] resume execution failed for ${runId}:`, err);
-        });
-        return updated;
-      });
-    },
+    resume: runId => resumeRun(runId, 'resume'),
 
     /**
      * The owner finishes a run paused at its closing verification step with items still open.

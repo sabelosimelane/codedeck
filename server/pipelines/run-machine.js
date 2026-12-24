@@ -546,6 +546,12 @@ function applyResume(run, event) {
   return run;
 }
 
+/** The step's terminal died with its tmux server and is opened again without the owner: a Resume by CodeDeck. */
+function applyTerminalReopened(run, event) {
+  if (run.status !== 'stopped' || run.stopReason !== 'terminal') illegal(run.status, event.type);
+  return applyResume(run, event);
+}
+
 function applyAgentSwitched(run, event) {
   if (run.status !== 'running') illegal(run.status, event.type);
   const previous = currentStep(run);
@@ -591,6 +597,7 @@ const HANDLERS = {
   stop: applyStop,
   continue: applyContinue,
   resume: applyResume,
+  terminal_reopened: applyTerminalReopened,
   owner_checks_settled: applyOwnerChecksSettled,
   finish_open: applyFinishOpen,
   agent_restarted: applyAgentRestarted,

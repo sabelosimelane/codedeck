@@ -134,16 +134,21 @@ describe('createHostTerminalRuntime.killAsync', () => {
         return exitError(1, 'No such process');
       },
     });
-    const pty = { kill: vi.fn() };
+    // A client CodeDeck kills ends like one whose tmux server died: the entry must say so first.
+    let markedWhenKilled;
+    const pty = { kill: vi.fn(() => { markedWhenKilled = entry.closedByCodeDeck; }) };
+    const entry = { pty, closedByCodeDeck: false };
     const runtime = createHostTerminalRuntime(runner, HOST, {
       now: () => time, sleep: async ms => { time += ms; }, excludePids: [process.pid, process.ppid],
     });
     if (persists) {
-      await expect(runtime.killAsync({ pty }, 'proj-1')).rejects.toThrow(/proj-1.*201/);
+      await expect(runtime.killAsync(entry, 'proj-1')).rejects.toThrow(/proj-1.*201/);
       expect(pty.kill).not.toHaveBeenCalled();
+      expect(entry.closedByCodeDeck).toBe(false);
     } else {
-      await runtime.killAsync({ pty }, 'proj-1');
+      await runtime.killAsync(entry, 'proj-1');
       expect(pty.kill).toHaveBeenCalledOnce();
+      expect(markedWhenKilled).toBe(true);
     }
     expect(runner.calls.filter(c => c.cmd === 'kill' && c.args[0] === '-9').map(c => c.args)).toEqual(survivor ? [['-9', '201']] : []);
     expect(runner.calls.some(c => c.cmd === 'kill' && c.args[1] === '999')).toBe(false);

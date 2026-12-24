@@ -321,6 +321,16 @@ describe('computeActions (Spec §8.8)', () => {
     expect(applyEvent(stopped, { type: 'resume', newTerminal: false, at: AT }).status).toBe('running');
   });
 
+  it.each(['user', 'no_progress'])('CodeDeck reopens a terminal only for a run that lost it, not for one stopped by %s', (stopReason) => {
+    const lost = run({
+      status: 'stopped', stopReason: 'terminal', worktreeState: 'external', finishedAt: AT,
+      steps: [{ ...run().steps[0], status: 'stopped', sessionId: 'Demo-1', attempt: 1, startedAt: AT, finishedAt: AT }],
+    });
+    const event = { type: 'terminal_reopened', newTerminal: true, at: AT };
+    expect(applyEvent(lost, event)).toMatchObject({ status: 'running', stopReason: null, steps: [{ status: 'launching', sessionId: null, priorSessionIds: ['Demo-1'], attempt: 2 }] });
+    expect(() => applyEvent({ ...lost, stopReason }, event)).toThrow(/terminal_reopened/);
+  });
+
   it('cleanup allowed for terminal/interrupted statuses with removable worktree states', () => {
     expect(computeActions(run({ status: 'complete', worktreeState: 'not_created', finishedAt: AT })).cleanup).toBe(true);
     expect(computeActions(run({ status: 'complete', worktreeState: 'present', finishedAt: AT })).cleanup).toBe(true);

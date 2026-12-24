@@ -71,7 +71,10 @@ describe('createTerminalRuntime', () => {
       else throw new Error(`unexpected async ${cmd}`);
     });
     const { createTerminalRuntime } = await import('../terminal-runtime.js');
-    const pty = { kill: vi.fn() };
+    // A client CodeDeck kills ends like one whose tmux server died: the entry must say so first.
+    let markedWhenKilled;
+    const pty = { kill: vi.fn(() => { markedWhenKilled = entry.closedByCodeDeck; }) };
+    const entry = { pty, closedByCodeDeck: false };
     const runtime = createTerminalRuntime('tmux', {
       now: () => time,
       sleep: async ms => { time += ms; },
@@ -84,11 +87,13 @@ describe('createTerminalRuntime', () => {
       excludePids: [process.pid, process.ppid],
     });
     if (persists) {
-      await expect(runtime.killAsync({ pty }, 'demo-1')).rejects.toThrow(/demo-1.*201/);
+      await expect(runtime.killAsync(entry, 'demo-1')).rejects.toThrow(/demo-1.*201/);
       expect(pty.kill).not.toHaveBeenCalled();
+      expect(entry.closedByCodeDeck).toBe(false);
     } else {
-      await runtime.killAsync({ pty }, 'demo-1');
+      await runtime.killAsync(entry, 'demo-1');
       expect(pty.kill).toHaveBeenCalledOnce();
+      expect(markedWhenKilled).toBe(true);
     }
     expect(signals.filter(([, signal]) => signal === 'SIGKILL')).toEqual(survivor ? [[201, 'SIGKILL']] : []);
     expect(signals.some(([pid]) => pid === 999)).toBe(false);
@@ -135,13 +140,15 @@ describe('createTerminalRuntime', () => {
       throw new Error(`unexpected tmux command ${args[0]}`);
     });
     const { createTerminalRuntime } = await import('../terminal-runtime.js');
-    const entry = { pty: { kill: vi.fn(() => events.push('pty')) } };
+    const entry = { closedByCodeDeck: false, pty: { kill: vi.fn(() => events.push(entry.closedByCodeDeck ? 'pty' : 'pty, unmarked')) } };
     const close = () => createTerminalRuntime('tmux').kill(entry, 'demo-1');
     if (killError === 'permission denied') expect(close).toThrow(/demo-1.*permission denied/);
     else if (sessionRemains) expect(close).toThrow(/demo-1.*still exists/);
     else expect(close).not.toThrow();
     expect(entry.pty.kill).toHaveBeenCalledTimes(killError === 'permission denied' || sessionRemains ? 0 : 1);
     expect(events[0]).toBe('kill-session');
+    expect(events).not.toContain('pty, unmarked');
+    expect(entry.closedByCodeDeck).toBe(entry.pty.kill.mock.calls.length === 1);
     if (!killError) expect(events.slice(0, 2)).toEqual(['kill-session', 'has-session']);
   });
 

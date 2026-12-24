@@ -1293,7 +1293,10 @@ describeLive('pipeline run live — Resume', () => {
       db.close();
     };
 
-    return { runs, engine, runId, createRun, started, readScreen, waitForRun, waitForScreen, tmuxSessions, cleanup };
+    // What closing a tab in CodeDeck does to the terminal.
+    const closeTerminal = sessionId => runtime.killAsync(sessions.get(sessionId), sessionId);
+
+    return { runs, engine, runId, createRun, started, readScreen, waitForRun, waitForScreen, tmuxSessions, closeTerminal, cleanup };
   }
 
   it('clears the agent in the terminal of the step and sends the prompt again there', async () => {
@@ -1414,6 +1417,46 @@ describeLive('pipeline run live — Resume', () => {
       execFileSync('tmux', ['send-keys', '-t', 'codedeck-2', 'Enter'], { stdio: 'pipe' });
       await live.waitForRun(['complete', 'error', 'stopped'], 'the resumed run to finish');
       expect(runs.get(runId)).toMatchObject({ status: 'complete', error: null });
+    } finally {
+      await live.cleanup();
+    }
+  }, 120000);
+
+  it('goes on by itself in a new terminal when the whole tmux server dies', async () => {
+    const live = await liveRun('dialog');
+    const { runs, engine, runId } = live;
+    try {
+      engine.start(runId);
+      await live.waitForRun(['needs_input', 'error', 'complete'], 'the run to pause for the dialog');
+      execFileSync('tmux', ['kill-server'], { stdio: 'pipe' });
+
+      await waitFor(() => runs.get(runId).steps[0].sessionId === 'codedeck-2' && runs.get(runId).status === 'needs_input', 30000, 'the reopened run to reach the dialog again');
+      expect(live.tmuxSessions()).toEqual(['codedeck-2']);
+      execFileSync('tmux', ['send-keys', '-t', 'codedeck-2', 'Enter'], { stdio: 'pipe' });
+      await live.waitForRun(['complete', 'error', 'stopped'], 'the reopened run to finish');
+      expect(runs.get(runId)).toMatchObject({ status: 'complete', error: null });
+      expect(runs.get(runId).steps[0]).toMatchObject({ sessionId: 'codedeck-2', priorSessionIds: ['codedeck-1'], attempt: 2 });
+    } finally {
+      await live.cleanup();
+    }
+  }, 120000);
+
+  // tmux exits with its last session, so "no server is running" would not tell the two apart.
+  it.each([
+    ['in CodeDeck', live => live.closeTerminal('codedeck-1')],
+    ['in tmux itself', () => { execFileSync('tmux', ['kill-session', '-t', 'codedeck-1'], { stdio: 'pipe' }); }],
+  ])('stays stopped when its terminal is closed %s, also when that was the last one', async (_where, close) => {
+    const live = await liveRun('dialog');
+    const { runs, engine, runId } = live;
+    try {
+      const done = engine.start(runId);
+      await live.waitForRun(['needs_input', 'error', 'complete'], 'the run to pause for the dialog');
+      await close(live);
+      await done;
+      expect(live.tmuxSessions()).toEqual([]);
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      expect(runs.get(runId)).toMatchObject({ status: 'stopped', stopReason: 'terminal' });
+      expect(live.started).toEqual(['codedeck-1']);
     } finally {
       await live.cleanup();
     }

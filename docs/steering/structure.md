@@ -255,6 +255,12 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   It renders `WorkflowList` and `WorkflowEditor` with `variant="builder"`: a step rail with drag
   reorder, one open step, and a preview from `POST /api/pipelines/prompt-previews`. The same two
   components with `variant="form"` are the older editor still shown in Settings → Workflows.
+- A dead tmux server is told from a closed terminal by the exit code of the tmux client: 1 when it lost its server, 0
+  when its session was closed (`endedWithTmuxServer` in `server/ws-handler.js`, `tmuxServerLost` on the session entry).
+  Neither its last words, which can be lost on a busy machine, nor a missing server, which also exits with its last
+  session, can tell. A client CodeDeck kills can end with 1 too, so `terminal-runtime.js` first marks the entry
+  `closedByCodeDeck`. `stopForLostServer` in `run-engine.js` then stops the run and resumes
+  it as `terminal_reopened`, an audit event of its own, so nothing takes it for the owner's Resume.
 - `server/pipelines/answer-store.js`: append-only owner answers (`pipeline_run_answers`). With the run's input
   and the agents' decisions they make up the run's brief, which `run-notes.js` `writeBrief` writes to
   `brief.md` in the run notes whenever a question is answered. `shared/workflow-templates.mjs` also exports

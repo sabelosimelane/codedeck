@@ -1696,6 +1696,40 @@ describe('runtime abstraction (Phase 5)', () => {
     });
   });
 
+  // Measured on private tmux 3.8 servers: a client whose server died always ends with 1, one whose
+  // session was closed with 0, also when it was the last one. What they print can be lost on a busy machine.
+  describe('telling a dead tmux server from a closed terminal', () => {
+    it.each([
+      ['its server died', { exitCode: 1, words: '[server exited]\r\n' }, true],
+      ['its server died, whose last words were lost', { exitCode: 1, words: '' }, true],
+      ['its session was closed, also the last one', { exitCode: 0, words: '[exited]\r\n' }, false],
+      ['its session was closed after a program printed what a dead server says', { exitCode: 0, words: '[server exited]\r\n' }, false],
+      ['CodeDeck closed the terminal', { exitCode: 1, words: '[lost tty]\r\n', closedByCodeDeck: true }, false],
+    ])('knows, before the workflow is stopped, that a client ended because %s', (_name, { exitCode, words, closedByCodeDeck = false }, lost) => {
+      const runtime = createMockRuntime(vi.fn(() => mockPty), { type: 'tmux', recoverable: false });
+      handleWsConnection(createMockWs(), createMockReq({ sessionId: 'test-1', cwd: '/tmp' }), sessions, runtime);
+      const entry = sessions.get('test-1');
+      expect(entry).toMatchObject({ tmuxServerLost: false, closedByCodeDeck: false });
+      entry.closedByCodeDeck = closedByCodeDeck;
+      let whenStopped;
+      vi.spyOn(entry.workflow, 'stop').mockImplementation(() => { whenStopped = entry.tmuxServerLost; });
+
+      if (words) mockPty.emitData(words);
+      mockPty.emitExit({ exitCode });
+
+      expect(entry.alive).toBe(false);
+      expect(whenStopped).toBe(lost);
+    });
+
+    it('does not call the server dead while the session is still there', () => {
+      const runtime = createMockRuntime(vi.fn(() => mockPty), { type: 'tmux', recoverable: true });
+      handleWsConnection(createMockWs(), createMockReq({ sessionId: 'test-1', cwd: '/tmp' }), sessions, runtime);
+      runtime.spawn.mockImplementation(() => { throw new Error('tmux attach failed'); });
+      mockPty.emitExit({ exitCode: 1 });
+      expect(sessions.get('test-1')).toMatchObject({ alive: false, tmuxServerLost: false });
+    });
+  });
+
   describe('tmux snapshot hydration', () => {
     it('sends an authoritative snapshot for durable tmux recovery instead of legacy history backfill', () => {
       const runtime = createMockRuntime(vi.fn(() => mockPty), {

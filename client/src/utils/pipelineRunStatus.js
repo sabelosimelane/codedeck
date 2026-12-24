@@ -240,7 +240,7 @@ export function describeRunDuration(run, now) {
 // Only charge intervals with two recorded boundaries in the same attempt.
 // A restored observer needs fresh evidence before attributing work again.
 const auditBuckets = {
-  start: 'Launch', resume: 'Launch', agent_restarted: 'Launch', step_running: 'Launch',
+  start: 'Launch', resume: 'Launch', terminal_reopened: 'Launch', agent_restarted: 'Launch', step_running: 'Launch',
   prompt_submitted: 'Unclassified', observation_unavailable: 'Unclassified', observation_restored: 'Unclassified',
   input_received: 'Unclassified', work_observed: 'Work observed', disposition_requested: 'Handoff',
   signal_accepted: 'Handoff', needs_input: 'Owner wait', approval_requested: 'Owner wait',

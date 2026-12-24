@@ -260,6 +260,22 @@ describe('remote session attach', () => {
 // ---------------------------------------------------------------------------
 
 describe('remote PTY exit classification', () => {
+  // ssh passes on the exit code of the tmux client it ran.
+  it.each([
+    ['its tmux server died', 1, false, true],
+    ['only its session was closed', 0, false, false],
+    ['CodeDeck closed the terminal', 1, true, false],
+  ])('knows that a remote terminal ended because %s', async (_name, exitCode, closedByCodeDeck, lost) => {
+    const hostRuntime = createFakeHostRuntime();
+    const { sessions, result } = attachRemote({ hostRuntime });
+    await result;
+    sessions.get('rp-1').closedByCodeDeck = closedByCodeDeck;
+    hostRuntime.isSessionRecoverableAsync.mockResolvedValue(false);
+    hostRuntime.ptys[0].emitExit({ exitCode });
+    await flushAsync();
+    expect(sessions.get('rp-1')).toMatchObject({ alive: false, tmuxServerLost: lost });
+  });
+
   it('re-attaches when the remote tmux session still exists (recoverable, not dead)', async () => {
     const hostRuntime = createFakeHostRuntime();
     const { ws, sessions, result } = attachRemote({ hostRuntime });

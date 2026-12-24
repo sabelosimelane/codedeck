@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-24] - Runs go on by themselves after the tmux server dies
+
+### Executive Summary
+* When the tmux server died, every workflow run stopped with **Stopped: terminal closed** and waited for Resume. A run now starts its step again in a new terminal by itself. Closing a single terminal still stops its run.
+* It does so once. If the server dies again before the agent finishes a pass, the run stays stopped, because something it starts may be the cause. The audit timeline shows **terminal reopened** and the reason for each stop.
+
+### Technical Details
+* **✨ New Feature:**
+  * `server/ws-handler.js` — records on every exit whether the terminal ended with its tmux server, from the exit code of its client. This also holds when the closed terminal was the last one, and through ssh.
+  * `server/terminal-runtime.js` — marks a terminal CodeDeck closes, because its client can end with the same code.
+  * `server/pipelines/run-engine.js` — `stopForLostServer` stops the run and resumes it through the path Resume uses, also when the server dies while an agent is starting. Eval runs stay stopped.
+  * `server/pipelines/run-machine.js`, `run-audit.js` — the event `terminal_reopened`. An earlier build cannot show the audit timeline of a run that has one.
+* **🧪 Tests:**
+  * `ws-handler.test.js`, `ws-handler-remote.test.js`, `terminal-runtime.test.js`, `host-terminal-runtime.test.js`, `pipeline-run-engine.test.js` — each way a terminal can end, and when a run is and is not started again.
+  * `pipeline-run-live.test.js` — a real tmux server killed under a run, and the last terminal of one closed.
+
 ## [2026-12-24] - Running the tests can no longer close every terminal
 
 ### Executive Summary
