@@ -150,7 +150,7 @@ async function build() {
         return;
       }
       if (mode === 'ask' && !answered()) {
-        crew('ask-owner', '--question', 'Which ledger should the export read?', '--recommended', '(a) it is complete', '--option', 'the current one', '--option', 'the archive');
+        crew('ask-owner', '--question', process.env.STANDIN_QUESTION ?? 'Which ledger should the export read?', '--recommended', '(a) it is complete', '--option', 'the current one', '--option', 'the archive');
         note(refusal('report', '--status', 'complete', '--summary', 'not the reporter'));
         return;
       }

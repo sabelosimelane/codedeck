@@ -20,6 +20,7 @@ import { loadProfile } from './profiles.js';
 import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
 import { boardLines as ownerBoard, removeOwnerFile, spentOf, writeOwnerFile } from './report.js';
+import { ALL_FAILED, asksFor, FINAL_CHECK, grants, LIMIT_REACHED } from './service-questions.js';
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
@@ -35,10 +36,6 @@ const MOST_STALLED = 2;
 const USAGE_REST_MS = 30 * 60_000;
 const REPORTER_TURNS = 2;
 const MOST_QUESTIONS = 5;
-const FINAL_CHECK = 'The final check still fails';
-const LIMIT_REACHED = 'The limit of';
-const ALL_FAILED = 'All members have failed';
-const YES = /\byes\b/i;
 const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
 
 function installed(command, searched) {
@@ -73,7 +70,7 @@ const behind = (worktree, integration) => gitOutput(worktree, ['merge-base', '--
 });
 /** The questions that are put now: a reached limit alone, so that its yes is about nothing else. */
 const putOf = questions => {
-  const limit = questions.find(question => question.question.startsWith(LIMIT_REACHED));
+  const limit = questions.find(question => asksFor(question, LIMIT_REACHED));
   return limit ? [limit] : questions.slice(0, MOST_QUESTIONS);
 };
 const shownQuestion = ({ question, recommended, options }) => ({ question, recommended, ...(options.length > 0 && { options }) });
@@ -343,7 +340,7 @@ export async function openCrew({
     const { run, questions } = state();
     const put = putOf(questions);
     stalled = 0;
-    if (put.some(question => question.question.startsWith(ALL_FAILED))) {
+    if (put.some(question => asksFor(question, ALL_FAILED))) {
       // Those a lowered limit or count leaves no room for go on sitting the round out.
       bringBack(keptMembers().slice(0, roomFor(profile)));
     }
@@ -485,7 +482,7 @@ export async function openCrew({
     }
     const failure = `\`${checked.command}\` ended with ${checked.ended}:\n${checked.output}`;
     const repairs = state().pieces.filter(piece => piece.kind === 'repair').length;
-    const granted = board.answeredQuestions(runId).filter(question => question.question.startsWith(FINAL_CHECK)).length;
+    const granted = board.answeredQuestions(runId).filter(question => asksFor(question, FINAL_CHECK)).length;
     if (repairs >= MOST_REPAIRS * (granted + 1)) {
       board.ask(runId, {
         question: `${FINAL_CHECK} after ${MOST_REPAIRS} repairs: ${failure}`,
@@ -550,7 +547,7 @@ export async function openCrew({
     const answered = board.answeredQuestions(runId);
     const bounds = [['minutes of work', minutes, spent.workingMs / 60_000], ...(most === null ? [] : [['tokens', most, spent.tokens]])];
     for (const [unit, amount, used] of bounds) {
-      const granted = answered.filter(one => one.question.startsWith(LIMIT_REACHED) && one.question.includes(` ${unit} `) && YES.test(one.answer)).length;
+      const granted = answered.filter(one => asksFor(one, LIMIT_REACHED) && one.question.includes(` ${unit} `) && grants(one.answer)).length;
       const limit = amount * (granted + 1);
       if (used >= limit) return `${LIMIT_REACHED} ${limit} ${unit} has been reached. Grant the same again? Answer yes to go on.`;
     }
@@ -712,7 +709,7 @@ export async function openCrew({
             await change(signal);
             continue;
           }
-          if (!current.questions.some(one => one.question.startsWith(LIMIT_REACHED))) board.ask(runId, { question: limit, recommended: 'yes' });
+          if (!current.questions.some(one => asksFor(one, LIMIT_REACHED))) board.ask(runId, { question: limit, recommended: 'yes' });
           return questionsForTheOwner();
         }
 

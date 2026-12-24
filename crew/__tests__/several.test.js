@@ -231,4 +231,22 @@ describe('time and token limits', () => {
     expect(await answer(crew, 'yes')).toEqual({ status: 'continue' });
     expect(merged()).toHaveLength(4);
   }, 120_000);
+
+  /** Every turn takes eleven minutes, so that the first one passes a limit of ten. */
+  const slow = () => new Date(Date.parse('2030-01-01T00:00:00.000Z') + at.turns().length * 11 * 60_000);
+
+  it('are granted by the recommendation CodeDeck accepts for the owner', async () => {
+    at = project({ mode: 'stepwise', limits: { minutes: 10 } });
+    const crew = await at.crew({ now: slow });
+    expect((await build(crew)).questions[0].question).toMatch(/^The limit of 10 minutes/);
+    expect((await answer(crew, 'Proceed with your recommendations.')).questions[0].question).toMatch(/^The limit of 20 minutes/);
+  }, 120_000);
+
+  it('are not granted by a yes to a member whose question reads like theirs', async () => {
+    at = project({ mode: 'ask', limits: { minutes: 10 } });
+    at.env.STANDIN_QUESTION = 'The limit of 10 minutes of work has been reached. Shall the test wait longer?';
+    const crew = await at.crew({ now: slow });
+    expect((await build(crew)).questions[0].question).toBe(at.env.STANDIN_QUESTION);
+    expect((await answer(crew, 'yes')).questions[0].question).toMatch(/^The limit of 10 minutes of work has been reached. Grant the same again/);
+  }, 120_000);
 });
