@@ -4757,6 +4757,26 @@ describe('pipelines API — runs across the repositories of a project', () => {
     expect(elsewhere.status).toBe(404);
   });
 
+  it('checks and starts a run in an existing worktree of another repository of the project', async () => {
+    const ctx = await setupRepositories();
+    // No task holds it: the worktree is one Git lists for mobile-app, not for the project's own repository.
+    const intent = ctx.body({ worktreePath: MOBILE_TASK_WT.path, teamId: fixtureTeams.get(ctx.app) });
+    const check = await request(ctx.app).post(`${base}/runs/preflight`).send({ intent, decisions: [], additions: [] });
+    expect(check.status, JSON.stringify(check.body)).toBe(200);
+    expect(ctx.listWorktrees).toHaveBeenCalledWith({ projectPath: MOBILE, execFile: 'exec-file-stub' });
+
+    const started = await request(ctx.app).post(`${base}/runs`).send(ctx.body({ worktreePath: MOBILE_TASK_WT.path }));
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(started.body.worktree).toEqual({ path: MOBILE_TASK_WT.path, branch: MOBILE_TASK_WT.branch, baseCommit: HEAD_M, state: 'external', detail: null });
+    expect(ctx.listWorktrees).toHaveBeenLastCalledWith({ projectPath: MOBILE, execFile: 'exec-file-stub' });
+
+    // A worktree Git has lost the folder of is still not one a check can read.
+    const gone = await setupRepositories({ routerDeps: { listWorktrees: async ({ projectPath }) => (projectPath === MOBILE ? [MOBILE_HOME_WT, { ...MOBILE_TASK_WT, missing: true }] : [HOME_WT, OWN_TASK_WT]) } });
+    const refused = await request(gone.app).post(`${base}/runs/preflight`)
+      .send({ intent: gone.body({ worktreePath: MOBILE_TASK_WT.path, teamId: fixtureTeams.get(gone.app) }), decisions: [], additions: [] });
+    expect(refused.status).toBe(404);
+  });
+
   it('looks for the progress file of a new task in the repository the run starts in, and names that repository when it is missing', async () => {
     let ctx;
     const execFile = vi.fn((_command, args, _options, callback) => {
