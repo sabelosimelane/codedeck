@@ -29,7 +29,7 @@ const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 describe('1.1 shared field contracts', () => {
   it('pins the fixed limits, timings and defaults', () => {
     expect(DRIVER_LIMITS).toEqual({
-      promptCapMin: 1, promptCapMax: 50, discards: 3,
+      promptCapMin: 1, promptCapMax: 50, discards: 3, unansweredReadings: 6,
       objective: 2000, prompt: 2000, reason: 1000, message: 4000, agentName: 64, sessionId: 256,
       packetLines: 400, packetUnits: 48000, serializedUnits: 524288, outputBytes: 1048576, transcriptBytes: 1048576,
     });

@@ -1,11 +1,12 @@
 // Drives the terminals: watches each one, asks its agent at a settled stop and types the answer.
 // One backend process owns this. The store decides who wins a race; what is kept here is only
 // what may be lost in a restart: samples, the queue and which steps are under way.
-import { DRIVER_BREAKER, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
+import { DRIVER_BREAKER, DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { createDriverEvents } from './events.js';
 import { agentStillFits, DriverDecisionError } from './model.js';
 import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
+import { TerminalUnavailableError } from './targets.js';
 import { beforeDecision, confirmSent, inputUnconfirmed, resolveDecision, sessionEnded, showsTypedLine, stateUnverified } from './turn.js';
 
 const failedWith = message => ({ reason: 'driver_failed', message });
@@ -153,10 +154,13 @@ export function createDriverEngine(dependencies) {
     const at = clock.now();
     let observation;
     let failed = false;
+    // The runtime did not answer: nothing is known about the terminal, which is not the same as a wrong reading.
+    let unanswered = false;
     const fail = (operation, error) => { failed = true; if (!watch.revoked) events.fault(driver, operation, error); };
     try {
       observation = await panes.observe(driver.sessionId);
     } catch (error) {
+      unanswered = error instanceof TerminalUnavailableError;
       fail('observe', error);
     }
     let workflowOwned = false;
@@ -171,7 +175,7 @@ export function createDriverEngine(dependencies) {
     } catch (error) {
       fail('agent', error);
     }
-    return { at, observation, failed, agentFits, context: { driver: watch.driver, workflowOwned, closing: isClosing(driver.sessionId) } };
+    return { at, observation, failed, unanswered: unanswered && observation === undefined, agentFits, context: { driver: watch.driver, workflowOwned, closing: isClosing(driver.sessionId) } };
   }
 
   /** What ends or holds the driver at this reading, in the order of §9.2: a stop, `held`, or null. */
@@ -181,6 +185,17 @@ export function createDriverEngine(dependencies) {
     if (watch.driver.pending) return watch.failure !== null || failed ? inputUnconfirmed() : null;
     if (!agentFits) return agentChanged(watch.driver);
     return watch.failure ?? (failed ? stateUnverified() : null);
+  }
+
+  /**
+   * A scheduled reading the runtime did not answer, while nothing is asked or typed: the driver has
+   * lost nothing but that reading, so it is not a failure until it has happened this often in a row.
+   */
+  function missed(watch, seen) {
+    if (!seen.unanswered) { watch.unanswered = 0; return false; }
+    if (watch.phase === 'deciding') return false;
+    watch.unanswered += 1;
+    return watch.unanswered < DRIVER_LIMITS.unansweredReadings;
   }
 
   /** True when this reading was the end of what the driver was doing. */
@@ -209,12 +224,17 @@ export function createDriverEngine(dependencies) {
       if (seen.observation === undefined || compareStop(watch.stop, seen.observation, seen.context) !== 'same') watch.stale = true;
       return;
     }
+    // What the rest of this reading says still counts: a closing terminal, a workflow, a changed agent.
+    const skipped = missed(watch, seen);
+    if (skipped) seen = { ...seen, failed: false };
     const obstacle = obstacleAt(watch, seen);
     if (obstacle === 'held' && watch.phase === 'deciding') {
       Object.assign(watch, { stale: true, sampling: NO_SAMPLES });
       return;
     }
     if (ends(watch, seen)) return;
+    // Nothing was seen, so no pair of readings spans this one, and a queued stop is not known any more.
+    if (skipped) { rest(watch); return; }
 
     const { state: sampling, verdict, stop } = observeStop(watch.sampling, seen.observation, seen.context);
     watch.sampling = sampling;
@@ -408,7 +428,7 @@ export function createDriverEngine(dependencies) {
     if (state !== 'running') throw new Error('terminal driver engine: it is not running');
     if (watches.has(driver.id)) throw new Error('terminal driver engine: the driver is already watched');
     const created = {
-      driver, phase: 'waiting', stop: null, stale: false, failure: null, sampling: NO_SAMPLES, epoch: 0,
+      driver, phase: 'waiting', stop: null, stale: false, failure: null, sampling: NO_SAMPLES, epoch: 0, unanswered: 0,
       revoked: false, observing: false, writing: null, timer: null, pauseTimer: null, endPause: null,
     };
     watches.set(driver.id, created);

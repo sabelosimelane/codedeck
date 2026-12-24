@@ -18,6 +18,8 @@ afterEach(async () => { await bench.engine.close(); bench.db.close(); });
 const stored = id => { const { state, stopReason, message, discardCount } = bench.store.get(id); return { state, stopReason, message, discardCount }; };
 const stoppedWith = (stopReason, message) => expect.objectContaining({ state: 'stopped', stopReason, message });
 const reads = () => bench.terminals.hooks;
+/** What tmux does when it fails or is too late: nothing is known about the terminal. */
+const unanswered = async () => { throw Object.assign(new Error('Private terminal text'), { code: 'TMUX_FAILED' }); };
 /** Drives a terminal up to the open call for its first decision. */
 async function deciding(sessionId = 'demo-1', over) {
   const driver = bench.drive(sessionId, over);
@@ -356,13 +358,98 @@ describe('3.5 a decision agent that fails or changes', () => {
     expect(bench.metrics.snapshot()).toEqual({ driver_circuit_transitions_total: { open: 1, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 3, rejected: 1 } });
   });
 
-  it.each([['waits', 0], ['is being decided about', 5_000]])('stops when its terminal cannot be read while it %s', async (_name, ms) => {
+  it('stops when its terminal cannot be read while it is being decided about', async () => {
     const { id } = bench.drive('demo-1');
-    await bench.advance(ms);
-    reads().before = async () => { throw Object.assign(new Error('Private terminal text'), { code: 'TMUX_FAILED' }); };
+    await bench.advance(5_000);
+    reads().before = unanswered;
     await bench.advance(5_000);
     expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
     expect(bench.logged('driver.fault')).toEqual([{ driverId: id, sessionId: 'demo-1', operation: 'observe', fault: 'TerminalUnavailableError', time: expect.any(String) }]);
+  });
+});
+
+// A long wait is hundreds of readings, and the runtime misses one now and then.
+describe('3.5 a reading the runtime did not answer while the driver only waits', () => {
+  /** Fails the next `count` readings of this terminal. */
+  function unansweredTimes(count, sessionId = 'demo-1') {
+    let left = count;
+    const old = reads().before;
+    reads().before = async (operation, session) => {
+      if (operation === 'read' && session === sessionId && left > 0) { left -= 1; await unanswered(); }
+      await old(operation, session);
+    };
+  }
+
+  it('goes on waiting, and asks only after two new equal readings', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    unansweredTimes(1);
+    await bench.advance(5_000);
+    expect(stored(id)).toMatchObject({ state: 'driving', stopReason: null });
+    expect(bench.calls).toHaveLength(0);
+    expect(bench.logged('driver.fault')).toEqual([{ driverId: id, sessionId: 'demo-1', operation: 'observe', fault: 'TerminalUnavailableError', time: expect.any(String) }]);
+    // The reading before the missed one is not half of a pair any more.
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(0);
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(1);
+    expect(bench.inputs).toEqual([]);
+  });
+
+  it('stops at the sixth unanswered reading in a row', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    unansweredTimes(6);
+    await bench.advance(25_000);
+    expect(stored(id)).toMatchObject({ state: 'driving' });
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
+    expect(bench.logged('driver.fault')).toHaveLength(6);
+    expect(bench.calls).toHaveLength(0);
+  });
+
+  it('counts only readings in a row', async () => {
+    const { id } = bench.drive('demo-1');
+    bench.terminals.get('demo-1').working = true;
+    await settle();
+    for (let round = 0; round < 3; round += 1) {
+      unansweredTimes(5);
+      await bench.advance(30_000);
+    }
+    expect(stored(id)).toMatchObject({ state: 'driving' });
+    expect(bench.logged('driver.fault')).toHaveLength(15);
+  });
+
+  it('drops a queued stop without a call, and queues it again after two new readings', async () => {
+    const [, , third] = ['demo-1', 'demo-2', 'demo-3'].map(sessionId => bench.drive(sessionId));
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(2);
+    unansweredTimes(1, 'demo-3');
+    await bench.advance(5_000);
+    expect(stored(third.id)).toMatchObject({ state: 'driving' });
+    for (const call of bench.calls.slice(0, 2)) call.answer(askOwner());
+    await settle();
+    // Its slot is free, but the stop it was queued for is not known any more.
+    expect(bench.calls).toHaveLength(2);
+    await bench.advance(10_000);
+    expect(bench.calls).toHaveLength(3);
+  });
+
+  it('still stops when its agent was changed meanwhile', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    bench.agentStore.update(bench.agent.id, { name: 'Reviewer', launchCommand: 'command codex --model gpt-6-astra', resetCommand: '/clear', revision: 1 });
+    unansweredTimes(1);
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNAVAILABLE));
+  });
+
+  it('stops at once on a reading that is malformed, which is not an unanswered one', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    reads().before = async () => { throw new Error('terminal driver tmux reading: fields are missing'); };
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
   });
 });
 

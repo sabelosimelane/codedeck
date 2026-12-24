@@ -9,6 +9,8 @@ export const DRIVER_LIMITS = Object.freeze({
   promptCapMax: 50,
   // The driver stops on this many consecutive discarded decisions.
   discards: 3,
+  // A driver that only waits stops on this many consecutive readings the terminal runtime did not answer.
+  unansweredReadings: 6,
   // Text lengths in UTF-16 code units.
   objective: 2000,
   prompt: 2000,

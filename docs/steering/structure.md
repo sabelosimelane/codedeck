@@ -409,7 +409,9 @@ puts the parts together and `server/index.js` gives it the backend's own; the HT
 
 - `engine.js` watches each driven terminal, asks at a settled stop and types the answer; `stop-detector.js`,
   `turn.js` and `start-rules.js` are its pure rules, `pane.js` and `targets.js` its checked view of tmux,
-  `model.js` the saved agent behind a circuit breaker, `driver-store.js` the record.
+  `model.js` the saved agent behind a circuit breaker, `driver-store.js` the record. While a driver only waits,
+  a reading tmux did not answer in time is skipped and logged (`driver.fault`); six in a row
+  (`DRIVER_LIMITS.unansweredReadings`) end it with `driver_failed`.
 - `projection.js` publishes a driven agent's pause as work, for the desktop list and, separately, the phone's
   refresh. The status cache, workflows and the driver itself keep the raw reading, and so does
   `/api/debug/terminal-health`. When a driver ends, the cached status is read again at once
