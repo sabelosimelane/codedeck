@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "setup": ["npm ci --no-audit --no-fund"],
+  "checks": {
+    "piece": [
+      "npm run -s check:catches && npm run -s check:crew",
+      "p=; for i in 1 2 3 4; do (cd server && npx vitest run --maxWorkers=1 --changed origin/main --shard=$i/4) & p=\"$p $!\"; done; (cd client && npx vitest run --maxWorkers=1 --changed origin/main) & p=\"$p $!\"; f=0; for j in $p; do wait $j || f=1; done; exit $f"
+    ],
+    "final": [
+      "npm run -s check:catches && npm run -s check:crew && npm run -s build -w client",
+      "p=; for i in 1 2 3 4; do (cd server && npx vitest run --maxWorkers=1 --shard=$i/4) & p=\"$p $!\"; done; for i in 1 2; do (cd client && npx vitest run --maxWorkers=1 --shard=$i/2) & p=\"$p $!\"; done; f=0; for j in $p; do wait $j || f=1; done; exit $f"
+    ]
+  },
+  "sharedPaths": ["package.json", "package-lock.json", "CHANGELOG.md", "server/index.js", "docs/steering/product.md", "docs/steering/structure.md", "docs/steering/tech.md"]
+}
