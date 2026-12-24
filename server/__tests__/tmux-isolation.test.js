@@ -5,7 +5,7 @@
  * `finally` puts the starting environment back while the other test is still using tmux.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -23,6 +23,30 @@ describe('tmux isolation of the suite', () => {
   it.runIf(nested)('kills only its own server with the environment it starts with', () => {
     // No server runs in the private folder, so tmux may answer with an error; the outer test checks the effect.
     spawnSync('tmux', ['kill-server'], { stdio: 'pipe' });
+  });
+
+  // tmux itself takes the owner's server when it cannot resolve TMUX_TMPDIR, and says nothing.
+  describe.skipIf(!hasTmux)('with a tmux folder that tmux cannot use', () => {
+    const ask = folder => {
+      const env = { ...process.env, TMUX_TMPDIR: folder };
+      if (folder === undefined) delete env.TMUX_TMPDIR;
+      return spawnSync('tmux', ['display-message', '-p', '#{socket_path}'], { env, encoding: 'utf8' });
+    };
+
+    it.each([['is missing', () => '/tmp/cdt-missing/none'], ['is named by its volume', () => {
+      const { dev, ino } = statSync(process.env.TMUX_TMPDIR);
+      return `/.vol/${dev}/${ino}`;
+    }]])('reaches no other server when it %s', (_name, folder) => {
+      const { status, stdout, stderr } = ask(folder());
+      expect([status, stdout]).toEqual([1, '']);
+      expect(stderr).toContain(folder());
+    });
+
+    it('refuses to run without one', () => {
+      const { status, stdout, stderr } = ask(undefined);
+      expect([status, stdout]).toEqual([1, '']);
+      expect(stderr).toContain('TMUX_TMPDIR');
+    });
   });
 
   it.skipIf(nested || !hasTmux)('cannot reach the tmux server of the terminal it is run in', () => {

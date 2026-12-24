@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-25] - The tests can no longer close your terminals
+
+### Executive Summary
+* Every open terminal closed at once, twice, while an agent ran CodeDeck's own tests. When the tests' private tmux folder has a path that tmux cannot use, tmux takes your server instead, without an error, and some tests end by shutting their server down. The tests now name their own server on every call, so tmux uses that one or fails.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** an agent sent the tests' temporary folders through `/.vol/<device>/<inode>`. tmux cannot resolve such a `TMUX_TMPDIR` and falls back to `/tmp`, where the owner's server is.
+  * **Solution:** `server/vitest.tmux-isolation.js` puts a `tmux` program first on `PATH` that adds `-S <TMUX_TMPDIR>/tmux-<uid>/default`, and refuses to run without `TMUX_TMPDIR`.
+* **🧪 Tests:** `tmux-isolation.test.js` covers a folder that is missing, one named by its volume, and none at all.
+
 ## [2026-12-24] - The terminal driver stops for you less often
 
 ### Executive Summary
