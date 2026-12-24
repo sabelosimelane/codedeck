@@ -1,0 +1,109 @@
+/** The reporter (Spec §12): the note, what it may change, reopening, a missing report, a correction. */
+import { afterEach, describe, expect, it } from 'vitest';
+import { git } from '../test-support/repo.js';
+import { BRIEF, project, TWO_PHASES } from '../test-support/project.js';
+
+let at;
+afterEach(async () => at?.remove());
+const NOTE = '.codedeck/runs/0a1b2c3d/00-build.md';
+const WITH_NOTE = `${BRIEF}Write your note to ${NOTE}.\n`;
+const reporterTurns = () => at.turns().filter(turn => turn.member === 'reporter');
+const sessionOf = turn => turn.argv[turn.argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
+const brief = async (crew, text = WITH_NOTE) => {
+  crew.post({ type: 'brief', brief: text });
+  return crew.advance();
+};
+
+describe('the reporter', () => {
+  it('is a new session in the run worktree that gets the brief, the summaries, the checks and the notes, and writes the note', async () => {
+    at = project({ plan: TWO_PHASES });
+    const outcome = await brief(await at.crew());
+
+    expect(outcome).toEqual({ status: 'continue' });
+    const [turn, ...more] = reporterTurns();
+    expect(more).toEqual([]);
+    expect(turn.cwd).toBe(at.worktree);
+    expect(turn.argv).toContain('--session-id');
+    expect(turn.prompt).toContain(WITH_NOTE);
+    expect(turn.prompt).toMatch(/P1[^\n]*built P1/);
+    expect(turn.prompt).toMatch(/P2[^\n]*built P2/);
+    expect(turn.prompt).toMatch(/`true`[^\n]*passed/);
+    expect(turn.prompt).toMatch(/never (write|print)[^\n]*signal/i);
+    expect(at.read(NOTE)).toContain('# Built by the crew, round 1');
+    expect(at.rows('crew_runs')[0].status).toBe('reported');
+    expect(at.rows('members').map(member => member.id).sort()).toEqual(['m1', 'reporter']);
+  }, 120_000);
+
+  it('is told the scope the split chose, and why, to hold it against the brief', async () => {
+    at = project();
+    await brief(await at.crew());
+    const [turn] = reporterTurns();
+    expect(turn.prompt).toMatch(/scope[^\n]*`phase`[^\n]*one piece a task/);
+    expect(turn.prompt).toContain('T1: Add the form');
+    expect(turn.prompt).toMatch(/scope does not fit the brief[^\n]*add a piece|add a piece[\s\S]*scope/i);
+    expect(at.printed).toContainEqual(expect.stringMatching(/scope[^\n]*phase[^\n]*one piece a task/i));
+  }, 120_000);
+
+  it('may change the plan file and ignored files only: a report or a new piece over other changes is refused with the list', async () => {
+    at = project({ reporter: 'meddle' });
+    expect(await brief(await at.crew())).toEqual({ status: 'complete' });
+    const [report, piece] = at.refusals();
+    expect(report).toMatch(/meddled\.txt/);
+    expect(piece).toMatch(/meddled\.txt/);
+    expect(at.rows('pieces').filter(one => one.title === 'x')).toEqual([]);
+  }, 120_000);
+
+  it('cannot claim, finish, update or release, and may add to the plan file', async () => {
+    at = project({ reporter: 'overreach' });
+    const head = git(at.worktree, 'rev-parse', 'HEAD');
+    expect(await brief(await at.crew())).toEqual({ status: 'complete' });
+    expect(at.refusals()).toHaveLength(4);
+    for (const refused of at.refusals()) expect(refused).toMatch(/reporter/);
+    expect(at.read('docs/todo.md')).toContain('Session notes.');
+    expect(git(at.worktree, 'rev-parse', 'HEAD')).toBe(head);
+  }, 120_000);
+
+  it('reopens the work by adding a piece, which members build before a new reporter looks again', async () => {
+    at = project({ reporter: 'reopen' });
+    expect(await brief(await at.crew())).toEqual({ status: 'complete' });
+    expect(at.read('src/missing0/P3.txt')).toBe('P3\n');
+    const [first, second] = reporterTurns();
+    expect(sessionOf(second)).not.toBe(sessionOf(first));
+    expect(second.argv).toContain('--session-id');
+    expect(at.rows('crew_runs')[0].reopened).toBe(1);
+  }, 120_000);
+
+  it('can reopen twice in a round; after that the owner is asked', async () => {
+    at = project({ reporter: 'reopen-always' });
+    const outcome = await brief(await at.crew());
+    expect(outcome.status).toBe('needs_input');
+    expect(outcome.questions).toEqual([expect.objectContaining({ question: expect.stringMatching(/twice[\s\S]*Missing part/) })]);
+    expect(at.rows('pieces').filter(piece => piece.title === 'Missing part')).toHaveLength(2);
+    expect(at.rows('crew_runs')[0]).toMatchObject({ reopened: 2, status: 'asking' });
+  }, 120_000);
+
+  it('gets one more turn when it ends without a report, and then the round has failed', async () => {
+    at = project({ reporter: 'silent' });
+    const crew = await at.crew();
+    await expect(brief(crew)).rejects.toThrow(/reporter[^\n]*without a report/i);
+    const [first, second, ...more] = reporterTurns();
+    expect(more).toEqual([]);
+    expect(second.argv.slice(-2)).toEqual(['--resume', sessionOf(first)]);
+    expect(second.prompt).toMatch(/without a report/);
+    expect(at.rows('crew_runs')[0].status).toBe('failed');
+  }, 120_000);
+
+  it('takes a correction in the same session, and reports again', async () => {
+    at = project();
+    const crew = await at.crew();
+    expect(await brief(crew)).toEqual({ status: 'complete' });
+    crew.post({ type: 'correction', text: 'Finish the required note, then submit again using the iteration identifier 1a2b3c4d-2.' });
+    expect(await crew.advance()).toEqual({ status: 'complete' });
+    const [first, second, ...more] = reporterTurns();
+    expect(more).toEqual([]);
+    expect(second.argv.slice(-2)).toEqual(['--resume', sessionOf(first)]);
+    expect(second.prompt).toContain('Finish the required note');
+    expect(at.turns().filter(turn => turn.member === 'm1')).toHaveLength(1);
+    expect(at.rows('crew_runs')[0]).toMatchObject({ status: 'reported', round: 1 });
+  }, 120_000);
+});

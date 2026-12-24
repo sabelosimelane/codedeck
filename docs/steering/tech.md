@@ -24,6 +24,8 @@
 - **vitest** (4.1.x): test runner for server-side unit tests. Config at `server/vitest.config.js`.
 - **supertest** (7.2.x): HTTP assertion library for API integration tests.
 
+`crew/` is a third workspace, a terminal program with its own SQLite database (`~/.codedeck-crew/crew.db`) on better-sqlite3 and Node's own modules; it shares no code with `server/`, `client/` or `shared/`. Docker is needed only for a project whose `crew.json` has `services`.
+
 ## Remote hosts
 
 The server uses the system OpenSSH client for remote access. SSH key authentication must work in batch mode. The connection test checks SSH and remote tmux separately.
@@ -77,6 +79,8 @@ Open `http://localhost:43000` in the browser.
 - Test all server tests: `cd server && npx vitest --maxWorkers=1`
 - Test single server file: `cd server && npx vitest __tests__/ws-handler.test.js --maxWorkers=1`
 - Check for empty catches: `npm run check:catches`
+- Test crew: `cd crew && npx vitest run --maxWorkers=1`; with Docker: `cd crew && npm run test:docker`
+- Check the crew boundary: `npm run check:crew`
 - Lint/format: no linter or formatter is set up; `npm run check:catches` is the only static check
 - Database migration: no migration tool; schema is created on startup in `server/db.js`
 
@@ -84,7 +88,7 @@ Open `http://localhost:43000` in the browser.
 - **SQLite**: embedded, file-based at `~/.codedeck.db`. WAL mode enabled, foreign keys on. No migration tool — schema created via `CREATE TABLE IF NOT EXISTS` in `server/db.js`.
 - **Vite dev server**: runs on `:43000`, proxies `/api/*` and `/ws/*` to Express on `:43001`.
 - **No Docker**: runs directly on the local machine. No containerization needed.
-- **CI**: GitHub Actions (`.github/workflows/ci.yml`) runs `npm run check:catches` on pull requests and on pushes to `main`. It does not run the tests or build the client yet. No deployment: the app runs locally.
+- **CI**: GitHub Actions (`.github/workflows/ci.yml`) runs `npm run check:catches` and `npm run check:crew` on pull requests and on pushes to `main`. It does not run the tests or build the client yet. No deployment: the app runs locally.
 
 ## Environment & Configuration
 - No environment variables are required for the default local setup.
@@ -98,5 +102,5 @@ Open `http://localhost:43000` in the browser.
 
 ## Source Control
 - Git repository hosted on GitHub: `github.com/sabelosimelane/codedeck`
-- Workspace monorepo: root `package.json` with `"workspaces": ["server", "client"]`
+- Workspace monorepo: root `package.json` with `"workspaces": ["server", "client", "crew"]`
 - Dependencies hoisted to root `node_modules/` — server and client share the tree

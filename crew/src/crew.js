@@ -1,0 +1,838 @@
+/**
+ * A crew in one run worktree (Spec §9 to §12). It is given briefs, corrections and answers with
+ * `post`, and `advance` works until there is something to tell the host: complete, continue or
+ * questions. One `advance` runs at a time; what is posted meanwhile is taken between turns.
+ */
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { adapterOf } from './adapters/index.js';
+import { createBoard, memberFolder } from './board/board.js';
+import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
+import { openDatabase } from './board/db.js';
+import { readRows } from './board/rows.js';
+import { readUnits } from './board/units.js';
+import { loadProjectConfig } from './config.js';
+import { gitOutput } from './git.js';
+import { absolute, demand, isObject, text } from './guard.js';
+import { createMerge, identityOf, refName } from './merge.js';
+import { loadProfile } from './profiles.js';
+import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
+import { createReporting } from './reporter.js';
+import { boardLines as ownerBoard, removeOwnerFile, spentOf, writeOwnerFile } from './report.js';
+import { createCrewServer, socketPathFor } from './service/server.js';
+import { createServices } from './services/stack.js';
+import { commitSnapshot } from './snapshot.js';
+import { claimableOf, newMemberWanted, slotsOf, turnsToGive } from './staffing.js';
+import { runTurn } from './turns.js';
+import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
+
+const CLIENT = fileURLToPath(new URL('../bin/crew.cjs', import.meta.url));
+const REPORTER = 'reporter';
+const MOST_REPAIRS = 3;
+const MOST_FAILED_TURNS = 2;
+const MOST_STALLED = 2;
+const USAGE_REST_MS = 30 * 60_000;
+const REPORTER_TURNS = 2;
+const MOST_QUESTIONS = 5;
+const FINAL_CHECK = 'The final check still fails';
+const LIMIT_REACHED = 'The limit of';
+const ALL_FAILED = 'All members have failed';
+const YES = /\byes\b/i;
+const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
+
+function installed(command, searched) {
+  return searched.split(path.delimiter).filter(Boolean).some(folder => {
+    const file = path.join(folder, command);
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch (error) {
+      if (['ENOENT', 'ENOTDIR', 'EACCES'].includes(error.code)) return false;
+      throw error;
+    }
+  });
+}
+
+/** Spec §9.1, step 1: everything that makes a crew refuse, before anything is made. */
+async function checkWorktree(folder) {
+  const root = await linkedRoot(folder);
+  const paths = (await gitOutput(root, ['rev-parse', '--path-format=absolute', '--git-path', 'MERGE_HEAD', '--git-path', 'rebase-merge', '--git-path', 'rebase-apply'])).trim().split('\n');
+  if (paths.some(entry => existsSync(entry))) throw new Error(`a merge or a rebase is in progress in ${root}: finish or abort it first`);
+  if (/^160000 /m.test(await gitOutput(root, ['ls-files', '-s']))) throw new Error(`${root} has submodules, which a crew cannot work with`);
+  return root;
+}
+
+const finished = ({ units, pieces }) => units.every(unit => unit.done === 1) && pieces.every(piece => ['merged', 'dropped'].includes(piece.status));
+const uncoveredOf = ({ units, pieces }) => (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged') ? []
+  : units.filter(unit => unit.done === 0 && !pieces.some(piece => piece.status !== 'dropped' && piece.covers.includes(unit.id))));
+const boardLines = pieces => pieces.map(piece => `- ${piece.id} ${piece.status}: ${piece.title}`).join('\n');
+const behind = (worktree, integration) => gitOutput(worktree, ['merge-base', '--is-ancestor', integration, 'HEAD']).then(() => false, error => {
+  if (error.code !== 1) throw error;
+  return true;
+});
+/** The questions that are put now: a reached limit alone, so that its yes is about nothing else. */
+const putOf = questions => {
+  const limit = questions.find(question => question.question.startsWith(LIMIT_REACHED));
+  return limit ? [limit] : questions.slice(0, MOST_QUESTIONS);
+};
+const shownQuestion = ({ question, recommended, options }) => ({ question, recommended, ...(options.length > 0 && { options }) });
+
+export async function openCrew({
+  worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
+  now = () => new Date(), usageRestMs = USAGE_REST_MS,
+}) {
+  absolute(worktree, 'openCrew: worktree');
+  absolute(home, 'openCrew: home');
+  demand(typeof print === 'function', 'openCrew: print must be a function');
+  demand(typeof onCounts === 'function', 'openCrew: onCounts must be a function');
+  demand(isObject(env), 'openCrew: env must be an object');
+  demand(typeof now === 'function', 'openCrew: now must be a function');
+  demand(Number.isInteger(usageRestMs) && usageRestMs >= 1, 'openCrew: usageRestMs must be a whole number of at least 1');
+
+  const root = await checkWorktree(worktree);
+  /** Both files, read and checked: at the start, and again at the start of every round (§5). */
+  async function readSettings() {
+    const read = { profile: loadProfile(home, profileName), config: loadProjectConfig(root) };
+    for (const provider of new Set(read.profile.members.map(member => member.provider))) {
+      const { command } = adapterOf(provider);
+      if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);
+    }
+    await services.preflight(root, { active: read.profile.limits.active, config: read.config });
+    return read;
+  }
+  // The settings of the round under way; once it has started they are the copy the run keeps.
+  let profile;
+  let config;
+  let slots;
+  const useSettings = settings => {
+    ({ profile, config } = settings);
+    slots = slotsOf(profile);
+  };
+  useSettings(await readSettings());
+
+  const db = openDatabase(path.join(home, 'crew.db'));
+  const board = createBoard({ db, home, now });
+  // Members that met a usage limit, and when they may be asked again.
+  const resting = new Map();
+  // Why a member failed, for the question when none is left.
+  let lastFailure = '';
+  // Turns of members without a piece that changed nothing, since anything last changed.
+  let stalled = 0;
+  let changed = false;
+  let wake = null;
+  const notify = () => {
+    changed = true;
+    wake?.();
+  };
+  const inbox = [];
+  const tokens = new Map();
+  let runId = null;
+  let merge = null;
+  let reporting = null;
+  let server = null;
+  let processes = null;
+  let currentSignal;
+  // The run was left by another program, which may have been killed.
+  let needsRecovery = false;
+  // Members whose services this program brought up and has not taken down.
+  const up = new Set();
+  // Retired members whose worktree Git would not remove.
+  const stays = new Set();
+  let lastBrief = null;
+  // A brief that could not be taken in yet; an answer tries it again.
+  let refused = null;
+  let later = [];
+  // Rounds whose scope has been said.
+  const scopeSaid = new Set();
+
+  const state = () => board.read(runId);
+  const useStored = () => {
+    const { run } = state();
+    useSettings({ profile: run.profile, config: run.project_config });
+  };
+  const socketPath = () => socketPathFor(home, runId);
+  const crewPath = () => path.join(home, 'runs', runId, 'bin', 'crew');
+  const briefFile = round => path.join(home, 'runs', runId, 'briefs', `${round}.md`);
+
+  function count() {
+    if (!runId) return;
+    const { pieces, members } = state();
+    const counted = pieces.filter(piece => piece.kind !== 'split' && piece.status !== 'dropped');
+    onCounts({
+      members: members.filter(member => member.id !== REPORTER && !['retired', 'failed'].includes(member.status)).length,
+      piecesDone: counted.filter(piece => piece.status === 'merged').length,
+      piecesTotal: counted.length,
+    });
+  }
+
+  /** The socket the members and the reporter speak to, and the member command they speak with. */
+  async function serve() {
+    if (server) return;
+    mkdirSync(path.dirname(crewPath()), { recursive: true, mode: 0o700 });
+    copyFileSync(CLIENT, crewPath());
+    chmodSync(crewPath(), 0o700);
+    merge = createMerge({ board, runId, services, onEvent: print, processes, signal: () => currentSignal });
+    reporting = createReporting({ board, runId });
+    let ownerToken = null;
+    server = createCrewServer({
+      board: { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd },
+      runId, socketPath: socketPath(), onRequest: notify,
+      owner: { token: () => ownerToken, board: () => ownerBoard(db, runId) },
+    });
+    await server.listen();
+    ownerToken = writeOwnerFile({ socketPath: socketPath(), worktree: root });
+  }
+
+  async function stopServing() {
+    if (!server) return;
+    removeOwnerFile(socketPath());
+    const closing = server;
+    server = null;
+    await closing.close();
+  }
+
+  /** A member's services, started and initialised again if they were taken down. */
+  async function bringUp(member) {
+    if (up.has(member.id)) return;
+    await services.up(member.worktree, { identity: identityOf(runId, member.id), config, signal: currentSignal, processes });
+    up.add(member.id);
+  }
+
+  async function takeDown() {
+    for (const member of state().members.filter(one => one.id !== REPORTER)) {
+      const identity = identityOf(runId, member.id);
+      if (services.has(identity)) await services.down(member.worktree, { identity });
+      up.delete(member.id);
+    }
+  }
+
+  /** A run this worktree already has: this program goes on with it, with tokens of its own. */
+  async function adopt() {
+    for (const run of readRows(db, 'crew_runs', { run_worktree: root })) {
+      if (run.status === 'finished') continue;
+      if (await runningIn(home)(run.id)) throw new Error(`a crew is already running in ${root}: use that terminal, or close it first`);
+      // What a killed program left running is ended before anything else (§10.5).
+      await processLogOf(home, run.id).endLeftovers();
+      // It never got to work: it is cleared away, and the next brief starts afresh.
+      if (run.status === 'preparing') {
+        await clean(run.id);
+        continue;
+      }
+      runId = run.id;
+      processes = processLogOf(home, runId);
+      useStored();
+      needsRecovery = true;
+      board.endUnfinishedTurns(runId);
+      await takeDown();
+      for (const member of state().members) {
+        tokens.set(member.id, board.renewToken(runId, member.id));
+        // Its worktree was being made when the program was killed.
+        if (member.status === 'preparing') {
+          if (existsSync(member.worktree)) await dismiss(member);
+          board.endMember(runId, member.id, 'failed');
+        }
+      }
+    }
+  }
+
+  /** A member on the board, with the token it speaks with; its worktree is made by `prepareMember`. */
+  function addBuilder(id, config) {
+    const memberId = `m${board.read(id).members.filter(member => member.id !== REPORTER).length + 1}`;
+    const added = board.addMember(id, { config, worktree: memberFolder(home, id, memberId) });
+    demand(added.id === memberId, 'members are numbered in the order they are added');
+    tokens.set(memberId, added.token);
+    return memberId;
+  }
+
+  async function prepareMember(id, memberId, commit) {
+    const { config: member } = board.read(id).members.find(one => one.id === memberId);
+    const { note } = adapterOf(member.provider);
+    print(`Preparing ${memberId} (${member.provider}, ${member.model})${note ? `: ${note} sub-agents` : ''}`);
+    await createMemberWorktree({
+      runWorktree: root, commit, home, runId: id, memberId, config, services, active: profile.limits.active, signal: currentSignal, processes,
+    });
+    up.add(memberId);
+  }
+
+  async function prepare(brief) {
+    useSettings(await readSettings());
+    const gitDir = (await gitOutput(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
+    const plan = readUnits({ brief, worktree: root });
+    const start = await commitSnapshot(root, 'crew: the run worktree at the start');
+    const id = board.createRun({ runWorktree: root, gitDir, profile, projectConfig: config, tree: start.tree, commit: start.commit });
+    try {
+      await gitOutput(root, ['update-ref', refName(id, 'integration'), start.commit, '']);
+      board.startRound(id, { brief, found: plan });
+      processes = processLogOf(home, id);
+      await prepareMember(id, addBuilder(id, slots[0]), start.commit);
+      runId = id;
+      later = plan.later;
+      await serve();
+    } catch (error) {
+      // A run that never got to work is cleared away, so that nothing of it is left.
+      runId = null;
+      await clean(id).catch(failure => {
+        print(`What was prepared could not be cleared away: ${failure.message}. Run \`codedeck-crew clean\`.`);
+        board.setRun(id, { status: 'finished' });
+      });
+      throw error;
+    }
+  }
+
+  const ready = member => isReady(member.worktree);
+  /** The builders a round can go on with: those with a worktree first, then those whose worktree is made again. */
+  const keptMembers = () => {
+    // One whose unfinished worktree could not be removed cannot be made again.
+    const kept = state().members.filter(one => one.id !== REPORTER && one.status !== 'retired' && (ready(one) || !existsSync(one.worktree)));
+    return [...kept.filter(ready), ...kept.filter(one => !ready(one))];
+  };
+  /** Failed members try again; one without a worktree is prepared from the start, `setup` included. */
+  function bringBack(members) {
+    board.revive(runId, members.map(one => one.id));
+    for (const { id } of members.filter(one => !ready(one))) {
+      if (state().members.find(one => one.id === id).status === 'idle') board.setStatus(runId, id, 'preparing');
+    }
+  }
+  /** How many of them a round has room for: the first ones, whatever their numbers are. */
+  const roomFor = given => (given.staffing === 'self' ? given.limits.active : Math.min(given.limits.active, slotsOf(given).length));
+
+  async function takeBrief(brief) {
+    lastBrief = brief;
+    if (!runId) return prepare(brief);
+    refused = brief;
+    await serve();
+    const { run } = state();
+    if (run.status === 'reported') {
+      // Invalid settings refuse the round, and the last one stays reported.
+      const next = await readSettings();
+      // What a review step or the owner changed since is in the new round's start (§10.2).
+      await merge.takeInOutsideChanges();
+      const plan = readUnits({ brief, worktree: root });
+      const kept = keptMembers();
+      // Before the round is recorded: one that cannot be put at its start refuses the round, and an answer tries it whole.
+      for (const member of kept.filter(ready)) await merge.reset(member);
+      board.newRound(runId, { brief, found: plan, profile: next.profile, projectConfig: next.config });
+      refused = null;
+      useStored();
+      later = plan.later;
+      // Those a lowered limit or count leaves no room for sit the round out.
+      const room = roomFor(profile);
+      for (const member of kept.slice(room).filter(one => one.status !== 'failed')) board.endMember(runId, member.id, 'failed');
+      bringBack(kept.slice(0, room));
+      resting.clear();
+      stalled = 0;
+      print(`Round ${state().run.round} starts.`);
+    } else {
+      const plan = readUnits({ brief, worktree: root });
+      board.rebrief(runId, { brief, found: plan });
+      refused = null;
+      later = plan.later;
+    }
+    return undefined;
+  }
+
+  async function takeAnswer(answer) {
+    if (!runId) {
+      demand(lastBrief !== null, 'there is no round to answer: send the prompt again');
+      return takeBrief(lastBrief);
+    }
+    await serve();
+    // The answer to a refused round: it is tried again.
+    if (refused !== null) return takeBrief(refused);
+    const { run, questions } = state();
+    const put = putOf(questions);
+    stalled = 0;
+    if (put.some(question => question.question.startsWith(ALL_FAILED))) {
+      // Those a lowered limit or count leaves no room for go on sitting the round out.
+      bringBack(keptMembers().slice(0, roomFor(profile)));
+    }
+    if (put.length === 0) {
+      // The answer to a failure: the round goes on.
+      if (run.status !== 'reported') board.setRun(runId, { status: 'working' });
+      return undefined;
+    }
+    let note = `The owner answered "${put.map(question => question.question).join('" and "').slice(0, 500)}": ${answer}`;
+    if (note.length > 2000) {
+      const file = path.join(home, 'runs', runId, `answer-${put[0].id}.md`);
+      writeFileSync(file, answer, { mode: 0o600 });
+      note = `${note.slice(0, 1800)} (cut; the whole answer is in ${file})`;
+    }
+    board.answer(runId, { ids: put.map(question => question.id), text: answer, note });
+    board.setRun(runId, { status: put.some(question => question.asked_by === REPORTER) && finished(state()) ? 'reporting' : 'working' });
+    return undefined;
+  }
+
+  async function takeCorrection(correction) {
+    demand(runId !== null, 'there is no round to correct: send the prompt again');
+    await serve();
+    const { run } = state();
+    board.message(runId, { from: 'owner', to: REPORTER, body: correction });
+    if (run.status === 'reported') board.setRun(runId, { status: 'reporting' });
+    else if (run.status === 'failed') board.setRun(runId, { status: 'working' });
+  }
+
+  async function takeInputs() {
+    while (inbox.length > 0) {
+      const input = inbox.shift();
+      if (input.type === 'brief') await takeBrief(input.brief);
+      else if (input.type === 'answer') await takeAnswer(input.text);
+      else await takeCorrection(input.text);
+    }
+  }
+
+  const memberEnv = (memberId, variables) => ({
+    ...env, ...variables, CREW_SOCKET: socketPath(), CREW_TOKEN: tokens.get(memberId), PATH: `${path.dirname(crewPath())}${path.delimiter}${env.PATH}`,
+  });
+
+  /** One turn of a member or of the reporter, recorded. */
+  async function turn({ member, prompt, cwd, variables, signal }) {
+    const number = board.startTurn(runId, member.id);
+    print(`${member.id}: turn ${number}`);
+    const conversationId = member.conversation_id;
+    let result = { conversationId, outcome: 'failed', exitCode: null, tokens: null, costUsd: null };
+    try {
+      result = await runTurn({
+        adapter: adapterOf(member.config.provider), model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
+        env: memberEnv(member.id, variables),
+        logFile: path.join(home, 'runs', runId, 'members', member.id, `${state().run.round}-turn-${number}.log`),
+        timeoutMs: profile.limits.turnMinutes * 60_000, signal, processes,
+      });
+    } finally {
+      board.endTurn(runId, member.id, number, result);
+    }
+    return result;
+  }
+
+  async function memberTurn(memberId, signal) {
+    const current = state();
+    const member = current.members.find(one => one.id === memberId);
+    const held = current.pieces.find(piece => piece.claimed_by === member.id) ?? null;
+    const claimable = claimableOf(current.pieces, current.run.project_config.sharedPaths).map(piece => piece.id);
+    const uncovered = uncoveredOf(current);
+
+    await bringUp(member);
+    // Ports can change between turns, so the environment is read again for each (§9.5).
+    const variables = await services.env(member.worktree, { identity: identityOf(runId, member.id), config });
+    const messages = board.deliver(runId, member.id);
+    const { run, units } = current;
+    const prompt = member.conversation_id === null
+      ? firstPrompt({
+        memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
+        units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held,
+        selfStaffed: profile.staffing === 'self' ? { members: profile.members, active: profile.limits.active, total: profile.limits.total } : null,
+      })
+      : nextPrompt({ held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+
+    const marks = async () => {
+      const now_ = state();
+      return JSON.stringify([now_.run.integration_commit, now_.questions.length, now_.pieces.map(piece => [piece.id, piece.status, piece.claimed_by, piece.paths]),
+        now_.members.map(one => [one.id, one.status === 'retired']),
+        (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
+    };
+    const before = await marks();
+    let result;
+    try {
+      result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
+    } finally {
+      const head = (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim();
+      await gitOutput(member.worktree, ['update-ref', refName(runId, `members/${member.id}`), head]);
+    }
+    // Said once, after the turn that split the work (§9.3).
+    const chosen = current.run.scope === null && !scopeSaid.has(run.round) ? board.scopeOf(runId) : null;
+    if (chosen) {
+      scopeSaid.add(run.round);
+      print(`Scope of the round: ${chosen.scope} (${chosen.reason})`);
+    }
+    if (result.outcome === 'stopped') return;
+    // It may have retired itself, or another may have done so: then nothing more is decided for it.
+    const retired = state().members.find(one => one.id === member.id).status === 'retired';
+    if (result.outcome === 'usage_limit' && !retired) {
+      // It waits; the others go on (§11.4).
+      const until = result.retryAt ? Date.parse(result.retryAt) : Date.now() + usageRestMs;
+      resting.set(member.id, { until, provider: member.config.provider });
+      board.setStatus(runId, member.id, 'waiting');
+      print(`${member.id} reached the usage limit of ${member.config.provider}; it waits until ${new Date(until).toISOString()}`);
+      return;
+    }
+    const after = state();
+    if (!retired && after.members.find(one => one.id === member.id).failed_turns >= MOST_FAILED_TURNS) {
+      lastFailure = `${member.id}: ${MOST_FAILED_TURNS} turns in a row failed (${result.outcome}); their logs are in ${path.join(home, 'runs', runId, 'members', member.id)}`;
+      board.endMember(runId, member.id, 'failed');
+      print(lastFailure);
+    }
+    const holds = after.pieces.some(piece => piece.claimed_by === member.id);
+    if (await marks() !== before) stalled = 0;
+    else if (result.outcome === 'ok' && !held && !holds) stalled += 1;
+  }
+
+  async function finalCheck(member) {
+    print('Every piece is merged; the final check runs.');
+    await bringUp(member);
+    const checked = await merge.finalCheck({ runId, memberId: member.id });
+    // An interrupted check has not failed.
+    if (currentSignal?.aborted) return;
+    if (checked.passed) {
+      // A new session each time the final check passes (§12).
+      if (!state().members.some(one => one.id === REPORTER)) {
+        const config_ = profile.members.find(one => one.name === profile.reporter);
+        tokens.set(REPORTER, board.addReporter(runId, { config: config_, worktree: root }).token);
+      }
+      board.setConversation(runId, REPORTER, null);
+      board.setRun(runId, { status: 'reporting' });
+      return;
+    }
+    const failure = `\`${checked.command}\` ended with ${checked.ended}:\n${checked.output}`;
+    const repairs = state().pieces.filter(piece => piece.kind === 'repair').length;
+    const granted = board.answeredQuestions(runId).filter(question => question.question.startsWith(FINAL_CHECK)).length;
+    if (repairs >= MOST_REPAIRS * (granted + 1)) {
+      board.ask(runId, {
+        question: `${FINAL_CHECK} after ${MOST_REPAIRS} repairs: ${failure}`,
+        recommended: 'Look at the check in the run worktree and fix its cause.',
+      });
+      return;
+    }
+    board.addRepair(runId, `The final check failed. Find the cause and fix it.\n${failure}`.slice(0, 4000));
+    print('The final check failed; a repair piece was added.');
+  }
+
+  /** The reporter's turns. Returns what it reported, or null when it added a piece. */
+  async function report(signal) {
+    const { run } = state();
+    const checks = [
+      ...run.project_config.checks.piece.map(command => `\`${command}\` passed on every piece that was merged`),
+      ...run.project_config.checks.final.map(command => `\`${command}\` passed on the merged work`),
+    ];
+    await reporting.begin();
+    try {
+      for (let attempt = 1; attempt <= REPORTER_TURNS; attempt += 1) {
+        const member = state().members.find(one => one.id === REPORTER);
+        const messages = board.deliver(runId, REPORTER);
+        const prompt = member.conversation_id === null
+          ? reporterPrompt({
+            brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
+          })
+          : reporterAgainPrompt({ messages, missing: attempt > 1 });
+        const ran = await turn({ member, prompt, cwd: root, variables: {}, signal });
+        if (signal?.aborted) return null;
+        if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
+        if (reporting.result) return reporting.result;
+        if (reporting.added) return null;
+        // A question of the service's own, after a refusal, needs no report to be put.
+        if (state().questions.length > 0) return { status: 'needs_input' };
+      }
+      throw new Error(`the reporter ended without a report twice; its logs are in ${path.join(home, 'runs', runId, 'members', REPORTER)}`);
+    } finally {
+      reporting.end();
+    }
+  }
+
+  function questionsForTheOwner() {
+    board.setRun(runId, { status: 'asking' });
+    return { status: 'needs_input', questions: putOf(state().questions).map(shownQuestion) };
+  }
+
+  async function reported(status) {
+    await merge.applyIntegration();
+    board.setRun(runId, { status: 'reported' });
+    // The round is reported whether or not Docker lets go: what it holds is said, and `clean` tries again.
+    await takeDown().catch(error => print(`The services could not be taken down: ${error.message}`));
+    print(status === 'complete' ? `Complete. The work is in ${root}, uncommitted.` : `Work remains. The work so far is in ${root}, uncommitted.`);
+    return { status };
+  }
+
+  /** The question for a limit the round has reached and the owner has not granted again, or null (§10.5). */
+  function limitReached() {
+    const { minutes, tokens: most } = profile.limits;
+    const spent = spentOf(db, runId, state().run.round, now());
+    const answered = board.answeredQuestions(runId);
+    const bounds = [['minutes of work', minutes, spent.workingMs / 60_000], ...(most === null ? [] : [['tokens', most, spent.tokens]])];
+    for (const [unit, amount, used] of bounds) {
+      const granted = answered.filter(one => one.question.startsWith(LIMIT_REACHED) && one.question.includes(` ${unit} `) && YES.test(one.answer)).length;
+      const limit = amount * (granted + 1);
+      if (used >= limit) return `${LIMIT_REACHED} ${limit} ${unit} has been reached. Grant the same again? Answer yes to go on.`;
+    }
+    return null;
+  }
+
+  /** Until something changes, `until` is reached or the crew is interrupted. */
+  async function change(signal, until) {
+    if (changed || signal?.aborted) return;
+    let timer = null;
+    let done;
+    await new Promise(resolve => {
+      done = resolve;
+      wake = resolve;
+      signal?.addEventListener('abort', done, { once: true });
+      if (until !== undefined) timer = setTimeout(resolve, Math.min(Math.max(until - Date.now(), 0) + 1, 2 ** 31 - 1));
+    });
+    signal?.removeEventListener('abort', done);
+    clearTimeout(timer);
+    wake = null;
+  }
+
+  async function join(memberId) {
+    // One recruited by another has a token nobody was given.
+    if (!tokens.has(memberId)) tokens.set(memberId, board.renewToken(runId, memberId));
+    try {
+      await prepareMember(runId, memberId, state().run.integration_commit);
+    } catch (error) {
+      // A worktree that was not made ready is not kept: nobody is to work where `setup` did not finish.
+      const member = state().members.find(one => one.id === memberId);
+      if (existsSync(member.worktree)) await dismiss(member);
+      // One retired meanwhile stays retired, whatever became of its worktree (§13).
+      if (currentSignal?.aborted || state().members.find(one => one.id === memberId).status === 'retired') return;
+      lastFailure = `${memberId} could not be prepared: ${error.message}`;
+      board.endMember(runId, memberId, 'failed');
+      print(lastFailure);
+      return;
+    }
+    // It may have been retired while it was being prepared.
+    if (state().members.find(one => one.id === memberId).status === 'preparing') board.setStatus(runId, memberId, 'idle');
+  }
+
+  /** A retired member's services, worktree and member ref go; what was not merged is kept (§13). */
+  async function dismiss(member) {
+    const identity = identityOf(runId, member.id);
+    if (services.has(identity)) await services.down(member.worktree, { identity });
+    up.delete(member.id);
+    const { run } = state();
+    try {
+      const kept = await removeMemberWorktree({
+        gitDir: run.git_dir, runId, member, name: board.keptAs(runId, member.id), integration: run.integration_commit,
+      });
+      if (kept) print(`Work of ${member.id} that was not merged is kept at ${kept}`);
+      await gitOutput(run.git_dir, ['update-ref', '-d', refName(runId, `members/${member.id}`)]);
+    } catch (error) {
+      stays.add(member.id);
+      print(`${member.worktree} stays: ${error.message}`);
+    }
+  }
+
+  /** The members' turns run side by side; this decides, after every change, what is next (§9.5). */
+  async function work(signal) {
+    const running = new Map();
+    const halt = new AbortController();
+    const stop = () => halt.abort();
+    signal?.addEventListener('abort', stop, { once: true });
+    let broken = null;
+    const start = (id, job) => running.set(id, job.catch(error => { broken ??= error; }).finally(() => {
+      running.delete(id);
+      notify();
+    }));
+    try {
+      for (;;) {
+        if (signal?.aborted) throw new Error('interrupted: the members were ended and their work is kept');
+        if (broken) throw broken;
+        changed = false;
+        // What a killed program left is put right before anything new is taken in.
+        if (runId && needsRecovery) {
+          await serve();
+          await merge.recover();
+          needsRecovery = false;
+        }
+        await takeInputs();
+        demand(runId !== null, 'there is no round to go on with: send a brief');
+        await serve();
+        count();
+        let current = state();
+        if (current.run.status === 'reported') throw new Error('the last round is reported: send a brief to start the next');
+        const builders = () => state().members.filter(one => one.id !== REPORTER);
+        for (const member of builders()) {
+          if (member.status === 'retired' && !running.has(member.id) && !stays.has(member.id) && existsSync(member.worktree)) await dismiss(member);
+        }
+        // Members added here or recruited by another are prepared beside the turns of the rest.
+        for (const member of builders()) {
+          if (member.status === 'preparing' && !running.has(member.id)) start(member.id, join(member.id));
+        }
+
+        if (finished(current)) {
+          // The final check takes a member's worktree: it waits for every turn to end.
+          if (running.size > 0) {
+            await change(signal);
+            continue;
+          }
+          if (current.run.status !== 'reporting') {
+            if (current.questions.length > 0) return questionsForTheOwner();
+            const usable = builders().filter(one => isReady(one.worktree));
+            const member = usable.find(one => one.status !== 'failed') ?? usable[0];
+            demand(member !== undefined, 'the run has no member with a worktree for the final check');
+            await finalCheck(member);
+            continue;
+          }
+          const result = await report(signal);
+          if (signal?.aborted) continue;
+          // What arrived meanwhile belongs to this round, which is not over yet.
+          if (result && inbox.length > 0) continue;
+          if (!result) {
+            board.setRun(runId, { status: 'working' });
+            continue;
+          }
+          if (result.status === 'needs_input') return questionsForTheOwner();
+          count();
+          return reported(result.status);
+        }
+
+        if (current.run.status !== 'working') board.setRun(runId, { status: 'working' });
+        for (const [id, rest] of resting) if (rest.until <= Date.now()) resting.delete(id);
+        for (const piece of current.pieces) {
+          if (piece.status === 'claimed' && !running.has(piece.claimed_by) && piece.turns_used >= profile.limits.turnsPerPiece) {
+            board.releaseByService(runId, piece.id, `it was not finished after ${piece.turns_used} ${piece.turns_used === 1 ? 'turn' : 'turns'}`);
+            print(`${piece.id} was taken back from ${piece.claimed_by}`);
+          }
+        }
+        current = state();
+        const shared = current.run.project_config.sharedPaths;
+        // A member that failed may have left its piece in the merge queue: what becomes of it is waited for.
+        if (running.size === 0 && current.pieces.some(piece => piece.status === 'merging')) {
+          await merge.idle();
+          continue;
+        }
+
+        if (running.size === 0 && claimableOf(current.pieces, shared).length === 0) {
+          const stuck = current.pieces.filter(piece => piece.status === 'stuck');
+          if (stuck.length > 0 && current.questions.length === 0) {
+            for (const piece of stuck) {
+              board.ask(runId, {
+                question: `${piece.id} (${piece.title}) was released ${piece.releases} times. The last reason: ${board.releaseReason(runId, piece.id)}`,
+                recommended: 'Say what was missing, and the piece is tried again.',
+              });
+            }
+            return questionsForTheOwner();
+          }
+          if (current.questions.length > 0) return questionsForTheOwner();
+        }
+
+        const limit = limitReached();
+        if (limit) {
+          // Turns in progress finish, then the owner is asked.
+          if (running.size > 0) {
+            await change(signal);
+            continue;
+          }
+          if (!current.questions.some(one => one.question.startsWith(LIMIT_REACHED))) board.ask(runId, { question: limit, recommended: 'yes' });
+          return questionsForTheOwner();
+        }
+
+        const restingProviders = new Set([...resting.values()].map(rest => rest.provider));
+        const slot = newMemberWanted({
+          staffing: profile.staffing, started: board.startedIn(runId), members: current.members, pieces: current.pieces, sharedPaths: shared, limits: profile.limits, slots, remaining: true,
+          resting: new Set(resting.keys()), restingProviders,
+        });
+        if (slot) {
+          board.setStatus(runId, addBuilder(runId, slot), 'preparing');
+          continue;
+        }
+
+        const holding = id => current.pieces.some(piece => piece.claimed_by === id);
+        let chosen = turnsToGive({
+          members: current.members, pieces: current.pieces, sharedPaths: shared, unread: board.unread(runId),
+          asking: new Set(current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
+          running: new Set(running.keys()), resting: new Set(resting.keys()),
+        });
+        // Nothing has changed for too long: only those with a piece go on.
+        if (stalled >= MOST_STALLED) chosen = chosen.filter(holding);
+        for (const member of builders()) {
+          if (member.status === 'idle' && !running.has(member.id) && !chosen.includes(member.id)) board.setStatus(runId, member.id, 'waiting');
+        }
+        for (const id of chosen) start(id, memberTurn(id, halt.signal));
+        if (running.size > 0) {
+          await change(signal);
+          continue;
+        }
+
+        const active = builders().filter(one => one.status !== 'failed' && one.status !== 'retired');
+        if (active.length === 0) {
+          board.ask(runId, {
+            question: `${ALL_FAILED}. ${lastFailure}`.trim(),
+            recommended: 'Fix what is named, then answer here and they try again.',
+          });
+          return questionsForTheOwner();
+        }
+        // They wait for their limits to pass.
+        if (stalled < MOST_STALLED && resting.size > 0) {
+          await change(signal, Math.min(...[...resting.values()].map(rest => rest.until)));
+          continue;
+        }
+        // Whoever could go on waits for an answer.
+        if (current.questions.length > 0) return questionsForTheOwner();
+        const idle = active.find(one => !resting.has(one.id));
+        if (stalled < MOST_STALLED && idle) {
+          // Nobody is left to move: one is woken, and after twice without a change the owner is asked.
+          start(idle.id, memberTurn(idle.id, halt.signal));
+          await change(signal);
+          continue;
+        }
+        board.ask(runId, {
+          question: `${builders().length === 1 ? `${builders()[0].id} did nothing` : 'The members did nothing'} in ${MOST_STALLED} turns, and nothing changed: work remains and no piece is held.`,
+          recommended: 'Say what is missing, or what to do first.',
+        });
+        return questionsForTheOwner();
+      }
+    } finally {
+      // Nothing of this advance is left running, however it ends.
+      halt.abort();
+      signal?.removeEventListener('abort', stop);
+      await Promise.all(running.values());
+    }
+  }
+
+  const clean = id => cleanRun({ db, home, runId: id, services, running: async () => false });
+
+  // Spec §14.1: at every start.
+  for (const gone of await pruneRuns({ db, home, services })) {
+    print(`Cleaned up a run whose worktree is gone: ${[...gone.kept.map(ref => `work kept at ${ref}`), ...gone.remaining.map(one => `${one.folder} stays (${one.reason})`)].join('; ') || 'nothing was left to keep'}`);
+  }
+  if (config.services || services.any()) {
+    await services.prune().catch(error => print(`Services without a crew could not be removed: ${error.message}`));
+  }
+  await adopt();
+
+  return {
+    post(input) {
+      const field = Object.hasOwn(INPUTS, input?.type) ? INPUTS[input.type] : null;
+      demand(field !== null, 'post: type must be brief, correction or answer');
+      text(input[field], `post: ${field}`);
+      inbox.push(input);
+      notify();
+    },
+    async advance(signal) {
+      currentSignal = signal;
+      try {
+        return await work(signal);
+      } catch (error) {
+        // A merge a member had asked for ends before the run is said to be paused.
+        await merge?.idle();
+        // A next round that was refused leaves the last one reported.
+        if (runId && (refused === null || state().run.status !== 'reported')) board.setRun(runId, { status: signal?.aborted ? 'paused' : 'failed' });
+        throw error;
+      }
+    },
+    /**
+     * The program ends (§10.5): nothing it started is left running and the services are down. After
+     * a reported round the run is cleaned up too, unless it is kept for a next one. Call it after
+     * the last `advance` has ended.
+     */
+    async leave({ keepRun = false } = {}) {
+      if (!runId) return;
+      await merge?.idle();
+      await processes.endLeftovers();
+      await takeDown();
+      if (keepRun || state().run.status !== 'reported') return;
+      await stopServing();
+      const done = await clean(runId);
+      for (const ref of done.kept) print(`Work that was not merged is kept at ${ref}`);
+      for (const one of done.remaining) print(`${one.folder} stays: ${one.reason}`);
+      runId = null;
+    },
+    async close() {
+      try {
+        await stopServing();
+      } finally {
+        db.close();
+      }
+    },
+  };
+}

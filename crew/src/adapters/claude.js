@@ -1,0 +1,46 @@
+/** Claude Code, run for one turn (`claude -p --output-format json`). */
+import { randomUUID } from 'node:crypto';
+import { isCount, isId, LIMIT, parsed, unreadable } from './result.js';
+
+export const command = 'claude';
+export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+export const newConversationId = () => randomUUID();
+
+export function args({ model, effort, conversationId, resume }) {
+  return [
+    '-p', '--output-format', 'json', '--model', model, ...(effort ? ['--effort', effort] : []), '--dangerously-skip-permissions',
+    // Its own sub-agents would work beside the crew, unseen by the board. One word, as the flag takes a list.
+    '--disallowedTools=Task,Agent', resume ? '--resume' : '--session-id', conversationId,
+  ];
+}
+
+/**
+ * A merge's checks run while the agent's shell waits for `crew finish`. A crew started from inside a
+ * Claude Code session would inherit its marks, and the CLI refuses to start inside itself.
+ */
+export const env = ({ timeoutMs }) => ({
+  BASH_DEFAULT_TIMEOUT_MS: String(timeoutMs), BASH_MAX_TIMEOUT_MS: String(timeoutMs), CLAUDECODE: undefined, CLAUDE_CODE_ENTRYPOINT: undefined,
+});
+
+const INPUT = ['input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens'];
+
+function tokensOf(usage) {
+  if (usage === undefined || usage === null) return null;
+  const input = INPUT.map(name => usage[name] ?? 0);
+  if (!input.every(isCount) || !isCount(usage.output_tokens)) return undefined;
+  return { input: input.reduce((sum, count) => sum + count, 0), output: usage.output_tokens };
+}
+
+export function read({ stdout }) {
+  const result = String(stdout).split('\n').map(parsed).findLast(line => line?.type === 'result');
+  if (!result || !isId(result.session_id) || typeof result.is_error !== 'boolean') return unreadable();
+  const tokens = tokensOf(result.usage);
+  const cost = result.total_cost_usd ?? null;
+  if (tokens === undefined || (cost !== null && !(Number.isFinite(cost) && cost >= 0))) return unreadable();
+  const found = { conversationId: result.session_id, outcome: result.is_error || result.subtype !== 'success' ? 'failed' : 'ok', tokens, costUsd: cost };
+  if (result.is_error && typeof result.result === 'string' && LIMIT.test(result.result)) {
+    const at = /\|(\d{10})\b/.exec(result.result)?.[1];
+    return { ...found, outcome: 'usage_limit', retryAt: at ? new Date(Number(at) * 1000).toISOString() : null };
+  }
+  return found;
+}

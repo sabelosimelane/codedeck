@@ -1,0 +1,297 @@
+/**
+ * The merge queue (Spec §11): a member's work goes into the integration commit, and the integration
+ * into the run worktree, uncommitted. One merge at a time, its checks included.
+ */
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { Refused } from './board/errors.js';
+import { touches } from './board/paths.js';
+import { tickTasks } from './board/units.js';
+import { runCommand } from './command.js';
+import { gitOutput } from './git.js';
+import { demand, isObject, text } from './guard.js';
+import { commitSnapshot, commitTree, snapshotTree, withTemporaryIndex } from './snapshot.js';
+
+const CHECK_LINES = 100;
+
+export const refName = (runId, name) => `refs/codedeck-crew/${runId.slice(0, 8)}/${name}`;
+export const identityOf = (runId, member) => ({ run: runId.slice(0, 8), member });
+
+export function createMerge({ board, runId, services, onEvent = () => {}, processes, signal = () => undefined }) {
+  demand(isObject(board), 'createMerge: board must be a board');
+  text(runId, 'createMerge: runId');
+  demand(typeof services?.env === 'function', 'createMerge: services must give an environment');
+  const ref = refName(runId, 'integration');
+  const git = async (cwd, ...args) => (await gitOutput(cwd, args)).trim();
+  const treeOf = (cwd, commit) => git(cwd, 'rev-parse', `${commit}^{tree}`);
+  const files = async (cwd, ...args) => (await gitOutput(cwd, args)).split('\0').filter(Boolean);
+
+  let queue = Promise.resolve();
+  const queued = work => {
+    const result = queue.then(work);
+    queue = result.catch(() => {
+      // The caller of `result` gets the failure; the next one in line still runs.
+    });
+    return result;
+  };
+
+  const state = () => board.read(runId);
+  const memberOf = id => state().members.find(member => member.id === id);
+
+  /** Moves the ref only from where it is expected to be, so that an unexpected change is not overwritten. */
+  async function moveRef(commit, from) {
+    await git(state().run.run_worktree, 'update-ref', ref, commit, from);
+  }
+
+  const interrupted = () => {
+    if (signal()?.aborted) throw new Refused('the crew was interrupted: finish again');
+  };
+
+  /** Applies what integration has beyond the run worktree. Safe to repeat after a crash (§11.3). */
+  async function applyIntegration() {
+    const { run } = state();
+    const worktree = run.run_worktree;
+    const want = await treeOf(worktree, run.integration_commit);
+    if (run.last_applied_tree === want) return;
+    if (await snapshotTree(worktree) !== want) {
+      const folder = mkdtempSync(path.join(tmpdir(), 'crew-patch-'));
+      try {
+        const patch = path.join(folder, 'patch');
+        await git(worktree, 'diff-tree', '-r', '-p', '--binary', '--full-index', '--no-renames', `--output=${patch}`, run.last_applied_tree, want);
+        await git(worktree, 'apply', '--whitespace=nowarn', patch).catch(error => {
+          throw new Error(`the merged work does not fit the run worktree ${worktree}, and nothing of it was applied: ${error.message}`);
+        });
+      } finally {
+        rmSync(folder, { recursive: true, force: true });
+      }
+      const got = await snapshotTree(worktree);
+      if (got !== want) {
+        const differing = await files(worktree, 'diff-tree', '-r', '-z', '--name-only', want, got);
+        throw new Error(`the run worktree ${worktree} differs from the merged work in: ${differing.join(', ')}`);
+      }
+    }
+    board.setRun(runId, { last_applied_tree: want });
+  }
+
+  /** Changes made in the run worktree by anyone else become an integration commit of their own. */
+  async function takeInOutsideChanges() {
+    await applyIntegration();
+    const { run } = state();
+    const tree = await snapshotTree(run.run_worktree);
+    if (tree === run.last_applied_tree) return false;
+    const commit = await commitTree(run.run_worktree, tree, [run.integration_commit], 'crew: changes made in the run worktree');
+    await moveRef(commit, run.integration_commit);
+    board.setRun(runId, { integration_commit: commit, last_applied_tree: tree });
+    board.record(runId, 'outside_change', commit);
+    onEvent('Changes made in the run worktree were taken in.');
+    return true;
+  }
+
+  /** A plan Git ignores is in no commit: its done tasks are ticked where it is. */
+  function tickIgnoredPlan() {
+    const { run, units } = state();
+    if (run.phase_source === null) return;
+    const file = path.join(run.run_worktree, run.phase_source);
+    const source = readFileSync(file, 'utf8');
+    const ticked = tickTasks(source, { heading: run.phase_heading, digests: units.filter(unit => unit.done === 1).map(unit => unit.digest) });
+    if (ticked !== source) writeFileSync(file, ticked);
+  }
+
+  /** The tree to commit: the member's, with the tasks its piece completes ticked in a tracked plan. */
+  async function mergedTree(member, head, run, done) {
+    const tree = await treeOf(member, head);
+    if (run.phase_source === null || done.length === 0) return { tree, tracked: true };
+    const [entry] = await files(member, 'ls-tree', '-z', head, '--', `:(literal)${run.phase_source}`);
+    if (!entry) return { tree, tracked: false };
+    const mode = entry.split(' ')[0];
+    const source = await gitOutput(member, ['cat-file', 'blob', `${head}:${run.phase_source}`]);
+    const ticked = tickTasks(source, { heading: run.phase_heading, digests: done.map(unit => unit.digest) });
+    const blob = (await gitOutput(member, ['hash-object', '-w', '--stdin'], { input: ticked })).trim();
+    const changed = await withTemporaryIndex(member, async env => {
+      await gitOutput(member, ['read-tree', head], { env });
+      await gitOutput(member, ['update-index', '--cacheinfo', `${mode},${blob},${run.phase_source}`], { env });
+      return (await gitOutput(member, ['write-tree'], { env })).trim();
+    });
+    return { tree: changed, tracked: true };
+  }
+
+  async function checkEnvironment(member) {
+    const variables = await services.env(member.worktree, { identity: identityOf(runId, member.id), config: state().run.project_config });
+    return { ...process.env, ...variables };
+  }
+
+  /** Runs the commands in a member's worktree; the first that fails, with its last lines. */
+  async function runChecks(commands, member) {
+    demand(Array.isArray(commands) && commands.length > 0, 'the checks of the project are not listed');
+    const env = await checkEnvironment(member);
+    for (const command of commands) {
+      const ran = await runCommand(command, { cwd: member.worktree, env, lines: CHECK_LINES, processes, signal: signal() });
+      if (ran.code !== 0 && !signal()?.aborted) board.record(runId, 'check_failed', member.id, command);
+      if (ran.code !== 0) return { passed: false, command, ended: ran.signal ? `signal ${ran.signal}` : `exit code ${ran.code}`, output: ran.tail.join('\n') };
+    }
+    return { passed: true };
+  }
+
+  const uncommitted = async worktree => files(worktree, 'status', '--porcelain', '-z', '-uall', '--no-renames');
+
+  const demandIntegration = async (worktree, integration) => {
+    await git(worktree, 'merge-base', '--is-ancestor', integration, 'HEAD').catch(error => {
+      if (error.code !== 1) throw error;
+      throw new Refused('your worktree lacks the latest merged work: run `crew update`, resolve any conflict there, and finish again');
+    });
+  };
+
+  /** Spec §11.1, in its order. */
+  async function merge({ member, piece }, told) {
+    const worktree = member.worktree;
+    if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
+    const { run } = state();
+    const integration = run.integration_commit;
+    await demandIntegration(worktree, integration);
+
+    const head = await git(worktree, 'rev-parse', 'HEAD');
+    const changed = await files(worktree, 'diff', '--name-only', '--no-renames', '-z', integration, head);
+    const shared = run.project_config.sharedPaths;
+    const allowed = [...piece.paths, ...shared];
+    const outside = changed.filter(file => !allowed.some(entry => touches(entry, file)));
+    const problems = [];
+    if (changed.includes(run.phase_source)) problems.push(`you changed the plan file ${run.phase_source}: put it back, finished tasks are ticked for you`);
+    if (outside.length > 0) problems.push(`you changed files outside the piece's paths: ${outside.join(', ')}. Undo them, or widen the paths with \`crew piece amend\``);
+    if (problems.length > 0) throw new Refused(problems.join('; '));
+
+    const checked = await runChecks(run.project_config.checks.piece, member);
+    interrupted();
+    if (!checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
+    if (await git(worktree, 'rev-parse', 'HEAD') !== head) throw new Refused('your HEAD moved while the checks ran: finish again');
+
+    if (await takeInOutsideChanges()) {
+      throw new Refused('the run worktree was changed by someone else; it was taken in: run `crew update`, then finish again');
+    }
+
+    const { units, pieces } = state();
+    const merged = id => id === piece.id || pieces.find(one => one.id === id)?.status === 'merged';
+    const done = units.filter(unit => {
+      const covering = pieces.filter(one => one.kind !== 'split' && one.status !== 'dropped' && one.covers.includes(unit.id));
+      return covering.length > 0 && covering.every(one => merged(one.id));
+    });
+    const { tree, tracked } = await mergedTree(worktree, head, run, done);
+    const commit = await commitTree(worktree, tree, [integration, head], `${piece.id}: ${piece.title}`);
+    await moveRef(commit, integration);
+    const outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, commit, summary: told, done: done.map(unit => unit.id) });
+    onEvent(`${piece.id} merged: ${piece.title}`);
+    await applyIntegration();
+    if (!tracked) tickIgnoredPlan();
+    return { piece: piece.id, merged: commit, outdated };
+  }
+
+  function finish(who, { summary }) {
+    text(summary, 'finish: summary');
+    // Taken into the queue at once, in the order the requests arrive.
+    const begun = board.beginFinish(who);
+    return queued(async () => {
+      try {
+        return await merge(begun, summary);
+      } catch (error) {
+        board.refuseFinish(runId, begun.piece.id, error.message);
+        throw error;
+      }
+    });
+  }
+
+  /** Merges the integration into the member's worktree; a conflict is left there for the member. */
+  function update(who) {
+    // The reporter's worktree is the run worktree: a merge there would move the task's branch.
+    if (who.memberId === 'reporter') return Promise.reject(new Refused('the reporter does not update: it works in the run worktree as it is'));
+    return queued(async () => {
+      const member = memberOf(who.memberId);
+      const worktree = member.worktree;
+      if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them first');
+      const integration = state().run.integration_commit;
+      const has = await git(worktree, 'merge-base', '--is-ancestor', integration, 'HEAD').then(() => true, error => {
+        if (error.code !== 1) throw error;
+        return false;
+      });
+      if (has) return { updated: false, conflicts: [] };
+      try {
+        await git(worktree, 'merge', '--no-edit', '--no-verify', '--no-gpg-sign', integration);
+      } catch (error) {
+        const conflicts = await files(worktree, 'diff', '--name-only', '--diff-filter=U', '-z');
+        if (conflicts.length === 0) throw new Refused(`the update failed: ${error.message}`);
+        board.record(runId, 'update_conflict', member.id, conflicts.join(', '));
+        return { updated: true, conflicts };
+      }
+      return { updated: true, conflicts: [] };
+    });
+  }
+
+  /** `crew check`: the piece checks in the member's worktree, in the queue the merges use (§9.7). */
+  function check(who) {
+    if (who.memberId === 'reporter') return Promise.reject(new Refused('the reporter does not check: the checks that ran are in its first prompt'));
+    return queued(async () => {
+      const member = memberOf(who.memberId);
+      const checked = await runChecks(state().run.project_config.checks.piece, member);
+      if (!checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
+      return checked;
+    });
+  }
+
+  /** Puts a member's worktree at `commit`. What it holds that is not merged is kept under a ref first. */
+  async function settle(member, commit) {
+    demand(existsSync(member.worktree), `the worktree of ${member.id} is gone: ${member.worktree}`);
+    let kept = null;
+    if ((await uncommitted(member.worktree)).length > 0) {
+      ({ commit: kept } = await commitSnapshot(member.worktree, `crew: left by ${member.id}`));
+    } else {
+      const head = await git(member.worktree, 'rev-parse', 'HEAD');
+      await git(member.worktree, 'merge-base', '--is-ancestor', head, commit).catch(error => {
+        if (error.code !== 1) throw error;
+        kept = head;
+      });
+    }
+    if (kept) await git(member.worktree, 'update-ref', refName(runId, `kept/${member.id}-${kept.slice(0, 8)}`), kept);
+    await git(member.worktree, 'reset', '-q', '--hard');
+    await git(member.worktree, 'clean', '-q', '-fd');
+    await git(member.worktree, 'checkout', '-q', '--detach', commit);
+  }
+
+  const reset = member => queued(() => settle(member, state().run.integration_commit));
+
+  /** `checks.final` at the integration commit, in a member's worktree (§11.2). */
+  function finalCheck(who) {
+    return queued(async () => {
+      await applyIntegration();
+      const member = memberOf(who.memberId);
+      const { run } = state();
+      await settle(member, run.integration_commit);
+      return runChecks(run.project_config.checks.final, member);
+    });
+  }
+
+  /**
+   * After a crew was killed (§11.3): a ref moved but not recorded goes back, a piece left in the
+   * queue goes back to its member, and merged work not yet in the run worktree is put there. Each
+   * step can be repeated.
+   */
+  function recover() {
+    return queued(async () => {
+      const { run, pieces } = state();
+      const at = await git(run.run_worktree, 'rev-parse', '--verify', ref);
+      if (at !== run.integration_commit) {
+        const [, parent] = (await git(run.run_worktree, 'rev-list', '--parents', '-n1', at)).split(' ');
+        if (parent !== run.integration_commit) throw new Error(`${ref} was moved by something other than the crew: put it back at ${run.integration_commit}`);
+        await moveRef(run.integration_commit, at);
+        board.record(runId, 'recovered', 'integration', `${at} was never recorded and is undone`);
+      }
+      for (const piece of pieces.filter(one => one.status === 'merging')) board.refuseFinish(runId, piece.id, 'the crew stopped while it was being merged');
+      await applyIntegration();
+      const { phase_source: plan, run_worktree: worktree } = state().run;
+      if (plan !== null && existsSync(path.join(worktree, plan))) tickIgnoredPlan();
+    });
+  }
+
+  /** Resolves when nothing is left in the queue. */
+  const idle = () => queue;
+
+  return { recover, idle, check, finish, update, finalCheck, reset, applyIntegration, takeInOutsideChanges, tickIgnoredPlan };
+}

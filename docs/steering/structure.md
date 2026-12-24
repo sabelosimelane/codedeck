@@ -147,6 +147,24 @@ codedeck/
 └── package.json          # Workspace root (devDependencies: vitest, supertest)
 ```
 
+`crew/` is a package of its own: a terminal program that has several agents build one phase, seen by
+CodeDeck as one custom-command agent. Nothing in it imports from `server/`, `client/` or `shared/`
+and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run check:crew`). Outside
+it there are only `server/agent-profiles/crew.js`, the `crew` workspace, the check and its CI step,
+`server/__tests__/crew-profile.test.js` and `crew-live.test.js`, and documentation
+(`docs/specifications/2026-12-24-104004-crew-spec.md` §3).
+
+```
+crew/
+├── bin/            # codedeck-crew.mjs (the program), crew.cjs (the members' command)
+├── src/terminal/   # input, states, screen and OSC 7501 reports
+├── src/board/      # crew.db: units, pieces, claims, notes, messages, questions
+├── src/service/    # the socket the `crew` command speaks to
+├── src/services/   # isolated Compose services and ports
+├── src/adapters/   # one CLI each: claude, codex, opencode
+└── src/            # crew.js (rounds), merge.js (merge queue), turns, worktrees, staffing, reporter, clean
+```
+
 ## Component Conventions
 
 ### React Components

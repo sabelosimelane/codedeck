@@ -1,0 +1,165 @@
+/**
+ * What a request may hold (Spec §8.1): the command, its fields and every value. Unknown fields are
+ * refused and all problems are reported together.
+ */
+import { isObject } from '../guard.js';
+import { pathProblem } from '../board/paths.js';
+import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
+import { ProblemsError } from '../errors.js';
+
+const KEY = /^[a-z0-9-]{1,32}$/;
+const DEFAULT_SIZE = 20;
+const MOST_SIZE = 100;
+const TOKEN = /^[0-9a-f]{64}$/;
+const NAME = /^[a-z0-9-]{1,32}$/;
+const MEMBER = /^m[1-9]\d*$/;
+
+// A check returns the problems of a value: `[at, what]` pairs.
+const test = (what, passes) => (value, at) => (passes(value) ? [] : [[at, what]]);
+const matching = (pattern, what) => test(what, value => typeof value === 'string' && pattern.test(value));
+const oneOf = values => test(`must be one of ${values.join(', ')}`, value => values.includes(value));
+const textOf = (most, line = false) => test(`must be text of 1 to ${most} characters${line ? ' on one line' : ''}`,
+  value => typeof value === 'string' && value.trim() !== '' && value.length <= most && !value.includes('\0') && !(line && /[\n\r]/.test(value)));
+const list = (least, most, item) => (value, at) => {
+  if (!Array.isArray(value) || value.length < least || value.length > most) return [[at, `must be a list of ${least} to ${most} entries`]];
+  return value.flatMap((entry, index) => item(entry, `${at}[${index}]`));
+};
+const path = (value, at) => {
+  const problem = pathProblem(value);
+  return problem ? [[at, problem]] : [];
+};
+
+const optional = (check, fallback) => ({ check, optional: true, fallback });
+const required = check => ({ check });
+
+const unit = matching(PATTERNS.unit, 'must be a unit, such as T1 or B1');
+const pieceId = matching(PATTERNS.piece, 'must be a piece, such as P1');
+const noteId = matching(PATTERNS.note, 'must be a note, such as N1');
+const key = matching(KEY, 'must be 1 to 32 of a-z, 0-9 and -');
+const kind = oneOf(NOTE_KINDS.filter(name => name !== 'owner'));
+
+const pieceFields = dependency => ({
+  title: required(textOf(120, true)),
+  goal: required(textOf(4000)),
+  covers: required(list(1, 100, unit)),
+  paths: required(list(1, 40, path)),
+  depends_on: optional(list(0, 40, dependency), []),
+});
+
+/** The fields of an object: each checked, the unknown ones refused. Returns the object with defaults. */
+function read(value, fields, prefix, problems) {
+  const found = {};
+  for (const name of Object.keys(value)) if (!Object.hasOwn(fields, name)) problems.push([`${prefix}${name}`, 'unknown field']);
+  for (const [name, field] of Object.entries(fields)) {
+    if (value[name] === undefined) {
+      if (!field.optional) problems.push([`${prefix}${name}`, 'is required']);
+      else if (field.fallback !== undefined) found[name] = field.fallback;
+      continue;
+    }
+    const wrong = field.check(value[name], `${prefix}${name}`);
+    problems.push(...wrong);
+    if (wrong.length === 0) found[name] = value[name];
+  }
+  return found;
+}
+
+const pieces = (value, at) => {
+  if (!Array.isArray(value)) return [[at, 'must be a list of pieces']];
+  const problems = [];
+  value.forEach((entry, index) => {
+    if (!isObject(entry)) problems.push([`${at}[${index}]`, 'must be an object']);
+    else {
+      // The default is part of the request.
+      entry.depends_on ??= [];
+      read(entry, { key: required(key), ...pieceFields(key) }, `${at}[${index}].`, problems);
+    }
+  });
+  return problems;
+};
+
+const paging = {
+  page: optional(test('must be a whole number of at least 1', value => Number.isSafeInteger(value) && value >= 1), 1),
+  size: optional(test(`must be a whole number from 1 to ${MOST_SIZE}`, value => Number.isInteger(value) && value >= 1 && value <= MOST_SIZE), DEFAULT_SIZE),
+};
+const byPiece = { id: required(pieceId) };
+const byNote = { id: required(noteId) };
+const changes = fields => Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, optional(field.check)]));
+const memberId = matching(MEMBER, 'must be a member, such as m2');
+const noteFields = { kind: required(kind), body: required(textOf(2000)), paths: optional(list(0, 10, path), []) };
+
+/** Each command: the board operation, its fields, and whether one of the changeable fields is needed. */
+const COMMANDS = {
+  // The owner's alone: the service takes it only with the owner's token.
+  board: { run: 'board', fields: {} },
+  status: { run: 'status', fields: {} },
+  brief: { run: 'brief', fields: {} },
+  'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
+  'piece.add': { run: 'pieceAdd', fields: pieceFields(pieceId) },
+  'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
+  'piece.drop': { run: 'pieceDrop', fields: byPiece },
+  'piece.list': { run: 'pieceList', fields: paging },
+  'piece.show': { run: 'pieceShow', fields: byPiece },
+  claim: { run: 'claim', fields: byPiece },
+  release: { run: 'release', fields: { reason: required(textOf(500)) } },
+  'note.add': { run: 'noteAdd', fields: noteFields },
+  'note.edit': { run: 'noteEdit', fields: { ...byNote, ...changes(noteFields) }, change: true },
+  'note.delete': { run: 'noteDelete', fields: byNote },
+  'note.confirm': { run: 'noteConfirm', fields: byNote },
+  'note.search': { run: 'noteSearch', fields: { text: optional(textOf(200)), ...paging } },
+  say: { run: 'say', fields: { to: required(matching(/^(all|reporter|m[1-9]\d*)$/, 'must be a member, such as m2, or all')), text: required(textOf(2000)) } },
+  inbox: { run: 'inbox', fields: paging },
+  wait: { run: 'wait', fields: {} },
+  recruit: {
+    run: 'recruit',
+    fields: {
+      config: required(matching(NAME, 'must be the name of a configuration of the profile')), reason: required(textOf(500)),
+      piece: optional(pieceId), handoff: required(textOf(4000)),
+    },
+  },
+  wake: { run: 'wake', fields: { id: required(memberId), text: required(textOf(2000)) } },
+  retire: { run: 'retire', fields: { id: optional(memberId), reason: required(textOf(500)) } },
+  // `long`: the reply comes when the merge queue is done, and others are served meanwhile.
+  finish: { run: 'finish', fields: { summary: required(textOf(4000)) }, long: true },
+  update: { run: 'update', fields: {}, long: true },
+  check: { run: 'check', fields: {}, long: true },
+  'ask-owner': {
+    run: 'askOwner',
+    fields: { question: required(textOf(1000)), recommended: required(textOf(1000)), options: optional(list(0, 6, textOf(200)), []) },
+  },
+  report: { run: 'report', fields: { status: required(oneOf(['complete', 'continue', 'needs_input'])), summary: required(textOf(4000)) } },
+};
+
+const refuse = problems => {
+  if (problems.length > 0) throw new ProblemsError('the request is not valid', problems.map(([at, what]) => `${at}: ${what}`));
+};
+
+/** The envelope: `{ token, command, args }`. */
+export function readEnvelope(line) {
+  let value;
+  try {
+    value = JSON.parse(line);
+  } catch {
+    // The parser's message quotes the request, which holds the token.
+    refuse([['request', 'is not JSON']]);
+  }
+  if (!isObject(value)) refuse([['request', 'must be an object']]);
+  const problems = [];
+  const envelope = read(value, {
+    token: required(matching(TOKEN, 'must be the 64 hex digits of CREW_TOKEN')),
+    command: required(oneOf(Object.keys(COMMANDS))),
+    args: required(test('must be an object', isObject)),
+  }, '', problems);
+  refuse(problems);
+  return envelope;
+}
+
+/** The board operation of a command and its checked arguments. */
+export function readCommand(command, args) {
+  const { run, fields, change, long = false } = COMMANDS[command];
+  const problems = [];
+  const found = read(args, fields, '', problems);
+  const changeable = Object.keys(fields).filter(name => name !== 'id');
+  if (change && changeable.every(name => args[name] === undefined)) problems.push(['request', `changes nothing: give one of ${changeable.join(', ')}`]);
+  refuse(problems);
+  return { run, args: found, long };
+}
