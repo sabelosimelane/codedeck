@@ -58,7 +58,6 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
   const [savingRounds, setSavingRounds] = useState(false);
   const [timeoutDraft, setTimeoutDraft] = useState(null);
   const [savingTimeouts, setSavingTimeouts] = useState(false);
-  const [pluginsDirty, setPluginsDirty] = useState(false);
   const [rolesDirty, setRolesDirty] = useState(false);
   const [teamDirty, setTeamDirty] = useState(false);
   const [workflowsDirty, setWorkflowsDirty] = useState(false);
@@ -128,10 +127,10 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
   const timeoutsValid = Object.values(timeoutErrors).every(error => error === null);
 
   useEffect(() => {
-    onDirtyChange(rolesDirty || workflowsDirty || teamDirty || baseChanged || timeoutsChanged || roundsChanged || pluginsDirty);
-  }, [rolesDirty, workflowsDirty, teamDirty, baseChanged, timeoutsChanged, roundsChanged, pluginsDirty, onDirtyChange]);
+    onDirtyChange(rolesDirty || workflowsDirty || teamDirty || baseChanged || timeoutsChanged || roundsChanged);
+  }, [rolesDirty, workflowsDirty, teamDirty, baseChanged, timeoutsChanged, roundsChanged, onDirtyChange]);
 
-  const tabDirty = { workflows: workflowsDirty, teams: teamDirty, roles: rolesDirty, defaults: baseChanged || timeoutsChanged || roundsChanged || pluginsDirty };
+  const tabDirty = { workflows: workflowsDirty, teams: teamDirty, roles: rolesDirty, defaults: baseChanged || timeoutsChanged || roundsChanged };
   const tabCount = {
     workflows: definitions?.workflows.length,
     teams: definitions?.teams.length,
@@ -332,7 +331,7 @@ export default function PipelineSettings({ onDirtyChange, active = false, evalTa
                 </div>
               </div>
             </section>}
-            <AgentPluginsOff settings={definitions.settings} onRefused={load} onDirtyChange={setPluginsDirty}
+            <AgentPluginsOff settings={definitions.settings} onRefused={load} active={active}
               onSaved={settings => setDefinitions(current => ({ ...current, settings }))} />
             <section className="pipeline-section">
               <button type="button" className="pipeline-advanced-toggle" aria-expanded={advancedOpen}

@@ -293,9 +293,12 @@ with a separate effort flag and are pinned when a run starts or changes teams.
 the advisor and your Claude account's connectors off and with skills listed by name only,
 so each pass begins with more room. Your own terminals are not affected, and the saved
 agent command is not changed. **Settings → Workflows → Defaults → Plugins off for run
-agents** adds to that: a list of Claude Code plugins, each as `name@marketplace`, whose
-hooks, skills and MCP servers are left out of those sessions. The list starts empty, so
-nothing is switched off until you add a plugin, and **Switch back on** removes one. A
+agents** adds to that: it lists the Claude Code plugins installed on this machine, the
+ones you have on first, each with **Switch off**. A plugin switched off there is left out
+of those sessions with its hooks, skills and MCP servers. Nothing is switched off until
+you switch one, and **Switch back on** undoes it. A plugin that is already off in your own
+Claude Code settings says so, and one that is switched off but no longer installed here
+(or installed only on the remote host a run uses) stays listed until you switch it back on. A
 change applies the next time a run starts an agent; an agent already running keeps the
 plugins it started with. The list applies to every agent whose saved command starts
 `claude` or `command claude`, also after `NAME=value` settings of your own (those keep

@@ -3,6 +3,7 @@ import { teamScoreResponse } from '../../../shared/team-score-responses.mjs';
 import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
 import { parseAgentReliability } from './agentReliability';
+import { parseAgentPlugin } from './agentPlugins';
 
 const BASE = '/api/pipelines';
 
@@ -112,6 +113,12 @@ export function deleteTeam(id) {
 export async function listAgentReliability({ days = 14, signal } = {}) {
   const rows = await listAll('/agent-reliability', { signal, query: { days: String(days) } });
   return rows.map(parseAgentReliability);
+}
+
+/** The Claude Code plugins installed on the backend's machine. */
+export async function listAgentPlugins({ signal } = {}) {
+  const rows = await listAll('/agent-plugins', { signal });
+  return rows.map(parseAgentPlugin);
 }
 
 export function listAgents({ signal } = {}) {
