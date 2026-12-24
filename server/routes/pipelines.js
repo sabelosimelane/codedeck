@@ -1736,6 +1736,19 @@ export function createPipelinesRouter(deps) {
     const checkouts = [{ repository: ownName, path: location.path }, ...otherRepositories.map(entry => ({ repository: entry.name, path: entry.path }))];
     const several = otherRepositories.length > 0;
 
+    /**
+     * The repository of the project that Git lists this path for, with that listing: the own checkout
+     * of one of them, or a worktree of one. The project's own repository is asked first.
+     */
+    async function repositoryListing(worktreePath) {
+      const exact = checkouts.find(checkout => checkout.path === worktreePath);
+      for (const checkout of exact ? [exact] : checkouts) {
+        const entries = await listWorktrees({ projectPath: checkout.path, execFile: runExecFile });
+        if (entries.some(entry => entry.path === worktreePath)) return { checkout, entries };
+      }
+      return null;
+    }
+
     async function inspectLaunch(resolved, originalIdentity) {
       let roots = [location.path];
       if (task) {
@@ -1743,10 +1756,9 @@ export function createPipelinesRouter(deps) {
           .sort((a,b) => Number(b.repository === body.startIn) - Number(a.repository === body.startIn))
           .map(w => w.worktreePath);
       } else if (body.worktreePath) {
-        const repo = checkouts.find(c => c.path === body.worktreePath) ?? checkouts[0];
         if (!resolved) {
-          const entries = await listWorktrees({projectPath:repo.path,execFile:runExecFile});
-          if (!entries.some(w => w.path === body.worktreePath && !w.missing))
+          const listing = await repositoryListing(body.worktreePath);
+          if (!listing?.entries.some(w => w.path === body.worktreePath && !w.missing))
             throw new PipelineError('Worktree not found for this project',404);
         }
         roots = [body.worktreePath];
@@ -1921,6 +1933,7 @@ export function createPipelinesRouter(deps) {
       };
     } else if (useExisting || task) {
       let wantedPath;
+      let listed = null;
       if (task) {
         // The run starts in the repository named, or where a terminal of the task would open. A task
         // recorded for an earlier attempt of this request is used the same way.
@@ -1939,13 +1952,15 @@ export function createPipelinesRouter(deps) {
         }
       } else {
         wantedPath = body.worktreePath;
-        // Main reaches every repository of the project: the path may be the own checkout of one of the others.
-        const other = otherRepositories.find(entry => entry.path === wantedPath);
-        if (other) { checkoutPath = other.path; startRepository = other.name; }
+        // Main reaches every repository of the project: the path may be the own checkout of one of the others,
+        // and an existing worktree may be one of any of them.
+        const listing = await repositoryListing(wantedPath);
+        listed = listing?.entries ?? [];
+        if (listing && listing.checkout.path !== location.path) { checkoutPath = listing.checkout.path; startRepository = listing.checkout.repository; }
       }
       if (checkoutPath !== location.path) homePath = await resolveHomeRepoPath({ projectPath: checkoutPath, execFile: runExecFile });
       // The path is only ever one git itself reported for a repository of this project.
-      const worktrees = await listWorktrees({ projectPath: checkoutPath, execFile: runExecFile });
+      const worktrees = listed ?? await listWorktrees({ projectPath: checkoutPath, execFile: runExecFile });
       worktree = worktrees.find(candidate => candidate.path === wantedPath) ?? null;
       const taskFilesMissing = () => new PipelineError("This task's files are no longer on disk.", 409);
       if (task && !worktree) throw taskFilesMissing();
