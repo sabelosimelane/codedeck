@@ -70,13 +70,20 @@ describe('the Codex adapter', () => {
     expect(codex.command).toBe('codex');
     expect(codex.newConversationId()).toBeNull();
     expect(codex.args({ model: 'gpt-6-sol', effort: 'medium', conversationId: null, resume: false })).toEqual([
-      'exec', '--json', '--no-subagents', '--model', 'gpt-6-sol', '-c', 'model_reasoning_effort="medium"', '--dangerously-bypass-approvals-and-sandbox', '-',
+      'exec', '--json', '--no-subagents', '--model', 'gpt-6-sol', '-c', 'model_reasoning_effort="medium"', '-c', 'shell_environment_policy.inherit="all"', '--dangerously-bypass-approvals-and-sandbox', '-',
     ]);
+  });
+
+  it('gives the shells of every turn all variables, whatever the owner set for their own sessions', () => {
+    for (const resume of [false, true]) {
+      const given = codex.args({ model: 'gpt-6-sol', effort: null, conversationId: resume ? ID : null, resume });
+      expect(given[given.indexOf('shell_environment_policy.inherit="all"') - 1]).toBe('-c');
+    }
   });
 
   it('continues it', () => {
     expect(codex.args({ model: 'gpt-6-sol', effort: null, conversationId: ID, resume: true })).toEqual([
-      'exec', 'resume', '--json', '--model', 'gpt-6-sol', '--dangerously-bypass-approvals-and-sandbox', ID, '-',
+      'exec', 'resume', '--json', '--model', 'gpt-6-sol', '-c', 'shell_environment_policy.inherit="all"', '--dangerously-bypass-approvals-and-sandbox', ID, '-',
     ]);
   });
 

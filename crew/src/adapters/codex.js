@@ -8,7 +8,11 @@ export const newConversationId = () => null;
 export const env = () => ({});
 
 export function args({ model, effort, conversationId, resume }) {
-  const settings = ['--model', model, ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []), '--dangerously-bypass-approvals-and-sandbox'];
+  const settings = [
+    '--model', model, ...(effort ? ['-c', `model_reasoning_effort="${effort}"`] : []),
+    // An owner's `inherit = "core"` keeps CREW_SOCKET, CREW_TOKEN and the project's variables from the shells Codex opens.
+    '-c', 'shell_environment_policy.inherit="all"', '--dangerously-bypass-approvals-and-sandbox',
+  ];
   // `resume` takes no sub-agent switch: the conversation keeps the one it was started with.
   return resume
     ? ['exec', 'resume', '--json', ...settings, conversationId, '-']
