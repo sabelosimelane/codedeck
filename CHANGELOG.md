@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-24] - Running the tests can no longer close every terminal
+
+### Executive Summary
+* Workflow runs in several projects stopped at the same moment with **Stopped: terminal closed**. The server tests, run by an agent inside a CodeDeck terminal, could end the tmux server that holds every open terminal. They now have a tmux folder of their own and cannot reach it.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** each live test hid `TMUX` and put it back when it finished. A test that ran over its time limit was still running when the next one started, so it put `TMUX` back under that test, whose `tmux kill-server` then reached the owner's server. It showed only when the machine was slow.
+  * **Solution:** `server/vitest.tmux-isolation.js` removes `TMUX` and sets a private `TMUX_TMPDIR` for the whole suite before any test starts, so there is nothing to put back.
+* **🧪 Tests:**
+  * `tmux-isolation.test.js` — runs the suite's setup inside a stand-in terminal, calls `tmux kill-server`, and checks that the stand-in's server is still there.
+
 ## [2026-12-24] - Let an agent ask the next question in a terminal
 
 ### Executive Summary
