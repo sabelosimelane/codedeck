@@ -11,7 +11,12 @@ const DIALOG_HINT = /\bEsc to cancel\b/;
 const SPINNER = /^[·✢✳✶✻✽✼✱*] \S.*…/u;
 // `✻ Baked for 24s · done 22:05` is the finished form of the same line.
 const TURN_COMPLETE = /^[·✢✳✶✻✽✼✱*] \S+ for .* · done\b/u;
-const BACKGROUND_SHELLS = /· (\d+) shells?\b/;
+// The count after the mode in the footer: `· 2 shells`, or `· 3 background tasks` when they are
+// not all shells. `· ← 2 agents` is the agent list, which an idle session shows too.
+const BACKGROUND_SHELLS = /· (\d+) (?:shells?|background tasks?)\b/;
+// `✻ Waiting for 1 background agent to finish` ends a turn in place of `✻ Baked for 24s · done`.
+// Any one leading glyph is taken: only the last line above the prompt is ever tested against this.
+const WAITING_FOR_AGENTS = /^\S Waiting for (\d+) background agents? to finish\b/u;
 
 export function matches({ foregroundCommand, lines }) {
   // tmux reports Claude Code's foreground command as its version, e.g. `2.1.321`.
@@ -38,6 +43,15 @@ export function read(lines) {
   const backgroundShells = count(region.below.find(line => MODE_FOOTER.test(line)) || '', BACKGROUND_SHELLS);
   const turn = region.above.some(line => SPINNER.test(line) && !TURN_COMPLETE.test(line)) ? 'working' : 'idle';
   return { turn, backgroundShells };
+}
+
+/**
+ * How many agents the turn that just ended left running. Only the last line above the prompt
+ * counts: the line stays in the transcript, so an older copy says nothing about now.
+ */
+export function backgroundAgents(lines) {
+  const { above } = promptRegion(lines, line => INPUT_PROMPT.test(line));
+  return count(above.at(-1) ?? '', WAITING_FOR_AGENTS);
 }
 
 // Claude Code 2.1.330 composes the refusal from its rate-limit names and a reset time that is

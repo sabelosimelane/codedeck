@@ -60,7 +60,10 @@ export function classifyTerminalExecution({ paneCurrentCommand, paneDead, snapsh
       return findAgentProfile({ foregroundCommand: commandName(pane.paneCurrentCommand), lines: sublines })?.read(sublines);
     }).filter(Boolean);
     if (reads.some(read => read.turn === 'needs_input')) return result('running', foregroundCommand, 'agent_needs_input', 'high', agentCli, 0, main.backgroundShells, true);
-    const backgroundAgents = quietSeconds < WORKING_SILENCE_SECONDS ? reads.filter(read => read.turn === 'working').length : 0;
+    // Agents in their own panes are judged by their screens, so silence vetoes them. Agents the main
+    // screen says it is waiting for have no pane, and waiting for them is silent by nature.
+    const backgroundAgents = (quietSeconds < WORKING_SILENCE_SECONDS ? reads.filter(read => read.turn === 'working').length : 0)
+      + (profile.backgroundAgents?.(lines) ?? 0);
     if (backgroundAgents) return result('running', foregroundCommand, 'agent_delegated', 'high', agentCli, backgroundAgents, main.backgroundShells);
     if (main.backgroundShells) return result('running', foregroundCommand, 'agent_background_shells', 'high', agentCli, 0, main.backgroundShells);
     return result('idle', foregroundCommand, stale ? 'agent_marker_stale' : 'agent_prompt_idle', 'high', agentCli);
