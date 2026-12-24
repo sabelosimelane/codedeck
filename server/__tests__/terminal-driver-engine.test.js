@@ -1,0 +1,930 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createDriverEngine } from '../terminal-driver/engine.js';
+import { agentScreen } from './helpers/driver-screens.js';
+import { askOwner, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
+
+const QUESTION = 'Which log line shows it?';
+const SHELL = { command: 'zsh', screen: { rows: ['user@host ~/work/demo %'], cursorRow: 0, cursorColumn: 24 } };
+const SESSION_ENDED = "The terminal ended, changed or left the driver's control.";
+const UNCONFIRMED = 'Input could not be confirmed. Inspect the terminal before continuing.';
+const UNVERIFIED = 'The driver could not verify terminal or stored state.';
+const UNAVAILABLE = 'Agent Reviewer is unavailable or changed.';
+const NO_DECISION = 'Agent Reviewer did not return a valid decision.';
+
+let bench;
+beforeEach(() => { bench = driverBench(); bench.engine.start(); });
+afterEach(async () => { await bench.engine.close(); bench.db.close(); });
+
+const stored = id => { const { state, stopReason, message, discardCount } = bench.store.get(id); return { state, stopReason, message, discardCount }; };
+const stoppedWith = (stopReason, message) => expect.objectContaining({ state: 'stopped', stopReason, message });
+const reads = () => bench.terminals.hooks;
+/** Drives a terminal up to the open call for its first decision. */
+async function deciding(sessionId = 'demo-1', over) {
+  const driver = bench.drive(sessionId, over);
+  await bench.advance(5_000);
+  expect(bench.calls).toHaveLength(1);
+  return driver;
+}
+/** Holds the next operation of this name until it is let go; `held` resolves when it is reached. */
+function hold(point, name, { skip = 0 } = {}) {
+  const reached = deferred();
+  const gate = deferred();
+  let left = skip;
+  const old = reads()[point];
+  reads()[point] = async (operation, sessionId) => {
+    await old(operation, sessionId);
+    if (operation !== name) return;
+    if (left > 0) { left -= 1; return; }
+    reads()[point] = old;
+    reached.resolve();
+    await gate.promise;
+  };
+  return { reached: reached.promise, release: () => gate.resolve() };
+}
+
+describe('3.5 scheduling', () => {
+  it('looks at once and every five seconds, and asks at the second equal reading', async () => {
+    const seen = [];
+    reads().before = async name => { seen.push([name, bench.clock.now()]); };
+    bench.drive('demo-1');
+    await settle();
+    expect(seen).toEqual([['read', 0]]);
+    await bench.advance(4_999);
+    expect(seen).toHaveLength(1);
+    expect(bench.calls).toHaveLength(0);
+    await bench.advance(1);
+    // The scheduled reading, and the one that checks the stop again before the agent is asked.
+    expect(seen).toEqual([['read', 0], ['read', 5_000], ['read', 5_000]]);
+    expect(bench.calls).toHaveLength(1);
+  });
+
+  it('asks the saved agent about the terminal it stopped at', async () => {
+    const { id } = await deciding();
+    const [{ settings, packet }] = bench.calls;
+    expect(settings).toEqual({ agentId: bench.agent.id, effort: 'high' });
+    expect(packet).toMatchObject({ objective: 'Find the cause', turns: [], promptsLeft: 15, truncated: false });
+    expect(packet.untrustedTerminalText).toContain('The parser test fails on line 12.');
+    expect(bench.engine.isDeciding(id)).toBe(true);
+    expect(bench.inputs).toEqual([]);
+  });
+
+  it('never has two readings of one terminal under way', async () => {
+    const slow = hold('before', 'read');
+    bench.drive('demo-1');
+    await slow.reached;
+    let more = 0;
+    const before = reads().before;
+    reads().before = async (...args) => { more += 1; await before(...args); };
+    await bench.advance(12_000);
+    expect(more).toBe(0);
+    slow.release();
+    await bench.advance(3_000);
+    // The second reading of the pair, and the one before the agent is asked.
+    expect(more).toBe(2);
+    expect(bench.calls).toHaveLength(1);
+  });
+
+  it('asks two agents at a time, in the order the terminals stopped', async () => {
+    const ids = ['demo-1', 'demo-2', 'demo-3', 'demo-4'].map(sessionId => {
+      bench.terminals.add(sessionId, { transcript: [`This is ${sessionId}`] });
+      return bench.drive(sessionId).id;
+    });
+    const asked = () => bench.calls.map(call => /This is (demo-\d)/.exec(call.packet.untrustedTerminalText)[1]);
+    await bench.advance(5_000);
+    expect(asked()).toEqual(['demo-1', 'demo-2']);
+    expect(ids.map(bench.engine.isDeciding)).toEqual([true, true, false, false]);
+    await bench.advance(20_000);
+    expect(asked()).toHaveLength(2);
+    bench.calls[1].answer(askOwner());
+    await settle();
+    expect(asked()).toEqual(['demo-1', 'demo-2', 'demo-3']);
+    // The slot is free as soon as the call is over, not when its prompt has been accepted.
+    bench.terminals.get('demo-1').onEnter = 'ignore';
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    expect(asked()).toEqual(['demo-1', 'demo-2', 'demo-3', 'demo-4']);
+  });
+
+  it('frees the slot of a failed call as well', async () => {
+    for (const sessionId of ['demo-1', 'demo-2', 'demo-3']) bench.drive(sessionId);
+    await bench.advance(5_000);
+    bench.calls[0].reject(new Error('invented'));
+    await settle();
+    expect(bench.calls).toHaveLength(3);
+  });
+
+  it('drops a queued stop that changed, without a call or a discard, and queues it again behind the others', async () => {
+    const drivers = ['demo-1', 'demo-2', 'demo-3', 'demo-4'].map(sessionId => {
+      bench.terminals.add(sessionId, { transcript: [`This is ${sessionId}`] });
+      return bench.drive(sessionId);
+    });
+    await bench.advance(5_000);
+    bench.terminals.answer('demo-3', 'One more line');
+    await bench.advance(5_000);
+    bench.calls[0].answer(askOwner());
+    await settle();
+    expect(bench.calls[2].packet.untrustedTerminalText).toContain('This is demo-4');
+    expect(stored(drivers[2].id)).toEqual({ state: 'driving', stopReason: null, message: null, discardCount: 0 });
+    bench.calls[1].answer(askOwner());
+    await bench.advance(5_000);
+    expect(bench.calls[3].packet.untrustedTerminalText).toContain('One more line');
+  });
+
+  it('checks a queued stop again when its turn comes', async () => {
+    for (const sessionId of ['demo-1', 'demo-2', 'demo-3']) bench.drive(sessionId);
+    await bench.advance(6_000);
+    bench.terminals.answer('demo-3', 'One more line');
+    bench.calls[0].answer(askOwner());
+    await settle();
+    expect(bench.calls).toHaveLength(2);
+    expect(stored(bench.store.active()[1].id).discardCount).toBe(0);
+    await bench.advance(9_000);
+    expect(bench.calls).toHaveLength(3);
+  });
+
+  it('ends a queued driver whose terminal is gone, without a call', async () => {
+    const [, , third] = ['demo-1', 'demo-2', 'demo-3'].map(sessionId => bench.drive(sessionId));
+    await bench.advance(6_000);
+    bench.terminals.remove('demo-3');
+    bench.calls[0].answer(askOwner());
+    await settle();
+    expect(stored(third.id)).toEqual(stoppedWith('session_ended', SESSION_ENDED));
+    expect(bench.calls).toHaveLength(2);
+  });
+
+  it('stops at the prompt limit before it would ask', async () => {
+    const { id } = await deciding('demo-1', { promptCap: 1 });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    bench.terminals.answer('demo-1', 'Line 12');
+    await bench.advance(15_000);
+    expect(bench.calls).toHaveLength(1);
+    expect(bench.record(id)).toEqual(['stopped', 'prompt_cap', [[1, 'prompt', QUESTION, 'sent']]]);
+    expect(stored(id).message).toBe('Stopped after 1 prompt attempts.');
+  });
+
+  it('sends exactly two prompts at a limit of two, and asks for no third', async () => {
+    const { id } = await deciding('demo-1', { promptCap: 2 });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    bench.terminals.answer('demo-1', 'Line 12');
+    await bench.advance(10_000);
+    expect(bench.calls).toHaveLength(2);
+    expect(bench.calls[1].packet.promptsLeft).toBe(1);
+    bench.calls[1].answer(prompt('What does it expect?'));
+    await bench.advance(1_100);
+    bench.terminals.answer('demo-1', 'A comma');
+    await bench.advance(60_000);
+    expect(bench.calls).toHaveLength(2);
+    expect(bench.record(id)).toEqual(['stopped', 'prompt_cap', [[1, 'prompt', QUESTION, 'sent'], [2, 'prompt', 'What does it expect?', 'sent']]]);
+    expect(stored(id).message).toBe('Stopped after 2 prompt attempts.');
+    expect(bench.inputs.filter(([kind]) => kind === 'enter')).toHaveLength(2);
+  });
+
+  it('needs every collaborator, and runs only between start and close', async () => {
+    for (const name of ['store', 'panes', 'model', 'agentStore', 'runStore', 'clock', 'isClosing', 'onReleased', 'logger']) expect(() => createDriverEngine({ ...bench.dependencies, [name]: undefined }), name).toThrow(name === 'logger' ? /logger/ : new RegExp(name));
+    const engine = createDriverEngine(bench.dependencies);
+    expect(engine.isRunning()).toBe(false);
+    expect(() => engine.watch(bench.seed('demo-9'))).toThrow('not running');
+    engine.start();
+    expect(engine.isRunning()).toBe(true);
+    expect(() => engine.start()).toThrow('already started');
+    expect(() => engine.watch(bench.store.active()[0])).toThrow('already watched');
+    await engine.close();
+    expect(engine.isRunning()).toBe(false);
+  });
+});
+
+describe('3.5 a terminal that changes while the agent decides', () => {
+  const CHANGES = {
+    'new output': () => bench.terminals.answer('demo-1', 'One more line'),
+    'a draft': () => { bench.terminals.get('demo-1').draft = 'my own words'; },
+    work: () => { bench.terminals.get('demo-1').working = true; },
+    'a mode': () => { bench.terminals.get('demo-1').inMode = true; },
+  };
+  const ANSWERS = { prompt: prompt(QUESTION), done: done(), 'ask owner': askOwner() };
+
+  it.each(Object.keys(CHANGES).flatMap(change => Object.keys(ANSWERS).map(answer => [change, answer])))('%s: discards a %s', async (change, answer) => {
+    const { id } = await deciding();
+    CHANGES[change]();
+    bench.calls[0].answer(ANSWERS[answer]);
+    await settle();
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+    expect(stored(id).discardCount).toBe(1);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.logged('driver.discarded')).toEqual([{ driverId: id, sessionId: 'demo-1', count: 1, time: expect.any(String) }]);
+  });
+
+  it('discards even when the screen looks the same again', async () => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').draft = 'my own words';
+    await bench.advance(5_000);
+    bench.terminals.get('demo-1').draft = null;
+    await bench.advance(5_000);
+    bench.calls[0].answer(done());
+    await settle();
+    expect(stored(id)).toMatchObject({ state: 'driving', discardCount: 1 });
+  });
+
+  it('asks again only after a new pair of readings', async () => {
+    await deciding();
+    CHANGES['new output']();
+    bench.calls[0].answer(done());
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(1);
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(2);
+  });
+
+  async function discard(index) {
+    await bench.advance(10_000);
+    expect(bench.calls).toHaveLength(index + 1);
+    bench.terminals.answer('demo-1', `Line ${index}`);
+    bench.calls[index].answer(done());
+    await settle();
+  }
+
+  it('stops at the third discard in a row', async () => {
+    const { id } = bench.drive('demo-1');
+    for (const index of [0, 1, 2]) await discard(index);
+    expect(bench.record(id)).toEqual(['stopped', 'terminal_changing', []]);
+    expect(stored(id).message).toBe('The terminal changed during three consecutive decisions.');
+    expect(bench.logged('driver.discarded').map(line => line.count)).toEqual([1, 2, 3]);
+    expect(bench.logged('driver.stopped')).toHaveLength(1);
+    await bench.advance(60_000);
+    expect(bench.calls).toHaveLength(3);
+  });
+
+  it('counts from the start again after a decision that took effect', async () => {
+    const { id } = bench.drive('demo-1');
+    for (const index of [0, 1]) await discard(index);
+    await bench.advance(10_000);
+    bench.calls[2].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    expect(stored(id).discardCount).toBe(0);
+    bench.terminals.answer('demo-1', 'Done looking');
+    for (const index of [3, 4]) await discard(index);
+    expect(stored(id)).toMatchObject({ state: 'driving', discardCount: 2 });
+  });
+
+  it('ends at once when the terminal is gone or a workflow claims it, and ignores the answer', async () => {
+    const { id } = await deciding();
+    bench.runs.push({ status: 'complete', worktreeState: 'external', steps: [{ sessionId: null, priorSessionIds: ['demo-1'] }] });
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('session_ended', SESSION_ENDED));
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.record(id)).toEqual(['stopped', 'session_ended', []]);
+    expect(bench.inputs).toEqual([]);
+  });
+
+  it.each([['prompt', prompt(QUESTION)], ['done', done()], ['ask owner', askOwner()]])('lets a lost terminal win over a %s that came first', async (_name, answer) => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').incarnationId = '33333333-3333-4333-8333-333333333333';
+    bench.calls[0].answer(answer);
+    await settle();
+    expect(bench.record(id)).toEqual(['stopped', 'session_ended', []]);
+  });
+
+  it('ends at the second shell reading in a row', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    Object.assign(bench.terminals.get('demo-1'), SHELL);
+    await bench.advance(5_000);
+    expect(stored(id).state).toBe('driving');
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('session_ended', SESSION_ENDED));
+    expect(bench.inputs).toEqual([]);
+  });
+});
+
+describe('3.5 a decision agent that fails or changes', () => {
+  const revise = () => bench.agentStore.update(bench.agent.id, { name: 'Reviewer', launchCommand: 'command codex --model gpt-6-astra', resetCommand: '/clear', revision: 1 });
+
+  it('ends a waiting driver whose saved agent changed, without a call', async () => {
+    const { id } = bench.drive('demo-1');
+    await settle();
+    revise();
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNAVAILABLE));
+    expect(bench.calls).toHaveLength(0);
+  });
+
+  it.each([['done', done()], ['prompt', prompt(QUESTION)]])('does not use a %s of an agent that changed meanwhile', async (_name, answer) => {
+    const { id } = await deciding();
+    revise();
+    bench.calls[0].answer(answer);
+    await settle();
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', []]);
+    expect(stored(id).message).toBe(UNAVAILABLE);
+  });
+
+  it.each([['fails', call => call.reject(new Error('Private terminal text'))], ['answers nonsense', call => call.resolve('Sure! Private terminal text')], ['answers a CLI command', call => call.answer(prompt('/clear'))]])('stops once when the agent %s, and asks no second time', async (_name, end) => {
+    const { id } = await deciding();
+    end(bench.calls[0]);
+    await bench.advance(60_000);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', []]);
+    expect(stored(id).message).toBe(NO_DECISION);
+    expect(bench.calls).toHaveLength(1);
+    expect(JSON.stringify(Object.values(bench.logger).map(level => level.mock.calls))).not.toContain('Private');
+  });
+
+  it('puts a lost terminal before a failed call, and a failed call before a changed screen', async () => {
+    const first = await deciding();
+    bench.terminals.remove('demo-1');
+    bench.calls[0].reject(new Error('invented'));
+    await settle();
+    expect(stored(first.id).stopReason).toBe('session_ended');
+    const second = bench.drive('demo-2');
+    await bench.advance(5_000);
+    bench.terminals.answer('demo-2', 'One more line');
+    bench.calls[1].reject(new Error('invented'));
+    await settle();
+    expect(stored(second.id)).toEqual({ ...stoppedWith('driver_failed', NO_DECISION).sample, discardCount: 0 });
+  });
+
+  it('stops every further driver while the breaker is open, without a call', async () => {
+    const ids = [];
+    for (const sessionId of ['demo-1', 'demo-2', 'demo-3', 'demo-4']) {
+      ids.push(bench.drive(sessionId).id);
+      await bench.advance(5_000);
+      bench.calls[ids.length - 1]?.reject(new Error('invented'));
+      await settle();
+    }
+    expect(bench.calls).toHaveLength(3);
+    expect(ids.map(id => stored(id).message)).toEqual([NO_DECISION, NO_DECISION, NO_DECISION, UNAVAILABLE]);
+    expect(bench.metrics.snapshot()).toEqual({ driver_circuit_transitions_total: { open: 1, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 3, rejected: 1 } });
+  });
+
+  it.each([['waits', 0], ['is being decided about', 5_000]])('stops when its terminal cannot be read while it %s', async (_name, ms) => {
+    const { id } = bench.drive('demo-1');
+    await bench.advance(ms);
+    reads().before = async () => { throw Object.assign(new Error('Private terminal text'), { code: 'TMUX_FAILED' }); };
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNVERIFIED));
+    expect(bench.logged('driver.fault')).toEqual([{ driverId: id, sessionId: 'demo-1', operation: 'observe', fault: 'TerminalUnavailableError', time: expect.any(String) }]);
+  });
+});
+
+// The points of one turn at which something can come in between, and what had been typed and stored by then.
+const LITERAL = ['literal', 'demo-1', QUESTION];
+const ENTER = ['enter', 'demo-1'];
+describe('3.6 one turn', () => {
+  it('stores, types, waits 100 ms, checks, presses Enter once and sees the agent start', async () => {
+    const { id } = await deciding();
+    const order = [];
+    for (const name of ['reserve', 'accept']) bench.faulty[name] = (...args) => { order.push(name); return bench.store[name](...args); };
+    reads().before = async name => { order.push(name === 'read' ? 'read' : `${name}@${bench.clock.now()}`); };
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'pending']]]);
+    await bench.advance(99);
+    expect(bench.inputs).toEqual([LITERAL]);
+    await bench.advance(1);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+    await bench.advance(999);
+    expect(bench.store.get(id).pending).toBe(true);
+    await bench.advance(1);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'sent']]]);
+    expect(order).toEqual(['read', 'reserve', 'read', 'literal@5000', 'read', 'enter@5100', 'read', 'accept']);
+    expect(bench.logged('driver.turn').map(({ seq, action, status }) => [seq, action, status])).toEqual([[1, 'prompt', 'pending'], [1, 'prompt', 'sent']]);
+  });
+
+  it.each([[1, 'sent'], [29, 'sent'], [30, 'sent']])('accepts work first seen %i seconds after Enter', async (seconds, status) => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').onEnter = terminal => { terminal.transcript.push('• Queued'); };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(100 + seconds * 1_000 - 1);
+    expect(bench.store.get(id).pending).toBe(true);
+    bench.terminals.get('demo-1').working = true;
+    await bench.advance(1);
+    expect(bench.record(id)[2][0][3]).toBe(status);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+  });
+
+  it('gives up at thirty seconds, and presses Enter no second time', async () => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').onEnter = 'ignore';
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(30_099);
+    expect(bench.store.get(id).pending).toBe(true);
+    await bench.advance(1);
+    expect(bench.record(id)).toEqual(['stopped', 'prompt_not_accepted', [[1, 'prompt', QUESTION, 'not_accepted']]]);
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+    expect(bench.logged('driver.turn').at(-1)).toMatchObject({ seq: 1, status: 'not_accepted' });
+  });
+
+  it('takes a dialog for a start and leaves it to the owner', async () => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').onEnter = terminal => { terminal.screen = { rows: ['› 1. Yes, proceed (y)', '  2. No', '', '  Press enter to confirm or esc to cancel'], cursorRow: 0, cursorColumn: 2 }; };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'sent']]]);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+    expect(bench.calls).toHaveLength(1);
+  });
+
+  it('stops at a prompt that repeats the last one, without a row or input', async () => {
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    bench.terminals.answer('demo-1', 'Line 12');
+    await bench.advance(10_000);
+    expect(bench.calls[1].packet.turns).toEqual([{ seq: 1, action: 'prompt', prompt: QUESTION, reason: 'Evidence is missing' }]);
+    bench.calls[1].answer(prompt('WHICH log   line shows it?'));
+    await settle();
+    expect(bench.record(id)).toEqual(['stopped', 'no_progress', [[1, 'prompt', QUESTION, 'sent']]]);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+  });
+
+  it('never presses Enter for a prompt the agent collapses, which cannot be proved', async () => {
+    const { id } = await deciding();
+    reads().after = async name => { if (name === 'literal') bench.terminals.get('demo-1').draft = '[Pasted Content 24 chars]'; };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(stored(id).message).toBe(UNCONFIRMED);
+    expect(bench.inputs).toEqual([LITERAL]);
+  });
+
+  const FOREIGN = {
+    'one more key in the input': terminal => { terminal.draft += 'x'; },
+    'the owner sent it': terminal => { terminal.draft = null; terminal.working = true; },
+    'a dialog': terminal => { terminal.screen = { rows: ['› 1. Yes, proceed (y)', '  2. No', '', '  Press enter to confirm or esc to cancel'], cursorRow: 0, cursorColumn: 2 }; },
+    'new output': terminal => { terminal.transcript.push('• A background job ended'); },
+    'a mode': terminal => { terminal.inMode = true; },
+    'a shell': terminal => { Object.assign(terminal, SHELL); },
+    'no echo at all': terminal => { terminal.draft = null; },
+  };
+  it.each(Object.keys(FOREIGN))('does not press Enter after %s', async name => {
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(50);
+    FOREIGN[name](bench.terminals.get('demo-1'));
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual([LITERAL]);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(stored(id).message).toBe(UNCONFIRMED);
+  });
+
+  it('types nothing when the terminal changed right after the prompt was stored', async () => {
+    const { id } = await deciding();
+    bench.faulty.reserve = (...args) => { const result = bench.store.reserve(...args); bench.terminals.get('demo-1').draft = 'my own words'; return result; };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(bench.terminals.get('demo-1').draft).toBe('my own words');
+  });
+
+  it.each([['literal', [LITERAL]], ['enter', [LITERAL, ENTER]]])('leaves a failed %s unconfirmed and types no more', async (name, inputs) => {
+    const { id } = await deciding();
+    reads().after = async operation => { if (operation === name) throw Object.assign(new Error('invented'), { code: 'TMUX_FAILED' }); };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual(inputs);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(stored(id).message).toBe(UNCONFIRMED);
+  });
+
+  it.each([['the check after typing', 100, [LITERAL]], ['the confirmation', 1_100, [LITERAL, ENTER]]])('leaves the prompt unconfirmed when %s cannot be read, or the terminal ended by then', async (_name, ms, inputs) => {
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(ms - 1);
+    reads().before = async () => { throw Object.assign(new Error('invented'), { code: 'TMUX_FAILED' }); };
+    await bench.advance(1);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', UNCONFIRMED));
+    expect(bench.inputs).toEqual(inputs);
+    reads().before = async () => {};
+    const second = bench.drive('demo-2');
+    await bench.advance(5_000);
+    bench.calls[1].answer(prompt(QUESTION));
+    await bench.advance(ms - 1);
+    bench.terminals.remove('demo-2');
+    await bench.advance(1);
+    expect(bench.record(second.id)).toEqual(['stopped', 'session_ended', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+  });
+
+  it('ignores a scheduled reading that began before the turn and ends after it', async () => {
+    const { id } = await deciding();
+    const late = deferred();
+    reads().before = async () => { reads().before = async () => {}; await late.promise; };
+    await bench.advance(5_000);
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    expect(bench.record(id)[2]).toEqual([[1, 'prompt', QUESTION, 'sent']]);
+    late.reject(Object.assign(new Error('invented'), { code: 'TMUX_FAILED' }));
+    await settle();
+    expect(stored(id).state).toBe('driving');
+  });
+
+  it('ends at the second shell in a row after Enter', async () => {
+    const { id } = await deciding();
+    bench.terminals.get('demo-1').onEnter = terminal => { Object.assign(terminal, SHELL); };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    expect(stored(id).state).toBe('driving');
+    await bench.advance(1_000);
+    expect(bench.record(id)).toEqual(['stopped', 'session_ended', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+  });
+});
+
+describe('3.6 what changes between the typed line and Enter', () => {
+  const LINE = 'Check this';
+  const turnWith = async change => {
+    const terminal = bench.terminals.add('demo-1', { transcript: ['• The parser test fails on line 12.', '• It prints 4.'] });
+    const { id } = await deciding();
+    reads().after = async name => { if (name === 'literal') change(terminal); };
+    bench.calls[0].answer(prompt(LINE));
+    await settle();
+    await bench.advance(100);
+    await bench.advance(40_000);
+    return { id, terminal };
+  };
+
+  it('presses Enter when nothing else did', async () => {
+    const { id } = await turnWith(() => {});
+    expect(bench.inputs).toEqual([['literal', 'demo-1', LINE], ['enter', 'demo-1']]);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', LINE, 'sent']]]);
+  });
+
+  it.each([
+    ['a shortened row', terminal => { terminal.transcript[0] = '• The parser test'; }], ['an erased transcript', terminal => { terminal.transcript = []; }], ['one erased row', terminal => { terminal.transcript.pop(); }],
+    ['new output', terminal => { terminal.transcript.push('• Another job'); }], ['other output in its place', terminal => { terminal.transcript = ['• Another job']; }],
+    ['a trailing space', terminal => { terminal.draft += ' '; }], ['several trailing spaces', terminal => { terminal.draft += '   '; }], ['a trailing no-break space', terminal => { terminal.draft += '\u00a0'; }],
+    ['a key', terminal => { terminal.draft += 'x'; }], ['a leading space', terminal => { terminal.draft = [` ${terminal.draft}`]; }], ['a space inside', terminal => { terminal.draft = 'Check  this'; }], ['a deleted character', terminal => { terminal.draft = terminal.draft.slice(0, -1); }],
+  ])('leaves the line unconfirmed and never presses Enter after %s', async (_name, change) => {
+    const { id } = await turnWith(change);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', LINE]]);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', LINE, 'unconfirmed']]]);
+    expect(stored(id).message).toBe(UNCONFIRMED);
+  });
+});
+
+describe('3.6 the spaces around a break in the typed line', () => {
+  const FIRST = `Inspect ${'a'.repeat(69)}`;
+  const turnShowing = async draft => {
+    bench.terminals.add('demo-1', {});
+    const { id } = await deciding();
+    const terminal = bench.terminals.get('demo-1');
+    reads().after = async name => {
+      if (name === 'literal') terminal.screen = agentScreen('codex', { draft });
+      if (name === 'enter') terminal.screen = null;
+    };
+    bench.calls[0].answer(prompt(`${FIRST} tests`));
+    await settle();
+    await bench.advance(1_100);
+    return id;
+  };
+
+  it.each([['is not drawn', [FIRST, 'tests']], ['opens the next row', [FIRST, ' tests']]])('presses Enter when the space %s', async (_name, draft) => {
+    const id = await turnShowing(draft);
+    expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'enter']);
+    expect(bench.record(id)[2]).toEqual([[1, 'prompt', `${FIRST} tests`, 'sent']]);
+  });
+
+  it.each([
+    ['a no-break space', '\u00a0'], ['a narrow no-break space', '\u202f'], ['an ideographic space', '\u3000'], ['an em space', '\u2003'], ['a zero-width no-break space', '\ufeff'], ['two spaces', '  '], ['another character', 'x'],
+  ].flatMap(([name, gap]) => [
+    [`${name} opens the next row`, [FIRST, `${gap}tests`]],
+    // Spaces at the end of a row are not captured, so two of them there cannot be seen.
+    ...(gap === '  ' ? [] : [[`${name} ends the row`, [FIRST + gap, 'tests']]]),
+  ]))('never presses Enter when %s', async (_name, draft) => {
+    const id = await turnShowing(draft);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', `${FIRST} tests`]]);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', `${FIRST} tests`, 'unconfirmed']]]);
+    expect(stored(id).message).toBe(UNCONFIRMED);
+  });
+});
+
+describe('3.3 Claude at its prompt with work in the background', () => {
+  const FOOTER = /⏵⏵/;
+  const screenWith = (above, footer) => {
+    const screen = agentScreen('claude', { transcript: ['⏺ Done', ...(above === '' ? [] : [above])] });
+    return { ...screen, rows: screen.rows.map(row => (FOOTER.test(row) ? row + footer : row)) };
+  };
+  const drive = async (above, footer) => {
+    bench.terminals.add('demo-1', { command: 'claude', screen: screenWith(above, footer), quietSeconds: 600 });
+    const driver = bench.drive('demo-1', { agentCli: 'claude' });
+    await bench.advance(30_000);
+    return driver;
+  };
+
+  it.each([
+    ['one agent', 'Waiting for 1 background agent', ''], ['two agents', 'Waiting for 2 background agents', ''], ['one agent, as the CLI ends its turn', '✻ Waiting for 1 background agent to finish', ''],
+    ['one task', '', ' · 1 background task'], ['two tasks', '', ' · 2 background tasks'], ['both', '✻ Waiting for 2 background agents to finish', ' · 3 background tasks'], ['one shell', '', ' · 1 shell'], ['two shells', '', ' · 2 shells'],
+  ])('neither asks nor types while there is %s, and asks once it is gone', async (_name, above, footer) => {
+    const { id } = await drive(above, footer);
+    expect(bench.calls).toHaveLength(0);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+    bench.terminals.get('demo-1').screen = screenWith('', '');
+    await bench.advance(10_000);
+    expect(bench.calls).toHaveLength(1);
+  });
+
+  it.each([
+    ['idle', [], []], ['single', ['✻ Waiting for 1 background agent to finish'], []], ['suffix', ['✻ Waiting for 1 background agent', 'to finish'], []],
+    ['plural', ['✻ Waiting for 2 background', 'agents to finish'], []], ['footer', [], ['  ⏵⏵ auto mode on · 1 background task']], ['continued', [], ['  ⏵⏵ auto mode on', '  · 1 background task']],
+    ['a working line', ['✽ Reading the parser', 'module… (3s · ↓ 88 tokens)'], []],
+  ])('reads its status across rows: %s', async (name, above, footer) => {
+    const screen = agentScreen('claude', { transcript: ['⏺ Done', ...above], width: 44 });
+    if (footer.length > 0) screen.rows.splice(-1, 1, ...footer);
+    bench.terminals.add('demo-1', { command: 'claude', screen });
+    const { id } = bench.drive('demo-1', { agentCli: 'claude' });
+    await bench.advance(5_000);
+    bench.calls[0]?.answer(prompt('Check this'));
+    await settle();
+    expect([bench.calls.length, bench.inputs]).toEqual(name === 'idle' ? [1, [['literal', 'demo-1', 'Check this']]] : [0, []]);
+    if (name !== 'idle') expect(bench.record(id)).toEqual(['driving', null, []]);
+  });
+
+  // The same line in more and more rows: no number of them may hide it.
+  const WAITING_IN_ROWS = {
+    seven: ['✻ Waiting', 'for', '2', 'background', 'agents', 'to', 'finish'],
+    eight: ['✻ Waiting', 'for', '2', 'back', 'ground', 'agents', 'to', 'finish'],
+    nine: ['✻ Waiting', 'for', '2', 'back', 'grou', 'nd', 'agents', 'to', 'finish'],
+    eighteen: ['✻', 'Wai', 'ti', 'ng', 'f', 'or', '1', '2', 'ba', 'ck', 'gro', 'und', 'age', 'nts', 't', 'o', 'fin', 'ish'],
+  };
+  it.each(Object.keys(WAITING_IN_ROWS).flatMap(rows => [[rows, false], [rows, true]]))('neither asks nor types while the waiting line takes %s rows, in copy mode: %s', async (rows, inMode) => {
+    const screen = agentScreen('claude', { transcript: ['⏺ Done', '', ...WAITING_IN_ROWS[rows]], width: 20, height: 30 });
+    bench.terminals.add('demo-1', { command: 'claude', screen, inMode });
+    const { id } = bench.drive('demo-1', { agentCli: 'claude' });
+    expect(await bench.panes.observe('demo-1')).toMatchObject({ executionReason: 'agent_delegated', backgroundAgents: rows === 'eighteen' ? 12 : 2 });
+    await bench.advance(5_000);
+    bench.calls[0]?.answer(prompt('Check this'));
+    await settle();
+    expect([bench.calls.length, bench.inputs]).toEqual([0, []]);
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+  });
+
+  const WORKING_IN_ROWS = {
+    two: ['✽ Reading', 'the parser module… (3s · ↓ 88 tokens)'],
+    three: ['✽ Reading', 'the', 'parser module… (3s · ↓ 88 tokens)'],
+    four: ['✽ Reading', 'the', 'parser', 'module… (3s · ↓ 88 tokens)'],
+    five: ['✽ Reading', 'the', 'parser', 'module…', '(3s · ↓ 88 tokens)'],
+    six: ['✽ Reading', 'the', 'parser', 'module…', '(3s ·', '↓ 88 tokens)'],
+    'twelve-column': ['✽ Reading th', 'e parser mod', 'ule… (3s · ↓', ' 88 tokens)'],
+    'task-list': ['✽ Reading the', 'parser module…', '(3s · ↓ 88 tokens)', '  ⎿  ✔ Read the lexer', '     ◼ Read the parser'],
+  };
+  it.each(Object.keys(WORKING_IN_ROWS).flatMap(rows => [[rows, false], [rows, true]]))('neither asks nor types while the working line takes %s rows, in copy mode: %s', async (rows, inMode) => {
+    const screen = agentScreen('claude', { transcript: ['⏺ Done', '', ...WORKING_IN_ROWS[rows]], width: rows === 'twelve-column' ? 12 : 20, height: 30 });
+    bench.terminals.add('demo-1', { command: 'claude', screen, inMode });
+    const { id } = bench.drive('demo-1', { agentCli: 'claude' });
+    expect(await bench.panes.observe('demo-1')).toMatchObject({ executionReason: 'agent_working' });
+    await bench.advance(5_000);
+    bench.calls[0]?.answer(prompt('Check this'));
+    await settle();
+    expect([bench.calls.length, bench.inputs]).toEqual([0, []]);
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+  });
+
+  it('asks and types below an old working line in rows', async () => {
+    const screen = agentScreen('claude', { transcript: [...WORKING_IN_ROWS.six, '', '⏺ Done', '', '✻ Baked for 24s · done 22:05'], width: 20, height: 30 });
+    bench.terminals.add('demo-1', { command: 'claude', screen });
+    bench.drive('demo-1', { agentCli: 'claude' });
+    await bench.advance(5_000);
+    bench.calls[0].answer(prompt('Check this'));
+    await settle();
+    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Check this']]);
+  });
+
+  // A working line that a finished turn has replaced, with the task list still drawn between them.
+  it.each(['·', '*', '✻', '✽', '✢', '✳', '✶', '✼', '✱'])('asks and types once below a turn that ended with %s after an old working line and its list', async glyph => {
+    const screen = agentScreen('claude', { transcript: [...WORKING_IN_ROWS.six, '  ⎿  ✔ Read the parser', `${glyph} Baked for 24s · done 22:05`], width: 20, height: 30 });
+    bench.terminals.add('demo-1', { command: 'claude', screen });
+    bench.drive('demo-1', { agentCli: 'claude' });
+    expect(await bench.panes.observe('demo-1')).toMatchObject({ executionReason: 'agent_prompt_idle' });
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(1);
+    bench.calls[0].answer(prompt('Check this'));
+    await settle();
+    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Check this']]);
+  });
+
+  it.each([
+    ['· and * in a task', ['  ⎿  ✔ Read · and *', '     ◼ Keep 2 * 3 · 4']],
+    ['a task that quotes a finished turn', ['  ⎿  ◼ Match * Baked for 24s · done 22:05']],
+    ...['✻', '✽', '✢', '✳', '·', '*', '✶', '✼', '✱', '⏺'].map(glyph => [`a task in rows, one of them like a turn that ended with ${glyph}`, ['  ⎿  ◼ Match the line', `       ${glyph} Baked for 24s · done 22:05`]]),
+  ])('neither asks nor types while the list under the working line holds %s', async (_name, list) => {
+    const screen = agentScreen('claude', { transcript: ['⏺ Done', '', ...WORKING_IN_ROWS.six, ...list], width: 44, height: 30 });
+    bench.terminals.add('demo-1', { command: 'claude', screen });
+    const { id } = bench.drive('demo-1', { agentCli: 'claude' });
+    expect(await bench.panes.observe('demo-1')).toMatchObject({ executionReason: 'agent_working' });
+    await bench.advance(5_000);
+    bench.calls[0]?.answer(prompt('Check this'));
+    await settle();
+    expect([bench.calls.length, bench.inputs]).toEqual([0, []]);
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+  });
+
+  it('asks and types at a prompt without any', async () => {
+    await drive('', '');
+    bench.calls[0].answer(prompt('Check this'));
+    await settle();
+    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Check this']]);
+  });
+
+  it('types nothing when an agent starts in the background while the answer is awaited', async () => {
+    await drive('', '');
+    bench.terminals.get('demo-1').screen = screenWith('Waiting for 1 background agent', '');
+    bench.calls[0].answer(prompt('Check this'));
+    await settle();
+    expect(bench.inputs).toEqual([]);
+  });
+});
+
+describe('3.6 switching off at every point of a turn', () => {
+  const off = driver => bench.engine.stopByOwner(driver.id, { traceId: 'trace-1' });
+
+  it.each([
+    // The operation it is stopped before (or after its effect), how many to let pass first, and what had been typed and stored.
+    ['before the answer is checked', 'before', 'read', 0, [], []], ['after the answer is checked', 'after', 'read', 0, [], []],
+    ['before the terminal is checked again', 'before', 'read', 1, [], ['unconfirmed']], ['after it is checked again', 'after', 'read', 1, [], ['unconfirmed']],
+    ['before the echo is read', 'before', 'read', 2, [LITERAL], ['unconfirmed']], ['after the echo is read', 'after', 'read', 2, [LITERAL], ['unconfirmed']],
+    ['before the agent is seen to start', 'before', 'read', 3, [LITERAL, ENTER], ['unconfirmed']], ['after it is seen to start', 'after', 'read', 3, [LITERAL, ENTER], ['unconfirmed']],
+  ])('%s: sends nothing more', async (_name, point, operation, skip, inputs, statuses) => {
+    const driver = await deciding();
+    const held = hold(point, operation, { skip });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    await held.reached;
+    const stopped = await off(driver);
+    expect(stopped).toMatchObject({ applied: true, driver: { state: 'stopped', stopReason: 'owner', message: null } });
+    held.release();
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual(inputs);
+    expect(bench.record(driver.id)).toEqual(['stopped', 'owner', statuses.map(status => [1, 'prompt', QUESTION, status])]);
+  });
+
+  it.each([['literal', 0, [LITERAL]], ['enter', 100, [LITERAL, ENTER]]])('waits for a %s that tmux already has, and only then stores the stop', async (operation, ms, inputs) => {
+    const driver = await deciding();
+    const held = hold('before', operation);
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(ms);
+    await held.reached;
+    let answered = false;
+    const stopping = off(driver).then(result => { answered = true; return result; });
+    await settle();
+    expect(answered).toBe(false);
+    expect(bench.store.get(driver.id).state).toBe('driving');
+    held.release();
+    expect((await stopping).applied).toBe(true);
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual(inputs);
+    expect(bench.record(driver.id)).toEqual(['stopped', 'owner', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    expect(bench.logged('driver.turn').at(-1)).toEqual({ driverId: driver.id, sessionId: 'demo-1', seq: 1, action: 'prompt', status: 'unconfirmed', time: expect.any(String), traceId: 'trace-1' });
+  });
+
+  it('stops between the two writes', async () => {
+    const driver = await deciding();
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(99);
+    await off(driver);
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual([LITERAL]);
+    expect(bench.clock.pending()).toBe(0);
+  });
+
+  it.each([['waiting', 0], ['deciding', 5_000]])('while %s: leaves nothing behind, and a late answer does nothing to a driver that follows', async (_name, ms) => {
+    const driver = bench.drive('demo-1');
+    await bench.advance(ms);
+    expect((await off(driver)).applied).toBe(true);
+    expect(bench.clock.pending()).toBe(0);
+    const next = bench.drive('demo-1');
+    bench.calls[0]?.answer(prompt('Late?'));
+    await settle();
+    expect(bench.inputs).toEqual([]);
+    expect(bench.record(driver.id)).toEqual(['stopped', 'owner', []]);
+    expect(bench.record(next.id)).toEqual(['driving', null, []]);
+    expect(stored(next.id).discardCount).toBe(0);
+  });
+
+  it('answers every one of several stops with the one that was first', async () => {
+    const driver = await deciding();
+    const held = hold('before', 'literal');
+    bench.calls[0].answer(prompt(QUESTION));
+    await held.reached;
+    const both = Promise.all([off(driver), off(driver)]);
+    held.release();
+    const results = await both;
+    expect(results.map(({ applied }) => applied).sort()).toEqual([false, true]);
+    expect(new Set(results.map(result => result.driver.stoppedAt)).size).toBe(1);
+    expect((await off(driver)).applied).toBe(false);
+    expect((await bench.engine.stopByOwner('99999999-9999-4999-8999-999999999999')).driver).toBeNull();
+  });
+
+  it('keeps the stop of the driver itself when that was stored first', async () => {
+    const driver = await deciding();
+    bench.calls[0].answer(done());
+    await settle();
+    expect(await off(driver)).toMatchObject({ applied: false, driver: { stopReason: 'end_state_reached', message: 'The cause is a stale index.' } });
+  });
+
+  it('drops out when a stop was stored behind its back', async () => {
+    const driver = await deciding();
+    bench.store.stop(driver.id, { reason: 'owner', message: null });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(60_000);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.record(driver.id)).toEqual(['stopped', 'owner', []]);
+    expect(bench.clock.pending()).toBe(0);
+  });
+});
+
+describe('3.6 a terminal that is being closed', () => {
+  it('is neither asked about nor typed into, and an answer is dropped without a discard', async () => {
+    const { id } = await deciding();
+    bench.closing.add('demo-1');
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(20_000);
+    expect(bench.record(id)).toEqual(['driving', null, []]);
+    expect(stored(id).discardCount).toBe(0);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.calls).toHaveLength(1);
+    bench.closing.delete('demo-1');
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(1);
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(2);
+  });
+
+  it('keeps a failed call in mind, so that no second one follows', async () => {
+    const { id } = await deciding();
+    bench.closing.add('demo-1');
+    bench.calls[0].reject(new Error('invented'));
+    await bench.advance(10_000);
+    expect(stored(id).state).toBe('driving');
+    bench.closing.delete('demo-1');
+    await bench.advance(5_000);
+    expect(stored(id)).toEqual(stoppedWith('driver_failed', NO_DECISION));
+    expect(bench.calls).toHaveLength(1);
+  });
+
+  it.each([['before typing', 0, []], ['before Enter', 99, [LITERAL]]])('%s: types no more, and says so whether or not it closes', async (_name, ms, inputs) => {
+    for (const [sessionId, ends] of [['demo-1', false], ['demo-2', true]]) {
+      const { id } = bench.drive(sessionId);
+      await bench.advance(5_000);
+      if (ms === 0) bench.faulty.reserve = (...args) => { bench.closing.add(sessionId); return bench.store.reserve(...args); };
+      bench.calls.at(-1).answer(prompt(QUESTION));
+      await bench.advance(ms);
+      bench.closing.add(sessionId);
+      await bench.advance(20_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'pending']]]);
+      if (ends) bench.terminals.remove(sessionId);
+      bench.closing.delete(sessionId);
+      await bench.advance(5_000);
+      expect(bench.record(id)).toEqual(['stopped', ends ? 'session_ended' : 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+      expect(bench.inputs.filter(input => input[1] === sessionId).map(input => input[0])).toEqual(inputs.map(input => input[0]));
+    }
+  });
+
+  it.each([['literal', 0, []], ['enter', 100, [LITERAL]]])('holds back a %s when the closing began after the last look', async (name, ms, inputs) => {
+    const { id } = await deciding();
+    const has = bench.closing.has.bind(bench.closing);
+    let looks = 0;
+    // The look says no, and the very next question, right before the write, says yes.
+    bench.closing.has = sessionId => {
+      if (!bench.store.get(id).pending) return has(sessionId);
+      looks += 1;
+      if (looks === (name === 'literal' ? 2 : 4)) bench.closing.add(sessionId);
+      return has(sessionId);
+    };
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(ms);
+    await bench.advance(10_000);
+    expect(bench.inputs).toEqual(inputs);
+    bench.closing.delete('demo-1');
+    await bench.advance(5_000);
+    expect(bench.record(id)).toEqual(['stopped', 'driver_failed', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+  });
+
+  it('after Enter: a closing that failed leaves the start to be seen', async () => {
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(500);
+    bench.closing.add('demo-1');
+    await bench.advance(40_000);
+    expect(bench.store.get(id).pending).toBe(true);
+    bench.closing.delete('demo-1');
+    await bench.advance(1_000);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'sent']]]);
+  });
+});
+
+describe('3.6 closing records', () => {
+  it('hands back and reports the end with one last turn', async () => {
+    for (const [index, [answer, reason, action]] of [[askOwner(), 'needs_owner', 'ask_owner'], [done(), 'end_state_reached', 'done']].entries()) {
+      const { id } = bench.drive(`demo-${index + 1}`);
+      await bench.advance(5_000);
+      bench.calls[index].answer(answer);
+      await settle();
+      expect(bench.record(id)).toEqual(['stopped', reason, [[1, action, null, 'applied']]]);
+      expect(stored(id).message).toBe(answer.message);
+      expect(bench.logged('driver.turn').at(-1)).toMatchObject({ driverId: id, seq: 1, action, status: 'applied' });
+      expect(bench.logged('driver.stopped').at(-1)).toMatchObject({ driverId: id, stopReason: reason, traceId: null });
+    }
+    expect(bench.inputs).toEqual([]);
+  });
+});

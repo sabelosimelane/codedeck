@@ -71,8 +71,87 @@ describe('createShutdown', () => {
     expect(exit).toHaveBeenCalledTimes(1);
   });
 
+  describe('work that is stopped, not finished', () => {
+    /** Both kinds of work, with their ends outside. */
+    function both() {
+      const order = [];
+      const ends = {};
+      const open = name => () => { order.push(name); return new Promise((resolve, reject) => { ends[name] = { resolve, reject }; }); };
+      const exit = vi.fn(code => order.push(`exit ${code}`));
+      const log = vi.fn(message => order.push(message.split(':')[0]));
+      const clock = timers();
+      const shutdown = createShutdown({ pending: open('pending'), stopWork: open('stop'), timeoutMs: 5000, exit, log, ...clock });
+      return { order, ends, exit, log, clock, shutdown };
+    }
+
+    it('is stopped in the same step as the signal, before anything is waited for', async () => {
+      const state = both();
+      state.shutdown('SIGTERM');
+      expect(state.order).toEqual(['[shutdown] SIGTERM', 'stop']);
+      await settle();
+      expect(state.order).toEqual(['[shutdown] SIGTERM', 'stop', 'pending']);
+    });
+
+    it.each([['pending', 'stop'], ['stop', 'pending']])('exits only when both are over, %s first', async (first, second) => {
+      const { ends, exit, shutdown } = both();
+      shutdown('SIGTERM');
+      await settle();
+      ends[first].resolve();
+      await settle();
+      expect(exit).not.toHaveBeenCalled();
+      ends[second].resolve();
+      await settle();
+      expect(exit.mock.calls).toEqual([[0]]);
+    });
+
+    it('is stopped once, however many signals come', async () => {
+      const { order, shutdown } = both();
+      shutdown('SIGINT');
+      shutdown('SIGTERM');
+      await settle();
+      expect(order.filter(name => name === 'stop')).toHaveLength(1);
+    });
+
+    it('does not cut the other work short when stopping it fails', async () => {
+      const { ends, exit, log, shutdown } = both();
+      shutdown('SIGTERM');
+      await settle();
+      ends.stop.reject(new Error('driver broke'));
+      await settle();
+      expect(exit).not.toHaveBeenCalled();
+      ends.pending.resolve();
+      await settle();
+      expect(exit.mock.calls).toEqual([[1]]);
+      expect(log).toHaveBeenCalledWith('[shutdown] could not wait for work in progress: driver broke');
+    });
+
+    it('waits for the other work even when stopping throws at once', async () => {
+      let finish;
+      const exit = vi.fn();
+      const pending = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+      const shutdown = createShutdown({ pending, stopWork: () => { throw new Error('at once'); }, timeoutMs: 5000, exit, log: vi.fn(), ...timers() });
+      shutdown('SIGTERM');
+      await settle();
+      expect(exit).not.toHaveBeenCalled();
+      finish();
+      await settle();
+      expect(exit.mock.calls).toEqual([[1]]);
+    });
+
+    it('is held to the same limit', async () => {
+      const { ends, exit, clock, shutdown } = both();
+      shutdown('SIGTERM');
+      await settle();
+      ends.pending.resolve();
+      await settle();
+      clock.state.fire();
+      expect(exit.mock.calls).toEqual([[1]]);
+    });
+  });
+
   it.each([
     ['pending', { pending: 'x' }],
+    ['stopWork', { stopWork: 'x' }],
     ['timeoutMs', { timeoutMs: 0 }],
     ['timeoutMs', { timeoutMs: 1.5 }],
     ['exit', { exit: null }],

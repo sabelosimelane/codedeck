@@ -398,3 +398,68 @@ Git command of its own.
 - Verify may record a defect as `baseline` on a repository's base commit or on `movedCommit`, the commit that holds changes moved from Main (`findMovedCommit` in `server/tasks/main-changes.js`, read into the candidate manifest). A defect, or anything shown only on `movedCommit`, pauses for the owner instead of starting another Develop round. Verify never changes product source: `validateTestChanges` refuses it and `productEditRule` in `test-protocol.js` tells the agent so, over anything the step prompt allows.
 - A test or full suite that already failed before the change does not keep a run open: `isKnownFailure` in `closure-decision.js` moves it to the decision's `knownFailures`, and `finishDespiteKnownFailures` in `run-engine.js` answers a CONTINUE over such failures alone. It pauses for the owner only when the scope names the check. `isKnownSuiteFailure` in `test-protocol.js` accepts a failing `SUITE` line only with a `baseline` PROOF of risk `suite` for the same command on a base of that repository; the note check, the closure decision and the closing evidence gate all use it. The suite is never counted as passed.
 - `server/pipelines/reviewer-benchmarks.js` compares current and proposed rubrics using the independent cases in `benchmark-scoring.js`. Keep labels out of reviewer inputs and benchmark costs out of ordinary delivery metrics. [Acceptance map](../guidelines/testing.md#workflow-verification-and-learning).
+
+## Terminal drivers
+
+A driver asks the next question in one plain local terminal for the owner. `server/terminal-driver/service.js`
+puts the parts together and `server/index.js` gives it the backend's own; the HTTP contract is in
+`api-standards.md`, the behavior in `docs/specifications/2026-12-24-115139-agent-driver-spec.md`.
+
+- `engine.js` watches each driven terminal, asks at a settled stop and types the answer; `stop-detector.js`,
+  `turn.js` and `start-rules.js` are its pure rules, `pane.js` and `targets.js` its checked view of tmux,
+  `model.js` the saved agent behind a circuit breaker, `driver-store.js` the record.
+- `projection.js` publishes a driven agent's pause as work, for the desktop list and, separately, the phone's
+  refresh. The status cache, workflows and the driver itself keep the raw reading, and so does
+  `/api/debug/terminal-health`. When a driver ends, the cached status is read again at once
+  (`renewSession`), so a reading from before its last Enter never counts as the end of the work.
+- `closing.js` fences a terminal while `server/routes/terminal-delete.js` closes it, for a project or a task as
+  well: nothing is typed, and the driver ends (`session_ended`) only when the terminal is confirmed gone. After a
+  kill that failed it goes on from new readings.
+- On SIGTERM or SIGINT, `server/shutdown.js` stops the drivers in the same step (`stopWork`), waits for a write
+  tmux already has, and still waits for a landing. Drivers that wait stay on for the next start.
+
+The desktop part keeps no state of its own. `client/src/hooks/useTerminalDrivers.js` is mounted once in `App.jsx`, above
+the project switch. It reads every active driver, 2 seconds after each finished cycle, and announces a stop only from a
+stopped record. `client/src/utils/terminalDriversApi.js` checks each response and never sends a Start twice.
+`client/src/components/drivers/useDriverControls.jsx` opens the Start dialog or the record from a fresh lookup of the
+terminal; `driverAgents.js` says which saved agents can decide, for the dialog and for Settings.
+`node client/e2e/terminal-driver.mjs` runs the whole journey in Chrome: the real App and the real driver service, over
+invented terminals and an invented agent. It needs `playwright-core` where Node can find it, and starts no CLI.
+
+**Recovery order at start-up.** The tables are created or checked, then the workflow runs are reconciled, then
+`terminalDrivers.start()` closes every driver whose prompt was under way (`unconfirmed`, `driver_failed`; never
+sent again) and takes up the waiting ones, which need two new readings. Only then do phone notifications start and
+the server listen. Records that cannot be read keep driving off: the log says `driver.storage_fault` and
+`driver.not_started`, a Start answers 503, and everything else runs. A table with another schema stops the backend.
+
+**Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. Look at
+`driver.fault`, `driver.storage_fault`, `driver.not_started`, `driver.request_failed` and `driver.circuit` with
+`state: open`. The counters `driver_circuit_transitions_total` and `driver_decisions_total` are kept per process
+in `service.metrics()` and are served nowhere. During the trial watch the first three stops; on a wrong target, a
+repeated prompt or unexpected text, switch the driver off and look at the terminal.
+
+**Going back to an earlier build.** Keep the database; an earlier build ignores the three `terminal_driver*` tables.
+
+1. List every page of `GET /api/terminal-drivers?state=driving`, and switch each off by its ID
+   (`PUT /api/terminal-drivers/:id` with `{"state":"stopped"}`), until the list is empty.
+2. Look at the terminal of each driver that has a turn under `GET /api/terminal-drivers/:id/turns?status=unconfirmed`:
+   text may stand in its input.
+3. When the routes cannot be used, stop the backend first (`./server.sh stop`) and do the same offline, below.
+4. Start the earlier build with `./server.sh start`.
+
+**A restored or upgraded-again database** may hold drivers that were on when it was copied, and the next start would
+take them up. With the backend stopped, from `server/`, close them first. It prints what to look at; ask the owner
+about each terminal with unconfirmed input:
+
+```bash
+node --input-type=module -e "
+import Database from 'better-sqlite3';
+import { createDriverStore } from './terminal-driver/driver-store.js';
+const store = createDriverStore(new Database(process.env.HOME + '/.codedeck.db', { fileMustExist: true }));
+for (const { id, sessionId, pending } of store.active()) {
+  store.stop(id, { reason: 'owner', message: null });
+  console.log(sessionId, id, pending ? 'switched off; UNCONFIRMED INPUT, look at the terminal' : 'switched off');
+}
+console.log('still on:', store.active().length);
+"
+```

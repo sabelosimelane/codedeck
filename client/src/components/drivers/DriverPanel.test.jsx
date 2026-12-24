@@ -1,0 +1,136 @@
+import React from 'react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { closingTurn, driverRow, promptTurn, stoppedRow } from '../../utils/__tests__/driverFixture.js';
+import DriverPanel from './DriverPanel.jsx';
+
+const WARNING = 'Input may remain in the terminal. Inspect it before typing.';
+function show(driver, turns = [], props = {}) {
+  const on = { onStop: vi.fn(), onDriveAgain: vi.fn(), onClose: vi.fn() };
+  const element = next => <DriverPanel title="Parser fix" record={{ driver, turns, turnsError: null, ...next }} stale={null} stopping={false} busy={false} {...on} {...props} />;
+  const view = render(element());
+  return { ...on, update: next => view.rerender(element(next)) };
+}
+const rows = () => within(screen.getByRole('list', { name: 'Turns' })).getAllByRole('listitem');
+const status = () => screen.getByTestId('driver-state').textContent;
+const button = name => screen.queryByRole('button', { name });
+
+afterEach(cleanup);
+
+describe('5.5 the record panel', () => {
+  it('shows the objective, agent, effort and count', () => {
+    show(driverRow({ objective: 'Find\nthe cause', promptsSent: 0 }));
+    const dialog = screen.getByRole('dialog', { name: 'Driver — Parser fix' });
+    for (const text of ['Reviewer', 'high', '0 of 15 prompts']) expect(within(dialog).getByText(text)).toBeTruthy();
+    expect(screen.getByTestId('driver-objective').textContent).toBe('Find\nthe cause');
+    cleanup();
+    show(driverRow({ effort: null }), [promptTurn(1), promptTurn(2)]);
+    expect(screen.getByText('CLI default')).toBeTruthy();
+  });
+
+  it.each([
+    ['waiting_for_agent', 'Driving: waiting for the agent'], ['deciding', 'Driving: deciding'], ['sending', 'Driving: sending a prompt'],
+  ])('says what it is doing while %s, and can be switched off', (activity, text) => {
+    const { onStop } = show(driverRow({ activity, promptsSent: 1 }), [promptTurn(1)]);
+    expect(status()).toBe(text);
+    fireEvent.click(button('Switch off'));
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(button('Drive again')).toBeNull();
+  });
+
+  it.each([
+    ['owner', 'Switched off'], ['needs_owner', 'Needs you'], ['end_state_reached', 'End state reached'], ['prompt_cap', 'Prompt limit reached'], ['no_progress', 'Repeated prompt'],
+    ['prompt_not_accepted', 'Prompt not accepted'], ['terminal_changing', 'Terminal kept changing'], ['session_ended', 'Terminal no longer eligible'], ['driver_failed', 'Driver failed'],
+  ])('says why it stopped: %s', (stopReason, label) => {
+    const message = stopReason === 'owner' ? null : 'What to do\nnow';
+    const { onDriveAgain } = show(stoppedRow({ stopReason, message }));
+    expect(status()).toBe(`Stopped: ${label}`);
+    expect(screen.queryByTestId('driver-message')?.textContent ?? null).toBe(message);
+    expect(button('Switch off')).toBeNull();
+    fireEvent.click(button('Drive again'));
+    expect(onDriveAgain).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists every turn in order, 10 after 9 and the closing one last', () => {
+    const turns = [...Array.from({ length: 22 }, (_, index) => promptTurn(index + 1)), closingTurn(23, 'done')];
+    show(stoppedRow({ stopReason: 'end_state_reached', message: 'Fixed', promptCap: 50, promptsSent: 22 }), turns);
+    expect(rows().map(row => row.dataset.seq)).toEqual(turns.map(turn => String(turn.seq)));
+    expect(rows()[9].textContent).toContain('Question 10');
+    expect(rows()[9].textContent).toContain('Why 10');
+    expect(rows()[22].textContent).toContain('End state reached');
+    expect(rows()[22].textContent).toContain('The test passes');
+  });
+  it('says when it handed back', () => {
+    show(stoppedRow({ stopReason: 'needs_owner', message: 'Approve?', promptsSent: 0 }), [closingTurn(1, 'ask_owner')]);
+    expect(rows()[0].textContent).toContain('Handed back to you');
+  });
+
+  it.each([['pending', 'Pending'], ['unconfirmed', 'Unconfirmed'], ['not_accepted', 'Not accepted']])('labels a %s prompt', (state, label) => {
+    show(driverRow({ promptsSent: 2 }), [promptTurn(1), promptTurn(2, { status: state })]);
+    expect(within(rows()[1]).getByText(label)).toBeTruthy();
+    expect(within(rows()[0]).queryByTestId('turn-status')).toBeNull();
+    expect(screen.queryByText(WARNING) !== null).toBe(state === 'unconfirmed');
+  });
+  it('follows a turn whose status alone changed', () => {
+    const { update } = show(driverRow({ promptsSent: 1 }), [promptTurn(1, { status: 'pending' })]);
+    update({ turns: [promptTurn(1, { status: 'sent' })] });
+    expect(within(rows()[0]).queryByTestId('turn-status')).toBeNull();
+    update({ driver: stoppedRow({ promptsSent: 1 }), turns: [promptTurn(1, { status: 'unconfirmed' })] });
+    expect(within(rows()[0]).getByText('Unconfirmed')).toBeTruthy();
+    // An owner's stop has no message of its own, so the warning must not depend on one.
+    expect(screen.getByText(WARNING)).toBeTruthy();
+  });
+
+  it('can be switched off when its turns cannot be read, and never calls them empty', () => {
+    const { onStop } = show(driverRow(), null, { record: { driver: driverRow(), turns: null, turnsError: 'Driver records are busy. Try again' } });
+    expect(screen.getByRole('alert').textContent).toContain('Driver records are busy. Try again');
+    expect(screen.queryByText('No prompts yet.')).toBeNull();
+    fireEvent.click(button('Switch off'));
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+  it('says that it may be out of date', () => {
+    show(driverRow({ promptsSent: 0 }), [], { stale: 'Server unreachable' });
+    expect(screen.getByRole('status').textContent).toContain('may be out of date: Server unreachable');
+  });
+  it('takes one Switch off and one Drive again at a time', () => {
+    const { onStop } = show(driverRow({ promptsSent: 0 }), [], { stopping: true });
+    expect(button('Switching off…').disabled).toBe(true);
+    fireEvent.click(button('Switching off…'));
+    expect(onStop).not.toHaveBeenCalled();
+    cleanup();
+    show(stoppedRow({ promptsSent: 0 }), [], { busy: true });
+    expect(button('Drive again').disabled).toBe(true);
+  });
+
+  it('says that its limits are an instruction and that sent input stays sent', () => {
+    show(driverRow({ promptsSent: 0 }));
+    expect(screen.getByText(/hand protected steps.*back to you\. That is an instruction, not a lock/)).toBeTruthy();
+    expect(screen.getByText(/cannot take back input that was already sent/)).toBeTruthy();
+  });
+  it('shows markup from the agent as text', () => {
+    show(stoppedRow({ stopReason: 'needs_owner', message: '<img src=x onerror=alert(1)>', promptsSent: 1 }), [promptTurn(1, { prompt: '<b>bold</b>' }), closingTurn(2, 'ask_owner')]);
+    expect(document.querySelector('img, b')).toBeNull();
+    expect(screen.getByText('<b>bold</b>')).toBeTruthy();
+  });
+  it('takes the focus back from a terminal that grabs it, so keys never reach it', () => {
+    const terminal = document.body.appendChild(document.createElement('textarea'));
+    show(driverRow({ promptsSent: 0 }));
+    button('Switch off').focus();
+    terminal.focus();
+    expect(document.activeElement).toBe(button('Switch off'));
+    cleanup();
+    terminal.focus();
+    expect(document.activeElement).toBe(terminal);
+    terminal.remove();
+  });
+  it('keeps Tab inside and closes with Escape', () => {
+    const { onClose } = show(driverRow({ promptsSent: 0 }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.contains(document.activeElement)).toBe(true);
+    button('Switch off').focus();
+    fireEvent.keyDown(document.activeElement, { key: 'Tab' });
+    expect(document.activeElement).toBe(button('Close'));
+    fireEvent.keyDown(document.activeElement, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

@@ -1,0 +1,366 @@
+import { describe, expect, it } from 'vitest';
+import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
+import { compareStop, NO_SAMPLES, observeStop } from '../terminal-driver/stop-detector.js';
+import { beforeDecision, confirmSent, inputUnconfirmed, resolveDecision, sessionEnded, showsTypedLine, stateUnverified } from '../terminal-driver/turn.js';
+import { agentScreen, observationOf } from './helpers/driver-screens.js';
+
+const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
+const context = (over = {}) => ({ driver: driver(), workflowOwned: false, closing: false, ...over });
+const seen = (screen = {}, over = {}) => observationOf(agentScreen('codex', screen), over);
+const at = (observation, observedAt) => (observation === null ? null : { ...observation, observedAt });
+/** The verdicts of readings five seconds apart. */
+function run(readings, over) {
+  let state = NO_SAMPLES;
+  return readings.map((reading, index) => {
+    const step = observeStop(state, at(reading, index * 5_000), context(over));
+    state = step.state;
+    return step.verdict;
+  });
+}
+const DIALOG = { rows: ['› 1. Yes, proceed (y)', '  2. No', '', '  Press enter to confirm or esc to cancel'], cursorRow: 0, cursorColumn: 2 };
+
+const WAITS = {
+  'an unknown status': () => seen({}, { executionStatus: 'unknown', executionReason: 'tmux_lookup_failed', agentCli: null }),
+  'a mode': () => seen({}, { inMode: true }),
+  'disabled input': () => seen({}, { inputDisabled: true }),
+  'a draft': () => seen({ draft: 'Why?' }),
+  'an unreadable input': () => seen({}, { input: { kind: 'unreadable' }, around: null }),
+  'an empty capture': () => seen({}, { text: '\n\n' }),
+  'a stale marker': () => seen({ working: true }, { quietSeconds: 60 }),
+  'a background agent': () => seen({}, { backgroundAgents: 1 }),
+  'a background shell': () => seen({}, { backgroundShells: 1 }),
+  'a background shell the classifier saw': () => seen({ transcript: ['  1 background terminal running · /ps to view · /stop to close'] }),
+  work: () => seen({ working: true }),
+  'delegated work': () => seen({}, { executionStatus: 'running', executionReason: 'agent_delegated', backgroundAgents: 1 }),
+  'a dialog': () => observationOf(DIALOG),
+  'an idle screen that needs input': () => seen({}, { needsInput: true }),
+  'the agent known only from its screen': () => seen({}, { command: 'node' }),
+};
+const GONE = {
+  'a terminal that is gone': () => null,
+  'a dead pane': () => seen({}, { dead: true }),
+  'another incarnation': () => seen({}, { incarnationId: '33333333-3333-4333-8333-333333333333' }),
+  'no incarnation': () => seen({}, { incarnationId: null }),
+  'another main pane': () => seen({}, { paneId: '%4' }),
+  'another agent': () => observationOf(agentScreen('claude'), { command: 'claude' }),
+};
+const OTHER_PROGRAMS = {
+  'a shell prompt': () => observationOf({ rows: ['user@host ~/work/demo %'], cursorRow: 0, cursorColumn: 24 }, { command: 'zsh' }),
+  'a shell below the old screen': () => seen({}, { command: 'zsh' }),
+  'a running command': () => observationOf({ rows: ['building'], cursorRow: 0, cursorColumn: 8 }, { command: 'make' }),
+  'a program whose screen looks like another agent': () => observationOf(agentScreen('claude'), { command: 'node' }),
+};
+
+describe('3.3 one and two samples', () => {
+  it('settles on the second equal safe sample', () => {
+    expect(run([seen(), seen(), seen()])).toEqual(['wait', 'settled', 'settled']);
+  });
+
+  it('hands over the observation that settled', () => {
+    const first = observeStop(NO_SAMPLES, at(seen(), 0), context());
+    const second = observeStop(first.state, at(seen(), 5_000), context());
+    expect(second.stop.observation).toEqual(at(seen(), 5_000));
+    expect(first.stop).toBeNull();
+  });
+
+  it('needs five seconds between the two', () => {
+    const first = observeStop(NO_SAMPLES, at(seen(), 1_000), context());
+    const early = observeStop(first.state, at(seen(), 5_999), context());
+    expect(early.verdict).toBe('wait');
+    expect(observeStop(early.state, at(seen(), 6_000), context()).verdict).toBe('settled');
+  });
+
+  it.each([
+    ['new text', () => seen({ transcript: ['Another line'] })], ['the cursor', () => ({ ...seen(), cursorColumn: 3 })], ['the row of the cursor', () => ({ ...seen(), cursorRow: 1 })],
+    ['a line far above the visible screen', () => seen({}, { history: ['old line'] })], ['the alternate screen', () => seen({}, { historyOmitted: true })],
+  ])('starts again from a sample that differs in %s', (_name, other) => {
+    expect(run([seen(), other(), seen(), seen()])).toEqual(['wait', 'wait', 'wait', 'settled']);
+    expect(run([seen(), other(), other()])).toEqual(['wait', 'wait', 'settled']);
+  });
+
+  it('starts again when the program goes by another of its names', () => {
+    const claude = command => observationOf(agentScreen('claude'), { command });
+    const of = { driver: driver({ agentCli: 'claude' }) };
+    expect(run([claude('claude'), claude('claude')], of)).toEqual(['wait', 'settled']);
+    expect(run([claude('claude'), claude('2.1.321')], of)).toEqual(['wait', 'wait']);
+  });
+
+  it('does not count the marks or the time as a difference', () => {
+    expect(run([seen(), { ...seen(), around: { above: [], below: [] } }])).toEqual(['wait', 'settled']);
+  });
+
+  it.each(Object.entries(WAITS))('waits at %s and drops the first sample', (_name, reading) => {
+    expect(run([reading(), reading(), reading()])).toEqual(['wait', 'wait', 'wait']);
+    expect(run([seen(), reading(), seen(), seen()])).toEqual(['wait', 'wait', 'wait', 'settled']);
+  });
+
+  it.each(Object.entries(GONE))('ends at once at %s', (_name, reading) => {
+    expect(run([reading()])).toEqual(['gone']);
+    expect(run([seen(), reading()])).toEqual(['wait', 'gone']);
+  });
+
+  it('ends at once when a workflow claims the terminal', () => {
+    expect(run([seen()], { workflowOwned: true })).toEqual(['gone']);
+    expect(compareStop({ key: '' }, seen(), context({ workflowOwned: true }))).toBe('gone');
+  });
+
+  it.each(Object.entries(OTHER_PROGRAMS))('waits once at %s and ends at the second in a row', (_name, reading) => {
+    expect(run([reading(), reading()])).toEqual(['wait', 'gone']);
+    expect(run([seen(), reading(), seen(), reading(), reading()])).toEqual(['wait', 'wait', 'wait', 'wait', 'gone']);
+  });
+
+  it.each(Object.entries(WAITS))('%s breaks a row of other programs', (_name, reading) => {
+    const shell = OTHER_PROGRAMS['a shell prompt'];
+    expect(run([shell(), reading(), shell(), shell()])).toEqual(['wait', 'wait', 'wait', 'gone']);
+  });
+
+  it('two different other programs in a row still end it', () => {
+    expect(run([OTHER_PROGRAMS['a shell prompt'](), OTHER_PROGRAMS['a running command']()])).toEqual(['wait', 'gone']);
+  });
+
+  it('ends a Kiro driver at the shell Kiro ran in, which its screen still names', () => {
+    const shell = () => observationOf(agentScreen('kiro'), { command: 'zsh' });
+    expect(shell().agentCli).toBe('kiro');
+    expect(run([shell(), shell()], { driver: driver({ agentCli: 'kiro' }) })).toEqual(['wait', 'gone']);
+  });
+
+  it('holds everything while the terminal is being closed, even when it already looks gone', () => {
+    expect(run([seen(), seen(), null, OTHER_PROGRAMS['a shell prompt'](), OTHER_PROGRAMS['a shell prompt']()], { closing: true })).toEqual(Array(5).fill('wait'));
+    const first = observeStop(NO_SAMPLES, at(seen(), 0), context());
+    const held = observeStop(first.state, at(seen(), 5_000), context({ closing: true }));
+    expect(observeStop(held.state, at(seen(), 10_000), context()).verdict).toBe('wait');
+  });
+
+  it('never takes the published status of a driven terminal for evidence', () => {
+    expect(run([seen({}, { executionStatus: 'running', executionReason: 'driver_active' }), seen({}, { executionStatus: 'running', executionReason: 'driver_active' })])).toEqual(['wait', 'wait']);
+  });
+});
+
+describe('3.3 the same stop, later', () => {
+  const settled = () => observeStop(observeStop(NO_SAMPLES, at(seen(), 0), context()).state, at(seen(), 5_000), context()).stop;
+
+  it('is the same only while nothing changed', () => {
+    expect(compareStop(settled(), at(seen(), 5_001), context())).toBe('same');
+    for (const other of [seen({ transcript: ['Another line'] }), { ...seen(), cursorColumn: 3 }, ...Object.values(WAITS).map(reading => reading()), ...Object.values(OTHER_PROGRAMS).map(reading => reading())]) {
+      expect(compareStop(settled(), other, context())).toBe('changed');
+    }
+    for (const reading of Object.values(GONE)) expect(compareStop(settled(), reading(), context())).toBe('gone');
+    expect(compareStop(settled(), seen(), context({ closing: true }))).toBe('changed');
+  });
+});
+
+const prompt = (text = 'Which log line?') => ({ action: 'prompt', prompt: text, reason: 'No evidence yet' });
+const ask = { action: 'ask_owner', message: 'Approve the deploy?', reason: 'It needs the owner' };
+const done = { action: 'done', message: 'The cause is a stale index.', reason: 'The test passes' };
+const turns = (...prompts) => prompts.map((text, index) => ({ seq: index + 1, action: 'prompt', prompt: text, reason: 'r', status: 'sent' }));
+
+describe('3.4 what a decision does', () => {
+  it('asks nothing once the prompt limit is reached', () => {
+    expect(beforeDecision(driver({ promptsSent: 4, promptCap: 5 }))).toBeNull();
+    expect(beforeDecision(driver({ promptsSent: 5, promptCap: 5 }))).toEqual({ reason: 'prompt_cap', message: 'Stopped after 5 prompt attempts.' });
+    expect(beforeDecision(driver({ promptsSent: 1, promptCap: 1 }))).toEqual({ reason: 'prompt_cap', message: 'Stopped after 1 prompt attempts.' });
+  });
+
+  it.each([['prompt', prompt()], ['ask_owner', ask], ['done', done], ['a repeated prompt', prompt('Why?')]])('discards a stale %s', (_name, decision) => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision, stop: 'changed' })).toEqual({ effect: 'discard', lastSeq: 1 });
+  });
+
+  it.each([['prompt', prompt()], ['ask_owner', ask], ['done', done]])('lets a lost terminal win over a %s', (_name, decision) => {
+    expect(resolveDecision({ driver: driver(), turns: [], decision, stop: 'gone' })).toEqual({ effect: 'stop', ...sessionEnded() });
+  });
+
+  it('reserves a new prompt after the last turn', () => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Where?'), decision: prompt(), stop: 'same' })).toEqual({ effect: 'reserve', lastSeq: 2, prompt: 'Which log line?', reason: 'No evidence yet' });
+    expect(resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'same' }).effect).toBe('reserve');
+  });
+
+  it('closes on a handoff and on the end state with their own words', () => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('Why?'), decision: ask, stop: 'same' })).toEqual({ effect: 'stop', reason: 'needs_owner', message: 'Approve the deploy?', closing: { lastSeq: 1, reason: 'It needs the owner' } });
+    expect(resolveDecision({ driver: driver(), turns: [], decision: done, stop: 'same' })).toEqual({ effect: 'stop', reason: 'end_state_reached', message: 'The cause is a stale index.', closing: { lastSeq: 0, reason: 'The test passes' } });
+  });
+
+  it.each(['Which log line?', 'which LOG line?', 'Which  log \u00a0 line?', 'Which\u3000log\u2003line?', ' Which log line? '])('stops when %j repeats the last prompt', text => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same' })).toEqual({ effect: 'stop', reason: 'no_progress', message: 'The next prompt repeated the last one.' });
+  });
+
+  it('folds case without a locale', () => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 1 }), turns: turns('LIST ITEMS'), decision: prompt('list items'), stop: 'same' }).reason).toBe('no_progress');
+  });
+
+  it.each(['Which log line', 'Which log lines?', 'Why?'])('does not take %j for a repeat of the last prompt', text => {
+    expect(resolveDecision({ driver: driver({ lastSeq: 2 }), turns: turns('Why?', 'Which log line?'), decision: prompt(text), stop: 'same' }).effect).toBe('reserve');
+  });
+
+  it('refuses a comparison or an action it does not know', () => {
+    expect(() => resolveDecision({ driver: driver(), turns: [], decision: prompt(), stop: 'maybe' })).toThrow('stop');
+    expect(() => resolveDecision({ driver: driver(), turns: [], decision: { action: 'wait' }, stop: 'same' })).toThrow('action');
+  });
+});
+
+describe('3.4 the typed line before Enter', () => {
+  const LINE = 'Which log line shows the first failure, and what does the failing test print when you run it alone?';
+  const before = () => seen({ width: 60 });
+  const shows = (after, over) => showsTypedLine({ before: before(), after, line: LINE, context: context(over) });
+
+  it('accepts the expected echo, wrapped, with hints that disappeared', () => {
+    expect(shows(seen({ width: 60, draft: LINE }))).toBe('shown');
+  });
+
+  it('accepts a hint cut short below the input, as Claude draws it', () => {
+    const claude = screen => observationOf(agentScreen('claude', { width: 60, ...screen }), { command: 'claude' });
+    expect(showsTypedLine({ before: claude(), after: claude({ draft: LINE }), line: LINE, context: context({ driver: driver({ agentCli: 'claude' }) }) })).toBe('shown');
+  });
+
+  it('accepts Aider, whose screen reads as working while a draft stands in it', () => {
+    const aider = screen => observationOf(agentScreen('aider', { width: 60, ...screen }), { command: 'aider' });
+    expect(aider({ draft: LINE }).executionReason).toBe('agent_working');
+    const of = context({ driver: driver({ agentCli: 'aider' }) });
+    expect(showsTypedLine({ before: aider(), after: aider({ draft: LINE }), line: LINE, context: of })).toBe('shown');
+    expect(showsTypedLine({ before: aider(), after: aider(), line: LINE, context: of })).toBe('unproved');
+  });
+
+  describe.each([['codex', 'codex'], ['claude', 'claude']])('%s: what may differ around it', (name, command) => {
+    const TRANSCRIPT = ['• The parser test fails on line 12.', '', '  It prints:', '    expected 3, got 4'];
+    const drawn = (screen = {}) => agentScreen(name, { width: 60, transcript: TRANSCRIPT, ...screen });
+    const reading = (screen, line) => observationOf(typeof line === 'function' ? line(screen) : screen, { command });
+    const verdict = ({ line = LINE, height = 24, first = TRANSCRIPT, then = first, edit }) => showsTypedLine({
+      before: reading(drawn({ height, transcript: first })), after: reading(drawn({ height, transcript: then, draft: line }), edit), line, context: context({ driver: driver({ agentCli: name }) }),
+    });
+    const below = change => screen => ({ ...screen, rows: screen.rows.map((row, index) => (index > screen.cursorRow ? change(row) : row)) });
+
+    it('nothing: a short line, a wrapped one, and one that pushes the first rows off the screen', () => {
+      for (const line of ['Why?', LINE]) expect(verdict({ line })).toBe('shown');
+      const long = Array.from({ length: 10 }, (_, index) => `row ${index}`);
+      const height = name === 'codex' ? 16 : 15;
+      for (const line of [`${LINE} ${LINE}`, `${LINE} ${LINE} ${LINE}`]) {
+        const [was, now] = [null, line].map(draft => drawn({ transcript: long, height, draft }).rows);
+        expect(was).toContain('row 0');
+        expect(now).not.toContain('row 0');
+        expect(verdict({ line, first: long, height })).toBe('shown');
+      }
+    });
+
+    it.each([
+      ['a row cut short', ['• The parser test', ...TRANSCRIPT.slice(1)]], ['a row that lost its start', ['  parser test fails on line 12.', ...TRANSCRIPT.slice(1)]], ['everything gone', []],
+      ['the first row gone', TRANSCRIPT.slice(1)], ['the last row gone', TRANSCRIPT.slice(0, -1)], ['a middle row gone', TRANSCRIPT.filter(row => row !== '  It prints:')], ['a blank row gone', TRANSCRIPT.filter(row => row !== '')],
+      ['a row blanked', TRANSCRIPT.map(row => (row === '  It prints:' ? '' : row))], ['a row moved to the left', TRANSCRIPT.map(row => row.replace(/^ {4}/, '  '))], ['a new row', [...TRANSCRIPT, '• Another job']], ['a repeated row', [...TRANSCRIPT, TRANSCRIPT.at(-1)]],
+      ['a blank row more', [...TRANSCRIPT, '']], ['rows exchanged', TRANSCRIPT.toReversed()],
+    ])('not %s', (_name, then) => {
+      for (const line of ['Why?', LINE]) expect(verdict({ line, then })).toBe('unproved');
+    });
+
+    it('not a first row gone where the screen still had room below, and not more rows than the line took', () => {
+      const pulledUp = (screen, by) => ({ rows: [...screen.rows.slice(by), ...Array(by).fill('')], cursorRow: screen.cursorRow - by, cursorColumn: screen.cursorColumn });
+      const both = (free, erased) => {
+        // The screen starts at the first row of the transcript, with `free` rows left below.
+        const onTop = screen => { const lead = screen.rows.findIndex(row => row !== ''); return pulledUp(screen, lead); };
+        const was = onTop(drawn({ height: 30 }));
+        const now = onTop(drawn({ height: 30, draft: LINE }));
+        const used = was.rows.findLastIndex(row => row !== '') + 1;
+        const cut = screen => ({ ...screen, rows: screen.rows.slice(0, used + free) });
+        return showsTypedLine({ before: reading(cut(was)), after: reading(cut(pulledUp(now, erased))), line: LINE, context: context({ driver: driver({ agentCli: name }) }) });
+      };
+      expect(both(8, 0)).toBe('shown');
+      expect(both(8, 1)).toBe('unproved');
+      expect(both(1, 1)).toBe('shown');
+      expect(both(1, 2)).toBe('unproved');
+    });
+
+    it('not a row that came in at the top, unless it is blank', () => {
+      const typed = drawn({ draft: 'Why?', height: 12 });
+      const before = drawn({ height: 12 });
+      const verdictAt = top => showsTypedLine({
+        before: reading({ ...before, rows: before.rows.slice(1), cursorRow: before.cursorRow - 1 }), after: reading({ ...typed, rows: [...top, ...typed.rows.slice(name === 'codex' ? 1 : 0)], cursorRow: typed.cursorRow + top.length - (name === 'codex' ? 1 : 0) }), line: 'Why?', context: context({ driver: driver({ agentCli: name }) }),
+      });
+      expect(verdictAt([''])).toBe('shown');
+      expect(verdictAt(['• Another job'])).toBe('unproved');
+    });
+
+    it('not a status below that was cut, changed or removed', () => {
+      expect(verdict({ edit: below(row => row) })).toBe('shown');
+      for (const change of [row => row.replace(/(demo default|auto mode).*/, '$1'), row => row.replace(/demo default|auto mode/, 'plan mode'), row => (/demo default|auto mode/.test(row) ? '' : row)]) {
+        expect(verdict({ edit: below(change) })).toBe('unproved');
+      }
+    });
+  });
+
+  it('accepts the hint about running agents going, as Claude shows it beside the mode', () => {
+    const claude = (screen, hint) => { const drawn = agentScreen('claude', screen); return observationOf({ ...drawn, rows: drawn.rows.map(row => row.replace(' · ← for agents', '') + (/⏵⏵/.test(row) ? hint : '')) }, { command: 'claude' }); };
+    const verdict = (was, now) => showsTypedLine({ before: claude({}, was), after: claude({ draft: 'Why?' }, now), line: 'Why?', context: context({ driver: driver({ agentCli: 'claude' }) }) });
+    expect(verdict(' · ← 1 agent', '')).toBe('shown');
+    expect(verdict(' · ← 2 agents', ' · ← 2 agents')).toBe('shown');
+    expect(verdict(' · ← 1 agent', ' · ← 2 agents')).toBe('unproved');
+    expect(verdict('', ' · ← 1 agent')).toBe('unproved');
+  });
+
+  it.each([
+    ['a space behind it', () => seen({ width: 60, draft: `${LINE} ` })], ['the cursor inside it', () => ({ ...seen({ width: 60, draft: LINE }, { input: { ...seen({ width: 60, draft: LINE }).input, cursorAtEnd: false } }) })],
+    ['nothing was echoed', () => before()], ['only part of it', () => seen({ width: 60, draft: LINE.slice(0, -4) })], ['more than it', () => seen({ width: 60, draft: `${LINE} now` })], ['another draft', () => seen({ width: 60, draft: 'Why?' })],
+    ['a collapsed paste', () => seen({ width: 60, draft: ['[Pasted Content 1200 chars]'] })], ['a mode', () => seen({ width: 60, draft: LINE }, { inMode: true })], ['disabled input', () => seen({ width: 60, draft: LINE }, { inputDisabled: true })],
+    ['work', () => seen({ width: 60, draft: LINE, working: true })], ['a new line above', () => seen({ width: 60, draft: LINE, transcript: ['• The parser test fails on line 12.', '• Something else happened.'] })],
+    ['a list of files below', () => { const screen = agentScreen('codex', { width: 60, draft: LINE }); return observationOf({ ...screen, rows: [...screen.rows, '  src/parser.js'] }); }],
+    ['a dialog', () => observationOf(DIALOG)], ['a dialog over the draft', () => seen({ width: 60, draft: LINE }, { needsInput: true })], ['a background agent', () => seen({ width: 60, draft: LINE }, { backgroundAgents: 1 })],
+    ['a background shell', () => seen({ width: 60, draft: LINE }, { backgroundShells: 1 })], ['an unknown status', () => seen({ width: 60, draft: LINE }, { executionStatus: 'unknown' })], ['a shell', OTHER_PROGRAMS['a shell prompt']],
+    ['another name of the program', () => seen({ width: 60, draft: LINE }, { foregroundCommand: 'codex2' })],
+  ])('does not prove it with %s', (_name, after) => {
+    expect(shows(after())).toBe('unproved');
+  });
+
+  it('reports a lost terminal, and proves nothing while it is being closed', () => {
+    for (const reading of Object.values(GONE)) expect(shows(reading())).toBe('gone');
+    expect(shows(seen({ width: 60, draft: LINE }), { workflowOwned: true })).toBe('gone');
+    expect(shows(seen({ width: 60, draft: LINE }), { closing: true })).toBe('unproved');
+  });
+});
+
+describe('3.4 acceptance', () => {
+  const LINE = 'Why?';
+  const verdict = (observation, elapsedMs = 1_000, over = {}) => confirmSent({ observation, elapsedMs, line: LINE, otherProgram: false, context: context(), ...over }).verdict;
+
+  it.each([['work', () => seen({ working: true })], ['delegated work', WAITS['delegated work']], ['a dialog', WAITS['a dialog']]])('takes %s for a start', (_name, reading) => {
+    expect(verdict(reading())).toBe('sent');
+    expect(verdict(reading(), DRIVER_TIMING.acceptMs)).toBe('sent');
+  });
+
+  it.each([['an unchanged idle screen', () => seen()], ['a draft still there', () => seen({ draft: LINE })], ...['a stale marker', 'a background shell the classifier saw', 'an unknown status', 'a mode'].map(name => [name, WAITS[name]]), ['one shell', OTHER_PROGRAMS['a shell prompt']],
+    ['work known only from the screen', () => seen({ working: true }, { command: 'node' })]])('waits at %s, and gives up at thirty seconds', (_name, reading) => {
+    expect(verdict(reading())).toBe('wait');
+    expect(verdict(reading(), 29_999)).toBe('wait');
+    expect(verdict(reading(), 30_000)).toBe('late');
+  });
+
+  it('does not take Aider for working while the line is still in its input', () => {
+    const aider = screen => observationOf(agentScreen('aider', screen), { command: 'aider' });
+    const over = { context: context({ driver: driver({ agentCli: 'aider' }) }) };
+    expect(verdict(aider({ draft: LINE }), 1_000, over)).toBe('wait');
+    const answering = agentScreen('aider', { draft: LINE });
+    expect(verdict(observationOf({ ...answering, rows: [...answering.rows, 'The answer so far'] }, { command: 'aider' }), 1_000, over)).toBe('sent');
+  });
+
+  it('ends with a lost terminal and at the second shell in a row', () => {
+    for (const reading of Object.values(GONE)) expect(verdict(reading(), 30_000)).toBe('gone');
+    const first = confirmSent({ observation: OTHER_PROGRAMS['a shell prompt'](), elapsedMs: 1_000, line: LINE, otherProgram: false, context: context() });
+    expect(first).toEqual({ verdict: 'wait', otherProgram: true });
+    expect(verdict(OTHER_PROGRAMS['a shell prompt'](), 2_000, { otherProgram: true })).toBe('gone');
+    expect(confirmSent({ observation: seen(), elapsedMs: 2_000, line: LINE, otherProgram: true, context: context() }).otherProgram).toBe(false);
+  });
+});
+
+describe('3.4 closing words', () => {
+  it('has a label for every reason to stop', () => {
+    expect(DRIVER_STOP_LABELS).toEqual({
+      owner: 'Switched off', needs_owner: 'Needs you', end_state_reached: 'End state reached', prompt_cap: 'Prompt limit reached', no_progress: 'Repeated prompt',
+      prompt_not_accepted: 'Prompt not accepted', terminal_changing: 'Terminal kept changing', session_ended: 'Terminal no longer eligible', driver_failed: 'Driver failed',
+    });
+    expect(Object.keys(DRIVER_STOP_LABELS)).toEqual(DRIVER_STOP_REASONS);
+  });
+
+  it('has the fixed messages', () => {
+    expect(sessionEnded()).toEqual({ reason: 'session_ended', message: "The terminal ended, changed or left the driver's control." });
+    expect(inputUnconfirmed()).toEqual({ reason: 'driver_failed', message: 'Input could not be confirmed. Inspect the terminal before continuing.' });
+    expect(stateUnverified()).toEqual({ reason: 'driver_failed', message: 'The driver could not verify terminal or stored state.' });
+    expect(confirmSent.late).toEqual({ reason: 'prompt_not_accepted', message: 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.' });
+    expect(INPUT_LEFT_WARNING).toBe('Input may remain in the terminal. Inspect it before typing.');
+    for (const { message } of [sessionEnded(), inputUnconfirmed(), stateUnverified(), confirmSent.late]) expect(textError('message', message)).toBeNull();
+  });
+});

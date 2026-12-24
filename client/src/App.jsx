@@ -3,6 +3,7 @@ import { EvalBatchesContext, useEvalBatches } from './hooks/useEvalBatches';
 import { usePipelineRunCounts } from './hooks/usePipelineRunCounts';
 import { useAssistantActivity } from './hooks/useAssistantActivity';
 import { useTasks } from './hooks/useTasks';
+import { useTerminalDrivers } from './hooks/useTerminalDrivers';
 import { useTaskTabs } from './hooks/useTaskTabs';
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Sidebar from './components/Sidebar';
@@ -166,6 +167,8 @@ function AppContent() {
   } = usePipelineRuns({ projectName: activeProject?.name || null, showToast });
   const openRunCounts = usePipelineRunCounts(showToast);
   const assistantActivity = useAssistantActivity(showToast);
+  // Above the project switch, so a driver that ends in another project is noticed too.
+  const drivers = useTerminalDrivers(showToast, sessionTitles);
   const { tasks: authoritativeTasks, refresh: refreshTasks } = useTasks(showToast);
   const { tasks: openTasks, isTaskDismissed, dismiss, reopen, taskCreated, taskFinished } = useTaskTabs(authoritativeTasks, showToast);
   const worktreeGroupsByProject = useMemo(() => new Map(projects.map(project => [project.name, buildWorktreeGroups({
@@ -617,6 +620,7 @@ function AppContent() {
             worktreeBySession={worktreeBySession}
             sessionStatus={sessionStatus}
             sessionTitles={sessionTitles}
+            drivers={drivers}
             onTitlesChanged={refreshSessionTitles}
             namingError={namingError}
             onSessionStatusRefresh={setSessionStatus}

@@ -21,9 +21,12 @@ export function sendMobileProblem(res, req, error) {
   });
 }
 
-export function createPrivateAccess({ owner = null, serveOrigin = null, localOrigins = ['http://localhost:43000', 'http://localhost:43001'], capacitorOrigin = 'https://localhost' } = {}) {
+export function createPrivateAccess({ owner = null, serveOrigin = null, localOrigins = ['http://localhost:43000', 'http://localhost:43001'], capacitorOrigin = 'https://localhost', denialFor = () => null } = {}) {
   if ((owner === null) !== (serveOrigin === null)) throw new Error('Configure both Tailscale owner and Serve HTTPS origin');
   if (owner !== null && (typeof owner !== 'string' || !owner.trim())) throw new Error('Tailscale owner must be nonempty');
+  // A route family with an error format of its own answers its own denials: `denialFor(req)` gives
+  // its `(res, req, problem)` writer, or null for the companion's. It never decides who gets in.
+  if (typeof denialFor !== 'function') throw new Error('Private access denialFor must be a function');
   const serve = serveOrigin === null ? null : origin(serveOrigin, ['https:']);
   if (!Array.isArray(localOrigins) || !localOrigins.length) throw new Error('Explicit local origins are required');
   const local = localOrigins.map(value => {
@@ -58,7 +61,7 @@ export function createPrivateAccess({ owner = null, serveOrigin = null, localOri
     },
     middleware(req, res, next) {
       const failure = authorize(req);
-      if (failure) return sendMobileProblem(res, req, failure);
+      if (failure) return (denialFor(req) ?? sendMobileProblem)(res, req, failure);
       if (req.headers.origin) {
         res.set('Access-Control-Allow-Origin', req.headers.origin);
         res.set('Vary', 'Origin');

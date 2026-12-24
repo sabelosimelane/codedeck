@@ -62,6 +62,8 @@ export function createTerminalStatusCache({
       record = {
         cwd: undefined,
         executionState: null,
+        // Which terminal the reading is of; null when that is not known.
+        incarnationId: null,
         updatedAt: 0,
         refreshPromise: null,
       };
@@ -113,6 +115,7 @@ export function createTerminalStatusCache({
       const sessionRuntime = entry?.hostRuntime ?? runtime;
       if (entry?.host && entry.host !== 'local' && getReachability?.(entry.host)?.reachability === 'unreachable') {
         record.cwd = entry?.cwd ?? null;
+        record.incarnationId = null;
         record.executionState = {
           executionStatus: TERMINAL_EXECUTION_UNKNOWN,
           foregroundCommand: null,
@@ -149,7 +152,9 @@ export function createTerminalStatusCache({
       }
 
       record.cwd = cwd ?? entry?.cwd ?? null;
-      record.executionState = executionState ?? STATUS_REFRESH_PENDING_EXECUTION_STATE;
+      const { incarnationId = null, ...state } = executionState ?? STATUS_REFRESH_PENDING_EXECUTION_STATE;
+      record.incarnationId = incarnationId;
+      record.executionState = state;
       record.updatedAt = now();
       if (onActivity && snapshotText !== undefined) {
         try { onActivity(sessionId, { ...record.executionState, snapshotText }); }
@@ -159,6 +164,7 @@ export function createTerminalStatusCache({
     })
       .catch(() => {
         record.cwd = entry?.cwd ?? null;
+        record.incarnationId = null;
         record.executionState = STATUS_REFRESH_PENDING_EXECUTION_STATE;
         record.updatedAt = now();
         return record;
@@ -214,6 +220,11 @@ export function createTerminalStatusCache({
     return cloneExecutionState(record.executionState ?? STATUS_REFRESH_PENDING_EXECUTION_STATE);
   }
 
+  /** The terminal that getSessionExecutionState last described, or null when that is not known. */
+  function getSessionIncarnation(sessionId) {
+    return sessions.get(sessionId)?.incarnationId ?? null;
+  }
+
   function getDetachedSessionIds({
     projects = [],
     deletedSessionIds = new Set(),
@@ -247,13 +258,21 @@ export function createTerminalStatusCache({
     sessions.delete(sessionId);
   }
 
+  /** Forgets what was read, a reading still under way included, and starts a new one at once. */
+  function renewSession(entry, sessionId) {
+    invalidateSession(sessionId);
+    return refreshSession(entry, sessionId);
+  }
+
   return {
     getSessionCwd,
     getSessionExecutionState,
+    getSessionIncarnation,
     getDetachedSessionIds,
     refreshSession,
     refreshSessionList,
     invalidateSession,
+    renewSession,
     waitForIdle,
   };
 }

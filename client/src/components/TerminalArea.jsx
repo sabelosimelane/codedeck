@@ -8,6 +8,8 @@ import NewTaskDialog from './tasks/NewTaskDialog.jsx';
 import SyncConflictDialog from './SyncConflictDialog.jsx';
 import { createTask, openTaskTerminal } from '../utils/tasksApi.js';
 import TerminalInspector from './TerminalInspector';
+import DriverButton, { DriverTabIcon } from './drivers/DriverButton.jsx';
+import { NO_DRIVERS, useDriverControls } from './drivers/useDriverControls.jsx';
 import TaskView from './tasks/TaskView.jsx';
 import TaskLandingBar from './tasks/TaskLandingBar.jsx';
 import { useToast } from './ToastContext';
@@ -373,6 +375,7 @@ export default function TerminalArea({
   onDismissTask,
   onTaskCreated,
   onTaskFinished,
+  drivers = NO_DRIVERS,
 }) {
   const [state, setState] = useState({ tabs: [], activeTabId: null });
   const [localWorktreeSelection, setLocalWorktreeSelection] = useState(() => readWorktreeSelection(project.name));
@@ -541,6 +544,16 @@ export default function TerminalArea({
     prevProjectName: prevProjectRef.current,
   });
   const { showToast } = useToast();
+  const driverControls = useDriverControls({
+    drivers,
+    projectName: project.name,
+    titleOf: sessionId => sessionTitles[sessionId]?.title || sessionId,
+    focusTerminal: sessionId => {
+      const pane = activeTab?.panes.find(candidate => candidate.sessionId === sessionId);
+      if (pane) terminalRefs.current.get(pane.id)?.focus?.();
+    },
+    showToast,
+  });
   const isTerminalRuntimeBlocked = terminalRuntimeStatus?.terminalCreationAllowed === false;
   const terminalRuntimeBlockedMessage = terminalRuntimeStatus?.terminalRuntimeBlockedMessage || DEFAULT_RUNTIME_BLOCKED_MESSAGE;
   const splitRightKeys = IS_MAC ? ['⌘', '⇧', 'E'] : ['Ctrl', '⇧', 'E'];
@@ -1281,7 +1294,8 @@ export default function TerminalArea({
   useEffect(() => {
     const handleKeyDown = (e) => {
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
-      if (!isCmdOrCtrl) return;
+      // The driver dialog covers the terminals: a shortcut must not act on one behind it.
+      if (!isCmdOrCtrl || driverControls.isOpen) return;
 
       const key = e.key.toLowerCase();
 
@@ -1374,7 +1388,7 @@ export default function TerminalArea({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [splitRight, addTab, activeTabId, activeTab, activePaneId, clearPane, closePane, pendingSessionIds, onToggleMutedStatusSession, onToggleWaiting, onOpenSessionSearch]);
+  }, [splitRight, addTab, activeTabId, activeTab, activePaneId, clearPane, closePane, pendingSessionIds, onToggleMutedStatusSession, onToggleWaiting, onOpenSessionSearch, driverControls.isOpen]);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -1542,6 +1556,7 @@ export default function TerminalArea({
                     style={{ fontSize: '10px', padding: '0 4px', borderRadius: 3, background: 'var(--bg-hover)', color: 'var(--text-secondary)', flexShrink: 0 }}
                   >{tabRepository}</span>
                 )}
+                {tab.panes.some(pane => drivers.activeBySession.has(pane.sessionId)) && <DriverTabIcon />}
                 <span
                   data-testid="terminal-tab-label"
                   style={{
@@ -1762,6 +1777,7 @@ export default function TerminalArea({
       )}
 
       {namingError && <div role="status" className="session-naming-error" style={{ padding: '4px 12px', fontSize: 11 }}>Session titles unavailable: {namingError}</div>}
+      {drivers.stale !== null && <div role="status" className="driver-stale">Driver status may be out of date: {drivers.stale}</div>}
       {/* Pane groups — render ALL tabs, hide inactive ones to preserve terminal state */}
       {!isTerminalRuntimeBlocked && shouldRenderTerminals && tabs.map(tab => {
         const isActive = tab.id === activeTabId;
@@ -1983,6 +1999,14 @@ export default function TerminalArea({
                             </button>
                           </ShortcutHint>
                         )}
+                        <ShortcutHint label="Driver" keys={[]}>
+                          <DriverButton
+                            sessionId={pane.sessionId}
+                            driver={drivers.activeBySession.get(pane.sessionId) ?? null}
+                            disabled={isPending || driverControls.looking !== null}
+                            onOpen={() => { setActivePaneId(pane.id); driverControls.open(pane.sessionId, { remote: paneHost !== 'local' }); }}
+                          />
+                        </ShortcutHint>
                         <ShortcutHint label={paneIsMaximized ? 'Restore terminal' : 'Maximize terminal'} keys={maximizeKeys}>
                           <button
                             onClick={() => {
@@ -2058,6 +2082,8 @@ export default function TerminalArea({
           onCancel={syncConflict.onCancel}
         />
       )}
+
+      {driverControls.dialog}
 
       {inspectingSessionId && (
         <TerminalInspector

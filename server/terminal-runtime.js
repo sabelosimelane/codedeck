@@ -19,6 +19,7 @@ import {
   TERMINAL_EXECUTION_UNKNOWN,
   classifyTerminalExecution,
 } from './terminal-execution-classifier.js';
+import { DRIVER_LIMITS, DRIVER_TIMING, requireValid, textError } from '../shared/terminal-driver.mjs';
 
 export {
   TERMINAL_EXECUTION_DEAD,
@@ -84,24 +85,29 @@ export function parseTerminalPaneMetadata(raw) {
   return panes;
 }
 
-// The local status read also asks for each pane's tmux id (`%12`), which program status is keyed by.
-const LOCAL_PANE_FORMAT = `${PANE_FORMAT}\t#{pane_id}`;
+const INCARNATION_OPTION = '@codedeck_incarnation';
+// The local status read also asks which terminal this is, and for each pane's tmux id (`%12`), which program status is keyed by.
+const LOCAL_PANE_FORMAT = `${PANE_FORMAT}\t#{${INCARNATION_OPTION}}\t#{pane_id}`;
 
-/** Splits LOCAL_PANE_FORMAT output into the shared pane metadata and the tmux id of each pane index. */
+/** Splits LOCAL_PANE_FORMAT output into the shared pane metadata, the tmux id of each pane index and the session's incarnation, or null without one. */
 export function parseLocalPaneListing(raw) {
   if (typeof raw !== 'string') throw new Error('tmux pane listing must be text');
   const lines = raw.replace(/\r/g, '').trimEnd().split('\n');
   const paneIds = new Map();
+  // An option of the session, so every pane reports the same one.
+  let incarnationId = null;
   const metadata = lines.map(line => {
     const at = line.lastIndexOf('\t');
     const paneId = at < 0 ? '' : line.slice(at + 1);
     if (!/^%\d+$/.test(paneId)) throw new Error(`tmux pane_id must look like %12, got ${JSON.stringify(paneId)}`);
-    const fields = line.slice(0, at);
+    const incarnationAt = line.lastIndexOf('\t', at - 1);
+    incarnationId = incarnationValue(line.slice(incarnationAt + 1, at), 'in the tmux pane listing', true);
+    const fields = line.slice(0, incarnationAt);
     paneIds.set(fields.split('\t')[0], paneId);
     return fields;
   }).join('\n');
   const panes = parseTerminalPaneMetadata(metadata);
-  return { panes, paneIds: panes.map(pane => paneIds.get(String(pane.paneIndex))) };
+  return { panes, paneIds: panes.map(pane => paneIds.get(String(pane.paneIndex))), incarnationId };
 }
 
 function classifyPanes(panes, snapshots, clockSeconds, reportedStatus = null) {
@@ -576,7 +582,6 @@ function createPtyRuntime() {
 // tmux-backed runtime
 // ---------------------------------------------------------------------------
 
-const INCARNATION_OPTION = '@codedeck_incarnation';
 function incarnationTarget(sessionId) {
   if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256 || /[\x00-\x1f\x7f]/.test(sessionId)) {
     throw new Error('Terminal incarnation sessionId must be nonempty text of at most 256 characters without controls.');
@@ -591,7 +596,7 @@ function tmuxActivityMs(raw, sessionId) {
   if (!Number.isSafeInteger(seconds) || seconds <= 0) throw new Error(`Invalid tmux activity time for session ${sessionId}.`);
   return seconds * 1000;
 }
-function incarnationValue(raw, sessionId, allowMissing = false) {
+export function incarnationValue(raw, sessionId, allowMissing = false) {
   if (typeof raw !== 'string') throw new Error(`Invalid terminal incarnation response for session ${sessionId}.`);
   const value = raw.replace(/\r?\n$/, '');
   if (allowMissing && value === '') return null;
@@ -857,6 +862,139 @@ async function respawnMainPaneWithTmux(runTmux, sessionId, cwd) {
 
 const runLocalTmux = args => execFileAsync('tmux', args, { encoding: 'utf8' });
 
+// ---------------------------------------------------------------------------
+// Terminal driver: one pinned pane, read as one moment, with two separate writes
+// ---------------------------------------------------------------------------
+
+const DRIVER_READ_ATTEMPTS = 3;
+const DRIVER_WINDOW_LINES = DRIVER_LIMITS.packetLines + 1;
+const DRIVER_MAX_BUFFER = 16 * 1024 * 1024;
+const DRIVER_PANES_FORMAT = '#{pane_index}\t#{pane_id}\t#{pane_height}\t#{alternate_on}';
+const DRIVER_STATE_FORMAT = `${DRIVER_PANES_FORMAT}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_input_off}\t#{cursor_y}\t#{cursor_x}\t#{window_activity}\t#{${INCARNATION_OPTION}}\t#{pane_current_command}`;
+
+/** tmux failed or did not answer. It carries nothing of the command, which can hold a private prompt. */
+class DriverTmuxError extends Error {
+  constructor() {
+    super('tmux did not complete a terminal driver command');
+    this.name = 'DriverTmuxError';
+    this.code = 'TMUX_FAILED';
+  }
+}
+
+/** Runs tmux commands that share one deadline. A target that is confirmed missing answers null. */
+function driverTmux(deadlineMs) {
+  const endsAt = performance.now() + deadlineMs;
+  return async args => {
+    const timeout = Math.ceil(endsAt - performance.now());
+    if (timeout <= 0) throw new DriverTmuxError();
+    try {
+      return (await execFileAsync('tmux', args, { encoding: 'utf8', timeout, killSignal: 'SIGKILL', maxBuffer: DRIVER_MAX_BUFFER })).stdout;
+    } catch (error) {
+      if (!isTransportFailure(error) && (isTmuxMissingSessionError(error) || /can't find (?:window|pane)/i.test(getCommandErrorText(error)))) return null;
+      throw new DriverTmuxError();
+    }
+  };
+}
+
+function driverFields(line, count) {
+  const fields = line.split('\t');
+  if (fields.length < count) throw new Error('terminal driver tmux reading: fields are missing');
+  // The command is last: it is the one field that could itself hold a tab.
+  return [...fields.slice(0, count - 1), fields.slice(count - 1).join('\t')];
+}
+function driverNumber(raw, field) {
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(Number(raw))) throw new Error(`terminal driver tmux reading field ${field}: must be a whole number`);
+  return Number(raw);
+}
+const driverLines = stdout => stdout.split('\n').filter(line => line !== '');
+const byPaneIndex = (a, b) => driverNumber(a[0], 'pane_index') - driverNumber(b[0], 'pane_index');
+
+/** One look at the panes of window 0 with their screens, or null when they changed while being looked up. */
+async function readDriverMoment(run, window, reportedStatus) {
+  const listed = await run([TABS, 'list-panes', '-t', window, '-F', DRIVER_PANES_FORMAT]);
+  if (listed === null) return { gone: true };
+  const panes = driverLines(listed).map(line => driverFields(line, 4)).sort(byPaneIndex);
+  const [, paneId, height, alternate] = panes[0];
+  // In the alternate screen the scrollback belongs to the shell behind it, so it is not read.
+  const history = alternate === '1' ? 0 : Math.max(0, DRIVER_WINDOW_LINES - driverNumber(height, 'pane_height'));
+  // Nothing a program prints can look like this separator.
+  const separator = randomUUID();
+  const captures = [
+    ['-t', paneId, ...(history > 0 ? ['-S', `-${history}`] : [])],
+    ['-e', '-t', paneId],
+    ...panes.slice(1).map(pane => ['-t', pane[1]]),
+  ];
+  const stdout = await run([TABS, 'list-panes', '-t', window, '-F', DRIVER_STATE_FORMAT,
+    ...captures.flatMap(args => [';', 'display-message', '-p', separator, ';', 'capture-pane', '-p', ...args])]);
+  if (stdout === null) return null;
+  const [metadata, ...screens] = stdout.split(`${separator}\n`);
+  const states = driverLines(metadata).map(line => driverFields(line, 12)).sort(byPaneIndex);
+  if (JSON.stringify(states.map(state => state.slice(0, 4))) !== JSON.stringify(panes)) return null;
+  if (screens.length !== captures.length) throw new Error('terminal driver tmux reading: captures are missing');
+  const [, , , , dead, modes, inputOff, cursorRow, cursorColumn, activity, incarnation, command] = states[0];
+  const [capture, styled, ...others] = screens;
+  const screenRows = driverNumber(height, 'pane_height');
+  const visible = capture.replace(/\n$/, '').split('\n').slice(-screenRows).join('\n');
+  const execution = classifyTerminalExecution({
+    paneCurrentCommand: command, paneDead: dead, snapshotText: visible,
+    subagentPanes: states.slice(1).map((state, index) => ({ paneCurrentCommand: state[11], paneDead: state[4], snapshotText: others[index] })),
+    quietSeconds: Math.max(0, Math.floor(Date.now() / 1000) - driverNumber(activity, 'window_activity')),
+    reportedStatus: reportedStatus(paneId),
+  });
+  return {
+    incarnationId: incarnation === '' ? null : incarnation,
+    paneId, dead: dead === '1', foregroundCommand: execution.foregroundCommand, inMode: driverNumber(modes, 'pane_in_mode') > 0, inputDisabled: inputOff === '1',
+    cursorRow: driverNumber(cursorRow, 'cursor_y'), cursorColumn: driverNumber(cursorColumn, 'cursor_x'), historyOmitted: alternate === '1',
+    capture, screenRows, styledScreen: styled.replace(/\n$/, ''), execution,
+  };
+}
+
+function driverPaneOperations(programStatus) {
+  const send = async (paneId, args, deadlineMs) => {
+    requireValid('terminal driver input', 'paneId', typeof paneId === 'string' && /^%\d+$/.test(paneId) ? null : 'Must be a tmux pane ID');
+    // A pane that is gone took nothing, but the caller pinned it: that is a failed write.
+    if (await driverTmux(deadlineMs)(['send-keys', '-t', paneId, ...args]) === null) throw new DriverTmuxError();
+  };
+  return {
+    /** The incarnation and main pane of each session, from one tmux command; null where there is no such session. */
+    async identifyDriverPanes(sessionIds, { deadlineMs = DRIVER_TIMING.runtimeMs } = {}) {
+      const listed = await driverTmux(deadlineMs)([TABS, 'list-panes', '-a', '-F', `#{pane_index}\t#{window_index}\t#{pane_id}\t#{${INCARNATION_OPTION}}\t#{session_name}`]);
+      const found = new Map();
+      for (const fields of driverLines(listed ?? '').map(line => driverFields(line, 5)).sort(byPaneIndex)) {
+        const [, window, paneId, incarnationId, name] = fields;
+        // A session CodeDeck never gave an incarnation is not one a driver can be tied to.
+        if (incarnationId === '') continue;
+        const entry = found.get(name) ?? { incarnationId, paneId: null };
+        if (window === '0') entry.paneId ??= paneId;
+        found.set(name, entry);
+      }
+      return new Map(sessionIds.map(sessionId => [sessionId, found.get(sanitizeTmuxName(sessionId)) ?? null]));
+    },
+
+    /** The main pane of a session as it is now, or null when the session or its window 0 is gone. */
+    async readDriverPane(sessionId, { deadlineMs = DRIVER_TIMING.runtimeMs } = {}) {
+      const run = driverTmux(deadlineMs);
+      const window = `=${sanitizeTmuxName(sessionId)}:0`;
+      for (let attempt = 0; attempt < DRIVER_READ_ATTEMPTS; attempt += 1) {
+        const moment = await readDriverMoment(run, window, paneId => programStatus?.status(paneId) ?? null);
+        if (moment !== null) return moment.gone ? null : moment;
+      }
+      throw new DriverTmuxError();
+    },
+
+    /** Types one line into a pane and does not press Enter. */
+    async typeDriverLiteral(paneId, line, { deadlineMs = DRIVER_TIMING.runtimeMs } = {}) {
+      requireValid('terminal driver input', 'prompt', textError('prompt', line));
+      // tmux takes a final `;` of an argument for the end of the command unless it is escaped.
+      await send(paneId, ['-l', '--', line.endsWith(';') ? `${line.slice(0, -1)}\\;` : line], deadlineMs);
+    },
+
+    async pressDriverEnter(paneId, { deadlineMs = DRIVER_TIMING.runtimeMs } = {}) {
+      await send(paneId, ['Enter'], deadlineMs);
+    },
+  };
+}
+
 function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess = process.kill.bind(process), excludePids = [process.pid, process.ppid], programStatus = null } = {}) {
   let ptySpawnStatus = null;
 
@@ -889,6 +1027,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
 
   return {
     type: 'tmux',
+    ...driverPaneOperations(programStatus),
 
     isAvailable() {
       return isTmuxAvailable();
@@ -1152,7 +1291,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
       try {
         const { stdout } = await execFileAsync('tmux',
           [TABS, 'list-panes', '-t', `${tmuxName}:0`, '-F', LOCAL_PANE_FORMAT], { encoding: 'utf8' });
-        const { panes, paneIds } = parseLocalPaneListing(stdout);
+        const { panes, paneIds, incarnationId } = parseLocalPaneListing(stdout);
         const mainPaneId = paneIds[0];
         if (programStatus) {
           // A pipe that fails to start leaves this pane to the screen reading; it is retried on a later read.
@@ -1167,7 +1306,7 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
         onSnapshot?.(snapshots[0]);
         const state = classifyPanes(panes, snapshots, Math.floor(Date.now() / 1000), programStatus?.status(mainPaneId) ?? null);
         if (programStatus && state.agentCli === null) programStatus.agentGone(mainPaneId);
-        return state;
+        return { ...state, incarnationId };
       } catch {
         return {
           executionStatus: TERMINAL_EXECUTION_UNKNOWN,

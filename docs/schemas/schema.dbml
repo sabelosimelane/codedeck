@@ -2,7 +2,7 @@
 // Baseline from SQLite metadata. Excludes the internal sqlite_sequence table.
 // Only declared foreign keys are drawn. Application-level identifiers can outlive their targets.
 // SQLite partial indexes are quoted as SQL comments to preserve their exact scope.
-// The final section describes proposed additions. This document performs no migrations.
+// The section named Proposed describes an addition that is not built. This document performs no migrations.
 
 // -- Workspace and terminals --
 
@@ -854,3 +854,87 @@ Table improvement_review_state {
   disposition text
   proposal text
 }
+
+// -- Terminal driver --
+// Compared with SQLite metadata on 2026-12-24. Created by server/terminal-driver/driver-schema.js, which refuses a different schema.
+// Spec: docs/specifications/2026-12-24-115139-agent-driver-spec.md
+// The server checks every field on write and on read. Stored text is redacted; terminal text is never stored.
+
+Table terminal_drivers {
+  id text [pk, not null]
+  session_id text [not null]
+  incarnation_id text [not null]
+  pane_id text [not null]
+  agent_cli text [not null]
+  objective text [not null]
+  agent_id text [not null]
+  agent_name text [not null]
+  agent_revision integer [not null]
+  effort text
+  prompt_cap integer [not null]
+  discard_count integer [not null]
+  state text [not null]
+  stop_reason text
+  message text
+  created_at text [not null]
+  stopped_at text
+
+  checks {
+    `state IN ('driving','stopped')`
+    `stop_reason IN ('owner','needs_owner','end_state_reached','prompt_cap','no_progress','prompt_not_accepted','terminal_changing','session_ended','driver_failed')`
+    `agent_revision >= 1`
+    `prompt_cap BETWEEN 1 AND 50`
+    `discard_count BETWEEN 0 AND 3`
+    `(state = 'stopped') = (stop_reason IS NOT NULL)`
+    `(state = 'stopped') = (stopped_at IS NOT NULL)`
+    `(message IS NULL) = (stop_reason IS NULL OR stop_reason = 'owner')`
+    `(discard_count = 3) = (stop_reason IS 'terminal_changing')`
+  }
+
+  indexes {
+    session_id [name: 'terminal_drivers_session']
+  }
+
+  // CREATE INDEX terminal_drivers_created ON terminal_drivers (created_at DESC, id ASC)
+
+  // CREATE UNIQUE INDEX terminal_drivers_driving ON terminal_drivers (session_id) WHERE state = 'driving'
+
+  Note: 'A driver standing in for the owner in one terminal session. incarnation_id and pane_id pin the terminal it was started in. agent_id and agent_revision name the saved agent it was started with; they are looked up at every turn and are not a declared foreign key.'
+}
+
+Table terminal_driver_turns {
+  driver_id text [not null]
+  seq integer [not null]
+  action text [not null]
+  prompt text
+  reason text [not null]
+  status text [not null]
+  created_at text [not null]
+
+  checks {
+    `action IN ('prompt','ask_owner','done')`
+    `status IN ('pending','sent','unconfirmed','not_accepted','applied')`
+    `seq >= 1`
+    `(action = 'prompt') = (prompt IS NOT NULL)`
+    `(action = 'prompt') = (status <> 'applied')`
+  }
+
+  indexes {
+    (driver_id, seq) [pk]
+  }
+
+  Note: 'Append-only record of what a driver did and why. Only status changes after insert.'
+}
+
+Table terminal_driver_settings {
+  id integer [pk]
+  value text [not null]
+
+  checks {
+    `id=1`
+  }
+
+  Note: 'One row of JSON: agentId, effort, promptCap.'
+}
+
+Ref: terminal_driver_turns.driver_id > terminal_drivers.id [delete: cascade]

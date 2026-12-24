@@ -26,3 +26,8 @@ export function findAgentProfile({ foregroundCommand, lines }) {
 export function findAgentProfileById(id) {
   return profiles.find(profile => profile.id === id) || null;
 }
+
+/** The profiles whose foreground command alone names them, whatever the screen shows. */
+export function findAgentProfilesByCommand(foregroundCommand) {
+  return profiles.filter(profile => profile.matches({ foregroundCommand, lines: [] }));
+}

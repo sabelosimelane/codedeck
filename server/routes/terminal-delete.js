@@ -2,17 +2,23 @@ import { randomUUID } from 'node:crypto';
 import { isTransportFailure } from '../command-runner.js';
 import { SESSION_DELETED_CLOSE_CODE, SESSION_DELETED_CLOSE_REASON } from '../ws-handler.js';
 
+/**
+ * `driver` (terminal-driver/closing.js) is told before the kill and after it: nothing may be typed
+ * into a terminal that is being closed, and its driver ends only when it is confirmed closed.
+ */
 export function createTerminalSessionDeleter({
   sessions, deletedSessionIds, reservedSessionIds, terminalRuntime,
   resolveHostRuntime, namingService, waitingStore, sessionAttention,
   mobileStore, statusCache, onSessionDeleted,
-  worktreeStore, sessionHostStore,
+  worktreeStore, sessionHostStore, driver = null,
 }) {
+  for (const hook of driver === null ? [] : ['closing', 'closed', 'kept']) if (typeof driver[hook] !== 'function') throw new Error(`terminal delete: driver.${hook} must be a function`);
   return async id => {
     const entry = sessions.get(id);
     deletedSessionIds.add(id);
 
     try {
+      await driver?.closing(id);
       // A detached remote session has no in-memory entry; resolve its host
       // before falling back to the local runtime.
       const hostRuntime = entry?.hostRuntime ?? resolveHostRuntime(id)?.hostRuntime;
@@ -20,6 +26,7 @@ export function createTerminalSessionDeleter({
       else await terminalRuntime.killAsync(entry, id);
     } catch (error) {
       deletedSessionIds.delete(id);
+      driver?.kept(id);
       statusCache.invalidateSession(id);
       throw error;
     }
@@ -27,6 +34,7 @@ export function createTerminalSessionDeleter({
     reservedSessionIds.delete(id);
     namingService.remove(id);
     waitingStore.clear(id);
+    driver?.closed(id);
     worktreeStore?.clear(id);
     sessionHostStore?.remove(id);
     sessionAttention.forget(id);

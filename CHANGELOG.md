@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-24] - Let an agent ask the next question in a terminal
+
+### Executive Summary
+* A new **Driver** button beside each pane's maximize button hands that terminal to a saved Claude Code or Codex agent. You write what you are after and where it ends; at each stop the agent types the next prompt, hands back to you, or reports the end state.
+* The button counts the prompts, the tab shows a robot, and the panel lists every prompt with its reason. **Switch off** works at any moment. Between prompts the terminal counts as running, so neither the desktop nor the phone calls you until the driver ends.
+* It is on trial, for local terminals outside workflows. The driver is told to hand protected steps back to you, but nothing enforces that. Redacted terminal text goes to the provider of the agent you choose. The README says what is sent and what is kept.
+
+### Technical Details
+* **✨ New Feature:**
+  * `server/terminal-driver/` holds the engine, the stop rules, the model behind a circuit breaker and three new tables. An earlier build ignores the tables; `docs/steering/structure.md` says how to go back to one.
+  * Seven routes under `/api/terminal-drivers` and `/api/terminal-driver-settings`, described in `docs/steering/api-standards.md`.
+  * `client/src/components/drivers/`, `useTerminalDrivers.js` and `terminalDriversApi.js` are the desktop part. Defaults are in Settings → General → Terminal driver.
+* **🧪 Tests:**
+  * `terminal-driver-*.test.js` on the server, and tests for the client's API, hook, settings, dialog, panel and terminal area.
+  * `client/e2e/terminal-driver.mjs` — the whole journey in Chrome over invented terminals. No agent CLI is started.
+
 ## [2026-12-23] - Accept a checklist that names its specification
 
 ### Executive Summary

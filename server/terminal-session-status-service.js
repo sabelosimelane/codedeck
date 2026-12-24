@@ -39,7 +39,14 @@ export function listTerminalSessions({
   resolveHostRuntime = null,
   getReachability = null,
   worktreeStore = null,
+  // The driver's `reading` (terminal-driver/projection.js): a pause of a driven terminal is listed as work.
+  projectStatus = null,
 } = {}) {
+  // The cache is asked for the identity after the state: both are then of the same reading.
+  const published = (sessionId, state, reachability) => (projectStatus === null || reachability?.reachability === 'unreachable'
+    ? state
+    : projectStatus(sessionId)(statusCache?.getSessionIncarnation?.(sessionId) ?? null, state));
+
   const result = [];
   const seenSessionIds = new Set();
   const runtimeStatus = getTerminalRuntimeStatus(runtime);
@@ -59,7 +66,8 @@ export function listTerminalSessions({
     // below), so keep polling real execution state instead of freezing the
     // cockpit on a static 'unknown' while a background command runs.
     const durableSessionInspectable = entry.alive || entry.clientDetached === true;
-    const executionState = durableSessionInspectable
+    const reachability = getReachability?.(entry.host ?? 'local');
+    const rawState = durableSessionInspectable
       ? statusCache?.getSessionExecutionState
         ? statusCache.getSessionExecutionState(entry, sessionId)
         : (isRemote ? undefined : runtime.getSessionExecutionState?.(sessionId)) ?? {
@@ -83,13 +91,14 @@ export function listTerminalSessions({
           executionReason: 'pane_dead',
           executionConfidence: 'high',
         };
+    const executionState = published(sessionId, rawState, reachability);
     seenSessionIds.add(sessionId);
 
     result.push({
       sessionId,
       worktreePath: worktreeStore?.get(sessionId)?.worktreePath ?? null,
       host: entry.host ?? 'local',
-      ...getReachability?.(entry.host ?? 'local'),
+      ...reachability,
       cwd,
       startedAt: entry.startedAt,
       lastOutputAt: entry.lastOutputAt,
@@ -146,7 +155,8 @@ export function listTerminalSessions({
       : isRemoteDetached
         ? null
         : runtime.getSessionCwd?.({ cwd: null }, sessionId) || null;
-    const executionState = statusCache?.getSessionExecutionState
+    const reachability = getReachability?.(hostResolution?.host ?? 'local');
+    const rawState = statusCache?.getSessionExecutionState
       ? statusCache.getSessionExecutionState(detachedEntry, sessionId)
       : (isRemoteDetached ? undefined : runtime.getSessionExecutionState?.(sessionId)) ?? {
         executionStatus: TERMINAL_EXECUTION_UNKNOWN,
@@ -154,12 +164,13 @@ export function listTerminalSessions({
         executionReason: 'runtime_unavailable',
         executionConfidence: 'low',
       };
+    const executionState = published(sessionId, rawState, reachability);
 
     result.push({
       sessionId,
       worktreePath: worktreeStore?.get(sessionId)?.worktreePath ?? null,
       host: hostResolution?.host ?? 'local',
-      ...getReachability?.(hostResolution?.host ?? 'local'),
+      ...reachability,
       cwd,
       startedAt: null,
       lastOutputAt: null,

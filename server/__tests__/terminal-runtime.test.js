@@ -271,7 +271,7 @@ describe('createTerminalRuntime', () => {
     const snapshot = vi.fn();
     execFile.mockImplementation((command, args, options, callback) => {
       if (command !== 'tmux') throw new Error('unexpected command');
-      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `0\t2.1.321\t0\t${nowSeconds}\t/tmp\t%4\n1\t2.1.321\t0\t${nowSeconds}\t/tmp\t%5\n`, stderr: '' });
+      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `0\t2.1.321\t0\t${nowSeconds}\t/tmp\t22222222-2222-4222-8222-222222222222\t%4\n1\t2.1.321\t0\t${nowSeconds}\t/tmp\t22222222-2222-4222-8222-222222222222\t%5\n`, stderr: '' });
       if (args[0] === 'capture-pane') return callback(null, { stdout: args.at(-1).endsWith('.0')
         ? '✻ Baked for 24s · done 22:05\n❯\n  dev ~/work/demo Opus 5.5\n'
         : '✽ Hatching… (17s · ↓ 88 tokens)\n❯\n  dev ~/work/demo Opus 5.5\n', stderr: '' });
@@ -279,7 +279,7 @@ describe('createTerminalRuntime', () => {
     });
     const { createTerminalRuntime } = await import('../terminal-runtime.js');
     const runtime = createTerminalRuntime('tmux');
-    expect(await runtime.getSessionExecutionStateAsync('demo-1', { onSnapshot: snapshot })).toMatchObject({ executionReason: 'agent_delegated', backgroundAgents: 1 });
+    expect(await runtime.getSessionExecutionStateAsync('demo-1', { onSnapshot: snapshot })).toMatchObject({ executionReason: 'agent_delegated', backgroundAgents: 1, incarnationId: '22222222-2222-4222-8222-222222222222' });
     expect(snapshot).toHaveBeenCalledWith(expect.stringContaining('Baked for 24s'));
     expect(execFile.mock.calls.filter(([, args]) => args[0] === 'capture-pane')).toHaveLength(2);
   });
@@ -287,7 +287,7 @@ describe('createTerminalRuntime', () => {
   it('pipes the main pane for program status and lets its report decide, and reads the screen when the pipe fails', async () => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     execFile.mockImplementation((command, args, options, callback) => {
-      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `1\topencode\t0\t${nowSeconds}\t/tmp\t%9\n0\topencode\t0\t${nowSeconds}\t/tmp\t%8\n`, stderr: '' });
+      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `1\topencode\t0\t${nowSeconds}\t/tmp\t22222222-2222-4222-8222-222222222222\t%9\n0\topencode\t0\t${nowSeconds}\t/tmp\t22222222-2222-4222-8222-222222222222\t%8\n`, stderr: '' });
       if (args[0] === 'capture-pane') return callback(null, { stdout: '┃\nBuild · Model · ctrl+p menu\n', stderr: '' });
       throw new Error(`unexpected tmux args: ${args.join(' ')}`);
     });
@@ -314,7 +314,7 @@ describe('createTerminalRuntime', () => {
   it('ends the main pane\'s reported status when no agent is in front', async () => {
     const nowSeconds = Math.floor(Date.now() / 1000);
     execFile.mockImplementation((command, args, options, callback) => {
-      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `0\tzsh\t0\t${nowSeconds}\t/tmp\t%8\n`, stderr: '' });
+      if (args[0] === '-u' && args[1] === 'list-panes') return callback(null, { stdout: `0\tzsh\t0\t${nowSeconds}\t/tmp\t22222222-2222-4222-8222-222222222222\t%8\n`, stderr: '' });
       if (args[0] === 'capture-pane') return callback(null, { stdout: 'dev@host demo %\n', stderr: '' });
       throw new Error(`unexpected tmux args: ${args.join(' ')}`);
     });
@@ -326,10 +326,17 @@ describe('createTerminalRuntime', () => {
 
   it.each([
     ['no pane id', '0\tzsh\t0\t1\t/tmp\n', /pane_id/],
-    ['a pane id that is not a tmux id', '0\tzsh\t0\t1\t/tmp\tpane\n', /pane_id/],
+    ['a pane id that is not a tmux id', '0\tzsh\t0\t1\t/tmp\t\tpane\n', /pane_id/],
+    ['no incarnation field', '0\tzsh\t0\t1\t%8\n', /incarnation/],
+    ['an incarnation that is not a UUID', '0\tzsh\t0\t1\t/tmp\tolder\t%8\n', /incarnation/],
   ])('refuses a local pane listing with %s', async (_, raw, message) => {
     const { parseLocalPaneListing } = await import('../terminal-runtime.js');
     expect(() => parseLocalPaneListing(raw)).toThrow(message);
+  });
+
+  it('reads a session that was never given an incarnation as one without', async () => {
+    const { parseLocalPaneListing } = await import('../terminal-runtime.js');
+    expect(parseLocalPaneListing('0\tzsh\t0\t1\t/tmp\t\t%8\n')).toMatchObject({ paneIds: ['%8'], incarnationId: null, panes: [{ paneCurrentPath: '/tmp' }] });
   });
 
   it('keeps a working agent CLI pane running even when its prompt line is visible', async () => {

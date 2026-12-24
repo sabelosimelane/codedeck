@@ -42,7 +42,7 @@ export function sessionIdForTmuxName(name, projects) {
 }
 
 /** Shared cached status probes, including durable sessions with no frontend. */
-export function createMobileDiscovery({ store, sessions, deletedSessionIds, statusCache, loadProjects, resolveHostRuntime, getReachability, namingStore, getSessionIncarnation, attention, describeState, getSessionActivity, listPipelineRuns, now = Date.now, freshnessMs = 30000 }) {
+export function createMobileDiscovery({ store, sessions, deletedSessionIds, statusCache, loadProjects, resolveHostRuntime, getReachability, namingStore, getSessionIncarnation, attention, describeState, getSessionActivity, listPipelineRuns, projectStatus = null, now = Date.now, freshnessMs = 30000 }) {
   for (const [field, value] of Object.entries({ loadProjects, resolveHostRuntime, getReachability, getSessionIncarnation, describeState, getSessionActivity })) requireField(typeof value === 'function', field, 'Discovery function required');
   requireField(typeof attention?.observe === 'function' && typeof attention?.knows === 'function', 'attention', 'Attention tracker required');
   const timeOf = value => (typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN);
@@ -66,6 +66,8 @@ export function createMobileDiscovery({ store, sessions, deletedSessionIds, stat
   requireField(store && statusCache && namingStore, 'services', 'Discovery stores required');
   requireField(typeof now === 'function', 'now', 'Clock function required');
   requireField(typeof listPipelineRuns === 'function', 'listPipelineRuns', 'Pipeline run lookup required');
+  // The driver's `reading` (terminal-driver/projection.js): a pause of a driven terminal is observed as work.
+  requireField(projectStatus === null || typeof projectStatus === 'function', 'projectStatus', 'Status projection must be a function');
   requireField(Number.isSafeInteger(freshnessMs) && freshnessMs > 0, 'freshnessMs', 'Positive freshness duration required');
   let pending = null;
   async function collect() {
@@ -85,6 +87,7 @@ export function createMobileDiscovery({ store, sessions, deletedSessionIds, stat
       let reachable = getReachability(host)?.reachability !== 'unreachable';
       let status;
       let runtimeIncarnation;
+      const projectReading = projectStatus?.(id);
       try {
         status = await statusCache.refreshSession(entry, id);
         requireField(Number.isSafeInteger(status?.updatedAt) && status.updatedAt >= 0, 'updatedAt', 'Cached status timestamp required');
@@ -102,11 +105,13 @@ export function createMobileDiscovery({ store, sessions, deletedSessionIds, stat
         status = { cwd: entry.cwd ?? null, updatedAt: 0, executionState: { executionStatus: 'unknown' } };
       }
       const definitiveExit = !!liveEntry && !entry.alive && !entry.clientDetached && !entry.remoteDetached;
-      const executionStatus = !reachable || entry.remoteDetached ? 'unknown' : definitiveExit ? 'dead' : status.executionState.executionStatus;
+      const observedStatus = !reachable || entry.remoteDetached ? 'unknown' : definitiveExit ? 'dead' : status.executionState.executionStatus;
       const incarnationId = runtimeIncarnation !== undefined
         ? store.adoptIncarnation(id, runtimeIncarnation)
         : entry.incarnationId ?? store.ensureIncarnation(id);
       if (liveEntry) liveEntry.incarnationId = incarnationId;
+      // Only the status is taken from the projection: the phone has no word for a driver.
+      const { executionStatus } = projectReading?.(incarnationId, { ...status.executionState, executionStatus: observedStatus }) ?? { executionStatus: observedStatus };
       if (executionStatus === 'dead') store.retireSession(id);
       await recordStatus(id, liveEntry, executionStatus);
       const state = describeState(id);

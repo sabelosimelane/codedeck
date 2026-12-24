@@ -89,6 +89,65 @@ Coverage: `server/__tests__/terminal-waiting-store.test.js`,
 `client/src/components/__tests__/TerminalAreaWaiting.test.jsx`, and
 `client/src/components/__tests__/SidebarWaitingCount.test.jsx`.
 
+## Terminal drivers
+
+A driver asks the next question in one plain local terminal for the owner. These routes switch one
+on and off, read its record and keep the defaults of future drivers. The routes themselves never ask a model
+or type; the engine in `server/terminal-driver/engine.js` does, once a Start is stored.
+The spec is `docs/specifications/2026-12-24-115139-agent-driver-spec.md`.
+
+`server/index.js` mounts them through `server/terminal-driver/service.js`, with the trace before private
+access and the global JSON parser skipping both families. While a terminal is driven, `GET /api/sessions` shows
+its pauses as `executionStatus: running` with `executionReason: driver_active`; the phone sees only `running`.
+
+| Method and path | Contract |
+| --- | --- |
+| GET `/api/terminal-drivers` | 200, a page of drivers. Exact filters `sessionId`, `state` (`driving` or `stopped`) and `currentTerminal` (`true` or `false`), combined by AND before counting. Sort `createdAt` or `sessionId` (default `createdAt,desc`); ties always by `id` ascending |
+| POST `/api/terminal-drivers` | 201, the new driver. Body `{sessionId, objective, agentId, effort, agentRevision, promptCap, target}`, all required; `effort` may be null |
+| GET `/api/terminal-drivers/:id` | 200, the driver; 404 when unknown |
+| PUT `/api/terminal-drivers/:id` | Body `{state: "stopped"}` and nothing else. 200, the stopped driver. The first stop wins: a repeated one returns the same record |
+| GET `/api/terminal-drivers/:id/turns` | 200, a page of turns. Exact filters `action` (`prompt`, `ask_owner`, `done`) and `status` (`pending`, `sent`, `unconfirmed`, `not_accepted`, `applied`). Sort `seq,asc` (default) or `seq,desc`, by number |
+| GET `/api/terminal-driver-settings` | 200, `{agentId, effort, promptCap}`; `{"", null, 15}` until something is saved. A default agent that was deleted or changed is returned as saved |
+| PUT `/api/terminal-driver-settings` | The same three fields, all required. 200, what was committed. `agentId` is a saved Claude Code or Codex preset, or empty with a null `effort`; `promptCap` is 1–50. Active drivers keep theirs |
+
+**Driver.** `id`, `sessionId`, `objective`, `agentId`, `agentName`, `agentRevision`, `effort`, `promptCap`,
+`promptsSent`, `state`, `activity`, `stopReason`, `message`, `currentTerminal`, `createdAt`, `stoppedAt`.
+`activity` is `waiting_for_agent`, `deciding` or `sending`, and null once stopped. `currentTerminal` says
+whether the terminal it was started in still exists; a session ID that was reused gives false. A turn is
+`{seq, action, prompt, reason, status, createdAt}`; `prompt` is null for a closing turn.
+
+**Start is bound to what was shown.** GET the list with both `sessionId` and `currentTerminal=true`: for a
+live local terminal the response carries `X-Driver-Target`, 64 lowercase hexadecimal characters, even when
+the page is empty. Send it back as `target` with the agent's current `agentRevision` and the saved
+`promptCap`. A remote, missing or closed terminal has no header.
+
+**Pages** have `data` and `page: {currentPage, size, totalElements, totalPages, hasNextPage}`. `page` is
+0–100000 (default 0) and `size` 1–100 (default 20), in plain digits. A page past the end is empty with the
+true totals. Repeated, bracketed, blank and unknown query fields are 400; the other routes take no query,
+and the GET routes no body.
+
+**Errors** are RFC 9457 problem documents with `type` `about:blank`, `title` equal to `error`, `detail` equal
+to `message`, `status`, `timestamp`, `path` and `traceId`. Every response, denials included, has `X-Trace-Id`
+(the same ID) and `Cache-Control: no-store`. One log line has that ID too: `driver.request_refused` below
+500, `driver.request_failed` from there on, with field names but no values.
+
+| Status | When |
+| --- | --- |
+| 400 | Malformed JSON or a wrong shape, field, ID or query. `errors` has one `{field, message}` per bad field; `body` stands for the whole body |
+| 403 | Refused by private access, before anything is parsed |
+| 404 | Unknown driver, terminal or endpoint. The drivers of a closed terminal stay readable |
+| 409 | The first of: "This terminal is already driven", "Remote terminals cannot be driven", "A workflow owns this terminal", "This terminal is closing", "No verified agent prompt is available", "The terminal changed. Reopen Driver", "The saved agent changed. Choose it again", "The prompt limit changed. Review it again" |
+| 413 | A body over 16,384 bytes |
+| 415 | A body that is compressed or not UTF-8 `application/json` |
+| 500 | A corrupt record or an unexpected fault. Also every `/api/terminal-drivers` request while a stop could not be stored: each one tries to store it first |
+| 503 | The terminals could not be read within 2 seconds, the database is held by another process, or (Start only) "The terminal driver is not running" |
+
+A Stop commits before its response is built, so read the driver again after a 500 or 503. Never repeat a
+Start on a lost response: read the list first.
+
+Coverage: `server/__tests__/terminal-driver-api.test.js`, `terminal-driver-start.test.js`,
+`terminal-driver-store.test.js` and `terminal-driver-journey.test.js`.
+
 ## Terminal worktrees
 
 `GET /api/sessions` adds `worktreePath` to each existing session row. It is the

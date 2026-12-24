@@ -28,6 +28,7 @@ vi.mock('lucide-react', () => {
     Pencil: Icon,
     Play: Icon,
     GitBranchPlus: Icon,
+    Bot: Icon,
   };
 });
 

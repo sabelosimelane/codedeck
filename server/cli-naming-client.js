@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { NamingError, parseTitle, requireField } from './session-naming-validation.js';
 import { stripNodeWatchEnvironment } from './shell-env.js';
-import { defaultNamingProviders } from '../shared/naming-providers.mjs';
+import { decisionProviders, defaultNamingProviders } from '../shared/naming-providers.mjs';
 import { AGENT_PRESETS, parseLaunchCommand } from '../shared/agent-presets.mjs';
 import { isUuid } from '../shared/pipeline-definitions.mjs';
+import { DRIVER_LIMITS, DRIVER_TIMING, parseDriverPreset } from '../shared/terminal-driver.mjs';
+import { readDecisionOutput } from './terminal-driver/envelope.js';
 
 export function redactReviewText(text) {
   return text
@@ -58,7 +60,24 @@ function rejectedModelError(settings, profile, output) {
   return null;
 }
 
-export function createCliNamingClient({ execute = execFile, agentStore } = {}) {
+function composeArgs(profile, model, effort, values) {
+  const interpolate = arg => arg.replace(/\{(model|effort|prompt|promptFile)\}/g, (_match, key) => values[key]);
+  const args = [...profile.args];
+  if (!model) args.splice(args.indexOf('--model'), 2);
+  return [...args, ...(effort === null ? [] : profile.effortArgs)].map(interpolate);
+}
+
+/** A driver decision CLI failed. `reason` says how; its output and stderr may hold private text and are left out. */
+export class DecisionCliError extends Error {
+  constructor(provider, reason) {
+    super(`The ${provider} decision CLI failed: ${reason}`);
+    this.name = 'DecisionCliError';
+    this.code = 'decision_cli';
+    this.reason = reason;
+  }
+}
+
+export function createCliNamingClient({ execute = execFile, agentStore, environment = process.env } = {}) {
   const children = new Set();
   let closed = false;
   async function invoke(settings, prompt, parse, purpose, profileOverride = null) {
@@ -74,10 +93,7 @@ export function createCliNamingClient({ execute = execFile, agentStore } = {}) {
       const promptFile = path.join(cwd, 'prompt.txt');
       if (profile.input === 'file') await writeFile(promptFile, prompt, { mode: 0o600, flag: 'wx' });
       const values = { model: selection.model, effort: settings.effort, prompt, promptFile };
-      const interpolate = arg => arg.replace(/\{(model|effort|prompt|promptFile)\}/g, (_match, key) => values[key]);
-      const baseArgs = [...profile.args];
-      if (!selection.model) baseArgs.splice(baseArgs.indexOf('--model'), 2);
-      const args = [...baseArgs, ...(settings.effort === null ? [] : profile.effortArgs)].map(interpolate);
+      const args = composeArgs(profile, selection.model, settings.effort, values);
       const timeout = purpose === 'review' ? 180000 : 65000;
       const output = await new Promise((resolve, reject) => {
         if (closed) { reject(new Error('stopped')); return; }
@@ -128,7 +144,72 @@ export function createCliNamingClient({ execute = execFile, agentStore } = {}) {
       throw wrapped;
     } finally { await rm(cwd, { recursive: true, force: true }); }
   }
+
+  // Runs one decision child to its end. Every way out kills a child that has not exited.
+  function runDecision(profile, args, prompt, cwd, signal) {
+    const fail = reason => new DecisionCliError(profile.id, reason);
+    return new Promise((resolve, reject) => {
+      if (closed || signal?.aborted) { reject(fail('stopped')); return; }
+      const env = Object.fromEntries(profile.env.filter(key => environment[key] !== undefined).map(key => [key, environment[key]]));
+      let settled = false;
+      let child = null;
+      let timer = null;
+      const settle = (reason, stdout) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', cancel);
+        if (reason === null) resolve(stdout); else reject(fail(reason));
+      };
+      const abandon = reason => {
+        if (settled) return;
+        child?.kill('SIGKILL');
+        settle(reason);
+      };
+      const cancel = () => abandon('stopped');
+      try {
+        child = execute(profile.command, args, { cwd, env, shell: false, killSignal: 'SIGKILL', maxBuffer: DRIVER_LIMITS.outputBytes, encoding: 'buffer' }, (error, stdout, stderr) => {
+          children.delete(child);
+          const tooLong = [stdout, stderr].some(output => output?.length > DRIVER_LIMITS.outputBytes);
+          if (closed) settle('stopped');
+          else if (tooLong || error?.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') settle('output_limit');
+          else settle(error ? 'failed' : null, stdout);
+        });
+        children.add(child);
+        timer = setTimeout(() => abandon('timeout'), DRIVER_TIMING.decisionMs);
+        signal?.addEventListener('abort', cancel, { once: true });
+        child.stdin.on('error', () => abandon('failed'));
+        child.stdin.end(prompt);
+      } catch {
+        // The process could not be started; its error is dropped like any other CLI text.
+        abandon('failed');
+      }
+    });
+  }
+
   return {
+    /**
+     * Asks the saved agent for one terminal driver decision and returns its answer as written.
+     * Rejects with a DecisionCliError when the CLI gives no single successful answer in time.
+     */
+    async decide(value, prompt, { signal } = {}) {
+      const settings = validateCliSettings(value, agentStore);
+      const selection = parseDriverPreset(agentStore.get(settings.agentId).launchCommand);
+      requireField(selection !== null, 'agentId', 'Choose an agent with a Claude Code or Codex preset');
+      requireField(typeof prompt === 'string' && prompt.trim() !== '' && prompt.length <= DRIVER_LIMITS.serializedUnits, 'prompt', `Use a nonempty prompt of at most ${DRIVER_LIMITS.serializedUnits} units`);
+      const profile = decisionProviders.find(candidate => candidate.id === selection.provider);
+      const args = composeArgs(profile, selection.model, settings.effort, { model: selection.model, effort: settings.effort });
+      const cwd = await mkdtemp(path.join(tmpdir(), 'codedeck-driver-'));
+      try {
+        const stdout = await runDecision(profile, args, prompt, cwd, signal);
+        try {
+          return readDecisionOutput(profile.output, stdout);
+        } catch {
+          // The cause is dropped on purpose: nothing the CLI wrote may reach a log or a record.
+          throw new DecisionCliError(profile.id, 'invalid_output');
+        }
+      } finally { await rm(cwd, { recursive: true, force: true }); }
+    },
     async generate(value, context) {
       const settings = validateCliSettings(value, agentStore);
       requireField(typeof context === 'string' && context.trim().length > 0 && context.length <= 12000, 'context', 'Use a nonempty terminal excerpt of at most 12000 characters');

@@ -4,6 +4,7 @@ import { X, Settings, FolderOpen, RotateCcw, Save } from 'lucide-react';
 import DirectoryBrowser from './DirectoryBrowser';
 import HostsSection from './HostsSection';
 import SessionNamingSettings from './SessionNamingSettings';
+import DriverSettings from './drivers/DriverSettings';
 import PipelineSettings from './pipelines/PipelineSettings';
 import AgentSettings from './pipelines/AgentSettings';
 import { useToast } from './ToastContext';
@@ -20,7 +21,7 @@ const APPEARANCE = [['system', 'System'], ['dark', 'Dark'], ['light', 'Light']];
 
 const DEFAULT_NOTIFICATION_COOLDOWN_SECONDS = 30;
 
-// The footer saves General and Session naming together; other sections save per item.
+// The footer saves General, its driver defaults and Session naming together; other sections save per item.
 const TABS = [
   { id: 'general', label: 'General', footer: true },
   { id: 'naming', label: 'Session naming', footer: true },
@@ -43,6 +44,8 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
   const [dirty, setDirty] = useState(false);
   const namingRef = useRef(null);
   const [namingState, setNamingState] = useState({ dirty: false, busy: true, valid: false });
+  const driverRef = useRef(null);
+  const [driverState, setDriverState] = useState({ dirty: false, busy: false, valid: false });
   const [activeTab, setActiveTab] = useState(evalTarget ? 'workflows' : 'general');
   useEffect(() => { if (evalTarget) setActiveTab('workflows'); }, [evalTarget]);
   const [themeMode, setThemeModeState] = useState(getThemeMode);
@@ -66,11 +69,12 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
   const [workflowsDirty, setWorkflowsDirty] = useState(false);
   const [agentsDirty, setAgentsDirty] = useState(false);
   const assistantDirty = assistantSettings !== null && savedAssistantSettings !== null && (assistantSettings.agentId !== savedAssistantSettings.agentId || assistantSettings.effort !== savedAssistantSettings.effort || assistantSettings.fullPermissions !== savedAssistantSettings.fullPermissions);
-  const anyDirty = dirty || assistantDirty || namingState.dirty;
+  const anyDirty = dirty || assistantDirty || namingState.dirty || driverState.dirty;
   const showFooter = TABS.find(tab => tab.id === activeTab).footer;
   // The footer Save covers a panel that may be on a hidden tab, so its blocking problem is named.
   const namingIncomplete = namingState.dirty && !namingState.busy && !namingState.valid;
-  const cannotSave = saving || namingState.busy || (namingState.dirty && !namingState.valid);
+  const driverIncomplete = driverState.dirty && !driverState.busy && !driverState.valid;
+  const cannotSave = saving || namingState.busy || (namingState.dirty && !namingState.valid) || (driverState.dirty && (driverState.busy || !driverState.valid));
   const { showToast } = useToast();
   const assistantAgent = assistantAgents.find(agent => agent.id === assistantSettings?.agentId);
   const assistantProvider = assistantAgent ? parseLaunchCommand(assistantAgent.launchCommand)?.provider : undefined;
@@ -138,7 +142,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
 
     setSaving(true);
     try {
-      if (!await namingRef.current.save()) { setSaving(false); return; }
+      if (!await namingRef.current.save() || !await driverRef.current.save()) { setSaving(false); return; }
       const requests = [
         defaultPath
           ? fetch('/api/config/defaultPath', {
@@ -233,7 +237,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
                 id={tabId(tab.id)}
                 aria-selected={activeTab === tab.id}
                 aria-controls={tabPanelId(tab.id)}
-                aria-invalid={tab.id === 'naming' && namingIncomplete}
+                aria-invalid={(tab.id === 'naming' && namingIncomplete) || (tab.id === 'general' && driverIncomplete)}
                 onClick={() => setActiveTab(tab.id)}
                 style={activeTab === tab.id ? activeTabStyle : tabStyle}
               >
@@ -300,6 +304,13 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
                 ? <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>{assistantProfile.label} runs in its {assistantProfile.fullMode.id} mode: it runs commands and edits files without asking. Commit, merge, pull request and close still wait for your approval on a proposal card.</p>
                 : <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>{assistantProfile.label} is held in its {assistantProfile.heldMode.id} mode, so it acts only through proposals you approve.</p>)}
               <p style={{ color: 'var(--text-muted)', fontSize: 12 }}>Applies the next time the assistant panel connects.</p>
+            </div>
+
+            <div style={sectionStyle}>
+              <div style={sectionLabelStyle}><span style={sectionDotStyle} />Terminal driver</div>
+              <div style={rowStyle}>
+                <DriverSettings ref={driverRef} onStateChange={setDriverState} active={activeTab === 'general'} />
+              </div>
             </div>
 
             {/* Section: Paths */}
@@ -404,6 +415,8 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
             <div style={footerLeftStyle}>
               {namingIncomplete ? (
                 <span style={{ ...unsavedStyle, color: 'var(--danger)' }}>Session naming has incomplete settings</span>
+              ) : driverIncomplete ? (
+                <span style={{ ...unsavedStyle, color: 'var(--danger)' }}>Terminal driver has incomplete settings</span>
               ) : anyDirty && (
                 <span style={unsavedStyle}>unsaved changes</span>
               )}
@@ -412,6 +425,7 @@ export default function SettingsPanel({ onClose, onSaved, evalTarget }) {
                 <Button
                   onClick={() => {
                     namingRef.current.revert();
+                    driverRef.current.revert();
                     setDefaultPath(savedPath);
                     setEditorCommand(savedEditorCommand);
                     setTerminalFinishCooldownSeconds(savedTerminalFinishCooldownSeconds);

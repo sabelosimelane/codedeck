@@ -41,6 +41,7 @@ vi.mock('../SessionNamingSettings', () => ({
 }));
 
 import SettingsPanel from '../SettingsPanel';
+import { driverBackend, problem } from '../../utils/__tests__/driverFixture.js';
 
 const TAB_NAMES = ['General', 'Session naming', 'Agents', 'Hosts', 'Workflows'];
 const PANEL_TEST_IDS = { 'Session naming': 'naming-panel', Agents: 'agents-panel', Hosts: 'hosts-panel', Workflows: 'workflows-panel' };
@@ -205,4 +206,78 @@ it('locks the path-only default folder preference to the local machine', async (
   await renderPanel();
   fireEvent.click(screen.getByTitle('Browse'));
   expect(screen.getByTestId('picker').dataset.host).toBe('local');
+});
+
+describe('driver defaults in General', () => {
+  let backend;
+  const cap = () => screen.getByRole('spinbutton', { name: 'Prompt limit' });
+  const button = name => screen.getByRole('button', { name });
+  async function renderDriver() {
+    backend = driverBackend();
+    const others = fetch;
+    vi.stubGlobal('fetch', vi.fn((url, options) => (/terminal-driver|pipelines\/agents/.test(url) ? backend.fetch(url, options) : others(url, options))));
+    const view = await renderPanel();
+    await waitFor(() => expect(cap().value).toBe('15'));
+    return view;
+  }
+
+  it('sits beside the Project Assistant and not in Session naming', async () => {
+    await renderDriver();
+    expect(cap().closest('[role="tabpanel"]').getAttribute('aria-labelledby')).toBe('settings-tab-general');
+    const labels = [...document.querySelectorAll('#settings-tabpanel-general *')].filter(node => ['Project Assistant', 'Terminal driver'].includes(node.textContent));
+    expect(labels.map(node => node.textContent)).toEqual(['Project Assistant', 'Terminal driver']);
+  });
+
+  it('shares Save, Revert and the question before closing', async () => {
+    const { onClose } = await renderDriver();
+    expect([button('Save').disabled, button('Revert').disabled]).toEqual([true, true]);
+    fireEvent.change(cap(), { target: { value: '20' } });
+    expect([button('Save').disabled, button('Revert').disabled]).toEqual([false, false]);
+    window.confirm.mockReturnValueOnce(false);
+    fireEvent.click(button('Close settings'));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(button('Revert'));
+    expect([cap().value, button('Save').disabled]).toEqual(['15', true]);
+    fireEvent.change(cap(), { target: { value: '21' } });
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'success', message: 'Settings saved' }));
+    expect([backend.settings.promptCap, button('Save').disabled]).toEqual([21, true]);
+  });
+
+  it('says why Save is unavailable, also from the other footer tab', async () => {
+    await renderDriver();
+    fireEvent.change(cap(), { target: { value: '51' } });
+    selectTab('Session naming');
+    expect(button('Save').disabled).toBe(true);
+    expect(screen.getByText('Terminal driver has incomplete settings')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'General' }).getAttribute('aria-invalid')).toBe('true');
+  });
+
+  it('keeps the edits and saves nothing else when its own save is refused', async () => {
+    await renderDriver();
+    fireEvent.change(cap(), { target: { value: '20' } });
+    backend.before = call => (call.method === 'PUT' ? problem(503, 'Driver records are busy. Try again', { path: call.url }) : undefined);
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'error', message: 'Driver records are busy. Try again' }));
+    await waitFor(() => expect(button('Save').disabled).toBe(false));
+    expect(cap().value).toBe('20');
+    expect(showToast).not.toHaveBeenCalledWith({ type: 'success', message: 'Settings saved' });
+  });
+
+  it('does not stand in the way of other settings when it could not be loaded', async () => {
+    await renderPanel();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Try again' })).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('code -r'), { target: { value: 'code -r' } });
+    fireEvent.click(button('Save'));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'success', message: 'Settings saved' }));
+    expect(fetch).not.toHaveBeenCalledWith('/api/terminal-driver-settings', expect.objectContaining({ method: 'PUT' }));
+  });
+
+  it('reads the agents again after the Agents tab was used', async () => {
+    await renderDriver();
+    selectTab('Agents');
+    backend.agents = [{ ...backend.agents[0], name: 'Renamed' }];
+    selectTab('General');
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Renamed — Codex · gpt-6-sol' })).toBeTruthy());
+  });
 });

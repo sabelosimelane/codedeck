@@ -76,3 +76,47 @@ it('exposes the same deletion cleanup to project removal', async () => {
   expect(state.sessions.has('demo-1')).toBe(false);
   expect(state.attachment.ws.close).toHaveBeenCalledOnce();
 });
+
+describe('a driven terminal', () => {
+  /** The driver's hooks and everything they must be ordered with, in one list of calls. */
+  function driven(killError = null) {
+    const state = setup(killError);
+    const calls = [];
+    const note = name => vi.fn(() => { calls.push(name); });
+    const driver = { closing: vi.fn(async () => { calls.push('closing'); await new Promise(resolve => { setImmediate(resolve); }); calls.push('settled'); }), closed: note('closed'), kept: note('kept') };
+    state.kill.mockImplementation(async () => { calls.push('kill'); if (killError) throw killError; });
+    state.waitingStore.clear.mockImplementation(() => { calls.push('waiting cleared'); });
+    state.statusCache.invalidateSession.mockImplementation(() => { calls.push('status dropped'); });
+    const remove = createTerminalSessionDeleter({ ...state, terminalRuntime: { killAsync: state.kill }, resolveHostRuntime: () => null, driver });
+    return { ...state, calls, driver, remove };
+  }
+
+  it('is fenced and its last write settled before the kill, and its driver closed with the waiting mark after it', async () => {
+    const state = driven();
+    await state.remove('demo-1');
+    expect(state.calls).toEqual(['closing', 'settled', 'kill', 'waiting cleared', 'closed', 'status dropped']);
+    for (const hook of ['closing', 'closed']) expect(state.driver[hook]).toHaveBeenCalledWith('demo-1');
+  });
+
+  it('keeps its driver when the kill fails, and says that it was kept', async () => {
+    const state = driven(new Error('permission denied'));
+    await expect(state.remove('demo-1')).rejects.toThrow('permission denied');
+    expect(state.calls).toEqual(['closing', 'settled', 'kill', 'kept', 'status dropped']);
+    expect(state.driver.kept).toHaveBeenCalledWith('demo-1');
+    expect(state.driver.closed).not.toHaveBeenCalled();
+  });
+
+  it('lifts the fence when the last write could not be waited for', async () => {
+    const state = driven();
+    state.driver.closing.mockRejectedValue(new Error('invented'));
+    await expect(state.remove('demo-1')).rejects.toThrow('invented');
+    expect(state.kill).not.toHaveBeenCalled();
+    expect(state.calls).toEqual(['kept', 'status dropped']);
+    expect(state.deletedSessionIds.has('demo-1')).toBe(false);
+  });
+
+  it.each(['closing', 'closed', 'kept'])('needs the hook %s', hook => {
+    const state = driven();
+    expect(() => createTerminalSessionDeleter({ ...state, driver: { ...state.driver, [hook]: undefined } })).toThrow(hook);
+  });
+});

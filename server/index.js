@@ -145,7 +145,8 @@ import { createSessionStateService } from './session-state-service.js';
 import { isLiveRunStepSession } from './pipelines/run-terminal-muting.js';
 import { createSessionAttentionRouter } from './routes/session-attention.js';
 import { fileURLToPath } from 'node:url';
-import { createPrivateAccess } from './mobile-access.js';
+import { isDriverPath } from './routes/terminal-drivers.js';
+import { createTerminalDriverService, mountPrivateAccess } from './terminal-driver/service.js';
 import { describeCompanionAccess, readLaunchSettings, resolveLaunchSettings } from './launch-settings.js';
 import { createMobileStore, MobileError } from './mobile-store.js';
 import { createMobileSessionStarter } from './mobile-session-start.js';
@@ -170,19 +171,21 @@ const app = express();
 const launchSettingsFile = path.join(os.homedir(), '.codedeck', 'launch.env');
 const launchSettings = resolveLaunchSettings(process.env, readLaunchSettings(launchSettingsFile), launchSettingsFile);
 console.log(`[companion] ${describeCompanionAccess(launchSettings)}`);
-const privateAccess = createPrivateAccess({
-  owner: launchSettings.CODEDECK_TAILSCALE_OWNER,
-  serveOrigin: launchSettings.CODEDECK_SERVE_ORIGIN,
-  localOrigins: ['http://localhost:43000', 'http://127.0.0.1:43000', `http://localhost:${process.env.PORT || 43001}`, `http://127.0.0.1:${process.env.PORT || 43001}`],
+const { http: driverHttp, privateAccess } = mountPrivateAccess(app, {
+  access: {
+    owner: launchSettings.CODEDECK_TAILSCALE_OWNER,
+    serveOrigin: launchSettings.CODEDECK_SERVE_ORIGIN,
+    localOrigins: ['http://localhost:43000', 'http://127.0.0.1:43000', `http://localhost:${process.env.PORT || 43001}`, `http://127.0.0.1:${process.env.PORT || 43001}`],
+  },
+  logger: console,
 });
-app.use(privateAccess.middleware);
 app.use(createFileActions({
   loadHosts,
   createRunner: createReachabilityAwareRunner,
   editorCommand: () => getConfig('editorCommand'),
 }));
 // Naming and terminal waiting own their parsers so malformed bodies also use their Problem Details handlers.
-app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) ? next() : express.json()(req, res, next));
+app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) ? next() : express.json()(req, res, next));
 
 // -------------------------------------------------------------------
 // Config helpers (SQLite-backed)
@@ -510,6 +513,7 @@ app.get('/api/sessions', (req, res) => {
     resolveHostRuntime,
     getReachability: hostReachability.getReachability,
     worktreeStore: terminalSessionWorktreeStore,
+    projectStatus: terminalDrivers.projectStatus,
   // Each row feeds the shared attention tracker and carries finished /
   // statusMuted / waiting, so no client keeps its own copy of those rules.
   }).map(row => sessionStateService.annotate(row)));
@@ -683,12 +687,23 @@ const terminalStatusCache = createTerminalStatusCache({
   onActivity: namingService.observe,
 });
 const pipelineRunEngineRef = { current: null };
+// Drives terminals the owner switched it on for. It starts further down, once the runs are reconciled.
+const terminalDrivers = createTerminalDriverService({
+  db, http: driverHttp, logger: console, runtime: terminalRuntime, client: namingCli, agentStore: pipelineAgentStore,
+  // Read when asked: the run store is created below.
+  runStore: { list: () => pipelineRunStore.list() },
+  hostOf: id => terminalSessionHostStore.get(id)?.host ?? resolveHostRuntime(id)?.host ?? LOCAL_HOST,
+  // A status read before the driver's last Enter must not count as the end of the work it started.
+  onReleased: id => terminalStatusCache.renewSession(sessions.get(id) ?? { alive: true }, id),
+});
+app.use(terminalDrivers.router);
 const terminalDeleteDeps = {
   sessions, deletedSessionIds, reservedSessionIds, terminalRuntime,
   resolveHostRuntime, namingService, waitingStore: terminalWaitingStore,
   worktreeStore: terminalSessionWorktreeStore,
   sessionHostStore: terminalSessionHostStore,
   sessionAttention, mobileStore, statusCache: terminalStatusCache,
+  driver: terminalDrivers.deletion,
   onSessionDeleted: (sessionId) => {
     pipelineRunEngineRef.current?.notifySessionClosed?.(sessionId);
   },
@@ -713,6 +728,7 @@ const mobileDiscovery = createMobileDiscovery({
   loadProjects, resolveHostRuntime, getReachability: hostReachability.getReachability, namingStore,
   getSessionIncarnation: id => (sessions.get(id)?.hostRuntime ?? resolveHostRuntime(id)?.hostRuntime ?? terminalRuntime).getSessionIncarnationAsync(id),
   attention: sessionAttention, describeState: sessionStateService.describe,
+  projectStatus: terminalDrivers.projectStatus,
   getSessionActivity: id => (sessions.get(id)?.hostRuntime ?? resolveHostRuntime(id)?.hostRuntime ?? terminalRuntime).getSessionActivityAsync(id),
   listPipelineRuns: () => {
     if (!pipelineRunStoreForMobile) throw new Error('mobile discovery: pipeline run store is not ready');
@@ -1301,6 +1317,8 @@ app.use(createMobileRouter({
     controlConflicts: [...sessions.values()].reduce((sum, entry) => sum + (entry.controlConflicts ?? 0), 0),
   }),
 }));
+// Before the first notification round and before any request: what the last process left is settled first.
+terminalDrivers.start();
 mobileNotifications.start();
 process.once('exit', () => mobileNotifications.stop());
 const sessionPruneTimer = setInterval(() => {
@@ -1347,6 +1365,8 @@ app.get('/', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 // itself changes this backend's files, and the watcher then stops it in the middle: let it finish first.
 const shutdown = createShutdown({
   pending: () => taskLanding.idle(),
+  // Drivers type and ask nothing from the signal on. The ones that wait go on after the next start.
+  stopWork: () => terminalDrivers.close(),
   timeoutMs: 60_000,
   exit: code => process.exit(code),
   log: message => console.log(message),

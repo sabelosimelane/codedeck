@@ -1,0 +1,203 @@
+// What stands in an agent's input, read from its screen: nothing, a draft, or nothing certain.
+// Only a certain "nothing" lets the driver type, and only the exact expected draft lets it press Enter.
+import * as aider from '../agent-profiles/aider.js';
+import * as kiro from '../agent-profiles/kiro.js';
+
+const RULE = /^[─━]{10,}$/u;
+const COLLAPSED_PASTE = /\[Pasted (?:text #\d+|Content \d+ chars)/iu;
+
+const lastRow = (rows, pattern) => rows.findLastIndex(row => pattern.test(row));
+/** The first row from `start` on that `ends` accepts, or -1. */
+const rowAfter = (rows, start, ends) => rows.findIndex((row, index) => index > start && ends(row));
+
+/** An input box between two rules. */
+function ruledBox(marker, opening) {
+  return rows => {
+    const start = lastRow(rows, marker);
+    if (start < 1 || !opening.test(rows[start - 1])) return null;
+    const end = rowAfter(rows, start, row => RULE.test(row));
+    return end < 0 ? null : { start, end };
+  };
+}
+
+/** An input that only a blank row ends. A draft can hold a blank row, so an empty first row proves nothing here. */
+function openBox(marker) {
+  return rows => {
+    const start = lastRow(rows, marker);
+    const end = start < 0 ? -1 : rowAfter(rows, start, row => row === '');
+    return end < 0 ? null : { start, end, needsPlaceholder: true };
+  };
+}
+
+const codexRuled = ruledBox(/^›(?: |$)/u, RULE);
+const codexOpen = openBox(/^›(?: |$)/u);
+
+/** Kiro's input follows its status row, with nothing but its hint line below. */
+function kiroBox(rows) {
+  const isHint = row => /^\s+\/sessions to resume · | · \/quit to exit$/u.test(row);
+  const start = lastRow(rows, /^[›>❯](?: |$)/u);
+  const end = start < 0 || !kiro.promptVisible(rows) ? -1 : rowAfter(rows, start, isHint);
+  return end < 0 || rows.slice(end).some(row => row !== '' && !isHint(row)) ? null : { start, end, needsPlaceholder: true };
+}
+
+/** Aider's input is the end of its screen. An empty one needs Aider's own divider above it. */
+function aiderBox(rows) {
+  const start = lastRow(rows, /^>(?: |$)/u);
+  if (start < 0) return null;
+  const end = rows.findLastIndex(row => row !== '') + 1;
+  return end === start + 1 && rows[start] === '>' && !aider.promptVisible(rows) ? null : { start, end };
+}
+
+/** OpenCode mini draws a bar before every row of its input and its key hints below. */
+function opencodeBox(rows) {
+  const last = lastRow(rows, /^┃(?: |$)/u);
+  if (last < 0 || rowAfter(rows, last, row => /· ctrl\+p menu$/u.test(row)) < 0) return null;
+  let start = last;
+  while (start > 0 && /^┃(?: |$)/u.test(rows[start - 1])) start -= 1;
+  return { start, end: last + 1 };
+}
+
+// `box` finds the rows of the input, `first` is what precedes its text on the first row and `next`
+// on the others, and `placeholder` is what the CLI writes in an empty input.
+const READERS = {
+  claude: { box: ruledBox(/^❯(?:[ \u00a0]|$)/u, /^─{10,}(?: @\S+ ─+)?$/u), first: 2, next: '  ', placeholder: /^Try ".*"$/u },
+  codex: { box: rows => codexRuled(rows) ?? codexOpen(rows), first: 2, next: '  ', placeholder: /^Ask Codex to do anything$/u },
+  muse: { box: ruledBox(/^❯(?: |$)/u, /^── Voice input \(alt\(option\)\+v to start\) ─+$/u), first: 2, next: '  ' },
+  agy: { box: ruledBox(/^>(?: |$)/u, RULE), first: 2, next: '  ', placeholder: /^[A-Z][\w-]* mode: .*\(shift\+tab to cycle\)$/u },
+  kiro: { box: kiroBox, first: 2, next: '  ', placeholder: /^ask a question,? or describe a task\b/iu },
+  cursor: { box: openBox(/^ {2}→(?: |$)/u), first: 4, next: '    ', placeholder: /^(?:Add a follow-up|Plan, search, build anything)$/u },
+  // Its screen reads as working while a draft stands in the input.
+  aider: { box: aiderBox, first: 2, next: '', draftReadsWorking: true },
+  opencode: { box: opencodeBox, first: 2, next: '┃ ', placeholder: /^Ask anything, \/ for commands, @ for context…$/u },
+};
+
+/** Whether this terminal agent's input can be read, as its fixtures prove. */
+export const hasInputReader = agentCli => Object.hasOwn(READERS, agentCli);
+
+/** Whether a draft in the input makes this agent's screen read as working. */
+export const draftReadsWorking = agentCli => hasInputReader(agentCli) && READERS[agentCli].draftReadsWorking === true;
+
+// Escape sequences as `tmux capture-pane -e` writes them: SGR, OSC 8 links and the charset shifts.
+const ESCAPES = /\x1b\[([\d;:]*)m|\x1b\][^\x07\x1b]*(?:\x1b\\|\x07)|[\x0e\x0f]/g;
+
+function faintAfter(codes, faint) {
+  const parts = codes.split(';');
+  let current = faint;
+  for (let index = 0; index < parts.length; index += 1) {
+    const code = parts[index];
+    if (code === '' || code === '0' || code === '22') current = false;
+    else if (code === '2') current = true;
+    // A colour takes its own numbers with it: the 2 of `38;2;r;g;b` is not faint.
+    else if (['38', '48', '58'].includes(code)) index += parts[index + 1] === '5' ? 2 : parts[index + 1] === '2' ? 4 : 0;
+  }
+  return current;
+}
+
+/** Which characters of each row are drawn faint. A style lasts until it is changed, across rows too. */
+function faintRows(styled) {
+  let faint = false;
+  return styled.split('\n').map(row => {
+    let text = '';
+    const marks = [];
+    const add = part => { text += part; for (let index = 0; index < part.length; index += 1) marks.push(faint); };
+    let from = 0;
+    for (const match of row.matchAll(ESCAPES)) {
+      add(row.slice(from, match.index));
+      from = match.index + match[0].length;
+      if (match[1] !== undefined) faint = faintAfter(match[1], faint);
+    }
+    add(row.slice(from));
+    return { text: text.trimEnd(), marks };
+  });
+}
+
+/** True when every row's text is faint, except the cell the cursor covers, which is drawn inverse. */
+function isGhostText(rows, styled, { start, end }, reader) {
+  const drawn = faintRows(styled);
+  let seen = 0;
+  for (let row = start; row < end; row += 1) {
+    if (drawn[row]?.text !== rows[row]) return false;
+    const from = row === start ? reader.first : reader.next.length;
+    for (let at = from; at < rows[row].length; at += 1) {
+      if (/\s/u.test(rows[row][at]) || (row === start && at === from)) continue;
+      if (!drawn[row].marks[at]) return false;
+      seen += 1;
+    }
+  }
+  return seen > 0;
+}
+
+const ZERO_WIDTH = /[\p{Mn}\p{Me}\p{Cf}]/u;
+const HALF_WIDTH = /[\uff61-\uffdc\u{1f1e6}-\u{1f1ff}]/u;
+const DOUBLE_WIDTH = /[\p{Emoji_Presentation}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\u3000-\u303e\uff01-\uff60\uffe0-\uffe6]/u;
+
+/** How many cells a terminal draws this text in. A wrong count only means that a draft is not proved. */
+function cellsOf(text) {
+  let cells = 0;
+  let previous = '';
+  for (const char of text) {
+    // What a joiner attaches, and a skin tone, are drawn in the cells of the emoji before them.
+    const attached = previous === '\u200d' || (/\p{Emoji_Modifier}/u.test(char) && previous !== '');
+    if (!attached && !ZERO_WIDTH.test(char)) cells += !HALF_WIDTH.test(char) && DOUBLE_WIDTH.test(char) ? 2 : 1;
+    previous = char;
+  }
+  return cells;
+}
+
+const UNREADABLE = Object.freeze({ input: Object.freeze({ kind: 'unreadable' }), around: null });
+
+/**
+ * `{ input, around }` of a visible screen. `input` is `{ kind: 'empty' }`, `{ kind: 'draft', text, cursorAtEnd }`
+ * with one line per row, or `{ kind: 'unreadable' }`. `around` has every row above it and the rows
+ * below it that are not blank, and `free` counts the blank rows that end the screen. Captured rows have lost the spaces at their end, so `cursorAtEnd` says
+ * whether the cursor stands right behind the last character that can be seen: past it, more was typed.
+ * An input is empty only with the cursor at its start: words like the placeholder can also be typed.
+ */
+export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorColumn }) {
+  if (!hasInputReader(agentCli)) return UNREADABLE;
+  const reader = READERS[agentCli];
+  const rows = screen.map(row => row.replace(/\r/g, '').trimEnd());
+  const box = reader.box(rows);
+  if (box === null) return UNREADABLE;
+  const { start, end, needsPlaceholder = false } = box;
+  const text = [];
+  for (let row = start; row < end; row += 1) {
+    if (row > start && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
+    // Only plain spaces are lost at the end of a captured row. The last row's end is for the cursor to prove.
+    const drawn = row === end - 1 ? rows[row] : screen[row].replace(/\r/g, '').replace(/ +$/, '');
+    text.push(drawn.slice(row === start ? reader.first : reader.next.length));
+  }
+  const shown = rows => rows.filter(row => row.trim() !== '');
+  const around = { above: rows.slice(0, start), below: shown(rows.slice(end)), free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
+  const atStart = cursorRow === start && cursorColumn === reader.first;
+  if (text.every(row => row.trim() === '')) {
+    return atStart && text.length === 1 && !needsPlaceholder ? { input: { kind: 'empty' }, around } : UNREADABLE;
+  }
+  if (atStart && ((text.length === 1 && reader.placeholder?.test(text[0])) || isGhostText(rows, styled, box, reader))) return { input: { kind: 'empty' }, around };
+  const draft = text.join('\n');
+  if (COLLAPSED_PASTE.test(draft)) return UNREADABLE;
+  const endColumn = (text.length === 1 ? reader.first : reader.next.length) + cellsOf(text.at(-1));
+  return { input: { kind: 'draft', text: draft, cursorAtEnd: cursorRow === end - 1 && cursorColumn === endColumn }, around };
+}
+
+const leadingSpaces = text => text.length - text.replace(/^ +/, '').length;
+
+/**
+ * Whether the rows of a draft are exactly this line, wrapped: a break may stand for plain spaces of
+ * the line and nothing else, and what is drawn must be the line's own characters, any other kind of
+ * space included. Spaces typed after the line do not show here: see `cursorAtEnd`.
+ */
+export function draftShows(draft, line) {
+  let rest = line;
+  for (const [index, row] of draft.split('\n').entries()) {
+    if (index > 0) {
+      // The next row may begin with spaces of the line, never with more than it has there.
+      const hidden = leadingSpaces(rest) - leadingSpaces(row);
+      if (hidden < 0) return false;
+      rest = rest.slice(hidden);
+    }
+    if (row.trim() === '' || !rest.startsWith(row)) return false;
+    rest = rest.slice(row.length);
+  }
+  return rest === '';
+}

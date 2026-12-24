@@ -11,7 +11,8 @@ const DIALOG_HINT = /^Use Up\/Down\b/;
 const LIVE_STATUS = new RegExp(String.raw`^\S .*\(${ELAPSED} · esc to interrupt\)`, 'u');
 
 export function matches({ foregroundCommand, lines }) {
-  if (foregroundCommand === 'muse' || /^muse-bin-\d+(?:\.\d+)*(?:-R\d+(?:\.\d+)*)?$/.test(foregroundCommand)) return true;
+  // `muse-bin-1.4.25-R9361.1`; tmux on macOS cuts the name at 15 characters, e.g. `muse-bin-1.5.5-`.
+  if (foregroundCommand === 'muse' || /^muse-bin-\d+(?:\.\d+)*(?:-(?:R(?:\d+(?:\.\d+)*)?)?)?$/.test(foregroundCommand)) return true;
   const text = screenLines(lines);
   return text.some(line => /^Muse Code\b|^── Voice input/.test(line))
     || (text.some(line => DIALOG_OPTION.test(line)) && text.some(line => DIALOG_HINT.test(line)));

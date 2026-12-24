@@ -1,0 +1,20 @@
+/* Terminal driver: the pane button, the tab icon and the two dialogs. Colours come from the theme only. */
+.driver-button[data-driving="true"] { display: inline-flex; align-items: center; gap: 4px; width: auto; padding-inline: 6px; color: var(--accent); font-family: var(--font-mono); font-size: 11px; }
+.driver-tab-icon { display: inline-flex; flex-shrink: 0; color: var(--accent); }
+.driver-stale { padding: 4px 12px; color: var(--warning); font-size: 11px; }
+
+.driver-dialog, .driver-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.driver-dialog p, .driver-dialog dl, .driver-dialog dd, .driver-dialog ol { margin: 0; }
+.driver-limit { color: var(--text-secondary); font-size: 12px; }
+.driver-check { display: flex; align-items: center; gap: 10px; }
+.driver-state { color: var(--text-primary); font-size: 14px; font-weight: 600; }
+.driver-state[data-state="driving"] { color: var(--accent); }
+.driver-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.driver-message { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-elevated); font-size: 13px; line-height: 1.5; }
+.driver-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13px; }
+.driver-facts dt { color: var(--text-muted); }
+.driver-turns { display: flex; flex-direction: column; gap: 8px; padding: 0; list-style: none; }
+.driver-turns li { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; gap: 8px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--border); border-radius: 6px; font-size: 13px; }
+.driver-turn-number { color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; }
+.driver-reason { margin-top: 4px !important; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.driver-turn-status { color: var(--warning); font-size: 12px; white-space: nowrap; }

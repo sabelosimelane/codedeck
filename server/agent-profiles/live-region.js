@@ -23,7 +23,8 @@ export function dialogTail(lines) {
 
 /**
  * Locate the last line accepted by `isPrompt` and return the status lines just
- * above it (rules and blank lines skipped) plus everything below it.
+ * above it (rules and blank lines skipped) plus everything below it. `drawn` holds the lines of
+ * `above` with their indentation.
  */
 export function promptRegion(lines, isPrompt, maxAbove = STATUS_LINES_ABOVE_PROMPT) {
   const text = screenLines(lines);
@@ -34,13 +35,17 @@ export function promptRegion(lines, isPrompt, maxAbove = STATUS_LINES_ABOVE_PROM
       break;
     }
   }
-  if (index < 0) return { above: [], below: [], prompt: '' };
+  if (index < 0) return { above: [], drawn: [], below: [], prompt: '' };
 
   const above = [];
+  const drawn = [];
   for (let i = index - 1; i >= 0 && above.length < maxAbove; i -= 1) {
-    if (text[i] && !BOX_DRAWING_ONLY.test(text[i])) above.unshift(text[i]);
+    if (text[i] && !BOX_DRAWING_ONLY.test(text[i])) {
+      above.unshift(text[i]);
+      drawn.unshift(lines[i]);
+    }
   }
-  return { above, below: text.slice(index + 1).filter(Boolean), prompt: text[index] };
+  return { above, drawn, below: text.slice(index + 1).filter(Boolean), prompt: text[index] };
 }
 
 export function count(text, pattern) {

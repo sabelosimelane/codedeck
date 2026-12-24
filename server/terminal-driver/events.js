@@ -1,0 +1,17 @@
+// The driver's own log lines, written after what they report was committed. They carry identifiers
+// and fixed words only, never an objective, a prompt, a message or terminal text.
+export function createDriverEvents(logger) {
+  for (const level of ['info', 'warn', 'error']) {
+    if (typeof logger?.[level] !== 'function') throw new Error(`terminal driver events: logger.${level} must be a function`);
+  }
+  return {
+    started: (driver, traceId) => logger.info('driver.started', { driverId: driver.id, sessionId: driver.sessionId, time: driver.createdAt, traceId }),
+    stopped: (driver, traceId) => logger.info('driver.stopped', { driverId: driver.id, sessionId: driver.sessionId, stopReason: driver.stopReason, time: driver.stoppedAt, traceId }),
+    /** A turn that was written or settled just now. `status` is what the row says after the commit. */
+    turn: (driver, { seq, action, status }, traceId) => logger.info('driver.turn', { driverId: driver.id, sessionId: driver.sessionId, seq, action, status, time: new Date().toISOString(), traceId }),
+    discarded: driver => logger.warn('driver.discarded', { driverId: driver.id, sessionId: driver.sessionId, count: driver.discardCount, time: new Date().toISOString() }),
+    /** Something the engine needs did not answer. Only the kind of error: its message can quote terminal text. */
+    fault: (driver, operation, error) => logger.error('driver.fault', { driverId: driver.id, sessionId: driver.sessionId, operation, fault: error.name, time: new Date().toISOString() }),
+    storageFault: ({ driverId, field }, traceId) => logger.error('driver.storage_fault', { driverId, field, time: new Date().toISOString(), traceId }),
+  };
+}

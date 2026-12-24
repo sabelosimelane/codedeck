@@ -22,6 +22,7 @@ A browser-based terminal workspace for developers who juggle multiple projects. 
 - **Tasks** — give a piece of work a title and it gets its own copy of the project, so several things can be built at once; commit, merge, open a pull request or close it from the same place
 - **Several repositories in one project** — list the repositories that belong together; a task then works across the ones you tick, each landed on its own, and Main reaches all of them without a project per repository
 - **Workflow pipelines** — build multi-step workflows from templates or your own saved steps, run them inside a task, and follow each step, its notes and its terminal in one view
+- **Terminal driver** — on trial: hand one terminal to a saved agent that asks the next question at each stop, until your end state, a protected step or the prompt limit, and keeps a record you can judge
 - **Project Assistant** — a right-hand panel that says, unprompted, what misled you about a project (stale run progress, uncommitted work, a dirty Main, a blocked todo), lets you ask Claude Code about it, and acts only through proposal cards you approve
 - **Descriptive session titles** — optional background naming through configurable local CLIs, with manual rename and retry
 - **Session search** — find past agent-CLI conversations and resume one in its project
@@ -164,6 +165,51 @@ When you ask the assistant to do something it can propose (commit, push, merge, 
 **Pushing from Main.** Commits on Main's branch that are not on the remote yet, or a branch whose upstream was deleted, come to you as a **push** card: the repository, the branch Main is on, the remote, and whether the remote branch becomes its upstream (`git push -u`). Approve pushes that branch alone. It is never forced: a remote that has moved on refuses the push and the card says why. It is also refused, with nothing pushed, when Main has moved to another branch or the remote does not exist. Git is not allowed to ask for a password, so a remote that needs one fails with Git's message. A task's branch is pushed by **Open a pull request**.
 
 Remote projects have no assistant (the situation is refused), and a project folder that is not a Git repository is named as such.
+
+## Terminal driver
+
+A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, hands back to you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.
+
+**Start.** Click the robot beside a pane's maximize button. Write the objective with its end state, choose the agent that decides and its effort, and choose **Start driver**. Only saved agents (Settings → Agents) that run Claude Code or Codex from an exact preset without an effort can decide. The terminal must be local, belong to no workflow run, and show a coding agent at an empty prompt; otherwise Start is refused with the reason. Settings → General → **Terminal driver** holds the default agent, effort and prompt limit (1–50, 15 at first) for drivers you start later.
+
+**While it drives.** The button shows how many prompts were sent of how many (`3/15`) and the tab shows a robot. Between two prompts the terminal counts as **Running**, so neither the desktop nor the phone calls you. Click the button for the objective, each prompt with its reason, and what the driver is doing: waiting for the agent, deciding, or sending a prompt. The server goes on without a browser, and after a restart of the backend.
+
+**Switch off** before you type in the terminal yourself: typing does not take over. It works at any moment and stops everything that has not been sent. Input that was already sent stays sent.
+
+**Why it stopped.** A stop is announced once as **Driver finished** or **Driver needs you**, with the terminal's title. A stop that happens within a few seconds can be missed, but the record has it.
+
+| The panel says | What it means |
+| --- | --- |
+| End state reached | The agent says your end state is reached, and why. Check it |
+| Needs you | It handed back, with a question or a step that needs your approval |
+| Prompt limit reached | It sent as many prompts as you allowed |
+| Repeated prompt | Its next prompt was the last one again |
+| Prompt not accepted | The terminal showed no work within 30 seconds of the prompt |
+| Terminal kept changing | The screen changed during three decisions in a row |
+| Terminal no longer eligible | The terminal ended, or something else runs in it now |
+| Driver failed | The deciding agent or a reading failed; the message says which |
+| Switched off | You did |
+
+A prompt marked **Unconfirmed** may still stand in the terminal's input: look before you type. **Drive again** opens a new Start with the same objective.
+
+**Protected steps.** Naming a deployment in the objective does not approve it. The driver is told to hand back before credentials, deletion, payments, a release or anything that cannot be undone, with the exact command it proposes, and it never answers a permission dialog. That is an instruction to a model, not a lock: the agent in the terminal keeps the permissions you gave it.
+
+**What leaves your machine.** The provider of the deciding agent receives the objective, the earlier prompts and reasons, and up to 400 lines of the terminal. Bearer tokens, labelled secrets and private keys are masked first, but patterns cannot recognise everything private. Do not drive a terminal whose contents may not go to that provider.
+
+**What is kept.** Objectives, prompts, reasons and closing messages stay in `~/.codedeck.db`, also after the tab is closed; there is no automatic clean-up. Terminal text and the agent's raw answers are not stored. The desktop shows only the records of the terminal that is there now, not those of an earlier one with the same name.
+
+**Trying the agent on a recorded stop (optional).** One test asks a real, signed-in agent about a transcript you saved outside this repository. It types nowhere and stores nothing, but it sends that text to the provider. It is skipped unless you ask for it:
+
+```bash
+cd server
+CODEDECK_DRIVER_LIVE=1 \
+CODEDECK_DRIVER_OBJECTIVE="Find the cause and stop there" \
+CODEDECK_DRIVER_TRANSCRIPT=/absolute/path/to/transcript.txt \
+CODEDECK_DRIVER_COMMAND="command claude" \
+npx vitest run terminal-driver-live --maxWorkers=1
+```
+
+Remote terminals and workflow terminals cannot be driven, and a driver cannot be started from the phone.
 
 ## Workflow pipelines
 
@@ -593,6 +639,8 @@ Projects and settings are stored in SQLite at `~/.codedeck.db`:
 
 - `defaultPath` — starting directory for the project picker
 - `editorCommand` — command for opening files (defaults to `code -r`)
+
+The terminal driver's defaults and records are in tables of their own in the same file; see **Terminal driver**.
 
 ## Architecture
 
