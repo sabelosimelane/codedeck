@@ -261,7 +261,8 @@ async function build() {
     for (let attempt = 1; ; attempt += 1) {
       const refused = refusal('finish', '--summary', `built ${next.id}`);
       if (!refused) break;
-      if (!refused.includes('crew update') || attempt > 4) throw new Error(refused);
+      // Each independent merge can advance the integration branch once before we finish.
+      if (!refused.includes('crew update') || attempt > pieces.length) throw new Error(refused);
       const { conflicts } = crew('update');
       if (conflicts.length === 0) continue;
       note({ you: now.you, conflicts });

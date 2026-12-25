@@ -26,7 +26,7 @@ import { ALL_FAILED, asksFor, FINAL_CHECK, grants, LIMIT_REACHED } from './servi
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
-import { claimableOf, newMemberWanted, slotsOf, turnsToGive } from './staffing.js';
+import { claimableOf, newMemberWanted, parallelWork, slotsOf, turnsToGive } from './staffing.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
 
@@ -742,8 +742,10 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
 
         const restingProviders = new Set([...resting.values()].map(rest => rest.provider));
+        // Size the crew and reserve work from the same conflict-free selection.
+        const readyWork = autoChecks ? parallelWork(current.pieces, shared, profile.limits.active) : undefined;
         const slot = newMemberWanted({
-          paired: autoChecks,
+          paired: autoChecks, ready: readyWork,
           staffing: profile.staffing, started: board.startedIn(runId), members: current.members, pieces: current.pieces, sharedPaths: shared, limits: profile.limits, slots, remaining: true,
           resting: new Set(resting.keys()), restingProviders,
         });
@@ -767,6 +769,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
         const holding = id => current.pieces.some(piece => piece.claimed_by === id);
         let chosen = turnsToGive({
+          ready: readyWork,
           members: current.members, pieces: current.pieces, sharedPaths: shared, unread: autoChecks ? new Set() : board.unread(runId),
           asking: new Set(current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
           running: new Set(running.keys()), resting: new Set(resting.keys()),
@@ -777,7 +780,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         // turn may still be returning when a teammate becomes available.
         if (autoChecks) {
           for (const memberId of chosen.filter(id => !holding(id))) {
-            const piece = claimableOf(state().pieces, shared)[0];
+            const piece = readyWork.shift();
             if (piece?.kind !== 'work') continue;
             board.claim({ runId, memberId }, { id: piece.id });
             print(`${memberId}: developing ${piece.id}`);

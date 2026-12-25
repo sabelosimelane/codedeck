@@ -38,7 +38,9 @@ It is \`crew\`, on your PATH; its full path is ${crewPath}.
 - \`crew note add --kind fact|failure|decision|interface --body "<text>" --paths <a,b/>\` for what the others should know; \`crew note search [words]\`
 - \`crew say <member or all> "<text>"\`, and \`crew inbox\`: run it before claiming and before finishing.
 - \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\` only for what you cannot decide; then end your turn.
-${selfStaffed ? crewSize(selfStaffed) : ''}
+${paired && selfStaffed
+    ? `Split all independently buildable work into separate pieces. The scheduler assigns developers to every independent ready piece, up to ${selfStaffed.active} at once and ${selfStaffed.total} starts per round. End your turn after finishing your assignment.`
+    : selfStaffed ? crewSize(selfStaffed) : ''}
 ## Splitting
 Whoever claims the \`split\` piece reads the brief and the phase and adds every piece at once with \`crew plan add --file <json>\`:
 ${paired ? pairedSplit : manualSplit}

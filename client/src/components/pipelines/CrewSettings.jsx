@@ -75,7 +75,7 @@ function sizeInWords(form) {
   const { most, listed } = capacity(form);
   if (!(most >= 1)) return null;
   if (most < 2) return PAIR_REQUIRED;
-  const detail = form.staffing === 'self' ? ' Agents can recruit and retire teammates.'
+  const detail = form.staffing === 'self' ? ' Agents split the work. The scheduler assigns developers to each independent task as it becomes ready.'
     : listed > most ? ` The line-up lists ${listed} agents.` : '';
   return `Develop assigns at least two developers to parallel tasks in separate terminals, with at most ${most} agents at once. Reviews run in Verify.${detail}`;
 }
@@ -274,7 +274,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
           <div className="pipeline-node-row">{LIMITS.map(limitField)}</div>
           {sizeInWords(form) && <Note role="status">{sizeInWords(form)} One more writes the report at the end of a round.</Note>}
 
-          <h4 style={{ marginTop: 14 }}>{form.staffing === 'self' ? 'Agents they can add' : 'Line-up'}</h4>
+          <h4 style={{ marginTop: 14 }}>{form.staffing === 'self' ? 'Developer models for automatic assignment' : 'Line-up'}</h4>
           <ul className="pipeline-nodes">
             {form.members.map((member, index) => {
               const n = index + 1;

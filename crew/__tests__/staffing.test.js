@@ -1,6 +1,6 @@
 /** `fixed` staffing (Spec §9.4) and what follows a turn (§9.5), as pure decisions. */
 import { describe, expect, it } from 'vitest';
-import { claimableOf, configFor, newMemberWanted, slotsOf, turnsToGive } from '../src/staffing.js';
+import { parallelWork, claimableOf, configFor, newMemberWanted, slotsOf, turnsToGive } from '../src/staffing.js';
 
 const member = (id, status = 'idle') => ({ id, status });
 const piece = (id, more = {}) => ({ id, status: 'open', depends_on: [], paths: [`src/${id}/`], claimed_by: null, ...more });
@@ -175,5 +175,47 @@ describe('a member in a new round', () => {
     const self = { ...profile, staffing: 'self' };
     expect(configFor({ id: 'm1', config: { name: 'second' } }, self)).toBe(second);
     expect(configFor({ id: 'm2', config: { name: 'gone' } }, self)).toBe(builder);
+  });
+});
+
+describe('automatic Develop with agents planning the split', () => {
+  const pool = [slots[0], slots[2]];
+  const limits = { active: 6, total: 6 };
+  const team = n => Array.from({ length: n }, (_, index) => member('m' + (index + 1)));
+  const ready = n => Array.from({ length: n }, (_, index) => piece('P' + (index + 1)));
+  const auto = (n, pieces, more = {}) => wanted({
+    paired: true, staffing: 'self', slots: pool, started: n, members: team(n), limits, pieces, ...more,
+  });
+
+  it('fills the third ready assignment while two developers hold their own files', () => {
+    const pieces = [
+      piece('P12', { status: 'claimed', claimed_by: 'm2' }),
+      piece('P13', { status: 'claimed', claimed_by: 'm1' }),
+      piece('P14'), piece('P15', { depends_on: ['P12', 'P13', 'P14'] }),
+    ];
+    expect(auto(2, pieces)).toBe(pool[0]);
+    expect(auto(3, pieces)).toBeNull();
+    expect(auto(2, pieces.slice(0, 2).concat(pieces[3]))).toBeNull();
+    expect(auto(2, pieces, { restingProviders: new Set(['claude']) })).toBe(pool[1]);
+    expect(auto(2, pieces, { restingProviders: new Set(['claude', 'codex']) })).toBeNull();
+  });
+
+  it('rotates the configured models, reuses free members, and respects both limits', () => {
+    for (let n = 0; n < 6; n++) expect(auto(n, ready(7))).toBe(pool[n % 2]);
+    expect(auto(6, ready(7))).toBeNull();
+    expect(auto(3, ready(7), { started: 6 })).toBeNull();
+    expect(auto(3, ready(7), { limits: { active: 3, total: 6 } })).toBeNull();
+    expect(auto(2, ready(2))).toBeNull();
+    expect(auto(2, ready(3), { members: [...team(2), member('m3', 'preparing')] })).toBeNull();
+    expect(auto(2, ready(3), { members: [...team(2), member('reporter')] })).toBe(pool[0]);
+  });
+
+  it('selects the largest ready group even when a broad first assignment would serialize it', () => {
+    const pieces = [piece('wide', { paths: ['src/'] }), ...ready(3), piece('blocked', { depends_on: ['P1'] })];
+    expect(auto(2, pieces)).toBe(pool[0]);
+    expect(parallelWork(pieces, [], 6).map(one => one.id)).toEqual(['P1', 'P2', 'P3']);
+    expect(parallelWork(ready(7), [], 6)).toEqual(ready(6));
+    const merging = piece('held', { paths: ['src/P2/x'], status: 'merging', claimed_by: 'm1' });
+    expect(parallelWork([...pieces, merging], [], 6).map(one => one.id)).toEqual(['P1', 'P3']);
   });
 });

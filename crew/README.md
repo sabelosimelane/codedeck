@@ -47,8 +47,11 @@ Later changes go through **Settings → Agents → Crew**. Editing the old file 
 ```
 
 - `staffing`: `fixed` adds a member when more pieces can be built side by side than members are free.
-  `self` starts one member of the first entry, and members `recruit`, `wake` and `retire` each other
-  up to the limits; `count` is ignored.
+  In automatic Develop, `self` lets agents plan the split. The scheduler assigns a developer
+  to each independent ready piece up to the configured limits, reusing free members before
+  adding more in model order. The model list repeats and `count` is ignored. Tasks wait for
+  their dependencies to merge and conflicting files to become available.
+  In manual `self` runs, one member starts and members can `recruit`, `wake` and `retire` each other.
 - `reporter`: the entry that checks the result and writes the note.
 - `limits.active` members work at once; `limits.total` are ever started in a round; `minutes` and
   `tokens` bound a round, and you are asked before it goes further; `turnMinutes` bounds one turn;

@@ -64,6 +64,23 @@ describe('automatic development pairs', () => {
     expect(at.read('src/T4/P4.txt')).toBe('P4\n');
   }, 60_000);
 
+  it('uses six concurrent developers for seven independent tasks and reuses a developer for the seventh', async () => {
+    single({
+      staffing: 'self', limits: { active: 6, total: 6 },
+      plan: '## Phase 1: Parallel development\n' + Array.from({ length: 7 }, (_, i) => `- [ ] Build module ${i + 1}\n`).join(''),
+    });
+    await build();
+    const turns = at.rows('turns').filter(turn => turn.member_id !== 'reporter');
+    const peak = Math.max(...turns.map(turn => turns.filter(other =>
+      other.started_at <= turn.started_at && other.ended_at > turn.started_at).length));
+    expect(peak).toBe(6);
+    expect(turns.map(turn => turn.outcome)).toEqual(Array(turns.length).fill('ok'));
+    const events = at.rows('events');
+    expect(events.filter(event => event.kind === 'joined')).toHaveLength(6);
+    expect(events.filter(event => event.kind === 'merged')).toHaveLength(7);
+    expect(events.filter(event => event.kind === 'claim' && event.subject !== 'P0')).toHaveLength(7);
+  }, 60_000);
+
   it('splits the remaining development when resuming a single held piece with uncommitted work', async () => {
     single({ mode: 'hang' });
     const original = await at.crew();

@@ -6,7 +6,7 @@ const HELD = ['claimed', 'merging'];
 const REPORTER = 'reporter';
 
 /** The members of a profile in the order they are started, each as often as its count. */
-// Under `self` there is one, of the first configuration: members decide the rest (§13).
+// Manual `self` runs start one member and allow recruitment (§13).
 export const slotsOf = profile => (profile.staffing === 'self' ? [profile.members[0]] : profile.members.flatMap(member => Array(member.count).fill(member)));
 
 /** What a member of an earlier round is now: under `fixed` the entry of its place, so that every count holds; under `self` the one of its name. */
@@ -25,6 +25,33 @@ export function claimableOf(pieces, sharedPaths) {
     && !held.some(other => overlap(piece.paths, other.paths, sharedPaths)));
 }
 
+/** Choose the largest compatible set up to capacity, preferring earlier tasks on ties.
+ * A greedy prefix can lock a directory that several independent tasks need. The board
+ * limits a plan to 30 pieces and the profile bounds search depth to 8 developers. */
+export function parallelWork(pieces, sharedPaths, capacity) {
+  const ready = claimableOf(pieces, sharedPaths);
+  const conflicts = new Map();
+  const selected = [];
+  let best = [];
+  function visit(candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+      if (best.length === capacity || selected.length + candidates.length - i <= best.length) return;
+      const piece = candidates[i];
+      selected.push(piece);
+      if (selected.length > best.length) best = [...selected];
+      if (best.length < capacity) {
+        if (!conflicts.has(piece)) {
+          conflicts.set(piece, new Set(ready.filter(other => overlap(piece.paths, other.paths, sharedPaths))));
+        }
+        visit(candidates.slice(i + 1).filter(other => !conflicts.get(piece).has(other)));
+      }
+      selected.pop();
+    }
+  }
+  visit(ready);
+  return best;
+}
+
 /** How many of the claimable pieces can be built at the same time: the work there is for members. */
 function separate(pieces, sharedPaths) {
   const taken = [];
@@ -39,24 +66,27 @@ const holds = (pieces, id) => pieces.some(piece => piece.claimed_by === id);
 
 /**
  * The slot to start next, or null: when more pieces are claimable than there are members without a
- * piece, or nobody is left while work remains, and both limits allow one more. Under `self` only
- * the second: the first member, and one in the place of the last.
+ * piece, or the minimum is unmet, subject to both limits. Manual self staffing
+ * leaves additional recruitment to the members.
  */
 export function newMemberWanted({
   staffing = 'fixed', started, members, pieces, sharedPaths, limits, slots, remaining, resting = new Set(), restingProviders = new Set(),
-  paired = false,
+  paired = false, ready,
 }) {
   // One retired under `self` in an earlier round leaves its place to another.
   const all = builders(members).filter(member => staffing === 'self' || member.status !== 'retired');
   const active = all.filter(member => !GONE.includes(member.status));
   const self = staffing === 'self';
-  const next = self ? slots[paired && active.length === 1 && slots.length > 1 ? 1 : 0] : slots[all.length];
+  // Automatic self staffing cycles the configured models, skipping providers on cooldown.
+  const pool = self && paired ? slots.filter(slot => !restingProviders.has(slot.provider)) : slots;
+  const next = self ? pool[paired && pool.length ? active.length % pool.length : 0] : slots[all.length];
   const count = self ? started : all.length;
   if (!next || count >= limits.total || active.length >= limits.active || restingProviders.has(next.provider)) return null;
   if (active.length < (paired ? 2 : 1)) return remaining ? next : null;
-  if (self) return null;
+  if (self && !paired) return null;
   const free = active.filter(member => !resting.has(member.id) && !holds(pieces, member.id));
-  return separate(pieces, sharedPaths) > free.length ? next : null;
+  const demand = paired ? (ready ?? parallelWork(pieces, sharedPaths, limits.active)).length : separate(pieces, sharedPaths);
+  return demand > free.length ? next : null;
 }
 
 /**
@@ -64,12 +94,12 @@ export function newMemberWanted({
  * with a message is woken. Of the others without a piece, as many are woken as there are claimable
  * pieces that a running member without one will not take.
  */
-export function turnsToGive({ members, pieces, sharedPaths, unread, asking, uncovered, running, resting }) {
+export function turnsToGive({ members, pieces, sharedPaths, unread, asking, uncovered, running, resting, ready }) {
   const active = builders(members).filter(member => !GONE.includes(member.status));
   const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id));
   const chosen = new Set(idle.filter(member => (holds(pieces, member.id) ? !asking.has(member.id) : unread.has(member.id))).map(member => member.id));
   const taking = active.filter(member => (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
-  let wanted = separate(pieces, sharedPaths) - taking;
+  let wanted = (ready ? ready.length : separate(pieces, sharedPaths)) - taking;
   for (const member of idle) {
     if (wanted <= 0) break;
     if (chosen.has(member.id) || holds(pieces, member.id)) continue;

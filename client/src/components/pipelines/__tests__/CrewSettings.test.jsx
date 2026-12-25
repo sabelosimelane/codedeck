@@ -121,6 +121,7 @@ describe('Settings → Agents → Crew', () => {
     await open();
     fireEvent.click(screen.getByRole('radio', { name: 'The agents decide' }));
     expect(screen.getByRole('status').textContent).toMatch(/assigns at least two developers to parallel tasks in separate terminals.*at most 2 agents at once/);
+    expect(screen.getByRole('status').textContent).toMatch(/agents split the work.*scheduler assigns.*independent/i);
     expect(screen.queryByLabelText('How many of member 1')).toBeNull();
     press('Save crew');
     await waitFor(() => expect(puts[0]?.profiles.small.staffing).toBe('self'));

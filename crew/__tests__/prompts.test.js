@@ -53,6 +53,15 @@ describe('the crew-size guidance', () => {
     phase: { source: null, heading: null, later: [] }, units: [{ id: 'B1', text: 'x' }], claimable: ['P0'], brief: 'x',
   });
 
+  it('gives automatic developers the split and delegates staffing to the scheduler', () => {
+    const automatic = firstPrompt({
+      paired: true, memberId: 'm1', worktree: '/a', runWorktree: '/b', crewPath: '/c', briefFile: '/d', envNames: [], selfStaffed: crew,
+      phase: { source: null, heading: null, later: [] }, units: [{ id: 'B1', text: 'x' }], claimable: ['P0'], brief: 'x',
+    });
+    expect(automatic).toMatch(/scheduler assigns.*independent.*3 at once/i);
+    expect(automatic).not.toMatch(/crew (recruit|wake|retire)\b/);
+  });
+
   it('names the three commands, the members that can be recruited, the limits and the cost', () => {
     for (const part of [
       'crew recruit --config <name> --reason', '--handoff', 'crew wake <id>', 'crew retire', 'builder (claude opus)', 'second (codex gpt-6-sol)',

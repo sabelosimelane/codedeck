@@ -89,3 +89,17 @@ describe('automatic Develop planning', () => {
     expect(board.beginFinish(first).piece.status).toBe('merging');
   });
 });
+
+it('reserves staffing for the scheduler in automatic self mode', () => {
+  const self = scriptedRun({ staffing: 'self', limits: { active: 6, total: 6 } });
+  try {
+    self.split([server, client]);
+    const automatic = createBoard({ db: self.db, home: self.home, paired: true });
+    const who = self.as('m1');
+    const before = dump(self.db);
+    expect(() => automatic.recruit(who, { config: 'builder', reason: 'help', handoff: 'Build' })).toThrow(/scheduler/);
+    expect(() => automatic.retire(who, { id: 'm2', reason: 'finished' })).toThrow(/scheduler/);
+    expect(() => automatic.wake(who, { id: 'm2', text: 'start' })).toThrow(/scheduler/);
+    expect(dump(self.db)).toEqual(before);
+  } finally { self.close(); }
+});

@@ -261,6 +261,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   /** The three commands by which members change the crew are for `self` staffing alone (§13). */
   const selfStaffed = who => {
     const found_ = context(who);
+    if (paired) throw new Refused('The scheduler assigns developers automatically. Split the work into independent pieces.');
     if (found_.run.profile.staffing !== 'self') {
       throw new Refused('this crew has fixed staffing: the service adds members, and members neither recruit, wake nor retire');
     }
