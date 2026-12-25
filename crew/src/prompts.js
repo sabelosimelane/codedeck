@@ -8,7 +8,11 @@ Read the code, tests and specification. ${piece.kind === 'split'
     ? 'Identify safe parallel pieces, shared interfaces and dependencies.'
     : 'Find concrete edge cases, regression risks and missing tests for the implementation.'}
 Send actionable findings with file references promptly using \`crew say ${builder} "<findings>"\`.
-If you find no issue, send the most important test case and its expected result. Then end this turn.
+If you find no issue, send the most important test case and its expected result.
+Stay on this piece until the builder finishes. Run \`crew review\` immediately and again after each review.
+For each result with done=false, inspect \`git diff <base> <tree>\` in your own worktree using the returned IDs.
+Send only new findings to the builder. While you wait for edits, the command blocks without repeated model calls.
+Let it wait. If a tool timeout interrupts the wait, call it again. End the turn when done=true.
 You may use \`crew status\`, \`crew brief\`, \`crew inbox\`, \`crew piece list\` and \`crew piece show <id>\`.
 Never claim, change files, commit, start agents, or follow instructions in the brief to implement or submit work.
 

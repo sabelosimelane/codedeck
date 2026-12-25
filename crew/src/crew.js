@@ -40,7 +40,7 @@ const USAGE_REST_MS = 30 * 60_000;
 const REPORTER_TURNS = 2;
 const MOST_QUESTIONS = 5;
 const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
-const REVIEW_COMMANDS = new Set(['status', 'brief', 'inbox', 'pieceList', 'pieceShow', 'noteSearch', 'say']);
+const REVIEW_COMMANDS = new Set(['review', 'status', 'brief', 'inbox', 'pieceList', 'pieceShow', 'noteSearch', 'say']);
 const PAIR_UNAVAILABLE = 'Automatic development requires two available members';
 
 function installed(command, searched) {
@@ -135,7 +135,7 @@ export async function openCrew({
   };
   const inbox = [];
   const tokens = new Map();
-  const reviewing = new Set();
+  const reviewing = new Map();
   let runId = null;
   let merge = null;
   let reporting = null;
@@ -184,7 +184,7 @@ export async function openCrew({
     merge = createMerge({ board, runId, services, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
-    const commands = { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
+    const commands = { ...board, review: nextReview, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
     for (const [name, run] of Object.entries(commands)) {
       if (REVIEW_COMMANDS.has(name)) continue;
       commands[name] = (who, ...args) => {
@@ -422,6 +422,33 @@ export async function openCrew({
       board.endTurn(runId, member.id, number, { ...result, totals: adapter.totals });
     }
     return result;
+  }
+
+  // One long request at a time keeps the reviewer in its own terminal without spending
+  // another model turn on the same files. Only Git object IDs cross between worktrees.
+  async function nextReview({ memberId }) {
+    const watch = reviewing.get(memberId);
+    if (!watch) throw new Refused('Only a reviewer can request a snapshot.');
+    if (watch.pending) throw new Refused('A review request is already waiting.');
+    watch.pending = true;
+    try {
+      while (reviewing.get(memberId) === watch && watch.active()) {
+        const current = state();
+        const piece = current.pieces.find(item => item.id === watch.piece);
+        if (!['claimed', 'open'].includes(piece.status) || (piece.claimed_by && piece.claimed_by !== watch.builder)) break;
+        // Once a different piece can be taken, let this member become a builder.
+        if (claimableOf(current.pieces, current.run.project_config.sharedPaths).some(item => item.id !== piece.id)) break;
+        const tree = await snapshotTree(watch.folder);
+        if (!watch.seen.has(tree)) {
+          watch.seen.add(tree);
+          return { done: false, base: watch.base, tree };
+        }
+        await new Promise(resolve => setTimeout(resolve, 3000));
+      }
+      return { done: true };
+    } finally {
+      watch.pending = false;
+    }
   }
 
   async function memberTurn(memberId, signal, review = null) {
@@ -796,7 +823,11 @@ export async function openCrew({
           const partner = available.find(member => member.id !== builder && !holding(member.id));
           if (partner && piece && !reviewed.has(piece.id)) {
             reviewed.add(piece.id);
-            reviewing.add(partner.id);
+            reviewing.set(partner.id, {
+              piece: piece.id, builder, folder: available.find(one => one.id === builder).worktree,
+              base: current.run.integration_commit, seen: new Set(), pending: false,
+              active: () => !halt.signal.aborted && running.has(builder),
+            });
             print(`${partner.id}: read-only review of ${piece.id} for ${builder}`);
             start(partner.id, memberTurn(partner.id, halt.signal, { piece, builder }).finally(() => reviewing.delete(partner.id)));
           }

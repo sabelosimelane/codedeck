@@ -50,6 +50,16 @@ describe('automatic development pairs', () => {
     }
   }, 60_000);
 
+  it('keeps the reviewer on a long build through distinct snapshots, then releases it', async () => {
+    single({ mode: 'follow-edits' });
+    await build();
+    const feedback = at.rows('messages').filter(message => message.from_member === 'm2').map(message => message.body);
+    expect(feedback).toContain('Read both edits and saw the build finish.');
+    expect(at.refusals().some(reason => reason.includes('Only a reviewer'))).toBe(true);
+    expect(at.turns().find(one => one.member === 'm2').prompt).toContain('crew review');
+    expect(at.read('src/T1/P1.txt')).toBe('P1\n');
+  }, 60_000);
+
   it('adds a concurrent reviewer when resuming a single held piece with uncommitted work', async () => {
     single({ mode: 'hang' });
     const original = await at.crew();

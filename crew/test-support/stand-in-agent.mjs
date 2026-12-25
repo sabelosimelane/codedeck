@@ -179,7 +179,7 @@ async function build() {
       crew('plan', 'add', '--file', file);
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.
-      if (mode === 'two-turns' || mode === 'stepwise') return;
+      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'follow-edits') return;
       continue;
     }
     if (mode.startsWith('limit') && now.you === 'm1' && once('limited')) {
@@ -228,6 +228,16 @@ async function build() {
     const folder = kind === 'repair' ? '.' : paths[0];
     mkdirSync(folder, { recursive: true });
     writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
+    if (mode === 'follow-edits') {
+      note(refusal('review'));
+      for (const stage of [1, 2]) {
+        for (let i = 0; !existsSync(process.env.STANDIN_LOG + '.seen' + stage); i++) {
+          if (i >= 160) throw new Error('Review failed to watch both edits');
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        if (stage === 1) writeFileSync(path.join(folder, 'extra.txt'), 'extra');
+      }
+    }
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
     git('add', '-A');
@@ -253,6 +263,20 @@ else if (prompt.startsWith('Read-only review of ')) {
   const [, piece, builder] = /^Read-only review of (P\d+) for (m\d+)\./.exec(prompt);
   note(refusal('claim', piece));
   if (mode === 'review-edit') writeFileSync('stray.txt', 'unexpected review edit');
-  crew('say', builder, 'Check the empty input.');
+  if (mode === 'follow-edits' && piece === 'P1') {
+    let stage = 0;
+    const seen = new Set();
+    for (;;) {
+      const revision = crew('review');
+      if (revision.done) break;
+      if (seen.has(revision.tree)) throw new Error('Repeated unchanged revision');
+      seen.add(revision.tree);
+      const files = execFileSync('git', ['diff','--name-only',revision.base,revision.tree], { encoding:'utf8' });
+      if (!files.includes('P1.txt')) continue;
+      if (stage === 1 && !files.includes('extra.txt')) throw new Error('Missing edit');
+      writeFileSync(process.env.STANDIN_LOG + '.seen' + (++stage), '');
+    }
+    if (stage === 2) crew('say', builder, 'Read both edits and saw the build finish.');
+  } else crew('say', builder, 'Check the empty input.');
 } else await build();
 done();

@@ -93,6 +93,7 @@ const COMMANDS = {
   board: { run: 'board', fields: {} },
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
+  review: { run: 'review', fields: {}, long: true },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
   'piece.add': { run: 'pieceAdd', fields: pieceFields(pieceId) },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },

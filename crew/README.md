@@ -72,9 +72,10 @@ will use, including for runs originally started with a solo developer.
 
 Automatic development starts two members together. Set the active and total limits to at least
 two and, for fixed staffing, provide at least two slots. When only one member can claim a piece,
-the other checks the plan, dependencies or test coverage independently and sends findings with
-`crew say`. Only the builder can submit that piece. Each active worker pane shows its role,
-model and live activity. Panes close when their turns finish, so a review can end before a build.
+the other checks the plan, dependencies and test coverage independently. The reviewer uses
+`crew review` to inspect live changes from its own worktree and `crew say` to share findings.
+Only the builder can submit that piece. Each active worker pane shows its role,
+model and live activity. Panes close when their turns finish.
 The coordinator stays available for the final checks and report.
 
 To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, while stopped,
