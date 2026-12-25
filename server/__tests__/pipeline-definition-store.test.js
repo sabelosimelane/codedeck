@@ -709,11 +709,11 @@ describe('workflow progress file persistence', () => {
   const beforeNarrowFaults = prompt => narrowFaultWording.reduce((text, sentence) => text.replace(' ' + sentence, ''), prompt);
 
   it.each([
-    ['bug-fix', 3, ['Develop', 'Test']],
-    ['quick-change', 5, ['Develop', 'Review & Test']],
-    ['feature-build', 5, ['Develop', 'Test']],
-    ['feature-build-from-spec', 6, ['Develop', 'Test']],
-    ['feature-from-requirements', 5, ['Develop', 'Test']],
+    ['bug-fix', 4, ['Develop', 'Test']],
+    ['quick-change', 6, ['Develop', 'Review & Test']],
+    ['feature-build', 6, ['Develop', 'Test']],
+    ['feature-build-from-spec', 7, ['Develop', 'Test']],
+    ['feature-from-requirements', 6, ['Develop', 'Test']],
   ])('gives an unchanged linked %s the narrow-fault wording when its update is applied and leaves an edited copy as the owner wrote it', (templateId, previousVersion, stepNames) => {
     const { id, version, ...current } = WORKFLOW_TEMPLATES.find(template => template.id === templateId);
     const original = { ...current, nodes: current.nodes.map(item => ({ ...item, prompt: beforeNarrowFaults(item.prompt) })) };

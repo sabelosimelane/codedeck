@@ -138,6 +138,7 @@ This index maps the [local acceptance cases](../specifications/2026-12-16-085814
 | A06 | Manual retry before and after persistence, changed catalogue | quality-adverse |
 | A07 | Disabled and enabled behaviour at 4,999, 5,000 and 5,001 entries | quality-adverse |
 | A08 | Unresolved findings, repair, exact evidence reuse, direct close and Commit | closure-decision, closure-protocol, review-engine |
+|  | A run finishes without its owner and lists what no agent could check | closure-decision, review-engine, pipeline-run-engine, after-run-checks, dependency-discovery |
 | — | A product repair names its rule and the neighbouring cases probed; Develop gets them | repair-cases, review-engine, pipeline-run-engine |
 | A09 | Template versions, role mapping, edited copies and launch compatibility | built-in-workflow-versions, workflow-builtin-routes, workflow-changes, pipelines-api |
 | A10 | Urgent cross-revision review, missing reviewer, middle and tail evidence | workflow-improvements, workflow-review-pages |

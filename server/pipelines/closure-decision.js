@@ -192,30 +192,46 @@ export function assessChecks({snapshot,events,candidateDigest,testIndex}) {
   return {scope,reusable,latest,wrongRisk};
 }
 
-/**
- * Whether a check that did not pass is a test failure the run did not cause: Verify showed on this
- * candidate that the same tests fail the same way on a repository's base (`baselineProblem` checked
- * the receipt when the note was accepted). Another round cannot repair it and it asks nothing of the
- * owner, so it is listed and does not keep the run open. It is never counted as a pass. A check
- * the scope names stays the owner's, and so does work moved from Main, whose commit is no base.
- */
-function isKnownFailure(event, {snapshot,candidateDigest,testIndex,baseCommits,named}) {
+/** Verify's own statement, on this very candidate, that a check did not pass (skip, flaky, baseline); null without one. */
+function currentClaim(event, {snapshot,candidateDigest,testIndex}) {
   const body = event?.body;
-  return candidateDigest !== null && body?.protocol === 'test-v1' && body.outcome === 'baseline' &&
+  return candidateDigest !== null && body?.protocol === 'test-v1' && text(body.outcome) && body.outcome !== 'pass' &&
     event.snapshotId === snapshot.id && body.snapshotDigest === snapshot.digest &&
-    body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
-    body.proof?.risk === 'suite' && text(body.proof.observed) && baseCommits.includes(body.proof.baseline?.base) &&
-    !named.has(body.checkId);
+    body.stepIndex === testIndex && body.candidateDigest === candidateDigest ? body : null;
 }
 
-function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen,baseCommits}) {
+/**
+ * Whether such a claim is a failure the run did not cause: Verify showed that the check fails the same
+ * way on a repository's base (`baselineProblem` checked the receipt when the note was accepted). The
+ * proof decides, not the risk it was filed under. Another round cannot repair it, so it is listed and
+ * does not keep the run open. It is never counted as a pass. A check the scope names is no known failure
+ * but one left to the owner, and so is work moved from Main, whose commit is no base.
+ */
+function isKnownFailure(claim, {baseCommits,named}) {
+  return claim.outcome === 'baseline' && text(claim.proof?.observed) &&
+    baseCommits.includes(claim.proof.baseline?.base) && !named.has(claim.checkId);
+}
+
+/** How a check without a pass reads among the reasons that keep a run open. */
+export function openCheckReason({id,outcome}) {
+  return 'Provide current passing proof for ' + id + (outcome ? ' (latest claim: ' + outcome + ')' : '');
+}
+
+/**
+ * Whether a run can close. A run never waits for its owner: when all that is left are checks Verify
+ * could not settle on this candidate (skipped, flaky, or failing before the change where the scope
+ * names them), it closes as deferred and lists them under `unverified` for the owner to check after
+ * the run, never as passed. While anything else is open they are reasons like any other, so that the
+ * next round tries them again.
+ */
+export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen,baseCommits}) {
   if (!Array.isArray(baseCommits) || baseCommits.some(commit => typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)))
     throw new TypeError('Invalid closure baseCommits, expected a list of commit hashes');
   if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
-  const {required,owner,deferrals,findings,cases,gaps,risks,conflicts} = scope;
+  const {required,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
-  const claimed = [];
+  const unverified = [];
   const knownFailures = [];
   const {requirements,dependencies = [],requiredSuites = []} = snapshot.body;
   const named = new Set([...requirements,...dependencies,...gaps].map(item => item.id).concat(requiredSuites));
@@ -229,10 +245,6 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
     issues.owner.push('Restore missing requirement sources.');
   for (const gap of gaps) if (!deferrals.has(gap.id)) issues.owner.push('Resolve missing or weakened requirement ' + gap.id);
 
-  for (const dep of snapshot.body.dependencies ?? []) {
-    if (dep.critical && !deferrals.has(dep.id) && owner.get(dep.id)?.action !== 'replace' && !dep.available)
-      issues.owner.push('Supply local evidence or decide the scope of dependency ' + dep.id);
-  }
   for (const id of required) {
     if (reusable.has(id)) continue;
     const body = latest.get(id)?.body;
@@ -241,37 +253,18 @@ function judge({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksCompl
     else if (wrongRisk.has(id))
       issues.test.push(riskMismatch(id, {...cases.get(id), risk: risks.get(id)}, body.proof.risk));
     else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
-    else if (isKnownFailure(latest.get(id), {snapshot,candidateDigest,testIndex,baseCommits,named}))
-      knownFailures.push({id,observed:body.proof.observed});
     else {
-      issues.test.push('Provide current passing proof for ' + id + (body ? ' (latest claim: ' + body.outcome + ')' : ''));
-      // The tester looked at this check on this candidate and said it did not pass: only the owner can settle it.
-      const event = latest.get(id);
-      if (event?.snapshotId === snapshot.id && body.stepIndex === testIndex && body.candidateDigest === candidateDigest &&
-          text(body.outcome) && body.outcome !== 'pass') claimed.push({id,outcome:body.outcome});
+      const claim = currentClaim(latest.get(id), {snapshot,candidateDigest,testIndex});
+      if (!claim) issues.test.push(openCheckReason({id,outcome:body?.outcome}));
+      else if (isKnownFailure(claim, {baseCommits,named})) knownFailures.push({id,observed:claim.proof.observed});
+      else unverified.push({id,outcome:claim.outcome,reason:claim.proof.disposition});
     }
   }
-  // A failure shown on the base proves nothing about the change: something has to pass.
-  if (knownFailures.length === required.size && !deferrals.size) issues.test.push('Provide current passing test evidence.');
+  // A failure shown on the base, or a check nobody ran, proves nothing about the change: something has to pass.
+  if (knownFailures.length + unverified.length === required.size && !deferrals.size) issues.test.push('Provide current passing test evidence.');
+  if (Object.values(issues).some(list => list.length)) issues.test.push(...unverified.splice(0).map(openCheckReason));
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;
-  const status = route ? 'blocked' : deferrals.size ? 'deferred' : 'verified';
-  const ownerOnly = claimed.length > 0 && issues.test.length === claimed.length &&
-    !issues.owner.length && !issues.repair.length && !issues.review.length;
-  return {decision:{status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals],
-    ...(knownFailures.length ? {knownFailures} : {})},ownerOnly:ownerOnly ? claimed : null};
-}
-
-export function decideClosure(input) {
-  return judge(input).decision;
-}
-
-/**
- * The checks that alone keep a candidate from closing when another round cannot help: each
- * is a check the tester claimed, on this candidate, as something other than a pass (skipped,
- * flaky, or failing before the change where the scope names it), and nothing else is open. Null when anything else blocks
- * the close, when a required check has no current claim, or when nothing blocks it: then the
- * loop goes on as before. Every ID listed is one the owner is offered for deferral.
- */
-export function ownerOnlyBlockers(input) {
-  return judge(input).ownerOnly;
+  const status = route ? 'blocked' : deferrals.size || unverified.length ? 'deferred' : 'verified';
+  return {status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals],
+    ...(unverified.length ? {unverified} : {}),...(knownFailures.length ? {knownFailures} : {})};
 }

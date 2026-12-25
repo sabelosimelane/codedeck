@@ -29,7 +29,7 @@ describe('built-in workflow versions', () => {
 });
 
 it('versions the eight closure protocols and includes the corresponding instructions', () => {
-  expect(WORKFLOW_TEMPLATES.map(t => t.version)).toEqual([4,6,6,7,6,3,2,2]);
+  expect(WORKFLOW_TEMPLATES.map(t => t.version)).toEqual([5,7,7,8,7,4,2,2]);
   for (const template of WORKFLOW_TEMPLATES) {
     const closing = template.nodes.find(n => n.repeat.mode === 'loop_back') ?? template.nodes.at(-1);
     expect(closing.prompt).toContain(template.kind === 'review' ? 'report only' :

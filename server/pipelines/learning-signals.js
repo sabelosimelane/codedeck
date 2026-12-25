@@ -1,3 +1,5 @@
+import { openCheckIds } from '../../shared/closure-evidence.mjs';
+
 import { classifyEvidence, narrative } from './evidence-classifier.js';
 import { mentionsProofGap } from '../../shared/workflow-improvements.mjs';
 import { redactReviewText } from '../cli-naming-client.js';
@@ -90,7 +92,7 @@ export function reconcileUrgency(run, history, urgent, notes) {
       const note = notes.lastWritten(run.id, index);
       if (!note) continue;
       const text = note.summary + '\n' + note.content;
-      const deferrals = closure.status === 'deferred' ? closure.deferrals : [];
+      const deferrals = closure.status === 'deferred' ? openCheckIds(closure) : [];
       if (classifyEvidence(step.name, text, deferrals).includes('proofGap')) return [...issues];
       if (classifyEvidence(step.name, text).includes('proofGap')) matched = true;
       if (mentionsProofGap(text)) matched = true;

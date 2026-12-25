@@ -427,8 +427,8 @@ export function createTeamObservations({
           if (complete) {
             const verdict = reconcileChunks(bundle, [...responses, result]);
             const unknown = verdict.criteria.find((c) => c.verdict === 'unverified');
-            const why = bundle.deferrals.length
-              ? 'Owner deferred ' + bundle.deferrals.join(', ')
+            const why = bundle.openChecks !== null
+              ? bundle.openChecks
               : unknown
                 ? 'Missing current proof for ' + unknown.text
                 : !verdict.complete

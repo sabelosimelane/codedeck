@@ -281,7 +281,7 @@ export default function WorkflowPerformance({ workflows }) {
         <details className="perf-policy">
           <summary>How the signals work</summary>
           <p>
-            When accepted deferrals are the only issue, the signal is “{levels.deferred}”. Those completions
+            When checks left for you are the only issue, the signal is “{levels.deferred}”. Those completions
             stay flagged and unverified. Other quality risks or a completion rate below 80% across at least 5
             settled runs trigger “Action needed”.
           </p>

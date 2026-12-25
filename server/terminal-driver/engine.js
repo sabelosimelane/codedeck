@@ -3,13 +3,14 @@
 // what may be lost in a restart: samples, the queue and which steps are under way.
 import { DRIVER_BREAKER, DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { createDriverEvents } from './events.js';
+import { cellsKeptInSight, scrollsDraft, showsLine } from './input-readers.js';
 import { agentStillFits, DriverDecisionError } from './model.js';
 import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision,
-  sessionEnded, stateUnverified, submits, typedPieces,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision,
+  sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
 const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
@@ -407,6 +408,52 @@ export function createDriverEngine(dependencies) {
     if (!watch.revoked) ends(watch, seen);
   }
 
+  /** Nothing more is typed, and the log says which check failed. The next `ends` puts it to the owner. */
+  function doubt(watch, by) {
+    watch.failure = askAboutInput();
+    events.doubted(watch.driver, watch.driver.lastSeq, by);
+  }
+
+  /** The reading that shows the line typed so far, or null when the driver is not sending any more. */
+  async function readBack(watch, line, shown) {
+    for (let reading = 1; ; reading += 1) {
+      await pause(watch, DRIVER_TIMING.echoMs);
+      if (watch.revoked) return null;
+      const seen = await look(watch);
+      if (watch.revoked) return null;
+      const { observation } = seen;
+      const proved = observation !== undefined && observation !== null && showsLine(observation.input, line, shown);
+      if (observation === undefined) doubt(watch, 'reading');
+      else if (!proved && reading === DRIVER_LIMITS.echoReadings) doubt(watch, 'input');
+      if (ends(watch, seen)) return null;
+      if (proved) return observation;
+    }
+  }
+
+  /**
+   * Types the line and returns how much of it was read back on the way, or null when the driver is not
+   * sending any more. An input that scrolls shows only the end of a long draft, so there every piece is
+   * read back while it is in sight.
+   */
+  async function type(watch, { paneId, prompt, before }) {
+    const scrolls = scrollsDraft(before.agentCli);
+    let typed = 0;
+    let latest = before;
+    while (typed < prompt.length) {
+      if (typed > 0 && !scrolls) await pause(watch, DRIVER_TIMING.pieceMs);
+      if (watch.revoked) return null;
+      const piece = nextPiece(prompt, typed, scrolls ? cellsKeptInSight(latest) : DRIVER_LIMITS.typedPiece);
+      const written = await write(watch, 'literal', () => panes.typeLiteral(paneId, piece));
+      if (watch.revoked) return null;
+      if (!written) { await giveUp(watch); return null; }
+      const shown = typed;
+      typed += piece.length;
+      if (scrolls) latest = await readBack(watch, prompt.slice(0, typed), shown);
+      if (latest === null) return null;
+    }
+    return scrolls ? prompt.length : 0;
+  }
+
   async function send(watch, { lastSeq, prompt, reason }) {
     const { stop } = watch;
     clock.clearTimeout(watch.timer);
@@ -418,25 +465,19 @@ export function createDriverEngine(dependencies) {
 
     const before = await look(watch);
     if (watch.revoked) return;
-    const doubt = by => { watch.failure = askAboutInput(); events.doubted(watch.driver, seq, by); };
-    if (before.observation === undefined) doubt('reading');
-    else if (watch.stale || compareStop(stop, before.observation, before.context) !== 'same') doubt('stop');
+    if (before.observation === undefined) doubt(watch, 'reading');
+    else if (watch.stale || compareStop(stop, before.observation, before.context) !== 'same') doubt(watch, 'stop');
     if (ends(watch, before)) return;
 
     const { paneId } = reserved;
-    for (const [index, piece] of typedPieces(prompt).entries()) {
-      if (index > 0) await pause(watch, DRIVER_TIMING.pieceMs);
-      if (watch.revoked) return;
-      const typed = await write(watch, 'literal', () => panes.typeLiteral(paneId, piece));
-      if (watch.revoked) return;
-      if (!typed) { await giveUp(watch); return; }
-    }
+    const shown = await type(watch, { paneId, prompt, before: before.observation });
+    if (shown === null) return;
     await pause(watch, DRIVER_TIMING.echoMs);
     if (watch.revoked) return;
     const after = await look(watch);
     if (watch.revoked) return;
-    const unlike = after.observation === undefined ? 'reading' : doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, context: after.context });
-    if (unlike !== null) doubt(unlike);
+    const unlike = after.observation === undefined ? 'reading' : doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, shown, context: after.context });
+    if (unlike !== null) doubt(watch, unlike);
     if (ends(watch, after)) return;
 
     const entered = await write(watch, 'enter', () => panes.pressEnter(paneId));

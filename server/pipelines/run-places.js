@@ -7,6 +7,7 @@
  */
 
 import path from 'node:path';
+import { findRunBase } from './run-base.js';
 import { resolveHomeRepoPath as defaultResolveHomeRepoPath } from './run-worktree.js';
 import { readStoredRepositories } from '../project-repositories.js';
 import { getProjectLocation, normalizeProject } from '../project-config.js';
@@ -21,6 +22,8 @@ export function createRunPlaces({ taskStore, findProject, execFile, resolveHostT
   }
 
   /**
+   * With `includeGit` each worktree also has its branch, its checkout and two commits: the one the
+   * task started from (`originalBaseCommit`) and the one its changes are counted from (`baseCommit`).
    * @returns {Promise<{ current: string, worktrees: Array<{ repository: string, path: string }>, readOnly: Array<{ repository: string, path: string }> }>}
    */
   return async function runPlaces(run, { includeGit = false } = {}) {
@@ -46,17 +49,20 @@ export function createRunPlaces({ taskStore, findProject, execFile, resolveHostT
       const current = task.worktrees.find(worktree => worktree.worktreePath === run.worktreePath);
       if (!current) throw new Error(`Run worktree ${run.worktreePath} is not a worktree of its task ${task.id}`);
       // The worktree the run works in is always one of its places; the task's other worktrees while they are open.
-      const worktrees = task.worktrees.filter(worktree => worktree.id === current.id || OPEN_STATES.includes(worktree.state))
-        .map(worktree => ({
+      const worktrees = await Promise.all(task.worktrees.filter(worktree => worktree.id === current.id || OPEN_STATES.includes(worktree.state))
+        .map(async worktree => ({
           repository: worktree.repository, path: worktree.worktreePath,
-          ...(includeGit ? { branch: worktree.branch, baseCommit: worktree.baseCommit, repositoryPath: worktree.own ? projectPath : worktree.repositoryPath } : {}),
-        }));
+          ...(includeGit ? {
+            branch: worktree.branch, baseCommit: await findRunBase({ ...worktree, execFile: runExecFile }), originalBaseCommit: worktree.baseCommit,
+            repositoryPath: worktree.own ? projectPath : worktree.repositoryPath,
+          } : {}),
+        })));
       const inTask = new Set(worktrees.map(worktree => worktree.repository));
       return { current: current.repository, worktrees, readOnly: repositories.filter(entry => !inTask.has(entry.repository)) };
     }
 
     // Outside a task a run works in one place: the own checkout of one of the project's repositories, or a worktree named by path.
     const here = repositories.find(entry => entry.path === run.worktreePath) ?? { repository: ownName, path: run.worktreePath };
-    return { current: here.repository, worktrees: [includeGit ? { ...here, branch: run.worktreeBranch, baseCommit: run.baseCommit, repositoryPath: run.homePath } : here], readOnly: repositories.filter(entry => entry.repository !== here.repository) };
+    return { current: here.repository, worktrees: [includeGit ? { ...here, branch: run.worktreeBranch, baseCommit: run.baseCommit, originalBaseCommit: run.baseCommit, repositoryPath: run.homePath } : here], readOnly: repositories.filter(entry => entry.repository !== here.repository) };
   };
 }

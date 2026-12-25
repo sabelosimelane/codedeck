@@ -9,7 +9,7 @@ vi.mock('node-pty', () => ({ spawn: vi.fn(() => ({})) }));
 
 const { createTerminalRuntime } = await import('../terminal-runtime.js');
 const { findAgentProfilesByCommand } = await import('../agent-profiles/index.js');
-const { draftShows, hasInputReader, readInput } = await import('../terminal-driver/input-readers.js');
+const { draftShows, hasInputReader, readInput, showsLine } = await import('../terminal-driver/input-readers.js');
 const { createDriverPanes } = await import('../terminal-driver/pane.js');
 const { createTerminalTargets, TerminalUnavailableError } = await import('../terminal-driver/targets.js');
 
@@ -238,6 +238,60 @@ describe('3.1 the input of every agent', () => {
     expect(look(layout, { draft: [draft] }).input).toEqual({ kind: 'unreadable' });
   });
 
+  describe('claude: a draft that is longer than its box', () => {
+    const LONG = `${QUESTION} ${QUESTION} ${QUESTION} ${QUESTION}`;
+    const scrolled = over => agentScreen('claude', { draft: LONG, width: 48, inputRows: 3, ...over });
+    const read = screen => readInput('claude', { styled: '', ...screen });
+
+    it('is read as the end of a draft, with the box above it as it was', () => {
+      const whole = read(scrolled({ inputRows: Infinity }));
+      const { input, around } = read(scrolled());
+      expect(whole.input.kind).toBe('draft');
+      expect(input).toEqual({ kind: 'scrolled', text: whole.input.text.split('\n').slice(-3).join('\n'), cursorAtEnd: true });
+      expect(around.above.at(-1)).toBe(whole.around.above.at(-1));
+      expect(around.below).toEqual(whole.around.below);
+    });
+
+    it('shows its line only when all that is out of sight was read before', () => {
+      const { input } = read(scrolled());
+      const from = LONG.length - input.text.replaceAll('\n', ' ').length;
+      expect(from).toBeGreaterThan(0);
+      for (const shown of [from, from + 1, LONG.length]) expect(showsLine(input, LONG, shown)).toBe(true);
+      for (const shown of [0, from - 1]) expect(showsLine(input, LONG, shown)).toBe(false);
+      for (const other of [`${LONG} now`, LONG.slice(0, -1), LONG.slice(from)]) expect(showsLine(input, other, other.length)).toBe(false);
+      expect(showsLine({ ...input, cursorAtEnd: false }, LONG, LONG.length)).toBe(false);
+      expect(showsLine(read(scrolled({ inputRows: Infinity })).input, LONG, 0)).toBe(true);
+      for (const kind of ['empty', 'unreadable']) expect(showsLine({ kind }, LONG, LONG.length)).toBe(false);
+    });
+
+    it('is unreadable while its end is out of sight too', () => {
+      const screen = scrolled();
+      const end = screen.rows.findLastIndex(row => /^─+$/.test(row));
+      expect(read({ ...screen, rows: screen.rows.with(end, '─── ↓ 2 more '.padEnd(48, '─')) }).input).toEqual({ kind: 'unreadable' });
+    });
+
+    it('is not a count that stands in the transcript', () => {
+      const transcript = ['─── ↑ 2 more '.padEnd(48, '─'), '  rm -rf demo', '⏺ Done.'];
+      expect(read(scrolled({ draft: null, transcript })).input).toEqual({ kind: 'empty' });
+      expect(read(scrolled({ draft: 'Why?', transcript })).input).toEqual({ kind: 'draft', text: 'Why?', cursorAtEnd: true });
+    });
+
+    it('is never empty, whatever its rows show', () => {
+      const screen = scrolled({ draft: ['one', '', '', ''] });
+      screen.rows.forEach((_row, cursorRow) => expect(read({ ...screen, cursorRow, cursorColumn: 2 }).input.kind).not.toBe('empty'));
+    });
+
+    it('is read on a screen of the real CLI', () => {
+      const rows = captured('claude/draft-scrolled');
+      const cursorRow = rows.findLastIndex(row => /^─+$/.test(row)) - 1;
+      const { input } = read({ rows, cursorRow, cursorColumn: rows[cursorRow].length });
+      expect(input).toMatchObject({ kind: 'scrolled', cursorAtEnd: true });
+      expect(input.text.split('\n')).toHaveLength(8);
+      const words = 'show me each test failing before the fix and passing after with the file and line that proves it and say what is missing '.repeat(20);
+      expect(showsLine(input, words.slice(0, 1_999).trimEnd().padEnd(2_000, '.'), 2_000)).toBe(true);
+    });
+  });
+
   it('claude: earlier prompts in the transcript and a row outside the box are not the input', () => {
     expect(look('claude', { transcript: ['❯ Read the log', '', '⏺ Done.'] }).input).toEqual({ kind: 'empty' });
     const screen = agentScreen('claude', { draft: ['one', 'two'] });
@@ -265,7 +319,7 @@ describe('3.1 the input of every agent', () => {
     expect(readInput(cli, { styled: '', rows, cursorRow, cursorColumn: marker.length + 1 }).input).toEqual({ kind: 'empty' });
   });
   it.each([
-    ['claude', 'claude/needs-input-permission'], ['claude', 'claude/needs-input-trust'], ['codex', 'codex/needs-input-approval'], ['codex', 'codex/needs-input-trust'], ['muse', 'muse/needs-input-trust'], ['muse', 'muse/draft-scrolled'],
+    ['claude', 'claude/needs-input-permission'], ['claude', 'claude/needs-input-trust'], ['claude', 'claude/draft-scrolled'], ['codex', 'codex/needs-input-approval'], ['codex', 'codex/needs-input-trust'], ['muse', 'muse/needs-input-trust'], ['muse', 'muse/draft-scrolled'],
     ['agy', 'agy/needs-input-approval'], ['agy', 'agy/needs-input-trust'], ['kiro', 'kiro/needs-input-permission'], ['kiro', 'kiro/draft-unsent'], ['kiro', 'kiro/working'], ['cursor', 'agent/needs-input-trust'],
     ['cursor', 'agent/idle-typed-input'], ['cursor', 'agent/working'], ['opencode', 'opencode/needs-input-permission'],
   ])('%s: never reads the captured screen %s as empty', (cli, name) => {

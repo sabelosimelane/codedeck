@@ -36,14 +36,17 @@ export const LAYOUT_NAMES = Object.keys(LAYOUTS);
 
 /**
  * One screen: `{ rows, cursorRow, cursorColumn }`. `draft` is the text in the input, or a list of
- * its rows; null leaves the input empty. Rows are trimmed at the end, as tmux captures them.
+ * its rows; null leaves the input empty. `inputRows` is how many rows of a draft its box shows: the
+ * rows above them are only counted, as Claude Code does. Rows are trimmed at the end, as tmux captures them.
  */
-export function agentScreen(name, { transcript = ['• The parser test fails on line 12.'], draft = null, placeholder, width = 80, height = 24, working = false } = {}) {
+export function agentScreen(name, { transcript = ['• The parser test fails on line 12.'], draft = null, placeholder, width = 80, height = 24, working = false, inputRows = Infinity } = {}) {
   const layout = LAYOUTS[name];
   const typed = draft !== null;
   const lines = typed ? (Array.isArray(draft) ? draft : wrapWords(draft, width - 6)) : [placeholder ?? layout.empty];
-  const input = lines.map((line, index) => (index === 0 ? layout.first : layout.next) + line);
+  const hidden = typed ? Math.max(0, lines.length - inputRows) : 0;
+  const input = lines.map((line, index) => (index === 0 ? layout.first : layout.next) + line).slice(hidden);
   const head = [...transcript, ...(working ? ['', layout.working] : []), ...layout.head(width)];
+  if (hidden > 0) head[head.length - 1] = `─── ↑ ${hidden} more `.padEnd(width, '─');
   const all = [...head, ...input, ...layout.tail(width, typed)];
   const cut = Math.max(0, all.length - height);
   const rows = [...Array(Math.max(0, height - all.length)).fill(''), ...all.slice(cut)].map(row => row.replace(/ +$/, ''));

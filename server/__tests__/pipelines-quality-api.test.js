@@ -257,6 +257,30 @@ describe('GET /api/pipelines/runs/:id/quality and /quality/records', () => {
   });
 });
 
+it.each([false, true])('counts the changes of a task from its base branch once it took that branch in (delivery run: %s)', async delivery => {
+  const repo = await initRepo();
+  const task = { ...repo, dir: `${repo.dir}-replies` };
+  const git = async (...args) => (await execFile('git', ['-C', repo.dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args])).stdout.trim();
+  await git('worktree', 'add', '-q', '-b', 'task/replies', task.dir, 'main');
+  await fs.writeFile(path.join(repo.dir, 'upstream.js'), 'export const u = 1;\n');
+  await git('add', 'upstream.js');
+  await git('commit', '-q', '-m', 'upstream change');
+  const taken = await git('rev-parse', 'HEAD');
+  await git('-C', task.dir, 'merge', '-q', '--ff-only', 'main');
+
+  const { app, runStore, taskMap } = setupApp(repo);
+  const taskId = randomUUID();
+  taskMap.set(taskId, { id: taskId, project: 'Demo', worktrees: [{
+    id: randomUUID(), own: true, repository: 'app', repositoryPath: null, worktreePath: task.dir, branch: 'task/replies', baseBranch: 'main', baseCommit: repo.baseCommit, state: 'active',
+  }] });
+  const run = seedRun(runStore, task, { taskId, delivery });
+
+  const { status, body } = await request(app).get(`${BASE}/runs/${run.id}/quality`);
+  expect(status).toBe(200);
+  expect(body.lineage).toMatchObject({ baseChanged: true, originalBases: { app: repo.baseCommit } });
+  expect(body.candidate.repositories).toMatchObject([{ repository: 'app', baseCommit: taken, originalBaseCommit: repo.baseCommit, upstreamOnlyCount: 1 }]);
+});
+
 it('returns the latest run decision independently of linked runs and earlier successful candidates', async () => {
   const repo = await initRepo();
   const { app, runStore, db } = setupApp(repo);

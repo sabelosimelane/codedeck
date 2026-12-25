@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { prepareTest } from '../pipelines/test-protocol.js';
-import { decideClosure, ownerOnlyBlockers } from '../pipelines/closure-decision.js';
+import { decideClosure } from '../pipelines/closure-decision.js';
 
 const dir = '.codedeck/runs/aaaaaaaa';
 const coverage = ['NO TRACE state | pure conversion','NO TRACE handoff | no transfer',
@@ -42,17 +42,19 @@ async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTest
   return {test,initial,final,events,store,files,buildManifest,manifest,repository,snapshot};
 }
 
-it('replays a skipped local retry and five absent proofs in a single correction even with a long brief',async()=>{
+it('replays five absent proofs in a single correction even with a long brief, and accepts an honest skip',async()=>{
   const {test,initial,events} = await fixture();
   initial([...coverage.slice(0,4),'RETRY local | local','RETRY service | service','RETRY resume | resume',
     'SUPPORT withdrawn | withdrawn','SUPPORT invalidated | invalid','SUPPORT superseded | superseded',
     line(),line({checkId:'local',risk:'retry-before',outcome:'skip',observed:'Missing test executable',disposition:'Environment blocked'})]);
   const result = await test.capture(1,dry);
   expect(result).toMatchObject({ok:false,action:'correct',stage:'test-initial'});
-  for(const id of ['RETRY local','RETRY service','RETRY resume','SUPPORT withdrawn','SUPPORT invalidated','SUPPORT superseded'])
+  for(const id of ['RETRY service','RETRY resume','SUPPORT withdrawn','SUPPORT invalidated','SUPPORT superseded'])
     expect(result.report).toContain(id);
-  expect(result.report).toMatch(/retry-before.*skip/);
-  expect(result.correction).toContain('NEEDS_INPUT');
+  expect(result.report).not.toContain('RETRY local');
+  // Verification never waits for the owner, so no correction sends the tester to them.
+  expect(result.report).not.toContain('NEEDS_INPUT');
+  expect(result.report).toMatch(/Nobody answers.*outcome skip/);
   expect(result.correction.length).toBeLessThan(2000);
   expect(result.report).not.toMatch(/xxxx|README|Earlier verdict/);
   expect(await test.capture(1)).toEqual(result);
@@ -302,7 +304,7 @@ it('tells Verify to report a defect of code moved from Main to the owner, in bot
   const {test} = await fixture({movedCommit});
   const {correction} = await test.capture(1);
   for (const brief of [test.firstBrief,correction]) {
-    expect(brief).toContain(movedCommit);
+    expect(brief).toContain(`git diff ${movedCommit}^ ${movedCommit}`);
     expect(brief).toContain('"Moved from Main: "');
     expect(brief).toMatch(/no FINDING, REPAIR or IMPACT line/);
   }
@@ -320,8 +322,32 @@ it('leaves a defect of moved code to the owner instead of sending it back for re
   expect(await test.confirm(1,'COMPLETE')).toBeNull();
   const judged = {snapshot,events,candidateDigest:manifest.manifestDigest,testIndex:0,reviewIndex:null,tasksComplete:true,
     baseCommits:manifest.repositories.map(repo=>repo.baseCommit)};
-  expect(decideClosure(judged)).toMatchObject({status:'blocked',route:'test'});
-  expect(ownerOnlyBlockers(judged)).toEqual([{id:'badge.order',outcome:'baseline'}]);
+  expect(decideClosure(judged)).toEqual({status:'deferred',route:null,reasons:[],deferrals:[],
+    unverified:[{id:'badge.order',outcome:'baseline',reason:'Moved from Main: two badges can print out of order'}]});
+});
+
+it('lets a check without a result get one later, and keeps every result of the first judgement',async()=>{
+  const {test,initial,final,events} = await fixture();
+  const skip={checkId:'device',risk:'boundary',outcome:'skip',observed:'Not run',disposition:'No device here'};
+  const flaky={checkId:'timing',risk:'recovery',outcome:'flaky',observed:'Failed once',disposition:'Not compared yet'};
+  initial([...coverage,line(),line(skip),line(flaky)]);
+  expect(await test.capture(1)).toMatchObject({recorded:true});
+  const required=line({checkId:'required'});
+  const refused=async(...lines)=>{ final([line(),required,...lines]); return (await test.confirm(1,'COMPLETE',dry))?.reason; };
+  expect(await refused(line(skip),line(flaky))).toBeUndefined();
+  expect(await refused(line({...skip,outcome:'pass',observed:'Ran on the simulator',disposition:null}),line(flaky))).toBeUndefined();
+  expect(await refused(line({...skip,disposition:'Tried the simulator, it has no camera'}),line({...flaky,disposition:'No base build possible'}))).toBeUndefined();
+  // A seen failure is never turned into a pass, a claim keeps its risk, and none may disappear.
+  expect(await refused(line(skip),line({...flaky,outcome:'pass',disposition:null}))).toMatch(/Preserve independent PROOF timing/);
+  expect(await refused(line({...skip,risk:'recovery',outcome:'pass',disposition:null}),line(flaky))).toMatch(/Preserve independent PROOF device/);
+  expect(await refused(line(flaky))).toMatch(/Preserve independent PROOF device/);
+  // The closing decision does not track an excluded check, so relabelling one would hide it from the owner.
+  expect(await refused(line({...skip,outcome:'excluded'}),line(flaky))).toMatch(/Preserve independent PROOF device/);
+  expect(await refused(line(skip),line({...flaky,outcome:'excluded'}))).toMatch(/Preserve independent PROOF timing/);
+  expect(await refused(line(skip),line({...flaky,outcome:'skip'}))).toMatch(/Preserve independent PROOF timing/);
+  expect(await refused(line(skip),line(flaky)).then(()=>{ final([line({observed:'Changed'}),required,line(skip),line(flaky)]); return test.confirm(1,'COMPLETE',dry); }))
+    .toMatchObject({reason:expect.stringMatching(/Preserve independent PROOF one/)});
+  expect(events.filter(event=>event.kind==='check')).toEqual([]);
 });
 
 it('refuses a moved-code claim that its receipt does not show on the moved commit',async()=>{
@@ -351,6 +377,7 @@ it('tells Verify how to report a suite that also fails on the base, only when fu
   expect(correction).toMatch(/fails only sometimes.*at least 5 runs each.*same load.*both counts.*more often with the change.*flaky/);
   expect(correction).toContain('procedure exactly the command of its SUITE line');
   expect(correction).toMatch(/no FINDING, REPAIR or IMPACT line/);
+  expect(correction).not.toMatch(/owner then decides|asks the owner/);
   const phases = [{number:1,title:'Store',done:1,total:1},{number:2,title:'Show',done:0,total:2}];
   const partial = await fixture({plan:{status:'phased',required:true,phases}});
   expect((await partial.test.capture(1)).correction).not.toContain('also fails on the recorded base');

@@ -40,9 +40,8 @@ function collectOriginalBasesFromSnapshots(firstSnapshots = [], currentRepos = [
     }
   }
   for (const repo of currentRepos) {
-    if (!originalBases[repo.repository] && repo.baseCommit) {
-      originalBases[repo.repository] = repo.baseCommit;
-    }
+    const started = repo.originalBaseCommit ?? repo.baseCommit;
+    if (!originalBases[repo.repository] && started) originalBases[repo.repository] = started;
   }
   return originalBases;
 }

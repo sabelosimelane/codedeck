@@ -149,6 +149,9 @@ it('lists eligible matches without auto-confirming and blocks different projects
     { originRun: origin.id, candidateDigest: digest, reason: expect.stringMatching(/task/i), checks: ['A1'] },
   ]);
   expect(service.active(origin.id)).toEqual([]);
+  // A check the run left open was never claimed as delivered, so nothing can have escaped it.
+  Object.assign(closure.body, { deferrals: [], unverified: [{ id: 'D', outcome: 'skip', reason: 'Not here' }] });
+  expect(service.candidates(later.id)[0].checks).toEqual(['A1']);
   for (const patch of [
     { candidateDigest: 'f'.repeat(64) },
     { checkId: 'D' },

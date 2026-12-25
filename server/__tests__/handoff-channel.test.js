@@ -65,7 +65,8 @@ it('flags missing declared Vitest inside the worktree and never installs it',asy
   await fs.writeFile(path.join(root,'frontend/package.json'),JSON.stringify({devDependencies:{vitest:'1'}}));
   const channel=await openHandoffChannel(opts);
   expect(channel.guidance).toContain('frontend/node_modules/.bin/vitest');
-  expect(channel.guidance).toContain('NEEDS_INPUT');
+  expect(channel.guidance).toContain('Record an essential check you cannot run as skipped, with what you tried. Never substitute a skip for a pass.');
+  expect(channel.guidance).not.toContain('NEEDS_INPUT');
 });
 it('redacts sensitive patterns and rejects ambiguous server responses and invalid callbacks',async()=>{
   const channel=await openHandoffChannel(opts);

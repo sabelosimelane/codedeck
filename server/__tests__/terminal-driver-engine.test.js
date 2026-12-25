@@ -494,6 +494,82 @@ describe('3.6 one turn', () => {
     });
   });
 
+  // Claude Code shows only some rows of a long draft, so each piece is read back before it scrolls out of sight.
+  describe('a line that scrolls in the input of Claude Code', () => {
+    const LONG = 'show each test in server/terminal-driver/turn.js failing before the fix and passing after '.repeat(11).trim();
+    const typed = () => bench.inputs.filter(([name]) => name === 'literal').map(([, , text]) => text);
+    const entered = () => bench.inputs.filter(([name]) => name === 'enter').length;
+    const answered = async () => {
+      const terminal = bench.terminals.add('demo-1', { command: 'claude', width: 48, inputRows: 3 });
+      const { id } = await deciding('demo-1', { agentCli: 'claude' });
+      return { terminal, id, answer: async () => { bench.calls[0].answer(prompt(LONG)); await settle(); } };
+    };
+    /** Runs `act` once, right after this many pieces arrived. */
+    const afterPiece = (count, act) => { reads().after = async name => { if (name === 'literal' && typed().length === count) act(); }; };
+
+    it('is read back piece by piece and sent once', async () => {
+      const { id, answer } = await answered();
+      await answer();
+      await bench.advance(20_000);
+      expect(typed().join('')).toBe(LONG);
+      expect(typed().length).toBeGreaterThan(10);
+      expect(entered()).toBe(1);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', LONG, 'sent']]]);
+      expect(bench.logged('driver.input_doubted')).toEqual([]);
+    });
+
+    it('is not sent, and typed no further, once something else got in', async () => {
+      const { terminal, id, answer } = await answered();
+      afterPiece(5, () => { terminal.draft += 'x'; });
+      await answer();
+      await bench.advance(40_000);
+      expect(typed()).toHaveLength(5);
+      expect(entered()).toBe(0);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+      expect(bench.logged('driver.input_doubted')).toEqual([expect.objectContaining({ seq: 1, by: 'input' })]);
+    });
+
+    it('waits for a piece that is drawn late, and no longer than a second', async () => {
+      const { terminal, id, answer } = await answered();
+      const drawnAfter = ms => { terminal.screen = agentScreen('claude', { transcript: terminal.transcript, width: 48, inputRows: 3, draft: typed().slice(0, -1).join('') }); bench.clock.setTimeout(() => { terminal.screen = null; }, ms); };
+      afterPiece(5, () => drawnAfter(850));
+      await answer();
+      await bench.advance(20_000);
+      expect(entered()).toBe(1);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', LONG, 'sent']]]);
+    });
+
+    it('is given up when a piece is not drawn at all', async () => {
+      const { terminal, id, answer } = await answered();
+      afterPiece(5, () => { terminal.screen = agentScreen('claude', { transcript: terminal.transcript, width: 48, inputRows: 3, draft: typed().slice(0, -1).join('') }); });
+      await answer();
+      await bench.advance(3_000);
+      expect(typed()).toHaveLength(5);
+      expect(entered()).toBe(0);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it('stops between two pieces when its owner switches it off here too', async () => {
+      const { id, answer } = await answered();
+      await answer();
+      await bench.advance(250);
+      const count = typed().length;
+      expect(count).toBeGreaterThan(1);
+      await bench.engine.stopByOwner(id, { traceId: 'trace-1' });
+      await bench.advance(40_000);
+      expect([typed().length, entered()]).toEqual([count, 0]);
+    });
+
+    it('ends with its terminal between two pieces', async () => {
+      const { id, answer } = await answered();
+      afterPiece(3, () => { bench.terminals.remove('demo-1'); });
+      await answer();
+      await bench.advance(5_000);
+      expect([typed().length, entered()]).toEqual([3, 0]);
+      expect(stored(id)).toEqual(stoppedWith('session_ended', SESSION_ENDED));
+    });
+  });
+
   it('stores, types, waits 100 ms, checks, presses Enter once and sees the agent start', async () => {
     const { id } = await deciding();
     const order = [];
@@ -817,9 +893,9 @@ describe('3.3 Claude at its prompt with work in the background', () => {
     bench.terminals.add('demo-1', { command: 'claude', screen });
     bench.drive('demo-1', { agentCli: 'claude' });
     await bench.advance(5_000);
-    bench.calls[0].answer(prompt('Check this'));
+    bench.calls[0].answer(prompt('Why?'));
     await settle();
-    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Check this']]);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Why?']]);
   });
 
   // A working line that a finished turn has replaced, with the task list still drawn between them.
@@ -830,9 +906,9 @@ describe('3.3 Claude at its prompt with work in the background', () => {
     expect(await bench.panes.observe('demo-1')).toMatchObject({ executionReason: 'agent_prompt_idle' });
     await bench.advance(5_000);
     expect(bench.calls).toHaveLength(1);
-    bench.calls[0].answer(prompt('Check this'));
+    bench.calls[0].answer(prompt('Why?'));
     await settle();
-    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Check this']]);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', 'Why?']]);
   });
 
   it.each([

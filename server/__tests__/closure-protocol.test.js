@@ -157,26 +157,38 @@ function awaitingOwner(note, fields = {}) {
     buildManifest: () => manifest, readPlan: () => ({ status: 'absent' }), stage: 'completion' });
   return { inspect, store, id, claim };
 }
-it('names the checks only the owner can settle without storing them in the closure record', async () => {
-  const { inspect, store, id } = awaitingOwner((proof) => 'PROOF ' + JSON.stringify(proof));
-  const result = await inspect();
-  expect(result).toMatchObject({ status: 'blocked', route: 'test', ownerPending: [{ id: 'D', outcome: 'skip' }] });
-  const stored = store.readRunHistory(id).events.at(-1);
-  expect(stored.kind).toBe('closure');
-  expect(Object.keys(stored.body).sort()).toEqual(
-    ['attempt', 'candidateDigest', 'deferrals', 'reasons', 'route', 'stage', 'status', 'stepIndex', 'version'].sort());
+const alsoPasses = { checkId: 'list.order', outcome: 'pass', risk: 'boundary', scenario: 'two items', assertion: 'in order', expectedFailure: 'swapped',
+  observed: 'in order', procedure: 'npm test', evidence: 'report.json', disposition: null, contract: null, baseline: null, repair: null };
+const withPass = (note) => (proof) => note(proof) + '\nPROOF ' + JSON.stringify(alsoPasses);
+it('closes over a check no agent could settle, stores it for the owner and refuses a malformed list', async () => {
+  const { inspect, store, id, claim } = awaitingOwner(withPass((proof) => 'PROOF ' + JSON.stringify(proof)));
+  claim(alsoPasses);
+  const unverified = [{ id: 'D', outcome: 'skip', reason: 'Needs a device' }];
+  expect(await inspect()).toMatchObject({ status: 'deferred', route: null, reasons: [], deferrals: [], unverified });
+  const { body } = store.readRunHistory(id).events.at(-1);
+  expect(body).toMatchObject({ status: 'deferred', deferrals: [], unverified });
+  const item = unverified[0];
+  for (const bad of [[], 'D', [{ id: 'D' }], [{ ...item, id: '' }], [{ ...item, reason: ' ' }], [{ ...item, outcome: 'pass' }], [{ ...item, extra: 1 }], [item, item]])
+    expect(() => validateClosure({ ...body, unverified: bad })).toThrow(/unverified/);
+  // Checks left open are never a verified or a blocked decision.
+  expect(() => validateClosure({ ...body, status: 'verified' })).toThrow();
+  expect(() => validateClosure({ ...body, version: 1, status: 'blocked', route: 'test', reasons: ['Open'] })).toThrow();
 });
-it('puts a suite that also fails on the base to the owner, and one without that proof to the tester', async () => {
+it('leaves a suite that also fails on the base to the owner, and one without that proof to the tester', async () => {
   const failure = '2 tests fail: export.retry, export.timeout';
   const known = { outcome: 'baseline', risk: 'suite', procedure: 'npm test', observed: failure,
     disposition: 'Both fail the same way on the base',
     baseline: { base: '1'.repeat(40), checkId: 'D', environment: 'local', failure } };
-  const note = (command) => (proof) => 'PROOF ' + JSON.stringify(proof) + '\nSUITE app | ' + command + ' | exit 1';
-  expect(await awaitingOwner(note('npm test'), known).inspect())
-    .toMatchObject({ status: 'blocked', route: 'test', ownerPending: [{ id: 'D', outcome: 'baseline' }] });
-  const other = await awaitingOwner(note('npm run e2e'), known).inspect();
-  expect(other.ownerPending).toBeNull();
-  expect(other.reasons.join(' ')).toContain('failing suite');
+  const note = (command) => withPass((proof) => 'PROOF ' + JSON.stringify(proof) + '\nSUITE app | ' + command + ' | exit 1');
+  const listed = awaitingOwner(note('npm test'), known);
+  listed.claim(alsoPasses);
+  expect(await listed.inspect()).toMatchObject({ status: 'deferred', unverified: [{ id: 'D', outcome: 'baseline' }] });
+  const unproven = awaitingOwner(note('npm run e2e'), known);
+  unproven.claim(alsoPasses);
+  const other = await unproven.inspect();
+  expect(other).toMatchObject({ status: 'blocked', route: 'test' });
+  expect(other).not.toHaveProperty('unverified');
+  expect(other.reasons.join(' ')).toMatch(/D \(latest claim: baseline\).*failing suite/);
 });
 it('stores and returns the failures a run did not cause, and refuses a malformed list', async () => {
   const failure = '2 tests fail: export.retry, export.timeout';
@@ -188,17 +200,17 @@ it('stores and returns the failures a run did not cause, and refuses a malformed
     (proof) => 'PROOF ' + JSON.stringify(proof) + '\nPROOF ' + JSON.stringify(known) + '\nSUITE app | npm test | exit 1', passing);
   claim(known);
   const knownFailures = [{ id: 'suite.app', observed: failure }];
-  expect(await inspect()).toMatchObject({ status: 'verified', knownFailures, ownerPending: null });
+  expect(await inspect()).toMatchObject({ status: 'verified', knownFailures });
   const { body } = store.readRunHistory(id).events.at(-1);
   expect(body).toMatchObject({ status: 'verified', knownFailures });
   for (const bad of [[], 'suite.app', [{ id: 'suite.app' }], [{ id: '', observed: failure }], [{ id: 'suite.app', observed: failure, extra: 1 }]])
     expect(() => validateClosure({ ...body, knownFailures: bad })).toThrow(/knownFailures/);
 });
-it('names no owner checks while the verification note itself is in doubt', async () => {
+it('leaves nothing to the owner while the verification note itself is in doubt', async () => {
   const { inspect } = awaitingOwner(() => null);
   const result = await inspect();
   expect(result.status).toBe('blocked');
-  expect(result.ownerPending).toBeNull();
+  expect(result).not.toHaveProperty('unverified');
 });
 
 // One run, one required check that is never proved. Each attempt has another candidate

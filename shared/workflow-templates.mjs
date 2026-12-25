@@ -58,13 +58,17 @@ const testNarrowFaults = `Check the tests this change added for what could look 
 const ownEnvironment = 'Set up what a check needs yourself (the app run from the worktree, test data, a test sign-in, an emulator or simulator); do not ask the owner for an environment or for evidence you can produce.';
 const acceptance = `Record the agreed acceptance checks in your note. For each, say how an agent will verify it itself on this machine: the command, or the app run from the worktree with test data, a test sign-in, an emulator or simulator. Mark a check owner-only only when it needs what no agent here can have (${ownerOnly}); give the reason and what an agent will verify of it instead, and list these under the heading Owner checks, each with what the owner should do and expect. The owner carries them out after the run; no step waits for them.`;
 const planOwnerChecks = `Say in each such task how an agent will verify it itself on this machine. A check that needs what no agent here can have (${ownerOnly}) is owner-only and is not a task: list it under ## Owner checks at the end of plan.md as a plain bullet without a box, with the reason, what the owner should do and expect, and what an agent verifies of it instead. The owner carries these out after the run; no step waits for them.`;
-const testOwnerChecks = ownEnvironment + ' The Owner checks in plan.md do not wait: verify what an agent can of each and repeat them in your note with what the owner should do and expect. If an unticked task turns out to need what no agent here can have, or an artifact from a later step, use NEEDS_INPUT once with what you tried and the evidence collected so far, and ask whether it becomes an owner check; when the owner says so, move it to Owner checks in plan.md. Do not repeat passing tests on an unchanged diff.';
-const verificationIntro = 'Start your note with a one-line outcome that says what changed. List the agreed checks and evidence for each. ' + ownEnvironment + ' For a failed agreed check, missing in-scope implementation, or a new regression, record the reproduction and work needed and report CONTINUE. For an apparently unrelated failure, run the same command on the recorded base commit under equivalent conditions. Record both revisions, the command and matching failure before treating it as pre-existing. When the cause is uncertain, run the smallest comparison that distinguishes it. If still unresolved, use NEEDS_INPUT with the evidence and a specific question. ';
-const verificationOwnerChecks = 'An owner-only check does not wait: verify what an agent can of it, and list it under Owner checks in your note with exactly what the owner should do and expect (for example, "Backend verified. Owner check: phone prompt."). If a check that is not marked owner-only turns out to need what no agent here can have, use NEEDS_INPUT once, say what you tried, and ask whether it becomes an owner check. Only the owner may drop a check or narrow scope. Record their decision verbatim. Report COMPLETE only when every agreed check has evidence, was marked owner-only when the checks were agreed or by the owner since, or has an explicit owner-approved scope change.';
-const previousVerification = verificationIntro + verificationOwnerChecks;
-const verification = verificationIntro
-  + 'Run focused checks during repair; run the final suite once per changed repository on the final revision. '
-  + verificationOwnerChecks;
+const testOwnerChecks = ownEnvironment + ' The Owner checks in plan.md do not wait: verify what an agent can of each and repeat them in your note with what the owner should do and expect. If an unticked task turns out to need what no agent here can have, or an artifact from a later step, do not stop or ask: try it, verify the closest thing you can, move the task to Owner checks in plan.md as a plain bullet without a box, and record it in your note as not verified with what you tried. Do not repeat passing tests on an unchanged diff.';
+const verificationSteps = 'Start your note with a one-line outcome that says what changed. List the agreed checks and evidence for each. ' + ownEnvironment + ' For a failed agreed check, missing in-scope implementation, or a new regression, record the reproduction and work needed and report CONTINUE. For an apparently unrelated failure, run the same command on the recorded base commit under equivalent conditions. Record both revisions, the command and matching failure before treating it as pre-existing. When the cause is uncertain, run the smallest comparison that distinguishes it. ';
+const ownerCheckStart = 'An owner-only check does not wait: verify what an agent can of it, and list it under Owner checks in your note with exactly what the owner should do and expect (for example, "Backend verified. Owner check: phone prompt."). If a check that is not marked owner-only turns out to need what no agent here can have, ';
+const finalSuite = 'Run focused checks during repair; run the final suite once per changed repository on the final revision. ';
+const verification = verificationSteps + 'If still unresolved, treat the failure as caused by this change and report CONTINUE with the evidence. ' + finalSuite
+  + ownerCheckStart + 'do not stop or ask: say what you tried, verify the closest thing you can, record it as not verified and list it there too. Never drop a check, narrow the scope or count a check you could not verify as passed. Report COMPLETE only when every agreed check has evidence or is listed under Owner checks.';
+// The wording from before the testing steps finished without the owner. Saved workflows and run snapshots hold it.
+const askingIntro = verificationSteps + 'If still unresolved, use NEEDS_INPUT with the evidence and a specific question. ';
+const askingOwnerChecks = ownerCheckStart + 'use NEEDS_INPUT once, say what you tried, and ask whether it becomes an owner check. Only the owner may drop a check or narrow scope. Record their decision verbatim. Report COMPLETE only when every agreed check has evidence, was marked owner-only when the checks were agreed or by the owner since, or has an explicit owner-approved scope change.';
+const previousVerification = askingIntro + askingOwnerChecks;
+const askingVerification = askingIntro + finalSuite + askingOwnerChecks;
 const commitReleaseNotes = 'Before committing, update CHANGELOG.md with the date and a full description of the changes, and write the same entry to its own file under docs/releases/ (creating docs/releases/ if it does not exist) named YYYY-MM-DD-HHmmss-<short-slug>.md using the current date and time so release files sort chronologically.';
 const commitOutcome = 'In your final note carry forward the verified outcome, evidence for each agreed check, any owner-approved deferrals and, under the heading Owner checks, every check the owner still has to carry out with what to do and expect, followed by each repository, branch and HEAD.';
 
@@ -88,55 +92,60 @@ export const PREVIOUS_VERIFICATION_PROMPTS = Object.freeze({
 });
 
 /**
- * The Bug fix prompts for the layout before phased fixes, with current verification guidance.
+ * The Bug fix prompts for the layout before phased fixes, with the verification guidance of that time.
  * A saved Bug fix still holding all four prompts upgrades to the phased layout as a unit.
  */
 export const PREVIOUS_BUG_FIX_PROMPTS = Object.freeze({
   Specify: 'Read the Analyse note. In your run note specify the fix for {input}: the behaviour to change, what must stay the same, likely files, and tests that will prove it. Change no code. ' + acceptance,
   Develop: 'Implement the Specify note for {input}. Write a failing test first, then make it pass. Keep the change as small as the specification allows. Leave changes uncommitted for Review and Commit; do not run git commit. Record what changed and what remains.',
   Review: 'Review the changes on this branch (both uncommitted changes and any commits since the base commit) against the Specify note. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified work. Fix every defect you find, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record your findings and fixes.',
-  Test: UNPHASED_BUG_FIX_TEST_INTRO + verification,
+  Test: UNPHASED_BUG_FIX_TEST_INTRO + askingVerification,
 });
 
-const closingEvidence = ' Record candidate evidence for each agreed check. Retain contrary results until the same check passes on the closing change. Only the owner can defer a named check.';
+const recordedEvidence = ' Record candidate evidence for each agreed check. Retain contrary results until the same check passes on the closing change. ';
+const closingEvidence = recordedEvidence + 'A named check that cannot be verified here is recorded as not verified, never dropped.';
+const askingClosingEvidence = recordedEvidence + 'Only the owner can defer a named check.';
 
 const BUG_FIX_TEST = BUG_FIX_TEST_INTRO + testNarrowFaults + ' ' + verification + closingEvidence;
+const TROUBLESHOOT_VERIFY = TROUBLESHOOT_VERIFY_INTRO + verification + closingEvidence;
 
 // Preserve exact prompts used by installed copies and active runs when templates advance.
 export const VERIFICATION_NOTE_PROMPTS = Object.freeze([
   ...[BUG_FIX_TEST_INTRO, TROUBLESHOOT_VERIFY_INTRO].flatMap(intro =>
-    [previousVerification, verification].flatMap(body => [intro + body, intro + body + closingEvidence])),
+    [previousVerification, askingVerification].flatMap(body => [intro + body, intro + body + askingClosingEvidence])),
+  BUG_FIX_TEST_INTRO + testNarrowFaults + ' ' + askingVerification + askingClosingEvidence,
   BUG_FIX_TEST,
+  TROUBLESHOOT_VERIFY,
 ]);
 
 export const WORKFLOW_TEMPLATES = Object.freeze([
   Object.freeze({
-    version: 4,
-    id: 'bug-fix', name: 'Bug fix', kind: 'bugfix', description: 'Investigate, agree on a fix, build, review, test and commit.', agentsDecide: false, progressFile: null,
+    version: 5,
+    id: 'bug-fix', name: 'Bug fix', kind: 'bugfix', description: 'Investigate, agree on a fix, build, review, test and commit.', agentsDecide: true, progressFile: null,
     nodes: Object.freeze([
       clarify(),
       node('Analyse', 'Investigator', 'Investigate {input} and reproduce it where possible. Change no code. In your run note record observations, the root cause and its evidence with files and lines and commands and output, what you ruled out, options for a fix, and your recommendation.', once(), true, false),
       node('Specify', 'Planner', BUG_FIX_SPECIFY, once(), true, true),
       node('Develop', 'Developer', BUG_FIX_DEVELOP),
       node('Review', 'Reviewer', BUG_FIX_REVIEW),
-      node('Test', 'Tester', BUG_FIX_TEST, loop(8), false, false, true),
+      node('Test', 'Tester', BUG_FIX_TEST, loop(8)),
       node('Commit', 'Committer', commitReleaseNotes + ' Commit all work in the worktree to the current branch with a message describing the fix for {input}. Include untracked files. Do not push. Finish only when git status shows a clean tree. ' + commitOutcome),
     ]),
   }),
   Object.freeze({
-    version: 6,
-    id: 'quick-change', name: 'Quick change', kind: 'build', description: 'Scope a small change, implement it, review and test in one pass, and commit.', agentsDecide: false, progressFile: null,
+    version: 7,
+    id: 'quick-change', name: 'Quick change', kind: 'build', description: 'Scope a small change, implement it, review and test in one pass, and commit.', agentsDecide: true, progressFile: null,
     nodes: Object.freeze([
       node('Scope', 'Analyst', 'Read {input} and the code it touches. Change nothing. Check whether any referenced or read-only repository must change, what behaviour must change, what must stay the same, likely files, and tests that will prove it. First look for each of these yourself in the code and documents. For anything you could not find and cannot safely assume, or if a repository is missing from this task\'s worktrees, ask the owner: use NEEDS_INPUT with one short question per item, each with the assumption you would otherwise make as its recommendation. Ask nothing you could find out yourself, and when nothing is missing ask nothing. In your run note record the scope and likely files. ' + acceptance, once(), true, false, true),
       node('Develop', 'Developer', 'Implement the Scope note for {input}. Write a failing test first, then make it pass. Keep the change as small as the scope allows. Leave changes uncommitted for Review & Test and Commit; do not run git commit. Record what changed and what remains. ' + testWhatCouldBeWrong),
       uxVerification(),
-      node('Review & Test', 'Tester', QUICK_CHANGE_TEST_INTRO + testNarrowFaults + ' ' + verification + closingEvidence, loop(3), false, false, true),
+      node('Review & Test', 'Tester', QUICK_CHANGE_TEST_INTRO + testNarrowFaults + ' ' + verification + closingEvidence, loop(3)),
       node('Commit', 'Committer', commitReleaseNotes + ' Commit all work in the worktree to the current branch with a message describing the change for {input}. Include untracked files. Do not push. Finish only when git status shows a clean tree. ' + commitOutcome),
     ]),
   }),
   Object.freeze({
-    version: 6,
-    id: 'feature-build', name: 'Feature build', kind: 'build', description: 'Plan phases, build each one, review, test and commit.', agentsDecide: false, progressFile: null,
+    version: 7,
+    id: 'feature-build', name: 'Feature build', kind: 'build', description: 'Plan phases, build each one, review, test and commit.', agentsDecide: true, progressFile: null,
     nodes: Object.freeze([
       node('Plan', 'Planner', 'Read what {input} asks for and the code it touches. Change no code. Write plan.md in the run notes folder named by its README. Size the plan to the change: work one developer can build and test in a single sitting is one phase. Add a phase only for a further piece of working behaviour that builds on the one before it, never a phase that only checks or adds tests, and use at most 4 phases. Put each acceptance check as a task in the phase that builds what it checks. ' + planOwnerChecks + ' Use ## Phase N: <title> sections with - [ ] tasks. In your run note summarise the plan and say why it has as many phases as it has.', once(), true, true),
       node('Develop', 'Developer', repairsFirst + ' Build the first phase in plan.md with unticked tasks. Write failing tests first, make them pass, tick each task when done, leave changes uncommitted for Review and Commit (do not run git commit), and record what changed. ' + checkTestWording + ' ' + testWhatCouldBeWrong),
@@ -148,18 +157,18 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
   }),
   // Builds from a todo file that already exists: the todo is the plan and the place progress is read from, so there is no planning step.
   Object.freeze({
-    version: 7,
+    version: 8,
     id: 'feature-build-from-spec', name: 'Feature Build from Spec', kind: 'build', description: 'Build a feature from a todo file that already exists, one phase per round: develop, review and test until every task is ticked.', agentsDecide: true, progressFile: 'docs/{input}',
     nodes: Object.freeze([
       node('Develop', 'Developer', 'Read the todo file docs/{input}, its session notes and the specification it names. ' + repairsFirst + ' Build the first phase in it with unticked tasks, and only that phase. Write failing tests first, make them pass, tick each task when done, add to the todo\'s session notes what the next round needs to know, leave changes uncommitted for Review and Test (do not run git commit), and record what changed. ' + checkTestWording + ' ' + testWhatCouldBeWrong),
       node('Review', 'Reviewer', 'Review the changes for the phase just built in the todo file docs/{input} (both uncommitted changes and any commits since the base commit) against that phase and the specification the todo names. On a repeat pass, read your previous Review and Test notes and review only what changed since that pass instead of re-auditing already-verified phases. Fix every defect, do not run broad test suites that the Test step will run next (run a targeted test only when needed to verify a defect you fixed yourself), and record findings and fixes.'),
       uxVerification('Read the current phase and session notes in the todo file docs/{input}. '),
-      node('Test', 'Tester', 'Test the phase just built in the todo file docs/{input} against the acceptance checks of the specification it names. ' + testGapRepair + ' While a phase in the todo still has unticked tasks, run only the tests for that phase. ' + ownEnvironment + ' If an unticked task turns out to need what no agent here can have (' + ownerOnly + '), use NEEDS_INPUT once with what you tried and the evidence collected so far, and ask whether the owner will check it themselves; when the owner says so, tick it, mark it "owner check" in the todo and list it in your note with what the owner should do and expect. Do not repeat passing tests on an unchanged diff. When no phase has unticked tasks, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Report CONTINUE while any phase in the todo has unticked tasks. Report COMPLETE only when every task is ticked and the full test suite passes.' + closingEvidence, phasedLoop(3, 40)),
+      node('Test', 'Tester', 'Test the phase just built in the todo file docs/{input} against the acceptance checks of the specification it names. ' + testGapRepair + ' While a phase in the todo still has unticked tasks, run only the tests for that phase. ' + ownEnvironment + ' If an unticked task turns out to need what no agent here can have (' + ownerOnly + '), do not stop or ask: try it, verify the closest thing you can, move the task to a plain bullet without a box under ## Owner checks in the todo, and record it in your note as not verified with what you tried and what the owner should do and expect. Do not repeat passing tests on an unchanged diff. When no phase has unticked tasks, run the full test suite once for each repository with code changes, one suite at a time and never in parallel. Report CONTINUE while any phase in the todo has unticked tasks. Report COMPLETE only when every task is ticked and the full test suite passes.' + closingEvidence, phasedLoop(3, 40)),
     ]),
   }),
   Object.freeze({
-    version: 6,
-    id: 'feature-from-requirements', name: 'Feature from requirements', kind: 'build', description: 'Settle the requirements, agree a specification, plan phases, build each one, review, test and commit.', agentsDecide: false, progressFile: null,
+    version: 7,
+    id: 'feature-from-requirements', name: 'Feature from requirements', kind: 'build', description: 'Settle the requirements, agree a specification, plan phases, build each one, review, test and commit.', agentsDecide: true, progressFile: null,
     nodes: Object.freeze([
       requirements(),
       // Not read-only: the specification is a file in the repository, committed with the feature; plan.md stays in the run notes folder.
@@ -172,14 +181,14 @@ export const WORKFLOW_TEMPLATES = Object.freeze([
     ]),
   }),
   Object.freeze({
-    version: 3,
-    id: 'troubleshoot', name: 'Troubleshoot', kind: 'troubleshoot', description: 'Gather evidence, agree on a cause, prove it with a failing test, fix and verify.', agentsDecide: false, progressFile: null,
+    version: 4,
+    id: 'troubleshoot', name: 'Troubleshoot', kind: 'troubleshoot', description: 'Gather evidence, agree on a cause, prove it with a failing test, fix and verify.', agentsDecide: true, progressFile: null,
     nodes: Object.freeze([
       node('Clarify', 'Investigator', CLARIFY_PROMPT + ' ' + acceptance, once(), true, false, true),
       node('Investigate', 'Investigator', 'Investigate {input}. Change no code. Record observations from logs or error output, data or state, and the relevant code path. Cite commands and output or files and lines. Identify the original symptom check for Verify to repeat. State the likely cause, evidence for it, evidence against it, alternatives ruled out and why, what you could not check, and one test that would disprove the cause. If evidence is insufficient, use NEEDS_INPUT with the specific question.', once(), true, true),
-      node('Prove', 'Tester', 'Write the test named in the approved Investigate note so that it fails for the stated cause of {input}, and run it. Change no production code. If the test passes, the hypothesis is wrong: record what you saw and report NEEDS_INPUT. Otherwise record the test and its failing output.'),
+      node('Prove', 'Tester', 'Write the test named in the approved Investigate note so that it fails for the stated cause of {input}, and run it. Change no production code. If the test passes, that cause is wrong: record what you saw, investigate again starting from the alternatives in that note, and prove the cause the evidence supports instead. Record the test, the cause it proves and its failing output.'),
       node('Fix', 'Developer', 'Make the failing test from the Prove note pass with the smallest change that removes the cause. Do not weaken or delete the test. Record what changed and why it removes the cause.'),
-      node('Verify', 'Tester', TROUBLESHOOT_VERIFY_INTRO + verification + closingEvidence, loop(3, 'Fix'), false, false, true),
+      node('Verify', 'Tester', TROUBLESHOOT_VERIFY, loop(3, 'Fix')),
       node('Commit', 'Committer', commitReleaseNotes + ' Commit all work in the worktree to the current branch with a message naming the cause of {input} and the fix. Include untracked files. Do not push. Finish only when git status shows a clean tree. ' + commitOutcome),
     ]),
   }),

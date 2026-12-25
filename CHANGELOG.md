@@ -1,21 +1,52 @@
 # Changelog
 
-## [2026-12-24] - Every Resume records what the run was resumed from
+## [2026-12-25] - A run no longer waits for you to verify something
 
 ### Executive Summary
-* A Resume was recorded without a reason, so nobody could tell why runs were resumed more often. Each one now says what the run was resumed from: an error, a limit, a question, an interruption or a stop, with the step and what was reported. The audit timeline in the task view shows it in words.
-* When you stop a run that waits at a limit, a question or an interruption and then resume it, that wait is recorded as the cause and not your stop.
-* Resumes can be counted by cause over up to 90 days. Resumes from before this change count as unrecorded.
+* A run used to stop with "Waiting for you: N checks to decide" when a check needed a person, or when a test had already failed before the change but was filed under another heading. It no longer does. The testing agent has to try each such check itself; what no agent can do is listed on the task when the run is over, as "checks left for you", and is never counted as passed.
+* When a reviewing or testing agent asks a question, CodeDeck answers it: do it yourself on this machine, stay away from production, real accounts and data you did not create.
+* The Run workflow dialog now says before you start which checks will be left for you, and at which steps the run can stop for you.
+* A failure the change caused still goes back to be repaired, and a run in which nothing passed does not finish.
+* The built-in workflows have a new version with this wording. In five of them (Bug fix, Quick change, Feature build, Feature from requirements, Troubleshoot) agents now also decide while planning and building, except at the steps that always ask you. Your saved workflows change only when you apply the update under Settings → Workflows; the rule about reviewing and testing applies to them already.
 
 ### Technical Details
-* **✨ New Feature:**
-  * `shared/resume-cause.mjs` — the record in the `detail` of a `resume` audit row, kept within its 2,000 characters.
-  * `server/pipelines/run-engine.js` — writes it on the owner's Resume. A `needs_input` audit row now holds the agent's questions.
-  * `server/pipelines/resume-causes.js`, `server/routes/resume-causes.js` — `GET /api/pipelines/resume-causes` (paginated, `days` 1–90, `kind`, RFC 9457 errors reporting every field and the requested path). Only GET reads it: HEAD is 405 like the others. Eval runs are left out, and so are rows dated after the request.
-  * `client/src/components/tasks/TaskView.jsx` — the cause on the audit timeline.
-* **🧪 Tests:**
-  * `resume-cause.test.js`, `resume-causes.test.js`, `resume-causes-api.test.js` — the record, the counting and the API.
-  * `pipeline-run-engine.test.js` — a Resume after each of the five causes. `TaskView.test.jsx` — the timeline.
+* **✨ Change:**
+  * `decideClosure` returns `unverified` and closes as `deferred`; the owner-only pause (`ownerOnlyBlockers`, `pauseForOwner`) is gone. `isKnownFailure` goes by the proof on the base, not by the risk it was filed under.
+  * `run-engine.js`: `settleWithoutOwner` sends an unsettled check back once per attempt; `decideForOwner` answers review and verification steps, at most three times in a pass. `test-protocol.js` lets the final note give a result to a check that was skipped or flaky at first, but never relabel it as excluded, which would keep it off the owner's list.
+  * A critical dependency that a plan adds becomes a check for Verify instead of a pause for approval.
+  * New `after-run-checks.js`, and `afterRunChecks` on the view of a finished run, shown on the desktop and the phone.
+  * `openCheckIds` counts deferred and unverified checks alike in the performance, team and assessment views.
+* **🧪 Tests:** the decision, the loop with a tester that skips, asks, or asks for another round, the start dialog, the finished task, and that the built-in prompts changed only where they told an agent to stop or ask.
+
+## [2026-12-25] - The terminal driver can send long prompts in small panes
+
+### Executive Summary
+* The driver kept calling you with "Input could not be confirmed" although its prompt stood correctly in the terminal. Claude Code's input box shows only about half of the pane's height, so a longer prompt scrolls inside it: in a pane of 80 by 24 from about 500 characters. The driver now reads each part back while it is still in sight, and still presses Enter only when all of it was seen. In a small pane a long prompt takes a few seconds to type.
+* Typing could also break off in the middle of a path, and a notice of Claude Code that came or went above the input was taken for a change in the conversation. Neither happens any more.
+* A Claude Code terminal that is working is no longer shown as idle while a long draft stands in its input.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a scrolled box has no `❯` row, and its first rule reads `─── ↑ 2 more ───`, so `input-readers.js` called the input unreadable.
+  * **Solution:** `readInput` gives such a draft the kind `scrolled`. `engine.js` types into Claude Code with `nextPiece` and `cellsKeptInSight`, so that the start of each piece stays in sight, and reads every piece back. `showsLine` accepts rows out of sight only when they were read back.
+  * `nextPiece` never starts a piece with `/` or `!`, which `typeDriverLiteral` refuses.
+  * `onlyMoved` in `turn.js` leaves out the row right above Claude Code's input.
+  * `agent-profiles/claude.js` finds a scrolled input by the count in its rule, as `startsInput`.
+* **🧪 Tests:** a captured screen of Claude Code 2.1.355, pieces at six pane sizes, and whole turns with a late piece, a missing one and a character that got in. The real engine typed 36 prompts of 300 to 2,000 characters into the real Claude Code at five pane sizes.
+
+## [2026-12-25] - A run is no longer judged on commits from the base branch
+
+### Executive Summary
+* When a task took in its base branch while its run was open, for example by merging `main` into it, the run treated every commit of that branch as its own work: they were reviewed, tested and counted as changes. A run now counts only the task's own changes.
+* The first Verify round after such a merge is a full review again, because the code under the change is different. A failure that was proven to be older than the change has to be proven again on the new base.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a run compared its worktree with the commit the task started from, which never moves.
+  * **Solution:** `findRunBase` in `server/pipelines/run-base.js` finds the newest commit of the base branch that the worktree holds. `run-places.js` hands it to the engine, the notes, the review and the closing checks as `baseCommit`, with the commit the task started from as `originalBaseCommit`. The task's stored base is unchanged.
+  * A commit made in the task's worktree is never passed, so work the owner landed by hand stays under review. The worktree's reflog tells which commits those are. Where Git cannot tell, the commit the task started from stands.
+  * Changes moved from Main are still found after a merge or a rebase, and Verify is told to compare that commit with its parent.
+* **🧪 Tests:** a fast-forward, a merge, a rebase and `git pull --rebase`, work landed by hand, a missing reflog, branch or folder, the change list and the quality view.
 
 ## [2026-12-25] - Reopened terminals of a project with a space in its name are listed
 
@@ -38,6 +69,23 @@
   * **Problem:** an agent sent the tests' temporary folders through `/.vol/<device>/<inode>`. tmux cannot resolve such a `TMUX_TMPDIR` and falls back to `/tmp`, where the owner's server is.
   * **Solution:** `server/vitest.tmux-isolation.js` puts a `tmux` program first on `PATH` that adds `-S <TMUX_TMPDIR>/tmux-<uid>/default`, and refuses to run without `TMUX_TMPDIR`.
 * **🧪 Tests:** `tmux-isolation.test.js` covers a folder that is missing, one named by its volume, and none at all.
+
+## [2026-12-24] - Every Resume records what the run was resumed from
+
+### Executive Summary
+* A Resume was recorded without a reason, so nobody could tell why runs were resumed more often. Each one now says what the run was resumed from: an error, a limit, a question, an interruption or a stop, with the step and what was reported. The audit timeline in the task view shows it in words.
+* When you stop a run that waits at a limit, a question or an interruption and then resume it, that wait is recorded as the cause and not your stop.
+* Resumes can be counted by cause over up to 90 days. Resumes from before this change count as unrecorded.
+
+### Technical Details
+* **✨ New Feature:**
+  * `shared/resume-cause.mjs` — the record in the `detail` of a `resume` audit row, kept within its 2,000 characters.
+  * `server/pipelines/run-engine.js` — writes it on the owner's Resume. A `needs_input` audit row now holds the agent's questions.
+  * `server/pipelines/resume-causes.js`, `server/routes/resume-causes.js` — `GET /api/pipelines/resume-causes` (paginated, `days` 1–90, `kind`, RFC 9457 errors reporting every field and the requested path). Only GET reads it: HEAD is 405 like the others. Eval runs are left out, and so are rows dated after the request.
+  * `client/src/components/tasks/TaskView.jsx` — the cause on the audit timeline.
+* **🧪 Tests:**
+  * `resume-cause.test.js`, `resume-causes.test.js`, `resume-causes-api.test.js` — the record, the counting and the API.
+  * `pipeline-run-engine.test.js` — a Resume after each of the five causes. `TaskView.test.jsx` — the timeline.
 
 ## [2026-12-24] - The terminal driver stops for you less often
 

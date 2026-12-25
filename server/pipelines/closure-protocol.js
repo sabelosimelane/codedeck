@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evidenceReader, closingNoteProblem } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
-import { decideClosure, ownerOnlyBlockers } from './closure-decision.js';
+import { decideClosure, openCheckReason } from './closure-decision.js';
 
 export function isDelivery(run) {
   return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
@@ -97,13 +97,17 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   const snapshot = snapshots.at(-1);
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
   const tasksOpen = plan.status === 'phased' ? plan.phases.reduce((sum, phase) => sum + phase.total - phase.done, 0) : undefined;
-  const judged = {snapshot, events, candidateDigest, testIndex,
+  const decision = decideClosure({snapshot, events, candidateDigest, testIndex,
     reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete, tasksOpen,
     // Unknown bases leave the candidate without a digest, which already blocks the close.
-    baseCommits: manifest.repositories.map(repo => repo.baseCommit).filter(Boolean)};
-  const decision = decideClosure(judged);
-  // Kept out of the stored closure record: it is derived from the same history on every read.
-  let ownerPending = ownerOnlyBlockers(judged);
+    baseCommits: manifest.repositories.map(repo => repo.baseCommit).filter(Boolean)});
+  // A decision that stays open leaves nothing to the owner yet: what was not settled is tried again.
+  const block = (reason, route = decision.route) => {
+    const open = (decision.unverified ?? []).map(openCheckReason);
+    delete decision.unverified;
+    Object.assign(decision, {status:'blocked', route: route ?? (open.length ? 'test' : null)});
+    decision.reasons.push(...open, reason);
+  };
   let problem = noteProblem(run,testIndex,noteStore,events,manifest);
   if (!problem) {
     const latest = new Map(events.filter(e=>e.kind==='check').map(e=>[e.body.checkId,e.body]));
@@ -120,17 +124,9 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
       break;
     }
   }
-  if (problem) {
-    // A note or evidence in doubt is the tester's to put right before the owner is asked anything.
-    ownerPending = null;
-    decision.status = 'blocked';
-    decision.route ??= 'test';
-    decision.reasons.push(problem);
-  }
-  if (stage === 'limit') {
-    decision.status = 'blocked';
-    decision.reasons.push(LIMIT_REASON);
-  }
+  // A note or evidence in doubt is the tester's to put right.
+  if (problem) block(problem, decision.route ?? 'test');
+  if (stage === 'limit') block(LIMIT_REASON);
   const body = {version:1,stepIndex,attempt,stage,candidateDigest,...decision};
   if(stage==='completion' && decision.status!=='blocked'){
     const ancestry=ancestryFor(manifest);
@@ -145,5 +141,5 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
     previous.snapshotId === snapshot.id && blockerIdentity(previous.body) === blockerIdentity(body);
   const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
   if (record) store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
-  return { ...decision, candidateDigest, repeated, testIndex, reviewIndex, ownerPending };
+  return { ...decision, candidateDigest, repeated, testIndex, reviewIndex };
 }

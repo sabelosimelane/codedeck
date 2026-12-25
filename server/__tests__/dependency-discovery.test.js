@@ -42,7 +42,7 @@ describe('discoverDependencies', () => {
         check: 'Simulate revoked grant. Expected result: Reject the action' },
       { label: 'contracts/jobs.json', critical: true, available: true },
       { label: 'Live notification links', critical: false },
-      { label: 'Exercise live replies', critical: false },
+      { label: 'Exercise live replies', critical: false, check: 'Check after the run' },
     ]);
     expect(requiredCheckIds({ ...review, id: 'snapshot' }, [])).toEqual(
       review.body.dependencies.slice(0, 2).map(d => d.id));
@@ -119,10 +119,46 @@ describe('discoverDependencies', () => {
       '- Local check: Reader | Replay sample | Accept valid file',
       '## Owner checks',
       '- Confirm delivery (requires a physical device)',
+      '- [x] Confirmed the wording (requires a test account)',
       '- Required dependency: lab account',
+      '## Optional dependencies',
+      '- Redis cache',
     ].join('\n'));
     const { dependencies } = await discoverDependencies({ ...args, input: 'docs/plans/report.md' });
-    expect(dependencies.map(d => [d.critical, d.available])).toEqual([[true,true],[false,false],[true,false]]);
+    expect(dependencies.map(d => [d.critical, d.available])).toEqual([[true,true],[false,false],[true,false],[false,false]]);
+    // Only what is left to a person is listed for the owner; an optional service is not theirs to check.
+    expect(dependencies.map(d => d.check === 'Check after the run')).toEqual([false,true,false,false]);
+  });
+
+  it('names every check that is left to a person, so the owner sees them before the run starts', async () => {
+    const { args, write } = await fixture();
+    await write('docs/todos/report.md', [
+      '## Phase 1: Send',
+      '- [ ] Send the report twice and store one copy',
+      '- [ ] Try the export by hand on a phone',
+      '- [ ] The owner confirms the wording',
+      '- [ ] Open it on a real Android phone',
+      '- [x] Checked the first layout manually',
+      '- [ ] Log errors in production mode',
+      'Manually written notes stay as they are.',
+      '## Owner checks',
+      '- Look at the printed page: the logo is sharp',
+      '- [ ] Listen to the reminder',
+      'They are done after the run.',
+      '## Session notes',
+      '- Nothing here',
+    ].join('\n'));
+    const { dependencies } = await discoverDependencies({ ...args, progressFile: 'docs/todos/report.md' });
+    expect(dependencies.map(d => [d.label, d.source.split(':').at(-1)])).toEqual([
+      ['Try the export by hand on a phone', '3'],
+      ['The owner confirms the wording', '4'],
+      ['Open it on a real Android phone', '5'],
+      ['Look at the printed page: the logo is sharp', '10'],
+      ['Listen to the reminder', '11'],
+    ]);
+    // They never hold a start or the run, and none counts as proved.
+    for (const item of dependencies) expect(item).toMatchObject({ critical: false, available: false,
+      check: 'Check after the run', reason: 'Left to a person. The run does not wait for it.' });
   });
 
   it('does not let an example rollout annotation downgrade a required integration check', async () => {

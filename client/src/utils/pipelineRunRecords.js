@@ -142,6 +142,15 @@ function checkOwnerChecks(step, guard, field) {
     ids.every(id => typeof id === 'string' && id.trim() !== '' && id.length <= 256), field('ownerChecks'));
 }
 
+/** What a finished run leaves for its owner to check. A backend older than this client never sends it. */
+function checkAfterRunChecks(run, guard) {
+  if (!Object.hasOwn(run, 'afterRunChecks')) return;
+  const checks = run.afterRunChecks;
+  guard(run.status === 'complete' && Array.isArray(checks) && checks.length >= 1 &&
+    checks.every(check => object(check) && text(check.id) && text(check.label) && text(check.reason)) &&
+    new Set(checks.map(check => check.id)).size === checks.length, 'afterRunChecks');
+}
+
 function checkPhaseBudget(step, guard, field) {
   if (Object.hasOwn(step.repeat, 'noProgressRounds')) {
     const { mode, noProgressRounds } = step.repeat;
@@ -242,6 +251,7 @@ export function parseRun(run, index = 0) {
   });
   guard(RUN_STATUSES.includes(run.status), 'status');
   if (Object.hasOwn(run, 'testWarning')) guard(typeof run.testWarning === 'string' && run.testWarning.trim().length > 0 && run.testWarning.length <= 1200, 'testWarning');
+  checkAfterRunChecks(run, guard);
   if (Object.hasOwn(run, 'repairEscalated')) guard(run.repairEscalated === true && run.status === 'stopped' && run.stopReason === 'no_progress', 'repairEscalated');
   guard(run.status === 'stopped' ? ['user', 'terminal', 'no_progress'].includes(run.stopReason) : run.stopReason === null, 'stopReason');
   guard(run.status === 'error' ? text(run.error) && run.error.length <= 2000 : run.error === null, 'error');

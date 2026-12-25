@@ -71,6 +71,21 @@ describe('run view with a phase budget', () => {
     expect(Object.hasOwn(view.steps[0], 'ownerChecks')).toBe(false);
   });
 
+  it('lists on a finished run what is left for the owner to check', async () => {
+    const open = [{ id: 'export.printer', outcome: 'skip', reason: 'No printer on this machine' }];
+    const quality = { latestClosure: () => ({ body: { stage: 'completion', status: 'deferred', unverified: open } }), latestSnapshot: () => ({ body: { requirements: [], dependencies: [] } }) };
+    const finishing = createRunViewBuilder({
+      runStore: { list: () => [], quality }, taskStore: { get: () => null }, workflowStore: { get: () => null },
+      decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [] },
+      progressReader: { read: async () => null, worktreeExists: async () => true },
+    });
+    const finished = { ...run, status: 'complete', steps: [progressStep(), progressStep()] };
+    expect((await finishing(finished)).afterRunChecks).toEqual([{ id: 'export.printer', label: 'export.printer', reason: 'No printer on this machine' }]);
+    expect(Object.hasOwn(await finishing(run), 'afterRunChecks')).toBe(false);
+    quality.latestClosure = () => ({ body: { stage: 'completion', status: 'verified' } });
+    expect(Object.hasOwn(await finishing(finished), 'afterRunChecks')).toBe(false);
+  });
+
   it('puts the budget on each step and names the phase grant on the pause', async () => {
     const view = await builder(run);
     expect(view.steps[0]).toMatchObject({ phaseBudgetState: 'off', phaseBudget: null, limit: null });

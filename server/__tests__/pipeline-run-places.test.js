@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { execFile } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { createLocalManifest } from '../pipelines/review-protocol.js';
 import { createRunPlaces } from '../pipelines/run-places.js';
+import { MOVED_CHANGES_MESSAGE } from '../tasks/main-changes.js';
 import { createTaskStore } from '../tasks/task-store.js';
 import { createTaskService } from '../tasks/task-service.js';
-import { groupFixture } from './helpers/group-fixture.js';
+import { git, groupFixture } from './helpers/group-fixture.js';
 import { setTaskState } from './helpers/task-state.js';
 
 const ID = '7a000000-0000-4000-8000-000000000001';
@@ -86,10 +88,53 @@ it('resolves recorded branches, repository checkouts and base revisions for veri
   const task = await tasks.create({ project: 'Demo', title: 'Proof', repositories: ['backend', 'mobile-app'] });
   const run = { project: 'Demo', taskId: ID, worktreePath: task.worktrees[0].worktreePath, worktreeBranch: task.branch, baseCommit: task.baseCommit, homePath: backend };
   const work = await places(run, { includeGit: true });
-  expect(work.worktrees).toEqual(task.worktrees.map(w => ({ repository: w.repository, path: w.worktreePath, branch: w.branch, baseCommit: w.baseCommit, repositoryPath: w.repository === 'backend' ? backend : mobile })));
+  expect(work.worktrees).toEqual(task.worktrees.map(w => ({ repository: w.repository, path: w.worktreePath, branch: w.branch, baseCommit: w.baseCommit, originalBaseCommit: w.baseCommit, repositoryPath: w.repository === 'backend' ? backend : mobile })));
   const standalone = await places({ ...run, taskId: null }, { includeGit: true });
   expect(standalone.worktrees).toEqual([work.worktrees[0]]);
   await expect(places({ ...run, taskId: '7a000000-0000-4000-8000-000000000002' }, { includeGit: true })).rejects.toThrow(/task.*no longer exists/);
+});
+
+describe('a task that took in its base branch after it started', { timeout: 30_000 }, () => {
+  const write = (cwd, file) => writeFileSync(path.join(cwd, file), `${file}\n`);
+  const commit = (cwd, file, message = `add ${file}`) => {
+    write(cwd, file);
+    git(cwd, ['add', file]);
+    git(cwd, ['commit', '-q', '-m', message]);
+    return git(cwd, ['rev-parse', 'HEAD']);
+  };
+  async function started() {
+    const { tasks, places, backend } = await setup({ link: false });
+    const task = await tasks.create({ project: 'Demo', title: 'Replies' });
+    const run = { id: 'run-1', project: 'Demo', taskId: ID, worktreePath: task.worktreePath, worktreeBranch: task.branch, baseCommit: task.baseCommit, homePath: backend, definition: { progressFile: null, steps: [] } };
+    return { backend, task, run, places, change: async () => (await createLocalManifest({ listRunPlaces: places, execFile })(run)).repositories[0] };
+  }
+
+  it('is judged on its own changes and not on the commits of that branch', async () => {
+    const { backend, task, run, places, change } = await started();
+    write(task.worktreePath, 'own.js');
+    const before = await change();
+    expect(before.inputFiles.map(file => file.path)).toEqual(['own.js']);
+
+    const taken = commit(backend, 'upstream.js');
+    git(task.worktreePath, ['merge', '-q', '--ff-only', 'main']);
+
+    expect((await places(run, { includeGit: true })).worktrees[0]).toMatchObject({ baseCommit: taken, originalBaseCommit: task.baseCommit });
+    const after = await change();
+    expect(after.inputFiles).toEqual(before.inputFiles);
+    expect(after).toMatchObject({ baseCommit: taken, originalBaseCommit: task.baseCommit, baseChanged: true, upstreamOnlyCommits: [taken] });
+  });
+
+  it.each([['merged', ['merge', '-q', '--no-edit', 'main']], ['rebased onto', ['rebase', '-q', 'main']]])('still knows the changes moved from Main once it %s that branch', async (_how, take) => {
+    const { backend, task, change } = await started();
+    commit(task.worktreePath, 'moved.js', MOVED_CHANGES_MESSAGE);
+    commit(task.worktreePath, 'own.js');
+    commit(backend, 'upstream.js');
+    git(task.worktreePath, take);
+
+    const { movedCommit, inputFiles } = await change();
+    expect(git(task.worktreePath, ['show', '-s', '--format=%s', movedCommit])).toBe(MOVED_CHANGES_MESSAGE);
+    expect(inputFiles.map(file => file.path)).toEqual(['moved.js', 'own.js']);
+  });
 });
 
 it('uses the run host location and host execFile for remote workflow runs', async () => {

@@ -74,6 +74,12 @@ describe('a task on the phone', () => {
     expect(onLoadNotes).toHaveBeenCalledWith(RUN_ID, 0, 1);
   });
 
+  it('lists the checks a finished run left for the owner', () => {
+    show({ ...completeRun(), afterRunChecks: [{ id: 'export.printer', label: 'Print the label', reason: 'No printer on this machine' }] });
+    expect(screen.getByRole('list', { name: 'Checks left for you' }).textContent).toBe('Print the labelNo printer on this machine');
+    expect(screen.getByText(/1 check left for you\./)).toBeTruthy();
+  });
+
   it('shows the phase the run is in', () => {
     show(run({ progress: { file: 'docs/todos/fix.md', status: 'in_progress', phaseCount: 3, phase: { number: 2, position: 2, title: 'Greeting', tasksTotal: 5, tasksDone: 2 } } }));
     expect(screen.getByText('Phase 2 of 3: Greeting · 2 of 5 tasks done')).toBeTruthy();

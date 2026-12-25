@@ -1137,14 +1137,15 @@ it.each(['provide','replace','narrow','defer'])('shows only the page two blocker
     expect(intent.project).toBe('Demo');
     const first = url.includes('page=0');
     return {ok:true,json:async()=>({digest:'a'.repeat(64),ready:!!decisions.length,pendingCount:decisions.length?0:1,
-      data:first ? Array.from({length:20},(_,i)=>({...item,id:String(i),label:'Other '+i, critical:i>=10, available:i>=10})): [item],
+      data:first ? Array.from({length:20},(_,i)=>({...item,id:String(i),label:'Other '+i, critical:i>=10, available:i>=10, ...(i<10 && {check:'Check after the run'})})): [item],
       page:{currentPage:first?0:1,size:20,totalPages:2,totalElements:21,hasNextPage:first}})};
   });
   const {onStart} = await renderDialog();
   fireEvent.change(screen.getByLabelText('Input'), { target:{value:'write reports'} });
   expect(startButton().disabled).toBe(true);
   const select = await screen.findByLabelText('Decision for Report contract');
-  expect(screen.queryByText(/^Other /)).toBeNull();
+  // Items already provided for stay out of sight; what nobody will check during the run is named.
+  expect(screen.getAllByText(/^Other /).map(item => item.textContent)).toEqual(Array.from({length:10},(_,i)=>'Other '+i));
   expect(screen.getAllByLabelText(/^Decision for /)).toHaveLength(1);
   expect(screen.queryByLabelText('Additional dependency')).toBeNull();
   fireEvent.change(select, {target:{value:action}});
@@ -1154,13 +1155,42 @@ it.each(['provide','replace','narrow','defer'])('shows only the page two blocker
   await waitForPreview();
   expect(screen.queryByText('Report contract')).toBeNull();
   expect(screen.queryByLabelText(/^Decision for /)).toBeNull();
-  expect(screen.getByText('10 optional checks tracked separately')).toBeTruthy();
+  expect(screen.getByText('10 checks for you after the run')).toBeTruthy();
   expect(onStart).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText('Rescan dependencies'));
   expect(startButton().disabled).toBe(true);
   await waitForPreview();
   fireEvent.click(startButton());
   expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'a'.repeat(64),decisions:[{id:'report',action,reason:'test reason',value:'report.json'}], additions:[]}}));
+});
+
+describe('when a run needs you', () => {
+  const step = (name, role, extra = {}) => ({ name, role, prompt: 'Work', repeat: { mode: 'once' }, askOwner: false, approval: false, readOnly: false, ...extra });
+  const nodes = [
+    step('Clarify', 'Developer', { askOwner: true }), step('Plan', 'Developer', { approval: true }), step('Develop', 'Developer'),
+    step('Review', 'Reviewer', { askOwner: true }), step('Test', 'Tester', { askOwner: true, repeat: { mode: 'loop_back', to: 'Develop', max: 3 } }),
+  ];
+  const everyone = { ...team, members: ['Developer', 'Reviewer', 'Tester'].map(role => ({ role, agentId: agents[1].id })) };
+  const stops = async (patch) => {
+    mockApi({ teams: [everyone], workflows: [{ ...workflowFields, id: workflows[0].id, name: 'Feature', nodes, ...patch }] });
+    await renderDialog();
+    return screen.getByRole('note', { name: 'When this run needs you' }).textContent;
+  };
+
+  it('names the steps that ask or wait for approval, and never a step that checks the work', async () => {
+    expect(await stops({ agentsDecide: true })).toBe('This run waits for you at Clarify (asks you) and Plan (your approval). Every other step runs without you.');
+  });
+  it('says which other steps can stop to ask while agents may not decide', async () => {
+    expect(await stops({ agentsDecide: false })).toBe('This run waits for you at Clarify (asks you) and Plan (your approval). Develop can also stop to ask you, because "Let agents decide" is off in this workflow.');
+  });
+  it('says so when nothing in the run needs the owner', async () => {
+    expect(await stops({ agentsDecide: true, nodes: nodes.slice(2) })).toBe('Every step of this run works without you.');
+  });
+  it('counts only the steps that will run', async () => {
+    await stops({ agentsDecide: true });
+    fireEvent.click(screen.getByLabelText('Run Clarify'));
+    expect(screen.getByRole('note', { name: 'When this run needs you' }).textContent).toBe('This run waits for you at Plan (your approval). Every other step runs without you.');
+  });
 });
 
 it('drops a stale launch decision on request when the blocker is resolved in the spec', async () => {
@@ -1193,26 +1223,31 @@ it('drops a stale launch decision on request when the blocker is resolved in the
   expect(onStart).toHaveBeenCalledWith(expect.objectContaining({preflight:{digest:'a'.repeat(64),decisions:[], additions:[]}}));
 });
 
-it('summarises optional rollout checks, blocks on scan errors and starts with a fresh spec digest', async () => {
+it('names the checks left for after the run, blocks on scan errors and starts with a fresh spec digest', async () => {
   mockApi();
   const base = global.fetch;
   const rows = Array.from({length:10}, (_, i) => ({
     id:String(i), label:'Live check '+i, source:'docs/integration/issues.md', critical:false,
-    available:false, check:'Verify live rollout', reason:'No independent local proof identified.',
+    available:false, check:'Check after the run', reason:'Left to a person. The run does not wait for it.',
   }));
+  const optional = { ...rows[0], id:'cache', label:'Redis cache', check:'Verify Redis cache' };
   let revision = 1;
   global.fetch = vi.fn(async (url, options) => {
     if (!url.includes('/runs/preflight')) return base(url, options);
     if (revision === 2) return {ok:false,status:400,json:async()=>({message:'Invalid dependency'})};
     return {ok:true,json:async()=>({digest:String(revision).repeat(64),ready:true,pendingCount:0,
-      data:rows,page:{currentPage:0,size:20,totalPages:1,totalElements:10,hasNextPage:false}})};
+      data:[...rows, optional],page:{currentPage:0,size:20,totalPages:1,totalElements:11,hasNextPage:false}})};
   });
   const {onStart}=await renderDialog();
   fireEvent.change(screen.getByLabelText('Input'), {target:{value:'test draft'}});
   await waitForPreview();
   expect(screen.getByText('Ready to start')).toBeTruthy();
-  expect(screen.getByText('10 optional checks tracked separately')).toBeTruthy();
-  expect(screen.queryByText(/^Live check /)).toBeNull();
+  expect(screen.getByText('1 optional dependency, not needed to finish: Redis cache')).toBeTruthy();
+  const after = screen.getByRole('group', { name: 'Checks for you after the run' });
+  expect(within(after).getByText('10 checks for you after the run')).toBeTruthy();
+  expect(within(after).getByText(/The run does not wait for them/)).toBeTruthy();
+  expect(within(after).getAllByRole('listitem').map(item => item.textContent)).toEqual(rows.map(row => `${row.label}docs/integration/issues.md`));
+  expect(after.open).toBe(true);
   expect(screen.queryByLabelText(/^Decision for /)).toBeNull();
   expect(screen.queryByLabelText('Additional dependency')).toBeNull();
   expect(screen.queryByText('Hold')).toBeNull();

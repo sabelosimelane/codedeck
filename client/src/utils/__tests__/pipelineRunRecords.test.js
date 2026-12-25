@@ -54,6 +54,17 @@ it('accepts the checks a stopped step waits on the owner for and rejects a malfo
     expect(() => parseRun(withChecks(bad))).toThrow('ownerChecks');
   }
 });
+it('accepts the checks a finished run leaves for the owner and rejects a malformed list', () => {
+  const run = validRun(); run.status = 'complete'; run.steps[0].status = 'complete'; run.finishedAt = '2026-11-13T12:00:00.000Z';
+  const check = { id: 'export.printer', label: 'Print the label', reason: 'No printer on this machine' };
+  expect(parseRun({ ...run, afterRunChecks: [check] }).afterRunChecks).toEqual([check]);
+  // An older backend does not send the list.
+  expect(parseRun(run).afterRunChecks).toBeUndefined();
+  for (const bad of [[], null, 'x', [null], [{ ...check, id: '' }], [{ ...check, label: ' ' }], [{ ...check, reason: 7 }], [check, check]]) {
+    expect(() => parseRun({ ...run, afterRunChecks: bad })).toThrow('afterRunChecks');
+  }
+  expect(() => parseRun({ ...validRun(), afterRunChecks: [check] })).toThrow('afterRunChecks');
+});
 it('accepts a finish action from a backend that sends it and rejects one that is not true or false', () => {
   const run = validRun();
   expect(parseRun(run).actions.finish).toBeUndefined();

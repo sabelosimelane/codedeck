@@ -140,3 +140,18 @@ it('alerts when a later retest fails and retains resolved evidence through verif
   expect(performanceExceptions(completed, h)).toMatchObject([{ id: 'device', state: 'resolved' }]);
   expect(completionEvidence(completed, h, []).quality).toBe('verified');
 });
+
+it('shows checks the agents left for after the run as open and never as an accepted or verified result', async () => {
+  const { completionEvidence } = await import('../pipelines/workflow-performance.js');
+  const h = history();
+  const completed = { ...run, steps: [{ status: 'complete', attempt: 2 }] };
+  Object.assign(h.events[0].body, {
+    status: 'deferred', route: null, unverified: [{ id: 'printer', outcome: 'skip', reason: 'No printer here' }],
+  });
+  expect(performanceExceptions(completed, h)).toEqual([
+    { id: 'printer', kind: 'deferred', label: 'printer', state: 'open' },
+  ]);
+  expect(completionEvidence(completed, h, [])).toEqual({ quality: 'risk', issue: 'Deferred checks' });
+  h.events.push(check('printer', 'fail', { attempt: 3 }));
+  expect(completionEvidence(completed, h, []).issue).toBe('Deferred check failed on retest');
+});

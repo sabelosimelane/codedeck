@@ -10,7 +10,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown } from 'lucide-react';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
-import { describeAuditDetail, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
+import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
+import { describeAfterRunChecks, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState, describeAuditDetail } from '../../utils/pipelineRunStatus';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
@@ -121,7 +122,7 @@ function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal
           && step.attempt > 0 && step.finishedAt && <MakeEvalCase run={run} step={step} />}
         {onEditAgent && <button type="button" onClick={onEditAgent}>Change agent</button>}
         {step.readOnly && <span className="pipeline-run-muted">read-only</span>}
-        {step.askOwner && <span className="pipeline-run-muted" title="This step's questions always come to you, also when agents decide">always asks you</span>}
+        {step.askOwner && !checkingSteps(run.steps)[step.index] && <span className="pipeline-run-muted" title="This step's questions always come to you, also when agents decide">always asks you</span>}
         {loopTarget && <span className="pipeline-run-muted">{`loops back to ${loopTarget.name}`}</span>}
       </div>
       {step.sessionId === null && step.status === 'pending' && !step.elapsedMs && <span className="pipeline-run-muted">This step has not started, so it has no terminal yet.</span>}
@@ -367,6 +368,14 @@ export default function TaskView({
                   : 'This run has finished. Close run takes it off the screen and closes the terminals it used.')
                 : 'All steps finished. Review the work or clean up the worktree when ready.'}</div>
             </div>
+          </div>
+        )}
+        {run.afterRunChecks && (
+          <div className="task-after-run">
+            <strong>{describeAfterRunChecks(run.afterRunChecks)}</strong>
+            <ul aria-label="Checks left for you">
+              {run.afterRunChecks.map(check => <li key={check.id}><span>{check.label}</span><small>{check.reason}</small></li>)}
+            </ul>
           </div>
         )}
         {run.status === 'complete' && completion.endedAtLimit && (

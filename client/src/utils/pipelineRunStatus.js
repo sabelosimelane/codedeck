@@ -84,6 +84,13 @@ export function describeOwnerChecks(ownerChecks) {
   return `Nothing else blocks closing. ${ownerChecks.length} ${one ? 'check needs' : 'checks need'} your decision: defer ${one ? 'it' : 'them'} under Checks you can defer in the run quality panel, then Resume. Resume without deferring sends ${one ? 'it' : 'them'} back to the tester for one more pass.`;
 }
 
+/** What a finished run says above the checks it leaves for its owner (`afterRunChecks`). */
+export function describeAfterRunChecks(checks) {
+  if (!Array.isArray(checks) || checks.length === 0) throw new Error('run status: afterRunChecks must be a non-empty list');
+  return checks.length === 1 ? '1 check left for you. It was not counted as passed.'
+    : `${checks.length} checks left for you. None was counted as passed.`;
+}
+
 export function describeRunStatus(run) {
   if (!run || typeof run !== 'object' || Array.isArray(run)) throw new Error('run status: run must be an object');
   if (typeof run.status !== 'string' || !Object.hasOwn(RUN_STATUS, run.status)) throw new Error(`run status: status ${String(run.status)} is unknown`);

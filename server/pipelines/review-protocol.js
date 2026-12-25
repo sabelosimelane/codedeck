@@ -71,7 +71,7 @@ export function createLocalManifest({ listRunPlaces, execFile, fs, qualityStore 
     if (!Array.isArray(places?.worktrees) || places.worktrees.length === 0) throw new Error(`review candidate: run ${run.id} lists no worktrees`);
     const trees = places.worktrees.map((tree, i) => {
       if (!text(tree?.repository) || !text(tree.path)) throw new Error(`review candidate: run ${run.id} worktrees[${i}] needs a repository and a path`);
-      return { repository: tree.repository, worktreePath: tree.path, baseCommit: tree.baseCommit ?? null };
+      return { repository: tree.repository, worktreePath: tree.path, baseCommit: tree.baseCommit ?? null, originalBaseCommit: tree.originalBaseCommit ?? tree.baseCommit ?? null };
     });
     const delivery = run.definition.closureCapability === 'delivery-v1';
     const snapshots = delivery ? qualityStore.listSnapshots(run.id) : [];

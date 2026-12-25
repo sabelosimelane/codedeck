@@ -55,6 +55,15 @@ export function isVerificationStep(definition, step) {
 }
 
 /**
+ * Whether a step checks the work rather than plans or builds it: a review or a verification step.
+ * Such a step never waits for the owner. CodeDeck answers what it asks (run-engine.js), and what no
+ * agent can check is listed for the owner after the run (closure-decision.js).
+ */
+export function checksAlone(definition, step) {
+  return step.kind === 'node' && (Boolean(step.reviewCapability) || isVerificationStep(definition, step));
+}
+
+/**
  * Whether a run of this definition can only finish on a progress file that already has its phases
  * when it starts: its last step is a closing Test that loops back, and no step but Setup runs before
  * that loop, so nothing in the run is asked to write the phases.

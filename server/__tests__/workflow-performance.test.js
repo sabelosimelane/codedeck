@@ -101,7 +101,7 @@ it('distinguishes accepted deferrals in the current window without counting them
     risks: 1,
     completed: 1,
     verified: 0,
-    reason: expect.stringMatching(/deferred/i),
+    reason: expect.stringMatching(/left for the owner/i),
   });
   expect(validatePerformanceCard(card)).toBe(card);
   const other = row(0, { quality: 'risk', issue: 'Missing review' });

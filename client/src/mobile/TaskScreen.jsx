@@ -2,7 +2,7 @@ import React from 'react';
 import { ChevronLeft, Terminal as TerminalGlyph } from 'lucide-react';
 import QuestionsPanel from '../components/tasks/QuestionsPanel.jsx';
 import ApprovalReview from '../components/tasks/ApprovalReview.jsx';
-import { describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeStepProgress, describeStepState } from '../utils/pipelineRunStatus';
+import { describeAfterRunChecks, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeStepProgress, describeStepState } from '../utils/pipelineRunStatus';
 import { NO_PROGRESS_ROUNDS } from '../../../shared/pipeline-definitions.mjs';
 import { describeRunControls } from './runControls';
 import ConfirmSheet from './ConfirmSheet';
@@ -130,6 +130,14 @@ export default function TaskScreen({ row, busy, banner = null, onBack, onOpenSes
           <p className="m-task-warning" role="status">{ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : verificationStopDetail(run) ?? (run.progress
             ? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`
             : `This loop ran ${NO_PROGRESS_ROUNDS} rounds without finishing. Check what the steps reported, then Resume to try again.`)}</p>
+        )}
+        {run.afterRunChecks && (
+          <div className="m-task-after-run">
+            <p>{describeAfterRunChecks(run.afterRunChecks)}</p>
+            <ul aria-label="Checks left for you">
+              {run.afterRunChecks.map(check => <li key={check.id}><span>{check.label}</span><small>{check.reason}</small></li>)}
+            </ul>
+          </div>
         )}
         {run.taskId !== null && run.status === 'complete' && landingSection}
         <ol className="m-steps" aria-label="Steps">

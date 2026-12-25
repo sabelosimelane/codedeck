@@ -145,7 +145,7 @@ it('labels and filters accepted deferrals without counting them as verified', as
   fireEvent.change(screen.getByLabelText('Attention'), { target: { value: 'deferred' } });
   expect(performanceCards).toHaveBeenLastCalledWith(expect.objectContaining({ page: 0, level: 'deferred' }));
   fireEvent.click(screen.getByText('How the signals work'));
-  expect(screen.getByText(/accepted deferrals/i)).toBeTruthy();
+  expect(screen.getByText(/checks left for you are the only issue/i)).toBeTruthy();
   expect(screen.getByText(/accepted limits with only/i)).toBeTruthy();
   expect(screen.getByText(/evaluation rubric/i)).toBeTruthy();
 });

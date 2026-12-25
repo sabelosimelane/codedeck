@@ -1,3 +1,5 @@
+import { describeOpenChecks } from '../../shared/closure-evidence.mjs';
+
 import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
@@ -225,7 +227,7 @@ export function assessmentPacket(histories) {
     manifest: hash(chunks.map((c) => c.id)),
     open: [...open],
     candidate: delivery?.candidateDigest ?? null,
-    deferrals: delivery?.deferrals ?? [],
+    openChecks: describeOpenChecks(delivery ?? {}),
   };
 }
 

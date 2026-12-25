@@ -1,6 +1,6 @@
 // What one turn does, decided without touching a terminal, a store or a clock.
 import { DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
-import { draftReadsWorking, draftShows } from './input-readers.js';
+import { cellsOf, draftReadsWorking, draftShows, hasNoticeRow, showsLine } from './input-readers.js';
 import { isIdleAtPrompt, isUndisturbed, whoHasPane } from './stop-detector.js';
 
 // How a driver closes for good: `{ reason, message }`, as the store's `stop` takes it.
@@ -87,17 +87,18 @@ function showsLess(before, after) {
 /**
  * Whether the rows above the input are the ones from before. An input that grew by `grown` rows takes
  * as many from above: free rows, or on a full screen the first ones. Claude Code may also blank the row
- * that is then the first. Blank rows say nothing, so only the others are compared, in their order.
+ * that is then the first. Blank rows say nothing, so only the others are compared, in their order, and
+ * neither does `noticeRow`, the row a CLI keeps for its notices right above the line that starts the input.
  */
-function onlyMoved(before, after, grown) {
+function onlyMoved(before, after, grown, noticeRow) {
   const column = panelColumn(before.above);
   if (column !== panelColumn(after.above)) return false;
   if (column !== -1) {
     return showsLess(panelRows(before.above, column), panelRows(after.above, column))
-      && onlyMoved({ ...before, above: withoutPanel(before.above, column) }, { ...after, above: withoutPanel(after.above, column) }, grown);
+      && onlyMoved({ ...before, above: withoutPanel(before.above, column) }, { ...after, above: withoutPanel(after.above, column) }, grown, noticeRow);
   }
   if (before.above.length - after.above.length > grown) return false;
-  const text = above => above.flatMap((row, index) => (row === '' ? [] : [{ row, index }]));
+  const text = above => above.flatMap((row, index) => (row === '' || (noticeRow && index === above.length - 2) ? [] : [{ row, index }]));
   const [had, has] = [text(before.above), text(after.above)];
   const lost = had.length - has.length;
   if (lost < 0 || !sameRows(had.slice(lost).map(({ row }) => row), has.map(({ row }) => row))) return false;
@@ -119,21 +120,20 @@ function onlyHintsWent(before, after) {
   return next === after.length;
 }
 
-// A piece neither starts nor ends with a space, and never parts the two units of one character.
-const partsWell = (line, at) => !/\s/.test(line[at - 1]) && !/[\s\uDC00-\uDFFF]/.test(line[at]);
-/** The line in the pieces it is typed in, so that a CLI does not take it for pasted text. */
-export function typedPieces(line) {
-  const pieces = [];
-  let from = 0;
-  while (line.length - from > DRIVER_LIMITS.typedPiece) {
-    let to = from + DRIVER_LIMITS.typedPiece;
-    while (to > from + 1 && !partsWell(line, to)) to -= 1;
-    // Nothing but spaces: the piece goes on to where the next one can start.
-    if (!partsWell(line, to)) while (to < line.length && !partsWell(line, to)) to += 1;
-    pieces.push(line.slice(from, to));
-    from = to;
-  }
-  return from < line.length ? [...pieces, line.slice(from)] : pieces;
+// A piece neither starts nor ends with a space, does not begin like a command, which the runtime
+// refuses to type, and never parts the two units of one character.
+const partsWell = (line, at) => !/\s/.test(line[at - 1]) && !/[\s/!\uDC00-\uDFFF]/.test(line[at]);
+/**
+ * The part of the line that is typed next, of at most this many cells. A line is typed in pieces so
+ * that a CLI does not take it for pasted text, and so that each one can be read back where it scrolls.
+ */
+export function nextPiece(line, from, cells) {
+  const most = Math.min(cells, DRIVER_LIMITS.typedPiece);
+  let to = Math.min(from + most, line.length);
+  while (to > from + 1 && !(partsWell(line, to) && cellsOf(line.slice(from, to)) <= most)) to -= 1;
+  // Nothing but spaces: the piece goes on to where the next one can start.
+  while (to < line.length && !partsWell(line, to)) to += 1;
+  return line.slice(from, to);
 }
 
 const WORK = ['agent_working', 'agent_delegated'];
@@ -154,7 +154,7 @@ export const submits = data => /(?:^|[^\x1b])\r/.test(data.replace(PASTED, ''));
 export function answeredBy(observation, { ownerActed, provenByWork, context }) {
   if (!isAtWork(observation, context)) return null;
   if (ownerActed) return 'owner';
-  return provenByWork && observation.input.kind !== 'draft' ? 'work' : null;
+  return provenByWork && !['draft', 'scrolled'].includes(observation.input.kind) ? 'work' : null;
 }
 
 /** Whether this reading's working status is only the driver's own line standing in the input. */
@@ -163,13 +163,14 @@ const isOwnDraft = (observation, line) => draftReadsWorking(observation.agentCli
 /**
  * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
  * Enter may be pressed: the first of `pane`, `state`, `input`, `above` and `below` that differs, for the log.
- * `before` is the last reading before the line was typed.
+ * `before` is the last reading before the line was typed, and `shown` how much of the line was read
+ * back while it was typed: only that may be out of sight now.
  */
-export function doubtAboutTyped({ before, after, line, context }) {
+export function doubtAboutTyped({ before, after, line, shown = 0, context }) {
   if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
   if (!isUndisturbed(after) || !(isIdleAtPrompt(after) || isOwnDraft(after, line))) return 'state';
-  if (after.input.kind !== 'draft' || !after.input.cursorAtEnd || !draftShows(after.input.text, line)) return 'input';
-  if (before.around === null || !onlyMoved(before.around, after.around, after.input.text.split('\n').length - 1)) return 'above';
+  if (!showsLine(after.input, line, shown)) return 'input';
+  if (before.around === null || !onlyMoved(before.around, after.around, after.input.text.split('\n').length - 1, hasNoticeRow(after.agentCli))) return 'above';
   return onlyHintsWent(before.around.below, after.around.below) ? null : 'below';
 }
 

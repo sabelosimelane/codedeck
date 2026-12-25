@@ -210,7 +210,10 @@ export async function buildCandidateManifest({
     let movedCommit = null;
     if (baseCommit) {
       try {
-        movedCommit = await findMovedCommit({ worktreePath, baseCommit, execFile });
+        // Its parent is where the task started, or after a rebase the commit the task now stands on.
+        for (const start of new Set([originalBaseCommit ?? baseCommit, baseCommit])) {
+          movedCommit ??= await findMovedCommit({ worktreePath, baseCommit: start, execFile });
+        }
       } catch {
         // Recorded as a missing input, which leaves the candidate without a digest and stops the check.
         missingInputs.push(`${repository}:moved_changes`);

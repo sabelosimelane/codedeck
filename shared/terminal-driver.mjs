@@ -16,6 +16,8 @@ export const DRIVER_LIMITS = Object.freeze({
   prompt: 2000,
   // Claude Code folds more than 800 characters that arrive at once into a placeholder, which proves nothing.
   typedPiece: 400,
+  // How often a typed piece is looked for before it counts as not shown.
+  echoReadings: 10,
   reason: 1000,
   message: 4000,
   agentName: 64,
