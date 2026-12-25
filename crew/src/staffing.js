@@ -17,7 +17,45 @@ export function configFor(member, profile, place = Number(member.id.slice(1)) - 
   return slotsOf(profile)[place] ?? named(member.config.name) ?? profile.members[0];
 }
 
-/** Open, with every dependency merged, and on no path a held piece is on: what a claim would accept. */
+export const pendingMerges = ({ merge_after = [] }, pieces) =>
+  merge_after.filter(id => !pieces.some(other => other.id === id && other.status === 'merged'));
+
+/** A developer keeps their files until merge. Simulate freeing those reservations in
+ * dependency order. One free developer can run the remaining prerequisites serially,
+ * but a cycle of file locks (even through a later integration task) cannot clear. */
+export function reservationCheck(pieces, sharedPaths, capacity) {
+  const byId = new Map(pieces.map(piece => [piece.id, piece]));
+  const waiting = pieces.filter(piece => HELD.includes(piece.status) && pendingMerges(piece, pieces).length);
+  const ancestors = new Map();
+  function needs(piece) {
+    if (!ancestors.has(piece)) {
+      const required = new Set();
+      function visit(id) {
+        const task = byId.get(id);
+        if (task.status === 'merged' || required.has(task)) return;
+        required.add(task);
+        task.depends_on.forEach(visit);
+        task.merge_after?.forEach(visit);
+      }
+      piece.merge_after.forEach(visit);
+      ancestors.set(piece, [...required]);
+    }
+    return ancestors.get(piece);
+  }
+  return extra => {
+    const held = waiting.concat(extra);
+    if (held.length >= capacity) return false;
+    while (held.length) {
+      const free = held.findIndex(piece => !needs(piece).some(task =>
+        held.some(other => other === task || overlap(task.paths, other.paths, sharedPaths))));
+      if (free < 0) return false;
+      held.splice(free, 1);
+    }
+    return true;
+  };
+}
+
+/** Open, with every development dependency merged, and on no path a held piece is on: what a claim would accept. */
 export function claimableOf(pieces, sharedPaths) {
   const held = pieces.filter(piece => HELD.includes(piece.status));
   return pieces.filter(piece => piece.status === 'open'
@@ -28,24 +66,38 @@ export function claimableOf(pieces, sharedPaths) {
 /** Choose the largest compatible set up to capacity, preferring earlier tasks on ties.
  * A greedy prefix can lock a directory that several independent tasks need. The board
  * limits a plan to 30 pieces and the profile bounds search depth to 8 developers. */
-export function parallelWork(pieces, sharedPaths, capacity) {
+export function parallelWork(pieces, sharedPaths, capacity, turnsPerPiece = Infinity) {
   const ready = claimableOf(pieces, sharedPaths);
+  const deferred = new Set(ready.filter(piece => pendingMerges(piece, pieces).length));
+  // Break ties in favour of work that can unblock other developers.
+  ready.sort((a, b) => Number(deferred.has(a)) - Number(deferred.has(b)));
+  const safe = reservationCheck(pieces, sharedPaths, capacity);
+  const waiting = pieces.filter(piece => HELD.includes(piece.status) && pendingMerges(piece, pieces).length).length;
+  const earlySlots = turnsPerPiece === 1 ? 0 : Math.max(0, capacity - waiting - 1);
+  const target = Math.min(capacity, ready.length - deferred.size + earlySlots);
+  const reserved = [];
   const conflicts = new Map();
   const selected = [];
   let best = [];
   function visit(candidates) {
     for (let i = 0; i < candidates.length; i++) {
-      if (best.length === capacity || selected.length + candidates.length - i <= best.length) return;
+      if (best.length === target || selected.length + candidates.length - i <= best.length) return;
       const piece = candidates[i];
+      if (deferred.has(piece)) {
+        if (reserved.length >= earlySlots) return;
+        if (!safe([...reserved, piece])) continue;
+        reserved.push(piece);
+      }
       selected.push(piece);
       if (selected.length > best.length) best = [...selected];
-      if (best.length < capacity) {
+      if (best.length < target) {
         if (!conflicts.has(piece)) {
           conflicts.set(piece, new Set(ready.filter(other => overlap(piece.paths, other.paths, sharedPaths))));
         }
         visit(candidates.slice(i + 1).filter(other => !conflicts.get(piece).has(other)));
       }
       selected.pop();
+      if (deferred.has(piece)) reserved.pop();
     }
   }
   visit(ready);
@@ -85,7 +137,7 @@ export function newMemberWanted({
   if (active.length < (paired ? 2 : 1)) return remaining ? next : null;
   if (self && !paired) return null;
   const free = active.filter(member => !resting.has(member.id) && !holds(pieces, member.id));
-  const demand = paired ? (ready ?? parallelWork(pieces, sharedPaths, limits.active)).length : separate(pieces, sharedPaths);
+  const demand = paired ? (ready ?? parallelWork(pieces, sharedPaths, limits.active, limits.turnsPerPiece)).length : separate(pieces, sharedPaths);
   return demand > free.length ? next : null;
 }
 
@@ -96,7 +148,11 @@ export function newMemberWanted({
  */
 export function turnsToGive({ members, pieces, sharedPaths, unread, asking, uncovered, running, resting, ready }) {
   const active = builders(members).filter(member => !GONE.includes(member.status));
-  const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id));
+  // Give a merge-only dependent one development turn. Its existing worktree and
+  // claim survive a restart. Wake it for update and checks once all merges land.
+  const parked = new Set(pieces.filter(piece => piece.turns_used > 0 && piece.claimed_by
+    && pendingMerges(piece, pieces).length).map(piece => piece.claimed_by));
+  const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id) && !parked.has(member.id));
   const chosen = new Set(idle.filter(member => (holds(pieces, member.id) ? !asking.has(member.id) : unread.has(member.id))).map(member => member.id));
   const taking = active.filter(member => (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
   let wanted = (ready ? ready.length : separate(pieces, sharedPaths)) - taking;

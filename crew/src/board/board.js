@@ -10,7 +10,7 @@ import { Refused } from './errors.js';
 import { overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, readRows, update } from './rows.js';
-import { configFor } from '../staffing.js';
+import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
 import { isReady } from '../worktrees.js';
 
 const RELEASES_BEFORE_STUCK = 3;
@@ -363,6 +363,19 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     return { round: run.round, brief: readFileSync(briefFile(run.id, run.round), 'utf8') };
   }
 
+  const capacity = ({ profile }) => profile.staffing === 'fixed'
+    ? Math.min(profile.limits.active, slotsOf(profile).length) : profile.limits.active;
+
+  function checkReservations(run, pieces, extra = []) {
+    if (run.profile.limits.turnsPerPiece === 1 && (extra.length || pieces.some(piece =>
+      piece.status === 'claimed' && pendingMerges(piece, pieces).length))) {
+      throw new Refused('Early development requires a second turn to update and finish. Wait for the prerequisite to merge.');
+    }
+    if (!reservationCheck(pieces, run.project_config.sharedPaths, capacity(run))(extra)) {
+      throw new Refused('Leave a developer and the files needed for each merge prerequisite available. Narrow the paths or use a development dependency.');
+    }
+  }
+
   /** The rules of the whole plan, over every piece that still counts. */
   function demandSound(run, pieces, before = null) {
     const units = unitsOf(run).map(unit => unit.id);
@@ -379,6 +392,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     const lost = before === null ? [] : units.filter(unit => covered(before).has(unit) && !covered(pieces).has(unit));
     if (lost.length > 0) problems.push(`no piece covers ${lost.join(', ')}: every unit must be covered`);
     if (problems.length > 0) throw new Refused(problems.join('; '));
+    checkReservations(run, pieces);
   }
 
   const demandSplit = (run, pieces) => {
@@ -417,6 +431,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
         }));
       }
       setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
+      if (paired && given.some(piece => piece.merge_after?.length) &&
+          parallelWork(piecesOf(run), run.project_config.sharedPaths, capacity(run), run.profile.limits.turnsPerPiece).length < 2) {
+        throw new Refused('Plan at least two independent development pieces without locking the files needed for a merge prerequisite.');
+      }
       update(db, 'crew_runs', { id: run.id }, { scope, updated_at: time() });
       event(run.id, member.id, 'scope', scope, reason);
       event(run.id, member.id, 'plan', split.id, `${given.length} pieces`);
@@ -520,6 +538,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       const blocker = inTheWay(run, pieces, id, piece.paths);
       if (blocker) against.push(blocker);
       if (against.length > 0) throw new Refused(`${id} cannot be claimed: ${against.join('; ')}`);
+      if (pendingMerges(piece, pieces).length) checkReservations(run, pieces, [piece]);
       // A planner can claim a piece before the scheduler gets a turn. Protect that first pair.
       if (paired && piece.kind === 'work' && !pieces.some(one => one.kind === 'work' && ['claimed', 'merging', 'merged'].includes(one.status))) {
         const ready = pieces.filter(one => one.status === 'open' && one.depends_on.length === 0);
@@ -760,7 +779,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   const record = (runId, kind, subject, detail = '') => event(runId, 'service', kind, subject, detail.slice(0, 2000));
 
   function demandMergeReady(piece, pieces) {
-    const pending = piece.merge_after.filter(id => pieces.find(other => other.id === id)?.status !== 'merged');
+    const pending = pendingMerges(piece, pieces);
     if (pending.length) throw new Refused(`${piece.id} must merge after ${pending.join(', ')}. Keep your claim, commit your work, and end your turn. The scheduler will resume you when ready.`);
   }
 

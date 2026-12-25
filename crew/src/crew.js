@@ -26,7 +26,7 @@ import { ALL_FAILED, asksFor, FINAL_CHECK, grants, LIMIT_REACHED } from './servi
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
-import { claimableOf, newMemberWanted, parallelWork, slotsOf, turnsToGive } from './staffing.js';
+import { claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
 
@@ -418,6 +418,7 @@ export async function openCrew({
     const current = state();
     const member = current.members.find(one => one.id === memberId);
     const held = current.pieces.find(piece => piece.claimed_by === member.id) ?? null;
+    const pending = held ? pendingMerges(held, current.pieces) : [];
     const claimable = claimableOf(current.pieces, current.run.project_config.sharedPaths).map(piece => piece.id);
     const uncovered = uncoveredOf(current);
 
@@ -429,13 +430,13 @@ export async function openCrew({
     let prompt;
     if (member.conversation_id === null) {
       prompt = firstPrompt({
-        paired: autoChecks, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        pending, paired: autoChecks, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held,
         selfStaffed: profile.staffing === 'self' ? { members: profile.members, active: profile.limits.active, total: profile.limits.total } : null,
       });
     } else {
-      prompt = nextPrompt({ held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+      prompt = nextPrompt({ pending, held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
     }
     if (autoChecks) {
       const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
@@ -447,7 +448,7 @@ export async function openCrew({
         prompt = `First split the remaining development. Keep every existing edit in your worktree. Use \`crew piece amend ${held.id} --paths <your files>\` to narrow your claim to specific files before any more coding. ${handoff}
 The same unit may be covered twice. Crew starts the other developer automatically. Confirm the second claim with \`crew status\`, then build your part concurrently. If there is no safe division, use crew ask-owner and end the turn.\n\n${prompt}`;
       }
-      prompt += '\n\nDevelop requires two independent development pieces with disjoint files. Both developers write code. Leave reviews to Verify. Check `crew status` for your assignment, use `crew piece show <id>` for its goal and paths, and coordinate interfaces via `crew say`. End your turn after submitting the plan or finishing your assignment.';
+      prompt += '\n\nDevelop requires at least two independent development pieces with disjoint files. All developers write code. Leave reviews to Verify. Check `crew status` for your assignment, use `crew piece show <id>` for its goal and paths, and coordinate interfaces via `crew say`. End your turn after submitting the plan or finishing your assignment.';
     }
 
     const marks = async () => {
@@ -745,7 +746,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
 
         const restingProviders = new Set([...resting.values()].map(rest => rest.provider));
         // Size the crew and reserve work from the same conflict-free selection.
-        const readyWork = autoChecks ? parallelWork(current.pieces, shared, profile.limits.active) : undefined;
+        const capacity = profile.staffing === 'fixed' ? Math.min(slots.length, profile.limits.active) : profile.limits.active;
+        const readyWork = autoChecks ? parallelWork(current.pieces, shared, capacity, profile.limits.turnsPerPiece) : undefined;
         const slot = newMemberWanted({
           paired: autoChecks, ready: readyWork,
           staffing: profile.staffing, started: board.startedIn(runId), members: current.members, pieces: current.pieces, sharedPaths: shared, limits: profile.limits, slots, remaining: true,
@@ -812,7 +814,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
         // Whoever could go on waits for an answer.
         if (current.questions.length > 0) return questionsForTheOwner();
-        const idle = active.find(one => !resting.has(one.id));
+        const idle = active.find(one => !resting.has(one.id) && !holding(one.id));
         if (stalled < MOST_STALLED && idle) {
           // Nobody is left to move: one is woken, and after twice without a change the owner is asked.
           start(idle.id, memberTurn(idle.id, halt.signal));

@@ -219,3 +219,48 @@ describe('automatic Develop with agents planning the split', () => {
     expect(parallelWork([...pieces, merging], [], 6).map(one => one.id)).toEqual(['P1', 'P3']);
   });
 });
+
+describe('development ahead of a merge dependency', () => {
+  const browser = piece('P21', { merge_after: ['P20'] });
+  const integration = piece('P20', { depends_on: ['P18', 'P19'] });
+  const initial = [piece('P18'), piece('P19'), integration, browser];
+  const selected = (pieces, capacity) => parallelWork(pieces, [], capacity).map(p => p.id);
+
+  it('starts the browser test before integration, parks it after one turn, then wakes the same developer', () => {
+    expect(selected(initial, 6)).toEqual(['P18', 'P19', 'P21']);
+    const held = { ...browser, status: 'claimed', claimed_by: 'm3', turns_used: 0 };
+    const turns = () => give({ pieces: [integration, held], members: [member('m3')] });
+    expect(turns()).toEqual(['m3']);
+    held.turns_used++;
+    expect(turns()).toEqual([]);
+    expect(give({ pieces: [{ ...integration, status: 'merged' }, held], members: [member('m3')] })).toEqual(['m3']);
+  });
+
+  it('leaves capacity for the prerequisite even when tests are listed first', () => {
+    const tests = ['P1', 'P2', 'P3'].map(id => piece(id, { merge_after: ['P4'] }));
+    expect(selected([...tests, piece('P4')], 2)).toEqual(['P4', 'P1']);
+    expect(selected([{ ...tests[0], status: 'claimed', claimed_by: 'm1' }, ...tests.slice(1), piece('P4')], 2)).toEqual(['P4']);
+    expect(selected([...tests, piece('P4')], 1)).toEqual(['P4']);
+  });
+
+  it('cannot reserve files needed by a transitive prerequisite or create a mutual lock', () => {
+    expect(selected([piece('P18'), piece('P19'), integration, { ...browser, paths: ['src/P18/'] }], 6)).toEqual(['P18','P19']);
+    expect(selected([piece('P18'), piece('P19'), integration, { ...browser, paths: ['src/P20/'] }], 6)).toEqual(['P18','P19']);
+    const a = piece('P1', { merge_after: ['P3'], paths: ['a'] });
+    const b = piece('P2', { merge_after: ['P4'], paths: ['b'] });
+    const result = selected([a, b, piece('P3', { paths: ['b'], depends_on: ['P5'] }), piece('P4', { paths: ['a'], depends_on: ['P5'] }), piece('P5')], 4);
+    expect(result).toEqual(['P5','P1']);
+  });
+});
+
+it('parks a developer even if the plan has uncovered work', () => {
+  const held = piece('P2', { status: 'claimed', claimed_by: 'm1', turns_used: 1, merge_after: ['P1'] });
+  expect(give({ pieces: [piece('P1'), held], members: [member('m1')], uncovered: 1 })).toEqual([]);
+});
+
+it('respects a one-turn budget when early development would require a second turn', () => {
+  const tasks = [piece('P1'), piece('P2', { merge_after: ['P1'] })];
+  expect(parallelWork(tasks, [], 2, 1).map(p => p.id)).toEqual(['P1']);
+  tasks[0].status = 'merged';
+  expect(parallelWork(tasks, [], 2, 1).map(p => p.id)).toEqual(['P2']);
+});

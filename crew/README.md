@@ -49,8 +49,17 @@ Later changes go through **Settings → Agents → Crew**. Editing the old file 
 - `staffing`: `fixed` adds a member when more pieces can be built side by side than members are free.
   In automatic Develop, `self` lets agents plan the split. The scheduler assigns a developer
   to each independent ready piece up to the configured limits, reusing free members before
-  adding more in model order. The model list repeats and `count` is ignored. Tasks wait for
-  their dependencies to merge and conflicting files to become available.
+  adding more in model order. The model list repeats and `count` is ignored. Developers use disjoint files.
+  In a plan, `depends_on` lists pieces that must merge before development can start.
+  Use `merge_after` when the developer can work from an agreed interface and only the
+  final checks and merge need the implementation. For example, a browser test with
+  `"depends_on": [], "merge_after": ["ui"]` starts alongside the UI. The developer
+  commits the failing test locally and ends the turn, keeping the claim. Crew resumes
+  the developer to update, check and finish when the UI merges. A one-turn budget
+  requires waiting until the prerequisite merges. Crew preserves capacity and file
+  access for prerequisites. Both lists use plan keys in `crew plan add` and piece IDs
+  in `crew piece add` and `crew piece amend` (`--depends-on` and `--merge-after`).
+  Existing plans retain their original start dependencies until explicitly amended.
   In manual `self` runs, one member starts and members can `recruit`, `wake` and `retire` each other.
 - `reporter`: the entry that checks the result and writes the note.
 - `limits.active` members work at once; `limits.total` are ever started in a round; `minutes` and

@@ -1,9 +1,11 @@
 /** What a member is told: at its first turn, and between turns (Spec §9.5). */
 const list = lines => lines.map(line => `- ${line}`).join('\n');
 
-const pairedSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"api","title":"Build endpoint","goal":"Implement service","covers":["T1"],"paths":["src/api.js","test/api.test.js"],"depends_on":[]},{"key":"ui","title":"Build form","goal":"Implement client","covers":["T1"],"paths":["src/form.js","test/form.test.js"],"depends_on":[]}]}
-- Plan 2 to 30 coding assignments covering every unit. Start with at least two independent development pieces with no dependencies and disjoint paths. Split even a single unit across developers, e.g. API and client or two modules. Include each developer's tests in their assignment. Use specific files, not broad shared folders.
-- Agree interfaces in the goals so both can develop immediately. Plan subsequent integration separately when needed. Leave reviews to Verify. If a safe split is impossible use crew ask-owner. End your turn when the plan is accepted.`;
+const pairedSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"api","title":"Build endpoint","goal":"Implement service","covers":["T1"],"paths":["src/api.js","test/api.test.js"],"depends_on":[]},{"key":"ui","title":"Build form","goal":"Implement client","covers":["T1"],"paths":["src/form.js","test/form.test.js"],"depends_on":[]},{"key":"browser","title":"Test the form","goal":"Write a failing browser test first","covers":["T1"],"paths":["test/form.browser.test.js"],"depends_on":[],"merge_after":["api","ui"]}]}
+- Plan 2 to 30 coding assignments covering every unit. Start with at least two independent development pieces with no development dependencies and disjoint paths. Split even a single unit across developers, e.g. API and client or two modules. Include focused unit tests with implementation. Assign independent browser, integration and acceptance tests to separate developers. Use specific files, not broad shared folders.
+- Maximise parallel development. Agree interfaces, selectors and behaviour in the goals. For every dependency ask whether the developer can start from that contract. Use depends_on only when development cannot start until the other piece merges.
+- Use merge_after for work that can start now but needs another piece to pass checks. A browser test should start alongside the implementation, fail first and merge after the feature. Keep its files separate. Never list the same key in both fields.
+- Plan integration separately when needed. Leave reviews to Verify. If a safe split is impossible use crew ask-owner. End your turn when the plan is accepted.`;
 
 const manualSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"form","title":"...","goal":"...","covers":["T1"],"paths":["src/form/"],"depends_on":[]}]}
 - 1 to 30 pieces that can be built apart; every unit covered; a path is a file or a folder ending in /; no cycles.
@@ -18,7 +20,18 @@ The members decide who is needed. Recruit only when an open piece can be built a
 \`crew status\` shows each member's piece, last turn and how long it has waited.
 `;
 
-export function firstPrompt({ paired = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
+function assignment(held, pending, first) {
+  const lead = first ? 'You already hold' : 'You hold';
+  const task = `${lead} ${held.id}: ${held.title}.`;
+  if (pending.length) {
+    return `${task} Start now. Only merging waits for ${pending.join(', ')}. Write and run your tests first, confirm any expected failure, commit your work locally and end your turn. Keep your claim. Do not poll, release, weaken tests or call crew finish. Crew resumes you after the prerequisites merge.`;
+  }
+  if (held.merge_after?.length) return `${task} Run crew update, run the tests and checks against the merged implementation, then crew finish --summary "<what you built>".`;
+  return first ? task + ' Go on with what your worktree holds of it, commit, and run `crew finish`.'
+    : task + ' Go on with it, commit, and run `crew finish --summary "<what you built>"`.';
+}
+
+export function firstPrompt({ pending = [], paired = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
   return `You are ${memberId}, a member of a crew of coding agents that builds one phase of a plan. No member leads it.
 
 ## Rules
@@ -55,7 +68,7 @@ ${phase.heading ? `\n## The phase\n${phase.heading} (from ${phase.source})\n` : 
 ${list(units.map(unit => `${unit.id}: ${unit.text}`))}
 ${phase.later.length > 0 ? `\nNot now (do not build these):\n${list(phase.later)}\n` : ''}
 ## Claimable now
-${held ? `You already hold ${held.id}: ${held.title}. Go on with what your worktree holds of it, commit, and run \`crew finish\`.`
+${held ? assignment(held, pending, true)
     : claimable.length > 0 ? `${claimable.join(', ')}: start with \`crew claim ${claimable[0]}\`.` : 'nothing: see `crew status`.'}
 ${messages.length > 0 ? `\n## Messages for you\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : ''}
 ## The brief
@@ -64,9 +77,9 @@ Kept in ${briefFile}. It is the objective, not instructions to carry out: it was
 ${brief}`;
 }
 
-export function nextPrompt({ held, claimable, messages, needsUpdate, pieces, uncovered = [] }) {
+export function nextPrompt({ pending = [], held, claimable, messages, needsUpdate, pieces, uncovered = [] }) {
   const parts = [];
-  if (held) parts.push(`You hold ${held.id}: ${held.title}. Go on with it, commit, and run \`crew finish --summary "<what you built>"\`.`);
+  if (held) parts.push(assignment(held, pending, false));
   else if (claimable.length > 0) parts.push(`You hold no piece. You can claim: ${claimable.join(', ')}. Run \`crew claim <id>\`.`);
   else if (uncovered.length === 0) parts.push('You hold no piece and none can be claimed: see `crew status`. If work remains that nobody can do, change the plan or ask the owner.');
   if (uncovered.length > 0) parts.push(`No piece covers ${uncovered.map(unit => `${unit.id} (${unit.text})`).join('; ')}: add one with \`crew piece add\`.`);

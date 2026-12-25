@@ -59,6 +59,9 @@ describe('the crew-size guidance', () => {
       phase: { source: null, heading: null, later: [] }, units: [{ id: 'B1', text: 'x' }], claimable: ['P0'], brief: 'x',
     });
     expect(automatic).toMatch(/scheduler assigns.*independent.*3 at once/i);
+    expect(automatic).toMatch(/depends_on.*start/);
+    expect(automatic).toMatch(/merge_after.*browser test/i);
+    expect(automatic).toContain('"merge_after":["api","ui"]');
     expect(automatic).not.toMatch(/crew (recruit|wake|retire)\b/);
   });
 
@@ -93,4 +96,14 @@ describe('the first prompt of a member that already holds a piece', () => {
     expect(firstPrompt({ ...given, held: { id: 'P3', title: 'The form' } })).toMatch(/You already hold P3: The form/);
     expect(firstPrompt({ ...given, held: null })).not.toMatch(/already hold/);
   });
+});
+
+it('tells a developer with pending merge dependencies to commit locally and end its turn', () => {
+  const held = { id: 'P21', title: 'Browser', merge_after: ['P20'] };
+  const given = { held, claimable: [], messages: [], needsUpdate: false, pieces: '', pending: ['P20'] };
+  for (const text of [nextPrompt(given), firstPrompt({ ...given, memberId: 'm1', phase: { later: [] }, envNames: [], units: [] })]) {
+    expect(text).toMatch(/P20.*commit.*end your turn/i);
+    expect(text).not.toMatch(/Go on with .*commit, and run/);
+  }
+  expect(nextPrompt({ ...given, pending: [] })).toMatch(/crew update.*checks.*crew finish/);
 });
