@@ -9,6 +9,7 @@ import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync,
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createWorkflowStore } from '../pipelines/workflow-store.js';
 import { createSettingsStore } from '../pipelines/settings-store.js';
@@ -683,11 +684,12 @@ process.stdin.on('data', chunk => {
     return;
   }
   if (waitingOn !== null) {
-    if (!/Proceed with your recommendations\\./.test(buf)) return;
+    // The step that tests is told to verify by itself, not to go with its recommendations.
+    if (!buf.includes(${JSON.stringify(VERIFY_ALONE_ANSWER)})) return;
     const id = waitingOn;
     waitingOn = null;
     buf = '';
-    say('\\naccepted recommendations\\n[[CDW:' + id + ':CONTINUE]]\\n');
+    say('\\nwent on by itself\\n[[CDW:' + id + ':CONTINUE]]\\n');
     return;
   }
   if (/\\/clear/.test(buf)) {
@@ -716,7 +718,7 @@ process.stdin.on('data', chunk => {
     else say('\\nresumed pass ' + prompts + '\\n[[CDW:' + id + ':COMPLETE]]\\n');
   } else if (mode === 'continue') {
     if (notePath) require('node:fs').writeFileSync(notePath, '# Developed round ' + prompts);
-    say('\\ndeveloped round ' + prompts + '\\n[[CDW:' + id + ':CONTINUE]]\\n');
+    say('\\ndeveloped round ' + prompts + '\\n[[CDW:' + id + ':CONTINUE]]\\n› \\n');
   } else if (mode === 'tick') {
     const { writeFileSync } = require('node:fs');
     writeFileSync('todo.md', '## Phase 1\\n' + Array.from({ length: 3 }, (_, i) => '- [' + (i < prompts ? 'x' : ' ') + '] task ' + i).join('\\n'));
@@ -937,7 +939,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       expect(developScreen).toContain('context cleared');
       expect(developScreen).toContain('developed round 2');
       const testScreen = (await readScreen('codedeck-2')).join('\n');
-      expect(testScreen).toContain('accepted recommendations');
+      expect(testScreen).toContain('went on by itself');
       expect(testScreen).toContain('context cleared');
       expect(testScreen).toContain('tested round 2');
       // The step that closes the loop was told what the loop is; both were told to decide.
@@ -954,7 +956,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
         pass: 1,
         questions: '1. Should the slow suite run too? Recommended: yes.',
         truncated: false,
-        answer: 'Proceed with your recommendations.',
+        answer: VERIFY_ALONE_ANSWER,
       })]);
     } finally {
       // A run that never settled is still being driven; end it before its database closes.
