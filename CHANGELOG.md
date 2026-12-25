@@ -12,7 +12,7 @@
 ### Technical Details
 * **✨ Change:**
   * `decideClosure` returns `unverified` and closes as `deferred`; the owner-only pause (`ownerOnlyBlockers`, `pauseForOwner`) is gone. `isKnownFailure` goes by the proof on the base, not by the risk it was filed under.
-  * `run-engine.js`: `settleWithoutOwner` sends an unsettled check back once per attempt; `decideForOwner` answers review and verification steps, at most three times in a pass. `test-protocol.js` lets the final note replace a check that was skipped at first.
+  * `run-engine.js`: `settleWithoutOwner` sends an unsettled check back once per attempt; `decideForOwner` answers review and verification steps, at most three times in a pass. `test-protocol.js` lets the final note give a result to a check that was skipped or flaky at first, but never relabel it as excluded, which would keep it off the owner's list.
   * A critical dependency that a plan adds becomes a check for Verify instead of a pause for approval.
   * New `after-run-checks.js`, and `afterRunChecks` on the view of a finished run, shown on the desktop and the phone.
   * `openCheckIds` counts deferred and unverified checks alike in the performance, team and assessment views.

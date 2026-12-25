@@ -270,15 +270,22 @@ function validateCaseLinks(lines, proofs, label, risks, problems) {
   for (const kind of remaining) problems.push('Missing '+label+' '+kind+' | <distinct '+risks.get(kind)+' pass/fail checkId>');
 }
 
+// What a claim without a result may become. Never excluded: the closing decision does not track an
+// excluded check, so the run would close without listing it. A flaky check was seen failing, which
+// neither a pass nor a skip may hide.
+const LATER_OUTCOMES = Object.freeze({
+  skip: ['skip', 'pass', 'fail', 'flaky', 'baseline'],
+  flaky: ['flaky', 'fail', 'baseline'],
+});
+
 /**
  * Whether the final note keeps a claim of the first, independent judgement. What was observed then is
- * never revised. A check that had no result may get one afterwards under the same risk: a skip any
- * result, a flaky check its comparison, but never a pass, which would hide the failure seen.
+ * never revised. A check that had no result may get one afterwards, under the same risk.
  */
 function keepsIndependentClaim(initial, final) {
   if (isDeepStrictEqual(initial, final)) return true;
   if (!final || final.risk !== initial.risk) return false;
-  return initial.outcome === 'skip' || (initial.outcome === 'flaky' && final.outcome !== 'pass');
+  return LATER_OUTCOMES[initial.outcome]?.includes(final.outcome) ?? false;
 }
 
 function isDryRun(pass, options) {

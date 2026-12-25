@@ -341,6 +341,10 @@ it('lets a check without a result get one later, and keeps every result of the f
   expect(await refused(line(skip),line({...flaky,outcome:'pass',disposition:null}))).toMatch(/Preserve independent PROOF timing/);
   expect(await refused(line({...skip,risk:'recovery',outcome:'pass',disposition:null}),line(flaky))).toMatch(/Preserve independent PROOF device/);
   expect(await refused(line(flaky))).toMatch(/Preserve independent PROOF device/);
+  // The closing decision does not track an excluded check, so relabelling one would hide it from the owner.
+  expect(await refused(line({...skip,outcome:'excluded'}),line(flaky))).toMatch(/Preserve independent PROOF device/);
+  expect(await refused(line(skip),line({...flaky,outcome:'excluded'}))).toMatch(/Preserve independent PROOF timing/);
+  expect(await refused(line(skip),line({...flaky,outcome:'skip'}))).toMatch(/Preserve independent PROOF timing/);
   expect(await refused(line(skip),line(flaky)).then(()=>{ final([line({observed:'Changed'}),required,line(skip),line(flaky)]); return test.confirm(1,'COMPLETE',dry); }))
     .toMatchObject({reason:expect.stringMatching(/Preserve independent PROOF one/)});
   expect(events.filter(event=>event.kind==='check')).toEqual([]);
