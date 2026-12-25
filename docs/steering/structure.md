@@ -154,6 +154,8 @@ and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run c
 `server/crew-settings.js` runs `codedeck-crew settings` for global SQLite profiles and
 `codedeck-crew checks` for repository discovery. `CrewSettings.jsx` edits the profiles and
 previews the Develop assignment. The pipeline router applies the assignment at launch.
+`server/pipelines/development-assignment.js` resolves the remaining steps on team changes
+and Resume, respecting the run's saved opt-out.
 See `server/agent-profiles/crew.js`, `server/__tests__/crew-profile.test.js`,
 `server/__tests__/crew-live.test.js` and `docs/specifications/2026-12-24-104004-crew-spec.md` §3.
 

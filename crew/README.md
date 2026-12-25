@@ -63,10 +63,15 @@ Use the name of your chosen profile and set the reset command to `/clear`.
 node /absolute/path/to/crew/bin/codedeck-crew.mjs run --profile standard
 ```
 
-When Crew is enabled, all new local runs assign **Develop** and every step with the **Developer**
-role to that agent. This takes precedence over the team, individual overrides and effort settings.
-Other roles and remote hosts keep their assignments. The selection stays with the run through
-retries and team changes. Switching Crew off restores normal assignments for new runs.
+When Crew is enabled, new and resumed local runs assign **Develop** and every step with the
+**Developer** role to that agent. This takes precedence over team and individual assignments.
+Other roles and remote hosts keep their assignments. **Change team** previews what **Resume**
+will use, including for runs originally started with a solo developer.
+
+To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, while stopped,
+in **Change team**. If Crew was already assigned, select another agent or team. For a stopped
+run, choose **Apply to run** to save the change. The choice stays with the run across retries
+and repeat rounds. Recheck **Use Crew** and apply to opt back in.
 
 ### 3. Check repository readiness
 

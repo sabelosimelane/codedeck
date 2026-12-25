@@ -56,6 +56,12 @@ describe('run view with a phase budget', () => {
     steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
   };
 
+  it.each([true, false])('exposes a saved developmentOptOut of %s and omits it for older runs', async developmentOptOut => {
+    const view = await builder({ ...run, definition: { ...run.definition, developmentOptOut } });
+    expect(view.developmentOptOut).toBe(developmentOptOut);
+    expect(await builder(run)).not.toHaveProperty('developmentOptOut');
+  });
+
   it('surfaces maintenance and timing alerts', async () => {
     expect(await builder({...run,status:'stopped',stopReason:'no_progress'})).toMatchObject({
       repairEscalated:true, testWarning:'Investigate suite'

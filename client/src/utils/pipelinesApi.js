@@ -438,10 +438,12 @@ export function getRun(runId, { signal } = {}) {
  * task) or `worktreePath` (an existing working tree, such as Main). `startIn` names the repository
  * of the task the run starts in, for a project with several.
  */
-export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, disabledSteps, verificationRoles, host, skipSync, moveMainChanges, preflight, files = [] }, { signal } = {}) {
+export function startRun({ requestId, workflowId, project, input, worktreePath, taskId, newTask, startIn, teamId, stepOverrides, developmentOptOut, disabledSteps, verificationRoles, host, skipSync, moveMainChanges, preflight, files = [] }, { signal } = {}) {
   if (!Array.isArray(files)) throw new TypeError('Workflow files must be an array');
+  if (developmentOptOut !== undefined && typeof developmentOptOut !== 'boolean') throw new TypeError('developmentOptOut must be a boolean');
   const fields = {
     requestId, workflowId, project, input, teamId, stepOverrides,
+    ...(developmentOptOut && { developmentOptOut }),
     ...(verificationRoles !== undefined && {verificationRoles}),
     ...(disabledSteps === undefined ? {} : { disabledSteps }),
     ...(worktreePath === undefined ? {} : { worktreePath }),

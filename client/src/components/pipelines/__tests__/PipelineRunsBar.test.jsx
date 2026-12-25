@@ -238,6 +238,20 @@ describe('PipelineRunsBar', () => {
     expect(onActivateStep).toHaveBeenCalledWith('Demo-2');
   });
 
+  it('explains that Resume can change terminals for automatic local development', () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const run = runView({ status: 'stopped', host: 'local', currentStepIndex: 1, actions: { resume: true } });
+    run.steps[1].kind = 'node';
+    run.steps[1].role = 'Developer';
+    const view = render(<PipelineRunsBar runs={[run]} />);
+    const click = () => fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    click();
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Change team.*different terminal/));
+    view.rerender(<PipelineRunsBar runs={[{ ...run, developmentOptOut: true }]} />);
+    click();
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('agent in Demo-2 is cleared'));
+  });
+
   it('confirms Resume and says the step starts again in its own terminal after its agent is cleared', () => {
     const onResume = vi.fn();
     const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);

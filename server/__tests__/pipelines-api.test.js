@@ -2659,6 +2659,82 @@ describe('pipelines API — worktrees', () => {
       return { ctx, agent, team, workflow, policy, builders };
     }
 
+    it('opts out on one launch only and keeps it in the preview and request identity', async () => {
+      const { ctx, policy, workflow, agent, builders, team } = await configured();
+      const intent = startBody(workflow, { teamId: team.id, developmentOptOut: true });
+      const preview = await request(ctx.app).post(base+'/runs/preflight').send({ intent, decisions: [], additions: [] });
+      expect(preview.status).toBe(200);
+      const started = await request(ctx.app).post(base+'/runs').send(intent);
+      expect(started.status).toBe(201);
+      expect(started.body.developmentOptOut).toBe(true);
+      expect(ctx.runStore.get(started.body.id).definition.steps[0].agent.id).toBe(agent.id);
+      expect(policy.select).not.toHaveBeenCalled();
+      expect(policy.checkRoot).not.toHaveBeenCalled();
+      expect((await request(ctx.app).post(base+'/runs').send({ ...intent, developmentOptOut: false })).status).toBe(409);
+      const other = await request(ctx.app).post(base+'/runs').send(startBody(workflow,{requestId:'other',worktreePath:undefined}));
+      expect(ctx.runStore.get(other.body.id).definition.steps.at(-1).agent.id).toBe(builders.id);
+    });
+
+    it('rejects opting out when the selected developer still launches the automatic agent', async () => {
+      const { ctx, workflow, builders } = await configured();
+      const body = startBody(workflow, { developmentOptOut: true, stepOverrides: { Develop: builders.id } });
+      const result = await request(ctx.app).post(base+'/runs').send(body);
+      expect(result.status).toBe(409);
+      expect(ctx.runStore.list()).toHaveLength(0);
+    });
+
+    it('switches an older stopped run when a team is applied, allows a solo opt-out, and can re-enable without a team edit', async () => {
+      const { ctx, policy, workflow, agent, builders, team } = await configured();
+      policy.select.mockResolvedValueOnce(null);
+      const started = await request(ctx.app).post(base+'/runs').send(startBody(workflow));
+      const id = started.body.id;
+      await ctx.engine.stop(id);
+      const change = body => request(ctx.app).put(base+'/runs/'+id+'/team').send({expectedUpdatedAt:ctx.runStore.get(id).updatedAt,...body});
+      const developer = () => ctx.runStore.get(id).definition.steps[0].agent.id;
+      expect(developer()).toBe(agent.id);
+      expect((await change({teamId:team.id})).status).toBe(200);
+      expect(developer()).toBe(builders.id);
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path);
+      expect((await change({developmentOptOut:true})).status).toBe(409);
+      const optedOut = await change({developmentOptOut:true, stepOverrides:{Develop:agent.id}});
+      expect(optedOut.status).toBe(200);
+      expect(optedOut.body.developmentOptOut).toBe(true);
+      expect(developer()).toBe(agent.id);
+      expect((await change({teamId:team.id})).status).toBe(200);
+      expect(developer()).toBe(agent.id);
+      const back = await change({developmentOptOut:false});
+      expect(back.status).toBe(200);
+      expect(back.body.developmentOptOut).toBe(false);
+      expect(developer()).toBe(builders.id);
+    });
+
+    it('can exempt a legacy solo run without changing any agent, even with missing checks', async () => {
+      const { ctx, policy, workflow, agent } = await configured();
+      policy.select.mockResolvedValueOnce(null);
+      const started = await request(ctx.app).post(base+'/runs').send(startBody(workflow));
+      const stopped = await ctx.engine.stop(started.body.id);
+      policy.checkRoot.mockRejectedValue(Object.assign(new Error('Missing checks'),{status:409}));
+      const change = body => request(ctx.app).put(base+'/runs/'+stopped.id+'/team').send({expectedUpdatedAt:stopped.updatedAt,...body});
+      expect((await change({developmentOptOut:false})).status).toBe(409);
+      const exempt = await change({developmentOptOut:true});
+      expect(exempt.status).toBe(200);
+      expect(exempt.body.developmentOptOut).toBe(true);
+      expect(ctx.runStore.get(stopped.id).definition.steps[0].agent.id).toBe(agent.id);
+    });
+
+    it('refuses changing the opt-out mid-pass and rejects invalid values', async () => {
+      const { ctx, workflow, agent } = await configured();
+      const started = await request(ctx.app).post(base+'/runs').send(startBody(workflow));
+      const run = ctx.runStore.get(started.body.id);
+      for (const [value,status] of [[true,409],[null,400],['yes',400]]) {
+        const result = await request(ctx.app).put(base+'/runs/'+run.id+'/team').send({
+          expectedUpdatedAt:run.updatedAt, developmentOptOut:value, stepOverrides:{Develop:agent.id},
+        });
+        expect(result.status).toBe(status);
+        expect(result.body.traceId).toEqual(expect.any(String));
+      }
+    });
+
     it('supersedes team and explicit effort overrides only for development and preserves idempotency', async () => {
       const { ctx, policy, agent, builders } = await configured();
       const workflow = ctx.workflowStore.create({ name: 'Build', agentsDecide: false, nodes: [

@@ -52,6 +52,7 @@ import { buildPackage, packageFileName, validatePackage } from '../../shared/wor
 import { canonicalDefinition } from '../../shared/workflow-changes.mjs';
 import { WORKFLOW_TEMPLATES } from '../../shared/workflow-templates.mjs';
 import { builtinTemplateDefinition } from '../pipelines/workflow-store.js';
+import { developmentNode, remainingDeveloper, replaceRemainingAgent } from '../pipelines/development-assignment.js';
 import { computeActions, progressForAgent } from '../pipelines/run-machine.js';
 import { cleanupAttempt, parsePipelineStartMultipart } from '../pipelines/multipart-start.js';
 import { PROVISIONING_STATES, reservedAttachmentIdentities, serializeStartParams } from '../pipelines/request-store.js';
@@ -1671,6 +1672,11 @@ export function createPipelinesRouter(deps) {
       throw error;
     }
   }
+  function requireSoloDeveloper(optOut, step, agent) {
+    if (optOut && isDevelopmentStep(step) && agent && developmentPolicy?.owns(agent.launchCommand)) {
+      throw new PipelineError('Choose an individual agent for ' + step.name + ' before opting out of automatic development.', 409);
+    }
+  }
   const reusedRequest = () => new PipelineError('This requestId was already used with a different body', 409);
 
   /** Checkouts and tasks held by other attached starts that have recorded a placement but not published. */
@@ -1748,8 +1754,8 @@ export function createPipelinesRouter(deps) {
     // A new worktree is prepared by the Setup step, so only that case needs a setup agent.
     const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
-    // Pin the selected agent once for the whole run, including later loop passes.
-    const developmentAgent = developmentPolicy && enabled.some(isDevelopmentStep)
+    // The saved choice governs later loop passes and is checked again on Resume.
+    const developmentAgent = developmentPolicy && !body.developmentOptOut && enabled.some(isDevelopmentStep)
       ? await checkDevelopment(() => developmentPolicy.select({ host: runHost, agents: agentStore.list() }))
       : null;
     const effectiveOverrides = { ...body.stepOverrides };
@@ -1760,6 +1766,7 @@ export function createPipelinesRouter(deps) {
       const id = assignedAgentId(node, team, effectiveOverrides);
       const agent = id && agentStore.get(id);
       // A step without an agent is reported with the rest of the definition, below.
+      requireSoloDeveloper(body.developmentOptOut, node, agent);
       const refusal = agent && await launchRefusal({ launchCommand: agent.launchCommand, host: runHost });
       if (refusal) throw fieldError('stepOverrides', `${node.name}: ${refusal}`);
     }
@@ -1819,6 +1826,7 @@ export function createPipelinesRouter(deps) {
         workflowId:workflow.id, revision:workflow.revision, project:project.name, host:runHost,
         teamId: team.id, roots,
         stepOverrides: effectiveOverrides,
+        ...(body.developmentOptOut !== undefined && { developmentOptOut: body.developmentOptOut }),
         disabledSteps: body.disabledSteps ?? [],
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
         baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
@@ -2052,6 +2060,7 @@ export function createPipelinesRouter(deps) {
         checkouts,
         withSetup: !useExisting,
       });
+      if (body.developmentOptOut !== undefined) built.developmentOptOut = body.developmentOptOut;
       built.notesDir = `.codedeck/runs/${runId.slice(0, 8)}`;
       for (let index = 0; index < built.steps.length; index++) {
         const guidance = buildStepGuidance(built, index, {
@@ -2522,21 +2531,31 @@ export function createPipelinesRouter(deps) {
   }));
 
   /** Reassigns a run's team or one step's agent; returns the updated run. */
-  function changeRunTeam(runId, body) {
+  async function changeRunTeam(runId, body) {
     const run = loadRun(runId);
     const errors = validateTeamChange(body);
     if (errors.length) throw fieldErrors(errors);
     const { expectedUpdatedAt, teamId, stepOverrides = {} } = body;
     const conflict = () => new PipelineError('The run changed. Review its current assignments before trying again.', 409);
     if (run.updatedAt !== expectedUpdatedAt) throw conflict();
-    const managed = step => run.host === 'local' && step.kind === 'node' && isDevelopmentStep(step)
-      && developmentPolicy?.owns(step.agent.launchCommand);
+    const stopped = computeActions(run).resume;
+    const developmentOptOut = body.developmentOptOut ?? run.definition.developmentOptOut;
+    if (!stopped && body.developmentOptOut !== undefined) {
+      throw new PipelineError('Stop the run to change its automatic development setting.', 409);
+    }
+    const developer = stopped && developmentPolicy
+      ? await checkDevelopment(() => remainingDeveloper(run, {
+        select: ({ host }) => developmentPolicy.select({ host, agents: agentStore.list() }),
+        checkRoot: developmentPolicy.checkRoot,
+      }, developmentOptOut)) : null;
+    const managed = step => developmentNode(step) && (stopped ? developer !== null
+      : run.host === 'local' && developmentPolicy?.owns(step.agent.launchCommand));
     for (const step of run.definition.steps) {
       if (Object.hasOwn(stepOverrides, step.name) && managed(step)) {
-        throw new PipelineError(`${step.name} uses the development agent selected at launch. Change development settings before starting another run.`, 409);
+        throw new PipelineError(step.name + ' uses automatic development. To choose an individual agent, opt out in Change team while stopped.', 409);
       }
     }
-    if (!computeActions(run).resume) {
+    if (!stopped) {
       const names = Object.keys(stepOverrides);
       if (!['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused'].includes(run.status)
         || teamId !== undefined || names.length !== 1) {
@@ -2549,6 +2568,7 @@ export function createPipelinesRouter(deps) {
       const override = stepOverrides[name];
       const agent = agentStore.get(typeof override === 'string' ? override : override.agentId);
       if (!agent) throw fieldError('stepOverrides', 'Choose an existing agent for the step');
+      requireSoloDeveloper(developmentOptOut, run.definition.steps[index], agent);
       const replacement = attributedAgent(agentAtOverrideEffort(agent, override), 'override', null);
       const { nextAgent, ...step } = run.definition.steps[index];
       if (agent.id === (nextAgent ?? step.agent).id && replacement.launchCommand === (nextAgent ?? step.agent).launchCommand) return run;
@@ -2586,31 +2606,35 @@ export function createPipelinesRouter(deps) {
 
     const progress = [...run.steps];
     const steps = run.definition.steps.map((step, index) => {
-      if (index < first || step.kind !== 'node' || managed(step)) return step;
-      if (!Object.hasOwn(stepOverrides, step.name) && !(team && step.role)) return step;
+      if (index < first || step.kind !== 'node') return step;
+      if (managed(step)) return replaceRemainingAgent(run, index, progress, developer);
+      if (!Object.hasOwn(stepOverrides, step.name) && !(team && step.role)) {
+        requireSoloDeveloper(developmentOptOut, step, step.nextAgent ?? step.agent);
+        return step;
+      }
       const id = assignedAgentId(step, team, stepOverrides);
       const agent = id && agentStore.get(id);
       if (!agent) throw fieldError('stepOverrides', `Choose an agent for ${step.name}`);
       const source = Object.hasOwn(stepOverrides, step.name) ? 'override' : 'team';
       const replacement = snapshotNodeAgent(agent, source, team, step.role, agentStore, stepOverrides[step.name]);
-      if (index < run.currentStepIndex) return { ...step, nextAgent: replacement };
-      progress[index] = progressForAgent(progress[index], step.agent, replacement);
-      const { nextAgent, ...previous } = step;
-      return { ...previous, agent: replacement };
+      requireSoloDeveloper(developmentOptOut, step, replacement);
+      return replaceRemainingAgent(run, index, progress, replacement);
     });
     const selected = team && steps.some((step, index) => step !== run.definition.steps[index]
       && (step.nextAgent ?? step.agent).assignment?.teamId === team.id);
     // The label follows the team chosen here; overriding steps alone keeps the name the run had.
     const label = team ? { name: team.name, changed: true }
       : run.definition.team ? { name: run.definition.team.name, changed: true } : null;
-    const updated = runStore.update(run.id, { definition: { ...run.definition, team: label, steps }, steps: progress },
+    const definition = { ...run.definition, team: label, steps };
+    if (developmentOptOut !== undefined) definition.developmentOptOut = developmentOptOut;
+    const updated = runStore.update(run.id, { definition, steps: progress },
       { expectedUpdatedAt, mixed: true, team: selected ? team : null });
     if (!updated) throw conflict();
     return updated;
   }
 
   router.put(`${BASE}/runs/:id/team`, route(async (req, res) => {
-    res.json(await asRunView(changeRunTeam(req.params.id, req.body)));
+    res.json(await asRunView(await changeRunTeam(req.params.id, req.body)));
   }));
 
   router.post(`${BASE}/runs/:id/resume`, route(async (req, res) => {
@@ -3008,7 +3032,7 @@ export function createPipelinesRouter(deps) {
       if (errors.length > 0) throw fieldErrors(errors);
       return ownerAction(runId, 'continue', grant);
     },
-    changeTeam: async (runId, teamId, expectedUpdatedAt) => asRunView(changeRunTeam(runId, { expectedUpdatedAt, teamId })),
+    changeTeam: async (runId, teamId, expectedUpdatedAt) => asRunView(await changeRunTeam(runId, { expectedUpdatedAt, teamId })),
   });
 
   router.startRun = async (body) => {

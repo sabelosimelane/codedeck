@@ -386,6 +386,20 @@ describe('validateRunStartBody', () => {
     teamId: UUID2,
   };
 
+  it.each([true, false])('allows developmentOptOut=%s at launch and as the only change to a run', developmentOptOut => {
+    const expectedUpdatedAt = '2026-11-25T09:00:00.000Z';
+    expect(validateRunStartBody({ ...valid, developmentOptOut })).toEqual([]);
+    expect(validateTeamChange({ expectedUpdatedAt, developmentOptOut })).toEqual([]);
+    expect(fields(validateTeamChange({ developmentOptOut }))).toEqual(['expectedUpdatedAt']);
+    expect(fields(validateTeamChange({ expectedUpdatedAt }))).toEqual(['teamId']);
+  });
+
+  it.each([null, undefined, 'true', 0, [], {}].map(value => [value]))('refuses a nonboolean developmentOptOut %#', developmentOptOut => {
+    const errors = [{ field: 'developmentOptOut', message: 'Use true or false' }];
+    expect(validateRunStartBody({ ...valid, developmentOptOut })).toEqual(errors);
+    expect(validateTeamChange({ expectedUpdatedAt: '2026-11-25T09:00:00.000Z', developmentOptOut })).toEqual(errors);
+  });
+
   it('requires a team for a new start, but not when reading back an older reservation', () => {
     const legacy = { ...valid }; delete legacy.teamId;
     expect(fields(validateRunStartBody(legacy))).toContain('teamId');

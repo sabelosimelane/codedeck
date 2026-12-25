@@ -578,6 +578,9 @@ export function isRepositoryName(value) {
 }
 
 function validateAssignments(body, errors) {
+  if (Object.hasOwn(body, 'developmentOptOut') && typeof body.developmentOptOut !== 'boolean') {
+    add(errors, 'developmentOptOut', 'Use true or false');
+  }
   if (body.teamId !== undefined && !isUuid(body.teamId)) add(errors, 'teamId', 'Choose an existing team');
   if (body.stepOverrides !== undefined) {
     if (!isPlainObject(body.stepOverrides) || Object.keys(body.stepOverrides).length > 32) {
@@ -623,13 +626,13 @@ export function liveAgentChangeTiming(status, definitions, progress, current, in
 
 export function validateTeamChange(body) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides'])) return errors;
+  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides', 'developmentOptOut'])) return errors;
   const stamp = body.expectedUpdatedAt;
   if (typeof stamp !== 'string' || Number.isNaN(Date.parse(stamp)) || new Date(stamp).toISOString() !== stamp) {
     add(errors, 'expectedUpdatedAt', 'Use the timestamp of the run being edited');
   }
   validateAssignments(body, errors);
-  if (body.teamId === undefined && (!isPlainObject(body.stepOverrides) || !Object.keys(body.stepOverrides).length)) {
+  if (!Object.hasOwn(body, 'developmentOptOut') && body.teamId === undefined && (!isPlainObject(body.stepOverrides) || !Object.keys(body.stepOverrides).length)) {
     add(errors, 'teamId', 'Choose a team or override a step');
   }
   return errors.map(error => /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(error.field)
@@ -643,7 +646,7 @@ export function validateTeamChange(body) {
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges'])) return errors;
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');
   }

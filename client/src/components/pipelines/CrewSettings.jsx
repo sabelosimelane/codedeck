@@ -48,13 +48,14 @@ function launchProfile(agent) {
 function developmentAssignment(settings, agents) {
   if (!settings.enabled || settings.revision === null) return null;
   const launchers = agents.filter(agent => LAUNCHES.test(agent.launchCommand));
-  if (launchers.length !== 1) return { problem: 'Develop needs exactly one saved Crew agent in Settings → Agents.' };
+  const choice = { toggleLabel: 'Use Crew', launcherIds: launchers.map(agent => agent.id) };
+  if (launchers.length !== 1) return { ...choice, problem: 'Develop needs exactly one saved Crew agent in Settings → Agents.' };
   const [agent] = launchers;
   const profile = launchProfile(agent);
   if (!profile || !Object.hasOwn(settings.profiles, profile)) {
-    return { problem: 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.' };
+    return { ...choice, problem: 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.' };
   }
-  return { label: `Crew · ${agent.name}` };
+  return { ...choice, label: `Crew · ${agent.name}` };
 }
 
 export async function readDevelopmentAssignment(agents) {
@@ -224,8 +225,9 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
     <section className="pipeline-section" aria-labelledby="crew-settings">
       <h3 id="crew-settings">Crew</h3>
       <p className="pipeline-hint">
-        In new local workflow runs, enabling Crew assigns every Develop step and every step with the Developer role to Crew.
-        This takes priority over team and step assignments. Members run without asking for permission, with your own access to this machine.
+        In new and resumed local workflow runs, Crew handles every Develop step and every step with the Developer role when enabled.
+        This takes priority over team and step assignments. Clear “Use Crew” in Run workflow or Change team to opt out for one run.
+        Members run without asking for permission, with your own access to this machine.
       </p>
       <p className="pipeline-hint">These settings apply to all projects on this machine. Use exactly one saved Crew agent.</p>
       <p className="pipeline-hint">

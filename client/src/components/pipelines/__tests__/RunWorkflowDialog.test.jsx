@@ -96,6 +96,38 @@ afterEach(() => {
 });
 
 describe('RunWorkflowDialog', () => {
+  it('lets one run opt out and sends its choice to preview and start', async () => {
+    mockApi();
+    readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [agents[2].id] });
+    const { onStart } = await renderDialog();
+    const toggle = screen.getByLabelText('Automatic development');
+    expect(toggle.checked).toBe(true);
+    fireEvent.click(toggle);
+    fireEvent.click(screen.getByText('Step assignments'));
+    const picker = screen.getByLabelText('Develop agent');
+    expect(picker.selectedOptions[0].textContent).toContain('Team dev');
+    expect([...picker.options].some(item => item.value === agents[2].id && !item.disabled)).toBe(false);
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+    await waitForPreview();
+    const preview = global.fetch.mock.calls.find(([url]) => url.includes('/runs/preflight'));
+    expect(JSON.parse(preview[1].body).intent.developmentOptOut).toBe(true);
+    fireEvent.click(startButton());
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ developmentOptOut: true })));
+  });
+
+  it('requires a different team or agent if the team still assigns automatic development after opt out', async () => {
+    mockApi();
+    readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [agents[1].id] });
+    await renderDialog();
+    fireEvent.click(screen.getByLabelText('Automatic development'));
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+    expect(screen.getByText(/choose another agent.*Develop.*Fix/i)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+    fireEvent.click(screen.getByLabelText('Automatic development'));
+    await waitForPreview();
+    expect(screen.queryByText(/choose another agent/)).toBeNull();
+  });
+
   it('shows the automatic assignment for Develop and Fix, leaving other roles with the team', async () => {
     const review = { ...workflowFields.nodes[0], name: 'Review', role: 'Reviewer' };
     mockApi({ teams: [{ ...team, members: [{ role: 'Reviewer', agentId: agents[1].id }] }],
@@ -113,6 +145,7 @@ describe('RunWorkflowDialog', () => {
     fireEvent.click(startButton());
     await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
     expect(onStart.mock.calls[0][0]).not.toHaveProperty('stepOverrides');
+    expect(onStart.mock.calls[0][0]).not.toHaveProperty('developmentOptOut');
   });
 
   it('reports a failed development assignment check without offering a solo override', async () => {

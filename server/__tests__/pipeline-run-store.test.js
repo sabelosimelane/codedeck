@@ -84,6 +84,26 @@ function validRun(overrides = {}) {
   };
 }
 
+describe('development opt-out in a run snapshot', () => {
+  it.each([true, false])('preserves an explicit %s without inventing a value for older runs', developmentOptOut => {
+    const { store } = setup();
+    const legacy = store.create(validRun());
+    expect(store.get(legacy.id).definition).not.toHaveProperty('developmentOptOut');
+    const run = store.create(validRun({ requestId: 'new', definition: definition({ developmentOptOut }) }));
+    expect(store.get(run.id).definition.developmentOptOut).toBe(developmentOptOut);
+  });
+
+  it.each([null, 'false', 1, [], {}].map(value => [value]))('rejects nonboolean input or stored data %#', developmentOptOut => {
+    const { store, db } = setup();
+    const invalid = definition({ developmentOptOut });
+    const message = /definition\.developmentOptOut.*must be true or false/;
+    expect(() => store.create(validRun({ definition: invalid }))).toThrow(message);
+    const run = store.create(validRun());
+    db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(invalid), run.id);
+    expect(() => store.get(run.id)).toThrow(message);
+  });
+});
+
 describe('quality-snapshot capture on run creation', () => {
   const digest = 'a'.repeat(64);
   const body = { version: 1, decisions: [{ id: 'report', action: 'defer' }] };

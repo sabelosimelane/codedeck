@@ -35,6 +35,16 @@ function attachmentParams(files) {
 }
 
 describe('pipeline request store', () => {
+  it('preserves and validates an explicit per-run development choice in the request identity', () => {
+    const { store } = setup();
+    for (const choice of [true, false]) {
+      const recorded = serializeStartParams({ ...params, newTask: {}, developmentOptOut: choice });
+      expect(JSON.parse(recorded).developmentOptOut).toBe(choice);
+      expect(store.reserve('choice-'+choice,recorded).params).toBe(recorded);
+    }
+    expect(() => store.reserve('invalid-choice', JSON.stringify({...params,developmentOptOut:null}))).toThrow(/params.developmentOptOut/);
+  });
+
   describe('reservedAttachmentIdentities', () => {
     it('returns the ordered identities a reservation recorded', () => {
       const attachments = [{ name: 'a.txt', sizeBytes: 1, digest: DIGEST_A }, { name: 'a.txt', sizeBytes: 2, digest: DIGEST_B }];

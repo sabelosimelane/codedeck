@@ -111,6 +111,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [teams, setTeams] = useState([]);
   const [agents, setAgents] = useState([]);
   const [development, setDevelopment] = useState(null);
+  const [optOut, setOptOut] = useState(false);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
   const [verificationRoles, setVerificationRoles] = useState({});
@@ -167,7 +168,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     role === 'review-v1' ? reviewer?.name === name : activeNodes.some(n => n.name === name)));
   const disabledStepNames = nodes.filter(node => !isStepEnabled(node)).map(node => node.name);
   const brokenLoop = activeNodes.find((node, index) => node.repeat.mode === 'loop_back' && loopTargetIndex(activeNodes, index) < 0) ?? null;
-  const managed = nodes.filter(node => development && isDevelopmentStep(node)).map(node => node.name);
+  const offerChoice = development?.toggleLabel && activeNodes.some(isDevelopmentStep);
+  const developmentOptOut = Boolean(offerChoice && optOut);
+  const managed = nodes.filter(node => development && !developmentOptOut && isDevelopmentStep(node)).map(node => node.name);
   const assignedSteps = activeNodes.filter(node => managed.includes(node.name));
   const teamSteps = activeNodes.filter(node => !managed.includes(node.name));
   const requiredRoles = requiredWorkflowRoles(teamSteps);
@@ -177,9 +180,12 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const team = selectedTeam && isTeamCompatible(teamSteps, selectedTeam) ? selectedTeam : null;
   const agentById = new Map(agents.map(agent => [agent.id, agent]));
   const missing = team ? teamSteps.filter(node => !agentById.has(assignedAgentId(node, team, overrides))) : teamSteps;
+  const excluded = (node, id) => developmentOptOut && isDevelopmentStep(node) && development.launcherIds.includes(id);
+  const needsReplacement = teamSteps.filter(node => excluded(node, assignedAgentId(node, team, overrides)));
   const stepOverrides = Object.fromEntries(Object.entries(overrides).filter(([name]) => !managed.includes(name)));
   const assignment = {
     ...(team && { teamId: team.id }),
+    ...(developmentOptOut && { developmentOptOut }),
     ...(Object.keys(stepOverrides).length > 0 && { stepOverrides }),
     ...(Object.keys(mapped).length > 0 && {verificationRoles:mapped}),
     ...(Object.keys(stepEnabledOverrides).length > 0 && { disabledSteps: disabledStepNames }),
@@ -221,6 +227,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
           ? await readDevelopmentAssignment(parsedAgents).catch(failure => ({ problem: failureText(failure) })) : null;
         if (cancelled) return;
         setDevelopment(automatic);
+        setOptOut(false);
         setDefaultBaseBranch(nextSettings.defaultBaseBranch);
         setWorkflows(parsedWorkflows);
         setTeams(nextTeams.map(parseTeam));
@@ -367,7 +374,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const locked = starting || submission !== null;
   const draftValid = !starting && !checkingFiles && (submission !== null
     || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !missingVerificationLoop && !brokenLoop && missing.length === 0
-      && !(assignedSteps.length && development.problem) && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
+      && !(assignedSteps.length && development.problem) && !needsReplacement.length && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
 
   // The todo is looked up for a new task of a workflow that reads a Progress file, in a project with several repositories.
   // A project with one repository asks too: its todo may be only in Main's uncommitted files.
@@ -631,6 +638,11 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                   : `No team covers all required roles (${requiredRoles.join(', ')}). Update a team in Settings → Workflows, or disable steps you do not need.`}
               </Note>
             )}
+            {offerChoice && <label className="pipeline-hint">
+              <input type="checkbox" checked={!optOut} disabled={locked} onChange={event => setOptOut(!event.target.checked)} />
+              {' '}{development.toggleLabel}
+            </label>}
+            {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(node => node.name).join(', ')}.</Note>}
             {assignedSteps.length > 0 && <Note tone={development.problem ? 'warning' : undefined}>
               {`${assignedSteps.map(node => node.name).join(', ')} — ${development.problem ?? development.label}`}
             </Note>}
@@ -685,7 +697,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                     });
                   }}>
                     <option value="">{inherited ? `Use ${[inherited.name, member.effort].filter(Boolean).join(' · ')}` : 'Select a compatible team first'}</option>
-                    {agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+                    {agents.map(agent => <option key={agent.id} value={agent.id} disabled={excluded(node, agent.id)}>{agent.name}</option>)}
                   </Select>}
                   {/* A step left to its team runs at the team's effort, named in the agent option, so it has no picker of its own. */}
                   {Object.hasOwn(stepOverrides, node.name) && <EffortField label={`${node.name} effort`} caption="Effort" value={overrides[node.name].effort}

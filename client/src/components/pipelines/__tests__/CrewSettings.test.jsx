@@ -59,14 +59,14 @@ const press = name => fireEvent.click(screen.getByRole('button', { name }));
 describe('Settings → Agents → Crew', () => {
   it('explains who takes over local development and how to configure it', async () => {
     await open();
-    expect(screen.getByText(/new local workflow runs/i).textContent).toMatch(/Develop.*Developer.*team.*step/i);
+    expect(screen.getByText(/new and resumed local workflow runs/i).textContent).toMatch(/Develop.*Developer.*team.*step.*Use Crew/i);
     expect(screen.getByText(/exactly one saved/i).textContent).toMatch(/all projects on this machine/i);
     expect(screen.getByText(/test and build commands/i).textContent).toMatch(/automatically.*the repository where the run starts.*cannot start.*missing/i);
     expect(screen.getByText(/Team of agents handles development/)).toBeTruthy();
   });
 
   it('uses the saved launch agent when enabled, and ignores unconfigured and disabled settings', async () => {
-    expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents' });
+    expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
     stored.enabled = false;
     expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
     stored.enabled = true;
@@ -76,7 +76,7 @@ describe('Settings → Agents → Crew', () => {
   });
 
   it('reports a missing, ambiguous or unknown launch profile, and unavailable settings', async () => {
-    expect((await readDevelopmentAssignment([])).problem).toMatch(/exactly one saved/i);
+    expect(await readDevelopmentAssignment([])).toMatchObject({ problem: expect.stringMatching(/exactly one saved/i), toggleLabel: 'Use Crew' });
     expect((await readDevelopmentAssignment([...AGENTS, AGENTS[0]])).problem).toMatch(/exactly one saved/i);
     stored.profiles = { other: profile() };
     expect((await readDevelopmentAssignment(AGENTS)).problem).toMatch(/profile/);

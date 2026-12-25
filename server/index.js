@@ -944,7 +944,14 @@ async function readPipelineProgress(run) {
   return readRunProgress({ run, workflowProgressFile: pipelineWorkflowStore.get(run.workflowId)?.progressFile ?? null, progressReader: reader });
 }
 
+const crewSettings = createCrewSettings();
+const developmentPolicy = {
+  select: ({ host, agents = pipelineAgentStore.list() }) => crewSettings.developAgent({ host, agents }),
+  checkRoot: crewSettings.checkDevelopRoot,
+  owns: crewSettings.isCrewLaunch,
+};
 const pipelineRunEngine = createRunEngine({
+  developmentPolicy,
   resolveHostTools,
   runStore: pipelineRunStore,
   onNoteWritten: note => {
@@ -1185,15 +1192,10 @@ app.use(createEvalsRouter({
   pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
-const crewSettings = createCrewSettings();
 app.use(createCrewSettingsRouter({ service: crewSettings }));
 const pipelinesRouter = createPipelinesRouter({
   launchRefusal: crewSettings.refusalToStart,
-  developmentPolicy: {
-    select: crewSettings.developAgent,
-    checkRoot: crewSettings.checkDevelopRoot,
-    owns: crewSettings.isCrewLaunch,
-  },
+  developmentPolicy,
   links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,

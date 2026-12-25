@@ -1691,6 +1691,7 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
       { name: 'Ship', role: 'Release', agent: primary, repeat: { mode: 'once' } },
       { name: 'Report', role: 'Reporter', agent: { ...primary, assignment: override.assignment }, repeat: { mode: 'once' } },
     ].map(item => ({ ...definition().steps[0], ...item, approval: item.approval === true }));
+    if (mode === 'opted out') developer.launchCommand = 'builders run';
     if (mode === 'absent') delete steps[0].agent.fallbackAgent;
     if (mode === 'self') steps[0].agent.fallbackAgent.id = primary.id;
     const screens = new Map();
@@ -1710,10 +1711,15 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
         terminals.push(workflow);
         return workflow;
       },
-      engineExtras: { listRunPlaces: launchGate, ...(readNote && { readNote, prepareNotes: vi.fn(async () => {}) }) },
+      engineExtras: { listRunPlaces: launchGate,
+        ...(mode === 'opted out' && { developmentPolicy: {
+          select: async () => null, checkRoot: async () => {}, owns: command => command === 'builders run',
+        } }),
+        ...(readNote && { readNote, prepareNotes: vi.fn(async () => {}) }) },
     });
     const run = ctx.runStore.create(validRun({ definition: definition({
       steps, team: { name: team.name, changed: false },
+      ...(mode === 'opted out' && { developmentOptOut: true }),
       ...(readNote && { notesDir: '.codedeck/runs/aabbccdd' }),
     }) }), {
       team, mixed: false, workload: 'a'.repeat(64),
@@ -1796,6 +1802,17 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     } finally {
       rmSync(dir, { force: true, recursive: true });
     }
+  });
+
+  it('honours a development opt-out when the team lists the automatic agent as a quota backup', async () => {
+    const ctx = quotaFixture({ mode: 'opted out' });
+    const done = ctx.engine.start(ctx.run.id);
+    await advanceReadiness();
+    ctx.refuse();
+    await vi.advanceTimersByTimeAsync(13000);
+    expect(ctx.startSession).toHaveBeenCalledTimes(1);
+    expect(ctx.runStore.get(ctx.run.id).status).toBe('error');
+    await done;
   });
 
   it.each(['absent', 'self', 'exhausted successor', 'blocked later role'])('reports a recoverable quota error for %s', async mode => {
@@ -2828,6 +2845,72 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     });
     return created;
   }
+
+  describe('automatic development on Resume', () => {
+    const agent = { id: 'a76e2213-a049-41a5-a374-664b676be918', revision: 1, name: 'Builders', launchCommand: 'builders run --auto-checks', resetCommand: '/clear' };
+    const policy = () => ({ select: vi.fn(async () => agent), checkRoot: vi.fn(async () => {}), owns: command => command === agent.launchCommand });
+    it.each(['select', 'checkRoot', 'owns'])('validates %s at construction', method => {
+      expect(() => setupEngine({ engineExtras: { developmentPolicy: { ...policy(), [method]: null } } })).toThrow('developmentPolicy.' + method);
+    });
+    it('switches a legacy developer before reattaching, keeps the old session in history and starts the selected command', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx);
+      const resumed = await ctx.engine.resume(created.id);
+      expect(resumed.definition.steps[0].agent).toMatchObject({ id: agent.id, assignment: { source: 'override' } });
+      expect(resumed.steps[0]).toMatchObject({ sessionId: null, priorSessionIds: ['Demo-9'], attempt: 2 });
+      expect(developmentPolicy.checkRoot).toHaveBeenCalledWith(created.worktreePath);
+      await advanceReadiness(1);
+      expect(ctx.writes).toContain(agent.launchCommand);
+      expect(ctx.attachBackground).not.toHaveBeenCalledWith('Demo-9', expect.anything());
+      expect(ctx.runStore.get(created.id).status).toBe('complete');
+    });
+    it('retains the solo session on an opted-out run', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx, {}, { definition: definition({ developmentOptOut: true }) });
+      const resumed = await ctx.engine.resume(created.id);
+      expect(resumed.steps[0].sessionId).toBe('Demo-9');
+      expect(developmentPolicy.select).not.toHaveBeenCalled();
+      await advanceReadiness(1);
+      expect(ctx.startSession).not.toHaveBeenCalled();
+    });
+    it('preserves a finished developer on a loop and queues its new agent for the next pass', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const dev = definition().steps[0];
+      const verify = { ...dev, name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } };
+      const created = ctx.runStore.create(validRun({ worktreeState: 'present', baseCommit: BASE_COMMIT, definition: definition({ steps: [dev,verify] }) }));
+      ctx.runStore.update(created.id, { status: 'interrupted', currentStepIndex: 1, steps: [
+        step({ status: 'complete', sessionId: 'Demo-8', attempt: 1 }),
+        step({ status: 'interrupted', sessionId: 'Demo-9', attempt: 1 }),
+      ] });
+      const resumed = await ctx.engine.resume(created.id);
+      expect(resumed.definition.steps[0]).toMatchObject({ agent: { id: AGENT_ID }, nextAgent: { id: agent.id } });
+      expect(resumed.definition.steps[1].agent.id).toBe(AGENT_ID);
+      expect(resumed.steps.map(s => s.sessionId)).toEqual(['Demo-8','Demo-9']);
+    });
+    it('leaves a stopped run untouched if mandatory checks are missing', async () => {
+      const developmentPolicy = policy();
+      developmentPolicy.checkRoot.mockRejectedValue(Object.assign(new Error('Missing checks'), { status: 409 }));
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx);
+      const before = ctx.runStore.get(created.id);
+      await expect(ctx.engine.resume(created.id)).rejects.toMatchObject({ code: 'ACTION_REFUSED', message: 'Missing checks' });
+      expect(ctx.runStore.get(created.id)).toEqual(before);
+      expect(ctx.startSession).not.toHaveBeenCalled();
+    });
+    it('refuses stale selection if the owner changes the run during discovery', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx);
+      developmentPolicy.checkRoot.mockImplementation(async () => {
+        ctx.runStore.update(created.id, { definition: definition({ developmentOptOut: true }) });
+      });
+      await expect(ctx.engine.resume(created.id)).rejects.toMatchObject({ code: 'ACTION_REFUSED' });
+      expect(ctx.runStore.get(created.id).definition.developmentOptOut).toBe(true);
+    });
+  });
 
   it('Resume returns the step to its own terminal, clears the agent there and sends the prompt again', async () => {
     const ctx = setupEngine({ readinessQueue: [executionState()] });

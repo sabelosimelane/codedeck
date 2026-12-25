@@ -21,6 +21,7 @@ import { VERIFICATION_NOTE_PROMPTS, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICAT
  * Status transitions go through run-machine.applyEvent — never inside notify.
  */
 
+import { developmentNode, remainingDeveloper, applyDevelopmentAssignment } from './development-assignment.js';
 import { applyEvent, computeActions, grantNamesPause, progressForAgent } from './run-machine.js';
 import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
@@ -201,6 +202,7 @@ function setupDirtyMessage(paths, repository) {
 
 export function createRunEngine({
   runStore,
+  developmentPolicy,
   createWorktree,
   startSession,
   attachBackground,
@@ -262,6 +264,11 @@ export function createRunEngine({
   promptPickupMs,
 } = {}) {
   if (!runStore) throw new Error('createRunEngine: runStore is required');
+  if (developmentPolicy !== undefined) {
+    for (const method of ['select', 'checkRoot', 'owns']) {
+      if (typeof developmentPolicy?.[method] !== 'function') throw new Error('createRunEngine: developmentPolicy.' + method + ' must be a function');
+    }
+  }
   if (typeof createWorktree !== 'function') throw new Error('createRunEngine: createWorktree is required');
   if (typeof startSession !== 'function') throw new Error('createRunEngine: startSession is required');
   if (typeof attachBackground !== 'function') throw new Error('createRunEngine: attachBackground is required');
@@ -881,16 +888,18 @@ export function createRunEngine({
     return `The agent ${step.agent.name} reached its usage limit during step ${step.name}: ${reason} Change the step's agent with Change team, or Resume once the limit resets.`;
   }
 
-  function eligibleFallback(agent) {
-    return agent.assignment?.source === 'team' && agent.fallbackAgent && agent.fallbackAgent.id !== agent.id
-      ? agent.fallbackAgent : null;
+  function eligibleFallback(run, step) {
+    const { agent } = step;
+    if (agent.assignment?.source !== 'team' || !agent.fallbackAgent || agent.fallbackAgent.id === agent.id) return null;
+    if (run.definition.developmentOptOut && developmentNode(step) && developmentPolicy?.owns(agent.fallbackAgent.launchCommand)) return null;
+    return agent.fallbackAgent;
   }
 
   function recoverUsageLimit(run, pass, refusal) {
     const index = run.currentStepIndex;
     const depleted = run.definition.steps[index];
     const reason = refusal.slice(0, 256);
-    const fallback = eligibleFallback(depleted.agent);
+    const fallback = eligibleFallback(run, depleted);
     if (!fallback) {
       failRun(run.id, quotaError(depleted, reason));
       return false;
@@ -906,7 +915,7 @@ export function createRunEngine({
       }
       const timing = liveAgentChangeTiming(run.status, run.definition.steps, run.steps, index, i);
       if (timing === null || step.nextAgent || step.agent.assignment?.source !== 'team' || step.agent.id !== depleted.agent.id) return step;
-      const successor = eligibleFallback(step.agent);
+      const successor = eligibleFallback(run, step);
       if (!successor) {
         next.steps[i].quotaBlocked = reason;
         return step;
@@ -2529,6 +2538,23 @@ export function createRunEngine({
           const err = new Error('The worktree directory is missing');
           err.code = 'WORKTREE_MISSING';
           throw err;
+        }
+      }
+      // Resolve before looking up a terminal. A saved solo session belongs to the previous agent.
+      if (developmentPolicy) {
+        let developer;
+        try {
+          developer = await remainingDeveloper(run, developmentPolicy);
+        } catch (error) {
+          if (error.status === 409) throw Object.assign(new Error(error.message), { code: 'ACTION_REFUSED' });
+          throw error;
+        }
+        const patch = developer && applyDevelopmentAssignment(run, developer);
+        const refreshed = patch
+          ? runStore.update(runId, patch, { expectedUpdatedAt: run.updatedAt, mixed: true, team: null })
+          : runStore.get(runId);
+        if (!refreshed || (!patch && refreshed.updatedAt !== run.updatedAt)) {
+          throw Object.assign(new Error('The run changed during Resume. Review the current assignments and try again.'), { code: 'ACTION_REFUSED' });
         }
       }
       // The step returns to its own terminal, where its agent is cleared with the reset

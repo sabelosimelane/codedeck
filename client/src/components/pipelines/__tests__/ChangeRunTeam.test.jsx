@@ -2,6 +2,9 @@ import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
+const readDevelopmentAssignment = vi.hoisted(() => vi.fn(async () => null));
+vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment }));
+
 const { changeRunTeam, listAgents, listTeams, listAgentReliability } = vi.hoisted(() => ({
   listAgentReliability: vi.fn(async () => [{
     agentId: '11111111-1111-4111-8111-111111111111', agentName: 'Codex', agentRevision: 1, windowDays: 14,
@@ -20,6 +23,83 @@ vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: vi.fn() }) 
 import ChangeRunTeam from '../ChangeRunTeam';
 
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+const auto = { label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: ['parallel'] };
+const stopped = { id: '22222222-2222-4222-8222-222222222222', host: 'local', status: 'stopped', updatedAt: '2026-11-25T09:00:00.000Z', currentStepIndex: 0,
+  steps: [{ index: 0, kind: 'node', name: 'Develop', role: 'Developer', repeat: { mode: 'once' }, agentName: 'Sonnet', agentId: 'old' }] };
+const open = run => {
+  render(<ChangeRunTeam run={run} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Change team' }));
+};
+const apply = () => screen.getByRole('button', { name: 'Apply to run' });
+
+it('previews automatic development on resume without a team or applying changes', async () => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  open(stopped);
+  expect((await screen.findByLabelText(auto.toggleLabel)).checked).toBe(true);
+  expect(screen.getByText('Parallel team')).toBeTruthy();
+  expect(screen.getByText(/Resume.*without.*Apply/i)).toBeTruthy();
+  expect(screen.queryByLabelText('Develop agent')).toBeNull();
+  expect(screen.queryByText(/Create a team/)).toBeNull();
+  expect(apply().disabled).toBe(true);
+  expect(changeRunTeam).not.toHaveBeenCalled();
+});
+
+it('keeps loop developers automatic and lets a team with only the other role apply its overrides', async () => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  const member = '11111111-1111-4111-8111-111111111111';
+  const team = { id: '22222222-2222-4222-8222-222222222223', name: 'Testers', members: [{ role: 'Tester', agentId: member }],
+    revision: 1, createdAt: stopped.updatedAt, updatedAt: stopped.updatedAt };
+  listTeams.mockResolvedValueOnce([team]);
+  open({ ...stopped, currentStepIndex: 1, steps: [{ ...stopped.steps[0], name: 'Fix' },
+    { index: 1, kind: 'node', name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', toStepIndex: 0 }, agentName: 'Old' }] });
+  const selector = await screen.findByLabelText('Team');
+  expect(selector.options[1].disabled).toBe(false);
+  fireEvent.change(selector, { target: { value: team.id } });
+  expect(screen.queryByLabelText('Fix agent')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Verify agent'), { target: { value: member } });
+  fireEvent.click(apply());
+  expect(changeRunTeam).toHaveBeenCalledWith(stopped.id, { expectedUpdatedAt: stopped.updatedAt, teamId: team.id,
+    stepOverrides: { Verify: { agentId: member, effort: null } } });
+});
+
+it.each([true, false])('can change only the automatic development preference from opted out = %s', async previous => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  open({ ...stopped, developmentOptOut: previous });
+  const toggle = await screen.findByLabelText(auto.toggleLabel);
+  expect(toggle.checked).toBe(!previous);
+  fireEvent.click(toggle);
+  expect(Boolean(screen.queryByLabelText('Develop agent'))).toBe(!previous);
+  fireEvent.click(apply());
+  expect(changeRunTeam).toHaveBeenCalledWith(stopped.id, { expectedUpdatedAt: stopped.updatedAt, developmentOptOut: !previous });
+});
+
+it('requires a replacement when opting out of an already assigned automatic developer', async () => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  open({ ...stopped, steps: [{ ...stopped.steps[0], agentName: auto.label, agentId: 'parallel' }] });
+  fireEvent.click(await screen.findByLabelText(auto.toggleLabel));
+  expect(screen.getByText(/choose another agent.*Develop/i)).toBeTruthy();
+  expect(apply().disabled).toBe(true);
+  const agentId = '11111111-1111-4111-8111-111111111111';
+  fireEvent.change(screen.getByLabelText('Develop agent'), { target: { value: agentId } });
+  fireEvent.click(apply());
+  expect(changeRunTeam).toHaveBeenCalledWith(stopped.id, { expectedUpdatedAt: stopped.updatedAt, developmentOptOut: true,
+    stepOverrides: { Develop: { agentId, effort: null } } });
+});
+
+it('shows a settings failure without allowing an accidental reassignment', async () => {
+  readDevelopmentAssignment.mockRejectedValueOnce(new Error('Settings unavailable'));
+  open(stopped);
+  expect(await screen.findByText('Settings unavailable')).toBeTruthy();
+  expect(apply().disabled).toBe(true);
+});
+
+it.each(['local', 'remote'])('keeps individual choices available for %s when no automatic assignment applies', async host => {
+  open({ ...stopped, host });
+  await screen.findByLabelText('Develop agent');
+  expect(readDevelopmentAssignment).toHaveBeenCalledTimes(host === 'local' ? 1 : 0);
+  expect(screen.queryByLabelText(auto.toggleLabel)).toBeNull();
+});
 
 it('sends a step override with its selected effort', async () => {
   const run = { id: '22222222-2222-4222-8222-222222222222', updatedAt: '2026-11-25T09:00:00.000Z', currentStepIndex: 0,

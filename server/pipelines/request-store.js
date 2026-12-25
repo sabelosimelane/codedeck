@@ -72,13 +72,14 @@ export function reservedAttachmentIdentities(params) {
  * Ordered attachment identities are included only when the start carries files.
  */
 export function serializeStartParams({
-  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, disabledSteps, verificationRoles, attachments, reviewHash,
+  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, developmentOptOut, disabledSteps, verificationRoles, attachments, reviewHash,
 }) {
   let place = { kind: 'new' };
   if (newTask !== undefined) place = { kind: 'newTask', title: newTask.title === undefined ? null : newTask.title.trim(), repositories: newTask.repositories, baseBranch: newTask.baseBranch };
   else if (taskId !== undefined) place = { kind: 'task', taskId };
   else if (worktreePath !== undefined) place = { kind: 'worktree', worktreePath };
   const body = { workflowId, project, input, place, startIn, teamId,
+    ...(developmentOptOut !== undefined && { developmentOptOut }),
     stepOverrides: stepOverrides && Object.fromEntries(Object.keys(stepOverrides).sort().map(name => [name, stepOverrides[name]])),
     ...(verificationRoles !== undefined && {verificationRoles:Object.fromEntries(Object.entries(verificationRoles).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))}),
     ...(disabledSteps !== undefined ? { disabledSteps: [...disabledSteps].map(name => name.trim()).sort() } : {}),
@@ -126,7 +127,7 @@ function validateParams(requestId, params) {
 
   const body = { requestId, workflowId, project, input };
   const fields = { 'newTask.title': 'place.title', 'newTask.repositories': 'place.repositories', 'newTask.baseBranch': 'place.baseBranch', taskId: 'place.taskId', worktreePath: 'place.worktreePath' };
-  for (const key of ['startIn', 'teamId', 'stepOverrides', 'disabledSteps', 'verificationRoles']) {
+  for (const key of ['startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles']) {
     if (Object.hasOwn(parsed, key)) body[key] = parsed[key];
   }
   switch (place.kind) {

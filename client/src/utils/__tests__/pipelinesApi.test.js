@@ -413,6 +413,17 @@ it.each(['digest','ready','pendingCount','data','page','currentPage','size','has
   global.fetch=vi.fn(async()=>jsonResponse(result));
   await expect(previewDependencies({})).rejects.toThrow(/Invalid dependency/);
 });
+it('sends a development opt out in JSON and multipart only when selected', async () => {
+  global.fetch = vi.fn(async () => jsonResponse({}));
+  await startRun({ developmentOptOut: true });
+  await startRun({ developmentOptOut: true, files: [new File(['x'], 'report.txt')] });
+  await startRun({ developmentOptOut: false });
+  expect(JSON.parse(global.fetch.mock.calls[0][1].body).developmentOptOut).toBe(true);
+  expect(JSON.parse(global.fetch.mock.calls[1][1].body.get('run')).developmentOptOut).toBe(true);
+  expect(JSON.parse(global.fetch.mock.calls[2][1].body)).not.toHaveProperty('developmentOptOut');
+  for (const developmentOptOut of [null, 'true', 1]) expect(() => startRun({ developmentOptOut })).toThrow('developmentOptOut');
+});
+
 it('binds dependency preview in both start formats', async()=>{
   const preflight = {digest:'a'.repeat(64),decisions:[],additions:[]};
   global.fetch=vi.fn(async()=>jsonResponse({}));

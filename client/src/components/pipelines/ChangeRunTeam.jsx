@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { firstReassignableStep, missingTeamRoles, teamMemberForRole } from '../../../../shared/pipeline-definitions.mjs';
+import { firstReassignableStep, isDevelopmentStep, missingTeamRoles, teamMemberForRole } from '../../../../shared/pipeline-definitions.mjs';
+import { readDevelopmentAssignment } from './AgentSettings';
 import { changeRunTeam, listAgents, listTeams } from '../../utils/pipelinesApi';
 import { parseAgent, parseTeam } from '../../utils/pipelineRecords';
 import { Button, Dialog, Field, Note, Select } from '../ui/index.jsx';
@@ -14,22 +15,32 @@ function AssignmentDialog({ run, onClose }) {
   const [choices, setChoices] = useState(null);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
+  const [optOut, setOptOut] = useState(run.developmentOptOut === true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const steps = run.steps.slice(firstReassignableStep(run.steps, run.currentStepIndex)).filter(step => step.kind === 'node');
+  const checkDevelopment = run.host === 'local' && steps.some(isDevelopmentStep);
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };
-    Promise.all([listTeams(options), listAgents(options)]).then(([teams, agents]) => {
-      if (!controller.signal.aborted) setChoices({ teams: teams.map(parseTeam), agents: agents.map(parseAgent) });
+    Promise.all([listTeams(options), listAgents(options)]).then(async ([teams, agents]) => {
+      if (controller.signal.aborted) return;
+      const parsedAgents = agents.map(parseAgent);
+      const development = checkDevelopment ? await readDevelopmentAssignment(parsedAgents) : null;
+      if (!controller.signal.aborted) setChoices({ teams: teams.map(parseTeam), agents: parsedAgents, development });
     }).catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, []);
+  }, [checkDevelopment]);
 
   const rows = useEvalQualifications(true)?.rows;
   const reliability = useAgentReliability(true);
-  const steps = run.steps.slice(firstReassignableStep(run.steps, run.currentStepIndex)).filter(step => step.kind === 'node');
+  const development = choices?.development;
+  const preferenceChanged = development && optOut !== (run.developmentOptOut === true);
+  const managed = step => development && !optOut && isDevelopmentStep(step);
+  const teamSteps = steps.filter(step => !managed(step));
+  const stepOverrides = Object.fromEntries(teamSteps.filter(step => Object.hasOwn(overrides, step.name)).map(step => [step.name, overrides[step.name]]));
   const team = choices?.teams.find(item => item.id === teamId);
-  const teamMissing = choices ? new Map(choices.teams.map(item => [item.id, missingTeamRoles(steps, item)])) : new Map();
+  const teamMissing = choices ? new Map(choices.teams.map(item => [item.id, missingTeamRoles(teamSteps, item)])) : new Map();
   const teamCompatible = !team || (teamMissing.get(team.id)?.length ?? 0) === 0;
   const assignedName = step => {
     if (!team || !step.role) return step.nextAgentName ?? step.agentName;
@@ -48,16 +59,21 @@ function AssignmentDialog({ run, onClose }) {
       {qualificationWords(qualificationFor(rows, step.role, selected.agentId, selected.effort))}
     </span>;
   };
-  const ready = choices && teamCompatible && (team || Object.keys(overrides).length > 0)
-    && steps.every(step => Object.hasOwn(overrides, step.name) || assignedName(step));
+  const excluded = (step, id) => development && optOut && isDevelopmentStep(step) && development.launcherIds.includes(id);
+  const needsReplacement = teamSteps.filter(step => excluded(step, selectedFor(step)?.agentId));
+  const applyTeam = team && teamSteps.length > 0;
+  const ready = choices && teamCompatible && (preferenceChanged || applyTeam || Object.keys(stepOverrides).length > 0)
+    && !(development?.problem && !optOut) && !needsReplacement.length
+    && teamSteps.every(step => Object.hasOwn(stepOverrides, step.name) || assignedName(step));
   async function apply() {
     setBusy(true);
     setError('');
     try {
       await changeRunTeam(run.id, {
         expectedUpdatedAt: run.updatedAt,
-        ...(teamId && { teamId }),
-        ...(Object.keys(overrides).length > 0 && { stepOverrides: overrides }),
+        ...(applyTeam && { teamId }),
+        ...(preferenceChanged && { developmentOptOut: optOut }),
+        ...(Object.keys(stepOverrides).length > 0 && { stepOverrides }),
       });
       onClose();
     } catch (failure) {
@@ -72,7 +88,15 @@ function AssignmentDialog({ run, onClose }) {
     {error && <Note tone="danger" role="alert">{error}</Note>}
     {!choices && !error && <span role="status">Loading teams…</span>}
     {choices && <>
-      <Field label="Team"><Select label="Team" value={teamId} disabled={busy} onChange={id => { setTeamId(id); setOverrides({}); }}>
+      {development && <label className="pipeline-hint">
+        <input type="checkbox" checked={!optOut} disabled={busy} onChange={event => setOptOut(!event.target.checked)} />
+        {' '}{development.toggleLabel}
+      </label>}
+      {development && !optOut && (development.problem
+        ? <Note tone="danger" role="alert">{development.problem}</Note>
+        : <Note>{preferenceChanged ? 'Apply this change before resuming.' : 'Resume uses this assignment automatically without clicking Apply to run.'}</Note>)}
+      {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(step => step.name).join(', ')}.</Note>}
+      {teamSteps.length > 0 && <Field label="Team"><Select label="Team" value={teamId} disabled={busy} onChange={id => { setTeamId(id); setOverrides({}); }}>
         <option value="">Current run assignments</option>
         {choices.teams.map(item => {
           const missing = teamMissing.get(item.id) ?? [];
@@ -81,9 +105,10 @@ function AssignmentDialog({ run, onClose }) {
             {incompatible ? `${item.name} — missing: ${missing.join(', ')}` : item.name}
           </option>;
         })}
-      </Select></Field>
-      {choices.teams.length === 0 && <Note>Create a team in Settings → Workflows, or choose an agent for a step below.</Note>}
+      </Select></Field>}
+      {teamSteps.length > 0 && choices.teams.length === 0 && <Note>Create a team in Settings → Workflows, or choose an agent for a step below.</Note>}
       {steps.map(step => <Field key={step.index} label={[step.name, step.role, step.index < run.currentStepIndex && 'next round'].filter(Boolean).join(' · ')}>
+        {managed(step) ? <span className="pipeline-hint">{development.label ?? 'Check development settings'}</span> : <>
         <Select label={`${step.name} agent`} disabled={busy} value={overrides[step.name]?.agentId ?? ''}
           onChange={value => setOverrides(current => {
             const previousEffort = current[step.name]?.effort;
@@ -94,7 +119,7 @@ function AssignmentDialog({ run, onClose }) {
             return next;
           })}>
           <option value="">{assignedName(step) || 'Choose an agent'}</option>
-          {choices.agents.map(agent => <option key={agent.id} value={agent.id}>{agent.name}</option>)}
+          {choices.agents.map(agent => <option key={agent.id} value={agent.id} disabled={excluded(step, agent.id)}>{agent.name}</option>)}
         </Select>
         {/* A step left to its team runs at the team's effort, named in the agent option, so it has no picker of its own. */}
         {Object.hasOwn(overrides, step.name) && <EffortField label={`${step.name} effort`} caption="Effort" value={overrides[step.name].effort}
@@ -102,6 +127,7 @@ function AssignmentDialog({ run, onClose }) {
           onChange={effort => setOverrides(current => ({ ...current, [step.name]: { ...current[step.name], effort: effort || null } }))} />}
         {qualification(step)}
         <AgentReliability reliability={reliability} agentId={selectedFor(step)?.agentId} />
+        </>}
       </Field>)}
     </>}
   </Dialog>;

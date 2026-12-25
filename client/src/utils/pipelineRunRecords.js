@@ -194,6 +194,7 @@ export function parseRunAutonomy(run, index = 0) {
     if (!condition) throw new PipelineApiError(`Invalid run ${identity} field ${field}`);
   };
   guard(object(run), 'run');
+  if (Object.hasOwn(run, 'developmentOptOut')) guard(typeof run.developmentOptOut === 'boolean', 'developmentOptOut');
   guard(typeof run.agentsDecide === 'boolean', 'agentsDecide');
   guard(run.notesDir === null || typeof run.notesDir === 'string' && NOTES_DIR.test(run.notesDir), 'notesDir');
   parseProgress(run, guard);
@@ -227,6 +228,7 @@ export function parseRun(run, index = 0) {
     if (!condition) throw new PipelineApiError(`Invalid run ${identity} field ${field}`);
   };
   guard(object(run), 'run');
+  if (Object.hasOwn(run, 'developmentOptOut')) guard(typeof run.developmentOptOut === 'boolean', 'developmentOptOut');
   guard(isUuid(run.id), 'id');
   guard(typeof run.requestId === 'string' && /^[\w-]{1,128}$/.test(run.requestId), 'requestId');
   guard(isUuid(run.workflowId), 'workflowId');

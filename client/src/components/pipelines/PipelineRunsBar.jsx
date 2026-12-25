@@ -2,6 +2,7 @@ import ChangeRunTeam from './ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Repeat } from 'lucide-react';
 import { ACCEPT_RECOMMENDATIONS_ANSWER } from '../../../../shared/pipeline-definitions.mjs';
+import { resumeConfirmation } from '../../utils/runConfirmations';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import { approveRun, sendBackRun } from '../../utils/pipelinesApi';
 import { useToast } from '../ToastContext';
@@ -29,18 +30,6 @@ function passLabel(step) {
       : `round ${rounds} (max ${step.repeat.max})`;
   }
   return null;
-}
-
-/**
- * Resume sends a step back to its own terminal: the agent there is cleared with its reset
- * command and the prompt is sent again; an agent that exited is started again there. The
- * backend opens a new terminal only when that one was closed; a step that never got a
- * terminal always starts in a new one.
- */
-function resumeConfirmation(run, step) {
-  if (!step?.sessionId) return `Resume ${run.workflowName}? ${step.name} starts in a new terminal.`;
-  return `Resume ${run.workflowName}? The agent in ${step.sessionId} is cleared and ${step.name} starts again there. `
-    + 'If its agent has exited, it is started again there. A new terminal is opened only if that one was closed.';
 }
 
 function cleanupConfirmation(run) {

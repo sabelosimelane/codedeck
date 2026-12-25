@@ -259,12 +259,15 @@ function validateTeamLabel(id, team) {
 function validateDefinition(id, definition) {
   if (!isPlainObject(definition)) fieldError(id, 'definition', 'must be an object');
   for (const key of Object.keys(definition)) {
-    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability'].includes(key)) {
+    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability'].includes(key)) {
       fieldError(id, `definition.${key}`, 'unknown field');
     }
   }
   // Whether the workflow's agents settle their own questions instead of pausing for the owner.
   if (typeof definition.agentsDecide !== 'boolean') fieldError(id, 'definition.agentsDecide', 'must be true or false');
+  if (Object.hasOwn(definition, 'developmentOptOut') && typeof definition.developmentOptOut !== 'boolean') {
+    fieldError(id, 'definition.developmentOptOut', 'must be true or false');
+  }
   if (definition.progressFile !== null && !isProgressFilePath(definition.progressFile, 512)) fieldError(id, 'definition.progressFile', 'must be null or a relative Markdown path');
   if (definition.notesDir !== null && (typeof definition.notesDir !== 'string' || !/^\.codedeck\/runs\/[0-9a-f]{8}$/.test(definition.notesDir))) fieldError(id, 'definition.notesDir', 'must be null or .codedeck/runs/ followed by eight lowercase hex characters');
   if (!isUuid(definition.workflowId)) fieldError(id, 'definition.workflowId', 'must be a UUID');
@@ -298,6 +301,7 @@ function validateDefinition(id, definition) {
     workflowRevision: definition.workflowRevision,
     ...(Object.hasOwn(definition, 'closureCapability') && {closureCapability: definition.closureCapability}),
     agentsDecide: definition.agentsDecide,
+    ...(Object.hasOwn(definition, 'developmentOptOut') && { developmentOptOut: definition.developmentOptOut }),
     progressFile: definition.progressFile,
     notesDir: definition.notesDir,
     inputMode,

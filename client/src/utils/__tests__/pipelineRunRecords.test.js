@@ -2,6 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { parseAnswerPage as parseAnswers, parseDecision, parseDecisionPage, parseInputRequest, parseRun, parseRunAutonomy, parseNotePage } from '../pipelineRunRecords';
 import { validRun } from './pipelineRunFixture';
 it('accepts the complete run response', () => { expect(parseRun(validRun())).toEqual(validRun()); });
+it('checks the optional boolean development preference on both run projections', () => {
+  for (const parse of [parseRun, parseRunAutonomy]) {
+    for (const developmentOptOut of [true, false]) expect(() => parse({ ...validRun(), developmentOptOut })).not.toThrow();
+    for (const developmentOptOut of [null, undefined, 0, 'true']) {
+      expect(() => parse({ ...validRun(), developmentOptOut })).toThrow('developmentOptOut');
+    }
+  }
+});
 it('checks optional saved agent identities and queued names in both run projections', () => {
   const run = validRun();
   const id = 'c410a1b2-3456-4789-8abc-def012345678';
