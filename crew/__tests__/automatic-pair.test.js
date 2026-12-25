@@ -45,6 +45,25 @@ describe('automatic development pairs', () => {
     expect(at.refusals()).toContainEqual(expect.stringMatching(/no files changed/));
   }, 60_000);
 
+  it('automatically dispatches three independent builds and waits for all three before integration', async () => {
+    single({
+      staffing: 'self', mode: 'dispatch', limits: { active: 6, total: 6 },
+      plan: '## Phase 1: Chat\n- [ ] Build API\n- [ ] Build chat\n- [ ] Add button\n- [ ] Integrate chat\n',
+    });
+    await build();
+    const events = at.rows('events');
+    expect(events.some(event => event.kind === 'recruit')).toBe(false);
+    const ready = ['P1', 'P2', 'P3'];
+    const claims = events.filter(event => event.kind === 'claim' && ready.includes(event.subject));
+    expect(new Set(claims.map(event => event.actor))).toEqual(new Set(['m1', 'm2', 'm3']));
+    const merges = events.filter(event => event.kind === 'merged' && ready.includes(event.subject));
+    expect(merges).toHaveLength(3);
+    expect(Math.max(...claims.map(event => event.id))).toBeLessThan(Math.min(...merges.map(event => event.id)));
+    const integration = events.find(event => event.kind === 'claim' && event.subject === 'P4');
+    expect(integration.id).toBeGreaterThan(Math.max(...merges.map(event => event.id)));
+    expect(at.read('src/T4/P4.txt')).toBe('P4\n');
+  }, 60_000);
+
   it('splits the remaining development when resuming a single held piece with uncommitted work', async () => {
     single({ mode: 'hang' });
     const original = await at.crew();

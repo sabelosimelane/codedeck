@@ -169,6 +169,11 @@ async function build() {
           scope: 'phase', reason: 'two halves', pieces: ['a', 'b'].map(key => ({ key, title: key, goal: key, covers: [unit.id], paths: [`src/${key}/`], depends_on: [] })),
         }));
       }
+      if (mode === 'dispatch') {
+        const plan = JSON.parse(readFileSync(file, 'utf8'));
+        plan.pieces[3].depends_on = plan.pieces.slice(0, 3).map(piece => piece.key);
+        writeFileSync(file, JSON.stringify(plan));
+      }
       if (mode === 'paired-build') {
         const refused = refusal('plan', 'add', '--file', file);
         note(refused);
@@ -180,7 +185,7 @@ async function build() {
       crew('plan', 'add', '--file', file);
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.
-      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build') return;
+      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build' || mode === 'dispatch') return;
       continue;
     }
     if (mode.startsWith('limit') && now.you === 'm1' && once('limited')) {
@@ -265,7 +270,7 @@ async function build() {
       git('add', '-A');
       git('commit', '-q', '--no-verify', '-m', `${next.id}: resolve`);
     }
-    if (mode === 'stepwise' || mode === 'overrun') return;
+    if (mode === 'stepwise' || mode === 'overrun' || mode === 'dispatch') return;
   }
 }
 
