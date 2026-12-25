@@ -114,7 +114,7 @@ const TABLES = {
     },
   },
   messages: {
-    fields: { id: whole(1), run_id: matches('uuid'), from_member: actor, to_member: member, body: string(1, 2000), delivered_at: orNull(time), created_at: time },
+    fields: { id: whole(1), run_id: matches('uuid'), from_member: actor, to_member: member, body: string(1, 2000), delivered_at: orNull(time), created_at: time, wakes: oneOf([0, 1]) },
   },
   questions: {
     fields: {

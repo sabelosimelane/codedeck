@@ -50,8 +50,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     .sort((a, b) => (a.id === REPORTER) - (b.id === REPORTER) || (a.id === REPORTER ? 0 : number(a.id) - number(b.id)));
   const openQuestions = run => readRows(db, 'questions', { run_id: run.id, round: run.round })
     .filter(one => one.answer === null).sort((a, b) => number(a.id) - number(b.id));
-  const post = (runId, from, to, body) => insert(db, 'messages', {
-    run_id: runId, from_member: from, to_member: to, body: cut(body, 2000), delivered_at: null, created_at: time(),
+  /** `wakes`: the receiver gets a turn for it if it waits. Otherwise it is read with the next turn. */
+  const post = (runId, from, to, body, { wakes = false } = {}) => insert(db, 'messages', {
+    run_id: runId, from_member: from, to_member: to, body: cut(body, 2000), delivered_at: null, created_at: time(), wakes: wakes ? 1 : 0,
   });
   /** The reporter checks and reports; it builds nothing, so its worktree, the run worktree, is left as it is. */
   const demandBuilder = member => {
@@ -258,7 +259,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   }
 
   const isActive = member => member.id !== REPORTER && !GONE.includes(member.status);
-  /** The three commands by which members change the crew are for `self` staffing alone (§13). */
+  /** The commands by which members change the crew are for `self` staffing alone (§13). */
   const selfStaffed = who => {
     const found_ = context(who);
     if (paired) throw new Refused('The scheduler assigns developers automatically. Split the work into independent pieces.');
@@ -299,11 +300,17 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
 
   function wake(who, { id, text: body }) {
     return transaction(() => {
-      const { run, member } = selfStaffed(who);
+      // Under automatic staffing the scheduler starts and ends members, but any of them may wake another.
+      const { run, member } = paired ? context(who) : selfStaffed(who);
+      demandBuilder(member);
       if (id === member.id) throw new Refused('you cannot wake yourself');
       const target = other(run.id, id);
       if (target.status !== 'waiting') throw new Refused(`${id} is ${target.status}, not waiting: \`crew say\` sends a message to any member`);
-      post(run.id, member.id, id, body);
+      const pieces = piecesOf(run);
+      const held = pieces.find(piece => piece.claimed_by === id);
+      const pending = held ? pendingMerges(held, pieces) : [];
+      if (pending.length > 0) throw new Refused(`${id} waits for ${pending.join(', ')} to merge and goes on by itself then: \`crew say\` leaves it a message`);
+      post(run.id, member.id, id, body, { wakes: true });
       return { woken: id };
     });
   }
@@ -597,6 +604,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   /** The members with a message they have not been given. */
   const unread = runId => new Set(readRows(db, 'messages', { run_id: runId }).filter(message => message.delivered_at === null).map(message => message.to_member));
 
+  /** Those with a message that was sent to wake them and that they have not seen. */
+  const woken = runId => new Set(readRows(db, 'messages', { run_id: runId, wakes: 1 }).filter(message => message.delivered_at === null).map(message => message.to_member));
+
   const setStatus = (runId, id, status) => setMember(runId, id, { status });
 
   /**
@@ -688,7 +698,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       if (to !== 'all' && !others.some(one => one.id === to)) throw new Refused(`there is no member ${to} to hear it: crew status shows them`);
       const receivers = to === 'all' ? others.filter(one => one.id !== member.id && one.id !== 'reporter').map(one => one.id) : [to];
       for (const receiver of receivers) {
-        insert(db, 'messages', { run_id: run.id, from_member: member.id, to_member: receiver, body, delivered_at: null, created_at: time() });
+        post(run.id, member.id, receiver, body, { wakes: to !== 'all' });
       }
       return { sent: receivers };
     });
@@ -748,7 +758,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       const asked = openQuestions(run).filter(question => ids.includes(question.id));
       for (const question of asked) {
         update(db, 'questions', { run_id: runId, id: question.id }, { answer: cut(given, 4000), answered_at: time() });
-        if (question.asked_by !== 'service') post(runId, 'owner', question.asked_by, `The owner answered your question "${cut(question.question, 500)}": ${given}`);
+        if (question.asked_by !== 'service') post(runId, 'owner', question.asked_by, `The owner answered your question "${cut(question.question, 500)}": ${given}`, { wakes: true });
       }
       addNote(runId, 'owner', { kind: 'owner', body: cut(note, 2000), paths: [] });
       for (const piece of piecesOf(run).filter(one => one.status === 'stuck')) setPiece(run, piece.id, { status: 'open', releases: 0, turns_used: 0 });
@@ -908,7 +918,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
 
   return {
     read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
-    askOwner, answer, message, releaseByService, revive, unread, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
+    askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
     noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn,

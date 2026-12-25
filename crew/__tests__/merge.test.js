@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { planned } from '../test-support/board.js';
 import { mergeRun, PLAN } from '../test-support/merge.js';
@@ -64,7 +64,7 @@ describe('crew finish', () => {
       expect(run.integration()).toBe(run.commit);
     };
 
-    it('uncommitted changes, then a missing integration, paths, checks and the run worktree', async () => {
+    it('uncommitted changes, then paths, checks and the run worktree', async () => {
       run = await mergeRun();
       run.build('P1', { ...form, 'src/form/broken': 'x', 'docs/todo.md': `${PLAN}more\n`, 'other.js': 'x' });
       // Integration moves past the member: an owner's change taken in.
@@ -80,9 +80,9 @@ describe('crew finish', () => {
       };
       await still(/uncommitted changes/);
       rmSync(path.join(run.member, 'left.txt'));
-      await still(/crew update/);
-      await run.merge.update(run.who);
+      // The integration is merged into its worktree first, and is not taken for changes of its own.
       await still(/outside the piece's paths.*other\.js|plan file/s);
+      expect(git(run.member, 'merge-base', outside, 'HEAD')).toBe(outside);
       git(run.member, 'rm', '-q', 'other.js');
       writeFiles(run.member, { 'docs/todo.md': PLAN });
       git(run.member, 'commit', '-q', '-am', 'back');
@@ -109,6 +109,29 @@ describe('crew finish', () => {
       expect(message).not.toContain('line 50\n');
       expect(message).toContain('yes');
     });
+
+    it('with the failing tests before those lines, and a file that holds the whole output', async () => {
+      const output = "echo 'not ok 1 - keeps the name'; i=0; while [ $i -lt 40000 ]; do echo passed line $i; i=$((i+1)); done";
+      run = await mergeRun({ checks: [`${output}; echo to stderr >&2; exit 1`] });
+      run.build('P1', form);
+      const message = await run.finish().catch(error => error.message);
+
+      expect(message.indexOf('not ok 1 - keeps the name')).toBeGreaterThan(0);
+      expect(message.indexOf('not ok 1 - keeps the name')).toBeLessThan(message.indexOf('passed line 39999'));
+      const [file] = message.match(/\/\S+\/checks\/\S+-m1\.log/);
+      expect(path.dirname(file)).toBe(path.join(run.home, 'runs', run.runId, 'checks'));
+      const whole = readFileSync(file, 'utf8');
+      expect(whole).toMatch(/^not ok 1 - keeps the name\npassed line 0\n/);
+      expect(whole).toContain('passed line 39999\n');
+      expect(whole).toContain('to stderr\n');
+    });
+  });
+
+  it('keeps no output of a check that passed', async () => {
+    run = await mergeRun({ checks: ['echo fine'] });
+    run.build('P1', form);
+    await run.finish();
+    expect(readdirSync(path.join(run.home, 'runs', run.runId, 'checks'))).toEqual([]);
   });
 
   it('takes no summary that is missing and no piece that is not held', async () => {
@@ -143,6 +166,70 @@ describe('crew finish', () => {
     run.board.noteAdd(run.who, { kind: 'fact', body: 'Form posts JSON', paths: ['src/form/'] });
     run.build('P1', form);
     expect((await run.finish()).outdated).toEqual([expect.objectContaining({ id: 'N1', possibly_outdated_by: 'P1' })]);
+  });
+});
+
+describe('a piece that others were merged before', () => {
+  /** A second member at the start of the run that has built P2, so that whoever is second is behind. */
+  const second = files => {
+    const folder = path.join(run.folder.root, 'm2');
+    git(run.worktree, 'worktree', 'add', '-q', '--detach', folder, run.commit);
+    const who = { runId: run.runId, memberId: run.board.addMember(run.runId, { config: profile().members[0], worktree: folder }).id };
+    run.board.claim(who, { id: 'P2' });
+    writeFiles(folder, files);
+    git(folder, 'add', '-A');
+    git(folder, 'commit', '-q', '--no-verify', '-m', 'P2');
+    return { folder, finish: () => run.merge.finish(who, { summary: 'built' }) };
+  };
+  const check = { 'src/check/check.js': 'export const check = 1;\n' };
+  const events = kind => run.db.prepare('SELECT * FROM events WHERE kind = ? ORDER BY id').all(kind);
+
+  it('is brought up to date in the queue and merged, and its checks run with the others’ work', async () => {
+    run = await mergeRun({ checks: ['ls src | sort | paste -sd, - >> ../check.log'] });
+    run.build('P1', form);
+    const other = second(check);
+
+    const [, done] = await Promise.all([run.finish(), other.finish()]);
+
+    expect(done).toMatchObject({ piece: 'P2', merged: run.integration() });
+    expect(read(run.folder.root, 'check.log')).toBe('form\ncheck,form\n');
+    expect(read(run.worktree, 'src/form/form.js')).toBe(form['src/form/form.js']);
+    expect(read(run.worktree, 'src/check/check.js')).toBe(check['src/check/check.js']);
+    expect(events('finish_refused')).toEqual([]);
+  });
+
+  it('is refused when the checks fail only with the others’ work', async () => {
+    run = await mergeRun({ checks: ['! { test -f src/form/form.js && test -f src/check/check.js; }'] });
+    run.build('P1', form);
+    const other = second(check);
+    const first = await run.finish();
+
+    await expect(other.finish()).rejects.toThrow(/the check .* failed/);
+
+    expect(run.integration()).toBe(first.merged);
+    expect(run.piece('P2').status).toBe('claimed');
+  });
+
+  it('goes back to its member on a conflict, which is left in its worktree with the files named', async () => {
+    run = await mergeRun();
+    run.build('P1', { ...form, 'package.json': '{"a":1}\n' });
+    const other = second({ ...check, 'package.json': '{"b":2}\n' });
+    const first = await run.finish();
+
+    const message = await other.finish().catch(error => error.message);
+
+    expect(message).toMatch(/conflicts with yours in: package\.json/);
+    expect(message).toMatch(/resolve.*commit.*crew finish/is);
+    expect(message).not.toContain('crew update');
+    expect(git(other.folder, 'diff', '--name-only', '--diff-filter=U')).toBe('package.json');
+    expect(events('update_conflict')).toEqual([expect.objectContaining({ subject: 'm2', detail: 'package.json' })]);
+    expect(run.piece('P2').status).toBe('claimed');
+    expect(run.integration()).toBe(first.merged);
+
+    writeFileSync(path.join(other.folder, 'package.json'), '{"a":1,"b":2}\n');
+    git(other.folder, 'commit', '-q', '--no-verify', '-am', 'resolved');
+    await other.finish();
+    expect(read(run.worktree, 'package.json')).toBe('{"a":1,"b":2}\n');
   });
 });
 
@@ -243,6 +330,11 @@ describe('the final check', () => {
   it('gives the command and its output when it fails', async () => {
     run = await mergeRun({ checks: ['echo nope; false'] });
     expect(await run.merge.finalCheck(run.who)).toMatchObject({ passed: false, command: 'echo nope; false', output: expect.stringContaining('nope') });
+  });
+
+  it('names the failing test before the last lines, so that a repair’s goal still holds it when it is cut', async () => {
+    run = await mergeRun({ checks: ["echo '✖ keeps the name (2ms)'; i=0; while [ $i -lt 99 ]; do printf '%0200d\\n' $i; i=$((i+1)); done; false"] });
+    expect((await run.merge.finalCheck(run.who)).output.slice(0, 1000)).toMatch(/^Whole output: \/.*\nFailing tests:\n✖ keeps the name/);
   });
 });
 

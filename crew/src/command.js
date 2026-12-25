@@ -11,12 +11,14 @@ export const lastLines = (output, count) => String(output).replace(/\r?\n$/, '')
 /**
  * With `signal` or `processes` the command has a process group of its own, so that all it started
  * ends with it: when interrupted, or at the next start after the crew was killed. Without them it
- * stays in the terminal's group, where Ctrl-C reaches it.
+ * stays in the terminal's group, where Ctrl-C reaches it. `output` is given all it prints, of which
+ * only the last lines are returned.
  */
-export function runCommand(command, { cwd, env, lines = 40, signal: stop, processes }) {
+export function runCommand(command, { cwd, env, lines = 40, signal: stop, processes, output = () => {} }) {
   text(command, 'runCommand: command');
   absolute(cwd, 'runCommand: cwd');
   demand(isObject(env), 'runCommand: env must be an object');
+  demand(typeof output === 'function', 'runCommand: output must be a function');
   if (stop?.aborted) return Promise.resolve({ code: null, signal: 'SIGTERM', tail: ['interrupted before it started'] });
   const grouped = Boolean(stop || processes);
   return new Promise((resolve, reject) => {
@@ -30,6 +32,7 @@ export function runCommand(command, { cwd, env, lines = 40, signal: stop, proces
     for (const stream of [child.stdout, child.stderr]) {
       const decoder = new StringDecoder('utf8');
       stream.on('data', chunk => {
+        output(chunk);
         kept += decoder.write(chunk);
         if (kept.length > 256 * 1024) kept = kept.slice(-128 * 1024);
       });

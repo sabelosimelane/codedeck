@@ -45,11 +45,14 @@ export function firstPrompt({ pending = [], paired = false, memberId, worktree, 
 It is \`crew\`, on your PATH; its full path is ${crewPath}.
 - \`crew status\`, \`crew brief\`, \`crew piece list\`, \`crew piece show <id>\`
 - \`crew claim <id>\`, then build, then \`git add\` and \`git commit\`, then \`crew finish --summary "<what you built>"\`
-- \`crew update\` merges the others' merged work into your worktree. Resolve any conflict there and commit.
+- \`crew finish\` first merges the others' merged work into your worktree, then runs the checks on both together. If that conflicts, it is refused with the files named: resolve them in your worktree, commit, and finish again.
+- \`crew update\` merges the others' merged work into your worktree earlier, when you need it to build or test.
 - \`crew check\` runs the project's checks in your worktree, in turn with the others'.
 - \`crew release --reason "<why>"\` gives a piece back.
 - \`crew note add --kind fact|failure|decision|interface --body "<text>" --paths <a,b/>\` for what the others should know; \`crew note search [words]\`
 - \`crew say <member or all> "<text>"\`, and \`crew inbox\`: run it before claiming and before finishing.
+${paired ? `- \`crew wake <id> "<text>"\` gives a waiting member a turn, for work that is newly ready or urgent. A message to one member also wakes it if it waits; one to all wakes nobody. Say what you need of it: each turn costs time and tokens.
+` : ''}- A failed check names the failing tests and the file with its whole output. If one fails for a reason outside your piece, or only sometimes, put it on the board with \`crew note add --kind failure\` before you go on.
 - \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\` only for what you cannot decide; then end your turn.
 ${paired && selfStaffed
     ? `Split all independently buildable work into separate pieces. The scheduler assigns developers to every independent ready piece, up to ${selfStaffed.active} at once and ${selfStaffed.total} starts per round. End your turn after finishing your assignment.`
@@ -81,6 +84,7 @@ export function nextPrompt({ pending = [], held, claimable, messages, needsUpdat
   const parts = [];
   if (held) parts.push(assignment(held, pending, false));
   else if (claimable.length > 0) parts.push(`You hold no piece. You can claim: ${claimable.join(', ')}. Run \`crew claim <id>\`.`);
+  else if (uncovered.length === 0 && messages.length > 0) parts.push('You were woken by a message and hold no piece. Answer it if it needs an answer. If it asks for a change to files, add a piece for it with `crew piece add`, as only claimed work is merged. Then end your turn.');
   else if (uncovered.length === 0) parts.push('You hold no piece and none can be claimed: see `crew status`. If work remains that nobody can do, change the plan or ask the owner.');
   if (uncovered.length > 0) parts.push(`No piece covers ${uncovered.map(unit => `${unit.id} (${unit.text})`).join('; ')}: add one with \`crew piece add\`.`);
   if (needsUpdate) parts.push('Work was merged since your last update, or the run worktree changed: run `crew update` before you go on.');

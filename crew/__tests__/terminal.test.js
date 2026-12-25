@@ -148,10 +148,31 @@ describe('a crew in a terminal', () => {
     leave();
 
     await gone([program, ...turns]);
+    // A process of its own clears up. The refs are the last it removes.
+    await until(() => refs() === '', 'the end of clearing up');
     expect(existsSync(member.worktree)).toBe(false);
-    expect(refs()).toBe('');
     expect(run().status).toBe('finished');
     expect(readdirSync(path.join(made.home, 's'))).toEqual([]);
     expect(made.read('docs/todo.md')).toContain('- [x]');
+  }, 120_000);
+
+  it('closed after a reported round is cleaned up also when it is killed two seconds later, as CodeDeck does', async () => {
+    made = project();
+    const program = await start();
+    paste('abcdef12-1');
+    await signal('abcdef12-1');
+    const [member] = made.rows('members');
+    // Removing a large worktree takes longer than the program is given.
+    const git_ = execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim();
+    writeFileSync(path.join(made.folder.root, 'bin', 'git'), `#!/bin/sh\ncase "$*" in *"worktree remove"*) sleep 4;; esac\nexec "${git_}" "$@"\n`, { mode: 0o755 });
+
+    tmux('kill-session', '-t', 'c');
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    if (alive(program)) process.kill(program, 'SIGKILL');
+
+    await until(() => refs() === '', 'the end of clearing up');
+    expect(existsSync(member.worktree)).toBe(false);
+    expect(run().status).toBe('finished');
+    expect(readFileSync(path.join(made.home, 'runs', run().id, 'clean.log'), 'utf8')).toBe(`removed ${member.worktree}\n`);
   }, 120_000);
 });

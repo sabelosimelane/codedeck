@@ -43,7 +43,7 @@ const BAD = {
     run_id: [SECRET], id: [SECRET], kind: [SECRET], body: ['', 'x'.repeat(2001)], paths: [SECRET, '["/etc"]', JSON.stringify(Array(11).fill('a'))],
     author: [SECRET], possibly_outdated_by: [SECRET], revision: [0], created_at: [SECRET], updated_at: [SECRET],
   },
-  messages: { id: [-1], run_id: [SECRET], from_member: [SECRET], to_member: [SECRET], body: ['', 'x'.repeat(2001)], delivered_at: [SECRET], created_at: [SECRET] },
+  messages: { id: [-1], run_id: [SECRET], from_member: [SECRET], to_member: [SECRET], body: ['', 'x'.repeat(2001)], delivered_at: [SECRET], created_at: [SECRET], wakes: [2, null] },
   questions: {
     run_id: [SECRET], round: [0], id: [SECRET], asked_by: [SECRET], question: ['', 'x'.repeat(1001)],
     options: [SECRET, '[""]', JSON.stringify(Array(7).fill('a'))], recommended: ['', 'x'.repeat(1001)], answer: ['', null], created_at: [SECRET], answered_at: [SECRET, null],
@@ -80,6 +80,24 @@ describe('the tables of crew.db', () => {
       const upgraded = openDatabase(file);
       try {
         expect(readRows(upgraded, 'pieces')).toMatchObject([{ status: 'claimed', claimed_by: 'm2', depends_on: ['P0'], merge_after: [] }]);
+      } finally {
+        upgraded.close();
+      }
+    }
+  });
+
+  it('upgrades messages from before they could wake their reader: those wake nobody', () => {
+    const file = path.join(folder.root, 'crew', 'legacy.db');
+    const legacy = new Database(file);
+    const { wakes, ...row } = validRows().messages;
+    expect(wakes).toBe(1);
+    legacy.exec('CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, from_member TEXT, to_member TEXT, body TEXT, delivered_at TEXT, created_at TEXT)');
+    insert(legacy, 'messages', row);
+    legacy.close();
+    for (let open = 0; open < 2; open++) {
+      const upgraded = openDatabase(file);
+      try {
+        expect(readRows(upgraded, 'messages')).toMatchObject([{ body: row.body, wakes: 0 }]);
       } finally {
         upgraded.close();
       }

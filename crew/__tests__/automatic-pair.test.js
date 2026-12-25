@@ -85,6 +85,42 @@ describe('automatic development pairs', () => {
     expect(at.read('src/T4/browser.test.js')).toContain('src/T3/P3.txt');
   }, 60_000);
 
+  describe('messages between developers (SMAT: any member may wake one that waits)', () => {
+    const talk = async mode => {
+      single({ mode, plan: '## Phase 1: Form\n- [ ] Add one input\n- [ ] Add one button\n' });
+      await build();
+      expect(at.rows('turns').map(turn => turn.outcome)).not.toContain('failed');
+      return text => at.turns().filter(turn => turn.prompt.includes(text)).map(turn => turn.member);
+    };
+
+    it.each([['tell', 'The field is called name'], ['tell-wake', 'The form can be tried']])('give a waiting developer a turn while the other builds (%s)', async (mode, text) => {
+      const toldOf = await talk(mode);
+      expect(toldOf(text)).toHaveLength(1);
+      const woken = at.turns().find(turn => turn.prompt.includes(text));
+      expect(woken.prompt).toMatch(/woken by a message[\s\S]*crew piece add/);
+    }, 60_000);
+
+    it('sent as the last act are read before the round is reported', async () => {
+      const toldOf = await talk('tell-last');
+      const [reader] = toldOf('The form is in');
+      expect(reader).toMatch(/^m[12]$/);
+      const order = at.turns().map(turn => turn.member);
+      expect(order.at(-1)).toBe('reporter');
+    }, 60_000);
+
+    it('to everyone wake nobody', async () => {
+      const toldOf = await talk('tell-all');
+      expect(toldOf('The form is in')).toEqual([]);
+    }, 60_000);
+
+    it('stop waking after two turns that changed nothing, and new work is still given out', async () => {
+      const toldOf = await talk('chat');
+      expect(toldOf('Message three')).toHaveLength(1);
+      const claim = at.rows('events').find(event => event.kind === 'claim' && event.subject === 'P3');
+      expect(claim.actor).toBe(toldOf('Message three')[0]);
+    }, 60_000);
+  });
+
   it('uses six concurrent developers for seven independent tasks and reuses a developer for the seventh', async () => {
     single({
       staffing: 'self', limits: { active: 6, total: 6 },

@@ -2,15 +2,16 @@
  * The merge queue (Spec §11): a member's work goes into the integration commit, and the integration
  * into the run worktree, uncommitted. One merge at a time, its checks included.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Refused } from './board/errors.js';
 import { touches } from './board/paths.js';
 import { tickTasks } from './board/units.js';
 import { runCommand } from './command.js';
+import { failingTests } from './failures.js';
 import { gitOutput } from './git.js';
-import { demand, isObject, text } from './guard.js';
+import { absolute, demand, isObject, text } from './guard.js';
 import { commitSnapshot, commitTree, snapshotTree, withTemporaryIndex } from './snapshot.js';
 
 const CHECK_LINES = 100;
@@ -18,9 +19,10 @@ const CHECK_LINES = 100;
 export const refName = (runId, name) => `refs/codedeck-crew/${runId.slice(0, 8)}/${name}`;
 export const identityOf = (runId, member) => ({ run: runId.slice(0, 8), member });
 
-export function createMerge({ board, runId, services, onEvent = () => {}, processes, signal = () => undefined }) {
+export function createMerge({ board, runId, home, services, onEvent = () => {}, processes, signal = () => undefined }) {
   demand(isObject(board), 'createMerge: board must be a board');
   text(runId, 'createMerge: runId');
+  absolute(home, 'createMerge: home');
   demand(typeof services?.env === 'function', 'createMerge: services must give an environment');
   const ref = refName(runId, 'integration');
   const git = async (cwd, ...args) => (await gitOutput(cwd, args)).trim();
@@ -121,26 +123,62 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
     return { ...process.env, ...variables };
   }
 
-  /** Runs the commands in a member's worktree; the first that fails, with its last lines. */
+  /**
+   * Runs the commands in a member's worktree. For the first that fails: the tests that failed, its
+   * last lines, and the file that keeps its whole output. A long suite prints on after a failure.
+   */
   async function runChecks(commands, member) {
     demand(Array.isArray(commands) && commands.length > 0, 'the checks of the project are not listed');
     const env = await checkEnvironment(member);
+    const folder = path.join(home, 'runs', runId, 'checks');
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const command of commands) {
-      const ran = await runCommand(command, { cwd: member.worktree, env, lines: CHECK_LINES, processes, signal: signal() });
-      if (ran.code !== 0 && !signal()?.aborted) board.record(runId, 'check_failed', member.id, command);
-      if (ran.code !== 0) return { passed: false, command, ended: ran.signal ? `signal ${ran.signal}` : `exit code ${ran.code}`, output: ran.tail.join('\n') };
+      const file = path.join(folder, `${new Date().toISOString().replace(/[:.]/g, '-')}-${member.id}.log`);
+      const log = openSync(file, 'wx', 0o600);
+      let ran;
+      try {
+        ran = await runCommand(command, {
+          cwd: member.worktree, env, lines: CHECK_LINES, processes, signal: signal(), output: chunk => writeSync(log, chunk),
+        });
+      } finally {
+        closeSync(log);
+      }
+      if (ran.code === 0) {
+        rmSync(file);
+        continue;
+      }
+      if (!signal()?.aborted) board.record(runId, 'check_failed', member.id, command);
+      const failing = failingTests(readFileSync(file, 'utf8'));
+      const output = [
+        `Whole output: ${file}`,
+        ...(failing.length > 0 ? ['Failing tests:', ...failing] : []),
+        'Last lines:', ...ran.tail,
+      ].join('\n');
+      return { passed: false, command, ended: ran.signal ? `signal ${ran.signal}` : `exit code ${ran.code}`, output };
     }
     return { passed: true };
   }
 
   const uncommitted = async worktree => files(worktree, 'status', '--porcelain', '-z', '-uall', '--no-renames');
 
-  const demandIntegration = async (worktree, integration) => {
-    await git(worktree, 'merge-base', '--is-ancestor', integration, 'HEAD').catch(error => {
+  /** Merges `integration` into a member's worktree. A conflict is left there for the member to resolve. */
+  async function bringIn(member, integration) {
+    const { worktree } = member;
+    const has = await git(worktree, 'merge-base', '--is-ancestor', integration, 'HEAD').then(() => true, error => {
       if (error.code !== 1) throw error;
-      throw new Refused('your worktree lacks the latest merged work: run `crew update`, resolve any conflict there, and finish again');
+      return false;
     });
-  };
+    if (has) return { updated: false, conflicts: [] };
+    try {
+      await git(worktree, 'merge', '--no-edit', '--no-verify', '--no-gpg-sign', integration);
+    } catch (error) {
+      const conflicts = await files(worktree, 'diff', '--name-only', '--diff-filter=U', '-z');
+      if (conflicts.length === 0) throw new Refused(`the update failed: ${error.message}`);
+      board.record(runId, 'update_conflict', member.id, conflicts.join(', '));
+      return { updated: true, conflicts };
+    }
+    return { updated: true, conflicts: [] };
+  }
 
   /** Spec §11.1, in its order. */
   async function merge({ member, piece, paired }, told) {
@@ -148,7 +186,11 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
     if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
     const { run } = state();
     const integration = run.integration_commit;
-    await demandIntegration(worktree, integration);
+    // Others were merged while this one was built or waited: only a conflict needs its member.
+    const { conflicts } = await bringIn(member, integration);
+    if (conflicts.length > 0) {
+      throw new Refused(`the work merged meanwhile conflicts with yours in: ${conflicts.join(', ')}. The conflict is in your worktree: resolve it, commit, and run \`crew finish\` again`);
+    }
 
     const head = await git(worktree, 'rev-parse', 'HEAD');
     const changed = await files(worktree, 'diff', '--name-only', '--no-renames', '-z', integration, head);
@@ -169,7 +211,7 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
     if (await git(worktree, 'rev-parse', 'HEAD') !== head) throw new Refused('your HEAD moved while the checks ran: finish again');
 
     if (await takeInOutsideChanges()) {
-      throw new Refused('the run worktree was changed by someone else; it was taken in: run `crew update`, then finish again');
+      throw new Refused('the run worktree was changed by someone else; it was taken in: run `crew finish` again, which merges it into your worktree and checks both together');
     }
 
     const { units, pieces } = state();
@@ -208,23 +250,8 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
     if (who.memberId === 'reporter') return Promise.reject(new Refused('the reporter does not update: it works in the run worktree as it is'));
     return queued(async () => {
       const member = memberOf(who.memberId);
-      const worktree = member.worktree;
-      if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them first');
-      const integration = state().run.integration_commit;
-      const has = await git(worktree, 'merge-base', '--is-ancestor', integration, 'HEAD').then(() => true, error => {
-        if (error.code !== 1) throw error;
-        return false;
-      });
-      if (has) return { updated: false, conflicts: [] };
-      try {
-        await git(worktree, 'merge', '--no-edit', '--no-verify', '--no-gpg-sign', integration);
-      } catch (error) {
-        const conflicts = await files(worktree, 'diff', '--name-only', '--diff-filter=U', '-z');
-        if (conflicts.length === 0) throw new Refused(`the update failed: ${error.message}`);
-        board.record(runId, 'update_conflict', member.id, conflicts.join(', '));
-        return { updated: true, conflicts };
-      }
-      return { updated: true, conflicts: [] };
+      if ((await uncommitted(member.worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them first');
+      return bringIn(member, state().run.integration_commit);
     });
   }
 

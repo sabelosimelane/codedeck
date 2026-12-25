@@ -19,7 +19,7 @@ const board = {
   },
 };
 const merge = createMerge({
-  board, runId, services: { env: async () => ({}) },
+  board, runId, home, services: { env: async () => ({}) },
   onEvent: line => { if (step === 'recorded' && line.includes(' merged')) die(); },
 });
 await merge.finish({ runId, memberId }, { summary: 'built' });

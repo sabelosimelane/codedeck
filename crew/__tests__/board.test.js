@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { readRows } from '../src/board/rows.js';
+import { readUnits } from '../src/board/units.js';
 import { BRIEF, dump, planned, scriptedRun } from '../test-support/board.js';
 
 let run;
@@ -243,6 +244,18 @@ describe('messages', () => {
     expect(board.say(m2, { to: 'all', text: 'Check is next' })).toEqual({ sent: ['m1'] });
     expect(inbox(m2)).toEqual([expect.objectContaining({ from: 'm1', text: 'The form is ready' })]);
     expect(inbox(m1)).toEqual([expect.objectContaining({ from: 'm2', text: 'Check is next' })]);
+  });
+
+  it('wake the one member they are for until they are delivered; those to all, and the service’s, wake nobody', () => {
+    const woken = () => [...board.woken(run.runId)];
+    board.say(m1, { to: 'all', text: 'Check is next' });
+    board.rebrief(run.runId, { brief: BRIEF, found: readUnits({ brief: BRIEF, worktree: path.join(run.folder.root, 'fix') }) });
+    expect(board.unread(run.runId)).toEqual(new Set(['m1', 'm2']));
+    expect(woken()).toEqual([]);
+    board.say(m1, { to: 'm2', text: 'The form is ready' });
+    expect(woken()).toEqual(['m2']);
+    board.deliver(run.runId, 'm2');
+    expect(woken()).toEqual([]);
   });
 
   it('are delivered once and stay readable', () => {

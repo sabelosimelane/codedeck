@@ -1,7 +1,9 @@
 # codedeck-crew
 
-Several agents build one phase together, with no lead. CodeDeck sees a crew as one agent: it pastes
-a step's prompt into the coordinator pane and reads its screen, the changed files, the note and the signal.
+Several agents build one phase together, with no lead, after the
+[SMAT paper](https://arxiv.org/html/2612.34628v1); §1.4 of the spec says where Crew differs. CodeDeck
+sees a crew as one agent: it pastes a step's prompt into the coordinator pane and reads its screen,
+the changed files, the note and the signal.
 In automatic Develop, each worker runs in a separate tmux pane inside that same CodeDeck tab.
 
 **A member runs with its CLI's skip-permissions flag, so it has your own access to this machine.**
@@ -61,6 +63,7 @@ Later changes go through **Settings → Agents → Crew**. Editing the old file 
   in `crew piece add` and `crew piece amend` (`--depends-on` and `--merge-after`).
   Existing plans retain their original start dependencies until explicitly amended.
   In manual `self` runs, one member starts and members can `recruit`, `wake` and `retire` each other.
+  In automatic Develop any developer can `wake` another; the scheduler does the rest.
 - `reporter`: the entry that checks the result and writes the note.
 - `limits.active` members work at once; `limits.total` are ever started in a round; `minutes` and
   `tokens` bound a round, and you are asked before it goes further; `turnMinutes` bounds one turn;
@@ -168,6 +171,14 @@ node crew/bin/codedeck-crew.mjs stats    # time, turns, tokens and cost by membe
 The work arrives in the run worktree **uncommitted**, and the branch does not move. Logs of each turn
 are under `~/.codedeck-crew/runs/<run>/members/<member>/`.
 
+- **Merging.** `crew finish` first merges the others' work into the developer's worktree, then runs the
+  checks on both together. Only a conflict goes back to the developer, with the files named.
+- **Failed checks.** The developer gets the failing tests by name, the last 100 lines, and the file with
+  the whole output, under `~/.codedeck-crew/runs/<run>/checks/`.
+- **Messages.** `crew say <member>` or `crew wake <member>` gives a waiting developer a turn. A message
+  to `all` is read with the next turn. After two turns that changed nothing, messages wake nobody until
+  something changes.
+
 ## Stopping
 
 CodeDeck's **Stop** does not reach an agent's terminal: it only ends CodeDeck's waiting. To stop the
@@ -175,7 +186,8 @@ crew itself:
 
 - **Ctrl-C** ends every turn and keeps the work. The next prompt continues the round.
 - **Ctrl-C at the prompt, or closing the terminal**, also takes services down and ends the program.
-  After a reported round it cleans the run up.
+  After a reported round it cleans the run up in a process of its own, which goes on after the terminal
+  is gone. Its result is in `~/.codedeck-crew/runs/<run>/clean.log`.
 
 A crew that was killed outright is recovered by the next start in the same worktree.
 

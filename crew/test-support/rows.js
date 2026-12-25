@@ -28,7 +28,7 @@ export const validRows = () => ({
     run_id: RUN, id: 'N1', kind: 'fact', body: 'The form posts JSON', paths: '["src/form/"]', author: 'm1',
     possibly_outdated_by: null, revision: 1, created_at: AT, updated_at: AT,
   },
-  messages: { id: 1, run_id: RUN, from_member: 'm1', to_member: 'm2', body: 'Ready', delivered_at: null, created_at: AT },
+  messages: { id: 1, run_id: RUN, from_member: 'm1', to_member: 'm2', body: 'Ready', delivered_at: null, created_at: AT, wakes: 1 },
   questions: {
     run_id: RUN, round: 1, id: 'Q1', asked_by: 'm1', question: 'Which form?', options: '["long","short"]', recommended: 'short',
     answer: 'short', created_at: AT, answered_at: AT,

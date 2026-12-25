@@ -178,7 +178,7 @@ export async function openCrew({
     mkdirSync(path.dirname(crewPath()), { recursive: true, mode: 0o700 });
     copyFileSync(CLIENT, crewPath());
     chmodSync(crewPath(), 0o700);
-    merge = createMerge({ board, runId, services, onEvent: print, processes, signal: () => currentSignal });
+    merge = createMerge({ board, runId, home, services, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
     const commands = { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
@@ -676,7 +676,12 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           if (member.status === 'preparing' && !running.has(member.id)) start(member.id, join(member.id));
         }
 
-        if (finished(current)) {
+        // Any member may wake one that waits. Two turns in a row that changed nothing end such talk.
+        const quiet = stalled >= MOST_STALLED;
+        const woken = autoChecks && !quiet ? board.woken(runId) : new Set();
+        const toWake = current.run.status !== 'reporting'
+          && builders().some(one => woken.has(one.id) && !['failed', 'retired'].includes(one.status) && !resting.has(one.id));
+        if (finished(current) && !toWake) {
           // The final check takes a member's worktree: it waits for every turn to end.
           if (running.size > 0) {
             await change(signal);
@@ -774,22 +779,24 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const holding = id => current.pieces.some(piece => piece.claimed_by === id);
         let chosen = turnsToGive({
           ready: readyWork,
-          members: current.members, pieces: current.pieces, sharedPaths: shared, unread: autoChecks ? new Set() : board.unread(runId),
+          members: current.members, pieces: current.pieces, sharedPaths: shared, unread: autoChecks ? woken : board.unread(runId),
           asking: new Set(current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
           running: new Set(running.keys()), resting: new Set(resting.keys()),
         });
-        // Nothing has changed for too long: only those with a piece go on.
-        if (stalled >= MOST_STALLED) chosen = chosen.filter(holding);
         // Reserve the files before the new turns see the board. The planner's existing
         // turn may still be returning when a teammate becomes available.
+        const given = new Set();
         if (autoChecks) {
           for (const memberId of chosen.filter(id => !holding(id))) {
             const piece = readyWork.shift();
             if (piece?.kind !== 'work') continue;
             board.claim({ runId, memberId }, { id: piece.id });
+            given.add(memberId);
             print(`${memberId}: developing ${piece.id}`);
           }
         }
+        // Nothing has changed for too long: only those with a piece go on.
+        if (quiet) chosen = chosen.filter(id => holding(id) || given.has(id));
         for (const member of builders()) {
           if (member.status === 'idle' && !running.has(member.id) && !chosen.includes(member.id)) board.setStatus(runId, member.id, 'waiting');
         }
@@ -868,16 +875,23 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     },
     /**
      * The program ends (§10.5): nothing it started is left running and the services are down. After
-     * a reported round the run is cleaned up too, unless it is kept for a next one. Call it after
-     * the last `advance` has ended.
+     * a reported round the run is cleaned up too, unless it is kept for a next one: here, or by
+     * `handOver`, which is given the run's id. Call it after the last `advance` has ended.
      */
-    async leave({ keepRun = false } = {}) {
+    async leave({ keepRun = false, handOver = null } = {}) {
       if (!runId) return;
       await merge?.idle();
       await processes.endLeftovers();
       await takeDown();
       if (keepRun || state().run.status !== 'reported') return;
       await stopServing();
+      if (handOver) {
+        // Finished from here on: a crew started in this worktree meanwhile begins a run of its own.
+        board.setRun(runId, { status: 'finished' });
+        await handOver(runId);
+        runId = null;
+        return;
+      }
       const done = await clean(runId);
       for (const ref of done.kept) print(`Work that was not merged is kept at ${ref}`);
       for (const one of done.remaining) print(`${one.folder} stays: ${one.reason}`);

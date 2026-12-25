@@ -36,6 +36,10 @@ describe("a member's first prompt", () => {
     expect(first).not.toMatch(/crew (report|recruit|wake|retire)\b/);
   });
 
+  it('has a test that fails for a reason outside the piece put on the board', () => {
+    expect(first).toMatch(/failing tests[^\n]*crew note add --kind failure/);
+  });
+
   it('has the one unit when there is no plan', () => {
     const text = firstPrompt({
       memberId: 'm1', worktree: '/a', runWorktree: '/b', crewPath: '/c', briefFile: '/d', envNames: [],
@@ -62,7 +66,8 @@ describe('the crew-size guidance', () => {
     expect(automatic).toMatch(/depends_on.*start/);
     expect(automatic).toMatch(/merge_after.*browser test/i);
     expect(automatic).toContain('"merge_after":["api","ui"]');
-    expect(automatic).not.toMatch(/crew (recruit|wake|retire)\b/);
+    expect(automatic).not.toMatch(/crew (recruit|retire)\b/);
+    expect(automatic).toMatch(/crew wake <id> "<text>".*waiting/);
   });
 
   it('names the three commands, the members that can be recruited, the limits and the cost', () => {
@@ -80,6 +85,12 @@ describe('the prompt between turns', () => {
     expect(text).toContain('m2: Schema changed');
     expect(text).toMatch(/crew update/);
     expect(text).toContain('- P2 claimed');
+  });
+
+  it('tells one woken by a message, with nothing to claim, what to do about it', () => {
+    const given = { held: null, claimable: [], needsUpdate: false, pieces: '' };
+    expect(nextPrompt({ ...given, messages: [{ from_member: 'm2', body: 'The name is lost on save' }] })).toMatch(/woken by a message[^\n]*crew piece add[\s\S]*The name is lost on save/);
+    expect(nextPrompt({ ...given, messages: [] })).not.toMatch(/woken/);
   });
 
   it('names what can be claimed when nothing is held', () => {

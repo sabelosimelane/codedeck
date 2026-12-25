@@ -18,7 +18,7 @@ const killedAt = step => {
   expect({ signal: done.signal, stderr: done.stderr }).toEqual({ signal: 'SIGKILL', stderr: '' });
 };
 /** The next program's merge queue over the same database. */
-const next = () => createMerge({ board: run.board, runId: run.runId, services: { env: async () => ({}) } });
+const next = () => createMerge({ board: run.board, runId: run.runId, home: run.home, services: { env: async () => ({}) } });
 const read = name => readFileSync(path.join(run.worktree, name), 'utf8');
 
 async function recovered({ before }) {

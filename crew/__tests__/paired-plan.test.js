@@ -90,8 +90,8 @@ describe('automatic Develop planning', () => {
   });
 });
 
-it('reserves staffing for the scheduler in automatic self mode', () => {
-  const self = scriptedRun({ staffing: 'self', limits: { active: 6, total: 6 } });
+it.each(['self', 'fixed'])('reserves staffing for the scheduler in automatic mode, and lets any developer wake another (%s)', staffing => {
+  const self = scriptedRun({ staffing, limits: { active: 6, total: 6 } });
   try {
     self.split([server, client]);
     const automatic = createBoard({ db: self.db, home: self.home, paired: true });
@@ -99,7 +99,21 @@ it('reserves staffing for the scheduler in automatic self mode', () => {
     const before = dump(self.db);
     expect(() => automatic.recruit(who, { config: 'builder', reason: 'help', handoff: 'Build' })).toThrow(/scheduler/);
     expect(() => automatic.retire(who, { id: 'm2', reason: 'finished' })).toThrow(/scheduler/);
-    expect(() => automatic.wake(who, { id: 'm2', text: 'start' })).toThrow(/scheduler/);
+    expect(() => automatic.wake(who, { id: 'm2', text: 'start' })).toThrow(/not waiting/);
     expect(dump(self.db)).toEqual(before);
+    automatic.wait(self.as('m2'));
+    expect(automatic.wake(who, { id: 'm2', text: 'The server is in' })).toEqual({ woken: 'm2' });
+    expect([...automatic.woken(self.runId)]).toEqual(['m2']);
+  } finally { self.close(); }
+});
+
+it('does not wake a developer whose piece waits for another to merge', () => {
+  const self = scriptedRun({ staffing: 'self', limits: { active: 6, total: 6 } });
+  try {
+    self.split([server, { ...client, merge_after: [server.key] }]);
+    const automatic = createBoard({ db: self.db, home: self.home, paired: true });
+    automatic.claim(self.as('m2'), { id: 'P2' });
+    automatic.wait(self.as('m2'));
+    expect(() => automatic.wake(self.as('m1'), { id: 'm2', text: 'go on' })).toThrow(/P1 to merge.*crew say/);
   } finally { self.close(); }
 });

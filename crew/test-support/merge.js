@@ -42,9 +42,9 @@ export async function mergeRun({ paired = false, pieces = [planned('form', ['T1'
   board.planAdd(who, { scope: 'phase', reason: 'as planned', pieces });
   const environments = [];
   const services = { env: async (cwd, options) => { environments.push({ cwd, options }); return { FROM_SERVICES: 'yes' }; } };
-  const merge = createMerge({ board, runId, services });
+  const merge = createMerge({ board, runId, home, services });
   return {
-    folder, main, worktree, member: memberFolder, db, board, runId, who, merge, ref, planFile, tree, commit, environments,
+    folder, home, main, worktree, member: memberFolder, db, board, runId, who, merge, ref, planFile, tree, commit, environments,
     /** Claims a piece, writes its files and commits them in the member's worktree. */
     build(piece, files) {
       board.claim(who, { id: piece });

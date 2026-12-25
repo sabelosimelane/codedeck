@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, existsSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -132,6 +134,23 @@ const cleanCommand = args => withDatabase(async (db, home) => {
   if (remaining > 0) process.exitCode = EXIT.failed;
 });
 
+/**
+ * Cleans a run up in a process of its own, which outlives this one. Whoever closes the terminal ends
+ * what ran in it, soon and by force: CodeDeck after two seconds, and removing worktrees takes longer.
+ */
+async function cleanApart(runId) {
+  const home = crewHome();
+  const log = openSync(path.join(home, 'runs', runId, 'clean.log'), 'a', 0o600);
+  try {
+    // Not in the run worktree, which may be removed meanwhile.
+    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'clean', '--run', runId], { cwd: home, detached: true, stdio: ['ignore', log, log] });
+    await once(child, 'spawn');
+    child.unref();
+  } finally {
+    closeSync(log);
+  }
+}
+
 const statsCommand = args => withDatabase(async db => {
   const { worktree, run, json } = runOptions(args, ['--json'], ['--worktree', '--run']);
   const runId = runsOf(db, { worktree, runId: run }).at(-1);
@@ -212,7 +231,7 @@ async function terminalCommand(profileName, autoChecks) {
     await driver?.settled();
     session = null;
     try {
-      await crew.leave();
+      await crew.leave({ handOver: cleanApart });
     } finally {
       await crew.close();
     }

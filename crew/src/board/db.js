@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS pieces (run_id TEXT, id TEXT, round INTEGER, kind TEX
 CREATE TABLE IF NOT EXISTS notes (run_id TEXT, id TEXT, kind TEXT, body TEXT, paths TEXT, author TEXT,
   possibly_outdated_by TEXT, revision INTEGER, created_at TEXT, updated_at TEXT, PRIMARY KEY (run_id, id));
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, from_member TEXT, to_member TEXT,
-  body TEXT, delivered_at TEXT, created_at TEXT);
+  body TEXT, delivered_at TEXT, created_at TEXT, wakes INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS questions (run_id TEXT, round INTEGER, id TEXT, asked_by TEXT, question TEXT, options TEXT,
   recommended TEXT, answer TEXT, created_at TEXT, answered_at TEXT, PRIMARY KEY (run_id, id));
 CREATE TABLE IF NOT EXISTS turns (run_id TEXT, round INTEGER, member_id TEXT, number INTEGER, started_at TEXT, ended_at TEXT,
@@ -37,6 +37,14 @@ CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id 
 CREATE TABLE IF NOT EXISTS counters (run_id TEXT, name TEXT, next INTEGER, PRIMARY KEY (run_id, name));
 `;
 
+/** Adds a column a database from before lacks. Serializes concurrent upgrades. */
+function addColumn(db, table, name, type) {
+  const has = () => db.pragma(`table_info(${table})`).some(column => column.name === name);
+  if (!has()) db.transaction(() => {
+    if (!has()) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+  }).immediate();
+}
+
 export function openDatabase(file) {
   absolute(file, 'openDatabase: file');
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
@@ -48,10 +56,8 @@ export function openDatabase(file) {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.exec(SCHEMA);
-  // Existing plans keep their original start dependencies. Serialize concurrent upgrades.
-  const hasMergeAfter = () => db.pragma('table_info(pieces)').some(column => column.name === 'merge_after');
-  if (!hasMergeAfter()) db.transaction(() => {
-    if (!hasMergeAfter()) db.exec("ALTER TABLE pieces ADD COLUMN merge_after TEXT DEFAULT '[]'");
-  }).immediate();
+  // Existing plans keep their original start dependencies, and messages sent before wake nobody.
+  addColumn(db, 'pieces', 'merge_after', "TEXT DEFAULT '[]'");
+  addColumn(db, 'messages', 'wakes', 'INTEGER DEFAULT 0');
   return db;
 }

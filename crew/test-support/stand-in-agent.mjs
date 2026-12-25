@@ -124,6 +124,27 @@ async function grow() {
   note(recruit());
 }
 
+// The builder of P1 speaks to the other, which has finished P2 and waits.
+const telling = mode.startsWith('tell') || mode === 'chat';
+const mateOf = you => (you === 'm1' ? 'm2' : 'm1');
+const promptsOf = id => readFileSync(process.env.STANDIN_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(turn => turn.member === id).map(turn => turn.prompt);
+const wakes = async (id, how, text) => {
+  await until(`${id} waits`, () => statusOf(id) === 'waiting', 60);
+  crew(how, id, text);
+  await until(`${id} is woken for "${text}"`, () => promptsOf(id).some(one => one.includes(text)), 60);
+};
+/** Two messages that lead to nothing, a third that wakes nobody, and then work for the one that waits. */
+async function chat(id) {
+  await wakes(id, 'say', 'Message one');
+  await wakes(id, 'say', 'Message two');
+  await until(`${id} waits`, () => statusOf(id) === 'waiting', 60);
+  crew('say', id, 'Message three');
+  await new Promise(resolve => setTimeout(resolve, 1500));
+  if (promptsOf(id).some(one => one.includes('Message three'))) throw new Error('two turns changed nothing, and a third was given');
+  const { id: added } = crew('piece', 'add', '--title', 'More', '--goal', 'More of it', '--covers', 'T1', '--paths', 'src/more/');
+  await until(`${added} is merged`, () => crew('piece', 'list', '--size', '100').items.find(piece => piece.id === added).status === 'merged', 100);
+}
+
 async function build() {
   if (mode === 'grow' && crew('status').you === 'm2') {
     const open = crew('piece', 'list').items.find(piece => piece.status === 'open');
@@ -196,7 +217,7 @@ async function build() {
       crew('plan', 'add', '--file', file);
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.
-      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build' || mode === 'dispatch') return;
+      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build' || mode === 'dispatch' || telling) return;
       continue;
     }
     if (mode.startsWith('limit') && now.you === 'm1' && once('limited')) {
@@ -285,6 +306,12 @@ async function build() {
         return;
       }
     }
+    if (telling && next.id === 'P1') {
+      if (mode === 'tell') await wakes(mateOf(now.you), 'say', 'The field is called name');
+      if (mode === 'tell-wake') await wakes(mateOf(now.you), 'wake', 'The form can be tried');
+      if (mode === 'chat') await chat(mateOf(now.you));
+      if (mode === 'tell-last' || mode === 'tell-all') await until('the other waits', () => statusOf(mateOf(now.you)) === 'waiting', 60);
+    }
     writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
@@ -293,17 +320,20 @@ async function build() {
     for (let attempt = 1; ; attempt += 1) {
       const refused = refusal('finish', '--summary', `built ${next.id}`);
       if (!refused) break;
-      // Each independent merge can advance the integration branch once before we finish.
-      if (!refused.includes('crew update') || attempt > pieces.length) throw new Error(refused);
-      const { conflicts } = crew('update');
-      if (conflicts.length === 0) continue;
+      // The others' work is merged in by `finish` itself, so only a conflict comes back.
+      const conflicts = execFileSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).split('\n').filter(Boolean);
+      if (attempt > pieces.length) throw new Error(refused);
+      // The owner changed the run worktree meanwhile: it was taken in, and finishing again is enough.
+      if (refused.includes('changed by someone else')) continue;
+      if (conflicts.length === 0) throw new Error(refused);
       note({ you: now.you, conflicts });
       const both = readFileSync('shared.txt', 'utf8').split('\n').filter(line => /^P\d+$/.test(line)).sort();
       writeFileSync('shared.txt', `${both.join('\n')}\n`);
       git('add', '-A');
       git('commit', '-q', '--no-verify', '-m', `${next.id}: resolve`);
     }
-    if (mode === 'stepwise' || mode === 'overrun' || mode === 'dispatch' || mode === 'merge-after') return;
+    if (telling && next.id === 'P1' && mode !== 'tell' && mode !== 'tell-wake') crew('say', mode === 'tell-all' ? 'all' : mateOf(now.you), 'The form is in');
+    if (mode === 'stepwise' || mode === 'overrun' || mode === 'dispatch' || mode === 'merge-after' || telling) return;
   }
 }
 
