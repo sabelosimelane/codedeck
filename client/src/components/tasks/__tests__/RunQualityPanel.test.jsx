@@ -292,6 +292,21 @@ describe('closure decisions', () => {
     expect(screen.getByText('A-4 report')).toBeTruthy();
   });
 
+  it('says which checks nobody could settle, and never calls such a completion verified', async () => {
+    const unverified = [{ id: 'export.printer', outcome: 'skip', reason: 'No printer on this machine' }];
+    await open({ ...valid, status: 'deferred', unverified }, null);
+    expect(screen.getByText('Complete with checks left for you')).toBeTruthy();
+    expect(screen.queryByText('Completion verified')).toBeNull();
+    expect(screen.getByRole('list', { name: 'Checks left for you' }).textContent).toBe('export.printer (skip): No printer on this machine');
+    expect(screen.queryByRole('list', { name: 'Owner deferrals' })).toBeNull();
+    cleanup();
+    await open({ ...valid, status: 'deferred', deferrals: ['A-4 report'], unverified }, null);
+    expect(screen.getByText('Complete with owner deferrals and checks left for you')).toBeTruthy();
+    cleanup();
+    await open({ ...valid, stage: 'test', status: 'deferred', unverified }, null);
+    expect(screen.getByText('Test · Checks left for you')).toBeTruthy();
+  });
+
   it('lists the test failures the run did not cause beside a verified completion', async () => {
     await open({ ...valid, knownFailures: [{ id: 'suite.app', observed: '2 tests fail: export.retry, export.timeout' }] });
     expect(screen.getByText('Completion verified')).toBeTruthy();

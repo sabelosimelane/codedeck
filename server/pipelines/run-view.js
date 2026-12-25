@@ -6,6 +6,7 @@ import { publicAttachments } from './attachments.js';
 import { notePath } from './run-notes.js';
 import { readRunProgress, createRunProgressReader, createCachedProgressReader } from './run-progress.js';
 import { canReclaimReleasedTaskRun } from './released-task-run.js';
+import { afterRunChecks } from './after-run-checks.js';
 
 // How long a remote run's progress answer is reused: views poll every two seconds, and every
 // read on a remote host is several SSH round trips.
@@ -217,6 +218,11 @@ export function createRunViewBuilder({ runStore, taskStore, workflowStore, decis
     const view = buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
     const warning = runStore.testTiming?.guidance(run.id);
     if (warning) view.testWarning = warning;
+    if (run.status === 'complete' && runStore.quality) {
+      const { quality } = runStore;
+      const checks = afterRunChecks({ status: run.status, closure: quality.latestClosure(run.id)?.body ?? null, snapshot: quality.latestSnapshot(run.id) });
+      if (checks.length) view.afterRunChecks = checks;
+    }
     if (run.status === 'stopped' && run.stopReason === 'no_progress' &&
         runStore.lastAuditDetail?.(run.id, run.currentStepIndex, 'stop') === MAINTENANCE_STOP) view.repairEscalated = true;
     return view;

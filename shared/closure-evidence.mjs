@@ -1,3 +1,16 @@
+/** The checks a completion decision left open: deferred by the owner, or left for them after the run. */
+export function openCheckIds({ deferrals = [], unverified = [] }) {
+  return [...deferrals, ...unverified.map(({ id }) => id)];
+}
+
+/** The same in words, saying whose decision each was, or null when none is open. */
+export function describeOpenChecks({ deferrals = [], unverified = [] }) {
+  return [
+    deferrals.length ? 'Owner deferred ' + deferrals.join(', ') : null,
+    unverified.length ? 'Left for the owner after the run: ' + unverified.map(({ id }) => id).join(', ') : null,
+  ].filter(Boolean).join('. ') || null;
+}
+
 // The ledger and Task view must agree on what can be presented as a successful decision.
 export function validateClosure(body) {
   const check = (ok, field) => {
@@ -7,7 +20,8 @@ export function validateClosure(body) {
     body !== null &&
       typeof body === 'object' &&
       !Array.isArray(body) &&
-      Object.keys(body).length === (body.version === 2 ? 10 : 9) + (Object.hasOwn(body, 'knownFailures') ? 1 : 0),
+      Object.keys(body).length === (body.version === 2 ? 10 : 9)
+        + ['knownFailures', 'unverified'].filter((key) => Object.hasOwn(body, key)).length,
     'fields',
   );
   check(body.version === 1 || body.version === 2, 'version');
@@ -58,6 +72,19 @@ export function validateClosure(body) {
       'knownFailures',
     );
   }
+  // Checks no agent could settle, left for the owner after the run. Left out when there are none.
+  const unverified = Object.hasOwn(body, 'unverified');
+  if (unverified) {
+    const words = (v) => typeof v === 'string' && v.trim() !== '';
+    check(
+      body.status === 'deferred' && Array.isArray(body.unverified) && body.unverified.length > 0 &&
+        body.unverified.every((item) => item !== null && typeof item === 'object' &&
+          Object.keys(item).length === 3 && words(item.id) && words(item.reason) &&
+          words(item.outcome) && item.outcome !== 'pass') &&
+        new Set(body.unverified.map((item) => item.id)).size === body.unverified.length,
+      'unverified',
+    );
+  }
   if (body.status === 'blocked') check(body.reasons.length > 0, 'reasons');
-  else check((body.status === 'deferred') === body.deferrals.length > 0, 'deferrals');
+  else check((body.status === 'deferred') === (body.deferrals.length > 0 || unverified), 'deferrals');
 }

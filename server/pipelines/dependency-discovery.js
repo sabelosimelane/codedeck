@@ -2,6 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
 import { createSafeDocReader, isBackReference } from './safe-doc-reader.js';
+import { LEFT_TO_A_PERSON } from '../../shared/workflow-capabilities.mjs';
 
 const digest = (data) => createHash('sha256').update(data).digest('hex');
 function invalid(message, status = 400) {
@@ -41,6 +42,10 @@ const descriptors = [
   'vitest.config.ts',
   'playwright.config.ts',
 ];
+
+// A task worded for a person. No agent will report it as a missing service or account, so without this
+// the owner would first hear of it from the run.
+const forAPerson = /\b(?:by hand|manually|(?:the )?owner (?:confirms?|checks?|verif(?:y|ies)|tests?|tries|approves?|signs? off)|(?:real|physical|actual) (?:(?:android|ios) )?(?:phone|device|iphone|ipad|tablet|watch|account|recipient|customer)|(?:in|on|against) production(?! (?:modes?|builds?|bundles?|code|config\w*)\b))\b/i;
 
 const contractFile = /\.(?:json|ya?ml|proto|graphql|xml)$/i;
 const safeField = value => value.length > 0 && value.length <= 500 &&
@@ -148,12 +153,18 @@ export async function discoverDependencies(options) {
         /\b(?:requires?|needs?|depends on)\s+(?:(?:an?|the|real|physical|external|local|live|remote|test|consumer|third-party)\s+){0,4}(?:device|provider|account|api|service|schema|contract|fixture|credential|environment)\b/i.test(
           item,
         );
-      if (!decision && !declared && !listed && !open && !inferred) continue;
+      const ownerSection = /^owner checks$/i.test(section);
+      const done = /^[-*+]\s+\[x\]/i.test(line);
+      if (ownerSection && done) continue;
+      const byHand = !decision && !declared && !listed && !open && !inferred && /^[-*+]\s/.test(line) && !done &&
+        (ownerSection || (/^[-*+]\s+\[ \]/.test(line) && forAPerson.test(item)));
+      if (!decision && !declared && !listed && !open && !inferred && !byHand) continue;
       const label = decision?.label ?? (declared ? declared[3] : item).replaceAll('`', '').trim();
       if (!safeField(label))
         invalid('Expected safe dependency label at line ' + lineNumber);
-      const followUp = !declared && ((rollout && open) || /^owner checks$/i.test(section));
+      const followUp = !declared && ((rollout && open) || ownerSection || byHand);
       const critical = decision?.critical ?? (!/^optional/i.test(declared?.[1] ?? section) && !followUp);
+      const afterRun = followUp && !decision;
       const contract = decision?.contract ?? (declared?.[2].toLowerCase() === 'contract');
       let available = decision?.local === true;
       if (contract && contractFile.test(label)) {
@@ -170,8 +181,8 @@ export async function discoverDependencies(options) {
         source,
         critical,
         available,
-        check: decision?.check ?? (contract ? 'Compare the consumer contract with the actual payload' : 'Verify ' + label),
-        reason: decision?.local ? 'Local check specified. Passing evidence still required.' : available
+        check: decision?.check ?? (afterRun ? LEFT_TO_A_PERSON : contract ? 'Compare the consumer contract with the actual payload' : 'Verify ' + label),
+        reason: afterRun ? 'Left to a person. The run does not wait for it.' : decision?.local ? 'Local check specified. Passing evidence still required.' : available
           ? 'Local evidence located. Compatibility still requires verification.'
           : 'No independent local proof identified.',
       });

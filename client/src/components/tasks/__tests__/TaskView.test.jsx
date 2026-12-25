@@ -254,6 +254,19 @@ describe('TaskView', () => {
     expect(screen.queryByText('always asks you')).toBeNull();
   });
 
+  it('does not claim that a step that reviews or tests asks the owner: it never waits for them', () => {
+    const marked = { steps: run().steps.map(item => (item.index === 1 ? { ...item, askOwner: true } : item)) };
+    const looping = run(marked);
+    looping.steps[1] = { ...looping.steps[1], repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } };
+    view({ run: looping });
+    expect(screen.queryByText('always asks you')).toBeNull();
+    cleanup();
+    const reviewing = run(marked);
+    reviewing.steps[1] = { ...reviewing.steps[1], role: 'Reviewer' };
+    view({ run: reviewing });
+    expect(screen.queryByText('always asks you')).toBeNull();
+  });
+
   it('names the team the run is using in its header', () => {
     view({ run: run({ team: { name: 'Gemini team', changed: false } }) });
     expect(screen.getByLabelText('Team: Gemini team').textContent).toBe('Team: Gemini team');
@@ -386,6 +399,22 @@ describe('TaskView', () => {
     view({ inTask: false, run: run({ status: 'complete', currentStepIndex: 2, actions: { ...run().actions, stop: false, cleanup: true },
       steps: run().steps.map(item => ({ ...item, status: 'complete', sessionId: item.sessionId ?? 'Demo-2', attempt: 1, iteration: 1 })) }) });
     expect(screen.getByText('This run has finished. Close run takes it off the screen and closes the terminals it used.')).toBeTruthy();
+  });
+
+  it('lists on a finished run the checks left for the owner, and that none of them was counted as passed', () => {
+    const finished = { status: 'complete', finishedAt: '2026-11-19T10:05:00.000Z', currentStepIndex: 2, actions: { ...run().actions, stop: false, cleanup: true },
+      steps: run().steps.map(item => ({ ...item, status: 'complete', sessionId: item.sessionId ?? 'Demo-2', attempt: 1, iteration: 1 })) };
+    view({ inTask: true, run: run({ ...finished, afterRunChecks: [
+      { id: 'export.printer', label: 'Print the label', reason: 'No printer on this machine' },
+      { id: 'd1', label: 'd1', reason: 'Left to a person in docs/todos/export.md:12.' },
+    ] }) });
+    const list = screen.getByRole('list', { name: 'Checks left for you' });
+    expect([...list.children].map(item => item.textContent)).toEqual([
+      'Print the labelNo printer on this machine', 'd1Left to a person in docs/todos/export.md:12.']);
+    expect(screen.getByText('2 checks left for you. None was counted as passed.')).toBeTruthy();
+    cleanup();
+    view({ inTask: true, run: run(finished) });
+    expect(screen.queryByRole('list', { name: 'Checks left for you' })).toBeNull();
   });
 
   it('shows Ended at limit with the verified count when a step was accepted at its limit', () => {

@@ -4317,8 +4317,12 @@ describe('pipelines API — what a step\'s agent is sent', () => {
     const response = await request(ctx.app).post(url).send({ workflow: workflow({ agentsDecide: true }), nodeIndex: 2, input: '' });
     expect(response.status).toBe(200);
     expect(response.body.prompt).toContain('This step closes a loop: CodeDeck repeats the steps from "Develop" to "Test" in order');
-    expect(response.body.prompt).toContain('The owner is not available during this run.');
+    // The step that tests never waits for anyone, whatever the workflow says about its other steps.
+    expect(response.body.prompt).toContain('Nobody answers or decides anything while this run works, so this step never waits.');
     expect(response.body.skillRewrite).toBe(false);
+    const develop = async agentsDecide => (await request(ctx.app).post(url).send({ workflow: workflow({ agentsDecide }), nodeIndex: 1, input: '' })).body.prompt;
+    expect(await develop(true)).toContain('The owner is not available during this run.');
+    expect(await develop(false)).not.toContain('The owner is not available during this run.');
     const first = await request(ctx.app).post(url).send({ workflow: workflow(), nodeIndex: 0, input: '' });
     expect(first.body.prompt.startsWith('/feature-spec {input}\n')).toBe(true);
   });

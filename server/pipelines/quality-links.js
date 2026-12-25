@@ -1,3 +1,5 @@
+import { openCheckIds } from '../../shared/closure-evidence.mjs';
+
 import { redactReviewText } from '../cli-naming-client.js';
 import { isDeepStrictEqual } from 'node:util';
 import { linkErrors, validateLink } from '../../shared/quality-links.mjs';
@@ -155,12 +157,12 @@ export function createQualityLinks({ db, runs, now = () => new Date().toISOStrin
       !digest(last.body.candidateDigest)
     )
       return null;
-    const { candidateDigest, deferrals } = last.body;
+    const { candidateDigest } = last.body;
     const checks = new Set(final.body.requirements.map((r) => r.id));
     for (const e of events)
       if (e.kind === 'check' && e.snapshotId === final.id && e.body.candidateDigest === candidateDigest)
         checks.add(e.body.checkId);
-    for (const id of deferrals) checks.delete(id);
+    for (const id of openCheckIds(last.body)) checks.delete(id);
     if (!checks.size) return null;
     const original = committedChanges(journal);
     const reason =

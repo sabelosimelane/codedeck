@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026-12-25] - A run no longer waits for you to verify something
+
+### Executive Summary
+* A run used to stop with "Waiting for you: N checks to decide" when a check needed a person, or when a test had already failed before the change but was filed under another heading. It no longer does. The testing agent has to try each such check itself; what no agent can do is listed on the task when the run is over, as "checks left for you", and is never counted as passed.
+* When a reviewing or testing agent asks a question, CodeDeck answers it: do it yourself on this machine, stay away from production, real accounts and data you did not create.
+* The Run workflow dialog now says before you start which checks will be left for you, and at which steps the run can stop for you.
+* A failure the change caused still goes back to be repaired, and a run in which nothing passed does not finish.
+* The built-in workflows have a new version with this wording. In five of them (Bug fix, Quick change, Feature build, Feature from requirements, Troubleshoot) agents now also decide while planning and building, except at the steps that always ask you. Your saved workflows change only when you apply the update under Settings → Workflows; the rule about reviewing and testing applies to them already.
+
+### Technical Details
+* **✨ Change:**
+  * `decideClosure` returns `unverified` and closes as `deferred`; the owner-only pause (`ownerOnlyBlockers`, `pauseForOwner`) is gone. `isKnownFailure` goes by the proof on the base, not by the risk it was filed under.
+  * `run-engine.js`: `settleWithoutOwner` sends an unsettled check back once per attempt; `decideForOwner` answers review and verification steps, at most three times in a pass. `test-protocol.js` lets the final note replace a check that was skipped at first.
+  * A critical dependency that a plan adds becomes a check for Verify instead of a pause for approval.
+  * New `after-run-checks.js`, and `afterRunChecks` on the view of a finished run, shown on the desktop and the phone.
+  * `openCheckIds` counts deferred and unverified checks alike in the performance, team and assessment views.
+* **🧪 Tests:** the decision, the loop with a tester that skips, asks, or asks for another round, the start dialog, the finished task, and that the built-in prompts changed only where they told an agent to stop or ask.
+
 ## [2026-12-25] - The terminal driver can send long prompts in small panes
 
 ### Executive Summary

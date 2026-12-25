@@ -342,3 +342,12 @@ it('gives reviewers a round\'s scope without the file list kept for the next rou
   expect(text).toContain('sinceAttempt');
   expect(text).not.toContain('src/listed.js');
 });
+
+it('says which checks the owner deferred and which the run left for after it', () => {
+  const words = (body) => packet([pass, { ...closed, body: { ...closed.body, ...body } }]).openChecks;
+  expect(words({})).toBeNull();
+  expect(words({ status: 'deferred', deferrals: ['AC1', 'AC2'] })).toBe('Owner deferred AC1, AC2');
+  const unverified = [{ id: 'AC3', outcome: 'skip', reason: 'No printer' }];
+  expect(words({ status: 'deferred', unverified })).toBe('Left for the owner after the run: AC3');
+  expect(words({ status: 'deferred', deferrals: ['AC1'], unverified })).toBe('Owner deferred AC1. Left for the owner after the run: AC3');
+});

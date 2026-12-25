@@ -31,6 +31,36 @@ export function workflowCapabilities(nodes, verificationRoles = {}, definitionNo
   return {steps};
 }
 
+/** For each step, whether it reviews or tests the work. Such a step never waits for the owner. */
+export function checkingSteps(nodes) {
+  return workflowCapabilities(nodes).steps.map(step => Boolean(step.reviewCapability || step.testCapability));
+}
+
+/**
+ * The check of a dependency no agent is asked to settle: the owner does it once the run is over. The
+ * Run workflow dialog names these before Start and the finished run lists them again.
+ */
+export const LEFT_TO_A_PERSON = 'Check after the run';
+
+/**
+ * Where a run of these steps can stop for its owner, for the Run workflow dialog to say before Start.
+ * `asks` are the steps marked to always ask, `approves` those that wait for an approval, and `mayAsk`
+ * the others that can stop to ask because the agents may not decide. A step that reviews or verifies
+ * never asks: CodeDeck answers it.
+ */
+export function ownerStops(nodes, capabilities, agentsDecide) {
+  if (!Array.isArray(nodes) || !Array.isArray(capabilities?.steps) || capabilities.steps.length !== nodes.length)
+    throw new TypeError('ownerStops: each step needs its capabilities');
+  if (typeof agentsDecide !== 'boolean') throw new TypeError('ownerStops: agentsDecide must be true or false');
+  const names = keep => nodes.filter((node, index) => keep(node,
+    Boolean(capabilities.steps[index].reviewCapability || capabilities.steps[index].testCapability))).map(node => node.name);
+  return {
+    asks: names((node, checks) => node.askOwner === true && !checks),
+    approves: names(node => node.approval === true),
+    mayAsk: agentsDecide ? [] : names((node, checks) => node.askOwner !== true && node.approval !== true && !checks),
+  };
+}
+
 export function missingVerification(nodes, active) {
   return nodes.some(n => n.enabled !== false && n.repeat.mode === 'loop_back')
     && !active.some(n => n.repeat.mode === 'loop_back');

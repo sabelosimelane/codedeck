@@ -78,7 +78,7 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
   await write('validate-handoff.mjs',source.replace('__STEP_ATTEMPT__',scope));
   const hints = inspectRunners ? await runnerHints(fs,worktreePath) : '';
   const guidance = hints+'Before submitting a handoff, from the worktree root run node '+notesDir+
-    '/validate-handoff.mjs with your proposed status (CONTINUE or COMPLETE) if Node is available. Fix rejected evidence before submitting. READY applies only to this stage. Use NEEDS_INPUT for essential blocked checks. Never substitute a skip for a pass.';
+    '/validate-handoff.mjs with your proposed status (CONTINUE or COMPLETE) if Node is available. Fix rejected evidence before submitting. READY applies only to this stage. Record an essential check you cannot run as skipped, with what you tried. Never substitute a skip for a pass.';
   const request = path.join(worktreePath,notesDir,'handoff-request.txt');
   // Keep large blind briefs separate from both earlier conclusions and mutable feedback.
   const briefName = 'handoff-brief-'+scope+'.txt';

@@ -1632,6 +1632,22 @@ describe('PipelineSettings — reuse: saved templates and saved steps', () => {
     expect(backend.mutations()).toEqual([]);
   });
 
+  it('says that a step that tests never waits for the owner, and keeps what was saved for it', async () => {
+    const saved = feature();
+    saved.nodes[1] = { ...saved.nodes[1], askOwner: true, repeat: { mode: 'loop_back', to: 'Develop', max: 3 } };
+    await renderSettings({ agents: [codex(), cursor()], workflows: [saved] });
+    click('Edit workflow Feature');
+    const box = screen.getByLabelText('Node 2 always ask me');
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(screen.getAllByText('A step that reviews or tests never waits for you. CodeDeck answers its questions, and lists what no agent could check when the run is over.')).toHaveLength(1);
+    expect(screen.getByLabelText('Node 1 always ask me').disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText('Node 1 always ask me'));
+    click('Save workflow');
+    await waitFor(() => expect(backend.mutations()).toHaveLength(1));
+    expect(backend.mutations()[0].body.nodes.map(node => node.askOwner)).toEqual([true, true]);
+  });
+
   it('saves whether a step always asks the owner', async () => {
     await renderSettings({ agents: [codex(), cursor()], workflows: [feature()] });
     click('Edit workflow Feature');

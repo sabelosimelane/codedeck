@@ -17,6 +17,9 @@ const LOOP = `${LOOP_HEAD} Use COMPLETE when no step of the loop has work left; 
 const DECIDE = 'The owner is not available during this run. Do not stop for a decision you can make yourself: choose the option you would recommend, write down the decision and your reason where this project keeps such notes, and continue. Use NEEDS_INPUT only when you cannot continue at all.';
 const OPTIONS = { worktreePath: '/tmp/worktrees/run' };
 const OWN = 'You own the test environment: whatever a check needs that this machine can give (the app running from this worktree on ports nothing else uses, test data, a test sign-in, an emulator or simulator, a browser), set it up yourself and stop what you started. Do not ask the owner for an environment, a test harness or evidence you can produce yourself: use NEEDS_INPUT for one only after you tried, and say what you tried and what failed.';
+// A step that verifies asks nobody: it decides, and records what no agent here can check.
+const ALONE = 'You own the test environment: whatever a check needs that this machine can give (the app running from this worktree on ports nothing else uses, test data, a test sign-in, an emulator or simulator, a browser), set it up yourself and stop what you started. Nobody answers or decides anything while this run works, so this step never waits. This replaces everything in your instructions about asking the owner, using NEEDS_INPUT, or a decision only the owner may take: decide yourself, with the option you would recommend. Make your best attempt at every check. When a check needs what no agent here can have (a physical device, a real account or recipient, production), verify the closest thing you can here and record the check as not verified: what you tried, what you verified instead, and exactly what the owner should do and expect after the run. Never count it as passed.';
+const MOVE = 'When a task of the plan or todo is only such a check, move it to a plain bullet without a box under ## Owner checks in that file, so that it does not keep the run open.';
 const RECIPE = 'How this worktree is tested and run is recorded in .codedeck/runs/abcdef12/environment.md; when that file is missing or wrong, work it out and write it there.';
 const RECORDED = 'What can be tested and run in this worktree is recorded in .codedeck/runs/abcdef12/environment.md, when that file exists.';
 // Setup's task is its own instructions, never the owner's request that later steps work on.
@@ -95,6 +98,22 @@ describe('buildStepGuidance', () => {
     expect(buildStepGuidance(def, 0, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
     expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${OWN} ${DECIDE}`);
   });
+  it('has a step that verifies decide alone, whatever the workflow or the step says about asking', () => {
+    for (const [agentsDecide, askOwner] of [[true, false], [false, false], [false, true], [true, true]]) {
+      const def = definition(agentsDecide, step('Develop'), { ...step('Test'), askOwner }, { ...step('Audit'), askOwner, reviewCapability: 'independent', readOnly: true });
+      expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${ALONE} ${MOVE}`);
+      // A read-only step sets nothing up and edits no plan, but it waits for nobody either.
+      const review = buildStepGuidance(def, 2, OPTIONS);
+      expect(review).toContain(ALONE.slice(ALONE.indexOf('Nobody answers')));
+      expect(review).not.toContain(MOVE);
+      expect(review).not.toContain(DECIDE);
+    }
+    // In delivery runs the capability says which step verifies, not its name.
+    const delivery = { ...definition(false, { ...step('Prove it'), testCapability: 'test-v1' }), closureCapability: 'delivery-v1' };
+    expect(buildStepGuidance(delivery, 0, OPTIONS)).toContain('Nobody answers or decides anything');
+    // No one answers for an agent that an eval run measures.
+    expect(buildStepGuidance(definition(false, step('Test')), 0, { ...OPTIONS, purpose: 'eval' })).not.toContain('Nobody answers or decides anything');
+  });
   it('makes the test environment the agent\'s own in every step that may change the worktree', () => {
     const def = definition(false, step('Develop'), { ...step('Review'), readOnly: true }, step('Setup', { mode: 'once' }, 'setup'));
     expect(buildStepGuidance(def, 0, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
@@ -108,21 +127,21 @@ describe('buildStepGuidance', () => {
     expect(buildStepGuidance(def, 0, OPTIONS)).toBe(SETUP_RECORD);
     expect(buildStepGuidance(def, 1, OPTIONS)).toContain(`write your note to .codedeck/runs/abcdef12/01-plan.md. ${RECORDED} This step is read-only`);
     expect(buildStepGuidance(def, 1, OPTIONS)).not.toContain(RECIPE);
-    expect(buildStepGuidance(def, 2, OPTIONS)).toContain(`write your note to .codedeck/runs/abcdef12/02-test.md. ${OWN} ${RECIPE}`);
+    expect(buildStepGuidance(def, 2, OPTIONS)).toContain(`write your note to .codedeck/runs/abcdef12/02-test.md. ${ALONE} ${MOVE} ${RECIPE}`);
     // Without run notes there is nowhere to keep the record.
     expect(buildStepGuidance({ ...def, notesDir: null }, 2, OPTIONS)).not.toContain('environment.md');
   });
   it('gives boundary guidance to a plain node', () => {
     const def = definition(false, step('Develop'), step('Test', { mode: 'until_complete', max: 5 }));
     expect(buildStepGuidance(def, 0, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
-    expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
+    expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${ALONE} ${MOVE}`);
     expect(BOUNDARY).not.toContain('do not look for it elsewhere');
     expect(BOUNDARY.startsWith("Work only inside this run's worktree")).toBe(true);
   });
 
   it('tells the step that closes a loop what COMPLETE and CONTINUE mean for the loop', () => {
     const def = definition(false, step('Setup', { mode: 'until_complete', max: 3 }, 'setup'), step('Develop'), step('Test', loop(1)), step('Review'));
-    expect(buildStepGuidance(def, 2, OPTIONS)).toBe(`${BOUNDARY} ${OWN} ${loopThen('Review')}`);
+    expect(buildStepGuidance(def, 2, OPTIONS)).toBe(`${BOUNDARY} ${ALONE} ${MOVE} ${loopThen('Review')}`);
     // The steps inside and after the loop get nothing.
     expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
     expect(buildStepGuidance(def, 3, OPTIONS)).toBe(`${BOUNDARY} ${OWN}`);
@@ -151,7 +170,7 @@ describe('buildStepGuidance', () => {
 
   it('gives both to a step that closes a loop in a workflow whose agents decide', () => {
     const def = definition(true, step('Develop'), step('Test', loop(0)));
-    expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${OWN} ${LOOP} ${DECIDE}`);
+    expect(buildStepGuidance(def, 1, OPTIONS)).toBe(`${BOUNDARY} ${ALONE} ${MOVE} ${LOOP}`);
   });
 
   it('stays on one line and within what the loop engine accepts, whatever the step names', () => {

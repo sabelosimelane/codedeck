@@ -3,6 +3,7 @@ import { Button, IconButton } from '../ui/index.jsx';
 import { ArrowDown, ArrowUp, BookmarkPlus, Plus, Trash2 } from 'lucide-react';
 import { DEFAULT_ROUND_LIMITS } from '../../../../shared/round-limits.mjs';
 import { BUILT_IN_STEPS } from '../../../../shared/workflow-templates.mjs';
+import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
 import { loopTargetIndex, MAX_ROUNDS_PER_PHASE, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
 import { createStepPreset, createTemplate, createWorkflow, exportWorkflow, getWorkflow, previewPrompt, updateWorkflow } from '../../utils/pipelinesApi';
 import { packageFileName } from '../../../../shared/workflow-package.mjs';
@@ -320,6 +321,7 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
     }
   };
 
+  const checks = checkingSteps(draft.nodes.map(({ role, mode }) => ({ role, repeat: { mode } })));
   const renderNode = (node, index) => {
           const number = index + 1;
           const prefix = `nodes[${index}]`;
@@ -369,9 +371,10 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
               </label>
               {loops && <span>A step that closes a loop cannot wait for approval.</span>}
               <label className="pipeline-check">
-                <input type="checkbox" aria-label={`Node ${number} always ask me`} checked={node.askOwner} disabled={busy} onChange={event => setNodeField(index, 'askOwner')(event.target.checked)} />
+                <input type="checkbox" aria-label={`Node ${number} always ask me`} checked={!checks[index] && node.askOwner} disabled={busy || checks[index]} onChange={event => setNodeField(index, 'askOwner')(event.target.checked)} />
                 <span>Always ask me — This step&apos;s questions come to you even when the workflow lets agents decide.</span>
               </label>
+              {checks[index] && <span>A step that reviews or tests never waits for you. CodeDeck answers its questions, and lists what no agent could check when the run is over.</span>}
               {errors[`${prefix}.askOwner`] && <span className="pipeline-field-error">{errors[`${prefix}.askOwner`]}</span>}
               {errors[`${prefix}.approval`] && <span className="pipeline-field-error">{errors[`${prefix}.approval`]}</span>}
               <div className="pipeline-node-row">

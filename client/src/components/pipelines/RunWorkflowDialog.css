@@ -34,3 +34,9 @@
 }
 .run-dependencies p { margin: 4px 0; color: var(--text-secondary); }
 .run-dependency-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.run-owner-stops { font-size: 12px; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
+.run-after-checks > summary { cursor: pointer; font-size: 13px; }
+/* A long todo can name many checks: the list scrolls, so that Start stays in reach. */
+.run-after-checks ul { margin: 0; padding-left: 18px; max-height: 180px; overflow-y: auto; }
+.run-after-checks li { font-size: 13px; }
+.run-after-checks small { margin-left: 8px; color: var(--text-muted); }

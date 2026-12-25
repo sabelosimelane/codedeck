@@ -151,6 +151,16 @@ it('lets a recorded deferral answer for what the note says about that same check
   expect(assess(byFile + '\n' + skipped)).toEqual([]);
   expect(assess(byId + '\n' + skipped)).toEqual([]);
 
+  // A check the agents left for after the run is known to be open in the same way.
+  const left = reconcileUrgency(
+    delivery,
+    { ...journal, events: [{ ...closure, body: { stage: 'completion', status: 'deferred', deferrals: [],
+      unverified: [{ id: 'import.old-orders', outcome: 'skip', reason: 'Needs the dump' }] } }] },
+    ['proofGap'],
+    { lastWritten: () => ({ summary: 'Done', content: byFile + '\n' + skipped }) },
+  );
+  expect(left).toEqual([]);
+
   // Another gap, an undeferred check, a failure and a run that was not deferred all stay flagged.
   expect(assess(byFile + '\nPhone proof pending\n' + skipped)).toContain('proofGap');
   expect(assess(byFile + '\n' + skipped, 'deferred', ['another.check'])).toContain('proofGap');

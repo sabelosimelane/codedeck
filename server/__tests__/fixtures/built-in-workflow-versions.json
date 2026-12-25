@@ -1,27 +1,27 @@
 {
   "bug-fix": {
-    "version": 4,
-    "hash": "4fbb386472e5f977d8b3b749de241a46885f9520f00120b81c8450ae8ad96a6f"
+    "version": 5,
+    "hash": "d6f6dee0f203cd32b5248beb06c091ecb892ddb6b053993ef3f952a75dfe4826"
   },
   "quick-change": {
-    "version": 6,
-    "hash": "ca3100c0329ed8befa0d3f10b356be5bc642d454754e6415afa175e3f01b1504"
+    "version": 7,
+    "hash": "d711bb7632f46ae9a668712f25fff3444bbed7a2e686d3e6747fef8f558d1af1"
   },
   "feature-build": {
-    "version": 6,
-    "hash": "16234dc32db31282168ba2270a4e0feeef0ed93b6d7bd1eb64304e221d2799be"
+    "version": 7,
+    "hash": "71ba25c8a1a28505204b82356d82e5b29998c497684c58802859a51de180b95e"
   },
   "feature-build-from-spec": {
-    "version": 7,
-    "hash": "dcbc938b2587523a17b12b4659f74d43ffece62496439c7646a2c6982839e276"
+    "version": 8,
+    "hash": "e653256d1f117d1e78fa0d5704a3d3a8fbaa60a4caa3dd217c65e56fa2eefcb6"
   },
   "feature-from-requirements": {
-    "version": 6,
-    "hash": "d09fe31763e83b8850b25eed500d2933230890d8b63a4db559e2c51c0c22583e"
+    "version": 7,
+    "hash": "c65a7d3c410cd1d905347dcf9e305b93191415d57442f1d92016d11f5afc313f"
   },
   "troubleshoot": {
-    "version": 3,
-    "hash": "9934b563469f682d48c5f836855dabe322f67e6493a30c19d8025fa021335908"
+    "version": 4,
+    "hash": "52040b2d5b41c4a2b4cd97d52d6f8ae296b8d6e6d819c0c8bae5f89bf8a76893"
   },
   "review-only": {
     "version": 2,

@@ -1099,6 +1099,8 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
       const prompt = write.mock.calls.at(-2)[0];
       expect(prompt).toContain(second);
       expect(prompt).toContain(reportPath);
+      expect(prompt).toContain(' and address them.');
+      expect(prompt).not.toContain('Use NEEDS_INPUT if');
       expect(prompt).toContain(reason);
       expect(prompt.length).toBeLessThan(1500);
       await vi.advanceTimersByTimeAsync(3000);

@@ -63,8 +63,8 @@ function guidance(m, slow, repeatedStops, onlyDeferredRisks) {
   if (onlyDeferredRisks && m.completed === m.settled && !m.waiting && !m.interrupted && !slow)
     return signal(
       'deferred',
-      'The owner accepted deferred checks.',
-      'The affected runs count as completed. Their deferred checks remain unverified.',
+      'Some checks were left for the owner.',
+      'The affected runs count as completed. Those checks remain unverified until someone does them.',
     );
   if (m.risks && !(onlyDeferredRisks && lowCompletion))
     return signal(

@@ -1,4 +1,4 @@
-import { workflowCapabilities, canMapVerification, missingVerification } from '../../../../shared/workflow-capabilities.mjs';
+import { workflowCapabilities, canMapVerification, missingVerification, ownerStops } from '../../../../shared/workflow-capabilities.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { cleanupRun, getPipelineSettings, listTeams, listAgents, listWorkflows, listWorktrees, planRun, preflightProject, worktreeSuggestions } from '../../utils/pipelinesApi';
 import { listProjectRepositories } from '../../utils/projectRepositoriesApi.js';
@@ -86,6 +86,17 @@ function taskWorktreeAtCwd(tasks, projectName, cwd) {
  * a new task works from can say this itself in its Repositories line; what it says is filled in
  * for the owner to change, and nothing starts before Start.
  */
+const inWords = names => names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`;
+
+/** Says before Start where the run can stop for the owner, and that it does not anywhere else. */
+function ownerStopsText({ asks, approves, mayAsk }) {
+  const waits = [...asks.map(name => `${name} (asks you)`), ...approves.map(name => `${name} (your approval)`)];
+  const others = mayAsk.length > 0
+    ? `${inWords(mayAsk)} can${waits.length ? ' also' : ''} stop to ask you, because "Let agents decide" is off in this workflow.`
+    : waits.length ? 'Every other step runs without you.' : 'Every step of this run works without you.';
+  return [waits.length ? `This run waits for you at ${inWords(waits)}.` : '', others].filter(Boolean).join(' ');
+}
+
 export default function RunWorkflowDialog({ projectName, host = 'local', locations = [], repositories = [], tasks = [], defaultTaskId = null, initialInput = '', initialCwd = null, initialRequestId, planDelay = PLAN_DELAY_MS, onClose, onStart }) {
   const { showToast } = useToast();
   const [selectedHost, setSelectedHost] = useState(host || 'local');
@@ -613,6 +624,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 : step.commitCapability ? 'recheck evidence before commit' : null;
               return checks && <Note key={index}>{activeNodes[index].name} — {checks}{step.suiteCapability && ', suites for all changed repositories'}</Note>;
             })}
+            {activeNodes.length > 0 && <div role="note" aria-label="When this run needs you" className="run-owner-stops">{ownerStopsText(ownerStops(activeNodes, capabilities, selectedWorkflow.agentsDecide))}</div>}
             {capabilities.closureCapability === 'report-v1' && <Note>Read-only review and report. No product verdict.</Note>}
             {capabilities.closureCapability === 'planning-v1' && <Note>Documentation only. No product verdict.</Note>}
             <details key={workflowId + (team?.id ?? '')}>

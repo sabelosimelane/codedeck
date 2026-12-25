@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks } from '../pipelineRunStatus';
+import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks } from '../pipelineRunStatus';
 
 describe('describeRunStatus', () => {
   it('shows a no-progress stop as waiting for the owner', () => {
@@ -19,6 +19,12 @@ describe('describeRunStatus', () => {
     expect(describeOwnerChecks(['req-1', 'suite.slow'])).toBe('Nothing else blocks closing. 2 checks need your decision: defer them under Checks you can defer in the run quality panel, then Resume. Resume without deferring sends them back to the tester for one more pass.');
     expect(describeOwnerChecks(['req-1'])).toMatch(/^Nothing else blocks closing\. 1 check needs your decision: defer it under/);
     expect(() => describeOwnerChecks([])).toThrow(/ownerChecks/);
+  });
+  it('says how many checks a finished run left for the owner, without calling the run unfinished', () => {
+    const left = (count) => describeAfterRunChecks(Array.from({ length: count }, (_, i) => ({ id: `c${i}`, label: 'x', reason: 'y' })));
+    expect(left(1)).toBe('1 check left for you. It was not counted as passed.');
+    expect(left(2)).toBe('2 checks left for you. None was counted as passed.');
+    expect(() => describeAfterRunChecks([])).toThrow(/afterRunChecks/);
   });
   it('says when a run stopped because its terminal was closed, and counts it as needing the owner', () => {
     expect(describeRunStatus({ status: 'stopped', stopReason: 'terminal', actions: { resume: true } }))

@@ -73,9 +73,10 @@ const close = (events, candidateDigest, scope = snapshot) =>
 it('A14 replays an owner replacement, whole review, failure and exact repair across restart', () => {
   expect(choiceErrors({ digest: snapshot.digest, additions: [], decisions: [choice] }, true)).toEqual([]);
   const forged = event('disposition', { dependencyId: choice.id, action: 'defer', reason: 'Proceed anyway' });
-  expect(close([forged], original, { ...snapshot, body: { ...snapshot.body, decisions: [] } }).route).toBe(
-    'owner',
-  );
+  // Only the owner defers: an agent's own deferral leaves the check open.
+  const undecided = close([forged], original, { ...snapshot, body: { ...snapshot.body, decisions: [] } });
+  expect(undecided).toMatchObject({ status: 'blocked', deferrals: [] });
+  expect(undecided.reasons).toContain('Provide current passing proof for ' + choice.id);
   const history = [forged, ...review(original, 0)];
   expect(close(history, original).route).toBe('review');
   history.push(

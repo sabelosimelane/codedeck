@@ -439,7 +439,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     publish();
     const correction = answer.reportPath === undefined ? answer.correction
       : lastDecline.slice(0, 600) + '. Read the complete handoff instructions in ' + answer.reportPath
-        + ' and address them. Use NEEDS_INPUT if essential evidence is blocked.';
+        + ' and address them.';
     pasteAndSubmit(buildCorrectionPrompt(correction, identifier));
   }
 

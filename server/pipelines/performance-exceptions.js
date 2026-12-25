@@ -1,3 +1,5 @@
+import { openCheckIds } from '../../shared/closure-evidence.mjs';
+
 // The run and ordered quality journal have already been validated by their stores.
 // These groupings affect display only. Every original ID still needs its own proof.
 function canonicalId(check, checks) {
@@ -58,7 +60,8 @@ function analyze(run, history) {
     !closure.body.candidateDigest
   )
     return result;
-  const { candidateDigest, stepIndex, attempt, reasons, status, route, deferrals } = closure.body;
+  const { candidateDigest, stepIndex, attempt, reasons, status, route } = closure.body;
+  const open = openCheckIds(closure.body);
   const step = run.steps[stepIndex];
   const accepted = step?.status === 'limit_accepted' && step.attempt === attempt && status === 'blocked';
   if (!accepted && status !== 'deferred') return result;
@@ -80,8 +83,8 @@ function analyze(run, history) {
     if (closed && body.attempt >= attempt) after.set(body.checkId, body.outcome);
   }
   const state = (id) => (after.get(id) === 'pass' ? 'resolved' : 'open');
-  result.failed = deferrals.some((id) => ['fail', 'flaky'].includes(after.get(id)));
-  for (const id of deferrals) {
+  result.failed = open.some((id) => ['fail', 'flaky'].includes(after.get(id)));
+  for (const id of open) {
     const dependency = snapshot.body.dependencies?.find((d) => d.id === id);
     result.items.push({ id, label: dependency ? dependency.label : id, kind: 'deferred', state: state(id) });
   }

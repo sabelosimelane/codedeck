@@ -102,11 +102,13 @@ function ClosureDecision({ body }) {
   } catch {
     return <p role="alert" className="pipeline-run-danger">Invalid closure evidence</p>;
   }
-  const { stage, status, reasons, deferrals, route, candidateDigest, knownFailures } = body;
+  const { stage, status, reasons, deferrals, route, candidateDigest, knownFailures, unverified = [] } = body;
   let title = successfulStages[stage];
   if (status === 'blocked') title = stageLabels[stage] + ' · Blocked';
-  if (status === 'deferred') title = stage === 'completion'
-    ? 'Complete with owner deferrals' : stageLabels[stage] + ' · Owner deferrals';
+  if (status === 'deferred') {
+    const open = [deferrals.length ? 'owner deferrals' : null, unverified.length ? 'checks left for you' : null].filter(Boolean).join(' and ');
+    title = stage === 'completion' ? 'Complete with ' + open : stageLabels[stage] + ' · ' + open[0].toUpperCase() + open.slice(1);
+  }
   return (
     <div style={{ overflowWrap: 'anywhere', minWidth: 0 }}>
       <strong>{title}</strong>
@@ -118,6 +120,10 @@ function ClosureDecision({ body }) {
       {deferrals.length > 0 && <>
         <p>Original scope unverified</p>
         <ul aria-label="Owner deferrals">{deferrals.map((item, i) => <li key={i}>{item}</li>)}</ul>
+      </>}
+      {unverified.length > 0 && <>
+        <p>Checks left for you. No agent could settle them, and none was counted as passed.</p>
+        <ul aria-label="Checks left for you">{unverified.map(({ id, outcome, reason }) => <li key={id}>{id} ({outcome}): {reason}</li>)}</ul>
       </>}
       {knownFailures && <>
         <p>Failures that predate this change</p>

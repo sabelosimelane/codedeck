@@ -315,6 +315,21 @@ describe('closure ledger', () => {
   const valid = { version: 1, stepIndex: 0, attempt: 1, stage: 'completion', status: 'verified',
     candidateDigest: DIGEST_A, route: null, reasons: [], deferrals: [] };
 
+  it('reads the last completion decision by itself, and refuses a damaged one', () => {
+    const { db, runStore, qualityStore } = setupDb();
+    try {
+      const runId = makeRun(runStore).id;
+      const snapshotId = qualityStore.latestSnapshot(runId).id;
+      expect(qualityStore.latestClosure(runId)).toBeNull();
+      for (const attempt of [1, 2]) qualityStore.appendEvent({ runId, snapshotId, kind: 'closure', actor: 'server', dedupeKey: 'c' + attempt, body: { ...valid, attempt } });
+      expect(qualityStore.latestClosure(runId).body.attempt).toBe(2);
+      db.prepare('INSERT INTO quality_events VALUES (?, ?, ?, 3, ?, ?, ?, ?, ?)').run(
+        randomUUID(), runId, snapshotId, 'closure', 'server', 'bad', JSON.stringify({ ...valid, stage: 'ok' }), new Date().toISOString());
+      expect(() => qualityStore.latestClosure(runId)).toThrow(/closure/);
+      expect(() => qualityStore.latestClosure('nope')).toThrow(/runId/);
+    } finally { db.close(); }
+  });
+
   it.each([
     ['version', 2], ['stepIndex', -1], ['attempt', 0], ['stage', 'ok'], ['status', 'ok'],
     ['candidateDigest', null], ['candidateDigest', 'a'], ['route', 'unknown'], ['route', 'owner'],

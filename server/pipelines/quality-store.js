@@ -212,6 +212,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
   const eventQuery = `SELECT e.*, s.digest AS snapshot_digest FROM quality_events e
     LEFT JOIN quality_snapshots s ON s.id = e.snapshot_id AND s.run_id = e.run_id WHERE e.run_id = ?`;
   const selectEvents = db.prepare(eventQuery + ' ORDER BY e.seq ASC');
+  const selectLatestClosure = db.prepare(eventQuery + " AND e.kind = 'closure' ORDER BY e.seq DESC LIMIT 1");
   const selectEventByDedupe = db.prepare(eventQuery + ' AND e.dedupe_key = ?');
   const maxSeqStmt = db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM quality_events WHERE run_id = ?');
   const insertEventStmt = db.prepare(`
@@ -357,6 +358,19 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
       if (!parsed.ok) {
         const first = parsed.issues[0];
         throw makeError(`quality_snapshots row ${first.recordId} field ${first.field}: ${first.message}`, 500);
+      }
+      return parsed.record;
+    },
+
+    /** The run's last completion decision, or null: one row, because every run shown asks for it. */
+    latestClosure(runId) {
+      if (!isUuid(runId)) throw makeError('runId must be a UUID', 400, { field: 'runId' });
+      const row = selectLatestClosure.get(runId);
+      if (!row) return null;
+      const parsed = parseEventRow(row);
+      if (!parsed.ok) {
+        const first = parsed.issues[0];
+        throw makeError(`quality_events row ${first.recordId} field ${first.field}: ${first.message}`, 500);
       }
       return parsed.record;
     },

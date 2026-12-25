@@ -36,7 +36,7 @@ try {
     return route.fulfill({json:{
       digest:'b'.repeat(64), ready, pendingCount:ready?0:1,
       data:[
-        {id:'live',label:'Live rollout',source:'integration.md',critical:false,available:false,check:'Verify deployment',reason:'No local proof'},
+        {id:'live',label:'Live rollout',source:'integration.md',critical:false,available:false,check:'Check after the run',reason:'Left to a person. The run does not wait for it.'},
         {id:'report',label:'Report schema',source:'report.md',critical:true,available:false,check:'Consumer accepts report',reason:'Only a mock is available'},
       ],
       page:{currentPage:0,size:20,totalPages:1,totalElements:2,hasNextPage:false},
@@ -46,14 +46,14 @@ try {
     await page.goto('http://example.test/');
     const choice=page.getByLabel('Decision for Report schema');
     await choice.selectOption(action);
-    assert.equal(await page.getByText('Live rollout').count(),0);
+    assert.equal(await page.getByText('Live rollout').count(),1);
     await choice.press('Tab');
     await page.keyboard.type('Test reason');
     await page.keyboard.press('Tab');
     await page.keyboard.type('fixture.json');
     await page.getByRole('button',{name:'Rescan dependencies'}).press('Enter');
     await page.getByText('Ready to start').waitFor();
-    await page.getByText('1 optional check tracked separately').waitFor();
+    await page.getByText('1 check for you after the run').waitFor();
     assert.equal(await page.locator('output').textContent(),'b'.repeat(64));
     assert.equal(await page.getByRole('combobox').count(),0);
     assert.equal(await page.getByRole('textbox').count(),0);

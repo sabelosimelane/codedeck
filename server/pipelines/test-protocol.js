@@ -32,7 +32,7 @@ const productEditRule = 'Make no product source change in this step, however sma
 
 /**
  * How to report a defect that was already in the changes moved from Main into the task. The run did
- * not build that code, so the owner decides about it: a baseline PROOF pauses for the owner, where a
+ * not build that code, so the owner decides about it after the run: a baseline PROOF is listed for them, where a
  * failing PROOF, a FINDING or a REPAIR would start another round of Develop.
  */
 function movedChangesRule(repositories) {
@@ -42,7 +42,7 @@ function movedChangesRule(repositories) {
     'Changes moved from Main: ' + moved.map(repo => `${repo.repository} commit ${repo.movedCommit} (see them with git diff ${repo.movedCommit}^ ${repo.movedCommit})`).join(', ')
       + '. The owner had this work in Main before the task began, so this run did not build it.',
     'Before you record a defect in code that commit changed, run the same probe on an export of that commit (git archive) under the run evidence folder.',
-    'If it fails there in the same way and is critical or high, record it with outcome baseline, that commit as baseline.base, its receipt as evidence, and a disposition that starts with "' + MOVED_PREFIX + '" and says in plain words what goes wrong and the smallest fix. Write no FINDING, REPAIR or IMPACT line for it. This overrides the FINDING and failing PROOF instructions: CodeDeck asks the owner to decide. List a lesser one under Follow-ups in your note.',
+    'If it fails there in the same way and is critical or high, record it with outcome baseline, that commit as baseline.base, its receipt as evidence, and a disposition that starts with "' + MOVED_PREFIX + '" and says in plain words what goes wrong and the smallest fix. Write no FINDING, REPAIR or IMPACT line for it. This overrides the FINDING and failing PROOF instructions: CodeDeck lists it for the owner to decide after the run. List a lesser one under Follow-ups in your note.',
     'If it does not fail there, this run caused it: record it as a failing PROOF as usual.',
   ].join('\n');
 }
@@ -51,9 +51,9 @@ function movedChangesRule(repositories) {
 // baseline PROOF it is listed and the run closes (closure-decision.js); recorded as failed it blocks for good.
 const knownSuiteRule = [
   'A full suite whose failing tests all fail in the same way without this change also fails on the recorded base. Do not send that back to Develop, and do not record the suite as fail: a failed check always blocks. This overrides any instruction to report CONTINUE for a failing suite. The same holds for a single test file.',
-  'A test that fails only sometimes needs a comparison: at least 5 runs each on the base and on this change, same command, same load, with the same failure on both and both counts in the disposition. If it fails more often with the change, or you did not compare, record it as flaky with the reason: the owner then decides.',
+  'A test that fails only sometimes needs a comparison: at least 5 runs each on the base and on this change, same command, same load, with the same failure on both and both counts in the disposition. If it fails clearly more often with the change, the change made it worse: record it as a failing PROOF; when the counts are too close to tell, run 10 each. Record it as flaky only when no comparison is possible, with the reason: CodeDeck lists it for the owner after the run, never as passed.',
   'To show it, run the same suite command on an export of the base (git archive) under the run evidence folder. A receipt of an earlier round for the same base, command and failing tests may be cited again. Then write one PROOF for the suite, under its required check ID if it has one, with risk suite, outcome baseline, procedure exactly the command of its SUITE line, observed naming every failing test, and that run as its receipt.',
-  'Keep the real exit code in the SUITE line and write no FINDING, REPAIR or IMPACT line for the suite. With nothing else open, signal COMPLETE with the passing VERDICT line: CodeDeck lists the failure as one that predates the change and closes the run. Where the owner asked for that suite by name, CodeDeck asks the owner instead.',
+  'Keep the real exit code in the SUITE line and write no FINDING, REPAIR or IMPACT line for the suite. With nothing else open, signal COMPLETE with the passing VERDICT line: CodeDeck lists the failure as one that predates the change and closes the run. Where the request names that suite, it is listed for the owner to look at after the run.',
   'While something else still needs repair, record the suite as skip with the reason. A failing test that passes on the base is caused by this change: record it as a failing PROOF as usual.',
 ].join('\n');
 
@@ -213,13 +213,16 @@ async function checkEvidence(proofs, repositories, fs, run, problems) {
   return digests;
 }
 
+// Verification never waits for the owner (decideForOwner in run-engine.js), so a check that cannot run is
+// recorded as such: CodeDeck sends it back once and then lists it for the owner after the run.
+const BLOCKED_CHECK = 'Nobody answers during this step. When an essential check cannot run here, try a local stand-in first; only if that fails too record it with outcome skip, saying what you tried and what the owner should do and expect.';
 const retryRisks = new Map([['local','retry-before'],['service','retry-before'],['resume','retry-after']]);
 const retryInstructions = [
   'Exercise each retry entry independently with a non-default choice and a control. Check reconstructed inputs, current support, defaults and side effects at the actual consumer.',
   'RETRY local | <retry-before checkId> for client resend without a server acknowledgement.',
   'RETRY service | <retry-before checkId> for a received request interrupted before durable state is complete.',
   'RETRY resume | <retry-after checkId> for recovery with saved state.',
-  'Use those two-field lines with distinct pass/fail PROOF IDs. For an absent path use NO RETRY <kind> | <scope-based reason>. Use NEEDS_INPUT for essential blocked checks.',
+  'Use those two-field lines with distinct pass/fail PROOF IDs. For an absent path use NO RETRY <kind> | <scope-based reason>. ' + BLOCKED_CHECK,
 ].join('\n');
 
 const supportRisks = new Map(['withdrawn','superseded','invalidated'].map(kind=>[kind,'current-support']));
@@ -228,7 +231,7 @@ const supportInstructions = [
   'SUPPORT withdrawn | <checkId> remove backing without replacement.',
   'SUPPORT superseded | <checkId> replace backing with a different choice or version.',
   'SUPPORT invalidated | <checkId> retain backing but invalidate a prerequisite or its eligibility.',
-  'Write only the two fields per line. Link distinct current-support pass/fail PROOFs with observed control and changed results. For an absent transition use NO SUPPORT <kind> | <scope-based reason>. Use NEEDS_INPUT for blocked essential checks.',
+  'Write only the two fields per line. Link distinct current-support pass/fail PROOFs with observed control and changed results. For an absent transition use NO SUPPORT <kind> | <scope-based reason>. ' + BLOCKED_CHECK,
 ].join('\n');
 
 function validateCoverage(note, proofs, problems) {
@@ -259,12 +262,23 @@ function validateCaseLinks(lines, proofs, label, risks, problems) {
     used.add(id);
     const proof = proofs.find(p=>p.checkId===id);
     const risk = risks.get(match[1]);
-    if (proof?.risk !== risk || !['pass','fail'].includes(proof.outcome)) {
+    if (proof?.risk !== risk || !['pass','fail','skip'].includes(proof.outcome)) {
       const observed = proof ? proof.checkId+' has '+proof.risk+' / '+proof.outcome : 'no matching valid PROOF';
       problems.push(label+' '+match[1]+' needs a focused '+risk+' proof (pass or fail), '+observed);
     }
   }
   for (const kind of remaining) problems.push('Missing '+label+' '+kind+' | <distinct '+risks.get(kind)+' pass/fail checkId>');
+}
+
+/**
+ * Whether the final note keeps a claim of the first, independent judgement. What was observed then is
+ * never revised. A check that had no result may get one afterwards under the same risk: a skip any
+ * result, a flaky check its comparison, but never a pass, which would hide the failure seen.
+ */
+function keepsIndependentClaim(initial, final) {
+  if (isDeepStrictEqual(initial, final)) return true;
+  if (!final || final.risk !== initial.risk) return false;
+  return initial.outcome === 'skip' || (initial.outcome === 'flaky' && final.outcome !== 'pass');
 }
 
 function isDryRun(pass, options) {
@@ -280,7 +294,7 @@ function isDryRun(pass, options) {
  * Whether a failing suite is shown to fail the same way without the change: the note proves this very
  * command, as a suite, on a base of the repository the SUITE line names. The receipt behind the proof
  * is checked when the note is accepted (`baselineProblem`). It never makes the suite pass: closure
- * lists the failure, or waits for the owner when the scope names the check.
+ * lists the failure, for the owner to look at after the run when the scope names the check.
  */
 export function isKnownSuiteFailure(suite, proofs, repositories) {
   for (const field of ['repository', 'command'])
@@ -323,8 +337,8 @@ function decline(stage, file, problems, action = 'correct') {
   const reason = problems[0];
   const guide = stage === 'test-initial'
     ? 'Keep earlier verdicts private until reconciliation. For an absent path give a scope-based NO RETRY or NO SUPPORT reason.'
-    : 'Retain independent proof lines unchanged and route failed checks to Develop with CONTINUE and matching REPAIR lines.';
-  const help = 'Use NEEDS_INPUT for essential checks blocked by missing dependencies or permissions. Never mark skipped checks as passing.';
+    : 'Retain independent proof lines unchanged, except a skip you have run or a flaky check you have compared since, and route failed checks to Develop with CONTINUE and matching REPAIR lines.';
+  const help = BLOCKED_CHECK + ' Never mark skipped checks as passing.';
   const report = [file, ...problems, guide, help].join('\n');
   const correction = action === 'correct'
     ? [reason, 'Correct '+file+' and signal again.', guide, help].join(' ')
@@ -379,7 +393,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       : 'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
-    'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. Use NEEDS_INPUT for unavailable essential evidence.',
+    'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. ' + BLOCKED_CHECK,
     'Use stable scenario IDs without run or round numbers. Give genuinely different checks distinct IDs. Keep the original risk category when retesting.',
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
     ...(movedRule ? [movedRule] : []),
@@ -387,7 +401,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     retryInstructions,
     supportInstructions,
     'Use '+run.definition.notesDir+'/evidence/ for your own immutable results or probes. Cite the full project-relative file in evidence. Keep the file unchanged through closure. Cite an existing test only if it reproduces the claimed behaviour.',
-    'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately. Leave the final note untouched until CodeDeck requests reconciliation. Defer repairs and final suites until then.',
+    'Before your first signal put the TEST-PROOF header below and your independent PROOF lines in '+initialFile+'. Include at least one focused pass or failure. For combined review append them to the same INITIAL judgement. Keep all original PROOF records unchanged in the final note, adding any new checks separately; only a skip may later get its result and a flaky one its comparison, under the same ID and risk. Leave the final note untouched until CodeDeck requests reconciliation. Defer repairs and final suites until then.',
   ].join('\n');
 
   function record(proofs, pass, digest, kind, digests) {
@@ -425,7 +439,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     }
     const remaining = [...required].filter(id=>!reusable.has(id));
     const format = id => pinned.has(id) ? id+' ['+pinned.get(id)+']' : id;
-    return {remaining, format, cases, findings, owner:scope.owner};
+    return {remaining, format, cases, findings};
   }
 
   async function reconcile() {
@@ -550,7 +564,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     for (const {body} of initial) {
       if (body.candidateDigest !== before.manifestDigest || body.snapshotDigest !== snapshot.digest)
         return declineFinal(['Original Test inputs changed for '+body.checkId],'blocked');
-      if (!isDeepStrictEqual(body.proof,final.get(body.checkId)))
+      if (!keepsIndependentClaim(body.proof,final.get(body.checkId)))
         problems.push('Preserve independent PROOF '+body.checkId+' from '+initialFile);
     }
     let digests;
@@ -588,12 +602,9 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       if (issue) problems.push(issue + '. Record the actual outcome. For failed checks use CONTINUE with findings.');
       else if (!intermediate) {
         // Journaled evidence may already discharge an ID. A current explicit skip
-        // still belongs to the owner decision path, never synthesize a pass.
-        const {remaining, format, owner} = await outstanding(candidate);
-        // A missing critical dependency requires an owner decision at closure.
-        const unavailable = (snapshot.body.dependencies ?? []).some(dep =>
-          dep.critical && !dep.available && remaining.includes(dep.id) && owner.get(dep.id)?.action !== 'replace');
-        const missing = unavailable ? [] : remaining.filter(id => !final.has(id)).map(format);
+        // is settled at closure, never synthesize a pass.
+        const {remaining, format} = await outstanding(candidate);
+        const missing = remaining.filter(id => !final.has(id)).map(format);
         if (missing.length) {
           const instruction = 'Add one PROOF per exact ID using matching current evidence. Do not repeat passing suites on unchanged inputs. Run only missing probes. Never infer a pass from prose or rename a different check.';
           const ids = 'Missing proof IDs: ' + missing.join(', ');

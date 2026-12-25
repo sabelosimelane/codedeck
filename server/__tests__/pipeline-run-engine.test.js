@@ -1,3 +1,4 @@
+import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
@@ -12,7 +13,7 @@ import { classifyTerminalExecution } from '../terminal-execution-classifier.js';
 import * as agy from '../agent-profiles/agy.js';
 import { notePath } from '../pipelines/run-notes.js';
 import { remove as removeGitWorktree } from '../pipelines/run-worktree.js';
-import { buildTemplateDraft } from '../../shared/workflow-templates.mjs';
+import { buildTemplateDraft, PREVIOUS_VERIFICATION_PROMPTS } from '../../shared/workflow-templates.mjs';
 import { createTaskChanges } from '../tasks/task-changes.js';
 import { groupFixture, git } from './helpers/group-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -562,6 +563,8 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await vi.advanceTimersByTimeAsync(0);
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ ok: false, action:'correct', correction:expect.stringContaining('00-test.md'),
       reason: expect.stringMatching(/Test gave COMPLETE before writing its note .codedeck\/runs\/abcdef12\/00-test.md for this pass/) });
+    // Sending a pass back is no invitation to stop and ask.
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ correction: expect.not.stringContaining('NEEDS_INPUT') });
 
     note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0`;
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
@@ -3722,51 +3725,43 @@ describe('createRunEngine — a loop of steps', () => {
     expect(ctx.script.starts).toHaveLength(1);
   });
 
-  it('holds new critical plan dependencies for the owner before Develop', async () => {
+  it('makes a critical dependency the plan adds a check for Test, without waiting for the owner', async () => {
     const ctx = planLoop({ critical:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(8500);
+    await done;
+    expect(ctx.get()).toMatchObject({ status:'complete', currentStepIndex:2 });
+    const { events, snapshots } = ctx.history();
+    const [added] = events.find(e => e.kind === 'plan_capture').body.newCriticalDependencies;
+    expect(added.label).toBe('reviewed API fixture');
+    expect(snapshots.at(-1).body.dependencies).toContainEqual(expect.objectContaining({ id:added.id, critical:true, available:false }));
+  });
+
+  it('approves a plan that adds a critical dependency on the first click, with its capture unchanged', async () => {
+    const ctx = planLoop({ critical:true, approval:true });
     const done = ctx.engine.start(ctx.id);
     await vi.advanceTimersByTimeAsync(5000);
     await done;
     expect(ctx.get()).toMatchObject({ status:'awaiting_approval', currentStepIndex:0 });
-    expect(ctx.script.starts).toHaveLength(1);
-    await expect(ctx.engine.approve(ctx.id)).rejects.toMatchObject({code:'ACTION_REFUSED',message:expect.stringMatching(/reviewed API fixture/)});
-    expect(ctx.get().status).toBe('awaiting_approval');
-    expect(ctx.history().snapshots).toHaveLength(2);
-    expect(ctx.script.starts).toHaveLength(1);
-  });
-
-  it.each(['stale','missing action','missing reason'])('refuses %s owner dispositions at plan approval', async condition => {
-    const ctx = planLoop({ critical:true });
-    const done = ctx.engine.start(ctx.id);
-    await vi.advanceTimersByTimeAsync(5000);
-    await done;
     const capture = ctx.history().events.find(e => e.kind === 'plan_capture');
-    const dependencyId = capture.body.newCriticalDependencies[0].id;
-    ctx.runStore.quality.appendEvent({
-      runId:ctx.id, snapshotId:condition === 'stale' ? ctx.history().snapshots[0].id : capture.snapshotId,
-      kind:'disposition', actor:'owner', trustedOwner:true, dedupeKey:'owner-dependency',
-      body:{ dependencyId, action:condition === 'missing action' ? null : 'defer',
-        reason:condition === 'missing reason' ? null : 'Separate rollout check' },
-    });
-    await expect(ctx.engine.approve(ctx.id)).rejects.toThrow(/reviewed API fixture|Invalid owner disposition/);
-    expect(ctx.script.starts).toHaveLength(1);
-  });
-
-  it('honours a trusted owner disposition for the pending Plan without rewriting the original capture', async () => {
-    const ctx = planLoop({ critical:true });
-    const done = ctx.engine.start(ctx.id);
-    await vi.advanceTimersByTimeAsync(5000);
-    await done;
-    const capture = ctx.history().events.find(e => e.kind === 'plan_capture');
-    const dependencyId = capture.body.newCriticalDependencies[0].id;
-    ctx.runStore.quality.appendEvent({
-      runId:ctx.id, snapshotId:capture.snapshotId, kind:'disposition', actor:'owner', trustedOwner:true,
-      dedupeKey:'owner-dependency', body:{dependencyId,action:'defer',reason:'Separate rollout check'},
-    });
     await ctx.engine.approve(ctx.id);
     await vi.advanceTimersByTimeAsync(8500);
     expect(ctx.get().status).toBe('complete');
     expect(ctx.history().events.filter(e => e.kind === 'plan_capture')).toEqual([capture]);
+  });
+
+  it.each(['action','reason'])('refuses a stored owner disposition without its %s at plan approval', async missing => {
+    const ctx = planLoop({ critical:true, approval:true });
+    const done = ctx.engine.start(ctx.id);
+    await vi.advanceTimersByTimeAsync(5000);
+    await done;
+    const capture = ctx.history().events.find(e => e.kind === 'plan_capture');
+    ctx.runStore.quality.appendEvent({
+      runId:ctx.id, snapshotId:capture.snapshotId, kind:'disposition', actor:'owner', trustedOwner:true, dedupeKey:'owner-dependency',
+      body:{ dependencyId:capture.body.newCriticalDependencies[0].id, action:'defer', reason:'Separate rollout check', [missing]:null },
+    });
+    await expect(ctx.engine.approve(ctx.id)).rejects.toThrow(/Invalid owner disposition/);
+    expect(ctx.script.starts).toHaveLength(1);
   });
 
   async function runLoop(outcomes, { max = 3, definition = looping(max), overrides = {} } = {}) {
@@ -3855,7 +3850,8 @@ describe('createRunEngine — a loop of steps', () => {
   it('gives the step that closes the loop one pass per round and tells it what the loop is', async () => {
     const { script } = await runLoop(['continue', 'continue', 'complete', 'complete', 'complete']);
     const [develop, test, , , review] = script.starts;
-    expect(test).toMatchObject({ command: 'do Test', maxIterations: 1, guidance: `${BOUNDARY} ${LOOP_GUIDANCE}` });
+    expect(test).toMatchObject({ command: 'do Test', maxIterations: 1, guidance: expect.stringMatching(/Nobody answers or decides anything while this run works/) });
+    expect(test.guidance.endsWith(LOOP_GUIDANCE)).toBe(true);
     expect(develop.guidance).toBe(BOUNDARY);
     expect(review.guidance).toBe(BOUNDARY);
   });
@@ -4431,7 +4427,7 @@ describe('createRunEngine — agents decide', () => {
     return { createWorkflow, state, ask: () => publish('needs_input'), complete: () => publish('complete') };
   }
 
-  async function startAsking({ agentsDecide = true, overrides = {}, kind = 'node', approval = false, askOwner = false } = {}) {
+  async function startAsking({ agentsDecide = true, overrides = {}, kind = 'node', approval = false, askOwner = false, step = {}, purpose = 'work' } = {}) {
     const loop = askingWorkflow();
     const ctx = setupEngine({
       createWorkflow: loop.createWorkflow,
@@ -4442,7 +4438,8 @@ describe('createRunEngine — agents decide', () => {
     def.steps[0].kind = kind;
     def.steps[0].approval = approval;
     def.steps[0].askOwner = askOwner;
-    const run = ctx.runStore.create(validRun({ definition: def, worktreeState: 'external', baseCommit: BASE_COMMIT }));
+    Object.assign(def.steps[0], step);
+    const run = ctx.runStore.create(validRun({ definition: def, worktreeState: 'external', baseCommit: BASE_COMMIT, purpose }));
     const done = ctx.engine.start(run.id);
     await vi.advanceTimersByTimeAsync(100); // launch Enter
     await vi.advanceTimersByTimeAsync(1000); // ready → loop starts → NEEDS_INPUT → screen read
@@ -4539,6 +4536,57 @@ describe('createRunEngine — agents decide', () => {
     expect(ctx.runStore.get(run.id).status).toBe('needs_input');
     expect(ctx.decisionStore.count(run.id)).toBe(0);
     expect(loop.state.starts[0].guidance).toBe(BOUNDARY);
+  });
+
+  describe('verification never waits for the owner', () => {
+    const unlisted = { readScreen: vi.fn(async () => ['I am blocked.', `[[CDW:${ID}:NEEDS_INPUT]]`]) };
+
+    it.each([
+      ['the workflow leaves decisions to the owner', { agentsDecide: false }],
+      ['the step is marked to always ask', { askOwner: true }],
+      ['the agent listed no questions', { overrides: unlisted }],
+    ])('answers a verification step also when %s', async (_, options) => {
+      const { ctx, loop, run, done } = await startAsking({ step: { name: 'Test' }, ...options });
+      await vi.advanceTimersByTimeAsync(100);
+      const [answer] = loop.state.inputs;
+      expect(answer).toBe(VERIFY_ALONE_ANSWER);
+      expect(answer).toMatch(/Nobody answers during this run/);
+      expect(answer).toMatch(/Do not touch production, a real account or recipient, or data you did not create/);
+      expect(answer).toMatch(/what the owner should do and expect/);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'running', inputRequest: null });
+      expect(ctx.decisionStore.list(run.id, all)).toEqual([expect.objectContaining({
+        stepName: 'Test', answer: VERIFY_ALONE_ANSWER,
+        questions: options.overrides ? 'The agent asked for input without listing its questions.' : QUESTIONS,
+      })]);
+      loop.complete();
+      await done;
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('answers a review step the same way', async () => {
+      const { loop } = await startAsking({ agentsDecide: false, step: { name: 'Review', reviewCapability: 'independent' } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(loop.state.inputs).toEqual([VERIFY_ALONE_ANSWER]);
+    });
+
+    it('answers three times in a pass, then shows the owner that the agent is stuck', async () => {
+      const { ctx, loop, run } = await startAsking({ agentsDecide: false, step: { name: 'Test' } });
+      await vi.advanceTimersByTimeAsync(200);
+      for (let i = 0; i < 2; i += 1) { loop.ask(); await vi.advanceTimersByTimeAsync(200); }
+      expect(loop.state.inputs).toHaveLength(3);
+      expect(ctx.runStore.get(run.id).status).toBe('running');
+      loop.ask();
+      await vi.advanceTimersByTimeAsync(200);
+      expect(loop.state.inputs).toHaveLength(3);
+      expect(ctx.runStore.get(run.id).status).toBe('needs_input');
+    });
+
+    it('answers for no agent that an eval run measures', async () => {
+      const { ctx, loop, run } = await startAsking({ agentsDecide: false, step: { name: 'Test' }, purpose: 'eval' });
+      await vi.advanceTimersByTimeAsync(200);
+      expect(loop.state.inputs).toEqual([]);
+      expect(ctx.decisionStore.count(run.id)).toBe(0);
+    });
   });
 
   it('pauses for the owner when Setup asks, even when agents decide', async () => {
@@ -5501,7 +5549,6 @@ describe('standard final Commit', () => {
 
 describe('Troubleshoot verification decisions through the runner', () => {
   const question = '1. Backend verified. Phone prompt pending. Can you confirm the missing-tag prompt on a paired phone?';
-  const owner = 'Ship the verified backend and explicitly defer the paired-phone check.';
   async function exercise({ omitProof = false, historicalPrompt = false } = {}) {
     const { backend } = groupFixture();
     writeFileSync(path.join(backend, 'legacy.cjs'), 'console.error("E42"); process.exitCode = 1;');
@@ -5509,8 +5556,7 @@ describe('Troubleshoot verification decisions through the runner', () => {
     git(backend, ['commit', '-m', 'Existing unrelated failure']);
     const draft = buildTemplateDraft('troubleshoot');
     if (historicalPrompt) {
-      const verify = draft.nodes.find(node => node.name === 'Verify');
-      verify.prompt = verify.prompt.replace('Run focused checks during repair; run the final suite once per changed repository on the final revision. ', '');
+      draft.nodes.find(node => node.name === 'Verify').prompt = PREVIOUS_VERIFICATION_PROMPTS.troubleshoot;
     }
     const checkout = { repository: 'backend', path: backend, repositoryPath: backend, branch: 'main', baseCommit: git(backend, ['rev-parse', 'HEAD']) };
     writeFileSync(path.join(backend, 'watch.txt'), 'Backend detects missing tags.');
@@ -5552,7 +5598,7 @@ describe('Troubleshoot verification decisions through the runner', () => {
           signalIdentifier: () => 'proof', snapshot: () => ({ status: state, iteration: 1 }), answerText: text => text,
           input(text) {
             signal('running');
-            write(4, '# Backend detects missing tags\nBackend check passed. Owner decision: ' + text
+            write(4, '# Backend detects missing tags\nBackend check passed. Phone prompt not verified. Answer: ' + text
               + '\nUnrelated failure: same `git show REV:legacy.cjs | node -`, same runtime and fixture, matching E42 on base ' + checkout.baseCommit + ' and HEAD ' + git(backend, ['rev-parse', 'HEAD']) + '.');
             signal('complete');
           },
@@ -5573,18 +5619,16 @@ describe('Troubleshoot verification decisions through the runner', () => {
     await vi.waitFor(() => expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', currentStepIndex: 4, error: expect.stringMatching(/verification note/i) }));
   });
 
-  it('returns a regression to Fix, pauses for device proof, and records the owner decision and matching baseline failure in the same run', async () => {
+  it('returns a regression to Fix, then finishes without the owner when a check needs a device, with the question and its answer on record', async () => {
     const { ctx, run, starts } = await exercise();
-    await vi.waitFor(() => expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'needs_input', inputRequest: { questions: expect.stringContaining(question) } }));
-    expect(starts).toEqual(['Clarify', 'Investigate', 'Prove', 'Fix', 'Verify', 'Fix', 'Verify']);
-    expect(ctx.decisionStore.count(run.id)).toBe(0);
-    expect(ctx.noteStore.lastContent(run.id, 4)).toContain('New regression');
-    await ctx.engine.answer(run.id, owner);
     await vi.waitFor(() => expect(ctx.runStore.get(run.id).status).toBe('complete'));
+    expect(starts).toEqual(['Clarify', 'Investigate', 'Prove', 'Fix', 'Verify', 'Fix', 'Verify']);
+    expect(ctx.decisionStore.list(run.id, { offset: 0, limit: 10, direction: 'asc' })).toMatchObject([{ stepName: 'Verify', questions: expect.stringContaining(question), answer: ACCEPT_RECOMMENDATIONS_ANSWER }]);
     const note = ctx.noteStore.lastContent(run.id, 5);
-    expect(note).toContain(owner);
+    expect(note).toContain('Phone prompt not verified');
     expect(note).toMatch(/git show REV:legacy.cjs.*matching E42 on base [a-f0-9]{40} and HEAD [a-f0-9]{40}/);
-    expect(ctx.answerStore.list(run.id)).toMatchObject([{ stepName: 'Verify', answer: owner }]);
+    // The owner was asked nothing.
+    expect(ctx.answerStore.list(run.id)).toEqual([]);
     expect(starts).not.toContain('Commit');
   });
 });

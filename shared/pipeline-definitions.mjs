@@ -733,6 +733,16 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
 /** The answer that accepts every recommendation an agent listed with its questions. */
 export const ACCEPT_RECOMMENDATIONS_ANSWER = 'Proceed with your recommendations.';
 
+/**
+ * What a review or verification step is told when it asks: checking never waits for the owner. Fixed limits
+ * stand in for the owner's caution, since a tester often asks before it starts something of its own.
+ */
+export const VERIFY_ALONE_ANSWER = 'Nobody answers during this run: decide yourself, with the option you would recommend, and go on. '
+  + 'You may start whatever a check needs on this machine, such as a throw-away database or container on 127.0.0.1, test data, a test sign-in, a browser or a simulator, and remove only what you started yourself. '
+  + 'Do not touch production, a real account or recipient, or data you did not create. '
+  + 'Only for a check no agent here can do (it needs a physical device, a real account or recipient, or production), record it as not verified (a PROOF with outcome skip where this step writes PROOF lines), saying what you tried, what you verified instead, and exactly what the owner should do and expect. '
+  + 'CodeDeck lists it for the owner to check after the run; it does not hold the run and never counts as passed. Then finish this pass and give your signal.';
+
 // An answer is pasted into the agent's terminal: new lines are text, any other control
 // character (an escape sequence could end the paste) is refused.
 const ANSWER_CONTROL = /[\x00-\x09\x0b-\x1f\x7f]/;

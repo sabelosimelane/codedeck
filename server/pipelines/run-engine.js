@@ -9,7 +9,7 @@ import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protoc
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
-import { parseSuiteLines, inspectClosingEvidence, isVerificationStep } from './run-progress.js';
+import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { inspectCommitWorktree as inspectGitWorktree } from './run-worktree.js';
@@ -28,7 +28,7 @@ import { buildStepGuidance } from './step-guidance.js';
 import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
-import { ACCEPT_RECOMMENDATIONS_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
+import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 import { stepCapturesPlan, captureGeneratedPlan } from './quality-service.js';
 import { openHandoffChannel } from './handoff-channel.js';
@@ -44,6 +44,14 @@ const verificationPrompts = new Set([
   PREVIOUS_BUG_FIX_PROMPTS.Test,
   PREVIOUS_VERIFICATION_PROMPTS.unphasedBugFix,
 ]);
+// How often one pass of a review or verification step is answered when it asks: an agent still asking after that is not helped by another answer.
+const MAX_ANSWERS_PER_PASS = 3;
+const VERIFY_YOURSELF = 'Nobody answers or decides during this run, so make your best attempt to verify each of these yourself now. '
+  + 'Set up what it needs on this machine: a throw-away database or container on 127.0.0.1, test data, a test sign-in, a browser, an emulator or simulator, a local stand-in for an outside service. '
+  + 'Run it and replace its PROOF with what you saw. For a flaky check, make the comparison with the base. '
+  + 'Keep the outcome only where no agent here can do it (a physical device, a real account or recipient, production), and let the disposition say what you tried, what you verified instead, and exactly what the owner should do and expect. '
+  + 'Then signal COMPLETE: CodeDeck lists it for the owner to check after the run, never as passed.';
+const listed = names => names.slice(0, 12).join(', ') + (names.length > 12 ? ' and ' + (names.length - 12) + ' more' : '');
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_ENTER_DELAY_MS = 100;
 const DEFAULT_DIALOG_POLL_MS = 2000;
@@ -288,37 +296,32 @@ export function createRunEngine({
   const exitStage = run => run.currentStepIndex === run.steps.length - 1 ? 'completion' : 'test';
 
   /**
-   * The checks that alone keep this step from closing and that only the owner can settle
-   * (skipped, flaky, or failing before the change where the scope names it), or null. Read
-   * without recording a decision.
+   * What a tester is told when nothing is left to repair, so that the run never waits for its owner.
+   * Checks it could not settle go back to it once in this attempt, to verify them itself; what is
+   * still open after that closes with the run and is listed for the owner (closure-decision.js).
+   * Another round of Develop would only come back here, so it is told to finish instead.
    */
-  async function ownerOnlyChecks(run) {
-    if (!isDelivery(run) || !run.definition.steps[run.currentStepIndex].testCapability) return null;
-    const result = await inspectClosure({run, store:runStore.quality, noteStore, stage:exitStage(run), record:false, ...verificationInputs(run)});
-    return result.status === 'blocked' && result.ownerPending?.length ? result.ownerPending.map(item => item.id) : null;
-  }
-
-  /**
-   * A tester that asks for another round when all that does not pass predates the change is told to
-   * finish: Develop has nothing to repair, so the round would only come back here.
-   */
-  async function finishDespiteKnownFailures(run, note) {
+  async function settleWithoutOwner(run, stepIndex, attempt, signal, dryRun) {
+    const note = await readStepNote(run, stepIndex);
+    if (note.status !== 'present') return null;
     // The note is stored only once the signal is accepted, so the decision reads the one just written.
-    const written = { lastContent: () => note };
+    const written = { lastContent: () => note.content };
     const result = await inspectClosure({run, store:runStore.quality, noteStore:written, stage:exitStage(run), record:false, ...verificationInputs(run)});
-    if (result.status === 'blocked' || !result.knownFailures) return null;
-    const reason = 'Nothing is left to repair. Only failures that predate this change remain: ' + result.knownFailures.map(item => item.id).join(', ');
-    return {ok:false, action:'correct', stage:'closure', reason, correction:reason + '. Another round cannot change them. Signal COMPLETE.'};
-  }
-
-  // No further round can produce what only the owner can decide: stop once, naming the checks.
-  function pauseForOwner(runId, ownerChecks) {
-    persistTransition(runId, { type: 'stop', reason: 'no_progress', ownerChecks, at: now() });
-    const handle = getHandle(runId);
-    handle.lastTasksDone = null;
-    handle.untrackedLoopStarted = false;
-    handle.roundsWithoutProgress = 0;
-    return { terminal: true };
+    if (result.status === 'blocked') return null;
+    const unverified = result.unverified ?? [];
+    const handle = getHandle(run.id);
+    const key = id => JSON.stringify([stepIndex, attempt, id]);
+    // A failure compared with the base is shown already; a check nobody ran or compared is not.
+    const untried = unverified.filter(item => item.outcome !== 'baseline' && !handle.sentBack.has(key(item.id)));
+    if (untried.length) {
+      if (!dryRun) untried.forEach(item => handle.sentBack.add(key(item.id)));
+      const reason = 'Not verified yet: ' + listed(untried.map(item => item.id + ' (' + item.outcome + ')'));
+      return {ok:false, action:'correct', stage:'closure', reason, correction:reason + '. ' + VERIFY_YOURSELF};
+    }
+    const open = [...(result.knownFailures ?? []), ...unverified];
+    if (signal !== 'CONTINUE' || !open.length) return null;
+    const reason = 'Nothing is left to repair. What remains open is listed for the owner to look at after the run: ' + listed(open.map(item => item.id));
+    return {ok:false, action:'correct', stage:'closure', reason, correction:reason + '. Another round cannot change it. Signal COMPLETE.'};
   }
 
   /**
@@ -546,10 +549,17 @@ export function createRunEngine({
 
   function noteCorrection(reason) {
     return {ok:false, action:'correct', stage:'note', reason,
-      correction:reason+'. Finish the required note, then submit again. Use NEEDS_INPUT if blocked.'};
+      correction:reason+'. Finish the required note, then submit again.'};
   }
 
+  // Asked last, once the note itself is in order.
   async function confirmStepSignal(run, stepIndex, attempt, pass, signal, testPass, dryRun) {
+    const answer = await confirmHandoff(run, stepIndex, attempt, pass, signal, testPass, dryRun);
+    if (!answer.ok || !testPass || !isDelivery(run)) return answer;
+    return await settleWithoutOwner(run, stepIndex, attempt, signal, dryRun) ?? answer;
+  }
+
+  async function confirmHandoff(run, stepIndex, attempt, pass, signal, testPass, dryRun) {
     const runId = run.id;
     if (signal !== 'COMPLETE' && signal !== 'CONTINUE') throw new Error(`pipeline run ${runId}: cannot confirm signal ${signal}`);
     const initial = await testPass?.capture?.(pass,{dryRun});
@@ -577,7 +587,6 @@ export function createRunEngine({
       try { repairFindings(note.content, attempt); }
       catch (error) { return noteCorrection(error.message); }
     }
-    if (testPass && signal === 'CONTINUE' && isDelivery(run)) return await finishDespiteKnownFailures(run, note.content) ?? { ok: true };
     return { ok: true };
   }
 
@@ -706,6 +715,10 @@ export function createRunEngine({
         agentSwitch: false,
         // `${stepIndex}:${attempt}` of the attempt that relaunched an agent after a restart.
         restartedAttempt: null,
+        // The checks a tester was told once to verify itself, as [step, attempt, check ID] in JSON.
+        sentBack: new Set(),
+        // How often a verification step was answered: { pass: `${stepIndex}:${attempt}:${iteration}`, count }.
+        testerAnswers: null,
       };
       handles.set(runId, handle);
     }
@@ -1362,24 +1375,32 @@ export function createRunEngine({
   }
 
   /**
-   * In a workflow whose agents decide, answer a listed request with the agent's own
-   * recommendations instead of pausing the run, once per pass, and record what was decided.
+   * Answer an agent's request instead of pausing the run, and record what was asked and answered.
+   * A review or verification step is always answered, whatever the workflow or the step says and also
+   * without a list of questions: checking the work never waits for the owner. Any other step is answered with its
+   * own recommendations, once per pass, in a workflow whose agents decide.
    * @returns {Promise<boolean>} false when the request is the owner's to answer
    */
   async function decideForOwner(runId, run, inputRequest, snapshot) {
     const stepIndex = run.currentStepIndex;
     const defStep = run.definition.steps[stepIndex];
-    // Setup follows CodeDeck's own rules; a request without a list has no recommendation to accept.
-    // A step marked to always ask the owner keeps its questions for the owner.
-    if (!run.definition.agentsDecide || defStep.kind !== 'node' || defStep.askOwner === true || inputRequest.questions === null) return false;
+    // Setup follows CodeDeck's own rules, and no one answers for an agent an eval run measures.
+    if (defStep.kind !== 'node') return false;
+    const verifies = run.purpose !== 'eval' && checksAlone(run.definition, defStep);
+    // A request without a list has no recommendation to accept. A step marked to always ask the
+    // owner keeps its questions for the owner.
+    if (!verifies && (!run.definition.agentsDecide || defStep.askOwner === true || inputRequest.questions === null)) return false;
     const handle = getHandle(runId);
     const { workflow, attachment } = handle;
     const identifier = workflow.signalIdentifier();
+    const pass = `${stepIndex}:${run.steps[stepIndex].attempt}:${snapshot.iteration}`;
+    const answered = handle.testerAnswers?.pass === pass ? handle.testerAnswers.count : 0;
     // An agent that asks again in the same pass was not helped by the first answer.
-    if (handle.decidedIdentifier === identifier) return false;
+    if (verifies ? answered >= MAX_ANSWERS_PER_PASS : handle.decidedIdentifier === identifier) return false;
+    const answer = verifies ? VERIFY_ALONE_ANSWER : ACCEPT_RECOMMENDATIONS_ANSWER;
 
     // The loop adds a new identifier for the rest of the pass, so the answered request is never read again as a new one.
-    const typed = workflow.answerText(ACCEPT_RECOMMENDATIONS_ANSWER);
+    const typed = workflow.answerText(answer);
     attachment.write(`\x1b[200~${typed}\x1b[201~`);
     await delay(launchEnterDelayMs, setTimeoutFn);
     // Stop, a closed terminal or the agent moving on ends the wait; nothing is submitted then.
@@ -1393,10 +1414,11 @@ export function createRunEngine({
       stepIndex,
       stepName: defStep.name,
       pass: snapshot.iteration,
-      questions: inputRequest.questions,
+      questions: inputRequest.questions ?? 'The agent asked for input without listing its questions.',
       truncated: inputRequest.truncated,
-      answer: ACCEPT_RECOMMENDATIONS_ANSWER,
+      answer,
     });
+    if (verifies) handle.testerAnswers = { pass, count: answered + 1 };
     await refreshBrief(runId);
     attachment.write('\r');
     workflow.input(typed);
@@ -1543,17 +1565,16 @@ export function createRunEngine({
   async function inspectPlanHandoff(run, pass) {
     const index = run.currentStepIndex;
     const def = run.definition.steps[index];
-    if (!stepCapturesPlan(def) || run.host !== 'local' || !runStore.quality) return false;
+    if (!stepCapturesPlan(def) || run.host !== 'local' || !runStore.quality) return;
     const previous = runStore.quality.latestSnapshot(run.id);
-    if (!previous) return false; // Runs launched without a quality snapshot keep their original protocol.
+    if (!previous) return; // Runs launched without a quality snapshot keep their original protocol.
     const prior = previous.body.capturedAtStep;
     const attempt = run.steps[index].attempt;
     const rechecking = prior?.stepIndex === index && prior.attempt === attempt;
     const notes = run.definition.notesDir;
-    let capture;
     try {
       if (!qualityFs && !(await pathExists(run.worktreePath))) throw new Error('The plan worktree is missing');
-      capture = await captureGeneratedPlan({
+      await captureGeneratedPlan({
         run, qualityStore: runStore.quality, roots: [run.worktreePath], host: run.host, fs: qualityFs,
         progressFile: run.definition.progressFile, planFiles: notes ? [notes + '/plan.md'] : [],
         stepIndex: index, stepName: def.name, attempt,
@@ -1565,15 +1586,8 @@ export function createRunEngine({
       throw failed;
     }
     if (getHandle(run.id).stopRequested) throw new Error('Workflow stopped during plan capture');
-    const pending = capture.newCriticalDependencies;
-    if (run.status === 'awaiting_approval' && pending.length) {
-      const labels = pending.map(dep => dep.label).join(', ');
-      const message = 'New critical dependencies require a decision. Send back the plan to resolve: ' + labels;
-      throw Object.assign(new Error(message.slice(0, 2000)), {code:'ACTION_REFUSED'});
-    }
-    // The producer has finished its turn. Use the owner's approval/send-back
-    // surface rather than leaving an unanswerable question on a pending step.
-    return pending.length > 0;
+    // A critical dependency the plan adds does not hold the run: it is a check Verify has to prove, and
+    // one it cannot prove is listed for the owner after the run (closure-decision.js).
   }
 
   async function applyWorkflowSnapshot(runId, snapshot, command) {
@@ -1598,16 +1612,13 @@ export function createRunEngine({
       }
       const step = current.definition.steps[current.currentStepIndex];
       const last = current.currentStepIndex === current.steps.length - 1;
-      const needsDecision = await inspectPlanHandoff(current, snapshot.iteration);
+      await inspectPlanHandoff(current, snapshot.iteration);
       if (step.testCapability || (last && !step.approval))
         blocked = await checkExit(current,last ? 'completion' : 'test');
       if (!blocked) {
-        persistTransition(runId, { type: step.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
+        persistTransition(runId, { type: step.approval ? 'approval_requested' : 'step_complete', at: now() });
         return { terminal: true };
       }
-      // Before the repeat check: an unchanged owner-only decision pauses again, it does not fail the run.
-      if (step.testCapability && blocked.ownerPending?.length)
-        return pauseForOwner(runId, blocked.ownerPending.map(item => item.id));
       // The same open items as the previous attempt stop the run. Resume starts this step
       // again, which cannot close an item that belongs to another step: the owner's Resume
       // sends such an item to its own step once more, and the next repeat stops again.
@@ -1672,8 +1683,8 @@ export function createRunEngine({
       };
       if (repeat?.mode === 'once') {
         if (requiresClosingEvidence(current)) throw new Error('Closing Test requires a COMPLETE signal after successful verification.');
-        const needsDecision = await inspectPlanHandoff(current, snapshot.iteration);
-        persistTransition(runId, { type: closer.approval || needsDecision ? 'approval_requested' : 'step_complete', at: now() });
+        await inspectPlanHandoff(current, snapshot.iteration);
+        persistTransition(runId, { type: closer.approval ? 'approval_requested' : 'step_complete', at: now() });
       } else if (repeat?.mode === 'loop_back') {
         const closing = current.steps[current.currentStepIndex];
         const phased = isRoundsPerPhase(repeat.roundsPerPhase);
@@ -1698,10 +1709,6 @@ export function createRunEngine({
           recordFinishedPhase();
           return { terminal: true };
         }
-        // The tester asked for another round, yet all that is open is the owner's to decide.
-        const ownerChecks = blocked ? null : await ownerOnlyChecks(current);
-        // The phase budget is not replaced by this stop, so the phase's rounds are not recorded here.
-        if (ownerChecks) return pauseForOwner(runId, ownerChecks);
         const counts = phasedRead?.progress;
         const finalChecks = managed && (phaseBudget?.position === 0 ||
           (!phased && (!counts || counts.tasksDone === counts.tasksTotal)));
@@ -2505,8 +2512,8 @@ export function createRunEngine({
       // command before the prompt is sent again. It gets a new one only when there is no
       // terminal to return to.
       const latest = loadActionRun(runId, 'resume');
-      // A step paused for checks only the owner can settle closes as it stood once they are
-      // settled: the tester has nothing left to do, so it gets no further pass. Only a pause
+      // An earlier version paused a step for checks only the owner could settle. Such a step closes
+      // as it stood: the tester has nothing left to do, so it gets no further pass. Only a pause
       // that followed the tester's accepted COMPLETE qualifies, which recorded a closing
       // decision for this attempt; one that followed CONTINUE never passed the gates a
       // COMPLETE passes, so its tester gets the closing pass.
@@ -2520,8 +2527,8 @@ export function createRunEngine({
         const settling = getHandle(runId);
         settling.stopped = false;
         settling.stopRequested = false;
-        const needsDecision = await inspectPlanHandoff(latest, pausedStep.iteration);
-        if (!needsDecision && !(await checkExit(latest, exitStage(latest)))) {
+        await inspectPlanHandoff(latest, pausedStep.iteration);
+        if (!(await checkExit(latest, exitStage(latest)))) {
           persistTransition(runId, { type: 'owner_checks_settled', at: now() });
           const settled = runStore.get(runId);
           if (settled.status === 'complete') return finishComplete(runId);
