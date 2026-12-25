@@ -17,6 +17,7 @@ import { gitOutput } from './git.js';
 import { absolute, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
 import { loadProfile } from './profiles.js';
+import { demandSwitchedOn } from './settings.js';
 import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
 import { boardLines as ownerBoard, removeOwnerFile, spentOf, writeOwnerFile } from './report.js';
@@ -87,6 +88,7 @@ export async function openCrew({
   demand(typeof now === 'function', 'openCrew: now must be a function');
   demand(Number.isInteger(usageRestMs) && usageRestMs >= 1, 'openCrew: usageRestMs must be a whole number of at least 1');
 
+  demandSwitchedOn(home);
   const root = await checkWorktree(worktree);
   /** Both files, read and checked: at the start, and again at the start of every round (§5). */
   async function readSettings() {

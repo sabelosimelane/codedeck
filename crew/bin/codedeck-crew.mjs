@@ -11,6 +11,7 @@ import { createCrewDriver } from '../src/driver.js';
 import { writeExample } from '../src/profiles.js';
 import { askBoard, statsLines, statsOf } from '../src/report.js';
 import { EXIT, runBrief } from '../src/run.js';
+import { settingsReply } from '../src/settings.js';
 import { createServices } from '../src/services/stack.js';
 import { exportLines } from '../src/services/templates.js';
 import { checkNativeModule } from '../src/start-check.js';
@@ -219,11 +220,28 @@ async function terminalCommand(profileName) {
   }
 }
 
+/** `settings` prints them; `settings --save` takes them on standard input. Always one line of JSON. */
+async function settingsCommand(args) {
+  const save = args[0] === '--save';
+  const unknown = args[save ? 1 : 0];
+  if (unknown !== undefined) throw new Error(`unknown option ${JSON.stringify(unknown)}`);
+  let input = null;
+  if (save) {
+    input = '';
+    for await (const chunk of process.stdin.setEncoding('utf8')) input += chunk;
+  }
+  const { ok, reply } = settingsReply(crewHome(), input);
+  print(JSON.stringify(reply));
+  if (!ok) process.exitCode = EXIT.failed;
+}
+
 async function main(args) {
   if (args.length === 1 && args[0] === '--version') {
     print(`codedeck-crew ${version}`);
     return;
   }
+  // Read by a program that may run on another Node: it needs no database.
+  if (args[0] === 'settings') return settingsCommand(args.slice(1));
   checkNativeModule();
   if (args[0] === 'run') return runCommand(args.slice(1));
   if (args[0] === 'init-profile') {
@@ -246,7 +264,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, run, board, stats, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, run, board, stats, clean, services, prune`);
 }
 
 try {

@@ -2641,6 +2641,25 @@ describe('pipelines API — worktrees', () => {
     expect(ctx.readWorktreeChanges).toHaveBeenCalledWith(expect.objectContaining({execFile:remoteGit}));
   });
 
+  it('does not start or preview a run with an agent the owner switched off, and starts nothing', async () => {
+    const launchRefusal = vi.fn(async ({ launchCommand }) => (launchCommand.startsWith('codex') ? 'This agent is switched off.' : null));
+    const ctx = await setupWorktrees(undefined, { routerDeps: { launchRefusal } });
+    const { workflow } = await seedReady(ctx);
+    const { requestId, ...intent } = startBody(workflow);
+    for (const refused of [
+      await request(ctx.app).post(`${base}/runs`).send({ requestId, ...intent }),
+      await request(ctx.app).post(`${base}/runs/preflight`).send({ intent: { requestId: 'preview', teamId: fixtureTeams.get(ctx.app), ...intent }, decisions: [], additions: [] }),
+    ]) {
+      expect(refused.status).toBe(400);
+      expect(refused.body.errors).toEqual([{ field: 'stepOverrides', message: expect.stringMatching(/^.+: This agent is switched off\.$/) }]);
+    }
+    expect(launchRefusal).toHaveBeenCalledWith({ launchCommand: expect.stringMatching(/^codex/), host: 'local' });
+    expect(ctx.runStore.list()).toEqual([]);
+
+    launchRefusal.mockResolvedValue(null);
+    expect((await request(ctx.app).post(`${base}/runs`).send({ requestId, ...intent })).status).toBe(201);
+  });
+
   it('lists the project worktrees in the paginated envelope', async () => {
     const ctx = await setupWorktrees([FEATURE_WT, HOME_WT]);
     const response = await request(ctx.app).get(`${base}/worktrees`).query({ project: 'Demo' });

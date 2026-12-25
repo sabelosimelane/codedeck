@@ -13,7 +13,7 @@ const MEMBER_FIELDS = ['name', 'provider', 'model', 'effort', 'count'];
 const NO_SKIP = 'must be true: a member runs without a terminal and cannot ask for permission, so its CLI runs with its skip-permissions flag, '
   + 'which gives it your own access to this machine';
 
-const EXAMPLE = {
+export const EXAMPLE = {
   version: 1,
   profiles: {
     standard: {
@@ -88,8 +88,9 @@ export function profileProblems(profile, at = 'profile') {
 export function validateProfiles(value) {
   const problems = [];
   if (!isObject(value)) throw new ProblemsError(`${PROFILES_FILE} is not valid`, [`${PROFILES_FILE}: must be an object`]);
-  for (const key of Object.keys(value)) if (!['version', 'profiles'].includes(key)) problems.push(`${key}: unknown field`);
+  for (const key of Object.keys(value)) if (!['version', 'enabled', 'profiles'].includes(key)) problems.push(`${key}: unknown field`);
   if (value.version !== 1) problems.push('version: must be 1');
+  if (value.enabled !== undefined && typeof value.enabled !== 'boolean') problems.push('enabled: must be true or false');
   if (!isObject(value.profiles) || Object.keys(value.profiles).length === 0) problems.push('profiles: must be an object with at least one profile');
   else {
     for (const [name, profile] of Object.entries(value.profiles)) {
@@ -99,6 +100,17 @@ export function validateProfiles(value) {
   }
   if (problems.length > 0) throw new ProblemsError(`${PROFILES_FILE} is not valid`, problems);
   return value.profiles;
+}
+
+/** The checked content of the file: `enabled` as it stands there, and `profiles`. */
+export function parseProfiles(source, file) {
+  let value;
+  try {
+    value = JSON.parse(source);
+  } catch (error) {
+    throw new Error(`${file} is not JSON: ${error.message}`);
+  }
+  return { enabled: value?.enabled, profiles: validateProfiles(value) };
 }
 
 export function loadProfile(home, name) {
@@ -112,13 +124,7 @@ export function loadProfile(home, name) {
     if (error.code !== 'ENOENT') throw error;
     throw new Error(`there is no ${file}: \`codedeck-crew init-profile\` writes an example`);
   }
-  let value;
-  try {
-    value = JSON.parse(source);
-  } catch (error) {
-    throw new Error(`${file} is not JSON: ${error.message}`);
-  }
-  const profiles = validateProfiles(value);
+  const { profiles } = parseProfiles(source, file);
   if (!Object.hasOwn(profiles, name)) throw new Error(`there is no profile ${JSON.stringify(name)} in ${file}: it has ${Object.keys(profiles).join(', ')}`);
   return profiles[name];
 }

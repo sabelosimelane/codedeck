@@ -21,6 +21,15 @@ const ALLOWED_WORD = new Set([
   'server/agent-profiles/index.js',
   'server/__tests__/crew-profile.test.js',
   'server/__tests__/crew-live.test.js',
+  // The owner's settings of it: they ask the crew program and hold none of its rules.
+  'server/crew-settings.js',
+  'server/routes/crew-settings.js',
+  'server/index.js',
+  'server/__tests__/crew-settings.test.js',
+  'client/src/utils/crewSettings.js',
+  'client/src/components/pipelines/CrewSettings.jsx',
+  'client/src/components/pipelines/AgentSettings.jsx',
+  'client/src/components/pipelines/__tests__/CrewSettings.test.jsx',
 ]);
 const SOURCE_FILE = /\.(js|jsx|mjs|cjs)$/;
 const DOCUMENT = /\.md$/i;

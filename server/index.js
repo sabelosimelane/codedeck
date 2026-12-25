@@ -73,6 +73,8 @@ import { createAgentReliability } from './pipelines/agent-reliability.js';
 import { createResumeCausesRouter } from './routes/resume-causes.js';
 import { createResumeCauses } from './pipelines/resume-causes.js';
 import { createAgentPluginsRouter } from './routes/agent-plugins.js';
+import { createCrewSettings } from './crew-settings.js';
+import { createCrewSettingsRouter } from './routes/crew-settings.js';
 import { createClaudePlugins } from './pipelines/claude-plugins.js';
 import {
   createHostTerminalRuntime,
@@ -1183,7 +1185,10 @@ app.use(createEvalsRouter({
   pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
+const crewSettings = createCrewSettings();
+app.use(createCrewSettingsRouter({ service: crewSettings }));
 const pipelinesRouter = createPipelinesRouter({
+  launchRefusal: crewSettings.refusalToStart,
   links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,

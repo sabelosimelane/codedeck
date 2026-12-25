@@ -1,0 +1,236 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus, Trash2 } from 'lucide-react';
+import { Button, IconButton, Note, SegmentedControl } from '../ui/index.jsx';
+import { readCrewSettings, saveCrewSettings } from '../../utils/crewSettings';
+import { useToast } from '../ToastContext';
+import { OtherErrors, SelectField, TextField, errorsByField, failureMessage } from './definitionForm';
+
+const STAFFING = [
+  { value: 'fixed', label: 'You choose the line-up' },
+  { value: 'self', label: 'The agents decide' },
+];
+const LIMITS = [
+  ['active', 'Most agents at once'],
+  ['total', 'Most agents started in a round'],
+  ['minutes', 'Minutes per round'],
+  ['tokens', 'Tokens per round (blank: no limit)'],
+];
+const DETAILS = [
+  ['turnMinutes', 'Minutes per turn'],
+  ['turnsPerPiece', 'Turns per piece of work'],
+];
+
+/** The form keeps numbers as typed: a half-typed one is reported by the save, never changed. */
+const toForm = profile => ({
+  ...profile,
+  members: profile.members.map(member => ({ ...member, count: String(member.count) })),
+  limits: Object.fromEntries(Object.entries(profile.limits).map(([field, value]) => [field, value === null ? '' : String(value)])),
+});
+const toNumber = text => (/^\d+$/.test(text.trim()) ? Number(text) : text);
+const toProfile = form => ({
+  ...form,
+  members: form.members.map(member => ({ ...member, count: toNumber(member.count) })),
+  limits: Object.fromEntries(Object.entries(form.limits).map(([field, text]) => [field, field === 'tokens' && text.trim() === '' ? null : toNumber(text)])),
+});
+const toForms = profiles => Object.fromEntries(Object.entries(profiles).map(([name, profile]) => [name, toForm(profile)]));
+const toProfiles = forms => Object.fromEntries(Object.entries(forms).map(([name, form]) => [name, toProfile(form)]));
+
+const launches = (agent, name) => /codedeck-crew(?:\.mjs)?['"]?\s+run\s/.test(agent.launchCommand)
+  && new RegExp(`--profile[\\s=]+['"]?${name}['"]?(?:\\s|$)`).test(agent.launchCommand);
+
+/** How many agents this can become, in words. */
+function sizeInWords({ staffing, limits, members }) {
+  const [active, total] = [Number(limits.active), Number(limits.total)];
+  if (!(active >= 1 && total >= 1)) return null;
+  const agents = count => `${count} agent${count === 1 ? '' : 's'}`;
+  if (staffing === 'self') return `Starts with one agent (${members[0].name}). The agents then add and retire each other: never more than ${active} at once, ${agents(total)} in a round.`;
+  const listed = members.reduce((sum, member) => sum + (Number(member.count) || 0), 0);
+  const most = Math.min(active, total, listed);
+  return `Uses at most ${agents(most)} at once, and fewer when the work cannot be split.${listed > most ? ` The line-up lists ${listed}, so not all of them are used at the same time.` : ''}`;
+}
+
+/**
+ * Settings → Agents: whether crews (several agents building one phase together) may start, and how
+ * large each kind may become. The crew program holds the rules; what is shown is what it answered.
+ */
+export default function CrewSettings({ agents, active = false, onDirtyChange }) {
+  const { showToast } = useToast();
+  const [saved, setSaved] = useState(null);
+  const [forms, setForms] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [loadError, setLoadError] = useState(null);
+  const [errors, setErrors] = useState({});
+  const [saving, setSaving] = useState(false);
+  const dirty = saved !== null && JSON.stringify(forms) !== JSON.stringify(toForms(saved.profiles));
+  const dirtyRef = useRef(false);
+  dirtyRef.current = dirty;
+  useEffect(() => { onDirtyChange(dirty); }, [dirty, onDirtyChange]);
+
+  const show = useCallback((settings) => {
+    setSaved(settings);
+    setForms(toForms(settings.profiles));
+    setSelected(current => (current !== null && Object.hasOwn(settings.profiles, current) ? current : Object.keys(settings.profiles)[0] ?? null));
+    setErrors({});
+  }, []);
+  const load = useCallback(async () => {
+    setLoadError(null);
+    try {
+      show(await readCrewSettings());
+    } catch (failure) {
+      const message = failureMessage(failure);
+      setLoadError(message);
+      showToast({ type: 'error', message });
+    }
+  }, [show, showToast]);
+  // The file can also be edited by hand, so it is read each time the tab opens; a draft is kept.
+  useEffect(() => { if (active && !dirtyRef.current) load(); }, [active, load]);
+
+  const save = async (settings, message, done) => {
+    setSaving(true);
+    setErrors({});
+    try {
+      done(await saveCrewSettings(settings));
+      showToast({ type: 'success', message });
+    } catch (failure) {
+      showToast({ type: 'error', message: failureMessage(failure) });
+      setErrors(errorsByField(failure.errors ?? []));
+    } finally {
+      setSaving(false);
+    }
+  };
+  // The switch saves by itself, with the saved profiles: a draft below stays a draft.
+  const toggle = () => save({ enabled: !saved.enabled, profiles: saved.profiles, revision: saved.revision },
+    saved.enabled ? 'Crews are off. One that is already working finishes.' : 'Crews are on', setSaved);
+  const saveForms = () => save({ enabled: saved.enabled, profiles: toProfiles(forms), revision: saved.revision }, 'Crew settings saved', show);
+
+  if (loadError) {
+    return (
+      <section className="pipeline-section" aria-labelledby="crew-settings">
+        <h3 id="crew-settings">Crew</h3>
+        <div className="pipeline-load-error"><span role="alert">{loadError}</span><Button onClick={load} aria-label="Read the crew settings again">Retry</Button></div>
+      </section>
+    );
+  }
+  if (saved === null) return <p role="status" className="pipeline-empty">Reading the crew settings…</p>;
+
+  const form = selected === null ? null : forms[selected];
+  const at = `profiles.${selected}`;
+  const errorAt = field => errors[`${at}.${field}`];
+  const change = more => setForms(current => ({ ...current, [selected]: { ...current[selected], ...more } }));
+  const setLimit = field => value => change({ limits: { ...form.limits, [field]: value } });
+  const setMember = (index, more) => change({ members: form.members.map((member, i) => (i === index ? { ...member, ...more } : member)) });
+  const rename = (index, name) => change({
+    members: form.members.map((member, i) => (i === index ? { ...member, name } : member)),
+    // The reporter is one of the members, whatever it is called.
+    ...(form.reporter === form.members[index].name && { reporter: name }),
+  });
+  const addMember = () => {
+    let number = form.members.length + 1;
+    while (form.members.some(member => member.name === `member-${number}`)) number += 1;
+    change({ members: [...form.members, { name: `member-${number}`, provider: saved.providers[0].id, model: '', effort: null, count: '1' }] });
+  };
+  const removeMember = (index) => {
+    const members = form.members.filter((_, i) => i !== index);
+    change({ members, ...(form.reporter === form.members[index].name && { reporter: members[0].name }) });
+  };
+  const limitField = ([field, caption]) => (
+    <TextField key={field} label={caption} caption={caption} inputMode="numeric" value={form.limits[field]} onChange={setLimit(field)} error={errorAt(`limits.${field}`)} />
+  );
+  const users = selected === null ? [] : agents.filter(agent => launches(agent, selected)).map(agent => agent.name);
+  const shown = form === null ? [] : [
+    ...[...LIMITS, ...DETAILS].map(([field]) => `${at}.limits.${field}`), `${at}.reporter`,
+    ...form.members.flatMap((_, index) => ['name', 'provider', 'model', 'effort', 'count'].map(field => `${at}.members[${index}].${field}`)),
+  ];
+
+  return (
+    <section className="pipeline-section" aria-labelledby="crew-settings">
+      <h3 id="crew-settings">Crew</h3>
+      <p className="pipeline-hint">
+        A crew is several agents building one phase together. CodeDeck sees it as one agent, and only a step that is given that agent
+        uses it. Its agents run without asking for permission, with your own access to this machine.
+      </p>
+      <div className="pipeline-item">
+        <span className="pipeline-item-text">
+          <span>Crews are {saved.enabled ? 'on' : 'off'}</span>
+          <span className="pipeline-item-meta">
+            {saved.enabled ? 'A run may start one.' : 'A run that would use one is refused before it starts. One that was already working finishes.'}
+          </span>
+        </span>
+        {saved.revision !== null && <Button size="small" disabled={saving} onClick={toggle}>{saved.enabled ? 'Switch crews off' : 'Switch crews on'}</Button>}
+      </div>
+
+      {form === null ? (
+        <div style={{ marginTop: 12 }}>
+          <p className="pipeline-empty">No crew is set up on this machine yet.</p>
+          <Button onClick={() => { setForms(toForms(saved.example)); setSelected(Object.keys(saved.example)[0]); }}>Set up a crew</Button>
+        </div>
+      ) : (
+        <div className="pipeline-form" style={{ marginTop: 12 }}>
+          {Object.keys(forms).length > 1 && (
+            <SelectField label="Crew profile" caption="Profile" value={selected} onChange={setSelected}>
+              {Object.keys(forms).map(name => <option key={name} value={name}>{name}</option>)}
+            </SelectField>
+          )}
+          <p className="pipeline-hint">
+            <strong>{selected}</strong>{' · '}
+            {users.length > 0 ? `used by ${users.join(', ')}` : <>no saved agent uses it: add one with a custom command that ends in <code>codedeck-crew.mjs run --profile {selected}</code></>}
+          </p>
+          <div className="pipeline-field">
+            <span className="pipeline-field-caption" aria-hidden="true">Who decides how many agents work</span>
+            <SegmentedControl label="Who decides how many agents work" value={form.staffing} options={STAFFING} onChange={staffing => change({ staffing })} />
+          </div>
+          <div className="pipeline-node-row">{LIMITS.map(limitField)}</div>
+          {sizeInWords(form) && <Note role="status">{sizeInWords(form)} One more writes the report at the end of a round.</Note>}
+
+          <h4 style={{ marginTop: 14 }}>{form.staffing === 'self' ? 'Agents they can add' : 'Line-up'}</h4>
+          <ul className="pipeline-nodes">
+            {form.members.map((member, index) => {
+              const n = index + 1;
+              const memberError = field => errorAt(`members[${index}].${field}`);
+              const provider = saved.providers.find(one => one.id === member.provider);
+              return (
+                // Its place is its identity here: the name is being typed.
+                <li className="pipeline-node" key={index}>
+                  <div className="pipeline-node-row pipeline-team-member">
+                    <TextField label={`Name of member ${n}`} caption="Name" value={member.name} onChange={name => rename(index, name)} error={memberError('name')} />
+                    <SelectField label={`CLI of member ${n}`} caption="CLI" value={member.provider} error={memberError('provider')}
+                      // Models and efforts belong to one CLI.
+                      onChange={id => setMember(index, { provider: id, model: '', effort: null })}>
+                      {saved.providers.map(one => <option key={one.id} value={one.id}>{one.id}</option>)}
+                    </SelectField>
+                    <TextField label={`Model of member ${n}`} caption="Model" value={member.model} onChange={model => setMember(index, { model })} error={memberError('model')} />
+                    <SelectField label={`Effort of member ${n}`} caption="Effort" value={member.effort ?? ''} error={memberError('effort')}
+                      onChange={effort => setMember(index, { effort: effort === '' ? null : effort })}>
+                      <option value="">CLI's default</option>
+                      {(provider?.efforts ?? []).map(effort => <option key={effort} value={effort}>{effort}</option>)}
+                    </SelectField>
+                    {form.staffing === 'fixed' && (
+                      <TextField label={`How many of member ${n}`} caption="How many" inputMode="numeric" value={member.count} onChange={count => setMember(index, { count })} error={memberError('count')} />
+                    )}
+                    {form.members.length > 1 && <IconButton tone="danger" aria-label={`Remove member ${n}`} onClick={() => removeMember(index)}><Trash2 size={13} /></IconButton>}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <Button size="small" onClick={addMember}><Plus size={12} /> Add an agent</Button>
+
+          <div className="pipeline-node-row" style={{ marginTop: 12 }}>
+            <SelectField label="Who writes the report" caption="Who writes the report" value={form.reporter} onChange={reporter => change({ reporter })} error={errorAt('reporter')}>
+              {form.members.map((member, index) => <option key={index} value={member.name}>{member.name}</option>)}
+            </SelectField>
+            {DETAILS.map(limitField)}
+          </div>
+          <OtherErrors errors={errors} shownFields={shown} />
+          <div className="pipeline-form-actions">
+            <span className="pipeline-hint" style={{ margin: 0 }}>A change counts from the next round a crew starts.</span>
+            <span className="pipeline-spacer" />
+            {dirty && <Button disabled={saving} onClick={() => show(saved)}>Discard changes</Button>}
+            <Button variant="primary" disabled={saving || !dirty} onClick={saveForms}>{saving ? 'Saving…' : 'Save crew'}</Button>
+          </div>
+        </div>
+      )}
+      {form === null && <OtherErrors errors={errors} shownFields={[]} />}
+    </section>
+  );
+}

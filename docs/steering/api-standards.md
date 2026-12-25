@@ -62,6 +62,16 @@ Coverage: `server/__tests__/session-naming-api.test.js`,
 Run with Node 22: `cd server && npx vitest run --maxWorkers=1`.
 
 
+## Crew settings
+
+`GET /api/crew-settings` returns `{ enabled, profiles, revision, providers, example }`: one resource, not a list, so it is not paged. `PUT /api/crew-settings` takes `{ enabled, profiles, revision }`, replaces both whole and returns the same shape. The crew program validates and stores them (`docs/specifications/2026-12-24-104004-crew-spec.md` §5.3).
+
+- 400 lists every refused field in `errors`, by its path (`profiles.standard.limits.active`).
+- 409 means that the settings changed since `revision` was read, or that the file on disk cannot be read; `message` says which.
+- 405 answers any other method with `Allow: GET, PUT`, and 500 a crew program that failed. Errors are RFC 9457 problem details with `traceId` and `X-Trace-Id`.
+
+While crews are off, `POST /api/pipelines/runs` and `POST /api/pipelines/runs/preflight` answer 400 on `stepOverrides` for a local run in which a step's agent launches one.
+
 ## Terminal waiting
 
 | Method and path | Contract |

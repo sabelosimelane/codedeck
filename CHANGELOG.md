@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026-12-25] - The crew is controlled in Settings
+
+### Executive Summary
+* **Settings → Agents** has a new **Crew** section. It sets the most agents that may work at once and in one round, whether you or the agents decide how many work, which agents are in the line-up, and the time and token limits. Until now this meant editing a file.
+* Crews can be switched off there. A run that would use one is then refused before it starts, with the reason. A crew that is already working finishes.
+
+### Technical Details
+* **✨ Change:**
+  * New `codedeck-crew settings [--save]`: the crew program reads, checks and replaces `~/.codedeck-crew/profiles.json`, refuses a save over a file that changed meanwhile, and reports every problem by its field. `enabled: false` in the file switches crews off.
+  * New `GET` and `PUT /api/crew-settings` (RFC 9457 errors) run that command; CodeDeck keeps no copy of the settings or their rules.
+  * The pipelines router takes `launchRefusal`, asked for each enabled step when a run is started or previewed.
+  * The boundary check allows the word for the files of these settings; no import crosses it.
+* **🧪 Tests:** the command, the route over the real program, the refusal at the start of a run, and the form.
+
 ## [2026-12-25] - A retired crew member stays retired
 
 ### Executive Summary

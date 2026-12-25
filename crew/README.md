@@ -52,6 +52,11 @@ This writes `~/.codedeck-crew/profiles.json` (it never replaces one) and prints 
 
 Every field is checked and every problem is reported at once.
 
+Once the file is there, change it in CodeDeck under **Settings → Agents → Crew**: the most agents at once and
+in a round, who decides how many work, the line-up, and the limits. The same place switches crews off: a run
+that would use one is then refused before it starts, and one that is already working finishes. In the file
+that is `"enabled": false` beside `profiles`.
+
 ### 2. `crew.json`: what the project needs to run several copies of itself
 
 At the repository root, tracked by Git. Its commands are trusted as the project's own scripts are.

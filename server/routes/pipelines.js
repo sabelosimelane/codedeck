@@ -516,6 +516,8 @@ export function createPipelinesRouter(deps) {
     removeManagedAttachments = defaultRemoveManagedAttachments,
     createWorktree = defaultCreateWorktree,
     removeWorktree = defaultRemoveWorktree,
+    // Why an agent must not be started on a host, or null: the owner can switch some agents off.
+    launchRefusal = async () => null,
   } = deps ?? {};
 
   if (!agentStore) throw new Error('pipelines router: agentStore is required');
@@ -541,6 +543,7 @@ export function createPipelinesRouter(deps) {
   if (['get', 'reserve', 'setTaskId', 'release', 'assertMatchingParams', 'assignRunId', 'setPlacement', 'transition', 'getByRunId', 'listUnpublished'].some(method => typeof requestStore?.[method] !== 'function')) {
     throw new Error('pipelines router: requestStore is required');
   }
+  if (typeof launchRefusal !== 'function') throw new Error('pipelines router: launchRefusal must be a function');
   if (typeof closeRunTerminals !== 'function') throw new Error('pipelines router: closeRunTerminals must be a function');
   if (typeof findProject !== 'function') throw new Error('pipelines router: findProject must be a function');
 
@@ -1727,6 +1730,13 @@ export function createPipelinesRouter(deps) {
     // A new worktree is prepared by the Setup step, so only that case needs a setup agent.
     const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
+    for (const node of enabled) {
+      const id = assignedAgentId(node, team, body.stepOverrides);
+      const agent = id && agentStore.get(id);
+      // A step without an agent is reported with the rest of the definition, below.
+      const refusal = agent && await launchRefusal({ launchCommand: agent.launchCommand, host: runHost });
+      if (refusal) throw fieldError('stepOverrides', `${node.name}: ${refusal}`);
+    }
     const runExecFile = tools ? tools.execFile : execFile;
     const runFs = tools ? tools.fs : fs.promises;
 
