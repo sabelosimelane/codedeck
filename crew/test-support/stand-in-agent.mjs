@@ -1,7 +1,7 @@
 // A scripted stand-in for `claude -p`: reads its prompt, works through the board with `crew`, and
 // prints a result. STANDIN_MODE picks what a member does and STANDIN_REPORTER what the reporter
 // does; STANDIN_LOG records each turn.
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -105,9 +105,9 @@ function report() {
   crew('report', '--status', result, '--summary', 'checked against the brief');
 }
 
-const until = async (what, holds) => {
+const until = async (what, holds, attempts = 600) => {
   for (let waited = 0; !holds(); waited += 1) {
-    if (waited > 600) throw new Error(`never happened: ${what}`);
+    if (waited > attempts) throw new Error(`never happened: ${what}`);
     await new Promise(resolve => setTimeout(resolve, 100));
   }
 };
@@ -173,6 +173,17 @@ async function build() {
         const plan = JSON.parse(readFileSync(file, 'utf8'));
         plan.pieces[3].depends_on = plan.pieces.slice(0, 3).map(piece => piece.key);
         writeFileSync(file, JSON.stringify(plan));
+      }
+      if (mode === 'merge-after') {
+        const plan = JSON.parse(readFileSync(file, 'utf8'));
+        const [playback, controls, integration, browser] = plan.pieces;
+        integration.key = 'integration';
+        integration.depends_on = [playback.key, controls.key];
+        browser.merge_after = [integration.key];
+        writeFileSync(file, JSON.stringify(plan));
+        const refused = refusal('plan', 'add', '--file', file);
+        if (refused) crew('ask-owner', '--question', refused, '--recommended', 'Allow merge dependencies');
+        return;
       }
       if (mode === 'paired-build') {
         const refused = refusal('plan', 'add', '--file', file);
@@ -253,6 +264,27 @@ async function build() {
     }
     const folder = kind === 'repair' ? '.' : paths[0];
     mkdirSync(folder, { recursive: true });
+    if (mode === 'merge-after') {
+      // Hold both producers until the third developer has committed a genuinely failing test.
+      const marker = process.env.STANDIN_LOG + '.red';
+      if (next.id === 'P1' || next.id === 'P2') await until('red browser test', () => existsSync(marker), 60);
+      if (next.id === 'P4') {
+        const file = path.join(folder, 'browser.test.js');
+        if (!existsSync(marker)) {
+          writeFileSync(file, "require('node:assert/strict').equal(require('node:fs').existsSync('src/T3/P3.txt'), true);\n");
+          const red = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { encoding: 'utf8' });
+          if (red.status !== 1 || !red.stdout.includes('ERR_ASSERTION')) throw new Error('Expected a failing assertion');
+          git('add', file);
+          git('commit', '-q', '--no-verify', '-m', 'Red browser test');
+          writeFileSync(marker, '');
+          return;
+        }
+        if (!pieces.some(piece => piece.id === 'P3' && piece.status === 'merged')) throw new Error('Resumed too early');
+        crew('update');
+        crew('finish', '--summary', 'Browser test against merged integration');
+        return;
+      }
+    }
     writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
@@ -271,7 +303,7 @@ async function build() {
       git('add', '-A');
       git('commit', '-q', '--no-verify', '-m', `${next.id}: resolve`);
     }
-    if (mode === 'stepwise' || mode === 'overrun' || mode === 'dispatch') return;
+    if (mode === 'stepwise' || mode === 'overrun' || mode === 'dispatch' || mode === 'merge-after') return;
   }
 }
 

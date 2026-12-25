@@ -64,6 +64,27 @@ describe('automatic development pairs', () => {
     expect(at.read('src/T4/P4.txt')).toBe('P4\n');
   }, 60_000);
 
+  it('develops a browser test before its merge dependency and resumes it only after integration', async () => {
+    single({
+      staffing: 'self', mode: 'merge-after', limits: { active: 3, total: 3 },
+      plan: '## Phase 1: Piano\n- [ ] Playback\n- [ ] Controls\n- [ ] Integration\n- [ ] Browser test\n',
+    });
+    await build();
+    const events = at.rows('events');
+    const claims = events.filter(event => event.kind === 'claim' && ['P1', 'P2', 'P4'].includes(event.subject));
+    const merged = id => events.find(event => event.kind === 'merged' && event.subject === id).id;
+    expect(claims).toHaveLength(3);
+    expect(new Set(claims.map(event => event.actor)).size).toBe(3);
+    expect(Math.max(...claims.map(event => event.id))).toBeLessThan(Math.min(merged('P1'), merged('P2')));
+    const integration = events.find(event => event.kind === 'claim' && event.subject === 'P3');
+    expect(integration.id).toBeGreaterThan(Math.max(merged('P1'), merged('P2')));
+    expect(merged('P4')).toBeGreaterThan(merged('P3'));
+    expect(at.rows('pieces').find(piece => piece.id === 'P4')).toMatchObject({ releases: 0, turns_used: 2 });
+    expect(events.filter(event => event.kind === 'check_failed')).toHaveLength(0);
+    expect(at.rows('turns').every(turn => turn.outcome === 'ok')).toBe(true);
+    expect(at.read('src/T4/browser.test.js')).toContain('src/T3/P3.txt');
+  }, 60_000);
+
   it('uses six concurrent developers for seven independent tasks and reuses a developer for the seventh', async () => {
     single({
       staffing: 'self', limits: { active: 6, total: 6 },
