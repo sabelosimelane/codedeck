@@ -77,9 +77,12 @@ describe('automatic Develop planning', () => {
     run.split([{ ...server, paths: ['./'] }]);
     board.claim(first, { id: 'P1' });
     expect(() => board.beginFinish(first)).toThrow(/crew piece add/);
-    board.pieceAdd(first, client);
-    expect(() => board.beginFinish(first)).toThrow(/crew piece amend/);
+    const before = dump(run.db);
+    expect(() => board.pieceAdd(first, client)).toThrow(/crew piece amend P1.*before.*crew piece add/);
+    expect(() => board.pieceAdd(first, { ...client, depends_on: ['P1'] })).toThrow(/dependencies/);
+    expect(dump(run.db)).toEqual(before);
     board.pieceAmend(first, { id: 'P1', paths: server.paths });
+    board.pieceAdd(first, client);
     board.claim(second, { id: 'P2' });
     expect(board.status(first).holds.id).toBe('P1');
     expect(board.status(second).holds.id).toBe('P2');

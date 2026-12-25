@@ -424,8 +424,19 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   function pieceAdd(who, given) {
     return transaction(() => {
       const { run, member } = context(who);
-      demandSplit(run, piecesOf(run));
+      const pieces = piecesOf(run);
+      demandSplit(run, pieces);
       if (paired && reviewOnly(given)) throw new Refused('Assign implementation work. Leave reviews to Verify.');
+      // The first handoff from a legacy one-piece round must be immediately claimable.
+      const work = pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
+      if (paired && work.length === 1 && work[0].status === 'claimed') {
+        const held = work[0];
+        if (given.depends_on.length) throw new Refused('The second developer needs a piece without dependencies.');
+        const conflict = overlap(held.paths, given.paths, run.project_config.sharedPaths);
+        if (conflict) {
+          throw new Refused(`The second developer would be blocked by ${conflict}. Run \`crew piece amend ${held.id} --paths <specific files you own>\` before retrying \`crew piece add\`. Keep all your edits.`);
+        }
+      }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
       insert(db, 'pieces', newPiece(run, member, id, given));
       demandSound(run, piecesOf(run));

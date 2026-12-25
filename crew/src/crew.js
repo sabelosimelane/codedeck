@@ -440,7 +440,12 @@ export async function openCrew({
     if (autoChecks) {
       const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
       if (held?.kind === 'work' && !work.some(piece => piece.id !== held.id && ['merged', 'merging', 'claimed'].includes(piece.status)) && !claimable.length) {
-        prompt += `\n\nFirst split the remaining development. Keep every existing edit in your own worktree. Use \`crew piece add --title "<title>" --goal "<goal>" --covers <unit> --paths <files>\` for a real, independent implementation on untouched files. Then use \`crew piece amend ${held.id} --paths <your files>\` to narrow your claim if needed. If another piece already exists, amend the split instead of duplicating it. The same unit may be covered twice. Crew starts the other developer automatically. Use the agreed interface and build your own part concurrently. If there is no safe division, use crew ask-owner and end the turn.`;
+        const waiting = work.find(piece => piece.status === 'open');
+        const handoff = waiting
+          ? `The other developer cannot start ${waiting.id} (${waiting.paths.join(', ')}) until you remove the overlap or dependency. Amend the existing split immediately. Do not add a duplicate.`
+          : 'Then use `crew piece add --title "<title>" --goal "<goal>" --covers <unit> --paths <files>` for a real, independent implementation on untouched files, without dependencies.';
+        prompt = `First split the remaining development. Keep every existing edit in your worktree. Use \`crew piece amend ${held.id} --paths <your files>\` to narrow your claim to specific files before any more coding. ${handoff}
+The same unit may be covered twice. Crew starts the other developer automatically. Confirm the second claim with \`crew status\`, then build your part concurrently. If there is no safe division, use crew ask-owner and end the turn.\n\n${prompt}`;
       }
       prompt += '\n\nDevelop requires two independent development pieces with disjoint files. Both developers write code. Leave reviews to Verify. Check `crew status` for your assignment, use `crew piece show <id>` for its goal and paths, and coordinate interfaces via `crew say`. End your turn after submitting the plan or finishing your assignment.';
     }
