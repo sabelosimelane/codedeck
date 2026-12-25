@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapterOf } from './adapters/index.js';
 import { createBoard, memberFolder } from './board/board.js';
+import { Refused } from './board/errors.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
 import { readRows } from './board/rows.js';
@@ -19,13 +20,13 @@ import { absolute, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
 import { loadProfile } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
-import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
+import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt, reviewPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
 import { boardLines as ownerBoard, removeOwnerFile, spentOf, writeOwnerFile } from './report.js';
 import { ALL_FAILED, asksFor, FINAL_CHECK, grants, LIMIT_REACHED } from './service-questions.js';
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
-import { commitSnapshot } from './snapshot.js';
+import { commitSnapshot, snapshotTree } from './snapshot.js';
 import { claimableOf, newMemberWanted, slotsOf, turnsToGive } from './staffing.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
@@ -39,6 +40,8 @@ const USAGE_REST_MS = 30 * 60_000;
 const REPORTER_TURNS = 2;
 const MOST_QUESTIONS = 5;
 const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
+const REVIEW_COMMANDS = new Set(['status', 'brief', 'inbox', 'pieceList', 'pieceShow', 'noteSearch', 'say']);
+const PAIR_UNAVAILABLE = 'Automatic development requires two available members';
 
 function installed(command, searched) {
   return searched.split(path.delimiter).filter(Boolean).some(folder => {
@@ -108,7 +111,11 @@ export async function openCrew({
   let slots;
   const useSettings = settings => {
     ({ profile, config } = settings);
-    slots = slotsOf(profile);
+    slots = autoChecks && profile.staffing === 'self' ? profile.members : slotsOf(profile);
+    if (autoChecks) {
+      demand(profile.limits.active >= 2 && (profile.staffing === 'self' || slots.length >= 2),
+        `Automatic development profile ${profileName} needs at least two active members. Increase the active limit and member count in Crew settings.`);
+    }
   };
   useSettings(await readSettings());
 
@@ -128,6 +135,7 @@ export async function openCrew({
   };
   const inbox = [];
   const tokens = new Map();
+  const reviewing = new Set();
   let runId = null;
   let merge = null;
   let reporting = null;
@@ -176,8 +184,16 @@ export async function openCrew({
     merge = createMerge({ board, runId, services, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
+    const commands = { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
+    for (const [name, run] of Object.entries(commands)) {
+      if (REVIEW_COMMANDS.has(name)) continue;
+      commands[name] = (who, ...args) => {
+        if (reviewing.has(who.memberId)) throw new Refused(`${who.memberId} is doing a read-only review. Send findings with crew say.`);
+        return run(who, ...args);
+      };
+    }
     server = createCrewServer({
-      board: { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd },
+      board: commands,
       runId, socketPath: socketPath(), onRequest: notify,
       owner: { token: () => ownerToken, board: () => ownerBoard(db, runId) },
     });
@@ -344,7 +360,7 @@ export async function openCrew({
     const { run, questions } = state();
     const put = putOf(questions);
     stalled = 0;
-    if (put.some(question => asksFor(question, ALL_FAILED))) {
+    if (put.some(question => asksFor(question, ALL_FAILED) || asksFor(question, PAIR_UNAVAILABLE))) {
       // Those a lowered limit or count leaves no room for go on sitting the round out.
       bringBack(keptMembers().slice(0, roomFor(profile)));
     }
@@ -396,6 +412,8 @@ export async function openCrew({
     try {
       result = await runTurn({
         adapter, model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
+        visible: autoChecks && member.id !== REPORTER && env.TMUX_PANE !== undefined,
+        role: reviewing.has(member.id) ? 'reviewer' : 'builder',
         env: memberEnv(member.id, variables),
         logFile: path.join(home, 'runs', runId, 'members', member.id, `${state().run.round}-turn-${number}.log`),
         timeoutMs: profile.limits.turnMinutes * 60_000, signal, processes,
@@ -406,7 +424,7 @@ export async function openCrew({
     return result;
   }
 
-  async function memberTurn(memberId, signal) {
+  async function memberTurn(memberId, signal, review = null) {
     const current = state();
     const member = current.members.find(one => one.id === memberId);
     const held = current.pieces.find(piece => piece.claimed_by === member.id) ?? null;
@@ -418,14 +436,22 @@ export async function openCrew({
     const variables = await services.env(member.worktree, { identity: identityOf(runId, member.id), config });
     const messages = board.deliver(runId, member.id);
     const { run, units } = current;
-    const prompt = member.conversation_id === null
-      ? firstPrompt({
+    let prompt;
+    if (review) {
+      prompt = reviewPrompt({ ...review, worktree: member.worktree, units, brief: board.brief({ runId, memberId }).brief, messages });
+    } else if (member.conversation_id === null) {
+      prompt = firstPrompt({
         memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held,
         selfStaffed: profile.staffing === 'self' ? { members: profile.members, active: profile.limits.active, total: profile.limits.total } : null,
-      })
-      : nextPrompt({ held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+      });
+    } else {
+      prompt = nextPrompt({ held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+    }
+    if (autoChecks && !review) {
+      prompt += '\n\nRead `crew inbox` for independent review findings before submitting a plan, during implementation and before `crew finish`. Address relevant findings in your work.';
+    }
 
     const marks = async () => {
       const now_ = state();
@@ -433,13 +459,19 @@ export async function openCrew({
         now_.members.map(one => [one.id, one.status === 'retired']),
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
-    const before = await marks();
+    const reviewState = async () => [await snapshotTree(member.worktree), await gitOutput(member.worktree, ['rev-parse', 'HEAD'])].join(':');
+    const before = review ? await reviewState() : await marks();
     // Another may have retired it while its turn was prepared: nothing is awaited from here to the start.
     if (state().members.find(one => one.id === member.id).status === 'retired') return;
     let result;
     try {
-      result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
+      result = await turn({ member: review ? { ...member, conversation_id: null } : member, prompt, cwd: member.worktree, variables, signal });
     } finally {
+      if (review) {
+        // When this member returns to writing, resume its own build conversation.
+        board.setConversation(runId, member.id, member.conversation_id);
+        demand(await reviewState() === before, `${memberId}: the read-only review changed its worktree. Check the edits before continuing.`);
+      }
       const head = (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim();
       await gitOutput(member.worktree, ['update-ref', refName(runId, `members/${member.id}`), head]);
     }
@@ -466,6 +498,7 @@ export async function openCrew({
       board.endMember(runId, member.id, 'failed');
       print(lastFailure);
     }
+    if (review) return;
     const holds = after.pieces.some(piece => piece.claimed_by === member.id);
     if (await marks() !== before) stalled = 0;
     else if (result.outcome === 'ok' && !held && !holds) stalled += 1;
@@ -618,6 +651,7 @@ export async function openCrew({
   /** The members' turns run side by side; this decides, after every change, what is next (§9.5). */
   async function work(signal) {
     const running = new Map();
+    const reviewed = new Set();
     const halt = new AbortController();
     const stop = () => halt.abort();
     signal?.addEventListener('abort', stop, { once: true });
@@ -722,6 +756,7 @@ export async function openCrew({
 
         const restingProviders = new Set([...resting.values()].map(rest => rest.provider));
         const slot = newMemberWanted({
+          paired: autoChecks,
           staffing: profile.staffing, started: board.startedIn(runId), members: current.members, pieces: current.pieces, sharedPaths: shared, limits: profile.limits, slots, remaining: true,
           resting: new Set(resting.keys()), restingProviders,
         });
@@ -730,14 +765,42 @@ export async function openCrew({
           continue;
         }
 
+        const available = builders().filter(member => !['failed', 'retired', 'preparing'].includes(member.status) && !resting.has(member.id));
+        if (autoChecks && available.length < 2) {
+          // Pair the first turns even when the second worktree takes longer to prepare.
+          if (running.size > 0) {
+            await change(signal);
+            continue;
+          }
+          board.ask(runId, {
+            question: `${PAIR_UNAVAILABLE}. ${lastFailure}`.trim(),
+            recommended: 'Check the profiles and usage limits, then answer to retry.',
+          });
+          return questionsForTheOwner();
+        }
         const holding = id => current.pieces.some(piece => piece.claimed_by === id);
         let chosen = turnsToGive({
-          members: current.members, pieces: current.pieces, sharedPaths: shared, unread: board.unread(runId),
+          members: current.members, pieces: current.pieces, sharedPaths: shared, unread: autoChecks ? new Set() : board.unread(runId),
           asking: new Set(current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
           running: new Set(running.keys()), resting: new Set(resting.keys()),
         });
         // Nothing has changed for too long: only those with a piece go on.
         if (stalled >= MOST_STALLED) chosen = chosen.filter(holding);
+        // One writer per path. A free teammate can still review the split or the implementation
+        // while the writer works. Bound this to one review per piece per advance, even if a
+        // reviewer returns quickly or reads the board many times.
+        if (autoChecks && reviewing.size === 0 && chosen.length + running.size === 1) {
+          const builder = chosen[0] ?? running.keys().next().value;
+          const piece = current.pieces.find(one => one.claimed_by === builder && one.status === 'claimed')
+            ?? (chosen.length ? claimableOf(current.pieces, shared)[0] : null);
+          const partner = available.find(member => member.id !== builder && !holding(member.id));
+          if (partner && piece && !reviewed.has(piece.id)) {
+            reviewed.add(piece.id);
+            reviewing.add(partner.id);
+            print(`${partner.id}: read-only review of ${piece.id} for ${builder}`);
+            start(partner.id, memberTurn(partner.id, halt.signal, { piece, builder }).finally(() => reviewing.delete(partner.id)));
+          }
+        }
         for (const member of builders()) {
           if (member.status === 'idle' && !running.has(member.id) && !chosen.includes(member.id)) board.setStatus(runId, member.id, 'waiting');
         }

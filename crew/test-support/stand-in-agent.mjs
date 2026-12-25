@@ -7,6 +7,13 @@ import path from 'node:path';
 
 const argv = process.argv.slice(2);
 const prompt = readFileSync(0, 'utf8');
+// Keep both test terminals open until the test has inspected the split.
+if (process.env.STANDIN_GATE) {
+  for (let count = 0; !existsSync(process.env.STANDIN_GATE); count++) {
+    if (count >= 200) throw new Error('The pane inspection did not finish');
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+}
 const session = argv[argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
 const mode = process.env.STANDIN_MODE || 'build';
 const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
@@ -242,5 +249,10 @@ async function build() {
 }
 
 if (reporter) report();
-else await build();
+else if (prompt.startsWith('Read-only review of ')) {
+  const [, piece, builder] = /^Read-only review of (P\d+) for (m\d+)\./.exec(prompt);
+  note(refusal('claim', piece));
+  if (mode === 'review-edit') writeFileSync('stray.txt', 'unexpected review edit');
+  crew('say', builder, 'Check the empty input.');
+} else await build();
 done();

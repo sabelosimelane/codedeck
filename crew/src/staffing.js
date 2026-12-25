@@ -44,15 +44,16 @@ const holds = (pieces, id) => pieces.some(piece => piece.claimed_by === id);
  */
 export function newMemberWanted({
   staffing = 'fixed', started, members, pieces, sharedPaths, limits, slots, remaining, resting = new Set(), restingProviders = new Set(),
+  paired = false,
 }) {
   // One retired under `self` in an earlier round leaves its place to another.
   const all = builders(members).filter(member => staffing === 'self' || member.status !== 'retired');
   const active = all.filter(member => !GONE.includes(member.status));
   const self = staffing === 'self';
-  const next = self ? slots[0] : slots[all.length];
+  const next = self ? slots[paired && active.length === 1 && slots.length > 1 ? 1 : 0] : slots[all.length];
   const count = self ? started : all.length;
   if (!next || count >= limits.total || active.length >= limits.active || restingProviders.has(next.provider)) return null;
-  if (active.length === 0) return remaining ? next : null;
+  if (active.length < (paired ? 2 : 1)) return remaining ? next : null;
   if (self) return null;
   const free = active.filter(member => !resting.has(member.id) && !holds(pieces, member.id));
   return separate(pieces, sharedPaths) > free.length ? next : null;

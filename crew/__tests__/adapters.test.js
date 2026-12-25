@@ -34,6 +34,19 @@ describe('the Claude Code adapter', () => {
     expect(args).not.toContain('--effort');
   });
 
+  it.each([false, true])('streams activity in a visible terminal and reads the final result (resume %s)', resume => {
+    const options = { model: 'opus', effort: 'high', conversationId: ID, resume };
+    const args = claude.args({ ...options, visible: true });
+    expect(args.slice(0, 4)).toEqual(['-p', '--output-format', 'stream-json', '--verbose']);
+    expect(args.slice(4)).toEqual(claude.args(options).slice(3));
+    const stdout = lines({ type: 'system', subtype: 'init' }, { type: 'assistant', message: { content: [] } }, JSON.parse(claudeResult()));
+    expect(claude.read({ stdout })).toEqual(claude.read({ stdout: claudeResult() }));
+  });
+
+  it.each([null, 'yes', 1])('rejects an invalid terminal flag %j', visible => {
+    expect(() => claude.args({ model: 'opus', effort: null, conversationId: ID, resume: false, visible })).toThrow(/visible/);
+  });
+
   it('reads the conversation, all the tokens and the cost', () => {
     expect(claude.read({ stdout: claudeResult() })).toEqual({ conversationId: ID, outcome: 'ok', tokens: { input: 3120, output: 50 }, costUsd: 0.42 });
   });

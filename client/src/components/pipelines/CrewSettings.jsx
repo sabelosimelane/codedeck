@@ -55,6 +55,7 @@ function developmentAssignment(settings, agents) {
   if (!profile || !Object.hasOwn(settings.profiles, profile)) {
     return { ...choice, problem: 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.' };
   }
+  if (capacity(settings.profiles[profile]).most < 2) return { ...choice, problem: PAIR_REQUIRED };
   return { ...choice, label: `Crew · ${agent.name}` };
 }
 
@@ -62,15 +63,21 @@ export async function readDevelopmentAssignment(agents) {
   return developmentAssignment(await readCrewSettings(), agents);
 }
 
-/** How many agents this can become, in words. */
-function sizeInWords({ staffing, limits, members }) {
-  const [active, total] = [Number(limits.active), Number(limits.total)];
-  if (!(active >= 1 && total >= 1)) return null;
-  const agents = count => `${count} agent${count === 1 ? '' : 's'}`;
-  if (staffing === 'self') return `Starts with one agent (${members[0].name}). The agents then add and retire each other: never more than ${active} at once, ${agents(total)} in a round.`;
-  const listed = members.reduce((sum, member) => sum + (Number(member.count) || 0), 0);
-  const most = Math.min(active, total, listed);
-  return `Uses at most ${agents(most)} at once, and fewer when the work cannot be split.${listed > most ? ` The line-up lists ${listed}, so not all of them are used at the same time.` : ''}`;
+const PAIR_REQUIRED = 'Automatic development requires at least two agents. Increase the limits or member count, or clear “Use Crew” for this run.';
+
+function capacity({ staffing, limits, members }) {
+  const listed = members.reduce((sum, member) => sum + Number(member.count), 0);
+  const limit = Math.min(Number(limits.active), Number(limits.total));
+  return { listed, most: staffing === 'self' ? limit : Math.min(limit, listed) };
+}
+
+function sizeInWords(form) {
+  const { most, listed } = capacity(form);
+  if (!(most >= 1)) return null;
+  if (most < 2) return PAIR_REQUIRED;
+  const detail = form.staffing === 'self' ? ' Agents can recruit and retire teammates.'
+    : listed > most ? ` The line-up lists ${listed} agents.` : '';
+  return `Develop starts two agents in separate terminal panes and uses at most ${most} agents at once. When only one can edit, the other reviews.${detail}`;
 }
 
 /** Not a model: no name of one holds a space. */

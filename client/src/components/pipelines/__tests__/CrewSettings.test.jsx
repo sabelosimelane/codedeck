@@ -65,6 +65,13 @@ describe('Settings → Agents → Crew', () => {
     expect(screen.getByText(/Team of agents handles development/)).toBeTruthy();
   });
 
+  it.each(['active', 'total', 'members'])('flags insufficient %s before launching automatic development', async field => {
+    const selected = stored.profiles.small;
+    if (field === 'members') selected.members = [selected.members[0]];
+    else selected.limits[field] = 1;
+    expect((await readDevelopmentAssignment(AGENTS)).problem).toMatch(/requires at least two agents/);
+  });
+
   it('uses the saved launch agent when enabled, and ignores unconfigured and disabled settings', async () => {
     expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
     stored.enabled = false;
@@ -88,7 +95,7 @@ describe('Settings → Agents → Crew', () => {
     await open();
     expect(screen.getByText(/used by Team of agents/)).toBeTruthy();
     expect(screen.getByLabelText('Most agents at once').value).toBe('2');
-    expect(screen.getByRole('status').textContent).toMatch(/at most 2 agents at once.*lists 3/);
+    expect(screen.getByRole('status').textContent).toMatch(/starts two agents in separate terminal panes.*at most 2 agents at once.*lists 3/);
     fireEvent.change(screen.getByLabelText('Crew profile'), { target: { value: 'solo' } });
     expect(screen.getByText(/no saved agent uses it/)).toBeTruthy();
   });
@@ -107,13 +114,13 @@ describe('Settings → Agents → Crew', () => {
       profiles: { small: profile({ limits: { ...profile().limits, active: 1, total: 1, tokens: 500000 } }), solo: profile() },
     }]);
     expect(onDirtyChange).toHaveBeenLastCalledWith(false);
-    expect(screen.getByRole('status').textContent).toMatch(/at most 1 agent at once/);
+    expect(screen.getByRole('status').textContent).toMatch(/requires at least two agents/);
   });
 
   it('lets the agents decide, within the same limits', async () => {
     await open();
     fireEvent.click(screen.getByRole('radio', { name: 'The agents decide' }));
-    expect(screen.getByRole('status').textContent).toMatch(/Starts with one agent \(builder\).*never more than 2 at once, 3 agents in a round/);
+    expect(screen.getByRole('status').textContent).toMatch(/starts two agents in separate terminal panes.*at most 2 agents at once/);
     expect(screen.queryByLabelText('How many of member 1')).toBeNull();
     press('Save crew');
     await waitFor(() => expect(puts[0]?.profiles.small.staffing).toBe('self'));

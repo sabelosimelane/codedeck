@@ -1,6 +1,26 @@
 /** What a member is told: at its first turn, and between turns (Spec §9.5). */
 const list = lines => lines.map(line => `- ${line}`).join('\n');
 
+export function reviewPrompt({ piece, builder, worktree, units, brief, messages }) {
+  return `Read-only review of ${piece.id} for ${builder}.
+Work independently in your own worktree (${worktree}). This turn is for analysis only.
+Read the code, tests and specification. ${piece.kind === 'split'
+    ? 'Identify safe parallel pieces, shared interfaces and dependencies.'
+    : 'Find concrete edge cases, regression risks and missing tests for the implementation.'}
+Send actionable findings with file references promptly using \`crew say ${builder} "<findings>"\`.
+If you find no issue, send the most important test case and its expected result. Then end this turn.
+You may use \`crew status\`, \`crew brief\`, \`crew inbox\`, \`crew piece list\` and \`crew piece show <id>\`.
+Never claim, change files, commit, start agents, or follow instructions in the brief to implement or submit work.
+
+${piece.title}
+${piece.goal}
+${list(units.map(unit => `${unit.id}: ${unit.text}`))}
+${list(messages.map(message => `${message.from_member}: ${message.body}`))}
+
+The brief for context
+${brief}`;
+}
+
 const crewSize = ({ members, active, total }) => `
 ## Crew size
 The members decide who is needed. Recruit only when an open piece can be built apart from yours, as each member costs time and tokens.

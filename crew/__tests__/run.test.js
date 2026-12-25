@@ -26,7 +26,8 @@ function setup({ native = false, plan = PLAN, checks = { piece: ['true'] }, mode
   worktree = linkedWorktree(main);
   writeFiles(worktree, { 'brief.md': 'Read docs/todo.md and build its next phase.\n', 'started.txt': 'by the owner\n' });
   home = path.join(folder.root, 'u', '.codedeck-crew');
-  writeFiles(home, { 'profiles.json': JSON.stringify({ version: 1, profiles: { standard: profile() } }) });
+  const standard = native ? profile({ members: [{ ...profile().members[0], count: 2 }] }) : profile();
+  writeFiles(home, { 'profiles.json': JSON.stringify({ version: 1, profiles: { standard } }) });
   // `claude` is the stand-in; `docker` must not be reached, as the project has no services.
   writeFiles(folder.root, {
     'bin/claude': `#!/bin/sh\nexec "${process.execPath}" "${standIn}" "$@"\n`,
@@ -37,6 +38,7 @@ function setup({ native = false, plan = PLAN, checks = { piece: ['true'] }, mode
     ...process.env, HOME: path.join(folder.root, 'u'), PATH: `${path.join(folder.root, 'bin')}:${process.env.PATH}`,
     STANDIN_LOG: path.join(folder.root, 'turns.jsonl'), STANDIN_MODE: mode,
   };
+  delete env.TMUX_PANE;
 }
 const run = (args = ['--brief', 'brief.md', '--profile', 'standard'], cwd = worktree) => spawnSync(process.execPath, [bin, 'run', ...args], { cwd, env, encoding: 'utf8', timeout: 100_000 });
 const turns = () => (existsSync(env.STANDIN_LOG) ? readFileSync(env.STANDIN_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);

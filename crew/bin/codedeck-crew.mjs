@@ -17,6 +17,7 @@ import { settingsReply } from '../src/settings.js';
 import { createServices } from '../src/services/stack.js';
 import { exportLines } from '../src/services/templates.js';
 import { checkNativeModule } from '../src/start-check.js';
+import { requirePane } from '../src/terminal/pane-wire.js';
 import { runTerminal } from '../src/terminal/program.js';
 
 const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -178,6 +179,7 @@ async function runCommand(args) {
 async function terminalCommand(profileName, autoChecks) {
   // Before anything is read or made: without a terminal there is nobody to run for.
   if (!process.stdin.isTTY) throw new Error('the crew needs a terminal for its input; without one, give it a brief with `run --brief <file>`');
+  if (autoChecks) requirePane(process.env.TMUX_PANE);
   let session = null;
   let driver = null;
   // A terminal that closed takes its output with it; the crew still has to clear up.

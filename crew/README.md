@@ -1,7 +1,8 @@
 # codedeck-crew
 
 Several agents build one phase together, with no lead. CodeDeck sees a crew as one agent: it pastes
-a step's prompt into a terminal and reads the screen, the changed files, the note and the signal.
+a step's prompt into the coordinator pane and reads its screen, the changed files, the note and the signal.
+In automatic Develop, each worker runs in a separate tmux pane inside that same CodeDeck tab.
 
 **A member runs with its CLI's skip-permissions flag, so it has your own access to this machine.**
 Separate worktrees keep their files apart. They are not a permission boundary.
@@ -9,6 +10,7 @@ Separate worktrees keep their files apart. They are not a permission boundary.
 ## What you need
 
 - Node 22 or later, Git, and `npm install` at the repository root
+- tmux for interactive automatic development
 - The CLI of each provider in your profile, signed in: `claude`, `codex` or `opencode`
 - Docker with Compose 2.24.4 or later, only when `crew.json` has `services`
 
@@ -67,6 +69,13 @@ When Crew is enabled, new and resumed local runs assign **Develop** and every st
 **Developer** role to that agent. This takes precedence over team and individual assignments.
 Other roles and remote hosts keep their assignments. **Change team** previews what **Resume**
 will use, including for runs originally started with a solo developer.
+
+Automatic development starts two members together. Set the active and total limits to at least
+two and, for fixed staffing, provide at least two slots. When only one member can claim a piece,
+the other checks the plan, dependencies or test coverage independently and sends findings with
+`crew say`. Only the builder can submit that piece. Each active worker pane shows its role,
+model and live activity. Panes close when their turns finish, so a review can end before a build.
+The coordinator stays available for the final checks and report.
 
 To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, while stopped,
 in **Change team**. If Crew was already assigned, select another agent or team. For a stopped
@@ -171,15 +180,13 @@ without a crew.
 
 ## Comparing with one agent
 
-Run the same phase with a `fixed` profile of one member (`count: 1`, `active: 1`, `total: 1`) and the
-same `minutes`, then with your crew. Compare `stats` (time, tokens, cost) and the number of Verify
+Run the same phase with **Use Crew** cleared, then with your crew. Compare `stats` (time, tokens, cost) and the number of Verify
 rounds in CodeDeck's run history. A starting rule over three real phases: keep the crew if in at
 least two it takes at most 60% of the time, at most 1.5 times the tokens, and at most one Verify
 round more.
 
 ## Known limits
 
-- No crew has yet been run with real agents; tests use a scripted stand-in.
 - A project whose tests hold a port in code must change them, or accept the risk in `knownPortUses`.
 - A merge that passes its checks can still be wrong. Verify remains the judge.
 - OpenCode moves a shell command to the background after 2 minutes unless the agent asks for longer
