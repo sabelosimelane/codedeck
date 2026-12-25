@@ -1,3 +1,5 @@
+import { parseResumeCause } from '../../../shared/resume-cause.mjs';
+
 const RUN_STATUS = Object.freeze({
   pending: ['Starting', 'neutral', null],
   running: ['Running', 'active', null],
@@ -239,6 +241,29 @@ export function describeRunDuration(run, now) {
 
 // Only charge intervals with two recorded boundaries in the same attempt.
 // A restored observer needs fresh evidence before attributing work again.
+const resumeCauses = {
+  error: 'an error',
+  limit_reached: 'reaching a limit',
+  needs_input: 'waiting for input',
+  interrupted: 'an interruption',
+  stop: 'a stop',
+};
+
+const resumeStopReasons = {
+  user: 'stopped by you',
+  terminal: 'terminal closed',
+  no_progress: 'no progress',
+};
+
+export function describeAuditDetail(event) {
+  if (event.kind !== 'resume') return event.detail;
+  const cause = parseResumeCause(event.detail);
+  if (cause === null) return event.detail;
+  const reason = cause.stopReason === null ? '' : ` (${resumeStopReasons[cause.stopReason]})`;
+  const detail = cause.detail === null || cause.detail === '' ? '' : ` · ${cause.detail}`;
+  return `Resumed after ${resumeCauses[cause.kind]} in ${cause.step}${reason}${detail}`;
+}
+
 const auditBuckets = {
   start: 'Launch', resume: 'Launch', terminal_reopened: 'Launch', agent_restarted: 'Launch', step_running: 'Launch',
   prompt_submitted: 'Unclassified', observation_unavailable: 'Unclassified', observation_restored: 'Unclassified',

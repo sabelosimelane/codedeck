@@ -4,6 +4,7 @@ import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '.
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
 import { parseAgentReliability } from './agentReliability';
 import { parseAgentPlugin } from './agentPlugins';
+import { parseResumeCause } from '../../../shared/resume-cause.mjs';
 
 const BASE = '/api/pipelines';
 
@@ -539,7 +540,7 @@ export function listRunReviews(runId, { signal, stepIndex } = {}) {
   return request(`/runs/${encodeURIComponent(runId)}/reviews?${params}`, { signal });
 }
 
-/** One page of notes reported by a run's steps, newest first. */
+/** All audit events for a run's step, oldest first. */
 export async function listRunAudit(runId, stepIndex) {
   if (typeof runId !== 'string' || !runId.trim()) throw new PipelineApiError('Audit requires a run id');
   if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex > 32) throw new PipelineApiError('Audit requires a step index');
@@ -550,6 +551,13 @@ export async function listRunAudit(runId, stepIndex) {
       || !['kind','host','worktreePath','agentName','createdAt'].every(key => typeof row[key] === 'string' && row[key].trim())
       || !Number.isFinite(Date.parse(row.createdAt)) || !['model','effort','sessionId','detail'].every(key => row[key] === null || typeof row[key] === 'string')) {
       throw new PipelineApiError('Invalid audit event');
+    }
+    if (row.kind === 'resume') {
+      try {
+        parseResumeCause(row.detail);
+      } catch {
+        throw new PipelineApiError(`Invalid audit event ${row.id}: invalid resume cause`);
+      }
     }
   }
   return rows;

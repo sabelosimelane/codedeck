@@ -10,7 +10,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown } from 'lucide-react';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
-import { describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
+import { describeAuditDetail, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState } from '../../utils/pipelineRunStatus';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
@@ -138,12 +138,15 @@ function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal
         <StepRecords label="Audit timeline" emptyText="No controller evidence for this interval." resetKey={`${resetKey}:${run.updatedAt}`}
           load={() => listRunAudit(run.id, step.index)}
           summary={events => describeAuditIntervals(events).map(row => <p key={row.attempt}>{`Attempt ${row.attempt} · ${row.words}`}</p>)}
-          render={event => <li key={event.id} className="pipeline-run-list-item">
-            <strong>{`Attempt ${event.attempt} · ${event.kind === 'quota_takeover' ? 'Usage limit takeover' : event.kind.replaceAll('_',' ')}`}</strong>
-            <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleTimeString()}</time>
-            <span>{[event.host, event.worktreePath, event.sessionId, event.agentName, event.model, event.effort].filter(Boolean).join(' · ')}</span>
-            {event.detail && <span>{event.detail}</span>}
-          </li>} />
+          render={event => {
+            const detail = describeAuditDetail(event);
+            return <li key={event.id} className="pipeline-run-list-item">
+              <strong>{`Attempt ${event.attempt} · ${event.kind === 'quota_takeover' ? 'Usage limit takeover' : event.kind.replaceAll('_',' ')}`}</strong>
+              <time dateTime={event.createdAt}>{new Date(event.createdAt).toLocaleTimeString()}</time>
+              <span>{[event.host, event.worktreePath, event.sessionId, event.agentName, event.model, event.effort].filter(Boolean).join(' · ')}</span>
+              {detail && <span>{detail}</span>}
+            </li>;
+          }} />
         {step.kind === 'node' && run.notesDir !== null && (
           <StepRecords label="Notes" emptyText="This step has left no note yet." resetKey={resetKey}
             load={async () => (await onLoadNotes(run.id, 0, step.index))?.notes ?? null}

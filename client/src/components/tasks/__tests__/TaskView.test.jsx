@@ -556,6 +556,40 @@ it('shows the quota takeover reason with the exhausted terminal and the effectiv
   expect(audit.getByText(/Demo-2 · Antigravity/)).toBeTruthy();
 });
 
+it.each([
+  ['error', 'error', null, 'Handoff rejected', 'Resumed after an error in Develop'],
+  ['limit_reached', 'stopped', 'user', 'Round limit reached', 'Resumed after reaching a limit in Develop (stopped by you)'],
+  ['needs_input', 'stopped', 'user', 'Which account?', 'Resumed after waiting for input in Develop (stopped by you)'],
+  ['interrupted', 'interrupted', null, 'Backend restarted', 'Resumed after an interruption in Develop'],
+  ['stop', 'stopped', 'user', 'Stopped by the owner', 'Resumed after a stop in Develop (stopped by you)'],
+  ['stop', 'stopped', 'terminal', null, 'Resumed after a stop in Develop (terminal closed)'],
+  ['stop', 'stopped', 'no_progress', null, 'Resumed after a stop in Develop (no progress)'],
+  ['legacy resume', null, null, null, null],
+  ['legacy reviewer remap', null, null, 'Restored independent verification to the dedicated reviewer', null],
+])('shows the audit timeline detail for %s (%s, %s)', async (kind, status, stopReason, detail, label) => {
+  const recordedDetail = label === null ? detail : JSON.stringify({ kind, status, stopReason, step: 'Develop', detail });
+  const data = [{
+    id: 1, runId: 'run-1', stepIndex: 1, attempt: 1, pass: 1,
+    host: 'worker', worktreePath: '/tmp/wt', sessionId: 'Demo-2', agentName: 'Muse', model: null,
+    effort: null, kind: 'resume', detail: recordedDetail, createdAt: '2026-11-23T00:00:00Z',
+  }];
+  vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ data, page: { hasNextPage: false } })));
+  view();
+  const stepDetail = within(screen.getByRole('region', { name: 'Step Develop' }));
+  fireEvent.click(stepDetail.getByRole('button', { name: 'Audit timeline' }));
+  const audit = within(await stepDetail.findByRole('list', { name: 'Audit timeline' }));
+  const item = audit.getByRole('listitem');
+  const row = within(item);
+  expect(row.getByText('Attempt 1 · resume')).toBeTruthy();
+  if (label === null) {
+    expect(item.textContent).not.toContain('Resumed after');
+    if (detail !== null) expect(row.getByText(detail)).toBeTruthy();
+  } else {
+    expect(row.getByText(detail === null ? label : `${label} · ${detail}`)).toBeTruthy();
+    expect(row.queryByText(recordedDetail)).toBeNull();
+  }
+});
+
 it('labels the active attempt and its cumulative elapsed time on the rail', () => {
   vi.useFakeTimers();
   try {

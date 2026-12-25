@@ -70,6 +70,8 @@ import { classify as classifyAgentReadiness } from './pipelines/agent-readiness.
 import { createPipelinesRouter } from './routes/pipelines.js';
 import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
 import { createAgentReliability } from './pipelines/agent-reliability.js';
+import { createResumeCausesRouter } from './routes/resume-causes.js';
+import { createResumeCauses } from './pipelines/resume-causes.js';
 import { createAgentPluginsRouter } from './routes/agent-plugins.js';
 import { createClaudePlugins } from './pipelines/claude-plugins.js';
 import {
@@ -1226,6 +1228,7 @@ const pipelinesRouter = createPipelinesRouter({
 // Created after the pipelines router has created the audit and attempt tables it reads, and
 // mounted in front of it: the pipelines router answers 404 for any path of its own it does not know.
 app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
+app.use(createResumeCausesRouter({ service: createResumeCauses(db) }));
 // The Claude Code plugins installed on this machine, for the list of plugins switched off for run agents.
 app.use(createAgentPluginsRouter({ service: createClaudePlugins({
   installedPath: path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'),

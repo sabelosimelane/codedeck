@@ -67,6 +67,7 @@ codedeck/
 │   │   ├── collection-query.js   # Shared page/size/sort/filter parsing and the page envelope
 │   │   ├── assistant.js          # Situation, conversations/messages, token read routes, proposals, activity (RFC 9457 errors)
 │   │   ├── agent-reliability.js  # Per-agent lost prompts per pass, paginated (RFC 9457 errors); mounted before the pipelines router
+│   │   ├── resume-causes.js      # Resumes per cause, paginated (RFC 9457 errors); mounted before the pipelines router
 │   │   └── agent-sessions.js     # Paginated local agent conversations + resume API
 │   ├── assistant/
 │   │   ├── situation.js          # Composes the read-only situation: repositories, tasks/landing, runs, docs, flags, markdown
@@ -210,6 +211,7 @@ crew/
 ## Testing Conventions
 - Framework: Vitest + supertest (installed as devDependencies at workspace root)
 - Server test config: `server/vitest.config.js` with `maxWorkers: 1`
+- Its setup file `server/__tests__/helpers/bind-test-servers.js` binds every server a test starts without a host (supertest's `request(app)`) to 127.0.0.1. On the wildcard address its port can belong to another local process, whose answer the test then reads
 - Run server tests: `cd server && npx vitest --maxWorkers=1`
 - Existing tests: `server/__tests__/ws-handler.test.js` — 23 unit tests covering listener registration, WebSocket reference tracking, PTY output routing, exit handling, input forwarding, and spawn failure
 - Client tests: Vitest + React Testing Library for component tests (not yet set up)
@@ -255,6 +257,10 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   agents settled themselves (`pipeline_run_decisions`).
 - `server/pipelines/lean-launch.js`: what a run types to start a Claude Code agent: the saved command with the advisor, the owner's account connectors and skill descriptions switched off by environment, and the plugins the owner listed under Settings → Workflows → Defaults (`agentPluginsOff` in `pipeline_settings`, empty at first) disabled for that session with `--settings` (a saved command with its own `--settings` is refused while the list has entries). The saved command is unchanged. `client/src/components/pipelines/AgentPluginsOff.jsx` shows the plugins installed in Claude Code on this machine, each with a switch that edits the list; `server/pipelines/claude-plugins.js` reads them from Claude Code's `plugins/installed_plugins.json` and the `enabledPlugins` of its `settings.json` (nothing else of either file leaves it, and a failure never quotes them) for `GET /api/pipelines/agent-plugins` (`server/routes/agent-plugins.js`, paginated, mounted before the pipelines router); `agentPluginsOffErrors` in `shared/pipeline-definitions.mjs` is the one rule for a plugin id, checked at the API, on hydration and again before the command is typed. `step-guidance.js` asks a step built over several passes (`until_complete`, with a progress file) to keep one file map in the progress file's session notes, since every pass starts in a cleared session.
 - `server/pipelines/agent-reliability.js` with `shared/agent-reliability.mjs`: per saved agent, the passes whose prompt was lost or left unsent, at its current revision; `useAgentReliability.js` and `AgentReliability.jsx` show it in Agents, Teams and Change team.
+- `shared/resume-cause.mjs`: the JSON in the `detail` of a `resume` audit row, which says what the owner resumed the run from.
+  `resumeCause` in `run-engine.js` writes it: a run the owner stopped while it waited at a limit, a question or an interruption
+  is resumed from that wait, not from the stop. `server/pipelines/resume-causes.js` counts the rows by cause for
+  `GET /api/pipelines/resume-causes`, and the task view's audit timeline shows each in words. Rows from before have no cause.
 - `server/pipelines/run-progress.js`: asynchronously reads and caches a run's Markdown phase and task progress inside its worktree.
 - `server/pipelines/worktree-suggestions.js`: finds the newest worktree Markdown file that fits a saved path workflow's Progress file; `GET /api/pipelines/worktree-suggestions` returns the matching workflow, input and phase progress. The Run workflow dialog uses it when opened from a terminal's working directory.
 - `server/pipelines/run-notes.js`: prepares an ignored per-run notes folder and safely reads each step's note inside the worktree.

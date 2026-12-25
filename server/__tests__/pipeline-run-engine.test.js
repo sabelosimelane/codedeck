@@ -25,6 +25,7 @@ import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
+import { parseResumeCause } from '../../shared/resume-cause.mjs';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
 
@@ -2424,6 +2425,179 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     expect(finished.stopReason).toBe('terminal');
   });
 
+  describe('what a Resume records', () => {
+    const QUESTIONS = '1. Which schema should the migration target?\nRecommended: the existing one.';
+    // Each start of the step's workflow takes the next outcome; `controls.publish` moves the last one on.
+    function scripted(outcomes, overrides = {}) {
+      const controls = {};
+      const ctx = setupEngine({
+        readScreen: vi.fn(async () => ['[[CDW:fd4ed49c-1:QUESTIONS]]', ...QUESTIONS.split('\n'), '[[CDW:fd4ed49c-1:NEEDS_INPUT]]']),
+        createWorkflow: vi.fn(({ notify }) => {
+          let status = 'stopped';
+          const snap = () => ({ status, active: ['running', 'needs_input'].includes(status), error: status === 'error' ? 'The prompt is too long.' : null, requestId: 'r', iteration: 1, limitReached: false });
+          controls.publish = (next, extra) => { status = next; notify({ ...snap(), ...extra }); };
+          return {
+            start() {
+              const outcome = outcomes.shift();
+              queueMicrotask(() => {
+                if (outcome === 'limit') controls.publish('stopped', { iteration: 2, limitReached: true });
+                else controls.publish(outcome);
+              });
+            },
+            stop() { status = 'stopped'; },
+            snapshot: snap,
+            signalIdentifier: () => 'fd4ed49c-1',
+          };
+        }),
+        ...overrides,
+      });
+      return { ...ctx, controls };
+    }
+    function start(ctx, repeat = { mode: 'once' }) {
+      const def = definition();
+      def.steps[0].repeat = repeat;
+      const { id } = ctx.runStore.create(validRun({ definition: def, worktreeState: 'external', baseCommit: BASE_COMMIT }));
+      ctx.engine.start(id);
+      return id;
+    }
+    const settle = async () => { for (let i = 0; i < 4; i += 1) await vi.advanceTimersByTimeAsync(1100); };
+    const events = (ctx, id) => ctx.runStore.auditPage(id, { page: 0, size: 100, direction: 'asc', stepIndex: null }).data;
+    const causes = (ctx, id) => events(ctx, id).filter(event => event.kind === 'resume').map(event => parseResumeCause(event.detail));
+
+    it('an error, with its message', async () => {
+      const ctx = scripted(['error', 'complete']);
+      const id = start(ctx);
+      await settle();
+      expect(ctx.runStore.get(id).status).toBe('error');
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id)).toEqual([{ kind: 'error', status: 'error', stopReason: null, step: 'Develop', detail: 'The prompt is too long.' }]);
+      // The row belongs to the attempt the Resume began, as before.
+      expect(events(ctx, id).findLast(event => event.kind === 'resume').attempt).toBe(2);
+    });
+
+    it('a limit the owner stopped at, with what the limit row says', async () => {
+      const ctx = scripted(['limit', 'complete']);
+      const id = start(ctx, { mode: 'until_complete', max: 2 });
+      await settle();
+      expect(ctx.runStore.get(id).status).toBe('limit_paused');
+      await ctx.engine.stop(id);
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id)).toEqual([{
+        kind: 'limit_reached', status: 'stopped', stopReason: 'user', step: 'Develop',
+        detail: ctx.runStore.lastAuditDetail(id, 0, 'limit_reached'),
+      }]);
+    });
+
+    it('a question the owner stopped at instead of answering, with the question', async () => {
+      const ctx = scripted(['needs_input', 'complete']);
+      const id = start(ctx);
+      await settle();
+      expect(ctx.runStore.get(id).status).toBe('needs_input');
+      await ctx.engine.stop(id);
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id)).toEqual([{ kind: 'needs_input', status: 'stopped', stopReason: 'user', step: 'Develop', detail: QUESTIONS }]);
+    });
+
+    it('an interruption, also when the owner stopped the run before resuming it', async () => {
+      const interruption = { kind: 'interrupted', step: 'Develop', detail: 'Controller could not reattach' };
+      for (const stopFirst of [false, true]) {
+        const ctx = scripted(['complete']);
+        const { id } = ctx.runStore.create(validRun({
+          status: 'running', worktreeState: 'external', baseCommit: BASE_COMMIT,
+          steps: [step({ status: 'running', sessionId: 'Demo-9', attempt: 1, iteration: 1 })],
+        }));
+        ctx.runStore.markInterrupted(id);
+        if (stopFirst) await ctx.engine.stop(id);
+        await ctx.engine.resume(id);
+        expect(causes(ctx, id)).toEqual([stopFirst
+          ? { ...interruption, status: 'stopped', stopReason: 'user' }
+          : { ...interruption, status: 'interrupted', stopReason: null }]);
+      }
+    });
+
+    it('the owner’s own stop of a working run', async () => {
+      const ctx = scripted(['running', 'complete']);
+      const id = start(ctx);
+      await settle();
+      await ctx.engine.stop(id);
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id)).toEqual([{ kind: 'stop', status: 'stopped', stopReason: 'user', step: 'Develop', detail: 'user' }]);
+    });
+
+    it('a closed terminal as a stop, also while the agent was asking', async () => {
+      const ctx = scripted(['needs_input', 'complete']);
+      const id = start(ctx);
+      await settle();
+      ctx.controls.publish('stopped');
+      await settle();
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id)).toEqual([{ kind: 'stop', status: 'stopped', stopReason: 'terminal', step: 'Develop', detail: 'terminal' }]);
+    });
+
+    it('a stop, not the question or the limit that was settled before it', async () => {
+      const asked = scripted(['needs_input', 'complete']);
+      const question = start(asked);
+      await settle();
+      asked.controls.publish('running');
+      await settle();
+      expect(asked.runStore.get(question).status).toBe('running');
+      await asked.engine.stop(question);
+      await asked.engine.resume(question);
+      expect(causes(asked, question)).toMatchObject([{ kind: 'stop', stopReason: 'user' }]);
+
+      const limited = scripted(['limit', 'running', 'complete']);
+      const limit = start(limited, { mode: 'until_complete', max: 2 });
+      await settle();
+      await limited.engine.continue(limit);
+      await settle();
+      expect(limited.runStore.get(limit).status).toBe('running');
+      await limited.engine.stop(limit);
+      await limited.engine.resume(limit);
+      expect(causes(limited, limit)).toMatchObject([{ kind: 'stop', stopReason: 'user' }]);
+    });
+
+    it('each time anew: the second Resume names what followed the first', async () => {
+      const ctx = scripted(['error', 'running', 'complete']);
+      const id = start(ctx);
+      await settle();
+      await ctx.engine.resume(id);
+      await settle();
+      await ctx.engine.stop(id);
+      await ctx.engine.resume(id);
+      expect(causes(ctx, id).map(cause => cause.kind)).toEqual(['error', 'stop']);
+    });
+
+    it('the cause within an audit row when the error fills one by itself', async () => {
+      const ctx = scripted(['running', 'complete']);
+      const id = start(ctx);
+      await settle();
+      ctx.controls.publish('error', { error: '"quoted"\n'.repeat(300) });
+      await settle();
+      await ctx.engine.resume(id);
+      const [cause] = causes(ctx, id);
+      expect(cause).toMatchObject({ kind: 'error', step: 'Develop' });
+      expect(cause.detail).toMatch(/^"quoted"\n[\s\S]*…$/);
+    });
+
+    it('the cause, not the correction of an old review mapping', async () => {
+      const ctx = scripted(['error', 'complete']);
+      const base = definition().steps[0];
+      const def = definition({ closureCapability: 'delivery-v1', steps: [
+        { ...base, name: 'Verify', reviewCapability: 'independent' },
+        { ...base, name: 'Review', role: 'Reviewer' },
+        { ...base, name: 'Test', testCapability: 'test-v1', repeat: { mode: 'loop_back', toStepIndex: 0, max: 3 } },
+      ] });
+      const { id } = ctx.runStore.create(validRun({
+        definition: def, worktreeState: 'external', baseCommit: BASE_COMMIT, status: 'error', error: 'Broken.',
+        finishedAt: new Date().toISOString(), steps: [step({ status: 'failed', sessionId: 'Demo-9', attempt: 1 }), step(), step()],
+      }));
+      ctx.runStore.recordAudit(id, 'error', 'Broken.');
+      const resumed = await ctx.engine.resume(id);
+      expect(resumed.definition.steps[1].reviewCapability).toBe('independent');
+      expect(causes(ctx, id)).toEqual([{ kind: 'error', status: 'error', stopReason: null, step: 'Verify', detail: 'Broken.' }]);
+    });
+  });
+
   describe('when the tmux server dies under a run', () => {
     // Each start of the step's workflow takes the next outcome: 'lost' ends its terminal with the
     // whole server, 'closed' ends that terminal alone, 'complete' finishes the step.
@@ -2472,6 +2646,8 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
       // The record says that CodeDeck did this, not the owner.
       expect(kinds(ctx, id)).toEqual(['stop', 'terminal_reopened']);
       expect(ctx.runStore.lastAuditDetail(id, 0, 'stop')).toMatch(/tmux server/);
+      // Only the owner's Resume records a cause.
+      expect(ctx.runStore.lastAuditDetail(id, 0, 'terminal_reopened')).toBeNull();
     });
 
     it('leaves a run stopped when only its own terminal was closed', async () => {

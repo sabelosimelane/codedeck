@@ -1,6 +1,7 @@
 import { stalledVerification } from './verification-progress.js';
 import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
+import { formatResumeCause } from '../../shared/resume-cause.mjs';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
 import { repairCases, repairCasesDispatch, repairCasesInstruction } from './repair-cases.js';
 import { TEST_TIMING_GUIDANCE, parseTestTimings } from './test-timing.js';
@@ -107,6 +108,10 @@ function launchProgramNotFound(state, launchCommand) {
   const after = screen.slice(since);
   return notFound.some(message => after.includes(message)) ? program : null;
 }
+// What a run can be waiting on when the owner stops it, and the events after which it no longer is.
+const RESUMABLE_WAITS = ['limit_reached', 'needs_input', 'interrupted'];
+const WAIT_ENDS = ['start', 'step_running', 'input_received', 'continue', 'limit_cleared', 'error', 'resume', 'terminal_reopened',
+  'agent_restarted', 'agent_switched', 'quota_takeover'];
 const ACTIVE_RUN_STATUSES = new Set(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval']);
 
 /**
@@ -787,6 +792,9 @@ export function createRunEngine({
     const fresh = launching?.status === 'launching' && launching.attempt > current.steps[next.currentStepIndex].attempt;
     const definition = fresh ? deliveryDefinition(next) : next.definition;
     const remapped = definition !== next.definition;
+    if (event.type === 'resume' && remapped) {
+      console.info(`[pipeline-run] ${runId}: restored independent verification to the dedicated reviewer on Resume`);
+    }
     return updateRun(runId, {
       ...(definition !== current.definition && { definition }),
       status: next.status,
@@ -797,7 +805,22 @@ export function createRunEngine({
       steps: next.steps,
       inputRequest: next.inputRequest,
       ...((event.type === 'agent_switched' || !['running', 'needs_input'].includes(next.status)) ? { workflowState: null } : {}),
-    }, {kind:event.type, detail:remapped ? 'Restored independent verification to the dedicated reviewer' : event.repairKey ?? event.error ?? (event.ownerChecks ? ('Waiting for the owner on: ' + event.ownerChecks.join(', ')).slice(0,2000) : null) ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
+    }, {kind:event.type, detail:event.cause ?? (remapped ? 'Restored independent verification to the dedicated reviewer' : null) ?? event.repairKey ?? event.error ?? event.inputRequest?.questions?.slice(0,2000) ?? (event.ownerChecks ? ('Waiting for the owner on: ' + event.ownerChecks.join(', ')).slice(0,2000) : null) ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
+  }
+
+  /**
+   * What the owner's Resume starts the run again from, for the audit. A stop by the owner is only how
+   * a run leaves a limit, an unanswered question or an interruption, so that wait is the cause.
+   */
+  function resumeCause(run) {
+    const waiting = run.status === 'stopped' && run.stopReason === 'user'
+      ? runStore.lastAuditKindOf(run.id, [...RESUMABLE_WAITS, ...WAIT_ENDS]) : null;
+    const kind = RESUMABLE_WAITS.includes(waiting) ? waiting : run.status === 'stopped' ? 'stop' : run.status;
+    return formatResumeCause({
+      kind, status: run.status, stopReason: run.stopReason,
+      step: run.definition.steps[run.currentStepIndex].name,
+      detail: runStore.lastAuditDetail(run.id, run.currentStepIndex, kind),
+    });
   }
 
   function failRun(runId, message) {
@@ -2539,8 +2562,10 @@ export function createRunEngine({
       handle.lastTasksDone = null;
       handle.untrackedLoopStarted = false;
       handle.roundsWithoutProgress = 0;
+      const resuming = runStore.get(runId);
       persistTransition(runId, {
-        type: eventType, newTerminal: newTerminal || runStore.get(runId).steps[latest.currentStepIndex].sessionId === null, at: now(),
+        type: eventType, newTerminal: newTerminal || resuming.steps[latest.currentStepIndex].sessionId === null, at: now(),
+        ...(eventType === 'resume' ? { cause: resumeCause(resuming) } : {}),
       });
       const updated = runStore.get(runId);
       // Acknowledge Resume immediately; keep execution on the same chain.

@@ -28,6 +28,7 @@ import {
   approveRun,
   sendBackRun,
   listRunDecisions,
+  listRunAudit,
   listRunNotes,
 } from '../pipelinesApi';
 import * as pipelinesApi from '../pipelinesApi';
@@ -50,6 +51,17 @@ function jsonResponse(body, { ok = true, status = 200 } = {}) {
 }
 
 describe('pipelinesApi', () => {
+  it.each(['not JSON', '{"kind":"error"}'])('rejects an invalid resume cause in an audit event (%s)', async detail => {
+    global.fetch = vi.fn(async () => jsonResponse({
+      data: [{
+        id: 17, runId: 'run-1', stepIndex: 1, attempt: 1, pass: 1, host: 'worker',
+        worktreePath: '/tmp/wt', sessionId: 'Demo-2', agentName: 'Muse', model: null,
+        effort: null, kind: 'resume', detail, createdAt: '2026-11-23T00:00:00Z',
+      }],
+      page: { hasNextPage: false },
+    }));
+    await expect(listRunAudit('run-1', 1)).rejects.toThrow('Invalid audit event 17: invalid resume cause');
+  });
   it('posts approval and send-back and filters notes to the gated step', async () => {
     global.fetch = vi.fn(async () => jsonResponse({ id: 'r1' }));
     await approveRun('r1');

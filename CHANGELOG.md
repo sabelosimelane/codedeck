@@ -1,5 +1,22 @@
 # Changelog
 
+## [2026-12-24] - Every Resume records what the run was resumed from
+
+### Executive Summary
+* A Resume was recorded without a reason, so nobody could tell why runs were resumed more often. Each one now says what the run was resumed from: an error, a limit, a question, an interruption or a stop, with the step and what was reported. The audit timeline in the task view shows it in words.
+* When you stop a run that waits at a limit, a question or an interruption and then resume it, that wait is recorded as the cause and not your stop.
+* Resumes can be counted by cause over up to 90 days. Resumes from before this change count as unrecorded.
+
+### Technical Details
+* **✨ New Feature:**
+  * `shared/resume-cause.mjs` — the record in the `detail` of a `resume` audit row, kept within its 2,000 characters.
+  * `server/pipelines/run-engine.js` — writes it on the owner's Resume. A `needs_input` audit row now holds the agent's questions.
+  * `server/pipelines/resume-causes.js`, `server/routes/resume-causes.js` — `GET /api/pipelines/resume-causes` (paginated, `days` 1–90, `kind`, RFC 9457 errors reporting every field and the requested path). Only GET reads it: HEAD is 405 like the others. Eval runs are left out, and so are rows dated after the request.
+  * `client/src/components/tasks/TaskView.jsx` — the cause on the audit timeline.
+* **🧪 Tests:**
+  * `resume-cause.test.js`, `resume-causes.test.js`, `resume-causes-api.test.js` — the record, the counting and the API.
+  * `pipeline-run-engine.test.js` — a Resume after each of the five causes. `TaskView.test.jsx` — the timeline.
+
 ## [2026-12-25] - Reopened terminals of a project with a space in its name are listed
 
 ### Executive Summary

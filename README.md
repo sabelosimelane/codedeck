@@ -559,6 +559,8 @@ automation; the agent may still be working. **Resume** starts the current step a
 in its own terminal: it waits for the agent there to reach its prompt, clears it with the
 agent's reset command and sends the prompt again. If the agent has exited there, it is
 started again in the same tab. A new tab is opened only when that terminal was closed.
+In the task view, select the step and open **Audit timeline** to see what each recorded
+**Resume** followed, including the stop reason and event detail when available.
 When the whole tmux server dies, taking every terminal with it, a run does this by itself
 in a new tab, once. If the server dies again before the agent finishes a pass, the run stays
 stopped: something it starts may be the cause.
