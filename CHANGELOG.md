@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-25] - The terminal driver can send long prompts in small panes
+
+### Executive Summary
+* The driver kept calling you with "Input could not be confirmed" although its prompt stood correctly in the terminal. Claude Code's input box shows only about half of the pane's height, so a longer prompt scrolls inside it: in a pane of 80 by 24 from about 500 characters. The driver now reads each part back while it is still in sight, and still presses Enter only when all of it was seen. In a small pane a long prompt takes a few seconds to type.
+* Typing could also break off in the middle of a path, and a notice of Claude Code that came or went above the input was taken for a change in the conversation. Neither happens any more.
+* A Claude Code terminal that is working is no longer shown as idle while a long draft stands in its input.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** a scrolled box has no `❯` row, and its first rule reads `─── ↑ 2 more ───`, so `input-readers.js` called the input unreadable.
+  * **Solution:** `readInput` gives such a draft the kind `scrolled`. `engine.js` types into Claude Code with `nextPiece` and `cellsKeptInSight`, so that the start of each piece stays in sight, and reads every piece back. `showsLine` accepts rows out of sight only when they were read back.
+  * `nextPiece` never starts a piece with `/` or `!`, which `typeDriverLiteral` refuses.
+  * `onlyMoved` in `turn.js` leaves out the row right above Claude Code's input.
+  * `agent-profiles/claude.js` finds a scrolled input by the count in its rule, as `startsInput`.
+* **🧪 Tests:** a captured screen of Claude Code 2.1.355, pieces at six pane sizes, and whole turns with a late piece, a missing one and a character that got in. The real engine typed 36 prompts of 300 to 2,000 characters into the real Claude Code at five pane sizes.
+
 ## [2026-12-25] - A run is no longer judged on commits from the base branch
 
 ### Executive Summary

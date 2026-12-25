@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
+import { cellsKeptInSight, showsLine } from '../terminal-driver/input-readers.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
-import { askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, resolveDecision, sessionEnded, stateUnverified, typedPieces } from '../terminal-driver/turn.js';
+import { answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
 import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
@@ -313,11 +314,22 @@ describe('3.4 the typed line before Enter', () => {
     });
 
     it('may blank the row that moved to the top of a full screen, and no other', () => {
-      const rows = ['', '❯ Check the parser', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s'];
-      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s'])).toBe('shown');
-      expect(verdict(rows, ['', '', '', '  - Point 2', '', '✻ Brewed for 4s'])).toBe('unproved');
-      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', ''])).toBe('unproved');
-      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '✻ Brewed for 4s', '⏺ Another job ended'])).toBe('unproved');
+      const rows = ['', '❯ Check the parser', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s', ''];
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', '✻ Brewed for 4s', ''])).toBe('shown');
+      expect(verdict(rows, ['', '', '', '  - Point 2', '', '✻ Brewed for 4s', ''])).toBe('unproved');
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '', '', ''])).toBe('unproved');
+      expect(verdict(rows, ['', '', '⏺ - Point 1', '  - Point 2', '✻ Brewed for 4s', '⏺ Another job ended', ''])).toBe('unproved');
+    });
+
+    // Claude keeps the row right above its input for its own short notices, and leaves it blank otherwise.
+    it('may show, change or drop a notice right above its input, and nothing above that', () => {
+      const talk = ['', '❯ Check the parser', '', '⏺ Shall I go on?'];
+      const [one, other] = ['                 new task? /clear to save 90k tokens', '  Update installed'];
+      for (const [was, now] of [[one, ''], ['', one], [one, other]]) {
+        expect(verdict([...talk, was], [...talk.slice(1), now])).toBe('shown');
+        expect(verdict([...talk, was], [...talk.slice(1, -1), '⏺ Another job ended', now])).toBe('unproved');
+        expect(verdict([...talk, was, ''], [...talk.slice(1), now, ''])).toBe('unproved');
+      }
     });
 
     // Measured with a plan open beside the conversation: it stays at the top, shows fewer rows and changes its last two.
@@ -329,6 +341,10 @@ describe('3.4 the typed line before Enter', () => {
       const was = beside(talk, plan);
       it('lets the conversation move up and the panel show less of the same', () => {
         expect(verdict(was, beside(talk.slice(1), shorter))).toBe('shown');
+      });
+      it('lets a notice come and go beside the panel too', () => {
+        expect(verdict(was, beside([...talk.slice(1, -1), '  Update installed'], shorter))).toBe('shown');
+        expect(verdict(was, beside([...talk.slice(1, -2), '  Update installed', ''], shorter))).toBe('unproved');
       });
       it('takes a panel that is scrolled and has no button left', () => {
         const [scrolled, then] = [['1. Record the starting point', '2. Run the parser', '3. Compare', '4. Restore', '', '↑ 3 more · ↓ 2 more', '', '→ to comment · esc to close'], ['1. Record the starting point', '2. Run the parser', '3. Compare', '', '↑ 3 more · ↓ 3 more', '', 'clear the prompt to comment']];
@@ -357,6 +373,22 @@ describe('3.4 the typed line before Enter', () => {
         }
       });
     });
+  });
+
+  it('proves a line that scrolled in its box only when all of it was read back while it was typed', () => {
+    const long = `${LINE} ${LINE} ${LINE}`;
+    const claude = screen => observationOf(agentScreen('claude', { width: 48, inputRows: 3, ...screen }), { command: 'claude' });
+    const doubt = (line, over) => doubtAboutTyped({ before: claude(), after: claude({ draft: long }), line, context: context({ driver: driver({ agentCli: 'claude' }) }), ...over });
+    expect(claude({ draft: long }).input.kind).toBe('scrolled');
+    expect(doubt(long, { shown: long.length })).toBeNull();
+    expect(doubt(long)).toBe('input');
+    expect(doubt(`${long} now`, { shown: 2_000 })).toBe('input');
+    expect(doubt(long, { shown: long.length, after: claude({ draft: long, transcript: ['• Something else happened.'] }) })).toBe('above');
+  });
+
+  it('takes work for no answer while the end of a long line still stands in the input', () => {
+    const working = draft => answeredBy(observationOf(agentScreen('claude', { width: 48, inputRows: 3, working: true, draft }), { command: 'claude' }), { ownerActed: false, provenByWork: true, context: context({ driver: driver({ agentCli: 'claude' }) }) });
+    expect([working(null), working(LINE), working(`${LINE} ${LINE} ${LINE}`)]).toEqual(['work', null, null]);
   });
 
   it('says what it could not prove', () => {
@@ -400,18 +432,45 @@ describe('3.4 the typed line before Enter', () => {
 });
 
 // Claude Code folds more than 800 characters that arrive at once into "[Pasted text #1]".
+const piecesOf = (line, cells) => {
+  const pieces = [];
+  for (let from = 0; from < line.length; from += pieces.at(-1).length) pieces.push(nextPiece(line, from, cells));
+  return pieces;
+};
 describe('3.4 typing a long line in pieces', () => {
   const SHORT = 'Which log line shows it?';
   const WORDS = 'show each test failing before the fix and passing after ';
-  it.each([['a short line', SHORT], ['a long line', WORDS.repeat(35).trim()], ['one long word', 'x'.repeat(2000)], ['a wide gap', `a${' '.repeat(900)}b`], ['characters of two units', '😀'.repeat(900)]])('keeps %s whole', (_name, line) => {
-    const pieces = typedPieces(line);
+  it.each([['a short line', SHORT], ['a long line', WORDS.repeat(35).trim()], ['one long word', 'x'.repeat(2000)], ['a wide gap', `a${' '.repeat(900)}b`], ['characters of two units', '😀'.repeat(900)], ['paths and marks', 'Read server/terminal-driver/turn.js! Then /srv/demo !important '.repeat(30).trim()]])('keeps %s whole', (_name, line) => {
+    for (const cells of [7, 60, 400]) expect(piecesOf(line, cells).every(piece => textError('prompt', piece) === null)).toBe(true);
+    const pieces = piecesOf(line, 400);
     expect(pieces.join('')).toBe(line);
     for (const piece of pieces) {
-      expect(piece).toBe(piece.trim());
+      // The terminal runtime refuses anything else, such as a piece that begins like a command.
+      expect(textError('prompt', piece)).toBeNull();
       expect(piece.isWellFormed()).toBe(true);
       if (!line.includes('  ')) expect(piece.length).toBeLessThanOrEqual(400);
     }
     if (line === SHORT) expect(pieces).toHaveLength(1);
+  });
+
+  it('counts the cells of a piece, not its characters', () => {
+    expect(nextPiece('ログを見て'.repeat(10), 0, 20)).toBe('ログを見て'.repeat(2));
+    expect(nextPiece('Which log line', 0, 7)).toBe('Which l');
+  });
+
+  // An input box shows some rows of a long draft and only counts the ones above them.
+  it.each([[40, 3], [48, 8], [60, 3], [80, 7], [120, 15], [189, 9]])('keeps the start of every piece in sight, %i wide with %i rows', (width, inputRows) => {
+    for (const line of [WORDS.repeat(36).trim(), 'server/terminal-driver/turn.js '.repeat(60).trim()]) {
+      const read = draft => observationOf(agentScreen('claude', { width, inputRows, height: 40, draft }), { command: 'claude' });
+      let [typed, seen] = [0, read(null)];
+      while (typed < line.length) {
+        const shown = typed;
+        typed += nextPiece(line, typed, cellsKeptInSight(seen)).length;
+        seen = read(line.slice(0, typed));
+        expect(showsLine(seen.input, line.slice(0, typed), shown)).toBe(true);
+      }
+      expect(seen.input.kind).toBe('scrolled');
+    }
   });
 });
 

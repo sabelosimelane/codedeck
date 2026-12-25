@@ -1,0 +1,27 @@
+    passes now and failed before.
+  - Point 65: the parser test in demo/line-65.js
+    passes now and failed before.
+  - Point 66: the parser test in demo/line-66.js
+    passes now and failed before.
+  - Point 67: the parser test in demo/line-67.js
+    passes now and failed before.
+  - Point 68: the parser test in demo/line-68.js
+    passes now and failed before.
+  - Point 69: the parser test in demo/line-69.js
+    passes now and failed before.
+  - Point 70: the parser test in demo/line-70.js
+    passes now and failed before.
+
+  Shall I go on?
+                            ◐ medium · /effort
+─── ↑ 42 more ──────────────────────────────────
+  failing before the fix and passing after
+  with the file and line that proves it and
+  say what is missing show me each test
+  failing before the fix and passing after
+  with the file and line that proves it and
+  say what is missing show me each test
+  failing before the fix and passing after
+  with.
+────────────────────────────────────────────────
+  ⏸ manual mode on

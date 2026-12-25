@@ -6,7 +6,7 @@ import {
   TERMINAL_EXECUTION_UNKNOWN,
   classifyTerminalExecution,
 } from '../terminal-execution-classifier.js';
-import { wrapWords } from './helpers/driver-screens.js';
+import { agentScreen, wrapWords } from './helpers/driver-screens.js';
 
 describe('terminal execution classifier', () => {
   it('reports dead panes before inspecting snapshot content', () => {
@@ -504,6 +504,29 @@ describe('terminal execution classifier', () => {
 
   // Claude Code 2.1.355, which tmux reports as `claude`. The prompt is back, yet work the agent
   // started is still running: the count after the mode, and the line that ends the turn, say so.
+  // Its input box then has no row with the prompt's marker, only a count in the rule above it.
+  describe('Claude Code with a draft that scrolled in its input', () => {
+    const read = (screen, footer = '') => {
+      const { rows } = agentScreen('claude', { width: 48, inputRows: 3, draft: 'show the failing test and the line that proves it '.repeat(6).trim(), ...screen });
+      if (screen.draft !== null) expect(rows.filter(row => row.startsWith('❯'))).toEqual(screen.transcript.filter(row => row.startsWith('❯')));
+      const { executionStatus, executionReason, backgroundShells, backgroundAgents } = classifyTerminalExecution({
+        paneCurrentCommand: 'claude', paneDead: '0', snapshotText: rows.map(row => (/⏵⏵/.test(row) ? row + footer : row)).join('\n'), subagentPanes: [], quietSeconds: 0,
+      });
+      return { executionStatus, executionReason, backgroundShells, backgroundAgents };
+    };
+
+    it.each([['alone', []], ['below an older prompt', ['❯ Check the parser', '', '⏺ Reading it.']]])('is read like any other, %s', (_name, transcript) => {
+      expect(read({ transcript })).toMatchObject({ executionStatus: 'idle', executionReason: 'agent_prompt_idle' });
+      expect(read({ transcript, working: true })).toMatchObject({ executionStatus: 'running', executionReason: 'agent_working' });
+      expect(read({ transcript }, ' · 2 shells')).toMatchObject({ executionReason: 'agent_background_shells', backgroundShells: 2 });
+      expect(read({ transcript: [...transcript, '✻ Waiting for 1 background agent to finish'] })).toMatchObject({ backgroundAgents: 1 });
+    });
+
+    it('does not take a count in the transcript for its input', () => {
+      expect(read({ transcript: ['✽ Hatching… (17s · ↓ 88 tokens)', '─── ↑ 2 more ───────', '  old text', '⏺ Done.', '', '✻ Baked for 24s · done 22:05'], draft: null })).toMatchObject({ executionReason: 'agent_prompt_idle' });
+    });
+  });
+
   describe('Claude Code at its prompt with work still in the background', () => {
     const rule = '────────────────────────────────────────────────────────────────────────';
     const claudeScreen = ({ transcript, footer }) => [

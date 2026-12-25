@@ -5,6 +5,9 @@ export const id = 'claude';
 export const skillPrefix = '/';
 
 const INPUT_PROMPT = /^❯(?:\s|$)/u;
+// A draft longer than its box scrolls the prompt row away. The rule above it then counts the hidden rows.
+const SCROLLED_INPUT = /^─+ ↑ \d+ more ─+$/u;
+const startsInput = line => INPUT_PROMPT.test(line) || SCROLLED_INPUT.test(line);
 const MODE_FOOTER = /^⏵⏵ /u;
 const DIALOG_HINT = /\bEsc to cancel\b/;
 // `✽ Hatching… (17s · ↓ 88 tokens)`: a spinner glyph, a verb phrase, an ellipsis.
@@ -44,7 +47,7 @@ export function matches({ foregroundCommand, lines }) {
 }
 
 export function promptVisible(lines) {
-  return Boolean(promptRegion(lines, line => INPUT_PROMPT.test(line)).prompt);
+  return Boolean(promptRegion(lines, startsInput).prompt);
 }
 
 export function read(lines) {
@@ -66,7 +69,7 @@ export function read(lines) {
   return { turn: working ? 'working' : 'idle', backgroundShells };
 }
 
-const abovePrompt = lines => promptRegion(lines, line => INPUT_PROMPT.test(line), lines.length);
+const abovePrompt = lines => promptRegion(lines, startsInput, lines.length);
 
 /**
  * The rows above the prompt, as they are drawn, that came after the last turn that ended: a working
@@ -103,7 +106,7 @@ function endsAtPrompt(rows, pattern) {
 /** The rows of the mode footer. A blank row ends it; the agent list may follow. */
 function modeFooter(lines) {
   const text = screenLines(lines);
-  const prompt = text.findLastIndex(line => INPUT_PROMPT.test(line));
+  const prompt = text.findLastIndex(startsInput);
   const start = prompt < 0 ? -1 : text.findIndex((line, index) => index > prompt && MODE_FOOTER.test(line));
   if (start < 0) return [];
   const end = text.indexOf('', start);

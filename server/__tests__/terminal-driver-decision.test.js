@@ -30,7 +30,7 @@ describe('1.1 shared field contracts', () => {
   it('pins the fixed limits, timings and defaults', () => {
     expect(DRIVER_LIMITS).toEqual({
       promptCapMin: 1, promptCapMax: 50, discards: 3, unansweredReadings: 6,
-      objective: 2000, prompt: 2000, typedPiece: 400, reason: 1000, message: 4000, agentName: 64, sessionId: 256,
+      objective: 2000, prompt: 2000, typedPiece: 400, echoReadings: 10, reason: 1000, message: 4000, agentName: 64, sessionId: 256,
       packetLines: 400, packetUnits: 48000, serializedUnits: 524288, outputBytes: 1048576, transcriptBytes: 1048576,
     });
     expect(DRIVER_TIMING).toEqual({ observationMs: 5000, blockedMs: 2000, runtimeMs: 2000, echoMs: 100, pieceMs: 50, acceptPollMs: 1000, acceptMs: 30000, decisionMs: 180000 });

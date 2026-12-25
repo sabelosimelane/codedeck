@@ -1,6 +1,7 @@
 // The real engine, model, stores and pane checks over a clock and terminals that exist only here.
 import Database from 'better-sqlite3';
 import { vi } from 'vitest';
+import { requireValid, textError } from '../../../shared/terminal-driver.mjs';
 import { createAgentStore } from '../../pipelines/agent-store.js';
 import { classifyTerminalExecution } from '../../terminal-execution-classifier.js';
 import { createClosingFence } from '../../terminal-driver/closing.js';
@@ -62,7 +63,8 @@ export function benchTerminals() {
   const byPane = paneId => [...terminals.values()].find(terminal => terminal.paneId === paneId);
 
   function reading(terminal) {
-    const screen = terminal.screen ?? agentScreen('codex', { transcript: terminal.transcript, draft: terminal.draft, working: terminal.working });
+    const { transcript, draft, working, width, inputRows } = terminal;
+    const screen = terminal.screen ?? agentScreen(terminal.command, { transcript, draft, working, width, inputRows });
     return {
       incarnationId: terminal.incarnationId, paneId: terminal.paneId, dead: terminal.dead, foregroundCommand: terminal.dead ? null : terminal.command,
       inMode: terminal.inMode, inputDisabled: false, cursorRow: screen.cursorRow, cursorColumn: screen.cursorColumn, historyOmitted: false,
@@ -82,7 +84,7 @@ export function benchTerminals() {
     /** Everything typed, in order: `['literal', session ID, text]` and `['enter', session ID]`. */
     inputs,
     add(sessionId, over = {}) {
-      const terminal = { sessionId, incarnationId: INCARNATION, paneId: `%${terminals.size + 1}`, command: 'codex', dead: false, inMode: false, transcript: ['• The parser test fails on line 12.'], draft: null, working: false, quietSeconds: 0, screen: null, onEnter: 'work', ...over };
+      const terminal = { sessionId, incarnationId: INCARNATION, paneId: `%${terminals.size + 1}`, command: 'codex', dead: false, inMode: false, transcript: ['• The parser test fails on line 12.'], draft: null, width: 80, inputRows: Infinity, working: false, quietSeconds: 0, screen: null, onEnter: 'work', ...over };
       terminals.set(sessionId, terminal);
       return terminal;
     },
@@ -99,6 +101,7 @@ export function benchTerminals() {
       readDriverPane: sessionId => operation('read', sessionId, () => (terminals.has(sessionId) ? reading(terminals.get(sessionId)) : null)),
       identifyDriverPanes: async ids => new Map(ids.map(id => [id, terminals.has(id) ? { incarnationId: terminals.get(id).incarnationId, paneId: terminals.get(id).paneId } : null])),
       typeDriverLiteral: (paneId, line) => operation('literal', byPane(paneId)?.sessionId, () => {
+        requireValid('terminal driver input', 'prompt', textError('prompt', line));
         const terminal = byPane(paneId);
         inputs.push(['literal', terminal.sessionId, line]);
         terminal.draft = (terminal.draft ?? '') + line;

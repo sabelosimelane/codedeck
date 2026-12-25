@@ -1,4 +1,4 @@
-// What stands in an agent's input, read from its screen: nothing, a draft, or nothing certain.
+// What stands in an agent's input, read from its screen: nothing, a draft, the end of a longer one, or nothing certain.
 // Only a certain "nothing" lets the driver type, and only the exact expected draft lets it press Enter.
 import * as aider from '../agent-profiles/aider.js';
 import * as kiro from '../agent-profiles/kiro.js';
@@ -17,6 +17,21 @@ function ruledBox(marker, opening) {
     if (start < 1 || !opening.test(rows[start - 1])) return null;
     const end = rowAfter(rows, start, row => RULE.test(row));
     return end < 0 ? null : { start, end };
+  };
+}
+
+const SCROLLED = /^─+ ↑ \d+ more ─+$/u;
+/**
+ * A box that shows only the last rows of a long draft: its first rule counts the ones above them.
+ * Without the marker of the first row, only this count tells it from the transcript.
+ */
+function scrollingBox(whole) {
+  return rows => {
+    const box = whole(rows);
+    const start = lastRow(rows, SCROLLED) + 1;
+    if (start === 0 || start < (box?.start ?? 0)) return box;
+    const end = rowAfter(rows, start - 1, row => RULE.test(row));
+    return end <= start ? box : { start, end, scrolled: true };
   };
 }
 
@@ -60,7 +75,7 @@ function opencodeBox(rows) {
 // `box` finds the rows of the input, `first` is what precedes its text on the first row and `next`
 // on the others, and `placeholder` is what the CLI writes in an empty input.
 const READERS = {
-  claude: { box: ruledBox(/^❯(?:[ \u00a0]|$)/u, /^─{10,}(?: @\S+ ─+)?$/u), first: 2, next: '  ', placeholder: /^Try ".*"$/u },
+  claude: { box: scrollingBox(ruledBox(/^❯(?:[ \u00a0]|$)/u, /^─{10,}(?: @\S+ ─+)?$/u)), scrolls: true, notices: true, first: 2, next: '  ', placeholder: /^Try ".*"$/u },
   codex: { box: rows => codexRuled(rows) ?? codexOpen(rows), first: 2, next: '  ', placeholder: /^Ask Codex to do anything$/u },
   muse: { box: ruledBox(/^❯(?: |$)/u, /^── Voice input \(alt\(option\)\+v to start\) ─+$/u), first: 2, next: '  ' },
   agy: { box: ruledBox(/^>(?: |$)/u, RULE), first: 2, next: '  ', placeholder: /^[A-Z][\w-]* mode: .*\(shift\+tab to cycle\)$/u },
@@ -76,6 +91,12 @@ export const hasInputReader = agentCli => Object.hasOwn(READERS, agentCli);
 
 /** Whether a draft in the input makes this agent's screen read as working. */
 export const draftReadsWorking = agentCli => hasInputReader(agentCli) && READERS[agentCli].draftReadsWorking === true;
+
+/** Whether this agent's input shows only the end of a long draft. Such a draft must be read back while it is typed. */
+export const scrollsDraft = agentCli => hasInputReader(agentCli) && READERS[agentCli].scrolls === true;
+
+/** Whether this agent keeps the row right above its input box for its own short notices, which come and go. */
+export const hasNoticeRow = agentCli => hasInputReader(agentCli) && READERS[agentCli].notices === true;
 
 // Escape sequences as `tmux capture-pane -e` writes them: SGR, OSC 8 links and the charset shifts.
 const ESCAPES = /\x1b\[([\d;:]*)m|\x1b\][^\x07\x1b]*(?:\x1b\\|\x07)|[\x0e\x0f]/g;
@@ -132,7 +153,7 @@ const HALF_WIDTH = /[\uff61-\uffdc\u{1f1e6}-\u{1f1ff}]/u;
 const DOUBLE_WIDTH = /[\p{Emoji_Presentation}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}\p{sc=Hangul}\u3000-\u303e\uff01-\uff60\uffe0-\uffe6]/u;
 
 /** How many cells a terminal draws this text in. A wrong count only means that a draft is not proved. */
-function cellsOf(text) {
+export function cellsOf(text) {
   let cells = 0;
   let previous = '';
   for (const char of text) {
@@ -159,7 +180,8 @@ export function withoutSuggestion(agentCli, screen) {
 
 /**
  * `{ input, around }` of a visible screen. `input` is `{ kind: 'empty' }`, `{ kind: 'draft', text, cursorAtEnd }`
- * with one line per row, or `{ kind: 'unreadable' }`. `around` has every row above it and the rows
+ * with one line per row, `{ kind: 'scrolled', text, cursorAtEnd }` with the last rows of a longer draft, or
+ * `{ kind: 'unreadable' }`. `around` has every row above it and the rows
  * below it that are not blank, and `free` counts the blank rows that end the screen. Captured rows have lost the spaces at their end, so `cursorAtEnd` says
  * whether the cursor stands right behind the last character that can be seen: past it, more was typed.
  * An input is empty only with the cursor at its start: words like the placeholder can also be typed.
@@ -170,17 +192,19 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   const rows = screen.map(row => row.replace(/\r/g, '').trimEnd());
   const box = reader.box(rows);
   if (box === null) return UNREADABLE;
-  const { start, end, needsPlaceholder = false } = box;
+  const { start, end, needsPlaceholder = false, scrolled = false } = box;
   const text = [];
   for (let row = start; row < end; row += 1) {
-    if (row > start && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
+    if ((row > start || scrolled) && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
     // Only plain spaces are lost at the end of a captured row. The last row's end is for the cursor to prove.
     const drawn = row === end - 1 ? rows[row] : screen[row].replace(/\r/g, '').replace(/ +$/, '');
-    text.push(drawn.slice(row === start ? reader.first : reader.next.length));
+    text.push(drawn.slice(row === start && !scrolled ? reader.first : reader.next.length));
   }
   const shown = rows => rows.filter(row => row.trim() !== '');
-  const around = { above: rows.slice(0, start), below: shown(rows.slice(end)), free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
-  const atStart = cursorRow === start && cursorColumn === reader.first;
+  // The count in the rule of a scrolled box is not part of what stands around it.
+  const above = scrolled ? [...rows.slice(0, start - 1), '─'.repeat(rows[start - 1].length)] : rows.slice(0, start);
+  const around = { above, below: shown(rows.slice(end)), free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
+  const atStart = !scrolled && cursorRow === start && cursorColumn === reader.first;
   if (text.every(row => row.trim() === '')) {
     return atStart && text.length === 1 && !needsPlaceholder ? { input: { kind: 'empty' }, around } : UNREADABLE;
   }
@@ -188,7 +212,7 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   const draft = text.join('\n');
   if (COLLAPSED_PASTE.test(draft)) return UNREADABLE;
   const endColumn = (text.length === 1 ? reader.first : reader.next.length) + cellsOf(text.at(-1));
-  return { input: { kind: 'draft', text: draft, cursorAtEnd: cursorRow === end - 1 && cursorColumn === endColumn }, around };
+  return { input: { kind: scrolled ? 'scrolled' : 'draft', text: draft, cursorAtEnd: cursorRow === end - 1 && cursorColumn === endColumn }, around };
 }
 
 const leadingSpaces = text => text.length - text.replace(/^ +/, '').length;
@@ -211,4 +235,34 @@ export function draftShows(draft, line) {
     rest = rest.slice(row.length);
   }
   return rest === '';
+}
+
+/** Where in the line the rows of a draft start, when they show it from there to its end; otherwise -1. */
+function startOf(draft, line) {
+  for (let from = line.length - 1; from >= 0; from -= 1) if (draftShows(draft, line.slice(from))) return from;
+  return -1;
+}
+
+/**
+ * Whether the input shows exactly this line, with the cursor at its end. `shown` is how much of the
+ * line was seen this way before: what has scrolled out of sight since must be part of that.
+ */
+export function showsLine(input, line, shown) {
+  if (input.kind === 'draft') return input.cursorAtEnd && draftShows(input.text, line);
+  if (input.kind !== 'scrolled' || !input.cursorAtEnd) return false;
+  const from = startOf(input.text, line);
+  return from > 0 && from <= shown;
+}
+
+// Claude Code's box shows about half of the screen's height, and three rows on the smallest one.
+const LEAST_ROWS = 3;
+// What its prefix and its margin take from a row, or a little more.
+const BESIDE_TEXT = 6;
+/**
+ * How many cells may be typed next into an input that scrolls, so that their first one stays in sight.
+ * They take the rest of one row and then, as words are not parted, at worst two rows for the cells of one.
+ */
+export function cellsKeptInSight({ input, around }) {
+  const rows = input.kind === 'empty' ? 1 : input.text.split('\n').length;
+  return Math.max(1, Math.floor((Math.max(rows, LEAST_ROWS) - 2) * (around.above.at(-1).length - BESIDE_TEXT) / 2));
 }
