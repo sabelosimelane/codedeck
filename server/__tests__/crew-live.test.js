@@ -411,9 +411,12 @@ const PLAN = '## Phase 1: Login\n- [ ] Add the form\n- [ ] Check the password\n\
  * or the owner's crew folder first.
  */
 async function realCrew(ws, { mode = 'build' } = {}) {
-  writeFileSync(path.join(ws.home, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['true'] } }));
+  const pair = mode === 'pair';
+  const count = pair ? 2 : 1;
+  if (pair) writeFileSync(path.join(ws.home, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+  else writeFileSync(path.join(ws.home, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['true'] } }));
   mkdirSync(path.join(ws.home, 'docs'), { recursive: true });
-  writeFileSync(path.join(ws.home, 'docs', 'todo.md'), PLAN);
+  writeFileSync(path.join(ws.home, 'docs', 'todo.md'), pair ? PLAN.split('## Phase 2')[0] : PLAN);
   git(ws.home, ['add', '.']);
   git(ws.home, ['commit', '-qm', 'plan']);
   const worktree = path.join(ws.base, 'fix');
@@ -424,14 +427,14 @@ async function realCrew(ws, { mode = 'build' } = {}) {
   mkdirSync(path.join(user, '.codedeck-crew'), { recursive: true });
   mkdirSync(bin);
   writeFileSync(path.join(user, '.codedeck-crew', 'profiles.json'), JSON.stringify({ version: 1, profiles: { standard: {
-    staffing: 'fixed', members: [{ name: 'builder', provider: 'claude', model: 'opus', effort: null, count: 1 }], reporter: 'builder',
-    skipPermissions: true, limits: { active: 1, total: 1, minutes: 60, turnMinutes: 5, turnsPerPiece: 8, tokens: null },
+    staffing: 'fixed', members: [{ name: 'builder', provider: 'claude', model: 'opus', effort: null, count }], reporter: 'builder',
+    skipPermissions: true, limits: { active: count, total: count, minutes: 60, turnMinutes: 5, turnsPerPiece: 8, tokens: null },
   } } }));
   writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${STAND_IN_AGENT}" "$@"\n`, { mode: 0o755 });
   const log = path.join(ws.base, 'turns.jsonl');
   // A script, because a saved agent's launch command is short.
   const launcher = path.join(ws.base, 'crew.sh');
-  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' '${process.execPath}' '${CREW_BIN}' run --profile standard\n`, { mode: 0o755 });
+  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' '${process.execPath}' '${CREW_BIN}' run --profile standard${pair ? ' --auto-checks' : ''}\n`, { mode: 0o755 });
   const turns = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
   const read = name => readFileSync(path.join(worktree, name), 'utf8');
   const agent = { id: '0c9e4b1a-cccc-4ccc-8ccc-cccccccccccc', name: 'crew', launchCommand: launcher, resetCommand: '/clear' };
@@ -451,6 +454,24 @@ const endTerminals = sessions => cleanups.push(async () => {
 });
 
 describeLive('the crew program as a step of the run engine', () => {
+  it('shows one terminal while two workers use distinct worktrees and native checks', async () => {
+    const ws = await workspace();
+    const crew = await realCrew(ws, { mode: 'pair' });
+    const live = await liveRun(ws, { worktree: crew.worktree, steps: [
+      { name: 'Develop', prompt: 'Build the next phase of docs/todo.md.', agent: crew.agent },
+    ] });
+    endTerminals(live.started);
+    live.engine.start(RUN_ID).catch(error => { throw error; });
+    const run = await live.waitForRun(['complete', 'error', 'stopped', 'needs_input'], 90_000);
+    expect(run).toMatchObject({ status: 'complete', error: null });
+    expect(live.started).toEqual(['ledger-1']);
+    const workers = crew.turns().filter(turn => ['m1', 'm2'].includes(turn.member));
+    expect(new Set(workers.map(turn => turn.member))).toEqual(new Set(['m1', 'm2']));
+    expect(new Set(workers.map(turn => turn.cwd)).size).toBe(2);
+    expect(crew.read('docs/todo.md')).not.toContain('[ ]');
+    expect(existsSync(path.join(crew.worktree, 'crew.json'))).toBe(false);
+  }, 110_000);
+
   it('builds a phase, takes a verify step’s test and repairs without starting the next phase, then builds it', async () => {
     const ws = await workspace();
     const crew = await realCrew(ws);

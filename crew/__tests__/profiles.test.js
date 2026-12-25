@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadProfile, validateProfiles } from '../src/profiles.js';
@@ -103,7 +103,10 @@ describe('loading a profile and init-profile', () => {
   it('init-profile writes the example, private, and prints the launch line', () => {
     const done = run(['init-profile']);
     expect(done.stderr).toBe('');
-    const written = path.join(home, 'profiles.json');
+    const written = path.join(home, 'crew.db');
+    expect(existsSync(path.join(home, 'profiles.json'))).toBe(false);
+    expect(done.stdout).toContain(written);
+    expect(run(['init-profile']).stderr).toMatch(/already there/);
     expect(statSync(written).mode & 0o777).toBe(0o600);
     expect(statSync(home).mode & 0o777).toBe(0o700);
     expect(loadProfile(home, 'standard').limits).toEqual({ active: 3, total: 3, minutes: 240, turnMinutes: 45, turnsPerPiece: 8, tokens: null });
@@ -114,7 +117,7 @@ describe('loading a profile and init-profile', () => {
     writeFiles(home, { 'profiles.json': 'mine' });
     const done = run(['init-profile']);
     expect(done.status).toBe(1);
-    expect(done.stderr).toMatch(/already there/);
+    expect(done.stderr).toMatch(/not JSON/);
     expect(readFileSync(path.join(home, 'profiles.json'), 'utf8')).toBe('mine');
   });
 
@@ -123,6 +126,6 @@ describe('loading a profile and init-profile', () => {
     writeFiles(home, { 'profiles.json': JSON.stringify(file()) });
     expect(() => loadProfile(home, 'fast')).toThrow(/no profile "fast".*standard/);
     writeFileSync(path.join(home, 'profiles.json'), '{');
-    expect(() => loadProfile(home, 'standard')).toThrow(/is not JSON/);
+    expect(loadProfile(home, 'standard')).toEqual(profile());
   });
 });

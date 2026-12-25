@@ -7,6 +7,7 @@ import { createInterface } from 'node:readline/promises';
 import { openDatabase } from '../src/board/db.js';
 import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
 import { openCrew } from '../src/crew.js';
+import { CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
 import { createCrewDriver } from '../src/driver.js';
 import { offeredModels } from '../src/models.js';
 import { writeExample } from '../src/profiles.js';
@@ -156,15 +157,10 @@ async function pruneCommand(services) {
  * With `--brief <file>` it is one round for a person at the terminal (§10.1).
  */
 async function runCommand(args) {
-  const found = {};
-  for (let index = 0; index < args.length; index += 2) {
-    const name = args[index];
-    if (!['--brief', '--profile'].includes(name)) throw new Error(`unknown option ${JSON.stringify(name)}`);
-    if (!args[index + 1]) throw new Error(`${name} needs a value`);
-    found[name.slice(2)] = args[index + 1];
-  }
+  const found = runOptions(args, ['--auto-checks'], ['--brief', '--profile']);
+  const autoChecks = found['auto-checks'] === true;
   if (!found.profile) throw new Error('run needs --profile <name>');
-  if (!found.brief) return terminalCommand(found.profile);
+  if (!found.brief) return terminalCommand(found.profile, autoChecks);
   let brief;
   try {
     brief = readFileSync(path.resolve(found.brief), 'utf8');
@@ -175,11 +171,11 @@ async function runCommand(args) {
 
   const stop = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => stop.abort());
-  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, brief, print, signal: stop.signal });
+  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, autoChecks, brief, print, signal: stop.signal });
   process.exitCode = code;
 }
 
-async function terminalCommand(profileName) {
+async function terminalCommand(profileName, autoChecks) {
   // Before anything is read or made: without a terminal there is nobody to run for.
   if (!process.stdin.isTTY) throw new Error('the crew needs a terminal for its input; without one, give it a brief with `run --brief <file>`');
   let session = null;
@@ -187,7 +183,7 @@ async function terminalCommand(profileName) {
   // A terminal that closed takes its output with it; the crew still has to clear up.
   process.stdout.on('error', error => { if (!['EIO', 'EPIPE'].includes(error.code)) throw error; });
   const crew = await openCrew({
-    worktree: process.cwd(), home: crewHome(), profileName,
+    worktree: process.cwd(), home: crewHome(), profileName, autoChecks,
     print: line => (session ? String(line).split('\n').forEach(one => session.event(one)) : print(line)),
     onCounts: counts => session?.counts(counts),
   });
@@ -241,8 +237,22 @@ async function main(args) {
     print(`codedeck-crew ${version}`);
     return;
   }
-  // Read by a program that may run on another Node: it needs no database.
-  if (args[0] === 'settings') return settingsCommand(args.slice(1));
+  if (args[0] === 'checks') {
+    const { worktree } = options(args.slice(1), ['--worktree']);
+    try {
+      discoverChecks(worktree);
+      print(JSON.stringify({ ready: true }));
+    } catch (error) {
+      if (!(error instanceof CheckDiscoveryError)) throw error;
+      print(JSON.stringify({ refused: 'unreadable', problems: [error.message] }));
+      process.exitCode = EXIT.failed;
+    }
+    return;
+  }
+  if (args[0] === 'settings') {
+    checkNativeModule();
+    return settingsCommand(args.slice(1));
+  }
   if (args[0] === 'models') {
     if (args.length > 1) throw new Error('models takes no options');
     print(JSON.stringify(await offeredModels()));

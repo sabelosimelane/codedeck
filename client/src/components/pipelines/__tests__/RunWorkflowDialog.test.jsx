@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 const toast = vi.hoisted(() => vi.fn());
+const readDevelopmentAssignment = vi.hoisted(() => vi.fn(async () => null));
+vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 
 vi.mock('lucide-react', () => {
@@ -74,7 +76,7 @@ async function renderDialog(props = {}) {
   const onStart = props.onStart ?? vi.fn(async () => ({ id: 'r1' }));
   const onClose = props.onClose ?? vi.fn();
   render(<RunWorkflowDialog projectName="Demo" tasks={props.tasks ?? [TASK]} defaultTaskId={props.defaultTaskId ?? null}
-    initialCwd={props.initialCwd ?? null} onClose={onClose} onStart={onStart} />);
+    host={props.host} initialCwd={props.initialCwd ?? null} onClose={onClose} onStart={onStart} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' })).toBeTruthy());
   return { onStart, onClose };
 }
@@ -89,10 +91,62 @@ const requestedWorktrees = () => global.fetch.mock.calls.some(([url]) => String(
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  readDevelopmentAssignment.mockReset();
   toast.mockReset();
 });
 
 describe('RunWorkflowDialog', () => {
+  it('shows the automatic assignment for Develop and Fix, leaving other roles with the team', async () => {
+    const review = { ...workflowFields.nodes[0], name: 'Review', role: 'Reviewer' };
+    mockApi({ teams: [{ ...team, members: [{ role: 'Reviewer', agentId: agents[1].id }] }],
+      workflows: [{ ...workflows[0], nodes: [...workflowFields.nodes, review] }] });
+    readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team' });
+    const { onStart } = await renderDialog();
+    expect(screen.getByText(/Develop, Fix.*Parallel team/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Step assignments'));
+    expect(screen.queryByLabelText('Develop agent')).toBeNull();
+    expect(screen.queryByLabelText('Fix agent')).toBeNull();
+    expect(screen.queryByLabelText('Develop effort')).toBeNull();
+    expect(screen.getByLabelText('Review agent').selectedOptions[0].textContent).toContain('Team dev');
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
+    await waitForPreview();
+    fireEvent.click(startButton());
+    await waitFor(() => expect(onStart).toHaveBeenCalledOnce());
+    expect(onStart.mock.calls[0][0]).not.toHaveProperty('stepOverrides');
+  });
+
+  it('reports a failed development assignment check without offering a solo override', async () => {
+    mockApi();
+    readDevelopmentAssignment.mockRejectedValueOnce(new Error('Settings unavailable'));
+    await renderDialog();
+    expect(screen.getByText(/Settings unavailable/)).toBeTruthy();
+    fireEvent.click(screen.getByText('Step assignments'));
+    expect(screen.queryByLabelText('Develop agent')).toBeNull();
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
+    expect(startButton().disabled).toBe(true);
+  });
+
+  it('leaves remote development assignments untouched', async () => {
+    mockApi();
+    await renderDialog({ host: 'lab' });
+    expect(readDevelopmentAssignment).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText('Step assignments'));
+    expect(screen.getByLabelText('Develop agent').selectedOptions[0].textContent).toContain('Team dev');
+  });
+
+  it('shows a missing repository check and blocks Start for automatic development', async () => {
+    mockApi();
+    readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team' });
+    const base = global.fetch;
+    const message = 'No test or build command was found in the repository.';
+    global.fetch = vi.fn(async (url, options) => url.includes('/runs/preflight')
+      ? { ok: false, status: 409, json: async () => ({ message, detail: message }) } : base(url, options));
+    await renderDialog();
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'a change' } });
+    expect(await screen.findByText(message)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+  });
+
   it('makes a task from a selected worktree and starts in its repository', async () => {
     const candidate = { path: '/git/worktrees/mobile-spec', name: 'mobile-spec', repository: 'mobile-app', own: false,
       branch: 'feature/spec', head: HEAD, uncommittedCount: 1, selectable: true, reason: null };

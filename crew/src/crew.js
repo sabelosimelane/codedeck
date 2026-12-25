@@ -13,6 +13,7 @@ import { openDatabase } from './board/db.js';
 import { readRows } from './board/rows.js';
 import { readUnits } from './board/units.js';
 import { loadProjectConfig } from './config.js';
+import { discoverChecks } from './discover-checks.js';
 import { gitOutput } from './git.js';
 import { absolute, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
@@ -78,9 +79,10 @@ const shownQuestion = ({ question, recommended, options }) => ({ question, recom
 
 export async function openCrew({
   worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
-  now = () => new Date(), usageRestMs = USAGE_REST_MS,
+  now = () => new Date(), usageRestMs = USAGE_REST_MS, autoChecks = false,
 }) {
   absolute(worktree, 'openCrew: worktree');
+  demand(typeof autoChecks === 'boolean', 'openCrew: autoChecks must be a boolean');
   absolute(home, 'openCrew: home');
   demand(typeof print === 'function', 'openCrew: print must be a function');
   demand(typeof onCounts === 'function', 'openCrew: onCounts must be a function');
@@ -90,9 +92,9 @@ export async function openCrew({
 
   demandSwitchedOn(home);
   const root = await checkWorktree(worktree);
-  /** Both files, read and checked: at the start, and again at the start of every round (§5). */
+  /** Pin the global profile and repository checks at the start of each round. */
   async function readSettings() {
-    const read = { profile: loadProfile(home, profileName), config: loadProjectConfig(root) };
+    const read = { profile: loadProfile(home, profileName), config: autoChecks ? discoverChecks(root) : loadProjectConfig(root) };
     for (const provider of new Set(read.profile.members.map(member => member.provider))) {
       const { command } = adapterOf(provider);
       if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);

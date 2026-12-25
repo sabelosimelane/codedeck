@@ -1,10 +1,13 @@
-/** `profiles.json`: who is in a crew (Spec §5.1). It belongs to the machine. */
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+/** Machine-wide profiles. Only the first import reads the legacy profiles.json. */
+import { randomBytes } from 'node:crypto';
+import { readFileSync, statSync } from 'node:fs';
+import { openDatabase } from './board/db.js';
 import path from 'node:path';
 import { adapterOf, PROVIDERS } from './adapters/index.js';
 import { ProblemsError } from './errors.js';
-import { absolute, isObject, text } from './guard.js';
+import { absolute, demand, isObject, text } from './guard.js';
 
+export const REVISION = /^[0-9a-f]{64}$/;
 export const PROFILES_FILE = 'profiles.json';
 const NAME = /^[a-z0-9-]{1,32}$/;
 export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -85,9 +88,9 @@ export function profileProblems(profile, at = 'profile') {
 }
 
 /** The profiles of a parsed file, by name. Every problem is reported at once. */
-export function validateProfiles(value) {
+export function validateProfiles(value, source = PROFILES_FILE) {
   const problems = [];
-  if (!isObject(value)) throw new ProblemsError(`${PROFILES_FILE} is not valid`, [`${PROFILES_FILE}: must be an object`]);
+  if (!isObject(value)) throw new ProblemsError(`${source} is not valid`, [`${source}: must be an object`]);
   for (const key of Object.keys(value)) if (!['version', 'enabled', 'profiles'].includes(key)) problems.push(`${key}: unknown field`);
   if (value.version !== 1) problems.push('version: must be 1');
   if (value.enabled !== undefined && typeof value.enabled !== 'boolean') problems.push('enabled: must be true or false');
@@ -98,7 +101,7 @@ export function validateProfiles(value) {
       problems.push(...profileProblems(profile, `profiles.${name}`));
     }
   }
-  if (problems.length > 0) throw new ProblemsError(`${PROFILES_FILE} is not valid`, problems);
+  if (problems.length > 0) throw new ProblemsError(`${source} is not valid`, problems);
   return value.profiles;
 }
 
@@ -107,39 +110,76 @@ export function parseProfiles(source, file) {
   let value;
   try {
     value = JSON.parse(source);
-  } catch (error) {
-    throw new Error(`${file} is not JSON: ${error.message}`);
+  } catch {
+    throw new Error(`${file} is not JSON`);
   }
-  return { enabled: value?.enabled, profiles: validateProfiles(value) };
+  return { enabled: value?.enabled, profiles: validateProfiles(value, file) };
+}
+
+function persist(db, enabled, profiles) {
+  const revision = randomBytes(32).toString('hex');
+  const source = JSON.stringify({ version: 1, enabled, profiles });
+  db.prepare(`INSERT INTO crew_settings (id, settings, revision) VALUES (1, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET settings = excluded.settings, revision = excluded.revision`).run(source, revision);
+  return { enabled, profiles, revision };
+}
+
+function current(db, legacy) {
+  const row = db.prepare('SELECT id, settings, revision FROM crew_settings').get();
+  if (row) {
+    const at = 'crew.db: crew_settings row 1';
+    demand(row.id === 1, `${at}: id must be 1`);
+    demand(typeof row.revision === 'string' && REVISION.test(row.revision), `${at}: invalid revision`);
+    const parsed = parseProfiles(text(row.settings, `${at}: settings`), at);
+    demand(typeof parsed.enabled === 'boolean', `${at}: enabled must be true or false`);
+    return { ...parsed, revision: row.revision };
+  }
+
+  let source;
+  try {
+    source = readFileSync(legacy, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  }
+  // Legacy files created before the switch existed always allowed crews.
+  const { enabled = true, profiles } = parseProfiles(source, legacy);
+  return persist(db, enabled, profiles);
+}
+
+/** Import, check the revision and write under the same SQLite writer lock.
+ * A rejected replacement still commits a successful one-time import. */
+export function profileSettings(home, replacement) {
+  absolute(home, 'settings: home');
+  const database = path.join(home, 'crew.db');
+  const legacy = path.join(home, PROFILES_FILE);
+  if (replacement === undefined && !statSync(database, { throwIfNoEntry: false }) && !statSync(legacy, { throwIfNoEntry: false })) return null;
+  const db = openDatabase(database);
+  try {
+    return db.transaction(() => {
+      const saved = current(db, legacy);
+      if (replacement === undefined) return saved;
+      if ((saved?.revision ?? null) !== replacement.revision) return null;
+      return persist(db, replacement.enabled, replacement.profiles);
+    }).immediate();
+  } finally {
+    db.close();
+  }
 }
 
 export function loadProfile(home, name) {
   absolute(home, 'loadProfile: home');
   text(name, 'the name of the profile');
-  const file = path.join(home, PROFILES_FILE);
-  let source;
-  try {
-    source = readFileSync(file, 'utf8');
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    throw new Error(`there is no ${file}: \`codedeck-crew init-profile\` writes an example`);
-  }
-  const { profiles } = parseProfiles(source, file);
-  if (!Object.hasOwn(profiles, name)) throw new Error(`there is no profile ${JSON.stringify(name)} in ${file}: it has ${Object.keys(profiles).join(', ')}`);
-  return profiles[name];
+  const saved = profileSettings(home);
+  if (!saved) throw new Error('there are no Crew settings: `codedeck-crew init-profile` writes an example');
+  if (!Object.hasOwn(saved.profiles, name)) throw new Error(`there is no profile ${JSON.stringify(name)} in crew.db: it has ${Object.keys(saved.profiles).join(', ')}`);
+  return saved.profiles[name];
 }
 
-/** Writes the example and replaces nothing. Returns the file. */
+/** Initialize the global settings only if neither the database nor a legacy import has them. */
 export function writeExample(home) {
   absolute(home, 'writeExample: home');
-  mkdirSync(home, { recursive: true, mode: 0o700 });
-  chmodSync(home, 0o700);
-  const file = path.join(home, PROFILES_FILE);
-  try {
-    writeFileSync(file, `${JSON.stringify(EXAMPLE, null, 2)}\n`, { mode: 0o600, flag: 'wx' });
-  } catch (error) {
-    if (error.code !== 'EEXIST') throw error;
-    throw new Error(`${file} is already there, and it is not replaced`);
-  }
-  return file;
+  const created = profileSettings(home, { enabled: true, profiles: EXAMPLE.profiles, revision: null });
+  if (!created) throw new Error('the Crew configuration is already there, and it is not replaced');
+  return path.join(home, 'crew.db');
 }

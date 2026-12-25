@@ -23,6 +23,7 @@ import {
   firstReassignableStep,
   liveAgentChangeTiming,
   assignedAgentId,
+  isDevelopmentStep,
   teamMemberForRole,
   requiredWorkflowRoles,
   missingTeamRoles,
@@ -304,6 +305,7 @@ function loopSettings(repeat, settings, index) {
 function buildDefinitionSnapshot({
   workflow,
   agentStore,
+  developmentAgent,
   settings,
   input,
   setupPairs,
@@ -351,7 +353,8 @@ function buildDefinitionSnapshot({
     return { mode: 'loop_back', toStepIndex: firstNodeStep + loopTargetIndex(activeNodes, index), ...loopSettings(repeat, settings, index) };
   };
 
-  const missingRoles = missingTeamRoles(activeNodes, team);
+  const managed = node => developmentAgent && isDevelopmentStep(node);
+  const missingRoles = missingTeamRoles(activeNodes.filter(node => !managed(node)), team);
   if (missingRoles.length > 0) {
     errors.push({
       field: 'teamId',
@@ -363,7 +366,7 @@ function buildDefinitionSnapshot({
   const capabilities = workflowCapabilities(activeNodes, verificationRoles, workflow.nodes);
   const nodeSteps = activeNodes.map((node, index) => {
     const id = assignedAgentId(node, team, stepOverrides);
-    const agent = id && agentStore.get(id);
+    const agent = managed(node) ? developmentAgent : id && agentStore.get(id);
     if (!agent) {
       if (missingRoles.length === 0) {
         errors.push({ field: 'stepOverrides', message: `Choose an existing agent for ${node.name}` });
@@ -382,7 +385,8 @@ function buildDefinitionSnapshot({
       prompt,
       repeat: repeatSnapshot(index),
       ...capabilities.steps[index],
-      agent: snapshotNodeAgent(agent, source, team, node.role, agentStore, stepOverrides?.[node.name]),
+      agent: managed(node) ? attributedAgent(agent, 'override', null)
+        : snapshotNodeAgent(agent, source, team, node.role, agentStore, stepOverrides?.[node.name]),
     };
   });
 
@@ -518,6 +522,7 @@ export function createPipelinesRouter(deps) {
     removeWorktree = defaultRemoveWorktree,
     // Why an agent must not be started on a host, or null: the owner can switch some agents off.
     launchRefusal = async () => null,
+    developmentPolicy,
   } = deps ?? {};
 
   if (!agentStore) throw new Error('pipelines router: agentStore is required');
@@ -544,6 +549,11 @@ export function createPipelinesRouter(deps) {
     throw new Error('pipelines router: requestStore is required');
   }
   if (typeof launchRefusal !== 'function') throw new Error('pipelines router: launchRefusal must be a function');
+  if (developmentPolicy !== undefined) {
+    for (const method of ['select', 'checkRoot', 'owns']) {
+      if (typeof developmentPolicy?.[method] !== 'function') throw new Error(`pipelines router: developmentPolicy.${method} must be a function`);
+    }
+  }
   if (typeof closeRunTerminals !== 'function') throw new Error('pipelines router: closeRunTerminals must be a function');
   if (typeof findProject !== 'function') throw new Error('pipelines router: findProject must be a function');
 
@@ -1653,6 +1663,14 @@ export function createPipelinesRouter(deps) {
   }));
 
   const startsInFlight = new Map();
+  async function checkDevelopment(operation) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error.status === 409) throw new PipelineError(error.message, 409);
+      throw error;
+    }
+  }
   const reusedRequest = () => new PipelineError('This requestId was already used with a different body', 409);
 
   /** Checkouts and tasks held by other attached starts that have recorded a placement but not published. */
@@ -1730,8 +1748,16 @@ export function createPipelinesRouter(deps) {
     // A new worktree is prepared by the Setup step, so only that case needs a setup agent.
     const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
+    // Pin the selected agent once for the whole run, including later loop passes.
+    const developmentAgent = developmentPolicy && enabled.some(isDevelopmentStep)
+      ? await checkDevelopment(() => developmentPolicy.select({ host: runHost, agents: agentStore.list() }))
+      : null;
+    const effectiveOverrides = { ...body.stepOverrides };
+    if (developmentAgent) {
+      for (const node of enabled.filter(isDevelopmentStep)) effectiveOverrides[node.name] = developmentAgent.id;
+    }
     for (const node of enabled) {
-      const id = assignedAgentId(node, team, body.stepOverrides);
+      const id = assignedAgentId(node, team, effectiveOverrides);
       const agent = id && agentStore.get(id);
       // A step without an agent is reported with the rest of the definition, below.
       const refusal = agent && await launchRefusal({ launchCommand: agent.launchCommand, host: runHost });
@@ -1783,6 +1809,7 @@ export function createPipelinesRouter(deps) {
           return checkout.path;
         });
       }
+      if (developmentAgent) await checkDevelopment(() => developmentPolicy.checkRoot(roots[0]));
       const choices = preview ?? body.preflight ?? {decisions:[], additions:[]};
       const template = workflow.progressFile;
       const progressFile = resolved ? resolved.progressFile : template !== null
@@ -1791,7 +1818,7 @@ export function createPipelinesRouter(deps) {
       const identity = originalIdentity ?? {
         workflowId:workflow.id, revision:workflow.revision, project:project.name, host:runHost,
         teamId: team.id, roots,
-        stepOverrides: body.stepOverrides ?? {},
+        stepOverrides: effectiveOverrides,
         disabledSteps: body.disabledSteps ?? [],
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
         baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
@@ -2014,7 +2041,8 @@ export function createPipelinesRouter(deps) {
       const built = buildDefinitionSnapshot({
         workflow,
         team,
-        stepOverrides: body.stepOverrides,
+        stepOverrides: effectiveOverrides,
+        developmentAgent,
         disabledSteps: body.disabledSteps,
         verificationRoles: body.verificationRoles,
         agentStore,
@@ -2266,7 +2294,7 @@ export function createPipelinesRouter(deps) {
         finishedAt: null,
       }, {
         team,
-        mixed: Object.keys(body.stepOverrides ?? {}).length > 0,
+        mixed: Object.keys(effectiveOverrides).length > 0,
         workload: workloadKey(task ? task.worktrees.map(w => w.repository) : [homePath], workflow.progressFile, input),
         reserve: deps.teamScoring?.trials.reserve,
       });
@@ -2501,6 +2529,13 @@ export function createPipelinesRouter(deps) {
     const { expectedUpdatedAt, teamId, stepOverrides = {} } = body;
     const conflict = () => new PipelineError('The run changed. Review its current assignments before trying again.', 409);
     if (run.updatedAt !== expectedUpdatedAt) throw conflict();
+    const managed = step => run.host === 'local' && step.kind === 'node' && isDevelopmentStep(step)
+      && developmentPolicy?.owns(step.agent.launchCommand);
+    for (const step of run.definition.steps) {
+      if (Object.hasOwn(stepOverrides, step.name) && managed(step)) {
+        throw new PipelineError(`${step.name} uses the development agent selected at launch. Change development settings before starting another run.`, 409);
+      }
+    }
     if (!computeActions(run).resume) {
       const names = Object.keys(stepOverrides);
       if (!['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused'].includes(run.status)
@@ -2543,7 +2578,7 @@ export function createPipelinesRouter(deps) {
       throw fieldError('stepOverrides', 'Choose a current or later workflow step');
     }
     if (team) {
-      const missing = missingTeamRoles(eligible, team);
+      const missing = missingTeamRoles(eligible.filter(step => !managed(step)), team);
       if (missing.length > 0) {
         throw fieldError('teamId', `Team "${team.name}" is missing required roles: ${missing.join(', ')}`);
       }
@@ -2551,7 +2586,7 @@ export function createPipelinesRouter(deps) {
 
     const progress = [...run.steps];
     const steps = run.definition.steps.map((step, index) => {
-      if (index < first || step.kind !== 'node') return step;
+      if (index < first || step.kind !== 'node' || managed(step)) return step;
       if (!Object.hasOwn(stepOverrides, step.name) && !(team && step.role)) return step;
       const id = assignedAgentId(step, team, stepOverrides);
       const agent = id && agentStore.get(id);

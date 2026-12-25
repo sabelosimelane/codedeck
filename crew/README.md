@@ -22,7 +22,9 @@ A crew works only in a **linked** Git worktree (`git worktree add`), such as a C
 node crew/bin/codedeck-crew.mjs init-profile
 ```
 
-This writes `~/.codedeck-crew/profiles.json` (it never replaces one) and prints the launch line.
+This creates a global profile in `~/.codedeck-crew/crew.db` and prints its launch command. Existing
+settings stay intact. On first use, Crew imports and validates a legacy `profiles.json` if present.
+Later changes go through **Settings → Agents → Crew**. Editing the old file has no effect.
 
 ```json
 {
@@ -52,12 +54,41 @@ This writes `~/.codedeck-crew/profiles.json` (it never replaces one) and prints 
 
 Every field is checked and every problem is reported at once.
 
-Once the file is there, change it in CodeDeck under **Settings → Agents → Crew**: the most agents at once and
-in a round, who decides how many work, the line-up, and the limits. The same place switches crews off: a run
-that would use one is then refused before it starts, and one that is already working finishes. In the file
-that is `"enabled": false` beside `profiles`.
+### 2. Enable automatic development in CodeDeck
 
-### 2. `crew.json`: what the project needs to run several copies of itself
+In **Settings → Agents**, save one Crew agent with the custom launch command from `init-profile`.
+Use the name of your chosen profile and set the reset command to `/clear`.
+
+```
+node /absolute/path/to/crew/bin/codedeck-crew.mjs run --profile standard
+```
+
+When Crew is enabled, all new local runs assign **Develop** and every step with the **Developer**
+role to that agent. This takes precedence over the team, individual overrides and effort settings.
+Other roles and remote hosts keep their assignments. The selection stays with the run through
+retries and team changes. Switching Crew off restores normal assignments for new runs.
+
+### 3. Check repository readiness
+
+CodeDeck adds `--auto-checks` to the launch command. The Crew program discovers commands from
+the repository at preview, launch and the beginning of each round. No project settings file is needed.
+Run `codedeck-crew checks --worktree /path/to/checkout` to test discovery without running the checks.
+
+- npm projects use test and check scripts, then build scripts on the combined result. Literal
+  workspace paths and declared Vitest runners with a config file are supported.
+- Maven and Gradle projects use their wrappers. A Makefile can supply a `test` target.
+- If discovery finds no supported check, launch stops with a reason. Add a test script or target
+  to the repository before trying again. Workspace globs require a different layout or support
+  in the discovery code.
+
+To run a round from the command line, use `codedeck-crew run --profile standard --auto-checks --brief brief.md`.
+It exits 0 when work is complete, 3 when work remains, 4 when a question needs an answer and 1 on failure.
+
+### Standalone runs with custom services
+
+For a standalone run without `--auto-checks`, the CLI reads `crew.json`. This is the explicit mode
+for manually configured services, ports and shared files. Automatic development does not load these
+overrides.
 
 At the repository root, tracked by Git. Its commands are trusted as the project's own scripts are.
 
@@ -88,26 +119,10 @@ A crew refuses to start when members could end up sharing a service: host networ
 fixed volume and network names, absolute binds, too little memory, or a tracked file that holds a
 published host port. List a file in `knownPortUses` (`path`, `reason`) when that use is safe.
 
-### 3. Save the agent in CodeDeck
-
-In **Settings → Agents**, add an agent with a custom command, using the line `init-profile` printed:
-
-```
-node /absolute/path/to/crew/bin/codedeck-crew.mjs run --profile standard
-```
-
-Set its reset command to `/clear`, and choose it for a workflow step. Effort is set per member in the
-profile: CodeDeck's effort override, Role evals, session naming and the Project Assistant do not
-apply to a custom command.
-
-To run one round by hand instead: `codedeck-crew run --profile standard --brief brief.md`. It exits
-0 when the work is complete, 3 when work remains, 4 when you are asked a question and 1 on failure.
-
 ### When an edit counts
 
-Both files are read and checked at the start of every round, and the run keeps a copy. An edit made
-during a round, by you or a member, counts from the next one. A next round with an invalid file is
-refused until the file is put right. Under `fixed` a member takes the profile entry of its place
+Crew validates the profile and checks at the beginning of each round. A round keeps its own
+snapshot, so changes during work take effect in the next round. Under `fixed` a member takes the profile entry of its place
 (`m1` the first slot of `members` with their counts, and so on), so an edited `count` can change what
 a member runs; under `self` it keeps the entry of its name. Members that a lowered `active` or
 `count` leaves no room for sit the round out.

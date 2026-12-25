@@ -7,6 +7,8 @@ import { useToast } from '../ToastContext';
 import { failureMessage } from './definitionForm';
 import './pipeline-settings.css';
 
+export { readDevelopmentAssignment } from './CrewSettings';
+
 export default function AgentSettings({ onDirtyChange, active = false }) {
   const { showToast } = useToast();
   const [agents, setAgents] = useState(null);

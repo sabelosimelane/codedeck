@@ -41,7 +41,7 @@ const expectProblem = (response, status) => {
 };
 
 describe('GET and PUT /api/crew-settings', () => {
-  it('reads what the crew has, and a change reaches the file a crew reads', async () => {
+  it('imports once and shares database updates between CLI invocations', async () => {
     store({ version: 1, profiles: { small: profile() } });
     const read = await api.get(URL_).expect(200);
     expect(read.body).toMatchObject({ enabled: true, profiles: { small: profile() } });
@@ -49,7 +49,9 @@ describe('GET and PUT /api/crew-settings', () => {
 
     const saved = await api.put(URL_).send({ enabled: false, profiles: { small: profile({ active: 1, total: 1 }) }, revision: read.body.revision }).expect(200);
     expect(saved.body.revision).not.toBe(read.body.revision);
-    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, enabled: false, profiles: { small: profile({ active: 1, total: 1 }) } });
+    expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual({ version: 1, profiles: { small: profile() } });
+    store('{');
+    expect((await api.get(URL_).expect(200)).body).toEqual(saved.body);
   });
 
   it('starts from the example where there is no crew yet', async () => {
@@ -79,11 +81,14 @@ describe('GET and PUT /api/crew-settings', () => {
     expect(refused.body.errors.map(one => one.field)).toContain(field);
   });
 
-  it('answers 409 for a change made meanwhile, and for a file that cannot be read', async () => {
+  it('answers 409 for a change made meanwhile', async () => {
     store({ version: 1, profiles: { small: profile() } });
     const late = await api.put(URL_).send({ enabled: true, profiles: { small: profile() }, revision: 'a'.repeat(64) });
     expectProblem(late, 409);
     expect(late.body.message).toMatch(/changed/);
+  });
+
+  it('refuses an invalid initial import', async () => {
     store('{');
     const broken = await api.get(URL_);
     expectProblem(broken, 409);
@@ -147,14 +152,101 @@ describe('GET and PUT /api/crew-settings', () => {
   });
 });
 
+describe('selecting the Develop agent', () => {
+  const single = { launchCommand: 'command claude --model sonnet' };
+  const crew = { launchCommand: 'command node "/app dir/codedeck-crew.mjs" run --profile trial' };
+  const enabled = { version: 1, enabled: true, profiles: { solo: profile(), trial: profile() } };
+  const choose = (agents, host = 'local') => service.developAgent({ host, agents });
+
+  it('chooses the one saved launcher by command, independently of profile and agent order', async () => {
+    store(enabled);
+    const board = { launchCommand: 'codedeck-crew board' };
+    expect(await choose([single, board, crew])).toEqual({ launchCommand: crew.launchCommand + ' --auto-checks' });
+    expect(crew.launchCommand).not.toContain('--auto-checks');
+    const quoted = { launchCommand: "codedeck-crew run --profile 'trial'" };
+    expect(await choose([quoted, single])).toEqual({ launchCommand: quoted.launchCommand + ' --auto-checks' });
+  });
+
+  it('leaves normal assignments alone when unconfigured, off or on another host', async () => {
+    expect(await choose([single])).toBeNull();
+    store({ ...enabled, enabled: false });
+    expect(await choose([single, crew])).toBeNull();
+  });
+
+  it('reports invalid settings only on this machine', async () => {
+    store('{');
+    expect(await choose([single], 'remote')).toBeNull();
+    await expect(choose([single])).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('refuses enabled mode without a unique saved launcher', async () => {
+    store(enabled);
+    for (const agents of [[single], [crew, { launchCommand: 'codedeck-crew run --profile solo' }]]) {
+      await expect(choose(agents)).rejects.toMatchObject({
+        name: 'CrewSettingsError', status: 409, message: expect.stringMatching(/one .*Settings → Agents/i),
+      });
+    }
+  });
+
+  it.each(['', ' --profile missing', ' --profile trial --profile solo', ' --brief file --profile trial', ' --profile "trial\''])(
+    'requires a single interactive profile that exists, given run%s', async suffix => {
+      store(enabled);
+      await expect(choose([{ launchCommand: 'codedeck-crew run' + suffix }])).rejects.toMatchObject({
+        name: 'CrewSettingsError', status: 409, message: expect.stringMatching(/--profile .*Settings → Agents/i),
+      });
+    },
+  );
+
+  it.each([
+    [null, /selection/], [{ host: ' ', agents: [] }, /host/], [{ host: 'local' }, /agents/],
+    [{ host: 'local', agents: [null] }, /agents\[0\]/],
+    [{ host: 'local', agents: [{ launchCommand: ' ' }] }, /agents\[0\].launchCommand/],
+  ])('rejects invalid selection input %#', async (input, message) => {
+    await expect(service.developAgent(input)).rejects.toThrow(message);
+  });
+});
+
+describe('the project for a Develop crew', () => {
+  it('recognizes native tests without any per-project settings and does not execute them at preview', async () => {
+    writeFileSync(path.join(user, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
+    await expect(service.checkDevelopRoot(user)).resolves.toBeUndefined();
+  });
+
+  it('flags missing checks even if a legacy file supplies commands', async () => {
+    writeFileSync(path.join(user, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['true'] } }));
+    await expect(service.checkDevelopRoot(user)).rejects.toMatchObject({
+      name: 'CrewSettingsError', status: 409, message: expect.stringMatching(/check|test/i),
+    });
+  });
+
+  it.each([{}, { ready: false }, { ready: 'yes' }, null])('rejects malformed check acknowledgement %#', async reply => {
+    const program = path.join(user, 'program.mjs');
+    writeFileSync(program, `console.log(${JSON.stringify(JSON.stringify(reply))});`);
+    await expect(createCrewSettings({ program }).checkDevelopRoot(user)).rejects.toThrow(/ready/);
+  });
+
+  it.each([null, '', 'relative'])('rejects invalid roots %#', async root => {
+    await expect(service.checkDevelopRoot(root)).rejects.toThrow(/root.*absolute/);
+  });
+});
+
 describe('starting a run with an agent that launches a crew', () => {
   const launch = 'node /srv/app/crew/bin/codedeck-crew.mjs run --profile small';
   const refusal = (launchCommand, host = 'local') => service.refusalToStart({ launchCommand, host });
 
+  it('recognizes run commands for assigned steps without reading current settings', () => {
+    store('{');
+    expect(service.isCrewLaunch(launch)).toBe(true);
+    expect(service.isCrewLaunch('codedeck-crew run --profile trial')).toBe(true);
+    expect(service.isCrewLaunch('codedeck-crew board')).toBe(false);
+    expect(service.isCrewLaunch('claude --model sonnet')).toBe(false);
+    for (const invalid of [null, ' ']) expect(() => service.isCrewLaunch(invalid)).toThrow(/launchCommand/);
+  });
+
   it('is refused while crews are off, and only then', async () => {
     store({ version: 1, profiles: { small: profile() } });
     expect(await refusal(launch)).toBeNull();
-    store({ version: 1, enabled: false, profiles: { small: profile() } });
+    await service.save({ enabled: false, profiles: { small: profile() }, revision: (await service.read()).revision });
     expect(await refusal(launch)).toMatch(/switched off.*Settings → Agents/);
     expect(await refusal('codedeck-crew run --profile small')).toMatch(/switched off/);
   });

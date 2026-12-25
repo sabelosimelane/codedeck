@@ -1,0 +1,121 @@
+import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { isStoredProjectConfig } from '../src/config.js';
+import { CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
+import { temporaryFolder, writeFiles } from '../test-support/repo.js';
+
+let folder, root;
+beforeEach(() => {
+  folder = temporaryFolder();
+  root = folder.root;
+});
+afterEach(() => folder.remove());
+
+const put = files => writeFiles(root, files);
+const manifest = value => put({ 'package.json': JSON.stringify(value) });
+const refused = pattern => {
+  expect(() => discoverChecks(root)).toThrow(CheckDiscoveryError);
+  expect(() => discoverChecks(root)).toThrow(pattern);
+  expect(() => discoverChecks(root)).not.toThrow(/SENSITIVE/);
+};
+
+describe('discoverChecks', () => {
+  it('uses a dependency-free Node project’s test script for both checks without running or copying it', () => {
+    manifest({ scripts: { test: 'node --test', pretest: 'touch SENSITIVE' } });
+    put({ 'crew.json': '{' });
+    const config = discoverChecks(root);
+    expect(isStoredProjectConfig(config)).toBe(true);
+    expect(config.setup).toEqual([]);
+    expect(config.checks).toEqual({ piece: ['npm test'], final: ['npm test'] });
+    expect(existsSync(path.join(root, 'SENSITIVE'))).toBe(false);
+  });
+
+  it('runs npm workspace tests in their own directories, including hoisted Vitest, and builds after merging', () => {
+    manifest({ workspaces: ['server', 'client', 'crew'], devDependencies: { vitest: '^4' },
+      scripts: { 'check:catches': 'node a.js', 'check:crew': 'node b.js' } });
+    put({
+      'package-lock.json': '{}',
+      'server/package.json': '{}', 'server/vitest.config.js': 'throw Error("SENSITIVE")',
+      'client/package.json': '{"scripts":{"build":"vite build"}}', 'client/vitest.config.ts': '',
+      'crew/package.json': '{"scripts":{"test":"vitest run --maxWorkers=1"}}',
+    });
+    const config = discoverChecks(root);
+    expect(config.setup).toEqual(['npm ci --no-audit --no-fund']);
+    expect(config.checks.piece).toEqual([
+      'npm run check:catches', 'npm run check:crew',
+      '(cd server && ../node_modules/.bin/vitest run --maxWorkers=1)',
+      '(cd client && ../node_modules/.bin/vitest run --maxWorkers=1)',
+      'npm test --workspace ./crew',
+    ]);
+    expect(config.checks.final).toEqual([...config.checks.piece, 'npm run build --workspace ./client']);
+  });
+
+  it.each([
+    ['vitest run', 'npm test -- --maxWorkers=1'],
+    ['vitest', 'npm test -- run --maxWorkers=1'],
+    ['jest', 'npm test -- --maxWorkers=2'],
+    ['jest --runInBand', 'npm test'],
+  ])('honours resource limits for %s', (test, command) => {
+    manifest({ scripts: { test }, dependencies: { tool: '1' } });
+    const config = discoverChecks(root);
+    expect(config.setup).toEqual(['npm install --no-package-lock --no-audit --no-fund']);
+    expect(config.checks.piece).toEqual([command]);
+  });
+
+  it.each([
+    [{ 'pom.xml': '', mvnw: '' }, './mvnw test', './mvnw verify'],
+    [{ 'build.gradle.kts': '', gradlew: '' }, './gradlew test', './gradlew build'],
+    [{ 'build.gradle': '', gradlew: '' }, './gradlew test', './gradlew build'],
+    [{ Makefile: '.PHONY: test\ntest: build\n\ttrue\n' }, 'make test', 'make test'],
+  ])('uses native build tools %#', (files, piece, final) => {
+    put(files);
+    expect(discoverChecks(root).checks).toEqual({ piece: [piece], final: [final] });
+  });
+
+  it.each([null, '', 'relative', '/bad\0path'])('rejects invalid checkout %#', value => {
+    expect(() => discoverChecks(value)).toThrow(CheckDiscoveryError);
+    expect(() => discoverChecks(value)).toThrow(/absolute/);
+  });
+  it('requires a directory', () => {
+    put({ file: '' });
+    expect(() => discoverChecks(path.join(root, 'file'))).toThrow(/directory/);
+  });
+  it.each([{}, { Makefile: 'test-only: foo' }, { 'package.json': '{"scripts":{"build":"vite"}}' }])('flags missing tests %#', files => {
+    put(files);
+    refused(/No .*test/);
+  });
+  it.each([
+    ['{SENSITIVE', /JSON/], ['[]', /package.json/], ['{"scripts":null}', /scripts/],
+    ['{"scripts":{"test":" "}}', /scripts/], ['{"scripts":{"test":"node --test","build":false}}', /scripts/],
+    ['{"scripts":{"test":"echo \\"Error: no test specified\\" && exit 1"}}', /test/],
+    ['{"scripts":{"test":"vitest run --maxWorkers=9"}}', /worker/i],
+    ['{"scripts":{"test":"jest && echo SENSITIVE"}}', /worker/i],
+    ['{"scripts":{"check:SENSITIVE;true":"node x","test":"npm run test:unit"}}', /scripts/],
+    ['{"workspaces":{}}', /workspaces/], ['{"workspaces":[null]}', /workspaces/],
+    ['{"workspaces":["../SENSITIVE"]}', /workspaces/], ['{"workspaces":["x;echo SENSITIVE"]}', /workspaces/],
+    ['{"dependencies":null}', /dependencies/], ['{"devDependencies":{"vitest":null}}', /devDependencies/],
+  ])('refuses invalid package fields %#', (source, pattern) => {
+    put({ 'package.json': source });
+    refused(pattern);
+  });
+  it('will not follow an external manifest or workspace symlink', () => {
+    put({ file: '{}' });
+    symlinkSync(path.join(root, 'file'), path.join(root, 'package.json'));
+    refused(/regular file/);
+  });
+  it('checks every workspace path component', () => {
+    manifest({ workspaces: ['packages/client'] });
+    mkdirSync(path.join(root, 'other'));
+    symlinkSync(path.join(root, 'other'), path.join(root, 'packages'));
+    refused(/workspaces/);
+  });
+  it('rejects an oversized manifest', () => {
+    put({ 'package.json': ' '.repeat(262145) });
+    refused(/size/);
+  });
+  it('does not silently truncate an excessive number of checks', () => {
+    manifest({ scripts: Object.fromEntries(Array.from({ length: 11 }, (_, i) => ['check:' + i, 'node a.js'])) });
+    refused(/10/);
+  });
+});

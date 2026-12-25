@@ -150,11 +150,12 @@ codedeck/
 
 `crew/` is a package of its own: a terminal program that has several agents build one phase, seen by
 CodeDeck as one custom-command agent. Nothing in it imports from `server/`, `client/` or `shared/`
-and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run check:crew`). Outside
-it there are only `server/agent-profiles/crew.js`, the owner's settings of it (`server/crew-settings.js` with its route
-runs `codedeck-crew settings`, which owns the file and its rules; `CrewSettings.jsx` shows the answer), the `crew` workspace, the check and its CI step,
-`server/__tests__/crew-profile.test.js` and `crew-live.test.js`, and documentation
-(`docs/specifications/2026-12-24-104004-crew-spec.md` §3).
+and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run check:crew`).
+`server/crew-settings.js` runs `codedeck-crew settings` for global SQLite profiles and
+`codedeck-crew checks` for repository discovery. `CrewSettings.jsx` edits the profiles and
+previews the Develop assignment. The pipeline router applies the assignment at launch.
+See `server/agent-profiles/crew.js`, `server/__tests__/crew-profile.test.js`,
+`server/__tests__/crew-live.test.js` and `docs/specifications/2026-12-24-104004-crew-spec.md` §3.
 
 ```
 crew/

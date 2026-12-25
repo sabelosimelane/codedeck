@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast }) }));
 import CrewSettings from '../CrewSettings';
+import { readDevelopmentAssignment } from '../AgentSettings';
 
 const profile = (more = {}) => ({
   staffing: 'fixed',
@@ -56,6 +57,33 @@ const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { 
 const press = name => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('Settings → Agents → Crew', () => {
+  it('explains who takes over local development and how to configure it', async () => {
+    await open();
+    expect(screen.getByText(/new local workflow runs/i).textContent).toMatch(/Develop.*Developer.*team.*step/i);
+    expect(screen.getByText(/exactly one saved/i).textContent).toMatch(/all projects on this machine/i);
+    expect(screen.getByText(/test and build commands/i).textContent).toMatch(/automatically.*the repository where the run starts.*cannot start.*missing/i);
+    expect(screen.getByText(/Team of agents handles development/)).toBeTruthy();
+  });
+
+  it('uses the saved launch agent when enabled, and ignores unconfigured and disabled settings', async () => {
+    expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents' });
+    stored.enabled = false;
+    expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
+    stored.enabled = true;
+    stored.revision = null;
+    stored.profiles = {};
+    expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
+  });
+
+  it('reports a missing, ambiguous or unknown launch profile, and unavailable settings', async () => {
+    expect((await readDevelopmentAssignment([])).problem).toMatch(/exactly one saved/i);
+    expect((await readDevelopmentAssignment([...AGENTS, AGENTS[0]])).problem).toMatch(/exactly one saved/i);
+    stored.profiles = { other: profile() };
+    expect((await readDevelopmentAssignment(AGENTS)).problem).toMatch(/profile/);
+    refusal = { status: 409, message: 'Settings changed' };
+    await expect(readDevelopmentAssignment(AGENTS)).rejects.toThrow('Settings changed');
+  });
+
   it('shows who uses the crew and how large it can become', async () => {
     await open();
     expect(screen.getByText(/used by Team of agents/)).toBeTruthy();
@@ -198,9 +226,9 @@ describe('Settings → Agents → Crew', () => {
   });
 
   it('says why the settings cannot be read, and reads them again', async () => {
-    refusal = { status: 409, message: 'profiles.json is not JSON' };
+    refusal = { status: 409, message: 'Stored Crew settings are invalid' };
     await open();
-    expect(screen.getByRole('alert').textContent).toBe('profiles.json is not JSON');
+    expect(screen.getByRole('alert').textContent).toBe('Stored Crew settings are invalid');
     refusal = null;
     press('Read the crew settings again');
     expect(await screen.findByText('Crews are on')).toBeTruthy();

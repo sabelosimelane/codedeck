@@ -4,6 +4,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { adapterOf } from '../src/adapters/index.js';
+import { openDatabase } from '../src/board/db.js';
+import { readSettings, saveSettings } from '../src/settings.js';
 import { readUnits } from '../src/board/units.js';
 import { runCommand } from '../src/command.js';
 import { createProcessLog, signalGroup } from '../src/processes.js';
@@ -21,6 +23,20 @@ const send = async (crew, text = BRIEF) => {
   return crew.advance();
 };
 const beforeTurns = script => at.beforeTurns(script);
+const editProfile = change => {
+  const { enabled, profiles, revision } = readSettings(at.home);
+  change(profiles.standard);
+  saveSettings(at.home, { enabled, profiles, revision });
+};
+const overwriteLimit = active => {
+  // Exercise the database read guard, bypassing normal validation only in this corruption test.
+  const db = openDatabase(path.join(at.home, 'crew.db'));
+  try {
+    db.prepare("UPDATE crew_settings SET settings = json_set(settings, '$.profiles.standard.limits.active', ?)").run(active);
+  } finally {
+    db.close();
+  }
+};
 const file = name => path.join(at.folder.root, name);
 /**
  * Once a piece is open m1 recruits m2, and then holds nothing until m2 has retired it: one that holds a
@@ -132,12 +148,6 @@ fi`);
 describe('a round runs on the settings read at its start', () => {
   const config = word => JSON.stringify({ version: 1, checks: { piece: [`echo ${word} >> ${file('marks')}`] } });
   const marks = () => readFileSync(file('marks'), 'utf8').trim().split('\n');
-  const editProfile = change => {
-    const profiles = path.join(at.home, 'profiles.json');
-    const value = JSON.parse(readFileSync(profiles, 'utf8'));
-    change(value.profiles.standard);
-    writeFileSync(profiles, JSON.stringify(value));
-  };
   const firstRound = async (more = {}) => {
     at = project({ plan: TWO_PHASES, ...more });
     writeFiles(at.worktree, { 'crew.json': config('old') });
@@ -185,7 +195,7 @@ describe('a round runs on the settings read at its start', () => {
 
   it.each([
     ['crew.json', () => writeFiles(at.worktree, { 'crew.json': JSON.stringify({ version: 1, checks: { piece: [] } }) }), () => writeFiles(at.worktree, { 'crew.json': config('new') }), /crew\.json is not valid/],
-    ['profiles.json', () => editProfile(profile => { profile.limits.active = 99; }), () => editProfile(profile => { profile.limits.active = 2; }), /profiles\.json is not valid/],
+    ['crew_settings', () => overwriteLimit(99), () => overwriteLimit(2), /profiles.standard.limits.active/],
   ])('refuses the round while %s is invalid, and starts it once it is put right', async (name, breakIt, mend, message) => {
     const first = await firstRound();
     breakIt();
@@ -316,13 +326,10 @@ describe('ending a process group that has already ended is not an error', () => 
 describe('the members of a round are those its stored profile lists', () => {
   const PLAN = '## Phase 1: Login\n- [ ] One\n- [ ] Two\n- [ ] Three\n\n## Phase 2: Logout\n- [ ] Four\n- [ ] Five\n- [ ] Six\n';
   const entry = (name, model, count) => ({ name, provider: 'claude', model, effort: 'high', count });
-  const setProfile = (members, limits = {}) => {
-    const file = path.join(at.home, 'profiles.json');
-    const value = JSON.parse(readFileSync(file, 'utf8'));
-    Object.assign(value.profiles.standard, { members, reporter: members[0].name });
-    Object.assign(value.profiles.standard.limits, limits);
-    writeFileSync(file, JSON.stringify(value));
-  };
+  const setProfile = (members, limits = {}) => editProfile(profile => {
+    Object.assign(profile, { members, reporter: members[0].name });
+    Object.assign(profile.limits, limits);
+  });
   const builderTurns = from => at.turns().slice(from).filter(turn => turn.member !== 'reporter');
   const both = [entry('builder', 'opus', 2), entry('second', 'sonnet', 1)];
 
@@ -444,12 +451,6 @@ describe('a brief that could not be taken in is tried again by the owner\'s answ
 
 describe('after the owner answers, the members the stored profile has room for go on, and no others', () => {
   const PLAN = '## Phase 1: Login\n- [ ] One\n- [ ] Two\n- [ ] Three\n\n## Phase 2: Logout\n- [ ] Four\n- [ ] Five\n- [ ] Six\n';
-  const edit = change => {
-    const file = path.join(at.home, 'profiles.json');
-    const value = JSON.parse(readFileSync(file, 'utf8'));
-    change(value.profiles.standard);
-    writeFileSync(file, JSON.stringify(value));
-  };
   const answer = async crew => {
     crew.post({ type: 'answer', text: 'Fixed.' });
     return crew.advance();
@@ -470,7 +471,7 @@ describe('after the owner answers, the members the stored profile has room for g
     const crew = await at.crew();
     expect(await send(crew)).toEqual({ status: 'continue' });
     undo();
-    if (change) edit(change);
+    if (change) editProfile(change);
     at.env.STANDIN_MODE = 'garbage';
     expect((await send(crew)).questions[0].question).toMatch(/^All members have failed/);
     at.env.STANDIN_MODE = 'stepwise';
@@ -486,7 +487,7 @@ describe('after the owner answers, the members the stored profile has room for g
     at = project({ plan: PLAN, mode: 'stepwise', ...two });
     const crew = await at.crew();
     expect(await send(crew)).toEqual({ status: 'continue' });
-    edit(change);
+    editProfile(change);
     const first = at.rows('members').find(member => member.id === 'm1').worktree;
     const lock = path.join(git(first, 'rev-parse', '--path-format=absolute', '--git-dir').trim(), 'index.lock');
     writeFileSync(lock, '');
@@ -708,12 +709,6 @@ describe('a worktree setup did not finish in stays unused when it cannot be remo
 
 describe('under fixed, the places of the profile go in order to the members that can work, and a free one is filled', () => {
   const entry = (name, model) => ({ name, provider: 'claude', model, effort: 'high', count: 1 });
-  const edit = change => {
-    const target = path.join(at.home, 'profiles.json');
-    const value = JSON.parse(readFileSync(target, 'utf8'));
-    change(value.profiles.standard);
-    writeFileSync(target, JSON.stringify(value));
-  };
   const builder = entry('builder', 'opus');
   const second = entry('second', 'sonnet');
 
@@ -724,12 +719,12 @@ describe('under fixed, the places of the profile go in order to the members that
     ['nobody retired, builder and second', false, [builder, second], 2, ['opus', 'sonnet']],
   ])('when %s', async (name, retired, members, active, models) => {
     at = project({ plan: PLAN_OF_TWO, mode: 'stepwise', limits: { active: 2, total: 3 }, ...(retired && { staffing: 'self' }) });
-    if (!retired) edit(profile => { profile.members = [builder, second]; profile.reporter = 'builder'; });
+    if (!retired) editProfile(profile => { profile.members = [builder, second]; profile.reporter = 'builder'; });
     const undo = retired ? handOver() : () => {};
     const crew = await at.crew();
     expect(await send(crew)).toEqual({ status: 'continue' });
     undo();
-    edit(profile => {
+    editProfile(profile => {
       profile.staffing = 'fixed';
       profile.members = members;
       profile.reporter = 'builder';

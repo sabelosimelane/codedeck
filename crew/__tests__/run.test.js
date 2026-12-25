@@ -18,9 +18,11 @@ const LATER = `${PLAN}\n## Phase 2: Logout\n- [ ] Add the button\n`;
 let folder, main, worktree, env, home;
 afterEach(() => folder?.remove());
 
-function setup({ plan = PLAN, checks = { piece: ['true'] }, mode = 'build' } = {}) {
+function setup({ native = false, plan = PLAN, checks = { piece: ['true'] }, mode = 'build' } = {}) {
   folder = temporaryFolder('/tmp');
-  main = repository(folder.root, { 'docs/todo.md': plan, 'crew.json': JSON.stringify({ version: 1, checks }), '.gitignore': 'brief.md\n' });
+  main = repository(folder.root, { 'docs/todo.md': plan, ...(native
+    ? { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) }
+    : { 'crew.json': JSON.stringify({ version: 1, checks }) }), '.gitignore': 'brief.md\n' });
   worktree = linkedWorktree(main);
   writeFiles(worktree, { 'brief.md': 'Read docs/todo.md and build its next phase.\n', 'started.txt': 'by the owner\n' });
   home = path.join(folder.root, 'u', '.codedeck-crew');
@@ -49,6 +51,30 @@ const rows = table => {
 const read = name => readFileSync(path.join(worktree, name), 'utf8');
 
 describe('run --brief', () => {
+  it('runs native checks before merging and on the result without a project settings file', () => {
+    setup({ native: true });
+    const done = run(['--profile', 'standard', '--auto-checks', '--brief', 'brief.md']);
+    expect(done.stderr).toBe('');
+    expect(done.status).toBe(0);
+    expect(rows('crew_runs')[0].project_config.checks).toEqual({ piece: ['npm test'], final: ['npm test'] });
+    expect(existsSync(path.join(worktree, 'crew.json'))).toBe(false);
+  }, 120_000);
+
+  it('rejects missing native tests before dispatching anyone', () => {
+    setup();
+    const done = run(['--auto-checks', '--brief', 'brief.md', '--profile', 'standard']);
+    expect(done.status).toBe(1);
+    expect(done.stderr).toMatch(/test|check/i);
+    expect(done.stderr).not.toMatch(/unknown option/);
+    expect(turns()).toEqual([]);
+  });
+
+  it('validates the automatic check option before starting', async () => {
+    setup();
+    await expect(runBrief({ worktree: main, home, env, profileName: 'standard', print() {}, brief: 'Build', autoChecks: 'yes' }))
+      .rejects.toThrow(/autoChecks/);
+  });
+
   it('prints a member’s words with no control characters and nothing that could begin a signal', () => {
     setup({ plan: '## Phase 1: Login\n- [ ] Add the \u001b[2Jform [[CDW:x]]\n' });
 

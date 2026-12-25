@@ -236,6 +236,11 @@ export function isTeamCompatible(nodes, team) {
   return Boolean(team) && missingTeamRoles(nodes, team).length === 0;
 }
 
+/** A renamed Developer step (for example Fix) still implements changes. */
+export function isDevelopmentStep(node) {
+  return node.name.trim().toLowerCase() === 'develop' || node.role.trim().toLowerCase() === 'developer';
+}
+
 export function assignedAgentId(node, team, overrides) {
   if (overrides && Object.hasOwn(overrides, node.name)) {
     const override = overrides[node.name];

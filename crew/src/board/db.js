@@ -1,4 +1,4 @@
-/** `crew.db`: the board's own database (Spec §7). Only the service process opens it. */
+/** The board and global Crew settings share the machine's private SQLite database. */
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -6,8 +6,9 @@ import { absolute } from '../guard.js';
 
 const require = createRequire(import.meta.url);
 
-// No CHECK or NOT NULL: every field is guarded where a row is read (rows.js).
+// profiles.js guards the global settings row. rows.js guards each board row.
 const SCHEMA = `
+CREATE TABLE IF NOT EXISTS crew_settings (id INTEGER PRIMARY KEY CHECK (id = 1), settings TEXT, revision TEXT);
 CREATE TABLE IF NOT EXISTS crew_runs (id TEXT PRIMARY KEY, run_worktree TEXT, git_dir TEXT, round INTEGER, status TEXT,
   phase_source TEXT, phase_heading TEXT, scope TEXT, profile TEXT, project_config TEXT, last_applied_tree TEXT,
   integration_commit TEXT, reopened INTEGER, worked_ms INTEGER, created_at TEXT, updated_at TEXT);

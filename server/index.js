@@ -1189,6 +1189,11 @@ const crewSettings = createCrewSettings();
 app.use(createCrewSettingsRouter({ service: crewSettings }));
 const pipelinesRouter = createPipelinesRouter({
   launchRefusal: crewSettings.refusalToStart,
+  developmentPolicy: {
+    select: crewSettings.developAgent,
+    checkRoot: crewSettings.checkDevelopRoot,
+    owns: crewSettings.isCrewLaunch,
+  },
   links: qualityLinks,
   db,
   attachmentStagingRoot: pipelineAttachmentStagingRoot,

@@ -35,8 +35,31 @@ const toProfile = form => ({
 const toForms = profiles => Object.fromEntries(Object.entries(profiles).map(([name, profile]) => [name, toForm(profile)]));
 const toProfiles = forms => Object.fromEntries(Object.entries(forms).map(([name, form]) => [name, toProfile(form)]));
 
-const launches = (agent, name) => /codedeck-crew(?:\.mjs)?['"]?\s+run\s/.test(agent.launchCommand)
-  && new RegExp(`--profile[\\s=]+['"]?${name}['"]?(?:\\s|$)`).test(agent.launchCommand);
+const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
+const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
+
+function launchProfile(agent) {
+  const match = LAUNCHES.exec(agent.launchCommand);
+  if (!match) return null;
+  return INTERACTIVE.exec(agent.launchCommand.slice(match.index + match[0].length).trim())?.[2];
+}
+
+/** Preview only. The server resolves the saved agent again when starting the run. */
+function developmentAssignment(settings, agents) {
+  if (!settings.enabled || settings.revision === null) return null;
+  const launchers = agents.filter(agent => LAUNCHES.test(agent.launchCommand));
+  if (launchers.length !== 1) return { problem: 'Develop needs exactly one saved Crew agent in Settings → Agents.' };
+  const [agent] = launchers;
+  const profile = launchProfile(agent);
+  if (!profile || !Object.hasOwn(settings.profiles, profile)) {
+    return { problem: 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.' };
+  }
+  return { label: `Crew · ${agent.name}` };
+}
+
+export async function readDevelopmentAssignment(agents) {
+  return developmentAssignment(await readCrewSettings(), agents);
+}
 
 /** How many agents this can become, in words. */
 function sizeInWords({ staffing, limits, members }) {
@@ -116,7 +139,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
       showToast({ type: 'error', message });
     }
   }, [show, showToast]);
-  // The file can also be edited by hand, so it is read each time the tab opens; a draft is kept.
+  // Refresh machine-wide settings when opening the tab, preserving any draft.
   useEffect(() => { if (active && !dirtyRef.current) load(); }, [active, load]);
 
   // Apart from the settings: one CLI takes seconds to list its models, and the form need not wait for it.
@@ -190,7 +213,8 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
   const limitField = ([field, caption]) => (
     <TextField key={field} label={caption} caption={caption} inputMode="numeric" value={form.limits[field]} onChange={setLimit(field)} error={errorAt(`limits.${field}`)} />
   );
-  const users = selected === null ? [] : agents.filter(agent => launches(agent, selected)).map(agent => agent.name);
+  const users = selected === null ? [] : agents.filter(agent => launchProfile(agent) === selected).map(agent => agent.name);
+  const assignment = developmentAssignment(saved, agents);
   const shown = form === null ? [] : [
     ...[...LIMITS, ...DETAILS].map(([field]) => `${at}.limits.${field}`), `${at}.reporter`,
     ...form.members.flatMap((_, index) => ['name', 'provider', 'model', 'effort', 'count'].map(field => `${at}.members[${index}].${field}`)),
@@ -200,14 +224,19 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
     <section className="pipeline-section" aria-labelledby="crew-settings">
       <h3 id="crew-settings">Crew</h3>
       <p className="pipeline-hint">
-        A crew is several agents building one phase together. CodeDeck sees it as one agent, and only a step that is given that agent
-        uses it. Its agents run without asking for permission, with your own access to this machine.
+        In new local workflow runs, enabling Crew assigns every Develop step and every step with the Developer role to Crew.
+        This takes priority over team and step assignments. Members run without asking for permission, with your own access to this machine.
+      </p>
+      <p className="pipeline-hint">These settings apply to all projects on this machine. Use exactly one saved Crew agent.</p>
+      <p className="pipeline-hint">
+        Crew automatically looks for test and build commands in the repository where the run starts. The run cannot start if required checks are missing.
       </p>
       <div className="pipeline-item">
         <span className="pipeline-item-text">
-          <span>Crews are {saved.enabled ? 'on' : 'off'}</span>
+          <span>{saved.revision === null ? 'Crew setup required' : `Crews are ${saved.enabled ? 'on' : 'off'}`}</span>
           <span className="pipeline-item-meta">
-            {saved.enabled ? 'A run may start one.' : 'A run that would use one is refused before it starts. One that was already working finishes.'}
+            {assignment ? assignment.problem ?? `${assignment.label} handles development.`
+              : saved.revision === null ? 'Saving the first profile enables Crew.' : 'New runs use their assigned agents. Running crews finish their work.'}
           </span>
         </span>
         {saved.revision !== null && <Button size="small" disabled={saving} onClick={toggle}>{saved.enabled ? 'Switch crews off' : 'Switch crews on'}</Button>}

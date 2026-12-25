@@ -2641,6 +2641,105 @@ describe('pipelines API — worktrees', () => {
     expect(ctx.readWorktreeChanges).toHaveBeenCalledWith(expect.objectContaining({execFile:remoteGit}));
   });
 
+  describe('automatic development assignment', () => {
+    it.each(['select', 'checkRoot', 'owns'])('requires a callable %s when a policy is supplied', async method => {
+      const developmentPolicy = { select() {}, checkRoot() {}, owns() {}, [method]: null };
+      await expect(setup({ routerDeps: { developmentPolicy } })).rejects.toThrow('developmentPolicy.' + method);
+    });
+
+    async function configured() {
+      const policy = {
+        select: vi.fn(async ({ agents }) => agents.find(agent => agent.name === 'Builders')),
+        checkRoot: vi.fn(async () => {}),
+        owns: command => command === 'builders run',
+      };
+      const ctx = await setupWorktrees(undefined, { routerDeps: { developmentPolicy: policy } });
+      const { agent, team, workflow } = await seedReady(ctx);
+      const builders = ctx.agentStore.create(agentBody({ name: 'Builders', launchCommand: 'builders run' }));
+      return { ctx, agent, team, workflow, policy, builders };
+    }
+
+    it('supersedes team and explicit effort overrides only for development and preserves idempotency', async () => {
+      const { ctx, policy, agent, builders } = await configured();
+      const workflow = ctx.workflowStore.create({ name: 'Build', agentsDecide: false, nodes: [
+        node(agent.id, { name: 'dEvElOp', role: 'Planner' }),
+        node(agent.id, { name: 'Fix' }),
+        node(agent.id, { name: 'Review', role: 'Reviewer' }),
+      ] });
+      const preset = ctx.agentStore.create(agentBody({ name: 'Solo', launchCommand: 'command codex --model gpt-6-sol' }));
+      const body = startBody(workflow, { stepOverrides: { dEvElOp: { agentId: preset.id, effort: 'high' } } });
+      const started = await request(ctx.app).post(`${base}/runs`).send(body);
+      expect(started.status).toBe(201);
+      const run = ctx.runStore.get(started.body.id);
+      expect(run.definition.steps.map(step => [step.agent.id, step.agent.launchCommand, step.agent.assignment.source])).toEqual([
+        [builders.id, 'builders run', 'override'], [builders.id, 'builders run', 'override'], [agent.id, agent.launchCommand, 'team'],
+      ]);
+      expect(policy.select).toHaveBeenCalledWith({ host: 'local', agents: expect.arrayContaining([builders]) });
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path);
+      policy.select.mockResolvedValue(null);
+      const retried = await request(ctx.app).post(`${base}/runs`).send(body);
+      expect(retried.status).toBe(200);
+      expect(retried.body.id).toBe(run.id);
+      expect(policy.select).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not require the team to staff a managed role and leaves Setup alone', async () => {
+      const { ctx, agent, workflow, builders } = await configured();
+      const team = createTeamStore(ctx.db).create({ name: 'Test team', members: [{ role: 'Tester', agentId: agent.id }] });
+      const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow, { worktreePath: undefined, teamId: team.id }));
+      expect(started.status).toBe(201);
+      expect(ctx.runStore.get(started.body.id).definition.steps.map(step => step.agent.id)).toEqual([agent.id, builders.id]);
+    });
+
+    it.each(['select', 'checkRoot'])('refuses preview and launch when %s reports a configuration problem', async method => {
+      const { ctx, workflow, policy, team } = await configured();
+      policy[method].mockRejectedValue(Object.assign(new Error('Configure the builders.'), { status: 409 }));
+      const intent = startBody(workflow, { teamId: team.id });
+      for (const response of [
+        await request(ctx.app).post(`${base}/runs/preflight`).send({ intent, decisions: [], additions: [] }),
+        await request(ctx.app).post(`${base}/runs`).send(intent),
+      ]) {
+        expect(response.status).toBe(409);
+        expect(response.body).toMatchObject({ traceId: expect.any(String), detail: 'Configure the builders.' });
+      }
+      expect(ctx.runStore.list()).toEqual([]);
+      expect(ctx.scheduled).toHaveLength(0);
+    });
+
+    it('keeps the managed assignment through active changes and stopped team replacements', async () => {
+      const { ctx, workflow, agent, builders } = await configured();
+      const launched = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow));
+      expect(launched.status).toBe(201);
+      const run = ctx.runStore.get(launched.body.id);
+      const change = expectedUpdatedAt => request(ctx.app).put(`${base}/runs/${run.id}/team`).send({
+        expectedUpdatedAt, stepOverrides: { Develop: agent.id },
+      });
+      expect((await change(run.updatedAt)).status).toBe(409);
+      const stopped = await ctx.engine.stop(run.id);
+      expect((await change(stopped.updatedAt)).status).toBe(409);
+      const other = createTeamStore(ctx.db).create({ name: 'Second', members: [{ role: 'Tester', agentId: agent.id }] });
+      await ctx.router().runActions.changeTeam(run.id, other.id, stopped.updatedAt);
+      expect(ctx.runStore.get(run.id).definition.steps[0].agent.id).toBe(builders.id);
+    });
+
+    it('leaves assignments alone when off and skips selection for disabled development steps', async () => {
+      const { ctx, policy, agent } = await configured();
+      policy.select.mockResolvedValue(null);
+      const workflow = ctx.workflowStore.create({ name: 'Draft', agentsDecide: false, nodes: [
+        node(agent.id), node(agent.id, { name: 'Plan', role: 'Planner' }),
+      ] });
+      for (const disabledSteps of [[], ['Develop']]) {
+        const started = await request(ctx.app).post(`${base}/runs`).send(startBody(workflow, {
+          requestId: 'start-' + disabledSteps.length, worktreePath: undefined, disabledSteps,
+        }));
+        expect(started.status).toBe(201);
+        expect(ctx.runStore.get(started.body.id).definition.steps.every(step => step.agent.id === agent.id)).toBe(true);
+      }
+      expect(policy.select).toHaveBeenCalledTimes(1);
+      expect(policy.checkRoot).not.toHaveBeenCalled();
+    });
+  });
+
   it('does not start or preview a run with an agent the owner switched off, and starts nothing', async () => {
     const launchRefusal = vi.fn(async ({ launchCommand }) => (launchCommand.startsWith('codex') ? 'This agent is switched off.' : null));
     const ctx = await setupWorktrees(undefined, { routerDeps: { launchRefusal } });

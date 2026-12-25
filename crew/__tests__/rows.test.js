@@ -57,9 +57,11 @@ const BAD = {
 
 describe('the tables of crew.db', () => {
   const columns = table => db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name);
-  const tables = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all().map(row => row.name);
+  const tables = () => db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name != 'crew_settings'").all().map(row => row.name);
 
   it('are those of the specification, and the test names a bad value for every column', () => {
+    // The settings store checks its own singleton and every field in settings.test.js.
+    expect(columns('crew_settings')).toEqual(['id', 'settings', 'revision']);
     expect(tables().sort()).toEqual(['counters', 'crew_runs', 'events', 'members', 'messages', 'notes', 'pieces', 'questions', 'service_stacks', 'turns', 'units']);
     expect(Object.keys(BAD).sort()).toEqual(tables().sort());
     for (const table of tables()) expect(Object.keys(BAD[table]).sort(), table).toEqual(columns(table).sort());

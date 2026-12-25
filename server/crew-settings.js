@@ -1,6 +1,6 @@
 /**
  * The owner's crew settings, read and saved by the crew program itself (`codedeck-crew settings`):
- * its package owns the file and every rule about it, and CodeDeck only passes them on.
+ * its package owns the SQLite store and validation rules. CodeDeck selects the saved launcher.
  */
 import { execFile as nodeExecFile } from 'node:child_process';
 import path from 'node:path';
@@ -12,8 +12,15 @@ const REFUSALS = { invalid: 400, changed: 409, unreadable: 409 };
 const REVISION = /^[0-9a-f]{64}$/;
 // The launch line of a saved agent that starts a crew, whatever checkout the program is in.
 const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
+// Only the interactive form accepts a step's prompt. A --brief command runs a file and exits.
+const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function isCrewLaunch(launchCommand) {
+  if (typeof launchCommand !== 'string' || !launchCommand.trim()) throw new Error('crew settings: launchCommand must be non-empty text');
+  return LAUNCHES.test(launchCommand);
+}
 
 /** A refusal of the program that the owner can do something about. */
 export class CrewSettingsError extends Error {
@@ -88,9 +95,46 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
+    isCrewLaunch,
+    /** The same discovery that runs in a member's checkout, without executing any commands. */
+    async checkDevelopRoot(root) {
+      if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('crew settings: root must be an absolute path');
+      await ask(['checks', '--worktree', root], null, reply => {
+        if (!isObject(reply) || reply.ready !== true) throw new Error('crew checks: expected ready to be true');
+      });
+    },
     save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
     /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */
     models: () => ask(['models'], null, checkedModels),
+    /** Only a saved, enabled configuration takes over local Develop steps. */
+    async developAgent(selection) {
+      if (!isObject(selection)) throw new Error('crew settings: selection must be an object');
+      const { host, agents } = selection;
+      if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
+      if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
+      // The store already checks every saved field. Only the command determines membership here.
+      const launchers = agents.filter((agent, index) => {
+        if (!isObject(agent) || typeof agent.launchCommand !== 'string' || !agent.launchCommand.trim()) {
+          throw new Error(`crew settings: agents[${index}].launchCommand must be non-empty text`);
+        }
+        return LAUNCHES.test(agent.launchCommand);
+      });
+      if (host !== 'local') return null;
+      const { enabled, revision, profiles } = await read();
+      if (!enabled || revision === null) return null;
+      if (launchers.length !== 1) {
+        throw new CrewSettingsError('Develop needs exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
+      }
+      const [agent] = launchers;
+      const command = agent.launchCommand;
+      const launch = LAUNCHES.exec(command);
+      const args = command.slice(launch.index + launch[0].length).trim();
+      const profile = INTERACTIVE.exec(args)?.[2];
+      if (!profile || !Object.hasOwn(profiles, profile)) {
+        throw new CrewSettingsError('End the crew agent command with run --profile <name> using a saved profile in Settings → Agents.', 409);
+      }
+      return { ...agent, launchCommand: command + ' --auto-checks' };
+    },
     /** Why a run must not start with this agent on this host, or null. Another host has settings of its own. */
     async refusalToStart({ launchCommand, host }) {
       if (typeof launchCommand !== 'string') throw new Error('crew settings: launchCommand must be text');
