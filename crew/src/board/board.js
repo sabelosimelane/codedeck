@@ -8,7 +8,7 @@ import path from 'node:path';
 import { absolute, demand, isObject, text } from '../guard.js';
 import { Refused } from './errors.js';
 import { overlap, touches } from './paths.js';
-import { MOST_PIECES, planProblems, scopeUnits } from './plan.js';
+import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, readRows, update } from './rows.js';
 import { configFor } from '../staffing.js';
 import { isReady } from '../worktrees.js';
@@ -30,8 +30,9 @@ const shown = ({ run_id, ...row }) => row;
 /** Where the worktree of a run's member is (§7.1). */
 export const memberFolder = (home, runId, memberId) => path.join(home, 'worktrees', runId.slice(0, 8), memberId);
 
-export function createBoard({ db, home, now = () => new Date() } = {}) {
+export function createBoard({ db, home, now = () => new Date(), paired = false } = {}) {
   demand(isObject(db) && typeof db.prepare === 'function', 'createBoard: db must be an open database');
+  demand(typeof paired === 'boolean', 'createBoard: paired must be a boolean');
   absolute(home, 'createBoard: home');
   const time = () => now().toISOString();
   const transaction = work => db.transaction(work)();
@@ -402,13 +403,14 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
         units: units.map(unit => unit.id), least: 1, most: MOST_PIECES,
       });
       if (problems.length > 0) throw new Refused(`the plan is refused whole: ${problems.join('; ')}`);
+      const ordered = paired ? pairedPlan(given, run.project_config.sharedPaths) : given;
 
       if (scope === 'follow_up') {
         db.prepare('DELETE FROM units WHERE run_id = ? AND round = ?').run(run.id, run.round);
         for (const unit of units) insert(db, 'units', { run_id: run.id, round: run.round, id: unit.id, text: unit.text, line: unit.line, digest: unit.digest, done: 0 });
       }
-      const ids = Object.fromEntries(given.map(piece => [piece.key, `P${nextNumber(run.id, 'piece', 0)}`]));
-      for (const piece of given) {
+      const ids = Object.fromEntries(ordered.map(piece => [piece.key, `P${nextNumber(run.id, 'piece', 0)}`]));
+      for (const piece of ordered) {
         insert(db, 'pieces', newPiece(run, member, ids[piece.key], { ...piece, depends_on: piece.depends_on.map(key => ids[key]) }));
       }
       setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
@@ -423,6 +425,7 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
     return transaction(() => {
       const { run, member } = context(who);
       demandSplit(run, piecesOf(run));
+      if (paired && reviewOnly(given)) throw new Refused('Assign implementation work. Leave reviews to Verify.');
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
       insert(db, 'pieces', newPiece(run, member, id, given));
       demandSound(run, piecesOf(run));
@@ -456,6 +459,7 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
         const unmerged = (changes.depends_on ?? []).find(other => pieces.find(one => one.id === other)?.status !== 'merged');
         if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
       }
+      if (paired && reviewOnly({ ...piece, ...changes })) throw new Refused('Assign implementation work. Leave reviews to Verify.');
       setPiece(run, id, changes);
       demandSound(run, piecesOf(run), pieces);
       event(run.id, member.id, 'piece_amend', id, Object.keys(changes).join(', '));
@@ -501,6 +505,15 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
       const blocker = inTheWay(run, pieces, id, piece.paths);
       if (blocker) against.push(blocker);
       if (against.length > 0) throw new Refused(`${id} cannot be claimed: ${against.join('; ')}`);
+      // A planner can claim a piece before the scheduler gets a turn. Protect that first pair.
+      if (paired && piece.kind === 'work' && !pieces.some(one => one.kind === 'work' && ['claimed', 'merging', 'merged'].includes(one.status))) {
+        const ready = pieces.filter(one => one.status === 'open' && one.depends_on.length === 0);
+        const shared = run.project_config.sharedPaths;
+        const pair = independentPair(ready, shared);
+        if (pair && !ready.some(other => other !== piece && !overlap(piece.paths, other.paths, shared))) {
+          throw new Refused(`${id} blocks parallel development. Claim ${pair[0].id} or ${pair[1].id} first.`);
+        }
+      }
       setPiece(run, id, { status: 'claimed', claimed_by: member.id });
       event(run.id, member.id, 'claim', id);
       return pieceNow(run, id);
@@ -738,8 +751,14 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
       if (!piece) throw new Refused('you hold no piece to finish: claim one first');
       if (piece.kind === 'split') throw new Refused('the split piece is finished by `crew plan add`');
       if (piece.status === 'merging') throw new Refused(`${piece.id} is already being merged`);
+      if (paired && piece.kind === 'work') {
+        const others = piecesOf(run).filter(other => other.id !== piece.id && other.kind === 'work');
+        if (!others.some(other => ['claimed', 'merging', 'merged'].includes(other.status))) {
+          throw new Refused('Two developers must build in parallel. Use `crew piece add` to split off independent work and `crew piece amend` to narrow your paths. Check `crew status` for the other developer’s claim before finishing.');
+        }
+      }
       setPiece(run, piece.id, { status: 'merging' });
-      return { run, member, piece: pieceNow(run, piece.id) };
+      return { run, member, piece: pieceNow(run, piece.id), paired };
     });
   }
 

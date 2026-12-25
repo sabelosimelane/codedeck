@@ -22,6 +22,7 @@ import {
 import { isTransportFailure } from './command-runner.js';
 import { INITIAL_COLS, INITIAL_ROWS } from './mobile-session-start.js';
 import { createTerminalWorkflow } from './terminal-workflow.js';
+import { workerParent } from './worker-terminal.js';
 import { DEFAULT_RUN_TIMEOUTS } from '../shared/pipeline-definitions.mjs';
 
 const CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
@@ -1028,7 +1029,7 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
     ws.send(JSON.stringify({type:'protocol_error', message:'sessionId, cwd, cols and rows must be valid.'})); ws.close(4006, 'invalid_attachment'); return;
   }
   let incarnation = options.getSessionIncarnation?.(sessionId, {create: !params.has('incarnation')}) ?? null;
-  const requiresExisting = params.has('incarnation') || params.get('companion') === '1';
+  const requiresExisting = params.has('incarnation') || params.get('companion') === '1' || workerParent(sessionId) !== null;
   const expectedIncarnation = params.get('incarnation');
   if (params.get('companion') === '1' && !params.has('incarnation')) {
     ws.send(JSON.stringify({type:'protocol_error', message:'This session incarnation is no longer available.'})); ws.close(4002, 'session_incarnation_changed'); return;

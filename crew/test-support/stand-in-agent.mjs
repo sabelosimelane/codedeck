@@ -7,13 +7,6 @@ import path from 'node:path';
 
 const argv = process.argv.slice(2);
 const prompt = readFileSync(0, 'utf8');
-// Keep both test terminals open until the test has inspected the split.
-if (process.env.STANDIN_GATE) {
-  for (let count = 0; !existsSync(process.env.STANDIN_GATE); count++) {
-    if (count >= 200) throw new Error('The pane inspection did not finish');
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-}
 const session = argv[argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
 const mode = process.env.STANDIN_MODE || 'build';
 const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
@@ -176,10 +169,18 @@ async function build() {
           scope: 'phase', reason: 'two halves', pieces: ['a', 'b'].map(key => ({ key, title: key, goal: key, covers: [unit.id], paths: [`src/${key}/`], depends_on: [] })),
         }));
       }
+      if (mode === 'paired-build') {
+        const refused = refusal('plan', 'add', '--file', file);
+        note(refused);
+        if (!refused) return;
+        const plan = JSON.parse(readFileSync(file, 'utf8'));
+        plan.pieces.push({ key: 'second', title: 'Build the client', goal: 'Implement the form', covers: ['T1'], paths: ['src/second/'], depends_on: [] });
+        writeFileSync(file, JSON.stringify(plan));
+      }
       crew('plan', 'add', '--file', file);
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.
-      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'follow-edits') return;
+      if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build') return;
       continue;
     }
     if (mode.startsWith('limit') && now.you === 'm1' && once('limited')) {
@@ -200,6 +201,26 @@ async function build() {
     }
     // The other member may have taken it meanwhile.
     if (!now.holds && refusal('claim', next.id)) continue;
+    if (mode === 'paired-build') {
+      if (pieces.filter(item => item.kind === 'work').length === 1) {
+        note(refusal('finish', '--summary', 'No partner'));
+        crew('piece', 'add', '--title', 'Build the client', '--goal', 'Implement the form', '--covers', 'T1', '--paths', 'src/second/');
+      }
+      await together(now.you);
+      if (next.id === 'P1' && !existsSync('src/T1/half.txt')) {
+        note(refusal('finish', '--summary', 'No changes'));
+        writeFileSync(process.env.STANDIN_LOG + '.empty', '');
+      } else if (next.id === 'P2' && !existsSync(process.env.STANDIN_LOG + '.hung')) {
+        await until('empty check', () => existsSync(process.env.STANDIN_LOG + '.empty'));
+      }
+      // Keep both test terminals open until the test has inspected the split.
+      if (process.env.STANDIN_GATE) {
+        for (let count = 0; !existsSync(process.env.STANDIN_GATE); count++) {
+          if (count >= 200) throw new Error('The pane inspection did not finish');
+          await new Promise(resolve => setTimeout(resolve, 50));
+        }
+      }
+    }
     if (mode === 'hold') return;
     if (mode === 'break-first' && now.you === 'm1') {
       process.stdout.write('something went wrong\n');
@@ -228,16 +249,6 @@ async function build() {
     const folder = kind === 'repair' ? '.' : paths[0];
     mkdirSync(folder, { recursive: true });
     writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
-    if (mode === 'follow-edits') {
-      note(refusal('review'));
-      for (const stage of [1, 2]) {
-        for (let i = 0; !existsSync(process.env.STANDIN_LOG + '.seen' + stage); i++) {
-          if (i >= 160) throw new Error('Review failed to watch both edits');
-          await new Promise(resolve => setTimeout(resolve, 50));
-        }
-        if (stage === 1) writeFileSync(path.join(folder, 'extra.txt'), 'extra');
-      }
-    }
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
     git('add', '-A');
@@ -259,24 +270,5 @@ async function build() {
 }
 
 if (reporter) report();
-else if (prompt.startsWith('Read-only review of ')) {
-  const [, piece, builder] = /^Read-only review of (P\d+) for (m\d+)\./.exec(prompt);
-  note(refusal('claim', piece));
-  if (mode === 'review-edit') writeFileSync('stray.txt', 'unexpected review edit');
-  if (mode === 'follow-edits' && piece === 'P1') {
-    let stage = 0;
-    const seen = new Set();
-    for (;;) {
-      const revision = crew('review');
-      if (revision.done) break;
-      if (seen.has(revision.tree)) throw new Error('Repeated unchanged revision');
-      seen.add(revision.tree);
-      const files = execFileSync('git', ['diff','--name-only',revision.base,revision.tree], { encoding:'utf8' });
-      if (!files.includes('P1.txt')) continue;
-      if (stage === 1 && !files.includes('extra.txt')) throw new Error('Missing edit');
-      writeFileSync(process.env.STANDIN_LOG + '.seen' + (++stage), '');
-    }
-    if (stage === 2) crew('say', builder, 'Read both edits and saw the build finish.');
-  } else crew('say', builder, 'Check the empty input.');
-} else await build();
+else await build();
 done();

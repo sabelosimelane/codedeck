@@ -19,7 +19,6 @@ const pieceFlags = {
 const COMMANDS = {
   status: {},
   brief: {},
-  review: {},
   'plan add': { file: true },
   'piece add': { flags: pieceFlags },
   'piece amend': { values: ['id'], flags: pieceFlags },

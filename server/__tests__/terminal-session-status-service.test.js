@@ -1,8 +1,45 @@
 import { describe, expect, it, vi } from 'vitest';
 import { computeSessionHealth, computeStallReason, sanitizePreviewLine } from '../ws-handler.js';
 import { listTerminalSessions } from '../terminal-session-status-service.js';
+import { createTerminalStatusCache } from '../terminal-session-status-cache.js';
 
 describe('listTerminalSessions', () => {
+  it.each([null, '', 12, 'bad\nname'])('rejects invalid terminal names in the Worker inventory (%j)', name => {
+    const runtime = { type: 'tmux', listSessionIds: () => [name] };
+    expect(() => listTerminalSessions({ runtime, sessions: new Map() })).toThrow(/terminal session name/i);
+  });
+
+  it.each([true, false])('shows only current Worker turns with a live unambiguous coordinator (cache %s)', async cached => {
+    const parent = 'My_App-3';
+    const first = parent + '-worker-m1-abcdef12';
+    const second = parent + '-worker-m2-01234567';
+    const firstId = 'My App-3-worker-m1-abcdef12';
+    let names = [parent, first, second, 'My_App-4-worker-m1-abcdef12', parent + '-worker-m0-abcdef12',
+      parent + '-worker-m2-abc123', 'Demo_A-4', 'Demo_A-4-worker-m1-f002ac88', 'Other-3', 'Other-3-worker-m1-aaaa0000'];
+    const runtime = { type: 'tmux', listSessionIds: () => names, listSessionIdsAsync: async () => names };
+    let clock = 1;
+    const statusCache = cached ? createTerminalStatusCache({ runtime, now: () => clock }) : null;
+    const sessions = new Map();
+    const deletedSessionIds = new Set();
+    const options = { sessions, runtime, statusCache, deletedSessionIds,
+      projects: [{ name: 'My App' }, { name: 'Demo A' }, { name: 'Demo.A' }],
+      computeHealth: () => 'ok', computeStallReason: () => null, sanitizePreviewLine };
+    const ids = async () => {
+      clock += 3000;
+      await statusCache?.refreshSessionList();
+      const rows = listTerminalSessions(options);
+      await statusCache?.waitForIdle();
+      return rows.filter(row => row.alive && row.sessionId.includes('-worker-')).map(row => row.sessionId).sort();
+    };
+    expect(await ids()).toEqual([firstId, 'My App-3-worker-m2-01234567']);
+    sessions.set(firstId, { alive: false, clientDetached: true, runtimeType: 'tmux' });
+    expect(await ids()).toEqual([firstId, 'My App-3-worker-m2-01234567']);
+    names = [parent, second];
+    expect(await ids()).toEqual(['My App-3-worker-m2-01234567']);
+    deletedSessionIds.add('My App-3');
+    expect(await ids()).toEqual([]);
+  });
+
   it('reports an intentionally detached tmux attachment as resumable, not dead', () => {
     const sessions = new Map([
       ['Mace-118', {

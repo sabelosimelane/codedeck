@@ -5,6 +5,11 @@ export function requirePane(id) {
   return id;
 }
 
+export function parentSession(name) {
+  demand(typeof name === 'string' && /^[a-zA-Z0-9_-]{1,230}$/.test(name), 'Invalid tmux parent session');
+  return name;
+}
+
 export function panePid(raw) {
   demand(/^[1-9]\d*$/.test(raw), 'tmux returned an invalid pane pid');
   return integer(Number(raw), 'pane pid', 2, 2 ** 31 - 1);
@@ -19,7 +24,7 @@ export function launchPacket(packet) {
   }
   text(packet.prompt, 'worker prompt');
   demand(/^m[1-9]\d*$/.test(text(packet.member, 'worker member')), 'Invalid worker member');
-  demand(['builder','reviewer'].includes(packet.role), 'Invalid worker role');
+  demand(packet.role === 'builder', 'Invalid worker role');
   demand(!/[\x00-\x1f\x7f-\x9f]/.test(text(packet.model, 'worker model')), 'Invalid worker model');
   return packet;
 }

@@ -41,6 +41,12 @@ describe('findSessionProject', () => {
 });
 
 describe('resolveHostRuntime', () => {
+  it('resolves a worker through the host recorded for the parent', () => {
+    const resolver = createHostRuntimeResolver({ loadProjects: () => [{ name: 'Demo' }], loadHosts: () => HOSTS,
+      sessionHostStore: { get: id => id === 'Demo-1' ? { host: 'devbox' } : null }, createRuntime: () => ({}) });
+    expect(resolver.resolveHostRuntime('Demo-1-worker-m1-abcdef01')?.host).toBe('devbox');
+  });
+
   it('returns null for local, unknown, and deleted-host sessions', () => {
     const { resolver } = makeResolver({
       projects: [

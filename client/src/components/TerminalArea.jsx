@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import Terminal from './Terminal';
+import { useWorkerTerminals } from './useWorkerTerminals';
+import { workerTerminalId } from '../utils/terminalProjectMatch';
 import TerminalTabBar from './TerminalTabBar';
 import PaneDivider from './PaneDivider';
 import { removeSessionsFromLayout } from '../utils/closedSessions.js';
@@ -333,6 +335,18 @@ function TaskFrame({ run, group, children, ...handlers }) {
   // Named only where there is more than one repository to tell apart.
   const repository = group ? repositoryLabelForPath(group, run.worktree.path) : null;
   return <TaskView title={described.title} tooltip={described.tooltip} run={run} inTask={Boolean(group?.task)} repository={repository} {...handlers}>{children}</TaskView>;
+}
+
+function resizedWidths(widths, leftIndex, deltaPixels, containerWidth) {
+  const availableWidth = containerWidth - (widths.length - 1) * 4;
+  if (availableWidth <= 0 || leftIndex < 0 || leftIndex + 1 >= widths.length) return widths;
+  const total = widths[leftIndex] + widths[leftIndex + 1];
+  const min = 200 / availableWidth;
+  if (total < 2 * min) return widths;
+  const result = [...widths];
+  result[leftIndex] = Math.max(min, Math.min(total - min, widths[leftIndex] + deltaPixels / availableWidth));
+  result[leftIndex + 1] = total - result[leftIndex];
+  return result;
 }
 
 export default function TerminalArea({
@@ -723,6 +737,9 @@ export default function TerminalArea({
     if (activeTabId !== (preferred?.id ?? null)) updateTerminalState(previous => ({ ...previous, activeTabId: preferred?.id ?? null }));
   }, [visibleGroup, tabs, activeTabId, project.name, worktreeBySession]);
 
+  const worker = useWorkerTerminals({ sessionStatus, displayTabs, activeTab, selectTab: setActiveTabId });
+  const showingWorker = worker.tab !== null;
+
   // The backend closed these terminals (their task was merged or closed, or their run was closed); their tabs go with them.
   const removeClosedSessions = sessionIds => {
     if (sessionIds.length === 0) return;
@@ -1051,7 +1068,7 @@ export default function TerminalArea({
       let activeTabId = previous.activeTabId;
       for (const item of adoptSessions) {
         const sessionId = item.sessionId;
-        if (!sessionId) continue;
+        if (!sessionId || workerTerminalId(sessionId)) continue;
         const existing = tabs.find((tab) => tab.panes.some((pane) => pane.sessionId === sessionId));
         if (existing) {
           if (item.activate) {
@@ -1246,30 +1263,8 @@ export default function TerminalArea({
       const tab = prev.tabs.find(t => t.id === tabId);
       if (!tab) return prev;
 
-      const containerWidth = containerRef.current?.offsetWidth || 1;
-      const availableWidth = containerWidth - (tab.panes.length - 1) * 4;
-      const deltaFraction = deltaPixels / availableWidth;
-      const minFraction = 200 / availableWidth;
-
-      const panes = [...tab.panes];
-      const left = panes[leftIndex];
-      const right = panes[leftIndex + 1];
-      if (!left || !right) return prev;
-
-      let newLeft = left.widthFraction + deltaFraction;
-      let newRight = right.widthFraction - deltaFraction;
-
-      if (newLeft < minFraction) {
-        newRight += newLeft - minFraction;
-        newLeft = minFraction;
-      }
-      if (newRight < minFraction) {
-        newLeft += newRight - minFraction;
-        newRight = minFraction;
-      }
-
-      panes[leftIndex] = { ...left, widthFraction: newLeft };
-      panes[leftIndex + 1] = { ...right, widthFraction: newRight };
+      const widths = resizedWidths(tab.panes.map(pane => pane.widthFraction), leftIndex, deltaPixels, containerRef.current?.offsetWidth);
+      const panes = tab.panes.map((pane, i) => ({ ...pane, widthFraction: widths[i] }));
 
       return {
         ...prev,
@@ -1295,7 +1290,7 @@ export default function TerminalArea({
     const handleKeyDown = (e) => {
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
       // The driver dialog covers the terminals: a shortcut must not act on one behind it.
-      if (!isCmdOrCtrl || driverControls.isOpen) return;
+      if (!isCmdOrCtrl || driverControls.isOpen || showingWorker) return;
 
       const key = e.key.toLowerCase();
 
@@ -1388,7 +1383,7 @@ export default function TerminalArea({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [splitRight, addTab, activeTabId, activeTab, activePaneId, clearPane, closePane, pendingSessionIds, onToggleMutedStatusSession, onToggleWaiting, onOpenSessionSearch, driverControls.isOpen]);
+  }, [showingWorker, splitRight, addTab, activeTabId, activeTab, activePaneId, clearPane, closePane, pendingSessionIds, onToggleMutedStatusSession, onToggleWaiting, onOpenSessionSearch, driverControls.isOpen]);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -1498,6 +1493,7 @@ export default function TerminalArea({
               : null;
             const tabDrivers = tab.panes.map(pane => drivers.activeBySession.get(pane.sessionId)).filter(driver => driver !== undefined);
             const isActive = tab.id === activeTabId;
+            const paneCount = isActive && showingWorker ? worker.tab.panes.length : tab.panes.length;
             const waitingKey = getTabWaitingKey(tab);
             const isWaiting = isTabWaiting(tab, waitingSessionIds);
             const tabStatus = getDisplayTabTerminalStatus(tab, sessionLookup, finishedSessionIds);
@@ -1567,9 +1563,9 @@ export default function TerminalArea({
                     maxWidth: isWaiting ? WAITING_TAB_LABEL_MAX_WIDTH : TAB_LABEL_MAX_WIDTH,
                   }}
                 >{tabLabel}</span>
-                {tab.panes.length > 1 && (
+                {paneCount > 1 && (
                   <span style={{ fontSize: '10px', opacity: 0.5 }}>
-                    ({tab.panes.length})
+                    ({paneCount})
                   </span>
                 )}
                 <span
@@ -1616,6 +1612,15 @@ export default function TerminalArea({
             );
           }} >
         {/* Actions */}
+        {worker.available && (
+          <button
+            type="button" onClick={worker.toggle}
+            className="worktree-switcher-button"
+            aria-label={showingWorker ? 'Show coordinator' : 'Show developers'}
+          >
+            <Columns size={13} /> {showingWorker ? 'Coordinator' : 'Developers'}
+          </button>
+        )}
         <ShortcutHint label="Session search" keys={IS_MAC ? ['⌘', '⇧', 'S'] : ['Ctrl', '⇧', 'S']}>
           <button onClick={() => onOpenSessionSearch(activeHost)} aria-label="Session search" title={formatShortcutTitle('Session search', IS_MAC ? ['⌘', '⇧', 'S'] : ['Ctrl', '⇧', 'S'])} style={{ padding: 4, borderRadius: 4, color: 'var(--text-muted)', cursor: 'pointer' }}>
             <Search size={14} />
@@ -1628,14 +1633,14 @@ export default function TerminalArea({
           <button
             onClick={splitRight}
             aria-label="Split right"
-            title={isTerminalRuntimeBlocked ? terminalRuntimeBlockedMessage : formatShortcutTitle('Split right', splitRightKeys)}
-            disabled={!activeTab || isTerminalRuntimeBlocked}
+            title={showingWorker ? 'Show coordinator to split the original terminal' : isTerminalRuntimeBlocked ? terminalRuntimeBlockedMessage : formatShortcutTitle('Split right', splitRightKeys)}
+            disabled={showingWorker || !activeTab || isTerminalRuntimeBlocked}
             style={{
               padding: 4,
               borderRadius: 4,
-              color: activeTab && !isTerminalRuntimeBlocked ? 'var(--text-muted)' : 'rgba(138, 146, 166, 0.45)',
-              opacity: activeTab && !isTerminalRuntimeBlocked ? 1 : 0.5,
-              cursor: activeTab && !isTerminalRuntimeBlocked ? 'pointer' : 'not-allowed',
+              color: activeTab && !showingWorker && !isTerminalRuntimeBlocked ? 'var(--text-muted)' : 'rgba(138, 146, 166, 0.45)',
+              opacity: activeTab && !showingWorker && !isTerminalRuntimeBlocked ? 1 : 0.5,
+              cursor: activeTab && !showingWorker && !isTerminalRuntimeBlocked ? 'pointer' : 'not-allowed',
             }}
           >
             <Columns size={14} />
@@ -1780,8 +1785,9 @@ export default function TerminalArea({
       {namingError && <div role="status" className="session-naming-error" style={{ padding: '4px 12px', fontSize: 11 }}>Session titles unavailable: {namingError}</div>}
       {drivers.stale !== null && <div role="status" className="driver-stale">Driver status may be out of date: {drivers.stale}</div>}
       {/* Pane groups — render ALL tabs, hide inactive ones to preserve terminal state */}
-      {!isTerminalRuntimeBlocked && shouldRenderTerminals && tabs.map(tab => {
-        const isActive = tab.id === activeTabId;
+      {!isTerminalRuntimeBlocked && shouldRenderTerminals && (showingWorker ? [...tabs, worker.tab] : tabs).map(tab => {
+        const isWorker = tab === worker.tab;
+        const isActive = showingWorker ? isWorker : tab.id === activeTabId;
         return (
           <div
             key={tab.id}
@@ -1812,7 +1818,7 @@ export default function TerminalArea({
               const paneStatusTitle = `${getPaneStatusTitle(pane.sessionId, paneStatus, paneSession)}${isStatusMuted ? ' (status colors muted)' : ''}`;
               const isPending = pendingSessionIds.includes(pane.sessionId);
               const paneIsActive = activePaneId === pane.id;
-              const paneIsMaximized = isPaneMaximized && isActive && paneIsActive;
+              const paneIsMaximized = isWorker ? worker.maximized === pane.id : isPaneMaximized && isActive && paneIsActive;
               const paneBorderColor = isStatusMuted
                 ? paneIsActive ? 'rgba(154, 165, 184, 0.28)' : 'rgba(154, 165, 184, 0.12)'
                 : paneIsActive ? 'rgba(110, 231, 183, 0.45)' : 'rgba(110, 231, 183, 0.12)';
@@ -1824,15 +1830,17 @@ export default function TerminalArea({
                 <React.Fragment key={pane.id}>
                 {index > 0 && (
                   <PaneDivider
-                    onDrag={(delta) => handleDividerDrag(tab.id, index - 1, delta)}
-                    onDoubleClick={() => handleDividerReset(tab.id)}
+                    onDrag={delta => isWorker
+                      ? worker.resize(widths => resizedWidths(widths, index - 1, delta, containerRef.current?.offsetWidth))
+                      : handleDividerDrag(tab.id, index - 1, delta)}
+                    onDoubleClick={isWorker ? worker.reset : () => handleDividerReset(tab.id)}
                   />
                 )}
                 <div
                   className="pane-wrapper"
                   data-status-muted={isStatusMuted ? 'true' : undefined}
                   onMouseDown={() => {
-                    if (activePaneId !== pane.id) {
+                    if (!isWorker && activePaneId !== pane.id) {
                       setActivePaneId(pane.id);
                     }
                   }}
@@ -1904,9 +1912,9 @@ export default function TerminalArea({
                               textOverflow: 'ellipsis',
                             }}
                           >
-                            {sessionTitles[pane.sessionId]?.title || pane.sessionId}
+                            {isWorker ? `Developer ${pane.member}` : sessionTitles[pane.sessionId]?.title || pane.sessionId}
                           </span>
-                          <SessionTitleActions sessionId={pane.sessionId} metadata={sessionTitles[pane.sessionId]} onChanged={onTitlesChanged} />
+                          {!isWorker && <SessionTitleActions sessionId={pane.sessionId} metadata={sessionTitles[pane.sessionId]} onChanged={onTitlesChanged} />}
                         </div>
                         <span
                           style={{
@@ -1945,6 +1953,7 @@ export default function TerminalArea({
                             <Paintbrush size={13} />
                           </button>
                         </ShortcutHint>
+                        {!isWorker && <>
                         <ShortcutHint label="Inspect terminal" keys={[]}>
                           <button
                             onClick={() => setInspectingSessionId(pane.sessionId)}
@@ -2008,9 +2017,11 @@ export default function TerminalArea({
                             onOpen={() => { setActivePaneId(pane.id); driverControls.open(pane.sessionId, { remote: paneHost !== 'local' }); }}
                           />
                         </ShortcutHint>
+                        </>}
                         <ShortcutHint label={paneIsMaximized ? 'Restore terminal' : 'Maximize terminal'} keys={maximizeKeys}>
                           <button
                             onClick={() => {
+                              if (isWorker) return worker.setMaximized(paneIsMaximized ? null : pane.id);
                               setActivePaneId(pane.id);
                               setIsPaneMaximized(!paneIsMaximized);
                             }}
@@ -2023,7 +2034,7 @@ export default function TerminalArea({
                           </button>
                         </ShortcutHint>
                         {/* No close button while maximized: restore sits where it was, so a misclick must not end the session. */}
-                        {!paneIsMaximized && <ShortcutHint
+                        {!isWorker && !paneIsMaximized && <ShortcutHint
                           label="Close pane"
                           keys={closePaneKeys}
                         >
@@ -2051,8 +2062,9 @@ export default function TerminalArea({
                             key={pane.sessionId}
                             ref={(instance) => registerTerminalRef(pane.id, instance)}
                             sessionId={pane.sessionId}
-                            claimOnOpen={intentionalOpenIds.current.has(pane.sessionId)}
-                            cwd={sessionPathOf(pane.sessionId) ?? paneLocation?.path ?? project.path}
+                            readOnly={isWorker}
+                            claimOnOpen={!isWorker && intentionalOpenIds.current.has(pane.sessionId)}
+                            cwd={isWorker ? paneCwd : sessionPathOf(pane.sessionId) ?? paneLocation?.path ?? project.path}
                             host={paneHost}
                             isVisible={isActive}
                             isActivePane={isActive && paneIsActive}

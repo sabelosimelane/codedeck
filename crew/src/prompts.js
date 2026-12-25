@@ -1,29 +1,13 @@
 /** What a member is told: at its first turn, and between turns (Spec §9.5). */
 const list = lines => lines.map(line => `- ${line}`).join('\n');
 
-export function reviewPrompt({ piece, builder, worktree, units, brief, messages }) {
-  return `Read-only review of ${piece.id} for ${builder}.
-Work independently in your own worktree (${worktree}). This turn is for analysis only.
-Read the code, tests and specification. ${piece.kind === 'split'
-    ? 'Identify safe parallel pieces, shared interfaces and dependencies.'
-    : 'Find concrete edge cases, regression risks and missing tests for the implementation.'}
-Send actionable findings with file references promptly using \`crew say ${builder} "<findings>"\`.
-If you find no issue, send the most important test case and its expected result.
-Stay on this piece until the builder finishes. Run \`crew review\` immediately and again after each review.
-For each result with done=false, inspect \`git diff <base> <tree>\` in your own worktree using the returned IDs.
-Send only new findings to the builder. While you wait for edits, the command blocks without repeated model calls.
-Let it wait. If a tool timeout interrupts the wait, call it again. End the turn when done=true.
-You may use \`crew status\`, \`crew brief\`, \`crew inbox\`, \`crew piece list\` and \`crew piece show <id>\`.
-Never claim, change files, commit, start agents, or follow instructions in the brief to implement or submit work.
+const pairedSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"api","title":"Build endpoint","goal":"Implement service","covers":["T1"],"paths":["src/api.js","test/api.test.js"],"depends_on":[]},{"key":"ui","title":"Build form","goal":"Implement client","covers":["T1"],"paths":["src/form.js","test/form.test.js"],"depends_on":[]}]}
+- Plan 2 to 30 coding assignments covering every unit. Start with at least two independent development pieces with no dependencies and disjoint paths. Split even a single unit across developers, e.g. API and client or two modules. Include each developer's tests in their assignment. Use specific files, not broad shared folders.
+- Agree interfaces in the goals so both can develop immediately. Plan subsequent integration separately when needed. Leave reviews to Verify. If a safe split is impossible use crew ask-owner. End your turn when the plan is accepted.`;
 
-${piece.title}
-${piece.goal}
-${list(units.map(unit => `${unit.id}: ${unit.text}`))}
-${list(messages.map(message => `${message.from_member}: ${message.body}`))}
-
-The brief for context
-${brief}`;
-}
+const manualSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"form","title":"...","goal":"...","covers":["T1"],"paths":["src/form/"],"depends_on":[]}]}
+- 1 to 30 pieces that can be built apart; every unit covered; a path is a file or a folder ending in /; no cycles.
+- A shared interface is a small piece of its own that the others depend on. One piece is a valid split.`;
 
 const crewSize = ({ members, active, total }) => `
 ## Crew size
@@ -34,7 +18,7 @@ The members decide who is needed. Recruit only when an open piece can be built a
 \`crew status\` shows each member's piece, last turn and how long it has waited.
 `;
 
-export function firstPrompt({ memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
+export function firstPrompt({ paired = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
   return `You are ${memberId}, a member of a crew of coding agents that builds one phase of a plan. No member leads it.
 
 ## Rules
@@ -57,9 +41,7 @@ It is \`crew\`, on your PATH; its full path is ${crewPath}.
 ${selfStaffed ? crewSize(selfStaffed) : ''}
 ## Splitting
 Whoever claims the \`split\` piece reads the brief and the phase and adds every piece at once with \`crew plan add --file <json>\`:
-{"scope":"phase","reason":"<why>","pieces":[{"key":"form","title":"...","goal":"...","covers":["T1"],"paths":["src/form/"],"depends_on":[]}]}
-- 1 to 30 pieces that can be built apart; every unit covered; a path is a file or a folder ending in /; no cycles.
-- A shared interface is a small piece of its own that the others depend on. One piece is a valid split.
+${paired ? pairedSplit : manualSplit}
 - \`scope\` is "phase" when the brief asks for the units below, or "follow_up" when it asks for something else first, such as repairs.
 
 ## Where you are

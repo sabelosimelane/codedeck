@@ -11,6 +11,7 @@ import { execFile, execFileSync } from 'child_process';
 import { promisify } from 'util';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
+import { workerParent } from './worker-terminal.js';
 import { isAbsolute } from 'node:path';
 import { buildShellEnv, isClaudeHostEnvironmentKey, stripClaudeHostEnvironment } from './shell-env.js';
 import { isTransportFailure, STATUS_POLL_TIMEOUT_MS } from './command-runner.js';
@@ -1096,7 +1097,10 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
 
       const tmuxName = sanitizeTmuxName(sessionId);
 
-      if (!tmuxSessionExists(tmuxName)) createLocalTmuxSession(tmuxName, { cwd, cols, rows });
+      if (!tmuxSessionExists(tmuxName)) {
+        if (workerParent(sessionId)) throw new Error('Worker terminal has ended');
+        createLocalTmuxSession(tmuxName, { cwd, cols, rows });
+      }
 
       // Keep tmux session options aligned with the browser terminal.
       // history-limit matters for durable session restore after reload/server restart.
@@ -1661,7 +1665,10 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
     async spawnAsync({ cwd, cols, rows, sessionId }) {
       const tmuxName = sanitizeTmuxName(sessionId);
 
-      if (!await hostSessionExists(tmuxName)) await createHostTmuxSession(tmuxName, { cwd, cols, rows });
+      if (!await hostSessionExists(tmuxName)) {
+        if (workerParent(sessionId)) throw new Error('Worker terminal has ended');
+        await createHostTmuxSession(tmuxName, { cwd, cols, rows });
+      }
 
       await ensureSessionOptions(tmuxName);
 

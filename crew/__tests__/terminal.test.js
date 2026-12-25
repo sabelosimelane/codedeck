@@ -68,7 +68,7 @@ function finishedOnce() {
 
 describe('a crew in a terminal', () => {
   it('shows two simultaneous automatic turns and returns control to the main pane', async () => {
-    made = project({ count: 2, mode: 'stepwise', plan: '## Phase 1: Form\n- [ ] Add one input\n' });
+    made = project({ count: 2, mode: 'paired-build', plan: '## Phase 1: Form\n- [ ] Add one input\n' });
     writeFileSync(path.join(made.worktree, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
     made.env.STANDIN_GATE = path.join(made.folder.root, 'seen');
     socket = path.join(made.folder.root, 'tmux');
@@ -76,13 +76,13 @@ describe('a crew in a terminal', () => {
       process.execPath, BIN, 'run', '--profile', 'standard', '--auto-checks');
     await until(() => screen().includes('crew>'), 'automatic terminal');
     paste('abcdef88-1');
-    const view = () => tmux('list-panes', '-t', 'c', '-F', '#{pane_id}').trim().split('\n')
+    const view = () => tmux('list-panes', '-a', '-F', '#{pane_id}').trim().split('\n')
       .map(id => tmux('capture-pane', '-pt', id)).join('\n');
-    await until(() => /builder/.test(view()) && /reviewer/.test(view()), 'both worker panes');
+    await until(() => /m1 · builder/.test(view()) && /m2 · builder/.test(view()), 'both worker panes');
     expect(screen()).toContain('working');
     writeFileSync(made.env.STANDIN_GATE, 'seen');
     await signal('abcdef88-1');
-    expect(tmux('list-panes', '-t', 'c').trim().split('\n')).toHaveLength(1);
+    expect(tmux('list-sessions').trim().split('\n')).toHaveLength(1);
     expect(made.read('docs/todo.md')).not.toContain('- [ ]');
   }, 90_000);
 

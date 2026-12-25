@@ -12,6 +12,16 @@ const read = (folder, name) => readFileSync(path.join(folder, name), 'utf8');
 const form = { 'src/form/form.js': 'export const form = 1;\n' };
 
 describe('crew finish', () => {
+  it('requires a real change from each automatic developer', async () => {
+    run = await mergeRun({ paired: true });
+    const other = run.board.addMember(run.runId, { config: profile().members[0], worktree: path.join(run.folder.root, 'm2') });
+    run.board.claim(run.who, { id: 'P1' });
+    run.board.claim({ runId: run.runId, memberId: other.id }, { id: 'P2' });
+    await expect(run.finish('Only looked')).rejects.toThrow(/no files changed/);
+    expect(run.piece('P1').status).toBe('claimed');
+    expect(run.integration()).toBe(run.commit);
+  });
+
   it('merges with both parents, ticks in the same commit and leaves the work uncommitted in the run worktree', async () => {
     run = await mergeRun();
     const branch = git(run.worktree, 'rev-parse', 'HEAD');

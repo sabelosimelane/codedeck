@@ -36,7 +36,7 @@ afterEach(() => {
 });
 const take = (id, more={}) => runTurn({
   adapter:adapterOf('claude'),model:'opus',effort:null,conversationId:null,prompt:'private test prompt',
-  cwd:path.join(folder.root,id),env,signal:controller.signal,visible:true,role:id==='m1'?'builder':'reviewer',
+  cwd:path.join(folder.root,id),env,signal:controller.signal,visible:true,role:'builder',
   logFile:path.join(folder.root,'members',id,'1-turn-1.log'),timeoutMs:8000,...more,
 });
 const waitUntil = async fn => {
@@ -51,19 +51,19 @@ describe('automatic worker terminals', () => {
     const jobs=['m1','m2'].map(id=>take(id));
     try {
       await waitUntil(()=>['m1','m2'].every(id=>existsSync(path.join(folder.root,id,'pid'))));
-      const panes=tmux('list-panes','-t','test','-F','#{pane_id} #{pane_tty} #{pane_active}').split('\n');
+      const panes=tmux('list-panes','-a','-F','#{pane_id} #{pane_tty} #{session_name}').split('\n');
       expect(panes).toHaveLength(3);
-      expect(panes[0]).toMatch(/ 1$/);
+      expect(tmux('list-panes','-t','test').split('\n')).toHaveLength(1);
       const terminals=new Set();
       for(const id of ['m1','m2']){
         const pid=readFileSync(path.join(folder.root,id,'pid'),'utf8');
         const tty=execFileSync('ps',['-o','tty=','-p',pid],{encoding:'utf8'}).trim().replace(/^\/dev\//,'');
         terminals.add(tty);
-        const pane=panes.slice(1).find(line=>line.includes('/dev/'+tty+' '));
-        expect(pane).toBeDefined();
+        const pane=panes.find(line=>line.includes('/dev/'+tty+' '));
+        expect(pane).toMatch(new RegExp(' test-worker-'+id+'-[a-f0-9]{8}$'));
         const screen=tmux('capture-pane','-p','-t',pane.split(' ')[0]);
         expect(screen).toContain(id);
-        expect(screen).toContain(id==='m1'?'builder':'reviewer');
+        expect(screen).toContain('builder');
         expect(screen).toContain('opus');
         expect(screen).not.toContain('private');
         writeFileSync(path.join(folder.root,id,'finish'),'');
@@ -71,7 +71,7 @@ describe('automatic worker terminals', () => {
       expect(terminals.size).toBe(2);
       for(const job of await Promise.all(jobs)) expect(job).toMatchObject({outcome:'ok',conversationId:'saved'});
       expect(readFileSync(path.join(folder.root,'members/m1/1-turn-1.log'),'utf8')).toContain('private diagnostics');
-      await waitUntil(()=>tmux('list-panes','-t','test').split('\n').length===1);
+      await waitUntil(()=>tmux('list-sessions').split('\n').length===1);
     } finally {controller.abort();await Promise.allSettled(jobs);}
   });
   it('ends the pane and its worker on interruption',async()=>{
@@ -80,10 +80,10 @@ describe('automatic worker terminals', () => {
     const pid=Number(readFileSync(path.join(folder.root,'m1/pid'),'utf8'));
     controller.abort();
     expect((await job).outcome).toBe('stopped');
-    await waitUntil(()=>tmux('list-panes','-t','test').split('\n').length===1);
+    await waitUntil(()=>tmux('list-sessions').split('\n').length===1);
     expect(()=>process.kill(pid,0)).toThrow();
   });
-  it.each([['visible',1],['role','unknown'],['env',{TMUX_PANE:'invalid'}]])('refuses invalid %s before launch',async(field,value)=>{
+  it.each([['visible',1],['role','reviewer'],['role','unknown'],['env',{TMUX_PANE:'invalid'}]])('refuses invalid %s before launch',async(field,value)=>{
     await expect(take('m1',{[field]:value,timeoutMs:200, ...(field==='env'?{env:{...env,...value}}:{})})).rejects.toThrow(/visible|role|pane/i);
   });
 });

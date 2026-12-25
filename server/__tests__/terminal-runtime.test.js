@@ -622,6 +622,17 @@ describe('createTerminalRuntime', () => {
     });
   });
 
+  it('never recreates a Worker turn lost between the socket check and tmux attach', async () => {
+    execFileSync.mockImplementation((_command, args) => {
+      if (args[0] === 'has-session') throw new Error('no such session');
+      return args[0] === '-V' ? 'tmux 3.4' : '';
+    });
+    const { createTerminalRuntime } = await import('../terminal-runtime.js');
+    const runtime = createTerminalRuntime('tmux');
+    expect(() => runtime.spawn({ cwd: '/tmp', cols: 120, rows: 30, sessionId: 'app-1-worker-m12-1234abcd' })).toThrow(/Worker.*ended/);
+    expect(execFileSync.mock.calls.some(([, args]) => args[0] === 'new-session')).toBe(false);
+  });
+
   it('attaches from the home folder, so a terminal whose own folder was removed can still be attached', async () => {
     execFileSync.mockImplementation((_command, args) => (args[0] === '-V' ? 'tmux 3.4' : ''));
     const { createTerminalRuntime } = await import('../terminal-runtime.js');

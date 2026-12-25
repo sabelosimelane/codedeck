@@ -142,6 +142,14 @@ function createMockRuntime(spawnFn, opts = {}) {
 }
 
 describe('handleWsConnection', () => {
+  it('refuses a missing Worker turn instead of starting a new shell', () => {
+    const ws = createMockWs();
+    const runtime = createMockRuntime(vi.fn(() => createMockPty()), { type: 'tmux' });
+    handleWsConnection(ws, createMockReq({ sessionId: 'My App-1-worker-m1-abcd0123', cwd: '/tmp' }), new Map(), runtime);
+    expect(runtime.spawn).not.toHaveBeenCalled();
+    expect(ws.close).toHaveBeenCalledWith(4002, 'session_ended');
+  });
+
   let sessions;
   let mockPty;
   let spawnPty;

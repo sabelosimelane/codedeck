@@ -143,7 +143,7 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
   };
 
   /** Spec §11.1, in its order. */
-  async function merge({ member, piece }, told) {
+  async function merge({ member, piece, paired }, told) {
     const worktree = member.worktree;
     if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
     const { run } = state();
@@ -152,6 +152,9 @@ export function createMerge({ board, runId, services, onEvent = () => {}, proces
 
     const head = await git(worktree, 'rev-parse', 'HEAD');
     const changed = await files(worktree, 'diff', '--name-only', '--no-renames', '-z', integration, head);
+    if (paired && piece.kind === 'work' && changed.length === 0) {
+      throw new Refused(`${piece.id}: no files changed. Implement and commit your assignment before finishing.`);
+    }
     const shared = run.project_config.sharedPaths;
     const allowed = [...piece.paths, ...shared];
     const outside = changed.filter(file => !allowed.some(entry => touches(entry, file)));

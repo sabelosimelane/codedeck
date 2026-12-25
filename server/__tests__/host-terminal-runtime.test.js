@@ -60,6 +60,13 @@ function makeRuntime(runner) {
 // ---------------------------------------------------------------------------
 
 describe('createHostTerminalRuntime.spawnAsync', () => {
+  it('does not spawn a remote shell for an expired worker', async () => {
+    const runner = fakeRunner({ 'has-session': exitError(1, 'no such session') });
+    await expect(makeRuntime(runner).spawnAsync({ sessionId: 'proj-9-worker-m1-52ff2222', cwd: '/x', cols: 120, rows: 30 }))
+      .rejects.toThrow(/Worker.*ended/);
+    expect(runner.tmuxCalls('new-session')).toHaveLength(0);
+  });
+
   it('creates a detached tmux session then attaches via the runner PTY when none exists', async () => {
     const runner = fakeRunner({ 'has-session': exitError(1, 'no such session') });
     const runtime = makeRuntime(runner);

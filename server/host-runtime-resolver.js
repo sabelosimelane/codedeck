@@ -11,6 +11,7 @@
 import { createHostTerminalRuntime } from './terminal-runtime.js';
 import { createCommandRunner } from './command-runner.js';
 import { findHostByName } from './host-service.js';
+import { workerParent } from './worker-terminal.js';
 
 function escapeRegExp(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -52,6 +53,7 @@ export function createHostRuntimeResolver({
    * Returns null for local sessions, unknown projects, or deleted hosts.
    */
   function resolveHostRuntime(sessionId) {
+    sessionId = workerParent(sessionId) ?? sessionId;
     const recorded = sessionHostStore?.get?.(sessionId);
     if (recorded) {
       if (!recorded.host || recorded.host === 'local') return null;

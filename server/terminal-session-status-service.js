@@ -1,4 +1,5 @@
 import { sessionIdForTmuxName } from './mobile-integration.js';
+import { workerParent } from './worker-terminal.js';
 import {
   getTerminalRuntimeStatus,
   TERMINAL_EXECUTION_DEAD,
@@ -17,6 +18,20 @@ function isProjectSessionId(sessionId, projectName) {
 
 function doesSessionBelongToConfiguredProject(sessionId, projects = []) {
   return projects.some(project => isProjectSessionId(sessionId, project.name));
+}
+
+function liveWorkers(names, projects, deleted) {
+  const present = new Set(names);
+  const workers = new Set();
+  for (const name of present) {
+    const parent = workerParent(name);
+    if (!parent || !present.has(parent)) continue;
+    const coordinator = sessionIdForTmuxName(parent, projects);
+    if (deleted.has(coordinator) || !doesSessionBelongToConfiguredProject(coordinator, projects)) continue;
+    const id = coordinator + name.slice(parent.length);
+    if (!deleted.has(id)) workers.add(id);
+  }
+  return workers;
 }
 
 function executionDetails(state) {
@@ -51,8 +66,14 @@ export function listTerminalSessions({
   const result = [];
   const seenSessionIds = new Set();
   const runtimeStatus = getTerminalRuntimeStatus(runtime);
+  const names = statusCache?.getDetachedSessionIds
+    ? statusCache.getSessionNames?.() ?? []
+    : runtime.listSessionIds?.() ?? [];
+  const workers = liveWorkers(names, projects, deletedSessionIds);
 
   for (const [sessionId, entry] of sessions) {
+    // Releasing a client leaves its resumable entry in memory. Worker turns end with tmux.
+    if (workerParent(sessionId) && !workers.has(sessionId)) continue;
     // Remote sessions must never be resolved against the LOCAL tmux server.
     // The status cache routes through entry.hostRuntime; the sync fallback
     // has no async path, so it reports last-known values instead of lying.
@@ -128,12 +149,12 @@ export function listTerminalSessions({
 
   const detachedSessionIds = statusCache?.getDetachedSessionIds
     ? statusCache.getDetachedSessionIds({ projects, deletedSessionIds, seenSessionIds })
-    : (runtime.listSessionIds?.() || []).map(name => sessionIdForTmuxName(name, projects));
+    : names.map(name => sessionIdForTmuxName(name, projects));
 
-  for (const sessionId of detachedSessionIds) {
+  for (const sessionId of new Set([...detachedSessionIds, ...workers])) {
     if (seenSessionIds.has(sessionId)) continue;
     if (deletedSessionIds.has(sessionId)) continue;
-    if (!doesSessionBelongToConfiguredProject(sessionId, projects)) continue;
+    if (!workers.has(sessionId) && !doesSessionBelongToConfiguredProject(sessionId, projects)) continue;
 
     // Detached ids can live on any configured host — attribute them so the
     // status cache polls the owning host, never the local tmux server.

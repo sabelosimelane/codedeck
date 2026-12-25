@@ -268,6 +268,8 @@ export function createTerminalStatusCache({
 
   return {
     getSessionCwd,
+    // The latest tmux inventory includes temporary worker sessions even while attached.
+    getSessionNames: () => [...sessionList.ids],
     getSessionExecutionState,
     getSessionIncarnation,
     getDetachedSessionIds,

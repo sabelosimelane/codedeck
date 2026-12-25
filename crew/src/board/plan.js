@@ -1,8 +1,32 @@
 /** The rules a plan is held to, whole (Spec §9.3). Pure. */
 import { demand } from '../guard.js';
+import { Refused } from './errors.js';
+import { overlap } from './paths.js';
 import { briefUnit } from './units.js';
 
 export const MOST_PIECES = 30;
+
+/** Find any pair, even when the first piece would lock every other piece out. */
+export function independentPair(ready, sharedPaths) {
+  for (const [index, left] of ready.entries()) {
+    const right = ready.slice(index + 1).find(other => !overlap(left.paths, other.paths, sharedPaths));
+    if (right) return [left, right];
+  }
+  return null;
+}
+
+// An explicit review assignment is outside Develop. A feature like a review page is valid.
+export const reviewOnly = piece => /^(?:(?:independent|peer|code|read[ -]only) )*review(?:er)?(?: only)?$/i.test(piece.title.trim())
+  || /^(?:read[ -]only\b|(?:independently )?(?:review|verify|audit)\b)/i.test(piece.goal.trim());
+
+/** The scheduler visits pieces in id order. Put two ready, independent writes at its head. */
+export function pairedPlan(pieces, sharedPaths) {
+  const pair = independentPair(pieces.filter(piece => piece.depends_on.length === 0), sharedPaths);
+  if (!pair || pieces.some(reviewOnly)) {
+    throw new Refused('Resplit the plan into at least two independent development pieces with no initial dependencies and non-overlapping paths. Name specific files instead of entire directories. Both pieces may cover the same unit. Leave reviews to Verify.');
+  }
+  return [...pair, ...pieces.filter(piece => !pair.includes(piece))];
+}
 
 /** `follow_up` means something else comes first, so the plan's open tasks are not this round's. */
 export function scopeUnits({ scope, units }) {

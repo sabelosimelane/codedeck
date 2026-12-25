@@ -77,7 +77,7 @@ function sizeInWords(form) {
   if (most < 2) return PAIR_REQUIRED;
   const detail = form.staffing === 'self' ? ' Agents can recruit and retire teammates.'
     : listed > most ? ` The line-up lists ${listed} agents.` : '';
-  return `Develop starts two agents in separate terminal panes and uses at most ${most} agents at once. When only one can edit, the other reviews.${detail}`;
+  return `Develop assigns at least two developers to parallel tasks in separate terminals, with at most ${most} agents at once. Reviews run in Verify.${detail}`;
 }
 
 /** Not a model: no name of one holds a space. */

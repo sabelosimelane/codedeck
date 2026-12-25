@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, rmdirSync } from 'node:fs';
@@ -5,11 +6,11 @@ import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { signalGroup } from '../processes.js';
-import { launchPacket, panePid, readFrame, requirePane } from './pane-wire.js';
+import { launchPacket, parentSession, panePid, readFrame, requirePane } from './pane-wire.js';
 
 const runner = fileURLToPath(new URL('./member-pane.js', import.meta.url));
 
-/** One pane per turn. No prompt or environment in tmux arguments, pane history or temporary files. */
+/** One independently attachable session per turn. No prompt or environment in tmux arguments, pane history or temporary files. */
 export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, output }) {
   const target = requirePane(packet.env.TMUX_PANE);
   const payload = JSON.stringify(launchPacket(packet));
@@ -27,10 +28,16 @@ export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, outp
     server.listen(address);
     await once(server, 'listening');
     if (signal?.aborted) return { ended: 'stopped', code: null };
-    pid = panePid(execFileSync('tmux', [
-      'split-window', '-d', '-v', '-l', '38%', '-c', cwd, '-P', '-F', '#{pane_pid}', '-t', target,
+    const tmux = args => execFileSync('tmux', args, {
+      encoding: 'utf8', timeout: 5000, env: { ...process.env, TMUX: packet.env.TMUX },
+    }).trimEnd();
+    const parent = parentSession(tmux(['display-message', '-p', '-t', target, '#{session_name}']));
+    // Unique per turn so even a delayed browser reconnect cannot land on the next developer.
+    const session = `${parent}-worker-${packet.member}-${randomBytes(4).toString('hex')}`;
+    pid = panePid(tmux([
+      'new-session', '-d', '-s', session, '-x', '100', '-y', '32', '-c', cwd, '-P', '-F', '#{pane_pid}',
       process.execPath, runner, address,
-    ], { encoding: 'utf8', timeout: 5000, env: { ...process.env, TMUX: packet.env.TMUX } }).trim());
+    ]));
     processes?.track(pid);
     const [connection] = await once(server, 'connection', { signal: AbortSignal.timeout(5000) });
     socket = connection;

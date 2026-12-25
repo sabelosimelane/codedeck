@@ -70,13 +70,15 @@ When Crew is enabled, new and resumed local runs assign **Develop** and every st
 Other roles and remote hosts keep their assignments. **Change team** previews what **Resume**
 will use, including for runs originally started with a solo developer.
 
-Automatic development starts two members together. Set the active and total limits to at least
-two and, for fixed staffing, provide at least two slots. When only one member can claim a piece,
-the other checks the plan, dependencies and test coverage independently. The reviewer uses
-`crew review` to inspect live changes from its own worktree and `crew say` to share findings.
-Only the builder can submit that piece. Each active worker pane shows its role,
-model and live activity. Panes close when their turns finish.
-The coordinator stays available for the final checks and report.
+Automatic Develop requires at least two developers. Set the active and total limits to at least
+two and, for fixed staffing, provide at least two slots. One member plans the split, then
+developers build concurrently in independent worktrees. Even one task can have separate
+server and client assignments. Each developer must commit changes. Reviews belong to Verify.
+
+CodeDeck shows active developers side by side in their own terminals. **Show coordinator**
+returns to the original terminal layout, including manual splits. **Show developers** switches
+back. Worker terminals close when their turns end. Planning, dependent work, checks and
+reporting can have fewer active terminals.
 
 To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, while stopped,
 in **Change team**. If Crew was already assigned, select another agent or team. For a stopped

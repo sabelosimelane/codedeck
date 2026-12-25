@@ -22,45 +22,30 @@ async function build() {
 function pairedTurns() {
   const turns = at.rows('turns').filter(turn => turn.outcome === 'ok');
   const builders = turns.filter(turn => turn.member_id === 'm1');
-  const reviews = turns.filter(turn => turn.member_id === 'm2');
-  expect(reviews.length).toBeGreaterThan(0);
-  for (const builder of builders) {
-    expect(reviews.some(turn => turn.started_at < builder.ended_at && builder.started_at < turn.ended_at)).toBe(true);
-  }
-  expect(at.rows('members').filter(member => member.id !== 'reporter')).toHaveLength(2);
+  const partners = turns.filter(turn => turn.member_id === 'm2');
+  expect(builders.some(builder => partners.some(turn =>
+    turn.started_at < builder.ended_at && builder.started_at < turn.ended_at))).toBe(true);
+  const claims = at.rows('events').filter(event => event.kind === 'claim' && ['P1', 'P2'].includes(event.subject));
+  expect(new Set(claims.map(event => event.actor))).toEqual(new Set(['m1', 'm2']));
   expect(new Set(at.turns().filter(turn => turn.member !== 'reporter').map(turn => turn.cwd)).size).toBe(2);
-  expect(at.rows('messages')).toContainEqual(expect.objectContaining({ from_member: 'm2', to_member: 'm1', body: 'Check the empty input.' }));
-  expect(at.refusals()).toHaveLength(reviews.length);
-  for (const refusal of at.refusals()) expect(refusal).toMatch(/read-only review/);
+  for (const turn of at.turns()) expect(turn.prompt).not.toMatch(/Read-only review|crew review/);
   expect(at.read('src/T1/P1.txt')).toBe('P1\n');
+  expect(at.read('src/second/P2.txt')).toBe('P2\n');
 }
 
 describe('automatic development pairs', () => {
-  it.each(['fixed', 'self'])('gives a concurrent read-only review at split and during one build (%s)', async staffing => {
-    single({ staffing });
+  it.each(['fixed', 'self'])('assigns distinct parallel coding work even for a single unit (%s)', async staffing => {
+    single({ staffing, mode: 'paired-build' });
     await build();
     pairedTurns();
-    const reviews = at.turns().filter(turn => turn.member === 'm2');
-    expect(reviews.map(turn => turn.prompt.split('\n')[0])).toEqual([
-      'Read-only review of P0 for m1.', 'Read-only review of P1 for m1.',
-    ]);
-    const [split, buildTurn] = at.turns().filter(turn => turn.member === 'm1');
-    for (const turn of [split, buildTurn]) {
-      expect(turn.prompt).toMatch(/Read `crew inbox`.*review.*before.*finish/);
-    }
+    const prompt = at.turns()[0].prompt;
+    expect(prompt).toMatch(/two independent development pieces/);
+    expect(prompt).not.toContain('One piece is a valid split');
+    expect(at.refusals()).toContainEqual(expect.stringMatching(/two independent development pieces/));
+    expect(at.refusals()).toContainEqual(expect.stringMatching(/no files changed/));
   }, 60_000);
 
-  it('keeps the reviewer on a long build through distinct snapshots, then releases it', async () => {
-    single({ mode: 'follow-edits' });
-    await build();
-    const feedback = at.rows('messages').filter(message => message.from_member === 'm2').map(message => message.body);
-    expect(feedback).toContain('Read both edits and saw the build finish.');
-    expect(at.refusals().some(reason => reason.includes('Only a reviewer'))).toBe(true);
-    expect(at.turns().find(one => one.member === 'm2').prompt).toContain('crew review');
-    expect(at.read('src/T1/P1.txt')).toBe('P1\n');
-  }, 60_000);
-
-  it('adds a concurrent reviewer when resuming a single held piece with uncommitted work', async () => {
+  it('splits the remaining development when resuming a single held piece with uncommitted work', async () => {
     single({ mode: 'hang' });
     const original = await at.crew();
     const stop = new AbortController();
@@ -74,9 +59,10 @@ describe('automatic development pairs', () => {
     await original.leave();
     await original.close();
     expect(at.rows('pieces').find(piece => piece.id === 'P1').claimed_by).toBe('m1');
+    at.env.STANDIN_MODE = 'paired-build';
     await build();
     pairedTurns();
-    expect(at.turns().find(turn => turn.member === 'm2').prompt).toMatch(/^Read-only review of P1 for m1/);
+    expect(at.turns().some(turn => turn.prompt.includes('crew piece add') && turn.prompt.includes('crew piece amend'))).toBe(true);
     expect(at.read('src/T1/half.txt')).toBe('half done\n');
   }, 60_000);
 
@@ -86,16 +72,8 @@ describe('automatic development pairs', () => {
     expect(at.turns()).toEqual([]);
   });
 
-  it('stops if the reviewer edits its copy before those edits can enter a later build', async () => {
-    single({ mode: 'review-edit' });
-    const crew = await at.crew({ autoChecks: true });
-    crew.post({ type: 'brief', brief: BRIEF });
-    await expect(crew.advance()).rejects.toThrow(/m2.*read-only review.*changed/);
-    expect(existsSync(path.join(at.worktree, 'stray.txt'))).toBe(false);
-  }, 60_000);
-
   it('identifies a failed partner and waits for both members before retrying', async () => {
-    single();
+    single({ mode: 'paired-build' });
     const service = createServices({ home: at.home });
     let failed = false;
     const crew = await at.crew({ autoChecks: true, services: {

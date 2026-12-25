@@ -8,7 +8,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapterOf } from './adapters/index.js';
 import { createBoard, memberFolder } from './board/board.js';
-import { Refused } from './board/errors.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
 import { readRows } from './board/rows.js';
@@ -20,13 +19,13 @@ import { absolute, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
 import { loadProfile } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
-import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt, reviewPrompt } from './prompts.js';
+import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
 import { boardLines as ownerBoard, removeOwnerFile, spentOf, writeOwnerFile } from './report.js';
 import { ALL_FAILED, asksFor, FINAL_CHECK, grants, LIMIT_REACHED } from './service-questions.js';
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
-import { commitSnapshot, snapshotTree } from './snapshot.js';
+import { commitSnapshot } from './snapshot.js';
 import { claimableOf, newMemberWanted, slotsOf, turnsToGive } from './staffing.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
@@ -40,7 +39,6 @@ const USAGE_REST_MS = 30 * 60_000;
 const REPORTER_TURNS = 2;
 const MOST_QUESTIONS = 5;
 const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
-const REVIEW_COMMANDS = new Set(['review', 'status', 'brief', 'inbox', 'pieceList', 'pieceShow', 'noteSearch', 'say']);
 const PAIR_UNAVAILABLE = 'Automatic development requires two available members';
 
 function installed(command, searched) {
@@ -120,7 +118,7 @@ export async function openCrew({
   useSettings(await readSettings());
 
   const db = openDatabase(path.join(home, 'crew.db'));
-  const board = createBoard({ db, home, now });
+  const board = createBoard({ db, home, now, paired: autoChecks });
   // Members that met a usage limit, and when they may be asked again.
   const resting = new Map();
   // Why a member failed, for the question when none is left.
@@ -135,7 +133,6 @@ export async function openCrew({
   };
   const inbox = [];
   const tokens = new Map();
-  const reviewing = new Map();
   let runId = null;
   let merge = null;
   let reporting = null;
@@ -184,14 +181,7 @@ export async function openCrew({
     merge = createMerge({ board, runId, services, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
-    const commands = { ...board, review: nextReview, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
-    for (const [name, run] of Object.entries(commands)) {
-      if (REVIEW_COMMANDS.has(name)) continue;
-      commands[name] = (who, ...args) => {
-        if (reviewing.has(who.memberId)) throw new Refused(`${who.memberId} is doing a read-only review. Send findings with crew say.`);
-        return run(who, ...args);
-      };
-    }
+    const commands = { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
     server = createCrewServer({
       board: commands,
       runId, socketPath: socketPath(), onRequest: notify,
@@ -413,7 +403,7 @@ export async function openCrew({
       result = await runTurn({
         adapter, model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
         visible: autoChecks && member.id !== REPORTER && env.TMUX_PANE !== undefined,
-        role: reviewing.has(member.id) ? 'reviewer' : 'builder',
+        role: 'builder',
         env: memberEnv(member.id, variables),
         logFile: path.join(home, 'runs', runId, 'members', member.id, `${state().run.round}-turn-${number}.log`),
         timeoutMs: profile.limits.turnMinutes * 60_000, signal, processes,
@@ -424,34 +414,7 @@ export async function openCrew({
     return result;
   }
 
-  // One long request at a time keeps the reviewer in its own terminal without spending
-  // another model turn on the same files. Only Git object IDs cross between worktrees.
-  async function nextReview({ memberId }) {
-    const watch = reviewing.get(memberId);
-    if (!watch) throw new Refused('Only a reviewer can request a snapshot.');
-    if (watch.pending) throw new Refused('A review request is already waiting.');
-    watch.pending = true;
-    try {
-      while (reviewing.get(memberId) === watch && watch.active()) {
-        const current = state();
-        const piece = current.pieces.find(item => item.id === watch.piece);
-        if (!['claimed', 'open'].includes(piece.status) || (piece.claimed_by && piece.claimed_by !== watch.builder)) break;
-        // Once a different piece can be taken, let this member become a builder.
-        if (claimableOf(current.pieces, current.run.project_config.sharedPaths).some(item => item.id !== piece.id)) break;
-        const tree = await snapshotTree(watch.folder);
-        if (!watch.seen.has(tree)) {
-          watch.seen.add(tree);
-          return { done: false, base: watch.base, tree };
-        }
-        await new Promise(resolve => setTimeout(resolve, 3000));
-      }
-      return { done: true };
-    } finally {
-      watch.pending = false;
-    }
-  }
-
-  async function memberTurn(memberId, signal, review = null) {
+  async function memberTurn(memberId, signal) {
     const current = state();
     const member = current.members.find(one => one.id === memberId);
     const held = current.pieces.find(piece => piece.claimed_by === member.id) ?? null;
@@ -464,11 +427,9 @@ export async function openCrew({
     const messages = board.deliver(runId, member.id);
     const { run, units } = current;
     let prompt;
-    if (review) {
-      prompt = reviewPrompt({ ...review, worktree: member.worktree, units, brief: board.brief({ runId, memberId }).brief, messages });
-    } else if (member.conversation_id === null) {
+    if (member.conversation_id === null) {
       prompt = firstPrompt({
-        memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        paired: autoChecks, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held,
         selfStaffed: profile.staffing === 'self' ? { members: profile.members, active: profile.limits.active, total: profile.limits.total } : null,
@@ -476,8 +437,12 @@ export async function openCrew({
     } else {
       prompt = nextPrompt({ held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
     }
-    if (autoChecks && !review) {
-      prompt += '\n\nRead `crew inbox` for independent review findings before submitting a plan, during implementation and before `crew finish`. Address relevant findings in your work.';
+    if (autoChecks) {
+      const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
+      if (held?.kind === 'work' && !work.some(piece => piece.id !== held.id && ['merged', 'merging', 'claimed'].includes(piece.status)) && !claimable.length) {
+        prompt += `\n\nFirst split the remaining development. Keep every existing edit in your own worktree. Use \`crew piece add --title "<title>" --goal "<goal>" --covers <unit> --paths <files>\` for a real, independent implementation on untouched files. Then use \`crew piece amend ${held.id} --paths <your files>\` to narrow your claim if needed. If another piece already exists, amend the split instead of duplicating it. The same unit may be covered twice. Crew starts the other developer automatically. Use the agreed interface and build your own part concurrently. If there is no safe division, use crew ask-owner and end the turn.`;
+      }
+      prompt += '\n\nDevelop requires two independent development pieces with disjoint files. Both developers write code. Leave reviews to Verify. Check `crew status` for your assignment, use `crew piece show <id>` for its goal and paths, and coordinate interfaces via `crew say`. End your turn after submitting the plan or finishing your assignment.';
     }
 
     const marks = async () => {
@@ -486,19 +451,11 @@ export async function openCrew({
         now_.members.map(one => [one.id, one.status === 'retired']),
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
-    const reviewState = async () => [await snapshotTree(member.worktree), await gitOutput(member.worktree, ['rev-parse', 'HEAD'])].join(':');
-    const before = review ? await reviewState() : await marks();
-    // Another may have retired it while its turn was prepared: nothing is awaited from here to the start.
-    if (state().members.find(one => one.id === member.id).status === 'retired') return;
+    const before = await marks();
     let result;
     try {
-      result = await turn({ member: review ? { ...member, conversation_id: null } : member, prompt, cwd: member.worktree, variables, signal });
+      result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
     } finally {
-      if (review) {
-        // When this member returns to writing, resume its own build conversation.
-        board.setConversation(runId, member.id, member.conversation_id);
-        demand(await reviewState() === before, `${memberId}: the read-only review changed its worktree. Check the edits before continuing.`);
-      }
       const head = (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim();
       await gitOutput(member.worktree, ['update-ref', refName(runId, `members/${member.id}`), head]);
     }
@@ -525,7 +482,6 @@ export async function openCrew({
       board.endMember(runId, member.id, 'failed');
       print(lastFailure);
     }
-    if (review) return;
     const holds = after.pieces.some(piece => piece.claimed_by === member.id);
     if (await marks() !== before) stalled = 0;
     else if (result.outcome === 'ok' && !held && !holds) stalled += 1;
@@ -678,7 +634,6 @@ export async function openCrew({
   /** The members' turns run side by side; this decides, after every change, what is next (§9.5). */
   async function work(signal) {
     const running = new Map();
-    const reviewed = new Set();
     const halt = new AbortController();
     const stop = () => halt.abort();
     signal?.addEventListener('abort', stop, { once: true });
@@ -813,23 +768,14 @@ export async function openCrew({
         });
         // Nothing has changed for too long: only those with a piece go on.
         if (stalled >= MOST_STALLED) chosen = chosen.filter(holding);
-        // One writer per path. A free teammate can still review the split or the implementation
-        // while the writer works. Bound this to one review per piece per advance, even if a
-        // reviewer returns quickly or reads the board many times.
-        if (autoChecks && reviewing.size === 0 && chosen.length + running.size === 1) {
-          const builder = chosen[0] ?? running.keys().next().value;
-          const piece = current.pieces.find(one => one.claimed_by === builder && one.status === 'claimed')
-            ?? (chosen.length ? claimableOf(current.pieces, shared)[0] : null);
-          const partner = available.find(member => member.id !== builder && !holding(member.id));
-          if (partner && piece && !reviewed.has(piece.id)) {
-            reviewed.add(piece.id);
-            reviewing.set(partner.id, {
-              piece: piece.id, builder, folder: available.find(one => one.id === builder).worktree,
-              base: current.run.integration_commit, seen: new Set(), pending: false,
-              active: () => !halt.signal.aborted && running.has(builder),
-            });
-            print(`${partner.id}: read-only review of ${piece.id} for ${builder}`);
-            start(partner.id, memberTurn(partner.id, halt.signal, { piece, builder }).finally(() => reviewing.delete(partner.id)));
+        // Reserve the files before the new turns see the board. The planner's existing
+        // turn may still be returning when a teammate becomes available.
+        if (autoChecks) {
+          for (const memberId of chosen.filter(id => !holding(id))) {
+            const piece = claimableOf(state().pieces, shared)[0];
+            if (piece?.kind !== 'work') continue;
+            board.claim({ runId, memberId }, { id: piece.id });
+            print(`${memberId}: developing ${piece.id}`);
           }
         }
         for (const member of builders()) {
