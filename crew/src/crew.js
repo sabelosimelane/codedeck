@@ -430,6 +430,8 @@ export async function openCrew({
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
     const before = await marks();
+    // Another may have retired it while its turn was prepared: nothing is awaited from here to the start.
+    if (state().members.find(one => one.id === member.id).status === 'retired') return;
     let result;
     try {
       result = await turn({ member, prompt, cwd: member.worktree, variables, signal });

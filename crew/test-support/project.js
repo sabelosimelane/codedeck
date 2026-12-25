@@ -1,7 +1,7 @@
 // A project with a linked worktree, a profile and a stand-in agent on PATH, for tests of whole
 // rounds. Names are invented.
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/board/db.js';
@@ -51,6 +51,13 @@ export function project({ plan = PHASE_1, checks = { piece: ['true'] }, mode = '
       }
     },
     read: name => readFileSync(path.join(worktree, name), 'utf8'),
+    /** Runs `script` in the stand-in's shell before each of its turns. Returns what ends that. */
+    beforeTurns(script) {
+      const cli = path.join(folder.root, 'bin', 'claude');
+      const real = readFileSync(cli, 'utf8');
+      writeFileSync(cli, `#!/bin/sh\n${script}\n${real.split('\n')[1]}\n`);
+      return () => writeFileSync(cli, real);
+    },
     run: (args = ['--brief', 'brief.md', '--profile', 'standard'], cwd = worktree) =>
       spawnSync(process.execPath, [BIN, 'run', ...args], { cwd, env, encoding: 'utf8', timeout: 100_000 }),
     async crew(more = {}) {

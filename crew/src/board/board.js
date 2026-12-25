@@ -784,6 +784,8 @@ export function createBoard({ db, home, now = () => new Date() } = {}) {
   function startTurn(runId, memberId) {
     return transaction(() => {
       const run = runOf(runId);
+      const { status: now_ } = found(membersOf(runId), 'member', memberId, 'crew status');
+      demand(!GONE.includes(now_), `startTurn: ${memberId} is ${now_}, and a turn would bring it back`);
       const number_ = readRows(db, 'turns', { run_id: runId, round: run.round, member_id: memberId }).length + 1;
       insert(db, 'turns', {
         run_id: runId, round: run.round, member_id: memberId, number: number_, started_at: time(), ended_at: null, exit_code: null, outcome: null,

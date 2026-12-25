@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-25] - A retired crew member stays retired
+
+### Executive Summary
+* In a crew whose members decide who is needed, a member that another one retired could come back. It happened when the retirement arrived while the crew was preparing that member's next turn: the retirement was accepted, and the member then took another piece and stayed in the crew. It now gets no further turn.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** `memberTurn` in `crew/src/crew.js` waits for services, ports and Git before a turn, and `startTurn` then set the member to `working` without looking at what it had become meanwhile.
+  * **Solution:** `memberTurn` looks again right before the turn, and `startTurn` in `crew/src/board/board.js` refuses a member that is retired or failed.
+* **🧪 Tests:** a member retired while its turn is prepared, and the refusal on the board. Two tests in `repairs.test.js` that failed now and then no longer do: their scripted members raced each other, and a refused `crew retire` went unnoticed.
+
 ## [2026-12-25] - A run no longer waits for you to verify something
 
 ### Executive Summary

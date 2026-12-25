@@ -20,14 +20,28 @@ const send = async (crew, text = BRIEF) => {
   crew.post({ type: 'brief', brief: text });
   return crew.advance();
 };
-/** Runs `script` in the stand-in's shell before each of its turns. */
-const beforeTurns = script => {
-  const cli = path.join(at.folder.root, 'bin', 'claude');
-  const real = readFileSync(cli, 'utf8').split('\n')[1];
-  writeFileSync(cli, `#!/bin/sh\n${script}\n${real}\n`);
-  chmodSync(cli, 0o755);
-};
+const beforeTurns = script => at.beforeTurns(script);
 const file = name => path.join(at.folder.root, name);
+/**
+ * Once a piece is open m1 recruits m2, and then holds nothing until m2 has retired it: one that holds a
+ * piece cannot be retired by another (§13). Returns what ends this, which fails when a command was refused.
+ */
+const handOver = () => {
+  const [retired, refused] = [file('retired'), file('refused')];
+  const undo = beforeTurns(`case "$PWD" in
+*/m1) if said=$(crew recruit --config builder --reason r --handoff h 2>&1); then
+    n=0; while [ ! -f "${retired}" ] && [ ! -f "${refused}" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done
+    [ -f "${retired}" ] || echo "m1 was not retired after it recruited" >> "${refused}"
+    export STANDIN_MODE=lazy
+  else case "$said" in *"no piece is open"*) ;; *) echo "recruit: $said" >> "${refused}";; esac; fi;;
+*/m2) [ -f "${retired}" ] || { if said=$(crew retire m1 --reason r 2>&1); then touch "${retired}"; else echo "retire: $said" >> "${refused}"; fi; };;
+esac`);
+  return () => {
+    undo();
+    expect(existsSync(refused) ? readFileSync(refused, 'utf8') : '').toBe('');
+    expect(at.rows('members').find(member => member.id === 'm1').status).toBe('retired');
+  };
+};
 
 describe('every command a member sends reaches the running service', () => {
   const inFirstTurn = async (command, more = {}) => {
@@ -441,13 +455,6 @@ describe('after the owner answers, the members the stored profile has room for g
     return crew.advance();
   };
   const workedSince = from => [...new Set(at.turns().slice(from).map(turn => turn.member))].filter(id => id !== 'reporter').sort();
-  /** Before its own work m1 recruits m2 once a piece is open, and m2 retires m1 as soon as it may (§13). */
-  const handOver = () => {
-    const cli = path.join(at.folder.root, 'bin', 'claude');
-    const real = readFileSync(cli, 'utf8');
-    beforeTurns('case "$PWD" in */m1) crew recruit --config builder --reason r --handoff h >/dev/null 2>&1;; */m2) crew retire m1 --reason r >/dev/null 2>&1;; esac');
-    return () => writeFileSync(cli, real);
-  };
 
   const two = { count: 2, limits: { active: 2, total: 3 } };
   const self = { staffing: 'self', limits: { active: 2, total: 3 } };
@@ -709,13 +716,6 @@ describe('under fixed, the places of the profile go in order to the members that
   };
   const builder = entry('builder', 'opus');
   const second = entry('second', 'sonnet');
-  /** Before its own work m1 recruits m2, and m2 retires m1. */
-  const handOver = () => {
-    const cli = path.join(at.folder.root, 'bin', 'claude');
-    const real = readFileSync(cli, 'utf8');
-    beforeTurns('case "$PWD" in */m1) crew recruit --config builder --reason r --handoff h >/dev/null 2>&1;; */m2) crew retire m1 --reason r >/dev/null 2>&1;; esac');
-    return () => writeFileSync(cli, real);
-  };
 
   it.each([
     ['m1 retired, then builder and second with room for two', true, [builder, second], 2, ['opus', 'sonnet']],

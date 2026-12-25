@@ -138,6 +138,12 @@ describe('retire', () => {
     run.board.endTurn(run.runId, 'm2', number, { outcome: 'ok', exitCode: 0, tokens: null, costUsd: null, conversationId: null, totals: { tokens: false, cost: false } });
     expect(members()[1].status).toBe('retired');
   });
+
+  it.each(['retired', 'failed'])('starts no turn for a member that is %s, which would bring it back', status => {
+    crew({ members: 2 });
+    run.board.endMember(run.runId, 'm2', status);
+    refused(() => run.board.startTurn(run.runId, 'm2'), new RegExp(`startTurn: m2 is ${status}`));
+  });
 });
 
 describe('under fixed staffing', () => {
