@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import WorkflowAnalysis from './WorkflowAnalysis';
+import RevisionHistory from './RevisionHistory';
 import { Gauge } from 'lucide-react';
 import { performanceCards, performanceRuns } from '../../utils/performanceApi';
 import { duration } from './builder/ImprovementProposal';
@@ -219,13 +220,7 @@ function DefinitionHistory({ card, cards }) {
           if (event.key === 'Escape') event.stopPropagation();
         }}
       >
-        <header>
-          <strong>{card.name} · Revision history</strong>
-          <button type="button" onClick={() => dialog.current.close()}>
-            Close history
-          </button>
-        </header>
-        {open && <WorkflowAnalysis card={card} cards={cards} />}
+        {open && <RevisionHistory card={card} cards={cards} onClose={() => dialog.current.close()} />}
       </dialog>
     </div>
   );

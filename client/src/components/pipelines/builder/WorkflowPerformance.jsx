@@ -9,6 +9,12 @@ import './workflow-performance.css';
 
 const localTime = (iso) => new Date(iso).toLocaleString();
 
+const nothingFound = {
+  workflows: 'No workflow runs recorded yet.',
+  revisions: 'No runs in this time frame.',
+  runs: 'No runs on this page.',
+};
+
 // Each expanded table owns its page. Poll after the last read settles so a slow
 // response can neither overlap the next poll nor overwrite a different page.
 export function Results({ load, label, children }) {
@@ -77,7 +83,7 @@ export function Results({ load, label, children }) {
           {result.data.length ? (
             children(result.data)
           ) : (
-            <p>{label === 'workflows' ? 'No workflow runs recorded yet.' : 'No runs on this page.'}</p>
+            <p>{nothingFound[label]}</p>
           )}
         </>
       )}

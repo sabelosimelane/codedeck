@@ -27,7 +27,7 @@ function check(valid, field) {
   if (!valid) throw new TypeError('Invalid workflow performance field ' + field);
 }
 
-export function validatePerformanceCard(card) {
+export function validatePerformanceCard(card, { period = false } = {}) {
   check(object(card), 'card');
   check(isUuid(card.workflowId), 'workflowId');
   check(['delivery', 'report', 'replay', 'evaluation'].includes(card.mode), 'mode');
@@ -64,7 +64,7 @@ export function validatePerformanceCard(card) {
     check(count(card[key]), key);
   }
   check(card.active + card.waiting + card.interrupted + card.userStops + card.settled <= card.total, 'total');
-  check(card.settled <= 10, 'settled');
+  check(period || card.settled <= 10, 'settled');
   check(card.completed <= card.settled, 'completed');
   check(card.verified + card.risks + card.unknown === card.completed, 'verified/risks/unknown');
   check(card.looped <= card.settled, 'looped');
@@ -136,9 +136,14 @@ export function validatePerformanceRun(run) {
   return run;
 }
 
-export function validatePerformancePage(body, kind) {
+export function validatePerformancePage(body, kind, period = null) {
   check(kind === 'cards' || kind === 'runs', 'kind');
   check(object(body), 'response');
+  if (period) {
+    check(object(body.period), 'period');
+    check(body.period.from === period.from, 'period.from');
+    check(body.period.to === period.to, 'period.to');
+  } else check(body.period === undefined, 'period');
   check(timestamp(body.asOf), 'asOf');
   check(object(body.page), 'page');
   const { currentPage, size, totalElements, totalPages, hasNextPage } = body.page;
@@ -149,6 +154,8 @@ export function validatePerformancePage(body, kind) {
   check(hasNextPage === currentPage + 1 < totalPages, 'page.hasNextPage');
   const expectedRows = Math.max(0, Math.min(size, totalElements - currentPage * size));
   check(Array.isArray(body.data) && body.data.length === expectedRows, 'data');
-  body.data.forEach(kind === 'cards' ? validatePerformanceCard : validatePerformanceRun);
+  body.data.forEach((item) =>
+    kind === 'cards' ? validatePerformanceCard(item, { period: period !== null }) : validatePerformanceRun(item),
+  );
   return body;
 }

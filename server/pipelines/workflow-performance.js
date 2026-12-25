@@ -253,7 +253,7 @@ function incidentsFor(rows, runs, metrics) {
   return incidents.sort((a, b) => Number(b.live) - Number(a.live));
 }
 
-function summarize({ workflowId, revision, purpose, name, rows, currentRevision }) {
+function summarize({ workflowId, revision, purpose, name, rows, currentRevision }, period = false) {
   rows.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt) || a.id.localeCompare(b.id));
   let settledCount = 0,
     active = 0,
@@ -268,7 +268,7 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
     else if (['needs_input', 'awaiting_approval', 'limit_paused'].includes(row.status)) waiting++;
     else {
       settledCount++;
-      if (settledCount <= WINDOW) window = 'current';
+      if (period || settledCount <= WINDOW) window = 'current';
       else if (settledCount <= 2 * WINDOW) window = 'baseline';
     }
     const { id, status, stopReason, updatedAt, quality, activeMs, waitMs, loops, issue } = row;
@@ -295,9 +295,9 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
   const timed = done.filter(measured);
   // Keep outcome coverage visible even when only a few runs have full clocks.
   // Use disjoint samples. Older completions cannot fill gaps in the current ten.
-  const recent = timed.slice(0, MIN_SAMPLE);
+  const recent = period ? timed : timed.slice(0, MIN_SAMPLE);
   const baseline =
-    recent.length === MIN_SAMPLE ? runs.filter(measured).slice(MIN_SAMPLE, 2 * MIN_SAMPLE) : [];
+    !period && recent.length === MIN_SAMPLE ? runs.filter(measured).slice(MIN_SAMPLE, 2 * MIN_SAMPLE) : [];
   for (const r of recent) r.timingWindow = 'current';
   if (baseline.length === MIN_SAMPLE) {
     for (const r of baseline) r.timingWindow = 'baseline';
@@ -371,7 +371,7 @@ function summarize({ workflowId, revision, purpose, name, rows, currentRevision 
   return { card: { ...metrics, currentRevision, incidents, ...rating }, runs };
 }
 
-export function scorePerformance(rows, workflows) {
+function scoreRows(rows, workflows, period = null) {
   const groups = new Map();
   function group(workflowId, revision, purpose, name) {
     const key = [workflowId, revision, purpose].join(':');
@@ -413,7 +413,41 @@ export function scorePerformance(rows, workflows) {
       recovered ? { ...r, issue: recoveredStop } : r,
     );
   }
-  const scores = Array.from(groups.values(), summarize);
+  const grouped = Array.from(groups.values());
+  const selected = period
+    ? grouped.map((entry) => ({
+        ...entry,
+        rows: entry.rows.filter(
+          (row) =>
+            (period.from === null || Date.parse(row.updatedAt) >= Date.parse(period.from)) &&
+            (period.to === null || Date.parse(row.updatedAt) < Date.parse(period.to)),
+        ),
+      }))
+    : grouped;
+  const scores = selected.map((entry) => summarize(entry, period !== null));
   addKaizen(scores, MIN_SAMPLE, urgentLabels.escapedDefect);
+  if (period) {
+    const recent = selected.map((entry) => summarize(entry));
+    addKaizen(recent, MIN_SAMPLE, urgentLabels.escapedDefect);
+    for (const [index, { card }] of scores.entries()) {
+      for (const key of ['bottleneck', 'hypothesis', 'target', 'followUp'])
+        card.kaizen[key] = recent[index].card.kaizen[key];
+      if (card.kaizen.previousRevision === null)
+        card.kaizen.assessment = 'No earlier revision with runs in this time frame.';
+    }
+  }
   return scores;
+}
+
+export function scorePerformance(rows, workflows) {
+  return scoreRows(rows, workflows);
+}
+
+export function scorePeriod(rows, workflows, { from, to }) {
+  const valid = (value) =>
+    typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+  if (from !== null && !valid(from)) throw new TypeError('Invalid period from');
+  if (to !== null && !valid(to)) throw new TypeError('Invalid period to');
+  if (from === null && to === null) throw new TypeError('Invalid period from and to');
+  return scoreRows(rows, workflows, { from, to });
 }

@@ -209,6 +209,70 @@ async function seedReady(ctx) {
 
 describe('workflow performance', () => {
   const path = base + '/improvements/performance';
+  it('requires canonical UTC period filters and echoes a period on both resources', async () => {
+    const ctx = await monitorFixture();
+    const { app, performanceMonitor: monitor } = ctx;
+    const { workflow } = await seedReady(ctx);
+    const urls = [path, path + '/runs?workflowId=' + workflow.id + '&revision=1&purpose=work'];
+    for (const url of urls) await request(app).get(url).query({ from: '2026-01-01T00:00:00.000Z' }).expect(503);
+    monitor.refresh();
+    for (const url of urls) {
+      const plain = await request(app).get(url).expect(200);
+      expect(plain.body).not.toHaveProperty('period');
+      const dated = await request(app).get(url).query({ from: '2026-01-01T00:00:00.000Z' }).expect(200);
+      expect(dated.body.period).toEqual({ from: '2026-01-01T00:00:00.000Z', to: null });
+      if (url.includes('/runs')) expect(dated.body.data).toEqual([]);
+      else expect(dated.body.data.every((card) => card.total === 0)).toBe(true);
+      for (const from of ['', 'null', '2026-02-31T00:00:00.000Z', '2026-01-01', '2026-01-01T02:00:00.000+02:00']) {
+        const bad = await request(app).get(url).query({ from }).expect(400);
+        expect(bad.body.errors).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'from' })]));
+        expect(bad.body.traceId).toBe(bad.headers['x-trace-id']);
+        expect(bad.text).not.toContain(from || 'impossible value');
+      }
+      for (const to of ['', 'null', '2026-02-31T00:00:00.000Z', '2026-01-01', '2026-01-01T02:00:00.000+02:00']) {
+        const bad = await request(app).get(url).query({ to }).expect(400);
+        expect(bad.body.errors.map((error) => error.field)).toContain('to');
+        expect(bad.body.traceId).toBe(bad.headers['x-trace-id']);
+        expect(bad.text).not.toContain(to || 'impossible value');
+      }
+      const array = await request(app).get(url).query({ from: ['a', 'b'] }).expect(400);
+      expect(array.body.errors.map((error) => error.field)).toContain('from');
+      const toArray = await request(app).get(url).query({ to: ['a', 'b'] }).expect(400);
+      expect(toArray.body.errors.map((error) => error.field)).toContain('to');
+      const multiple = await request(app).get(url).query({ from: 'invalid', to: 'invalid', page: '-1' }).expect(400);
+      expect(multiple.body.errors.map((error) => error.field).sort()).toEqual(['from', 'page', 'to']);
+      const same = await request(app).get(url).query({ from: '2026-01-01T00:00:00.000Z', to: '2026-01-01T00:00:00.000Z' }).expect(400);
+      expect(same.body.errors.map((error) => error.field)).toContain('to');
+      await request(app).get(url).query({ from: '9999-01-01T00:00:00.000Z', to: '+010000-01-01T00:00:00.000Z' }).expect(200);
+    }
+  });
+
+  it('returns the runs last updated in the period, with its start included and its end not', async () => {
+    const ctx = await monitorFixture();
+    const { app, performanceMonitor: monitor, advance, runStore } = ctx;
+    const { workflow, team } = await seedReady(ctx);
+    const body = { requestId: randomUUID(), teamId: team.id, workflowId: workflow.id, project: 'Demo', input: 'Sample' };
+    const { id } = (await request(app).post(base + '/runs').send(body).expect(201)).body;
+    const at = runStore.get(id).updatedAt;
+    const later = new Date(Date.parse(at) + 1).toISOString();
+    advance(60000);
+    monitor.refresh();
+    const runs = path + '/runs?workflowId=' + workflow.id + '&revision=1&purpose=work';
+    for (const [query, expected] of [
+      [{ from: at }, 1],
+      [{ from: at, to: later }, 1],
+      [{ from: later }, 0],
+      [{ to: at }, 0],
+      [{ to: later }, 1],
+    ]) {
+      const period = { from: null, to: null, ...query };
+      const listed = (await request(app).get(runs).query(query).expect(200)).body;
+      expect(listed).toMatchObject({ period, page: { totalElements: expected } });
+      expect(listed.data.map((run) => run.id)).toEqual(expected ? [id] : []);
+      const { body: cards } = await request(app).get(path).query({ ...query, workflowId: workflow.id }).expect(200);
+      expect(cards).toMatchObject({ period, data: [{ revision: 1, total: expected }] });
+    }
+  });
   async function monitorFixture() {
     const { createPerformanceMonitor } = await import('../pipelines/performance-monitor.js');
     const { createQualityLinks } = await import('../pipelines/quality-links.js');

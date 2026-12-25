@@ -2,7 +2,7 @@ import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, fireEvent, within } from '@testing-library/react';
 import { performanceRuns } from '../../../utils/performanceApi';
-import WorkflowAnalysis from '../WorkflowAnalysis';
+import WorkflowAnalysis, { Analysis } from '../WorkflowAnalysis';
 
 vi.mock('../../../utils/performanceApi', () => ({ performanceRuns: vi.fn() }));
 afterEach(() => {
@@ -152,4 +152,18 @@ it('pages evidence on demand and clears the previous evidence when inspecting an
     <WorkflowAnalysis card={{ ...card, revision: 4 }} cards={[...cards, { ...card, revision: 4 }]} />,
   );
   expect(screen.getByRole('button', { name: 'Revision 4', pressed: true })).toBeTruthy();
+});
+
+it('uses the selected period for each evidence load', async () => {
+  const periodFor = vi.fn(() => ({ from: '2026-01-01T00:00:00.000Z', to: null }));
+  performanceRuns.mockResolvedValue({ asOf: '2026-01-01T00:00:00.000Z',
+    page: { currentPage: 0, totalPages: 0, hasNextPage: false }, data: [] });
+  render(<Analysis card={card} cards={cards} picked={3} onPick={() => {}} periodFor={periodFor} />);
+  expect(screen.getByText(/Figures cover every run last updated in this time frame/)).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Show runs' }));
+  await screen.findByText('No runs on this page.');
+  expect(periodFor).toHaveBeenCalledTimes(1);
+  expect(performanceRuns).toHaveBeenCalledWith(expect.objectContaining({
+    workflowId: 'alpha', revision: 3, period: { from: '2026-01-01T00:00:00.000Z', to: null },
+  }));
 });

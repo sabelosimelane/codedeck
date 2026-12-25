@@ -300,6 +300,9 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
 - `shared/pipeline-definitions.mjs` also holds the workflow kinds, the template mode of the
   workflow validator and the saved-step validator.
 - `client/src/components/pipelines/pipeline-runs.css`: run status, actions, connected step sequence and panels.
+- `client/src/components/pipelines/RevisionHistory.jsx`: the full-screen Revision history window of a workflow, with its
+  time frame picker. `client/src/utils/timeFrames.js` turns a choice into a period; `scorePeriod` in
+  `server/pipelines/workflow-performance.js` computes its figures from the runs `performance-monitor.js` last read.
 - `client/src/hooks/usePipelineRuns.js`: active-project runs and action feedback.
 - `client/src/hooks/usePipelineRunCounts.js`: all-project open-run counts, polled
   every two seconds without overlapping requests; pagination uses `pipelinesApi`.

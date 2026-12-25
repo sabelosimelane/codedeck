@@ -96,33 +96,78 @@
 .workflow-recommendations > button {
   justify-self: start;
 }
-.revision-dialog {
-  width: min(1160px, 94vw);
-  max-height: 86vh;
-  overflow: auto;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  padding: clamp(12px, 2vw, 24px);
-  margin: auto;
+.revision-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
   color: var(--text-primary);
   background: var(--bg-surface);
 }
 .revision-dialog::backdrop {
   background: rgb(0 0 0 / 60%);
 }
-.revision-dialog header {
+.revision-dialog-header {
   display: flex;
-  justify-content: space-between;
+  flex-wrap: wrap;
   align-items: center;
   gap: 12px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
 }
-.revision-dialog header button {
+.revision-dialog-header > strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.revision-dialog-header > button {
+  margin-left: auto;
+}
+.revision-dialog-header button {
   border: 1px solid var(--border);
   border-radius: 6px;
   background: var(--bg-base);
   color: var(--text-primary);
   padding: 6px 10px;
   cursor: pointer;
+}
+.revision-time-frames {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.revision-time-frames button[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.revision-custom-dates {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.revision-custom-dates label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.revision-custom-dates input {
+  max-width: 100%;
+  min-width: 0;
+}
+.revision-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  padding: 12px;
 }
 
 .performance-alerts {

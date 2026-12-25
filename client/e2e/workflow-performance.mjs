@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import express from 'express';
 import request from 'supertest';
-import { scorePerformance } from '../../server/pipelines/workflow-performance.js';
+import { scorePerformance, scorePeriod } from '../../server/pipelines/workflow-performance.js';
 import { mountPerformance } from '../../server/routes/workflow-performance.js';
 import { parseCollectionQuery } from '../../server/routes/collection-query.js';
 
@@ -37,15 +37,14 @@ const live = {
   issue: null,
   activeMs: 1200000,
 };
-const groups = scorePerformance(
-  [
-    live,
-    ...rows,
-    { ...rows[0], id: randomUUID(), purpose: 'eval', mode: 'evaluation' },
-    { ...rows[1], id: randomUUID(), revision: 2 },
-  ],
-  [{ id: workflowId, revision: 3, name: 'Feature delivery' }],
-);
+const allRows = [
+  live,
+  ...rows,
+  { ...rows[0], id: randomUUID(), purpose: 'eval', mode: 'evaluation' },
+  { ...rows[1], id: randomUUID(), revision: 2 },
+];
+const definitions = [{ id: workflowId, revision: 3, name: 'Feature delivery' }];
+const groups = scorePerformance(allRows, definitions);
 const proposalId = randomUUID();
 const plan = {
   workflowId,
@@ -122,7 +121,10 @@ const app = express();
 const fieldError = (field) => new Error('Invalid ' + field);
 mountPerformance({
   router: app,
-  monitor: { read: () => ({ asOf, groups }) },
+  monitor: {
+    read: () => ({ asOf, groups }),
+    readPeriod: (period) => ({ asOf, groups: scorePeriod(allRows, definitions, period) }),
+  },
   route: (fn) => fn,
   fieldError,
   queryFor: (req, spec) => parseCollectionQuery(req.query, spec, fieldError),
@@ -314,7 +316,13 @@ try {
         .locator('.workflow-analysis')
         .screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + container.slice(1) + '.png' });
     if (container === '.pipeline-item') {
-      await page.getByRole('dialog', { name: 'Feature delivery revision history' }).waitFor();
+      const dialog = page.getByRole('dialog', { name: 'Feature delivery revision history' });
+      await dialog.waitFor();
+      const { width, height } = page.viewportSize();
+      assert.deepEqual(await dialog.boundingBox(), { x: 0, y: 0, width, height });
+      await dialog.getByText('100% (10/10)').waitFor();
+      await dialog.getByRole('button', { name: 'All time' }).click();
+      await dialog.getByText('100% (15/15)').waitFor();
       await page.keyboard.press('Escape');
       await page.getByRole('dialog').waitFor({ state: 'hidden' });
     } else await button.click();

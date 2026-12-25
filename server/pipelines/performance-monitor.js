@@ -7,7 +7,7 @@ import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { validateStoredOutcome } from '../../shared/workflow-improvements.mjs';
 import { validatePerformanceCard, validatePerformanceRun } from '../../shared/workflow-performance.mjs';
 import { createRunClock } from './run-clock.js';
-import { completionEvidence, measuredTime, scorePerformance } from './workflow-performance.js';
+import { completionEvidence, measuredTime, scorePerformance, scorePeriod } from './workflow-performance.js';
 
 function requireField(ok, field) {
   if (!ok) throw new TypeError('Invalid performance monitor ' + field);
@@ -92,6 +92,7 @@ export function createPerformanceMonitor({
   const outcome = db.prepare('SELECT value FROM improvement_outcomes WHERE rowid=?').pluck();
   let cache = new Map();
   let snapshot = null;
+  let collected = null;
 
   function observe(entry, asOf) {
     const run = runs.get(entry.id);
@@ -191,20 +192,32 @@ export function createPerformanceMonitor({
         return { ...row, quality: 'risk', issue: 'Confirmed escaped defect' };
       return row;
     });
-    const groups = scorePerformance(rows, workflows.list());
+    const definitions = workflows.list();
+    const groups = scorePerformance(rows, definitions);
     for (const group of groups) {
       validatePerformanceCard(group.card);
-      group.runs.forEach(validatePerformanceRun);
+      group.runs.forEach((run) => validatePerformanceRun(run));
     }
     cache = next;
+    collected = { rows, definitions };
     return { asOf, groups };
   });
   return {
     refresh() {
       snapshot = null;
+      collected = null;
       snapshot = collect();
     },
     read: () => snapshot,
+    readPeriod(period) {
+      if (!snapshot) return null;
+      const groups = scorePeriod(collected.rows, collected.definitions, period);
+      for (const group of groups) {
+        validatePerformanceCard(group.card, { period: true });
+        group.runs.forEach((run) => validatePerformanceRun(run));
+      }
+      return { asOf: snapshot.asOf, groups };
+    },
   };
 }
 

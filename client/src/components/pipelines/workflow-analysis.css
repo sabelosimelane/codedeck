@@ -59,6 +59,9 @@
   border: 1px solid var(--border);
   border-radius: 6px;
 }
+.revision-dialog .workflow-analysis .wa-history {
+  max-height: none;
+}
 .workflow-analysis .wa-history table {
   border-spacing: 0;
   width: 100%;

@@ -21,16 +21,41 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
     ),
     filter('purpose', (v) => ['work', 'eval'].includes(v), 'Choose work or eval'),
   ];
-  function current() {
-    const snapshot = monitor.read();
+  const canonicalTime = (v) =>
+    typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+  const dates = ['from', 'to'].map((name) => filter(name, canonicalTime, 'Use a UTC ISO timestamp'));
+  function parsed(req, spec) {
+    let query;
+    let errors = [];
+    try {
+      query = queryFor(req, { ...spec, filters: [...spec.filters, ...dates] });
+    } catch (error) {
+      if (!(error instanceof PipelineError) || error.status !== 400) throw error;
+      errors = error.errors;
+    }
+    if (
+      canonicalTime(req.query.from) &&
+      canonicalTime(req.query.to) &&
+      Date.parse(req.query.to) <= Date.parse(req.query.from)
+    )
+      errors = [...errors, ...fieldError('to', 'Use a time after from').errors];
+    if (errors.length) throw new PipelineError('One or more fields failed validation.', 400, errors);
+    return query;
+  }
+  function current(period) {
+    const snapshot = period ? monitor.readPeriod(period) : monitor.read();
     if (!snapshot) throw new PipelineError('Workflow performance is unavailable. Retry in 10 seconds.', 503);
     return snapshot;
   }
+  const periodFor = (filters) =>
+    filters.from === undefined && filters.to === undefined
+      ? null
+      : { from: filters.from ?? null, to: filters.to ?? null };
   const matches = (card, filters) => Object.entries(filters).every(([key, value]) => card[key] === value);
   router.get(
     path,
     route((req, res) => {
-      const query = queryFor(req, {
+      const query = parsed(req, {
         filters: [
           ...identity,
           filter('scope', (v) => ['current', 'history'].includes(v), 'Choose current or history'),
@@ -40,8 +65,9 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
         sortFields: ['level', 'name'],
         defaultSort: 'level,asc',
       });
-      const { asOf, groups } = current();
-      const { runId, scope, ...filters } = query.filters;
+      const period = periodFor(query.filters);
+      const { asOf, groups } = current(period);
+      const { runId, scope, from, to, ...filters } = query.filters;
       const cards = groups
         .filter(
           (group) =>
@@ -59,14 +85,19 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
         id: [card.workflowId, card.revision, card.purpose].join('/'),
       }));
       const page = paginate(rows, { ...query, field: query.field === 'level' ? 'priority' : 'name' }, 'name');
-      res.json({ ...page, asOf, data: page.data.map(({ priority, id, ...card }) => card) });
+      res.json({
+        ...page,
+        asOf,
+        ...(period ? { period } : {}),
+        data: page.data.map(({ priority, id, ...card }) => card),
+      });
     }),
   );
   router.get(
     path + '/runs',
     route((req, res) => {
       // Feed required fields through the same multi-error parser as supplied fields.
-      const query = queryFor(
+      const query = parsed(
         { query: { workflowId: null, revision: null, purpose: null, ...req.query } },
         {
           filters: identity,
@@ -74,9 +105,11 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
           defaultSort: 'updatedAt,desc',
         },
       );
-      const { asOf, groups } = current();
-      const group = groups.find((g) => matches(g.card, query.filters));
-      res.json({ ...paginate(group ? group.runs : [], query), asOf });
+      const period = periodFor(query.filters);
+      const { asOf, groups } = current(period);
+      const { from, to, ...filters } = query.filters;
+      const group = groups.find((g) => matches(g.card, filters));
+      res.json({ ...paginate(group ? group.runs : [], query), asOf, ...(period ? { period } : {}) });
     }),
   );
 }

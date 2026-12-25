@@ -14,15 +14,35 @@ async function request(path, options) {
 
 const performanceBase = '/improvements/performance';
 
-export async function performanceCards({ page, size, signal, workflowId, purpose, level, runId, scope }) {
+// A missing side of the period is open and is not sent.
+function addPeriod(params, period) {
+  if (!period) return;
+  for (const side of ['from', 'to']) if (period[side] !== null) params.set(side, period[side]);
+}
+
+export async function performanceCards({
+  page,
+  size,
+  signal,
+  workflowId,
+  purpose,
+  level,
+  runId,
+  scope,
+  period = null,
+}) {
   const params = new URLSearchParams({ page, size });
   for (const [key, value] of Object.entries({ workflowId, purpose, level, runId, scope })) {
     if (value !== undefined && value !== '') params.set(key, value);
   }
-  return validatePerformancePage(await request(performanceBase + '?' + params, { signal }), 'cards');
+  addPeriod(params, period);
+  const body = await request(performanceBase + '?' + params, { signal });
+  return validatePerformancePage(body, 'cards', period);
 }
 
-export async function performanceRuns({ workflowId, revision, purpose, page, size, signal }) {
+export async function performanceRuns({ workflowId, revision, purpose, page, size, signal, period = null }) {
   const params = new URLSearchParams({ workflowId, revision, purpose, page, size });
-  return validatePerformancePage(await request(performanceBase + '/runs?' + params, { signal }), 'runs');
+  addPeriod(params, period);
+  const body = await request(performanceBase + '/runs?' + params, { signal });
+  return validatePerformancePage(body, 'runs', period);
 }

@@ -40,7 +40,7 @@ A full suite that fails only on tests that already failed before the change does
 ## Continuous improvement for one workflow
 
 - **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 10-second sample.
-- **Workflow builder → Revision history** opens the current definition's analysis. Choose another revision in the table to see its recommendation, results and evidence. History stays separate by workflow ID and purpose. The sidebar counts each affected workflow once.
+- **Workflow builder → Revision history** opens the current definition's analysis over the whole window, with a [time frame](#time-frames-in-revision-history) to choose. Choose another revision in the table to see its recommendation, results and evidence. History stays separate by workflow ID and purpose. The sidebar counts each affected workflow once.
 - **Improvements → Workflows → Continuous improvement** lists the latest work revision for each workflow. The workflow and revision filters narrow the list. The date inputs control the existing review reports. Recommendations always use the monitor's evidence windows. Open **Performance → Revision comparison** for evaluation runs.
 
 Each refresh compares a revision with the nearest lower revision that has runs for the same workflow and purpose. It skips unused definitions as baselines. With no earlier sample the verdict is **Baseline**. With fewer than five settled outcomes on either side the verdict is **Learning**. Both completion and verified completion use settled outcomes as their denominator in the history table. The dashboard also shows verification coverage among completions.
@@ -48,6 +48,18 @@ Each refresh compares a revision with the nearest lower revision that has runs f
 A change of 10 percentage points in either rate or 20% in median active time counts as a directional change. Timing comparisons require five timed completions on each side and a positive earlier median. Opposing signals give **Mixed**. Lower verified completion, unknown verification, quality risks and confirmed escapes block an **Improved** verdict. **Steady** means the measured differences did not cross the thresholds. **Regressed** means at least one measure worsened beyond its threshold with no offsetting improvement. These rules are decision aids for small samples, not a significance test.
 
 The monitor also checks the earlier revision's specific target independently. For example, two user stops among five recent updates suggest checking prerequisites at launch. The following revision needs five finished runs among its five latest updates to test whether fewer than two were stopped by the user. A pending check reports the available sample. A met target does not prove the change caused it. Targets and recommendations are recomputed from the current evidence on each refresh, so later defect reports or resumed runs can revise the conclusion. There is no automatic editing, model invocation or approval.
+
+### Time frames in Revision history
+
+**Latest 10 runs** is the view the window opens on, and the one behind the verdict on its button. **24 hours**, **7 days**, **30 days**, **90 days**, **All time** and **Custom** recompute the comparison, the table and **Show runs** for that period.
+
+- A run belongs to a period by its last update. Custom dates are days on your own clock, and both days count.
+- A period counts every settled run in it, not only ten, and its medians use every timed completion. Its figures therefore differ from **Latest 10 runs** even when both hold the same recent work.
+- Only revisions with runs in the period are listed, and a revision is compared with the nearest lower one that has runs there.
+- The bottleneck, hypothesis, target and the follow-up of the earlier target keep their windows of ten and five, applied to the runs of the period.
+- A user stop counts as recovered also when the completion that recovered it came after the period.
+
+The period is not remembered: the window opens on **Latest 10 runs** again. The Performance page, alerts, the sidebar count and Improvements do not use it.
 
 ## What counts as success
 

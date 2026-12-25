@@ -1,6 +1,6 @@
 import { it, expect } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { scorePerformance, completionEvidence, measuredTime } from '../pipelines/workflow-performance.js';
+import { scorePerformance, scorePeriod, completionEvidence, measuredTime } from '../pipelines/workflow-performance.js';
 import { validatePerformanceCard } from '../../shared/workflow-performance.mjs';
 
 const workflowId = randomUUID();
@@ -30,6 +30,51 @@ const row = (i, extra = {}) => ({
 const open = (status, stopReason = null) => ({ status, stopReason, quality: 'open' });
 const samples = (n, extra) => Array.from({ length: n }, (_, i) => row(i, extra));
 const score = (rows) => scorePerformance(rows, [workflow])[0].card;
+
+it('scores every settled run in the period with inclusive start and exclusive end', () => {
+  const rows = samples(38);
+  const period = { from: stamp(0), to: stamp(38) };
+  const [group] = scorePeriod(rows, [workflow], period);
+  expect(group.card).toMatchObject({ total: 38, settled: 38, completed: 38, timed: 38, baselineMs: null });
+  expect(group.runs.every((run) => run.window === 'current' && run.timingWindow === 'current')).toBe(true);
+  for (const key of ['bottleneck', 'hypothesis', 'target', 'followUp'])
+    expect(group.card.kaizen[key]).not.toMatch(/38\/10/);
+  expect(score(rows).settled).toBe(10);
+  expect(scorePeriod(rows, [workflow], { from: stamp(1), to: stamp(2) })[0].runs.map((r) => r.updatedAt)).toEqual([stamp(1)]);
+  expect(scorePeriod(rows, [workflow], { from: null, to: stamp(1) })[0].card.total).toBe(1);
+  expect(scorePeriod(rows, [workflow], { from: stamp(37), to: null })[0].card.total).toBe(1);
+  expect(() => scorePeriod(rows, [workflow], { from: null, to: null })).toThrow(/from/);
+  expect(() => scorePeriod(rows, [workflow], { from: 'bad', to: null })).toThrow(/from/);
+});
+
+it('compares whole revisions in a period and keeps the targets on their latest ten', () => {
+  // The earlier revision failed at times, so its target counts verified outcomes out of ten.
+  const earlier = [...samples(6), ...samples(3, open('error'))].map((r) => ({ ...r, updatedAt: stamp(1) }));
+  const later = samples(38).map((r, i) => ({ ...r, revision: 2, updatedAt: stamp(i + 10) }));
+  const period = (from) => scorePeriod([...earlier, ...later], [workflow], { from, to: null });
+  const { kaizen } = period(stamp(0)).find((g) => g.card.revision === 2).card;
+  expect(kaizen).toMatchObject({ previousRevision: 1, verdict: 'improved' });
+  expect(kaizen.assessment).toContain('Completed 6/9 → 38/38');
+  expect(kaizen.followUp).toContain('10/10 outcomes verified');
+
+  // Without the earlier revision's runs in the period there is nothing to compare with.
+  const alone = period(stamp(10));
+  expect(alone.find((g) => g.card.revision === 1).card.total).toBe(0);
+  expect(alone.find((g) => g.card.revision === 2).card.kaizen).toMatchObject({
+    previousRevision: null,
+    verdict: 'baseline',
+    assessment: 'No earlier revision with runs in this time frame.',
+  });
+});
+
+it('recognizes a recovered stop using a completion after the period', () => {
+  const identity = { taskId: 'sample-task', project: 'sample-project', inputIdentity: 'sample-input' };
+  const stopped = row(1, { ...identity, status: 'stopped', stopReason: 'user', quality: 'open' });
+  const completed = row(3, { ...identity, createdAt: stamp(2) });
+  const [group] = scorePeriod([stopped, completed], [workflow], { from: stamp(0), to: stamp(2) });
+  expect(group.card.total).toBe(1);
+  expect(group.runs[0].issue).toBe('Later completion on the same task');
+});
 
 it('includes unused definitions and separates historical revisions, evals and same-name identities', () => {
   const groups = scorePerformance(

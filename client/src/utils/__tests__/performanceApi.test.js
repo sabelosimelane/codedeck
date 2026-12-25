@@ -272,3 +272,13 @@ it('passes revision scope through to the paginated query and omits it for all re
     expect(fetch.mock.calls.at(-1)[0]).toBe(base + '?page=0&size=1' + (scope ? '&scope=' + scope : ''));
   }
 });
+
+it('sends period sides and refuses a response for a different period', async () => {
+  const period = { from: '2026-10-01T00:00:00.000Z', to: null };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...cards, period }) }));
+  await performanceCards({ ...query, period });
+  expect(fetch.mock.calls[0][0]).toContain('from=2026-10-01T00%3A00%3A00.000Z');
+  expect(fetch.mock.calls[0][0]).not.toContain('&to=');
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...runs, period: { from: null, to: null } }) }));
+  await expect(performanceRuns({ ...query, ...cohort, period })).rejects.toThrow('period.from');
+});

@@ -23,11 +23,18 @@ const metrics = [
   ['Escapes', (c) => c.kaizen.escapes],
 ];
 
-function Evidence({ card: { workflowId, revision, purpose } }) {
+function Evidence({ card: { workflowId, revision, purpose }, periodFor }) {
   const [open, setOpen] = useState(false);
   const load = useCallback(
-    (options) => performanceRuns({ workflowId, revision, purpose, ...options }),
-    [workflowId, revision, purpose],
+    (options) =>
+      performanceRuns({
+        workflowId,
+        revision,
+        purpose,
+        ...options,
+        ...(periodFor ? { period: periodFor() } : {}),
+      }),
+    [workflowId, revision, purpose, periodFor],
   );
   return (
     <div className="wa-evidence">
@@ -43,8 +50,7 @@ function Evidence({ card: { workflowId, revision, purpose } }) {
   );
 }
 
-function Analysis({ card, cards }) {
-  const [picked, select] = useState(card.revision);
+export function Analysis({ card, cards, picked, onPick, periodFor }) {
   const history = cards
     .filter((c) => c.workflowId === card.workflowId && c.purpose === card.purpose)
     .sort((a, b) => b.revision - a.revision);
@@ -104,7 +110,7 @@ function Analysis({ card, cards }) {
                   <button
                     type="button"
                     aria-pressed={revision === c.revision}
-                    onClick={() => select(c.revision)}
+                    onClick={() => onPick(c.revision)}
                   >
                     Revision {c.revision}
                   </button>
@@ -118,22 +124,39 @@ function Analysis({ card, cards }) {
           </tbody>
         </table>
       </div>
-      <div className="wa-caption">
-        <span>
-          Rates, looped runs and quality counts cover up to 10 settled runs. User stops are excluded.
-        </span>{' '}
-        <span>
-          Medians use up to 5 timed completions in that window. Other counts span the revision. N/A means no
-          sample.
-        </span>
-      </div>
-      <Evidence key={revision} card={selected} />
+      {periodFor ? (
+        <div className="wa-caption">
+          Figures cover every run last updated in this time frame. Rates, looped runs and quality counts use
+          its settled runs, without user stops, and medians its timed completions. The bottleneck, hypothesis
+          and target look at its latest 10 settled runs. N/A means no sample.
+        </div>
+      ) : (
+        <div className="wa-caption">
+          <span>
+            Rates, looped runs and quality counts cover up to 10 settled runs. User stops are excluded.
+          </span>{' '}
+          <span>
+            Medians use up to 5 timed completions in that window. Other counts span the revision. N/A means no
+            sample.
+          </span>
+        </div>
+      )}
+      <Evidence key={revision} card={selected} periodFor={periodFor} />
     </div>
   );
 }
 
+function UncontrolledAnalysis({ card, cards }) {
+  const [picked, onPick] = useState(card.revision);
+  return <Analysis card={card} cards={cards} picked={picked} onPick={onPick} />;
+}
+
 export default function WorkflowAnalysis({ card, cards }) {
   return (
-    <Analysis key={[card.workflowId, card.purpose, card.revision].join('/')} card={card} cards={cards} />
+    <UncontrolledAnalysis
+      key={[card.workflowId, card.purpose, card.revision].join('/')}
+      card={card}
+      cards={cards}
+    />
   );
 }
