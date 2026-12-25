@@ -1,6 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
+import { paginate, parseCollectionQuery } from './collection-query.js';
 
 const BASE = '/api/crew-settings';
 
@@ -12,13 +13,16 @@ function fieldErrors(problems) {
   });
 }
 
+const fieldError = (field, message) => new CrewSettingsError('One or more fields failed validation.', 400, [`${field}: ${message}`]);
+
 /**
  * `GET` and `PUT /api/crew-settings`: whether crews are switched on and their profiles. The crew
  * program validates every field and holds the revision; this passes on what it says.
+ * `GET /api/crew-settings/models`: the models each CLI offers, one entry for each CLI.
  */
 export function createCrewSettingsRouter({ service } = {}) {
-  if (typeof service?.read !== 'function' || typeof service?.save !== 'function') {
-    throw new Error('crew settings router: a service with read() and save() is required');
+  if (!['read', 'save', 'models'].every(name => typeof service?.[name] === 'function')) {
+    throw new Error('crew settings router: a service with read(), save() and models() is required');
   }
   const router = express.Router();
   const route = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
@@ -40,6 +44,15 @@ export function createCrewSettingsRouter({ service } = {}) {
   router.all(BASE, (_req, res, next) => {
     res.set('Allow', 'GET, PUT');
     next(new CrewSettingsError('Use GET to read the crew settings and PUT to save them', 405));
+  });
+  router.get(`${BASE}/models`, route(async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const query = parseCollectionQuery(req.query, { sortFields: ['id'], defaultSort: 'id,asc' }, fieldError);
+    res.json(paginate(await service.models(), query));
+  }));
+  router.all(`${BASE}/models`, (_req, res, next) => {
+    res.set('Allow', 'GET');
+    next(new CrewSettingsError('Use GET to read the models', 405));
   });
   router.use(BASE, (_req, _res, next) => next(new CrewSettingsError('Crew settings endpoint not found', 404)));
 

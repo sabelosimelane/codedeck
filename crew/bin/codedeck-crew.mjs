@@ -8,6 +8,7 @@ import { openDatabase } from '../src/board/db.js';
 import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
 import { openCrew } from '../src/crew.js';
 import { createCrewDriver } from '../src/driver.js';
+import { offeredModels } from '../src/models.js';
 import { writeExample } from '../src/profiles.js';
 import { askBoard, statsLines, statsOf } from '../src/report.js';
 import { EXIT, runBrief } from '../src/run.js';
@@ -242,6 +243,11 @@ async function main(args) {
   }
   // Read by a program that may run on another Node: it needs no database.
   if (args[0] === 'settings') return settingsCommand(args.slice(1));
+  if (args[0] === 'models') {
+    if (args.length > 1) throw new Error('models takes no options');
+    print(JSON.stringify(await offeredModels()));
+    return;
+  }
   checkNativeModule();
   if (args[0] === 'run') return runCommand(args.slice(1));
   if (args[0] === 'init-profile') {
@@ -264,7 +270,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, run, board, stats, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, clean, services, prune`);
 }
 
 try {

@@ -1,4 +1,5 @@
 /** OpenCode, run for one turn (`opencode run --format json`: one event a line). */
+import { execFile } from 'node:child_process';
 import { isCount, isId, LIMIT, parsed, unreadable } from './result.js';
 
 export const command = 'opencode';
@@ -9,6 +10,14 @@ export const efforts = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 /** OpenCode names its own conversation, in every event. */
 export const newConversationId = () => null;
 export const env = () => ({});
+/** Asked with a server of its own, which ends with it: that takes some seconds. */
+export const models = () => new Promise((resolve, reject) => {
+  execFile(command, ['models', '--standalone'], { timeout: 12_000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
+    if (error?.code === 'ENOENT') reject(new Error('OpenCode is not installed on this machine'));
+    else if (error) reject(new Error(`OpenCode could not list its models: ${String(stderr).trim() || error.message}`));
+    else resolve(stdout.split('\n').map(line => line.trim()).filter(Boolean));
+  });
+});
 /** It has no switch against sub-agents of its own. */
 export const note = 'may start its own';
 

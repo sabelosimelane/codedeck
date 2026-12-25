@@ -7,6 +7,8 @@ export const command = 'claude';
 export const totals = { tokens: false, cost: true };
 export const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 export const newConversationId = () => randomUUID();
+/** It has no command that lists its models. These names always mean the newest one of their kind. */
+export const models = async () => ['fable', 'opus', 'sonnet', 'haiku'];
 
 export function args({ model, effort, conversationId, resume }) {
   return [

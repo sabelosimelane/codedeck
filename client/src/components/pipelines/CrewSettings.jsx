@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button, IconButton, Note, SegmentedControl } from '../ui/index.jsx';
-import { readCrewSettings, saveCrewSettings } from '../../utils/crewSettings';
+import { readCrewModels, readCrewSettings, saveCrewSettings } from '../../utils/crewSettings';
 import { useToast } from '../ToastContext';
 import { OtherErrors, SelectField, TextField, errorsByField, failureMessage } from './definitionForm';
 
@@ -49,6 +49,39 @@ function sizeInWords({ staffing, limits, members }) {
   return `Uses at most ${agents(most)} at once, and fewer when the work cannot be split.${listed > most ? ` The line-up lists ${listed}, so not all of them are used at the same time.` : ''}`;
 }
 
+/** Not a model: no name of one holds a space. */
+const ANOTHER = 'another model';
+
+/** One member's model: chosen from what its CLI offers, or typed. `offer` is undefined while the lists are read. */
+function ModelField({ n, value, offer, onChange, error }) {
+  const [typing, setTyping] = useState(false);
+  const label = `Model of member ${n}`;
+  if (offer === undefined) {
+    return <SelectField label={label} caption="Model" value={value} disabled error={error} onChange={onChange}><option value={value}>{value || 'Reading the models…'}</option></SelectField>;
+  }
+  if (typing || offer.models.length === 0) {
+    return (
+      <div className="pipeline-field">
+        <TextField label={label} caption="Model" value={value} onChange={onChange} error={error} />
+        {offer.models.length > 0
+          ? <Button variant="link" size="small" aria-label={`Choose the model of member ${n} from the list`} onClick={() => setTyping(false)}>Choose from the list</Button>
+          : <span className="pipeline-hint">{offer.problem}</span>}
+      </div>
+    );
+  }
+  // OpenCode names a model after who serves it, and lists hundreds.
+  const groups = Map.groupBy(offer.models, model => (model.includes('/') ? model.slice(0, model.indexOf('/')) : ''));
+  const options = models => models.map(model => <option key={model} value={model}>{model}</option>);
+  return (
+    <SelectField label={label} caption="Model" value={value} error={error} onChange={model => (model === ANOTHER ? setTyping(true) : onChange(model))}>
+      {value === '' && <option value="" disabled>Choose a model</option>}
+      {value !== '' && !offer.models.includes(value) && <option value={value}>{value} (not in the list)</option>}
+      {[...groups].map(([group, models]) => (group === '' ? options(models) : <optgroup key={group} label={group}>{options(models)}</optgroup>))}
+      <option value={ANOTHER}>Another model…</option>
+    </SelectField>
+  );
+}
+
 /**
  * Settings → Agents: whether crews (several agents building one phase together) may start, and how
  * large each kind may become. The crew program holds the rules; what is shown is what it answered.
@@ -59,6 +92,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
   const [forms, setForms] = useState(null);
   const [selected, setSelected] = useState(null);
   const [loadError, setLoadError] = useState(null);
+  const [offered, setOffered] = useState(null);
   const [errors, setErrors] = useState({});
   const [saving, setSaving] = useState(false);
   const dirty = saved !== null && JSON.stringify(forms) !== JSON.stringify(toForms(saved.profiles));
@@ -84,6 +118,26 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
   }, [show, showToast]);
   // The file can also be edited by hand, so it is read each time the tab opens; a draft is kept.
   useEffect(() => { if (active && !dirtyRef.current) load(); }, [active, load]);
+
+  // Apart from the settings: one CLI takes seconds to list its models, and the form need not wait for it.
+  useEffect(() => {
+    if (!active) return undefined;
+    let current = true;
+    readCrewModels().then(
+      (models) => { if (current) setOffered(models); },
+      (failure) => {
+        if (!current) return;
+        const problem = failureMessage(failure);
+        showToast({ type: 'error', message: problem });
+        setOffered(problem);
+      },
+    );
+    return () => { current = false; };
+  }, [active, showToast]);
+  const offerOf = (provider) => {
+    if (offered === null) return undefined;
+    return typeof offered === 'string' ? { models: [], problem: offered } : offered.get(provider) ?? { models: [], problem: `No models are listed for ${provider}` };
+  };
 
   const save = async (settings, message, done) => {
     setSaving(true);
@@ -198,7 +252,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
                       onChange={id => setMember(index, { provider: id, model: '', effort: null })}>
                       {saved.providers.map(one => <option key={one.id} value={one.id}>{one.id}</option>)}
                     </SelectField>
-                    <TextField label={`Model of member ${n}`} caption="Model" value={member.model} onChange={model => setMember(index, { model })} error={memberError('model')} />
+                    <ModelField key={`${selected} ${member.provider} ${form.members.length}`} n={n} value={member.model} offer={offerOf(member.provider)} onChange={model => setMember(index, { model })} error={memberError('model')} />
                     <SelectField label={`Effort of member ${n}`} caption="Effort" value={member.effort ?? ''} error={memberError('effort')}
                       onChange={effort => setMember(index, { effort: effort === '' ? null : effort })}>
                       <option value="">CLI's default</option>

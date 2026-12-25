@@ -7,7 +7,7 @@ import { absolute, isObject, text } from './guard.js';
 
 export const PROFILES_FILE = 'profiles.json';
 const NAME = /^[a-z0-9-]{1,32}$/;
-const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const FIELDS = ['staffing', 'members', 'reporter', 'skipPermissions', 'limits'];
 const MEMBER_FIELDS = ['name', 'provider', 'model', 'effort', 'count'];
 const NO_SKIP = 'must be true: a member runs without a terminal and cannot ask for permission, so its CLI runs with its skip-permissions flag, '

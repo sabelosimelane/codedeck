@@ -70,6 +70,8 @@ Run with Node 22: `cd server && npx vitest run --maxWorkers=1`.
 - 409 means that the settings changed since `revision` was read, or that the file on disk cannot be read; `message` says which.
 - 405 answers any other method with `Allow: GET, PUT`, and 500 a crew program that failed. Errors are RFC 9457 problem details with `traceId` and `X-Trace-Id`.
 
+`GET /api/crew-settings/models` lists the models each CLI offers, one entry for each CLI: `{ id, models, problem }`, where `problem` is `null` or says why `models` is empty. It is paged like every list and sorted by `id`. It can take some seconds.
+
 While crews are off, `POST /api/pipelines/runs` and `POST /api/pipelines/runs/preflight` answer 400 on `stepOverrides` for a local run in which a step's agent launches one.
 
 ## Terminal waiting

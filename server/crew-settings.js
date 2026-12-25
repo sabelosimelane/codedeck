@@ -40,14 +40,22 @@ function checkedReply(reply) {
   return { enabled, profiles, example, revision, providers };
 }
 
+function checkedModels(reply) {
+  const text = value => typeof value === 'string' && value !== '';
+  const valid = Array.isArray(reply) && reply.length > 0 && reply.every(one => isObject(one) && text(one.id) && Array.isArray(one.models)
+    && one.models.every(text) && (one.models.length > 0 ? one.problem === null : text(one.problem)));
+  if (!valid) throw new Error('crew settings: the program answered with invalid models');
+  return reply.map(({ id, models, problem }) => ({ id, models, problem }));
+}
+
 export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile, env = process.env, timeoutMs = TIMEOUT_MS } = {}) {
   if (typeof program !== 'string' || !path.isAbsolute(program)) throw new Error('crew settings: program must be an absolute path');
   if (typeof execFile !== 'function') throw new Error('crew settings: execFile must be a function');
   if (!isObject(env)) throw new Error('crew settings: env must be an object');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('crew settings: timeoutMs must be a positive whole number');
 
-  const ask = (args, input) => new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [program, 'settings', ...args], { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+  const ask = (args, input, checked) => new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [program, ...args], { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
       let reply;
       try {
         reply = JSON.parse(stdout);
@@ -67,7 +75,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
         return;
       }
       try {
-        resolve(checkedReply(reply));
+        resolve(checked(reply));
       } catch (invalid) {
         reject(invalid);
       }
@@ -77,10 +85,12 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     child.stdin.end(input ?? '');
   });
 
-  const read = () => ask([], null);
+  const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
-    save: settings => ask(['--save'], JSON.stringify(settings)),
+    save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
+    /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */
+    models: () => ask(['models'], null, checkedModels),
     /** Why a run must not start with this agent on this host, or null. Another host has settings of its own. */
     async refusalToStart({ launchCommand, host }) {
       if (typeof launchCommand !== 'string') throw new Error('crew settings: launchCommand must be text');

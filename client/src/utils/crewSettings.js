@@ -51,8 +51,23 @@ export function parseCrewSettings(value) {
   return { enabled, revision, providers, profiles, example };
 }
 
-async function request(options) {
-  const response = await fetch(URL, options);
+/** The models each CLI offers, by its id: `{ models, problem }`, where `problem` says why there are none. */
+export function parseCrewModels(value) {
+  const text = one => typeof one === 'string' && one !== '';
+  const guard = (condition, field) => { if (!condition) throw new Error(`Invalid crew models field ${field}`); };
+  guard(isObject(value) && Array.isArray(value.data), 'data');
+  guard(isObject(value.page) && value.page.hasNextPage === false, 'page');
+  return new Map(value.data.map((one, index) => {
+    const at = `data[${index}]`;
+    guard(isObject(one) && text(one.id), `${at}.id`);
+    guard(Array.isArray(one.models) && one.models.every(text), `${at}.models`);
+    guard(one.models.length > 0 ? one.problem === null : text(one.problem), `${at}.problem`);
+    return [one.id, { models: one.models, problem: one.problem }];
+  }));
+}
+
+async function request(parse, url, options) {
+  const response = await fetch(url, options);
   let body;
   try {
     body = await response.json();
@@ -64,11 +79,12 @@ async function request(options) {
       status: response.status, errors: Array.isArray(body.errors) ? body.errors : [],
     });
   }
-  return parseCrewSettings(body);
+  return parse(body);
 }
 
-export const readCrewSettings = () => request();
+export const readCrewSettings = () => request(parseCrewSettings, URL);
+export const readCrewModels = () => request(parseCrewModels, `${URL}/models?size=100`);
 
 export function saveCrewSettings({ enabled, profiles, revision }) {
-  return request({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, profiles, revision }) });
+  return request(parseCrewSettings, URL, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, profiles, revision }) });
 }

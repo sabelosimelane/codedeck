@@ -17,19 +17,28 @@ const profile = (more = {}) => ({
   ...more,
 });
 const revision = n => String(n).repeat(64);
-const PROVIDERS = [{ id: 'claude', efforts: ['low', 'high'] }, { id: 'codex', efforts: ['minimal', 'high'] }];
+const PROVIDERS = [{ id: 'claude', efforts: ['low', 'high'] }, { id: 'codex', efforts: ['minimal', 'high'] }, { id: 'opencode', efforts: ['high'] }];
 const AGENTS = [
   { id: '1', name: 'Team of agents', launchCommand: 'node /srv/app/crew/bin/codedeck-crew.mjs run --profile small' },
   { id: '2', name: 'Plain', launchCommand: 'codex --model gpt-6' },
 ];
 
-let stored, refusal, puts, onDirtyChange;
+let stored, offered, refusal, puts, onDirtyChange;
 beforeEach(() => {
   stored = { enabled: true, revision: revision(1), providers: PROVIDERS, profiles: { small: profile(), solo: profile() }, example: { standard: profile() } };
+  offered = [
+    { id: 'claude', models: ['opus', 'sonnet'], problem: null },
+    { id: 'codex', models: ['gpt-7', 'gpt-6'], problem: null },
+    { id: 'opencode', models: ['lab/one', 'lab/two', 'shop/one'], problem: null },
+  ];
   refusal = null;
   puts = [];
   onDirtyChange = vi.fn();
-  vi.stubGlobal('fetch', vi.fn(async (_url, { method = 'GET', body } = {}) => {
+  vi.stubGlobal('fetch', vi.fn(async (url, { method = 'GET', body } = {}) => {
+    if (url.startsWith('/api/crew-settings/models')) {
+      if (offered === null) return { ok: false, status: 500, json: async () => ({ message: 'The models could not be read' }) };
+      return { ok: true, status: 200, json: async () => ({ data: offered, page: { currentPage: 0, size: 100, totalElements: offered.length, totalPages: 1, hasNextPage: false } }) };
+    }
     if (method === 'PUT') puts.push(JSON.parse(body));
     if (refusal) return { ok: false, status: refusal.status, json: async () => refusal };
     if (method === 'PUT') stored = { ...stored, ...puts.at(-1), revision: revision(puts.length + 1) };
@@ -111,6 +120,57 @@ describe('Settings → Agents → Crew', () => {
     expect(puts[0].profiles.small).toMatchObject({
       reporter: 'second', members: [profile().members[1], { name: 'member-2', provider: 'claude', model: 'opus', effort: null, count: 1 }],
     });
+  });
+
+  const choices = async (n) => {
+    await waitFor(() => expect(screen.getByLabelText(`Model of member ${n}`).disabled).toBe(false));
+    return within(screen.getByLabelText(`Model of member ${n}`)).getAllByRole('option').map(one => one.textContent);
+  };
+
+  it('offers the models of the CLI that is chosen', async () => {
+    await open();
+    expect(await choices(1)).toEqual(['opus', 'sonnet', 'Another model…']);
+    type('CLI of member 1', 'codex');
+    expect(await choices(1)).toEqual(['Choose a model', 'gpt-7', 'gpt-6', 'Another model…']);
+    type('Model of member 1', 'gpt-7');
+    type('CLI of member 2', 'opencode');
+    await choices(2);
+    // Hundreds of them: they are grouped by who serves them.
+    expect([...screen.getByLabelText('Model of member 2').querySelectorAll('optgroup')].map(one => one.label)).toEqual(['lab', 'shop']);
+    type('Model of member 2', 'shop/one');
+    press('Save crew');
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].profiles.small.members.map(one => one.model)).toEqual(['gpt-7', 'shop/one']);
+  });
+
+  it('keeps a saved model that is not offered, and takes one that is typed', async () => {
+    stored.profiles.small.members[0].model = 'claude-exact-1';
+    await open();
+    expect(await choices(1)).toEqual(['claude-exact-1 (not in the list)', 'opus', 'sonnet', 'Another model…']);
+    expect(onDirtyChange).not.toHaveBeenCalledWith(true);
+    fireEvent.change(screen.getByLabelText('Model of member 1'), { target: { value: 'another model' } });
+    expect(screen.getByLabelText('Model of member 1').tagName).toBe('INPUT');
+    expect(screen.getByLabelText('Model of member 1').value).toBe('claude-exact-1');
+    type('Model of member 1', 'claude-exact-2');
+    press('Choose the model of member 1 from the list');
+    expect(screen.getByLabelText('Model of member 1').value).toBe('claude-exact-2');
+    press('Save crew');
+    await waitFor(() => expect(puts[0]?.profiles.small.members[0].model).toBe('claude-exact-2'));
+  });
+
+  it('lets a model be typed where a CLI has no list, and says why', async () => {
+    offered[1] = { id: 'codex', models: [], problem: 'Codex has not stored its models' };
+    await open();
+    expect(await screen.findByText(/Codex has not stored its models/)).toBeTruthy();
+    expect(screen.getByLabelText('Model of member 2').tagName).toBe('INPUT');
+    expect(screen.getByLabelText('Model of member 1').tagName).toBe('SELECT');
+  });
+
+  it('lets models be typed when the lists cannot be read, and says so', async () => {
+    offered = null;
+    await open();
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith({ type: 'error', message: 'The models could not be read' }));
+    expect(screen.getByLabelText('Model of member 1').tagName).toBe('INPUT');
   });
 
   it('shows a refusal at its field, drops none, and keeps what was typed', async () => {

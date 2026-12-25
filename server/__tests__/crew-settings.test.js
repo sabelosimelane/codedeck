@@ -23,7 +23,8 @@ beforeEach(() => {
   user = mkdtempSync(path.join(os.tmpdir(), 'crew-settings-'));
   mkdirSync(path.join(user, '.codedeck-crew'));
   file = path.join(user, '.codedeck-crew', 'profiles.json');
-  service = createCrewSettings({ env: { ...process.env, HOME: user } });
+  // No CLI of the machine's owner is found or asked.
+  service = createCrewSettings({ env: { HOME: user, PATH: '/usr/bin:/bin' } });
   api = over(service);
   vi.spyOn(console, 'warn').mockImplementation(() => {});
   vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -98,6 +99,35 @@ describe('GET and PUT /api/crew-settings', () => {
     expect((await api.get(`${URL_}/more`)).status).toBe(404);
   });
 
+  it('pages the models each CLI offers, and says why one offers none', async () => {
+    mkdirSync(path.join(user, '.codex'));
+    writeFileSync(path.join(user, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-new', visibility: 'list' }] }));
+    const { body } = await api.get(`${URL_}/models`).expect(200);
+    expect(body.data).toEqual([
+      { id: 'claude', models: expect.arrayContaining(['opus']), problem: null },
+      { id: 'codex', models: ['gpt-new'], problem: null },
+      { id: 'opencode', models: [], problem: expect.stringMatching(/not installed/) },
+    ]);
+    expect(body.page).toEqual({ currentPage: 0, size: 20, totalElements: 3, totalPages: 1, hasNextPage: false });
+    expect((await api.get(`${URL_}/models?size=1&page=1&sort=id,desc`)).body.data.map(one => one.id)).toEqual(['codex']);
+
+    const refused = await api.get(`${URL_}/models?size=0`);
+    expect(refused.status).toBe(400);
+    expect(refused.body.errors).toEqual([{ field: 'size', message: expect.any(String) }]);
+    const posted = await api.post(`${URL_}/models`);
+    expect([posted.status, posted.headers.allow]).toEqual([405, 'GET']);
+    expect((await api.head(`${URL_}/models`)).status).toBe(405);
+  });
+
+  it('answers 500 when the program lists models it cannot vouch for', async () => {
+    const program = path.join(user, 'program.mjs');
+    for (const answer of [{}, [], [{ id: 'codex', models: [''], problem: null }], [{ id: 'codex', models: [], problem: null }]]) {
+      writeFileSync(program, `console.log(${JSON.stringify(JSON.stringify(answer))});`);
+      expect((await over(createCrewSettings({ program })).get(`${URL_}/models`)).status).toBe(500);
+      expect(console.error.mock.calls.at(-1)[0]).toMatch(/invalid models/);
+    }
+  });
+
   it('answers 500 without the reason when the program does not work or answers nonsense', async () => {
     const program = path.join(user, 'program.mjs');
     for (const [source, reason] of [
@@ -113,7 +143,7 @@ describe('GET and PUT /api/crew-settings', () => {
   });
 
   it('needs a service', () => {
-    expect(() => createCrewSettingsRouter({ service: { read() {} } })).toThrow(/read\(\) and save\(\)/);
+    expect(() => createCrewSettingsRouter({ service: { read() {}, save() {} } })).toThrow(/models\(\)/);
   });
 });
 
