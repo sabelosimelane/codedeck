@@ -39,6 +39,22 @@ describe('automatic Develop planning', () => {
     expect(submit([server, client]).pieces).toEqual({ server: 'P1', client: 'P2' });
   });
 
+  it('lets the browser test start with the implementation but finish only after it merges', () => {
+    board.claim(first, { id: 'P0' });
+    const browser = { ...planned('browser', ['T1'], ['test/browser.test.js']), merge_after: ['server'] };
+    const { pieces } = submit([server, browser]);
+    board.claim(first, { id: pieces.server });
+    const held = board.claim(second, { id: pieces.browser });
+    expect(held).toMatchObject({ depends_on: [], merge_after: ['P1'] });
+    expect(board.status(second).pieces.items.find(piece => piece.id === held.id).merge_after).toEqual(['P1']);
+    expect(() => board.beginFinish(second)).toThrow(/P2.*P1.*end.*turn/i);
+    expect(() => board.merged(run.runId, { piece: 'P2', commit: 'd'.repeat(40), changedFiles: [], summary: 'test' })).toThrow(/P2.*P1/);
+    expect(board.pieceShow(second, { id: held.id })).toMatchObject({ status: 'claimed', claimed_by: 'm2' });
+    board.beginFinish(first);
+    board.merged(run.runId, { piece: 'P1', commit: 'c'.repeat(40), changedFiles: ['api.js'], summary: 'built' });
+    expect(board.beginFinish(second).piece.status).toBe('merging');
+  });
+
   it('puts two independent builders first even if a broad piece came first in the plan', () => {
     board.claim(first, { id: 'P0' });
     const later = planned('later', ['T1'], ['docs/'], ['client', 'server']);

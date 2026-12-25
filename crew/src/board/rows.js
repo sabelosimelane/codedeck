@@ -52,6 +52,8 @@ const json = (what, test) => Object.assign(value => {
 }, { json: true });
 const listOf = (what, least, most, item) => json(what, value => Array.isArray(value) && value.length >= least && value.length <= most && value.every(item));
 
+const pieceIds = listOf('a list of piece ids', 0, 1000, id => typeof id === 'string' && PATTERNS.piece.test(id));
+
 const memberConfig = json('a member of a profile: name, provider, model, effort, count', value => isObject(value)
   && typeof value.name === 'string' && /^[a-z0-9-]{1,32}$/.test(value.name)
   && typeof value.provider === 'string' && value.provider !== ''
@@ -88,13 +90,17 @@ const TABLES = {
       run_id: matches('uuid'), id: matches('piece'), round: whole(1), kind: oneOf(PIECE_KINDS), title: string(1, 120, true), goal: string(1, 4000),
       covers: listOf('a list of unit ids', 0, 1000, unit => typeof unit === 'string' && PATTERNS.unit.test(unit)),
       paths: listOf('a list of 1 to 40 paths', 1, 40, entry => pathProblem(entry) === null),
-      depends_on: listOf('a list of piece ids', 0, 1000, id => typeof id === 'string' && PATTERNS.piece.test(id)),
+      depends_on: pieceIds, merge_after: pieceIds,
       status: oneOf(PIECE_STATUS), claimed_by: orNull(member), turns_used: whole(0), releases: whole(0), summary: orNull(string(1, 4000)),
       merged_commit: orNull(matches('git')), created_by: either(member, oneOf(['service'])),
     },
     rules: row => [
       row.kind === 'work' && row.covers.length === 0 && ['covers', 'must name a unit for a work piece'],
       row.depends_on.includes(row.id) && ['depends_on', 'must not name the piece itself'],
+      new Set(row.depends_on).size !== row.depends_on.length && ['depends_on', 'must not repeat a dependency'],
+      row.merge_after.includes(row.id) && ['merge_after', 'must not name the piece itself'],
+      new Set(row.merge_after).size !== row.merge_after.length && ['merge_after', 'must not repeat a dependency'],
+      row.merge_after.some(id => row.depends_on.includes(id)) && ['merge_after', 'must not repeat a development dependency'],
       ['claimed', 'merging'].includes(row.status) !== (row.claimed_by !== null) && ['claimed_by', 'is set exactly when the piece is claimed or merging'],
       row.status === 'merged' && row.summary === null && ['summary', 'is set when a piece is merged'],
       row.status === 'merged' && row.kind !== 'split' && row.merged_commit === null && ['merged_commit', 'is set when a piece is merged'],

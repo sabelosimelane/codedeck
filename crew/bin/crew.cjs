@@ -12,7 +12,7 @@ const paging = { '--page': ['page', number], '--size': ['size', number] };
 const noteFlags = { '--kind': ['kind', String], '--body': ['body', String], '--paths': ['paths', list] };
 const pieceFlags = {
   '--title': ['title', String], '--goal': ['goal', String], '--covers': ['covers', list], '--paths': ['paths', list],
-  '--depends-on': ['depends_on', list],
+  '--depends-on': ['depends_on', list], '--merge-after': ['merge_after', list],
 };
 
 // Each command: the words, the values that follow them in order, the flags, and whether it reads a file.

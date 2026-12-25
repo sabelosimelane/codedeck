@@ -169,6 +169,15 @@ describe('changing the plan', () => {
     expect(act).toThrow(message);
   });
 
+  it('validates merge dependencies on add, amend and drop, including cycles across both kinds', () => {
+    expect(() => board.pieceAdd(m1, { ...planned('new', ['T1'], ['a']), merge_after: ['P99'] })).toThrow(/P99/);
+    board.pieceAmend(m1, { id: 'P2', merge_after: ['P1'] });
+    expect(() => board.pieceDrop(m1, { id: 'P1' })).toThrow(/P2 depends on P1/);
+    expect(() => board.pieceAmend(m1, { id: 'P1', depends_on: ['P2'] })).toThrow(/cycle/);
+    expect(piece('P1').depends_on).toEqual([]);
+    expect(board.pieceAmend(m1, { id: 'P2', depends_on: ['P1'], merge_after: [] }).merge_after).toEqual([]);
+  });
+
   it('refuses to drop a piece another depends on', () => {
     board.pieceAdd(m1, planned('extra', ['T1'], ['src/e/']));
     board.pieceAdd(m1, planned('after', ['T1'], ['src/f/'], ['P3']));

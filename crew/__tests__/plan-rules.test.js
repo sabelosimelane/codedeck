@@ -10,6 +10,20 @@ describe('plan rules', () => {
     expect(problems([piece('a', ['T1']), piece('b', ['T2'], ['a'])], { units: ['T1', 'T2'] })).toEqual([]);
   });
 
+  it('rejects cycles across development and merge dependencies', () => {
+    const a = { ...piece('a'), merge_after: ['b'] };
+    expect(problems([a, piece('b', ['T1'], ['a'])])).toEqual([expect.stringMatching(/cycle: a → b → a/)]);
+    expect(problems([a, { ...piece('b'), merge_after: ['a'] }])).toEqual([expect.stringMatching(/cycle: a → b → a/)]);
+    expect(problems([{ ...a, merge_after: ['a'] }])).toEqual([expect.stringMatching(/cycle: a → a/)]);
+    expect(problems([a])).toEqual([expect.stringMatching(/a depends on b/)]);
+  });
+
+  it.each([
+    { depends_on: ['b', 'b'] }, { merge_after: ['b', 'b'] }, { depends_on: ['b'], merge_after: ['b'] },
+  ])('rejects a repeated dependency %j', edges => {
+    expect(problems([{ ...piece('a'), ...edges }, piece('b')])).toEqual([expect.stringMatching(/a.*b.*twice/)]);
+  });
+
   it('names every unit left uncovered', () => {
     expect(problems([piece('a', ['T1'])], { units: ['T1', 'T2', 'T3'] })).toEqual([expect.stringMatching(/T2, T3/)]);
   });

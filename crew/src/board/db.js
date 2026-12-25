@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS members (run_id TEXT, id TEXT, config TEXT, status TE
   PRIMARY KEY (run_id, id));
 CREATE TABLE IF NOT EXISTS pieces (run_id TEXT, id TEXT, round INTEGER, kind TEXT, title TEXT, goal TEXT, covers TEXT,
   paths TEXT, depends_on TEXT, status TEXT, claimed_by TEXT, turns_used INTEGER, releases INTEGER, summary TEXT,
-  merged_commit TEXT, created_by TEXT, PRIMARY KEY (run_id, id));
+  merged_commit TEXT, created_by TEXT, merge_after TEXT DEFAULT '[]', PRIMARY KEY (run_id, id));
 CREATE TABLE IF NOT EXISTS notes (run_id TEXT, id TEXT, kind TEXT, body TEXT, paths TEXT, author TEXT,
   possibly_outdated_by TEXT, revision INTEGER, created_at TEXT, updated_at TEXT, PRIMARY KEY (run_id, id));
 CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, from_member TEXT, to_member TEXT,
@@ -48,5 +48,10 @@ export function openDatabase(file) {
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.exec(SCHEMA);
+  // Existing plans keep their original start dependencies. Serialize concurrent upgrades.
+  const hasMergeAfter = () => db.pragma('table_info(pieces)').some(column => column.name === 'merge_after');
+  if (!hasMergeAfter()) db.transaction(() => {
+    if (!hasMergeAfter()) db.exec("ALTER TABLE pieces ADD COLUMN merge_after TEXT DEFAULT '[]'");
+  }).immediate();
   return db;
 }

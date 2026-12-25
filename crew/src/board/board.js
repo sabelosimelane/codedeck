@@ -24,7 +24,7 @@ const cut = (value, most) => (value.length <= most ? value : `${value.slice(0, m
 const sha = value => createHash('sha256').update(value).digest('hex');
 const number = id => Number(id.slice(1));
 const paged = (all, { page, size }, show) => ({ total: all.length, page, size, items: all.slice((page - 1) * size, page * size).map(show) });
-const summary = ({ id, kind, title, status, claimed_by, covers, depends_on }) => ({ id, kind, title, status, claimed_by, covers, depends_on });
+const summary = ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after }) => ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after });
 const shown = ({ run_id, ...row }) => row;
 
 /** Where the worktree of a run's member is (§7.1). */
@@ -370,7 +370,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     const counted = pieces.filter(piece => piece.kind !== 'split' && piece.status !== 'dropped').map(piece => {
       const covers = piece.covers.filter(unit => units.includes(unit));
       const orphaned = covers.length === 0 && piece.covers.length > 0;
-      return { ref: piece.id, kind: orphaned ? 'repair' : piece.kind, covers, depends_on: piece.depends_on };
+      return { ref: piece.id, kind: orphaned ? 'repair' : piece.kind, covers, depends_on: piece.depends_on, merge_after: piece.merge_after };
     });
     const problems = planProblems({ pieces: counted, units, known: pieces.filter(piece => piece.kind === 'split').map(piece => piece.id) })
       // A unit a new brief added is uncovered until a member adds its piece: only a change that
@@ -387,9 +387,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     }
   };
 
-  const newPiece = (run, member, id, given) => ({
-    run_id: run.id, id, round: run.round, kind: 'work', title: given.title, goal: given.goal, covers: given.covers, paths: given.paths,
-    depends_on: given.depends_on, status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: member.id,
+  const newPiece = (run, member, id, { title, goal, covers, paths, depends_on, merge_after = [] }) => ({
+    run_id: run.id, id, round: run.round, kind: 'work', title, goal, covers, paths,
+    depends_on, merge_after, status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: member.id,
   });
 
   function planAdd(who, { scope, reason, pieces: given }) {
@@ -400,7 +400,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
       const units = scopeUnits({ scope, units: unitsOf(run) });
       const problems = planProblems({
-        pieces: given.map(piece => ({ ref: piece.key, covers: piece.covers, depends_on: piece.depends_on })),
+        pieces: given.map(({ key, covers, depends_on, merge_after }) => ({ ref: key, covers, depends_on, merge_after })),
         units: units.map(unit => unit.id), least: 1, most: MOST_PIECES,
       });
       if (problems.length > 0) throw new Refused(`the plan is refused whole: ${problems.join('; ')}`);
@@ -411,8 +411,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
         for (const unit of units) insert(db, 'units', { run_id: run.id, round: run.round, id: unit.id, text: unit.text, line: unit.line, digest: unit.digest, done: 0 });
       }
       const ids = Object.fromEntries(ordered.map(piece => [piece.key, `P${nextNumber(run.id, 'piece', 0)}`]));
-      for (const piece of ordered) {
-        insert(db, 'pieces', newPiece(run, member, ids[piece.key], { ...piece, depends_on: piece.depends_on.map(key => ids[key]) }));
+      for (const { merge_after = [], ...piece } of ordered) {
+        insert(db, 'pieces', newPiece(run, member, ids[piece.key], {
+          ...piece, depends_on: piece.depends_on.map(key => ids[key]), merge_after: merge_after.map(key => ids[key]),
+        }));
       }
       setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
       update(db, 'crew_runs', { id: run.id }, { scope, updated_at: time() });
@@ -439,8 +441,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
         }
       }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
-      insert(db, 'pieces', newPiece(run, member, id, given));
-      demandSound(run, piecesOf(run));
+      const added = newPiece(run, member, id, given);
+      demandSound(run, [...pieces, added]);
+      insert(db, 'pieces', added);
       event(run.id, member.id, 'piece_add', id);
       return pieceNow(run, id);
     });
@@ -472,8 +475,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
         if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
       }
       if (paired && reviewOnly({ ...piece, ...changes })) throw new Refused('Assign implementation work. Leave reviews to Verify.');
+      demandSound(run, pieces.map(other => other === piece ? { ...piece, ...changes } : other), pieces);
       setPiece(run, id, changes);
-      demandSound(run, piecesOf(run), pieces);
       event(run.id, member.id, 'piece_amend', id, Object.keys(changes).join(', '));
       return pieceNow(run, id);
     });
@@ -488,7 +491,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       if (piece.kind === 'split') throw new Refused('the split piece cannot be dropped');
       demandSplit(run, pieces);
       if (piece.status !== 'open') throw new Refused(`${id} is ${piece.status}: only an open piece can be dropped`);
-      const dependent = pieces.find(other => other.status !== 'dropped' && other.depends_on.includes(id));
+      const dependent = pieces.find(other => other.status !== 'dropped' && (other.depends_on.includes(id) || other.merge_after.includes(id)));
       if (dependent) throw new Refused(`${dependent.id} depends on ${id}: amend or drop ${dependent.id} first`);
       setPiece(run, id, { status: 'dropped' });
       demandSound(run, piecesOf(run), pieces);
@@ -588,8 +591,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     text(told, 'merged: summary');
     return transaction(() => {
       const run = runOf(runId);
-      const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
+      const pieces = piecesOf(run);
+      const piece = found(pieces, 'piece', id, 'crew piece list');
       demand(['claimed', 'merging'].includes(piece.status), 'merged: the piece must be claimed');
+      demandMergeReady(piece, pieces);
       setPiece(run, id, { status: 'merged', claimed_by: null, summary: told, merged_commit: commit });
       setRun(runId, { integration_commit: commit });
       for (const unit of done) update(db, 'units', { run_id: runId, round: run.round, id: unit }, { done: 1 });
@@ -754,17 +759,24 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   const setMember = (runId, id, changes) => update(db, 'members', { run_id: runId, id }, { ...changes, updated_at: time() });
   const record = (runId, kind, subject, detail = '') => event(runId, 'service', kind, subject, detail.slice(0, 2000));
 
+  function demandMergeReady(piece, pieces) {
+    const pending = piece.merge_after.filter(id => pieces.find(other => other.id === id)?.status !== 'merged');
+    if (pending.length) throw new Refused(`${piece.id} must merge after ${pending.join(', ')}. Keep your claim, commit your work, and end your turn. The scheduler will resume you when ready.`);
+  }
+
   /** Takes the member's claimed piece into the merge queue. */
   function beginFinish(who) {
     return transaction(() => {
       const { run, member } = context(who);
       demandBuilder(member);
-      const piece = piecesOf(run).find(one => one.claimed_by === member.id);
+      const pieces = piecesOf(run);
+      const piece = pieces.find(one => one.claimed_by === member.id);
       if (!piece) throw new Refused('you hold no piece to finish: claim one first');
       if (piece.kind === 'split') throw new Refused('the split piece is finished by `crew plan add`');
       if (piece.status === 'merging') throw new Refused(`${piece.id} is already being merged`);
+      demandMergeReady(piece, pieces);
       if (paired && piece.kind === 'work') {
-        const others = piecesOf(run).filter(other => other.id !== piece.id && other.kind === 'work');
+        const others = pieces.filter(other => other.id !== piece.id && other.kind === 'work');
         if (!others.some(other => ['claimed', 'merging', 'merged'].includes(other.status))) {
           throw new Refused('Two developers must build in parallel. Use `crew piece add` to split off independent work and `crew piece amend` to narrow your paths. Check `crew status` for the other developer’s claim before finishing.');
         }

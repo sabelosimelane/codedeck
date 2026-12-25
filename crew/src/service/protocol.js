@@ -44,6 +44,7 @@ const pieceFields = dependency => ({
   covers: required(list(1, 100, unit)),
   paths: required(list(1, 40, path)),
   depends_on: optional(list(0, 40, dependency), []),
+  merge_after: optional(list(0, 40, dependency), []),
 });
 
 /** The fields of an object: each checked, the unknown ones refused. Returns the object with defaults. */
@@ -69,9 +70,7 @@ const pieces = (value, at) => {
   value.forEach((entry, index) => {
     if (!isObject(entry)) problems.push([`${at}[${index}]`, 'must be an object']);
     else {
-      // The default is part of the request.
-      entry.depends_on ??= [];
-      read(entry, { key: required(key), ...pieceFields(key) }, `${at}[${index}].`, problems);
+      value[index] = read(entry, { key: required(key), ...pieceFields(key) }, `${at}[${index}].`, problems);
     }
   });
   return problems;

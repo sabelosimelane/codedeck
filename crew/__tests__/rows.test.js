@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { statSync } from 'node:fs';
 import path from 'node:path';
+import Database from 'better-sqlite3';
 import { validateProjectConfig } from '../src/config.js';
 import { openDatabase } from '../src/board/db.js';
 import { insert, readRows } from '../src/board/rows.js';
@@ -34,7 +35,8 @@ const BAD = {
   },
   pieces: {
     run_id: [SECRET], id: [SECRET], round: [0], kind: [SECRET], title: ['', 'two\nlines', 'x'.repeat(121)], goal: ['', 'x'.repeat(4001)],
-    covers: [SECRET, '[]', `["${SECRET}"]`], paths: [SECRET, '[]', '["../x"]'], depends_on: [SECRET, '["P1"]'], status: [SECRET, 'claimed'],
+    covers: [SECRET, '[]', `["${SECRET}"]`], paths: [SECRET, '[]', '["../x"]'], depends_on: [SECRET, '["P1"]', '["P2","P2"]'],
+    merge_after: [null, SECRET, 'null', '[1]', '["P01"]', '["P1"]', '["P0"]', '["P2","P2"]'], status: [SECRET, 'claimed'],
     claimed_by: [SECRET, 'm1'], turns_used: [-1], releases: [-1], summary: ['', null], merged_commit: [SECRET, null], created_by: [SECRET],
   },
   notes: {
@@ -65,6 +67,23 @@ describe('the tables of crew.db', () => {
     expect(tables().sort()).toEqual(['counters', 'crew_runs', 'events', 'members', 'messages', 'notes', 'pieces', 'questions', 'service_stacks', 'turns', 'units']);
     expect(Object.keys(BAD).sort()).toEqual(tables().sort());
     for (const table of tables()) expect(Object.keys(BAD[table]).sort(), table).toEqual(columns(table).sort());
+  });
+
+  it('upgrades legacy pieces once, preserving development dependencies and existing claims', () => {
+    const file = path.join(folder.root, 'crew', 'legacy.db');
+    const legacy = new Database(file);
+    const row = { ...validRows().pieces, status: 'claimed', claimed_by: 'm2', merged_commit: null, summary: null };
+    legacy.exec('CREATE TABLE pieces (run_id TEXT, id TEXT, round INTEGER, kind TEXT, title TEXT, goal TEXT, covers TEXT, paths TEXT, depends_on TEXT, status TEXT, claimed_by TEXT, turns_used INTEGER, releases INTEGER, summary TEXT, merged_commit TEXT, created_by TEXT, PRIMARY KEY (run_id,id))');
+    insert(legacy, 'pieces', row);
+    legacy.close();
+    for (let open = 0; open < 2; open++) {
+      const upgraded = openDatabase(file);
+      try {
+        expect(readRows(upgraded, 'pieces')).toMatchObject([{ status: 'claimed', claimed_by: 'm2', depends_on: ['P0'], merge_after: [] }]);
+      } finally {
+        upgraded.close();
+      }
+    }
   });
 
   it('can be read back', () => {

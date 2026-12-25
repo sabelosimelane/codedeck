@@ -35,8 +35,13 @@ export function scopeUnits({ scope, units }) {
   return scope === 'phase' ? units : [briefUnit()];
 }
 
+// Both kinds constrain merge order, even when development can start immediately.
+function dependencies({ depends_on, merge_after = [] }) {
+  return [...depends_on, ...merge_after];
+}
+
 function cycleIn(pieces) {
-  const after = new Map(pieces.map(piece => [piece.ref, piece.depends_on]));
+  const after = new Map(pieces.map(piece => [piece.ref, dependencies(piece)]));
   const done = new Set();
   const visit = (ref, trail) => {
     if (trail.includes(ref)) return [...trail.slice(trail.indexOf(ref)), ref];
@@ -56,7 +61,7 @@ function cycleIn(pieces) {
 }
 
 /**
- * `pieces` are `{ ref, covers, depends_on }` of every piece that would count (a `repair` piece
+ * `pieces` are `{ ref, covers, depends_on, merge_after }` of every piece that would count (a `repair` piece
  * covers no unit); `known` are pieces
  * that exist and are not in the list but may be depended on. `most` limits a split.
  */
@@ -69,7 +74,12 @@ export function planProblems({ pieces, units, known = [], least = 0, most = Infi
   for (const piece of pieces) {
     if (piece.covers.length === 0 && piece.kind !== 'repair') problems.push(`${piece.ref} covers no unit`);
     for (const unit of piece.covers) if (!units.includes(unit)) problems.push(`${piece.ref} covers ${unit}, which is not a unit of this round (${units.join(', ')})`);
-    for (const other of piece.depends_on) if (!refs.includes(other) && !known.includes(other)) problems.push(`${piece.ref} depends on ${other}, which is not a piece`);
+    const seen = new Set();
+    for (const other of dependencies(piece)) {
+      if (!refs.includes(other) && !known.includes(other)) problems.push(`${piece.ref} depends on ${other}, which is not a piece`);
+      if (seen.has(other)) problems.push(`${piece.ref} depends on ${other} twice`);
+      seen.add(other);
+    }
   }
   const covered = new Set(pieces.flatMap(piece => piece.covers));
   const uncovered = units.filter(unit => !covered.has(unit));

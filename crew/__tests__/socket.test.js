@@ -54,6 +54,15 @@ describe('scripted members over the socket', () => {
     expect((await crew(env(1), ['status'])).result).toMatchObject({ you: 'm2', holds: { id: 'P2' } });
   });
 
+  it('accept merge dependencies as plan keys, piece IDs and explicit empty lists', async () => {
+    const [form, check] = two();
+    expect((await split([form, { ...check, merge_after: ['form'] }])).code).toBe(0);
+    expect((await send('piece.show', { id: 'P2' })).result.merge_after).toEqual(['P1']);
+    const added = await crew(env(0), ['piece', 'add', '--title', 'More', '--goal', 'Build', '--covers', 'T1', '--paths', 'docs/', '--merge-after', 'P1,P2']);
+    expect(added.result).toMatchObject({ depends_on: [], merge_after: ['P1', 'P2'] });
+    expect((await crew(env(0), ['piece', 'amend', 'P3', '--merge-after', ''])).result.merge_after).toEqual([]);
+  });
+
   it('reach every other command', async () => {
     await split();
     const added = await crew(env(0), ['piece', 'add', '--title', 'More', '--goal', 'Do more', '--covers', 'T1', '--paths', 'docs/', '--depends-on', 'P1,P2']);
@@ -231,7 +240,7 @@ describe('exit codes and refusals', () => {
 });
 
 // Written from Spec §8.2 and §9.3, not from the service's own table of fields.
-const piece = { title: 'T', goal: 'G', covers: ['T1'], paths: ['a'], depends_on: [] };
+const piece = { title: 'T', goal: 'G', covers: ['T1'], paths: ['a'], depends_on: [], merge_after: [] };
 const COMMANDS = {
   status: {}, brief: {}, wait: {},
   'plan.add': { scope: 'phase', reason: 'why', pieces: [{ key: 'a', ...piece }] },
@@ -263,7 +272,7 @@ const BAD_VALUES = {
   goal: ['', 'x'.repeat(4001)], covers: ['T1', ['X1'], []], paths: ['a', ['../a'], ['*'], Array.from({ length: 41 }, (_, n) => `f${n}`)],
   question: ['', 'x'.repeat(1001), 7], recommended: ['', 'x'.repeat(1001), 7], status: ['done', 7],
   options: ['a', [''], ['x'.repeat(201)], Array(7).fill('a')],
-  depends_on: ['P1', [7]], id: [7, 'x', 'P01'], page: [0, 1.5, '2'], size: [0, 101, '20'], kind: ['owner', 'other'],
+  depends_on: ['P1', [7], null], merge_after: ['P1', [7], ['!'], null, Array(41).fill('a')], id: [7, 'x', 'P01'], page: [0, 1.5, '2'], size: [0, 101, '20'], kind: ['owner', 'other'],
   config: ['A B', '', 'x'.repeat(33), 7], piece: ['x', 'T1', 7], handoff: ['', 'x'.repeat(4001), 7],
   body: ['', 'x'.repeat(2001)], text: ['', 7], to: ['everyone', 7], summary: ['', 'x'.repeat(4001), 7],
 };
