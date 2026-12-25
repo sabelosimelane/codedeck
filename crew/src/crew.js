@@ -457,6 +457,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
     const before = await marks();
+    // A teammate can retire this member during preparation. Recheck after the last await before startTurn.
+    if (state().members.find(one => one.id === member.id).status === 'retired') return;
     let result;
     try {
       result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
