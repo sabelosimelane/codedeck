@@ -744,5 +744,29 @@
         "fences approval and replay"
       ]
     ]
+  },
+  {
+    "id": "terminal-redraw",
+    "owner": "Terminal controller",
+    "rule": "Signals visible before dispatch cannot spend a correction or fail a resumed attempt. A new signal must still match the active pass.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/terminal-workflow.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "two previous questions redrawn"
+      ],
+      [
+        "server/__tests__/terminal-premises.test.js",
+        "every pre-submit signal"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "still asks for a correction when an unknown identifier"
+      ]
+    ]
   }
 ]

@@ -191,7 +191,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let unrecognisedIdentifier = null;
   // Unknown identifiers on screen before this pass's prompt was submitted: left there by an
   // earlier pass that a restarted backend no longer knows of, so never this pass's answer.
-  let leftoverIdentifiers = new Set();
+  const leftoverIdentifiers = new Set();
   let audit = null;
   function armHandoffDeadline() {
     clearTimeout(handoffTimer);
@@ -322,7 +322,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     recovery = null;
     lastDecline = null;
     unrecognisedIdentifier = null;
-    leftoverIdentifiers = new Set();
     identifier = issueIdentifier();
     passIdentifiers = new Set([identifier]);
     pendingIdentifier = null;
@@ -605,6 +604,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
       identifier = savedState.identifier;
       passIdentifiers = new Set(savedState.passIdentifiers);
+      leftoverIdentifiers.clear();
       issuedIdentifiers.clear();
       for (const id of savedState.issuedIdentifiers) issuedIdentifiers.add(id);
       acceptedSignal = savedState.acceptedSignal ?? null;
@@ -643,11 +643,15 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       validateStart(input);
       if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('Workflow start options must be an object.');
       for (const field of Object.keys(options)) {
-        if (!['beforePass', 'beforeDispatch', 'confirmSignal'].includes(field)) throw new Error('Workflow start contains an unknown option.');
+        if (!['beforePass', 'beforeDispatch', 'confirmSignal', 'initialScreen'].includes(field)) throw new Error('Workflow start contains an unknown option.');
       }
       if (options.beforePass !== undefined && typeof options.beforePass !== 'function') throw new Error('Workflow beforePass must be a function.');
       if (options.beforeDispatch !== undefined && typeof options.beforeDispatch !== 'function') throw new Error('Workflow beforeDispatch must be a function.');
       if (options.confirmSignal !== undefined && typeof options.confirmSignal !== 'function') throw new Error('Workflow confirmSignal must be a function.');
+      if (Object.hasOwn(options, 'initialScreen') && (!Array.isArray(options.initialScreen)
+        || Array.from(options.initialScreen).some(line => typeof line !== 'string'))) {
+        throw new Error('Workflow initialScreen must be an array of text lines.');
+      }
       const previous = requests.get(input.requestId);
       if (previous) {
         if (
@@ -665,6 +669,15 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (ACTIVE.has(status)) throw new Error('A workflow is already running in this terminal.');
       // Bound retained idempotency keys for this session; never silently evict one.
       if (requests.size >= 1000) throw new Error('Workflow request limit reached. Open a new terminal to start another workflow.');
+      // A new controller can inherit a screen full of old signals after a
+      // backend restart. Remember only their IDs, never the terminal contents.
+      leftoverIdentifiers.clear();
+      if (options.initialScreen) {
+        const screen = stripVTControlCharacters(options.initialScreen.join('')).replace(/\s/g, '');
+        for (const [, id] of screen.matchAll(/\[\[?CDW:([\w-]+):(?:CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)) {
+          if (IDENTIFIER_SHAPE.test(id)) leftoverIdentifiers.add(id);
+        }
+      }
       request = { ...input };
       beforePass = options.beforePass ?? null;
       beforeDispatch = options.beforeDispatch ?? null;
@@ -802,21 +815,22 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       const text = stripVTControlCharacters(rawOutput.replace(CURSOR_MOVEMENT_CSI, '\0')).replace(/\s/g, '');
       // Known older signals can be redrawn by the terminal. An unknown ID is
       // an invalid result, not a reason to wait forever or accept a near match.
-      const match = [...text.matchAll(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)]
+      const candidates = [...text.matchAll(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)]
         .filter(candidate => !(status === 'needs_input' && candidate[1] === identifier && candidate[2] === 'NEEDS_INPUT'))
-        .filter(candidate => !leftoverIdentifiers.has(candidate[1]))
+        .filter(candidate => passIdentifiers.has(candidate[1]) || !leftoverIdentifiers.has(candidate[1]));
+      if (status === 'running' && !promptSubmitted && !workObserved) {
+        // A redraw can contain several old iterations in the same chunk.
+        for (const [, id] of candidates) {
+          if (!issuedIdentifiers.has(id) && IDENTIFIER_SHAPE.test(id)) leftoverIdentifiers.add(id);
+        }
+      }
+      const match = candidates
         // A request for input counts only under the current identifier: under an earlier one of
         // this pass it is the answered request, redrawn. The end of the pass counts under any of them.
         .find(candidate => (candidate[2] === 'NEEDS_INPUT' ? candidate[1] === identifier : passIdentifiers.has(candidate[1]))
-          || (!issuedIdentifiers.has(candidate[1]) && IDENTIFIER_SHAPE.test(candidate[1])));
+          || (!issuedIdentifiers.has(candidate[1]) && !leftoverIdentifiers.has(candidate[1]) && IDENTIFIER_SHAPE.test(candidate[1])));
       if (!match) return;
       if (!issuedIdentifiers.has(match[1])) {
-        if (status === 'running' && !promptSubmitted && !workObserved) {
-          // The agent cannot have answered a prompt it has neither been given nor started on.
-          leftoverIdentifiers.add(match[1]);
-          rawOutput = '';
-          return;
-        }
         const repeated = match[1] === unrecognisedIdentifier;
         unrecognisedIdentifier = match[1];
         if (status === 'running' && identifier !== null && badIdentifierRetries < MAX_BAD_IDENTIFIER_RETRIES) {

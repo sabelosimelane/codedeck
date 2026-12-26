@@ -2339,6 +2339,7 @@ export function createRunEngine({
         resetFirst: returning && !ready.launched,
         ...(guidance === undefined ? {} : { guidance }),
       }, {
+        ...(Object.hasOwn(ready.state, 'lines') && { initialScreen: ready.state.lines }),
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
         ...(handoff && { confirmSignal: handoff.submit }),
         ...((run.attachments.length > 0 || stallCheck) && {

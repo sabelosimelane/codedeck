@@ -6138,8 +6138,8 @@ describe('createRunEngine attachment verification', () => {
     });
     const run = ctx.runStore.create(validRun({ worktreeState: 'present', baseCommit: BASE_COMMIT }));
     await driveReady(ctx.engine.start(run.id));
-    // No attachment check; only the dispatch hook that applies a queued agent change.
-    expect(startOptions).toEqual([[{ beforeDispatch: expect.any(Function) }]]);
+    // The readiness screen and queued-agent hook are present. No attachment check.
+    expect(startOptions).toEqual([[{ initialScreen: ['› '], beforeDispatch: expect.any(Function) }]]);
   });
 
   it('keeps a run-owned checkout whose attachment copies no longer match, and names them', async () => {
@@ -7149,4 +7149,28 @@ describe('createRunEngine — one more bounded round after the cap (limit recove
     expect(kept.steps[0].status).toBe('complete');
     expect(ctx.noteStore.lastContent(run.id, 1)).toContain('batch-size-one probe still fails');
   });
+});
+
+it('ignores two previous questions redrawn after dispatch on a recovered terminal', async () => {
+  vi.useFakeTimers();
+  const questions = ['[[CDW:9505e6e3-3:NEEDS_INPUT]]', '[[CDW:e34545c1-4:NEEDS_INPUT]]'];
+  let flow;
+  const ctx = setupEngine({
+    readinessQueue: [executionState({ lines: [...questions, '› '] })],
+    createWorkflow: options => (flow = createTerminalWorkflow({ ...options, resetTimeoutMs: 15000, handoffIdleMs: 24000 })),
+  });
+  const run = ctx.runStore.create(validRun());
+  const done = ctx.engine.start(run.id);
+  await vi.advanceTimersByTimeAsync(1500);
+  const id = flow.signalIdentifier();
+  const count = ctx.writes.length;
+  flow.observeTurn('working', '');
+  for (const question of questions) flow.output(question);
+  await vi.advanceTimersByTimeAsync(250);
+  expect(flow.snapshot()).toMatchObject({ status: 'running', error: null });
+  expect(ctx.writes).toHaveLength(count);
+  flow.output(questions.join('\n') + '[[CDW:' + id + ':COMPLETE]]');
+  await vi.advanceTimersByTimeAsync(500);
+  expect(ctx.runStore.get(run.id).status).toBe('complete');
+  await done;
 });

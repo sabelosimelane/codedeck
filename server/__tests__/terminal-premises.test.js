@@ -109,3 +109,22 @@ describe('recovery is atomic', () => {
     expect(flow.snapshot().status).toBe('complete');
   });
 });
+
+it('keeps every pre-submit signal in a single redraw out of the new pass', () => {
+  const { workflow, write } = terminal();
+  workflow.start(request(1));
+  const history = '[[CDW:123abcde-3:CONTINUE]]\n[[CDW:456abcde-4:NEEDS_INPUT]]';
+  workflow.output(history);
+  vi.advanceTimersByTime(150);
+  workflow.output(history);
+  vi.advanceTimersByTime(150);
+  expect(write).toHaveBeenCalledTimes(2);
+  finish(workflow);
+  expect(workflow.snapshot().status).toBe('complete');
+});
+
+it.each([null, 'text', [null], [1]])('refuses an invalid initial screen before sending the prompt %#', initialScreen => {
+  const { workflow, write } = terminal();
+  expect(() => workflow.start(request(1), { initialScreen })).toThrow(/initialScreen/);
+  expect(write).not.toHaveBeenCalled();
+});

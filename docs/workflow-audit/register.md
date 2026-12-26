@@ -4,7 +4,7 @@ Generated from [engine](engine.json), [support](support.json) and [Crew](crew.js
 
 A link identifies a test file and the title fragment checked at runtime. A dash means no deliberate fault is registered for that rule.
 
-## 37 critical rules
+## 38 critical rules
 
 | ID and owner | Expected outcome | Events or commands | Test evidence | Injected faults |
 |---|---|---|---|---|
@@ -25,6 +25,7 @@ A link identifies a test file and the title fragment checked at runtime. A dash 
 | verification<br>Closing verifier | Outstanding repairs, missing suites, stale proof and developer-only proof block acceptance at Test, Commit and completion. | — | [indented outstanding repair](../../server/__tests__/verification-premises.test.js)<br>[a second changed repository without a suite](../../server/__tests__/verification-premises.test.js)<br>[newer stale proof](../../server/__tests__/verification-premises.test.js)<br>[developer proof alone](../../server/__tests__/verification-premises.test.js)<br>[current independent review and passing proof](../../server/__tests__/verification-premises.test.js) | lost-repair |
 | quality-ledger<br>Quality service | Historical snapshots stay immutable and conflicting event replays are rejected. | — | [enforces immutability and run ownership](../../server/__tests__/quality-store.test.js)<br>[rejects conflicting replays](../../server/__tests__/quality-store.test.js) | — |
 | attribution<br>Performance accounting | One attempt has one agent and team revision. Work and waits reconcile across retries and errors stay local. | — | [conserves time and isolates failures](../../server/__tests__/attribution-premises.test.js)<br>[on an occupied attempt instead](../../server/__tests__/attribution-premises.test.js)<br>[counts two handoff timeouts](../../server/__tests__/attribution-premises.test.js) | reassigned-attempt |
+| terminal-redraw<br>Terminal controller | Signals visible before dispatch cannot spend a correction or fail a resumed attempt. A new signal must still match the active pass. | — | [two previous questions redrawn](../../server/__tests__/pipeline-run-engine.test.js)<br>[every pre-submit signal](../../server/__tests__/terminal-premises.test.js)<br>[still asks for a correction when an unknown identifier](../../server/__tests__/terminal-workflow.test.js) | — |
 | driver-terminal-ownership<br>Terminal driver | A driver refuses a replaced terminal or pane and stops driving when a workflow takes ownership. | — | [refuses a reused session ID and a replaced pane](../../server/__tests__/terminal-driver-start.test.js)<br>[ends at once when a workflow claims the terminal](../../server/__tests__/terminal-driver-turn.test.js) | — |
 | driver-prompt-reservation<br>Driver turn recorder | If the driver cannot record a prompt reservation, it stops without typing the prompt. | — | [types nothing when the prompt could not be stored](../../server/__tests__/terminal-driver-recovery.test.js) | — |
 | driver-input-isolation<br>Driver decision agent | Terminal output remains a single untrusted JSON string inside the decision packet even when it contains instructions and JSON delimiters. | — | [keeps terminal text a JSON string, never instructions](../../server/__tests__/terminal-driver-decision.test.js) | — |
