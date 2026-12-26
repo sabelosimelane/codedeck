@@ -40,6 +40,8 @@ const ALLOWED_WORD = new Set([
   'server/__tests__/verify-three-premises.test.js',
   'client/src/components/pipelines/builder/CrewRepairReview.jsx',
   'server/pipelines/crew-quality.js',
+  'server/pipelines/quality-metrics.js',
+  'server/__tests__/quality-metrics.test.js',
   'server/pipelines/verifier-trace.js',
   'server/__tests__/verifier-trace-premises.test.js',
   'server/__tests__/crew-quality.test.js',

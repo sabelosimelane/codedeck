@@ -190,6 +190,7 @@ const trace = {
   requestedBy: null, effortMs: 72000,
 };
 const summary = {
+  metrics: { crewMs: null, repairMs: 72000, linkedRepairMs: 72000, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
     unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true },
   originals: 4, firstPass: 3, internalAffected: 1, escaped: 0, internalRepairs: 1, verifierRequests: 0,
@@ -241,7 +242,8 @@ it('shows both original contributors on one repair row and counts the effort onc
 
 it('pages repair attribution without recalculating rates from the visible page', async () => {
   const rows = Array.from({ length: 10 }, (_, i) => ({ ...trace, id: 'repair-' + i }));
-  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000,
+  const totals = { ...summary, metrics: { crewMs: null, repairMs: 720000, linkedRepairMs: 720000, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
+    internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000,
     coverage: { ...summary.coverage, complete: 10, unresolved: 1 },
     accountability: { captured: 11, classified: 10, applicable: 11, linked: 10, assignments: 10, pinned: 10,
       unresolved: 1, duplicateMs: 0, confirmed: 10, inferred: 0, complete: false } };

@@ -58,6 +58,7 @@ const entry = {
   effortMs: 100,
 };
 const summary = {
+  metrics: { crewMs: null, repairMs: 100, linkedRepairMs: 100, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability: {
     captured: 1,
     classified: 0,
@@ -453,6 +454,7 @@ describe('repair attribution and quality measures', () => {
     expect(execFile.mock.calls[0][1].slice(1)).toEqual(['quality', expect.any(String)]);
     expect(body.summary).toEqual({
       ...summary,
+      metrics: { crewMs: null, repairMs: 700, linkedRepairMs: 700, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
       verifierRequests: 2,
       traceability: { failedChecks: 2, linkedChecks: 2, followUpPieces: 1, linkedPieces: 0,
         unmeasuredPieces: 0, implementationMs: 0, supportingMs: 0, unallocatedMs: 450 },
@@ -797,5 +799,50 @@ describe('quality program boundary', () => {
       return { stdin: { on() {}, end() {} } };
     });
     await expect(service.quality([selection])).rejects.toThrow(/batch/);
+  });
+});
+
+describe('quality source turn timing', () => {
+  const row = { ...owner, crewRunId: uid(2), workflowRunId: uid(1), effortMs: 110, closed: 2, unresolved: 0 };
+  const board = { crewRunId: uid(2), workflowRunId: null };
+  const check = (timing, scope = selection) => validateQualitySource({ ...source, timing }, scope);
+
+  it('preserves missing measurements, known durations and unknown historical ownership separately', () => {
+    expect(validateQualitySource(source, selection)).not.toHaveProperty('timing');
+    expect(check([row]).timing).toEqual([row]);
+    const legacy = { ...row, workflowRunId: null, stepIndex: null, attempt: null, provider: null, model: null };
+    expect(check([legacy], board).timing).toEqual([legacy]);
+    const open = { ...row, memberId: 'reporter', closed: 0, unresolved: 1, effortMs: 0 };
+    const current = { ...source, timing: [row, open], unresolved: 1 };
+    expect(validateQualitySource(current, selection).timing).toEqual([row, open]);
+  });
+
+  it.each([
+    [null, /timing/],
+    [Array(1), /timing.*row/],
+    [[{ ...row, crewRunId: null }], /crewRunId/],
+    [[{ ...row, workflowRunId: uid(3) }], /workflowRunId/],
+    [[{ ...row, memberId: null }], /memberId/],
+    [[{ ...row, stepIndex: null, attempt: null }], /stepIndex/],
+    [[{ ...row, attempt: 0 }], /attempt/],
+    [[{ ...row, provider: null, model: null }], /provider/],
+    [[{ ...row, model: '' }], /model/],
+    [[{ ...row, effortMs: -1 }], /effortMs/],
+    [[{ ...row, closed: -1 }], /closed/],
+    [[{ ...row, unresolved: null }], /unresolved/],
+    [[{ ...row, closed: 0, unresolved: 1 }], /effortMs/],
+    [[row, { ...row, memberId: 'm2', closed: 0, effortMs: 0 }], /turns/],
+    [[{ ...row, closed: 1 }, { ...row, closed: 1 }], /duplicate/],
+    [[{ ...row, closed: 1, effortMs: Number.MAX_SAFE_INTEGER }, { ...row, memberId: 'm2', closed: 1 }], /effortMs/],
+    [[], /closed/],
+    [[{ ...row, unresolved: 1 }], /unresolved/],
+  ])('rejects invalid timing %#', (timing, field) => {
+    expect(() => check(timing)).toThrow(field);
+  });
+
+  it('rejects turns from other boards and inconsistent standalone links', () => {
+    expect(() => check([{ ...row, crewRunId: uid(5) }], board)).toThrow(/crewRunId/);
+    expect(() => check([{ ...row, workflowRunId: null }], board)).toThrow(/stepIndex/);
+    expect(() => check([{ ...row, workflowRunId: 'invalid' }], board)).toThrow(/workflowRunId/);
   });
 });

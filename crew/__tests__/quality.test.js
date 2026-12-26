@@ -304,7 +304,7 @@ describe('quality evidence', () => {
     expect((await board()).pieces.at(-1).originalIds).toEqual([]);
   });
 
-  const empty = { pieces: [], costUsd: null, costTurns: 0, closed: 0, unresolved: 0 };
+  const empty = { pieces: [], timing: [], costUsd: null, costTurns: 0, closed: 0, unresolved: 0 };
   const owner = { memberId: 'm1', provider: 'claude', model: 'opus', stepIndex: 2, attempt: 3 };
   const batch = [query, { ...query, workflowRunId: other }];
   it('uses the final claim after release and sums closed retries without the waiting interval', async () => {
@@ -321,7 +321,29 @@ describe('quality evidence', () => {
     expect(current).toMatchObject({ pieces: [
       { initialOwner: null, owner: { ...owner, memberId: 'm2' }, effortMs: 45, paths: ['src/form.js'], mergedAt: at(140) },
     ], costUsd: 0.5, closed: 2 });
-    expect(earlier).toEqual({ ...empty, closed: 1, costUsd: 0.1, costTurns: 1 });
+    expect(current.timing).toEqual([
+      { ...owner, memberId: 'm2', crewRunId: run.runId, workflowRunId, closed: 2, unresolved: 0, effortMs: 45 },
+    ]);
+    expect(earlier).toEqual({ ...empty, closed: 1, costUsd: 0.1, costTurns: 1, timing: [
+      { ...owner, crewRunId: run.runId, workflowRunId: other, closed: 1, unresolved: 0, effortMs: 9 },
+    ] });
+    expect((await board()).timing).toEqual(expect.arrayContaining([...current.timing, ...earlier.timing]));
+  });
+
+  it('counts all turns once even without pieces, keeping distinct steps, attempts and open turns separate', async () => {
+    start('m1');
+    clock = 5; end('m1', 1);
+    clock = 9; start('m1', { ...link, attempt: 4 });
+    clock = 12; end('m1', 2);
+    clock = 16; start('m1', { ...link, stepIndex: 3 });
+    const row = { ...owner, crewRunId: run.runId, workflowRunId, closed: 1, unresolved: 0 };
+    const result = await read();
+    expect(result.timing).toHaveLength(3);
+    expect(result.timing).toEqual(expect.arrayContaining([
+      { ...row, effortMs: 4 },
+      { ...row, attempt: 4, effortMs: 3 },
+      { ...row, stepIndex: 3, effortMs: 0, closed: 0, unresolved: 1 },
+    ]));
   });
 
   it('keeps the submitting turn when a scheduler starts and finishes in one clock tick', async () => {
@@ -387,7 +409,12 @@ describe('quality evidence', () => {
     clock = 36; start('reporter');
     const before = dump(run.db);
     const piece = { crewRunId: run.runId, workflowRunId, round: 1, followUp: false, commit: 'f'.repeat(40), changes: [] };
-    const evidence = { costUsd: 1.25, costTurns: 3, closed: 4, unresolved: 1, pieces: [
+    const timing = { ...owner, crewRunId: run.runId, workflowRunId, closed: 1, unresolved: 0 };
+    const evidence = { timing: expect.arrayContaining([
+      { ...timing, effortMs: 5 },
+      { ...timing, memberId: 'm2', effortMs: 7, closed: 2 },
+      { ...timing, memberId: 'reporter', effortMs: 4, unresolved: 1 },
+    ]), costUsd: 1.25, costTurns: 3, closed: 4, unresolved: 1, pieces: [
       { ...piece, pieceId: 'P1', parentCommit: 'b'.repeat(40), internal: false, originalIds: [], paths: [], owner, requester: null,
         units: form.covers, attribution: null, initialOwner: owner, effortMs: 5, createdAt: at(1), mergedAt: at(12) },
       { ...piece, pieceId: 'P2', commit: 'e'.repeat(40), parentCommit: piece.commit, internal: true, originalIds: ['P1'], paths: repair.paths,
@@ -486,10 +513,14 @@ describe('quality evidence', () => {
     clock = 6; claim('P2'); merge('P2');
     clock = 7; end('m1', 1);
     expect(await read()).toEqual(empty);
+    const row = { ...owner, stepIndex: null, attempt: null, workflowRunId: null, crewRunId: run.runId,
+      effortMs: 4, closed: 1, unresolved: 0 };
+    expect((await board()).timing).toEqual([row]);
     expect((await board()).pieces).toMatchObject([1,2].map(() => ({
       owner: { ...owner, stepIndex: null, attempt: null }, effortMs: null,
     })));
     run.db.prepare("DELETE FROM events WHERE kind='turn_origin'").run();
+    expect((await board()).timing).toEqual([{ ...row, model: null, provider: null }]);
     expect((await board()).pieces[0].owner).toEqual({ ...owner, provider: null, model: null, stepIndex: null, attempt: null });
   });
 

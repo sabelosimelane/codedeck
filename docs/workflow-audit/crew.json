@@ -846,5 +846,56 @@
         "keeps a newly created workflow visible"
       ]
     ]
+  },
+  {
+    "id": "workflow-quality-measures",
+    "owner": "Workflow performance",
+    "risk": "critical",
+    "rule": "Count each repair once per selection. Use all closed turns for effort and all recorded source links for repeat implementation. Keep the original assignment separate from the fixing assignment across boards and revisions.",
+    "sources": [
+      "crew/src/quality.js",
+      "server/pipelines/quality-metrics.js",
+      "server/pipelines/crew-quality.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/quality.test.js",
+        "counts all turns once even without pieces"
+      ],
+      [
+        "server/__tests__/crew-quality.test.js",
+        "preserves missing measurements, known durations"
+      ],
+      [
+        "server/__tests__/quality-metrics.test.js",
+        "reconciles the completed CodeDeck run"
+      ],
+      [
+        "server/__tests__/quality-metrics.test.js",
+        "requires all origins and all reports"
+      ],
+      [
+        "server/__tests__/quality-metrics.test.js",
+        "keeps the known P39 source assignments"
+      ],
+      [
+        "server/__tests__/quality-metrics.test.js",
+        "isolates pinned team revisions"
+      ],
+      [
+        "server/__tests__/crew-quality-premises.test.js",
+        "pools revision counts and time across workflows"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "pages reconciled quality by author and performer"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "rejects corrupt dimension identities"
+      ]
+    ]
   }
 ]

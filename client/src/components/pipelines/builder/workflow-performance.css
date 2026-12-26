@@ -222,6 +222,10 @@
 .perf-quality .perf-metrics {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
 }
+.perf-quality > .perf-metrics {
+  /* Four columns at most, allowing for three 14px gaps. */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(134px, 25% - 11px)), 1fr));
+}
 .perf-quality .perf-issue {
   max-width: none;
 }

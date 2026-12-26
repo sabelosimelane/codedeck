@@ -5,7 +5,7 @@ import express from 'express';
 import supertest from 'supertest';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createCrewSettingsRouter } from '../routes/crew-settings.js';
-import { validateQualitySource } from '../../shared/crew-quality.mjs';
+import { validateQualitySource, validateQualityPage, qualityDimensions } from '../../shared/crew-quality.mjs';
 import { verifierIssueId } from '../pipelines/verifier-issue-id.js';
 import * as verification from '../pipelines/verification-requests.js';
 
@@ -212,4 +212,56 @@ it('never substitutes an unrelated same-file turn on the original board for a re
   expect(body.summary).toMatchObject({ repairMs: 0, traceability: { unallocatedMs: 999 } });
   const fixed = await get({ crewRunId: fixingBoard }).expect(200);
   expect(fixed.body.summary.repairMs).toBe(2733051);
+});
+
+it('pages reconciled quality by author and performer in every quality scope', async () => {
+  save(review());
+  const get = harness();
+  expect(qualityDimensions).toEqual(['crew', 'team', 'agent', 'member', 'model']);
+  for (const scope of [{ workflowRunId }, cohort, { crewRunId: board }]) {
+    for (const source of qualityDimensions) {
+      const { body } = await get({ ...scope, source }).expect(200);
+      const extra = scope.crewRunId ? 0 : 2100;
+      expect(body.summary.metrics).toEqual({
+        crewMs: null, implementationMs: 1028962 + extra, repeatMs: 0, repairMs: 2733051 + extra,
+        linkedRepeatMs: 0, linkedRepairMs: 2733051 + extra,
+      });
+      for (const field of ['repairMs', 'implementationMs', 'linkedRepairMs'])
+        expect(body.data.reduce((sum, r) => sum + r.metrics[field], 0)).toBe(body.summary.metrics[field]);
+      if (source === 'team') expect(body.data.map(r => r.label)).toEqual(['Individual override']);
+      if (source === 'agent') {
+        expect(body.data.find(r => r.originals)).toMatchObject({
+          firstPass: 0, metrics: { repairMs: 0, linkedRepairMs: 2733051 + extra },
+        });
+        const page = (await get({ ...scope, source, page: 1, size: 1 }).expect(200)).body;
+        expect(page.data).toEqual([body.data[1]]);
+        expect(page.summary).toEqual(body.summary);
+      }
+    }
+  }
+});
+
+it('rejects corrupt dimension identities, counts, durations and inconsistent summary totals', async () => {
+  save(review());
+  const { body } = await harness()({ workflowRunId, source: 'team' }).expect(200);
+  const bad = change => {
+    const copy = structuredClone(body);
+    change(copy.data[0], copy.summary);
+    expect(() => validateQualityPage(copy)).toThrow();
+  };
+  for (const field of ['source', 'id', 'createdAt', 'label', 'originals', 'firstPass', 'metrics'])
+    bad(r => { delete r[field]; });
+  for (const field of Object.keys(body.summary.metrics)) {
+    bad(r => { r.metrics[field] = -1; });
+    bad((_, s) => { delete s.metrics[field]; });
+  }
+  bad(r => { r.firstPass = r.originals + 1; });
+  bad(r => { r.metrics.crewMs = r.metrics.repairMs - 1; });
+  bad((_, s) => { s.metrics.crewMs = s.metrics.repairMs - 1; });
+  bad(r => { r.metrics.repeatMs = r.metrics.implementationMs + 1; });
+  bad(r => { r.metrics.implementationMs = r.metrics.repairMs + 1; });
+  bad(r => { r.metrics.linkedRepeatMs = r.metrics.linkedRepairMs + 1; });
+  bad((_, s) => { delete s.metrics; });
+  bad((_, s) => { s.metrics.repairMs++; });
+  bad((_, s) => { s.metrics.linkedRepairMs++; });
 });

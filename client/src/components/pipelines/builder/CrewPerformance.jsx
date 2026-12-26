@@ -1,8 +1,8 @@
 import React, { useCallback, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { validateCrewEffortPage, validateCrewPerformancePage } from '../../../../../shared/crew-performance.mjs';
-import { validateQualityPage } from '../../../../../shared/crew-quality.mjs';
-import { Assignment, cost, QualityReport } from './CrewQuality';
+import { qualityDimensions, validateQualityPage } from '../../../../../shared/crew-quality.mjs';
+import { Assignment, cost, qualityGroups, QualityReport } from './CrewQuality';
 import { duration } from './ImprovementProposal';
 
 async function request(path, params, signal) {
@@ -173,6 +173,8 @@ export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, 
   const [source, setSource] = useState('');
   const [generation, setGeneration] = useState(0);
   const [saved, setSaved] = useState(false);
+  const grouped = qualityDimensions.includes(source);
+  const label = grouped ? 'groups' : source === 'work' ? 'originals' : 'repairs';
   function refresh(didSave) {
     setSaved(didSave);
     setGeneration(previous => previous + 1);
@@ -190,12 +192,13 @@ export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, 
       throw new Error(error.message, { cause: error });
     }
     if (result.source !== (source || null)) throw new Error('Quality evidence has a different source');
-    if (result.data.some(row => (workflowRunId && row.workflowRunId !== workflowRunId)
+    // Group rows are scoped by the query and can combine multiple runs.
+    if (!grouped && result.data.some(row => (workflowRunId && row.workflowRunId !== workflowRunId)
       || (crewRunId && !matchesCrew(row, crewRunId)))) {
       throw new Error('Repair evidence belongs to a different run');
     }
     return result;
-  }, [crewRunId, workflowRunId, workflowId, revision, purpose, source]);
+  }, [crewRunId, workflowRunId, workflowId, revision, purpose, source, grouped]);
   return (
     <section className="perf-quality" aria-label="First-pass quality">
       <div className="imp-heading">
@@ -208,11 +211,16 @@ export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, 
             <option value="internal">Internal Crew repairs</option>
             <option value="verifier">Verifier requests</option>
             <option value="work">Original work</option>
+            <optgroup label="Quality by">
+              {qualityDimensions.map(value => (
+                <option key={value} value={value}>{qualityGroups[value]}</option>
+              ))}
+            </optgroup>
           </select>
         </label>
       </div>
       {saved && <small role="status">Review saved.</small>}
-      <Results key={source + generation} label={source === 'work' ? 'originals' : 'repairs'} load={load} includeEmpty>
+      <Results key={source + generation} label={label} load={load} includeEmpty>
         {(rows, summary) => (
           <QualityReport rows={rows} summary={summary} local={!!crewRunId} source={source} onRefresh={refresh} />
         )}

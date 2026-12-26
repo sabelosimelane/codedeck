@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { classifyEvidence } from '../../shared/workflow-improvements.mjs';
+import { classifyEvidence as classifyNote } from '../pipelines/evidence-classifier.js';
 import { learningSignals, reconcileUrgency } from '../pipelines/learning-signals.js';
 import { completionEvidence } from '../pipelines/workflow-performance.js';
 
@@ -12,6 +13,34 @@ const delivery = {
   steps: [{ attempt: 1 }],
   definition: { closureCapability: 'delivery-v1', steps: [{ name: 'Verify' }] },
 };
+
+// Verify 7 logged an evidence path in the command and a transient UI state
+// in the next column. That combination used to downgrade a verified closure.
+const executed = 'TRACE state | src/scheduler.js:365-386 | readable rules | replace rules | no stale calls | one current call'
+  + ' | EXECUTED | node evidence/independent6/claim.mjs | unchanged pending then visible | revised waiting then pending then visible';
+
+it('keeps executed trace commands separate from UI state when replaying a verified closure', () => {
+  const content = 'RECONCILED 7\n' + executed + '\nVERDICT 7 PASS';
+  const replay = text => completionEvidence(delivery, journal, reconcileUrgency(delivery, journal, ['proofGap'], {
+    lastWritten: () => ({ summary:'Result',content:text }),
+  }));
+  expect(replay(content).quality).toBe('verified');
+  expect(replay(content + '\nPhone proof pending').issue).toBe('Possible proof gap');
+  for (const kind of ['state','recovery','handoff']) {
+    expect(classifyNote('Verify', executed.replace('TRACE state','TRACE ' + kind))).toEqual([]);
+  }
+});
+
+it('preserves real proof warnings inside executed traces and leaves blocked or malformed evidence intact', () => {
+  for (const line of [
+    executed.replace('unchanged pending then visible','device verification pending'),
+    executed.replace('one current call','external acceptance not tested'),
+    executed.replace('EXECUTED','BLOCKED'),
+    executed.replace('one current call',''),
+    executed + ' | extra',
+    'Evidence | pending',
+  ]) expect(classifyNote('Verify',line)).toContain('proofGap');
+});
 
 it('does not treat a file reference as a claim of pending verification', () => {
   expect(classifyEvidence('Verify', trace)).toEqual([]);
@@ -112,6 +141,8 @@ it('uses structured outcomes instead of scenario text and keeps contradictory pr
   expect(assess(skip + '\nPhone proof pending')).toContain('proofGap');
   expect(assess(skip.replace(proof.checkId, 'different'))).toContain('proofGap');
   expect(classify('Verify', line)).toEqual([]);
+  expect(classify('Verify', executed + '\n' + line)).toEqual([]);
+  expect(classify('Verify', executed.replace('one current call', 'PROOF pending') + '\n' + line)).toContain('proofGap');
   expect(classify('Verify', line + '\nPhone proof pending')).toContain('proofGap');
   expect(
     classify('Verify', 'PROOF ' + JSON.stringify({ ...proof, outcome: 'fail', disposition: 'repair' })),

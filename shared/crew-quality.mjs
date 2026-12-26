@@ -1,5 +1,6 @@
 import { AGENT_ASSIGNMENT_SOURCES, isUuid } from './pipeline-definitions.mjs';
 import { checkedPage, isCrewRunId } from './crew-performance.mjs';
+export const qualityDimensions = Object.freeze(['crew', 'team', 'agent', 'member', 'model']);
 
 export const repairClasses = Object.freeze([
   'implementation',
@@ -301,7 +302,46 @@ export function validateQualitySource(value, selection) {
       requester,
     };
   });
-  return { pieces, ...usage(value) };
+  const source = { pieces, ...usage(value) };
+  // Older snapshots have no duration denominator. Keep that distinct from a known empty set.
+  if (!Object.hasOwn(value, 'timing')) return source;
+  requireField(Array.isArray(value.timing), 'timing');
+  const groups = new Set();
+  let totalClosed = 0;
+  let totalUnresolved = 0;
+  let totalEffort = 0;
+  const timing = Array.from(value.timing, (row, i) => {
+    const check = (ok, field) => requireField(ok, 'timing[' + i + '].' + field);
+    check(object(row), 'row');
+    const { crewRunId, workflowRunId, effortMs, closed, unresolved } = row;
+    check(
+      isCrewRunId(crewRunId) && (selection.crewRunId === null || selection.crewRunId === crewRunId),
+      'crewRunId',
+    );
+    check(
+      (workflowRunId === null || isUuid(workflowRunId)) &&
+        (selection.workflowRunId === null || selection.workflowRunId === workflowRunId),
+      'workflowRunId',
+    );
+    const owner = worker(row, check, true);
+    check((workflowRunId === null) === (owner.stepIndex === null), 'stepIndex');
+    check(workflowRunId === null || owner.provider !== null, 'provider');
+    const identity = { crewRunId, workflowRunId, ...owner };
+    const key = JSON.stringify(identity);
+    check(!groups.has(key), 'duplicate');
+    groups.add(key);
+    check(count(closed), 'closed');
+    check(count(unresolved), 'unresolved');
+    check(closed > 0 || unresolved > 0, 'turns');
+    check(count(effortMs) && (closed > 0 || effortMs === 0) && count(totalEffort + effortMs), 'effortMs');
+    totalClosed += closed;
+    totalUnresolved += unresolved;
+    totalEffort += effortMs;
+    return { ...identity, effortMs, closed, unresolved };
+  });
+  requireField(totalClosed === source.closed, 'timing.closed');
+  requireField(totalUnresolved === source.unresolved, 'timing.unresolved');
+  return { ...source, timing };
 }
 
 function identity(value, check, field, acrossAttempts = false) {
@@ -502,9 +542,34 @@ function checkedAccountability(value, total, traceability) {
   return { ...a, complete: value.complete };
 }
 
+function qualityMetrics(m, check) {
+  check(object(m), 'metrics');
+  check(m.crewMs === null || count(m.crewMs), 'metrics.crewMs');
+  const result = { crewMs: m.crewMs };
+  for (const field of ['repairMs', 'implementationMs', 'repeatMs', 'linkedRepairMs', 'linkedRepeatMs']) {
+    check(count(m[field]), 'metrics.' + field);
+    result[field] = m[field];
+  }
+  check(m.crewMs === null || m.repairMs <= m.crewMs, 'metrics.crewMs');
+  check(m.repeatMs <= m.implementationMs && m.implementationMs <= m.repairMs, 'metrics.implementationMs');
+  check(m.linkedRepeatMs <= m.linkedRepairMs, 'metrics.linkedRepeatMs');
+  return result;
+}
+
+function dimensionRow(row, check) {
+  const { source, id, label, createdAt, originals, firstPass } = row;
+  check(text(id, 1024) && id.startsWith(source + ':') && id.length > source.length + 1, 'id');
+  check(text(label, 1024), 'label');
+  check(createdAt === null, 'createdAt');
+  check(count(originals), 'originals');
+  check(count(firstPass) && firstPass <= originals, 'firstPass');
+  return { source, id, label, createdAt, originals, firstPass, metrics: qualityMetrics(row.metrics, check) };
+}
+
 export function validateQualityPage(value) {
   const source = value?.source;
-  requireField([null, 'work', 'internal', 'verifier', 'pending'].includes(source), 'source');
+  const grouped = qualityDimensions.includes(source);
+  requireField(grouped || [null, 'work', 'internal', 'verifier', 'pending'].includes(source), 'source');
   const page = checkedPage(
     value,
     (row, check) => {
@@ -512,6 +577,7 @@ export function validateQualityPage(value) {
         source === 'pending' ? row.needsReview === true : source === null || row.source === source,
         'source',
       );
+      if (grouped) return dimensionRow(row, check);
       return source === 'work' ? work(row, check) : trace(row, check);
     },
     (row) => row.id,
@@ -535,6 +601,12 @@ export function validateQualityPage(value) {
   ]) {
     requireField(count(s[key]), 'summary.' + key);
     summary[key] = s[key];
+  }
+  {
+    const m = qualityMetrics(s.metrics, (ok, field) => requireField(ok, 'summary.' + field));
+    requireField(m.repairMs <= s.repairMs && m.linkedRepairMs === m.repairMs &&
+      m.linkedRepeatMs === m.repeatMs, 'summary.metrics totals');
+    summary.metrics = m;
   }
   requireField(s.firstPass + Math.max(s.internalAffected, s.escaped) <= s.originals, 'firstPass');
   requireField(s.verified <= s.runs, 'verified');
@@ -575,7 +647,7 @@ export function validateQualityPage(value) {
     verifier: s.verifierRequests,
   };
   requireField(
-    (source === null ? all : total[source]) === page.page.totalElements && s.unknownOrigins <= all,
+    (grouped || (source === null ? all : total[source]) === page.page.totalElements) && s.unknownOrigins <= all,
     'repair counts',
   );
   {

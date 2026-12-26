@@ -442,3 +442,49 @@ it('validates every command field, filter and response field and strips unexpect
     await expect(bridge().service.quality(input)).rejects.toThrow();
   }
 });
+
+it('pools revision counts and time across workflows with reassigned teams, reporter turns and no Crew work', async () => {
+  const other = '66666666-6666-4666-8666-666666666666';
+  const solo = '77777777-7777-4777-8777-777777777777';
+  const board = '88888888-8888-4888-8888-888888888888';
+  const scope = { workflowId: agentId, revision: 1, purpose: 'work' };
+  const histories = [workflowRunId, other, solo];
+  const sources = [
+    [original, repair],
+    [original, second].map(p => ({ ...p, crewRunId: board, workflowRunId: other })),
+    [],
+  ].map(items => {
+    const source = snapshot(items);
+    const timing = source.pieces.map(p => ({
+      ...p.owner, crewRunId: p.crewRunId, workflowRunId: p.workflowRunId, closed: 1, unresolved: 0, effortMs: p.effortMs,
+    }));
+    if (timing.length) timing.push({ ...timing[0], memberId: 'reporter', effortMs: 150 });
+    return { ...source, timing, closed: timing.length };
+  });
+  const service = createCrewSettings({ execFile: (exe, args, opts, done) => {
+    done(null, JSON.stringify(sources), '');
+    return { stdin: { on() {}, end() {} } };
+  } });
+  const api = supertest(express().use(createCrewSettingsRouter({
+    service, noteStore: notes,
+    pipelineRunStore: {
+      get: id => ({ id, definition: { steps: [build, verify] } }),
+      participation: () => ({ teamId, teamName: 'Later', teamRevision: 3, attempts }),
+    },
+    performanceMonitor: { read: () => ({ asOf: when(50), groups: [{
+      card: scope, runs: histories.map(id => ({ id, window: 'current', quality: 'verified' })),
+    }] }) },
+  })));
+  for (const source of ['team', 'agent']) {
+    const { body } = await api.get(url).query({ ...scope, source }).expect(200);
+    expect(body.summary).toMatchObject({ originals: 3, firstPass: 2, verified: 3, runs: 3,
+      metrics: { crewMs: 2400, repairMs: 300, linkedRepairMs: 300 } });
+    expect(body.data).toHaveLength(2);
+    expect(body.data.find(r => r.originals === 3)).toMatchObject({
+      firstPass: 2, metrics: { crewMs: 2100, repairMs: 0, linkedRepairMs: 300 },
+    });
+    expect(body.data.find(r => r.originals === 0)).toMatchObject({
+      metrics: { crewMs: 300, repairMs: 300, linkedRepairMs: 0 },
+    });
+  }
+});

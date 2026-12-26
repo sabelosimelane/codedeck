@@ -483,6 +483,14 @@
     ],
     "proof": [
       [
+        "server/__tests__/performance-quality.test.js",
+        "preserves real proof warnings inside executed traces"
+      ],
+      [
+        "server/__tests__/performance-quality.test.js",
+        "keeps executed trace commands separate from UI state"
+      ],
+      [
         "server/__tests__/verification-premises.test.js",
         "indented outstanding repair"
       ],
@@ -782,6 +790,10 @@
       "server/pipelines/repair-accountability.js"
     ],
     "proof": [
+      [
+        "server/__tests__/verifier-issue-premises.test.js",
+        "keeps old uncorroborated CASES prose separate"
+      ],
       [
         "server/__tests__/verifier-issue-premises.test.js",
         "keeps identical findings separate"

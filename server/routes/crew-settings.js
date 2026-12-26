@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
 import { assignmentAt, pinnedAssignment, qualityReport, deliveryOrigins } from '../pipelines/crew-quality.js';
 import { InvalidVerificationEvidence, verificationRequests } from '../pipelines/verification-requests.js';
-import { validateQualityPage } from '../../shared/crew-quality.mjs';
+import { qualityDimensions, validateQualityPage } from '../../shared/crew-quality.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { crewStatuses, isCrewRunId, validateCrewEffortPage } from '../../shared/crew-performance.mjs';
 import { DEFAULT_SIZE, MAX_SIZE, paginate, parseCollectionQuery } from './collection-query.js';
@@ -53,8 +53,8 @@ function performanceQuery(req, effort, quality = false) {
   if (!fields.some(key => sort === key + ',asc' || sort === key + ',desc'))
     problems.push('sort: Use ' + fields.join(' or ') + ' with asc or desc');
   const { source = null } = query;
-  if (quality && ![null, 'internal', 'verifier', 'work', 'pending'].includes(source))
-    problems.push('source: Use internal, verifier, pending or work');
+  if (quality && ![null, 'internal', 'verifier', 'work', 'pending', ...qualityDimensions].includes(source))
+    problems.push('source: Use internal, verifier, pending, work, crew, team, agent, member or model');
   let filter;
   if (quality && ['workflowId', 'revision', 'purpose'].some(key => Object.hasOwn(query, key))) {
     if (crewRunId !== null || workflowRunId !== null) problems.push('query: Choose a revision or a single run');

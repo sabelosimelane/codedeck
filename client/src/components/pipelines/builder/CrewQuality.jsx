@@ -1,6 +1,13 @@
 import React, { useState } from 'react';
-import { duration } from './ImprovementProposal';
+import { duration as shortDuration } from './ImprovementProposal';
 import CrewRepairReview, { reviewLabel, title } from './CrewRepairReview';
+
+function duration(ms) {
+  if (ms === null) return shortDuration(ms);
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 3600) return shortDuration(ms);
+  return Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm ' + seconds % 60 + 's';
+}
 
 export const cost = (usd) => usd > 0 && usd < 0.01 ? '<$0.01' : '$' + usd.toFixed(2);
 
@@ -208,12 +215,51 @@ function RepairTable({ rows, onReview }) {
   );
 }
 
-function rate(n, total) {
-  if (!total) return 'Unavailable';
+function rate(n, total, empty = 'Unavailable') {
+  if (!total) return empty;
   const percent = (n / total) * 100;
   if (n && percent < 0.1) return '<0.1%';
   if (n < total && percent > 99.9) return '>99.9%';
   return Number(percent.toFixed(1)) + '%';
+}
+
+export const qualityGroups = {
+  crew: 'Crew', team: 'Executing team', agent: 'Workflow agent', member: 'Crew member', model: 'Model',
+};
+
+function Share({ amount, total, time = false, summary = false }) {
+  const Value = summary ? 'dd' : 'strong';
+  return (
+    <>
+      <Value>{rate(amount, total, 'N/A')}</Value>
+      <small>{time ? duration(amount) : amount} / {time ? duration(total) : total}</small>
+    </>
+  );
+}
+
+function GroupTable({ rows, source }) {
+  const label = qualityGroups[source];
+  return (
+    <>
+      <small>
+        Performed time goes to the group doing the repair. Linked time goes to the original work.
+        These are two views of the same effort. Do not add them.
+      </small>
+      <EvidenceTable title={'Quality by ' + label} columns={[
+        label, 'First-pass yield', 'Repeat implementation performed', 'Repairs performed / Crew time', 'Linked to originals',
+      ]}>
+        {rows.map(({ id, label, firstPass, originals, metrics: m }) => (
+          <tr key={id}>
+            <th scope="row" title={id}>{label}</th>
+            <td><Share amount={firstPass} total={originals} /></td>
+            <td><Share amount={m.repeatMs} total={m.implementationMs} time /></td>
+            <td><Share amount={m.repairMs} total={m.crewMs} time /></td>
+            <td><strong>{duration(m.linkedRepairMs)} linked</strong><small>{duration(m.linkedRepeatMs)} repeat</small></td>
+          </tr>
+        ))}
+      </EvidenceTable>
+    </>
+  );
 }
 
 function VerifierCoverage({ trace }) {
@@ -275,6 +321,8 @@ function Accountability({ evidence, total }) {
 
 export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
   const [review, setReview] = useState(null);
+  const m = s.metrics;
+  const grouped = Object.hasOwn(qualityGroups, source);
   const repairs = s.internalRepairs + s.verifierRequests;
   const c = s.coverage;
   const { applicable, linked, captured } = s.accountability;
@@ -291,8 +339,16 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
       <dl className="perf-metrics">
         <div>
           <dt>First-pass yield</dt>
-          <dd>{rate(s.firstPass, s.originals)}</dd>
+          <dd>{rate(s.firstPass, s.originals, 'N/A')}</dd>
           <small>{s.firstPass} / {s.originals} without a linked repair</small>
+        </div>
+        <div>
+          <dt>Repeat implementation</dt>
+          <Share amount={m.repeatMs} total={m.implementationMs} time summary />
+        </div>
+        <div>
+          <dt>Repair share of Crew time</dt>
+          <Share amount={m.repairMs} total={m.crewMs} time summary />
         </div>
         <div>
           <dt>Internal repair rate</dt>
@@ -328,6 +384,11 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
           <small>Includes inferred matches</small>
         </div>
       </dl>
+      <small>
+        Repeat implementation measures the share of implementation repair time spent fixing earlier repairs.
+        It does not prove that the work was preventable. Repair share compares timed repairs with Crew agent time across closed turns.
+      </small>
+      {grouped && rows.length > 0 && <GroupTable rows={rows} source={source} />}
       <Accountability evidence={s.accountability} total={repairs} />
       {s.traceability && <VerifierCoverage trace={s.traceability} />}
       <div>
@@ -353,7 +414,7 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
       )}
       {rows.length === 0 ? (
         <p>{source ? 'No matching evidence.' : 'No recorded repairs.'}</p>
-      ) : source === 'work' ? (
+      ) : grouped ? null : source === 'work' ? (
         <>
           <small>One repair can affect several pieces. Totals count each repair once.</small>
           <OriginalTable rows={rows} />

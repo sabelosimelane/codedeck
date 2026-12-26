@@ -338,13 +338,21 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
 function evidence(db, query, directory) {
   const pieces = [];
   const turns = [];
+  const groups = new Map();
   if (db) {
     const runs = [...turnsByRun(db, query)];
     const commits = new Map();
     for (const run of runs) {
       pieces.push(...piecesOf(db, run, query.workflowRunId, commits));
       for (const { turn, origin } of run.turns) {
-        if (query.workflowRunId === null || origin.workflowRunId === query.workflowRunId) turns.push(turn);
+        const { workflowRunId, stepIndex, attempt, provider, model } = origin;
+        if (query.workflowRunId !== null && workflowRunId !== query.workflowRunId) continue;
+        // Count each selected turn once, including reporting and turns shared by several pieces.
+        turns.push(turn);
+        const identity = { crewRunId: run.runId, workflowRunId, stepIndex, attempt, memberId: turn.member_id, provider, model };
+        const key = JSON.stringify(identity);
+        if (!groups.has(key)) groups.set(key, { identity, entries: [] });
+        groups.get(key).entries.push(turn);
       }
     }
     const review = reviewFor(directory, query.workflowRunId);
@@ -357,7 +365,11 @@ function evidence(db, query, directory) {
     }
   }
   const { costUsd, costTurns, closed, unresolved } = turnMetrics(turns);
-  return { pieces, costUsd, costTurns, closed, unresolved };
+  const timing = Array.from(groups.values(), ({ identity, entries }) => {
+    const { effortMs, closed, unresolved } = turnMetrics(entries);
+    return { ...identity, effortMs, closed, unresolved };
+  });
+  return { pieces, timing, costUsd, costTurns, closed, unresolved };
 }
 
 export function quality(home, query, directory) {

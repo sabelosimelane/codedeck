@@ -1,8 +1,17 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'historical-prose-alias', source: 'server/pipelines/verifier-repairs.js',
+    before: "source === 'unpinned-note' && historical", after: 'false && historical',
+    test: 'server/__tests__/verifier-issue-premises.test.js', title: 'keeps old uncorroborated CASES prose separate' },
+  { id: 'partial-repeat', source: 'server/pipelines/quality-metrics.js',
+    before: '[...origins.keys()].every', after: '[...origins.keys()].some',
+    test: 'server/__tests__/quality-metrics.test.js', title: 'requires all origins and all reports' },
   { id: 'lost-cleanup-origin', source: 'server/pipelines/crew-quality.js',
     before: 'const repository = run.homePath;', after: 'const repository = run.worktreePath;',
     test: 'server/__tests__/verify-three-premises.test.js', title: 'retains four original deliveries after worktree cleanup' },
+  { id: 'cross-field-proof-warning', source: 'server/pipelines/evidence-classifier.js',
+    before: String.raw`return line.replaceAll('|', '\n');`, after: 'return line;',
+    test: 'server/__tests__/performance-quality.test.js', title: 'keeps executed trace commands separate from UI state' },
   { id: 'ignored-effort-review', source: 'server/pipelines/effort-reviews.js',
     before: 'if (!info) return source;', after: 'return source;',
     test: 'server/__tests__/historical-effort-premises.test.js', title: 'links all twelve historical pieces exactly once' },

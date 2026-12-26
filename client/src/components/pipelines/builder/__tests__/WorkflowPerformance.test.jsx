@@ -326,6 +326,7 @@ it('tracks exception status and kind on the supporting run', async () => {
 });
 
 const summary = {
+  metrics: { crewMs: null, repairMs: 0, linkedRepairMs: 0, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 0,
     unresolved: 1, duplicateMs: 0, confirmed: 0, inferred: 1, complete: false },
   originals: 4, firstPass: 3, internalAffected: 0, escaped: 1, internalRepairs: 0, verifierRequests: 1,

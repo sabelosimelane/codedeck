@@ -36,6 +36,7 @@ const accountability = { captured: 2, classified: 2, applicable: 2, linked: 2, a
 const justInternal = { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
   unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true };
 const summary = {
+  metrics: { crewMs: null, repairMs: 102000, linkedRepairMs: 102000, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability,
   originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
   coverage: { complete: 2, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
@@ -63,7 +64,8 @@ const assigned = { ...origin, teamId: null, teamName: null, teamRevision: null, 
 const traceability = { failedChecks: 16, linkedChecks: 16, followUpPieces: 6, linkedPieces: 6, unmeasuredPieces: 0,
   implementationMs: 90000, supportingMs: 30000, unallocatedMs: 0 };
 const grouped = {
-  ...summary, traceability, verifierRequests: 5, repairMs: 222000, repairPieces: 7, measuredRepairs: 7,
+  ...summary, metrics: { crewMs: null, repairMs: 222000, linkedRepairMs: 222000, implementationMs: 90000, repeatMs: 0, linkedRepeatMs: 0 },
+  traceability, verifierRequests: 5, repairMs: 222000, repairPieces: 7, measuredRepairs: 7,
   coverage: { ...summary.coverage, complete: 6 },
   accountability: { ...accountability, captured: 6, classified: 6, applicable: 6, linked: 6, assignments: 6,
     pinned: 6, confirmed: 6, inferred: 0, unresolved: 0, complete: true },
@@ -154,7 +156,8 @@ it('flags unlinked and untimed verifier work separately and labels legacy path m
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair,
     { ...issues[0], repair: pieces[0].piece, effortMs: 30000, followUps: [] },
     { ...issues[1], followUps: [{ ...pieces[2], effortMs: null }], repair: null, effortMs: null },
-    ...issues.slice(2)], { summary: { ...grouped, repairMs: 182000, repairPieces: 6, measuredRepairs: 5,
+    ...issues.slice(2)], { summary: { ...grouped, metrics: { crewMs: null, repairMs: 182000, linkedRepairMs: 182000, implementationMs: 60000, repeatMs: 0, linkedRepeatMs: 0 },
+    repairMs: 182000, repairPieces: 6, measuredRepairs: 5,
       accountability: { ...grouped.accountability, complete: false }, traceability: {
         ...traceability, linkedChecks: 14, linkedPieces: 4, unmeasuredPieces: 1, unallocatedMs: 30000,
         implementationMs: 30000, supportingMs: 20000 } } })));
@@ -215,7 +218,8 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
   ], { summary: { ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0,
     coverage: { ...summary.coverage, complete: 1, unresolved: 1 },
     accountability: { ...accountability, classified: 1, linked: 1, assignments: 1, pinned: 0, confirmed: 0, unresolved: 2 },
-    internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
+    internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0,
+    metrics: { crewMs: null, repairMs: 0, linkedRepairMs: 0, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 }, } }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
   fireEvent.click(quality());
@@ -532,4 +536,82 @@ it('distinguishes the planning decision from replaced source lines and lets revi
   const reason = screen.getByLabelText(/reason|evidence for/i);
   fireEvent.change(reason, { target: { value: 'Initial split omitted the documented work' } });
   expect(screen.getByRole('button', { name: /save review/i }).disabled).toBe(false);
+});
+
+const measured = {
+  crewMs: 300000, repairMs: 102000, implementationMs: 60000, repeatMs: 30000,
+  linkedRepairMs: 102000, linkedRepeatMs: 30000,
+};
+
+it('shows the completed CodeDeck run with different denominators for repeat work and total repairs', () => {
+  const metrics = { crewMs: 28084987, repairMs: 7238483, implementationMs: 2719231, repeatMs: 1718830,
+    linkedRepairMs: 7238483, linkedRepeatMs: 1718830 };
+  render(<QualityReport rows={[]} summary={{ ...summary, originals: 51, firstPass: 36, repairMs: metrics.repairMs, metrics }} />);
+  expect(screen.getByText('70.6%')).toBeTruthy();
+  expect(screen.getByText('36 / 51 without a linked repair')).toBeTruthy();
+  const repeat = within(screen.getByText('Repeat implementation').parentElement);
+  expect(repeat.getByText('63.2%')).toBeTruthy();
+  expect(repeat.getByText('28m 39s / 45m 19s')).toBeTruthy();
+  const repairs = within(screen.getByText('Repair share of Crew time').parentElement);
+  expect(repairs.getByText('25.8%')).toBeTruthy();
+  expect(repairs.getByText('2h 0m 38s / 7h 48m 5s')).toBeTruthy();
+  expect(screen.getByText(/earlier repairs.*preventable/i)).toBeTruthy();
+});
+
+it.each([null, 0])('distinguishes unavailable ratios from zero work for %s Crew time', crewMs => {
+  const metrics = { ...measured, crewMs, implementationMs: 0, repeatMs: 0, repairMs: 0, linkedRepeatMs: 0 };
+  render(<QualityReport rows={[]} summary={{ ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0, metrics }} />);
+  expect(within(screen.getByText('First-pass yield').parentElement).getByText('N/A')).toBeTruthy();
+  const repeat = within(screen.getByText('Repeat implementation').parentElement);
+  expect(repeat.getByText('N/A')).toBeTruthy();
+  const repairs = within(screen.getByText('Repair share of Crew time').parentElement);
+  expect(repairs.getByText('N/A')).toBeTruthy();
+  expect(repairs.getByText(crewMs === null ? '0 ms / Unavailable' : '0 ms / 0 ms')).toBeTruthy();
+});
+
+it.each([
+  ['crew', 'Crew', { workflowRunId }],
+  ['team', 'Executing team', { workflowId: workflowRunId, revision: 5, purpose: 'production' }],
+  ['agent', 'Workflow agent', { crewRunId }],
+  ['member', 'Crew member', { crewRunId }],
+  ['model', 'Model', { workflowRunId }],
+])('keeps %s breakdowns in scope and separates repairs performed from repairs linked to originals', async (source, label, scope) => {
+  const totals = { ...summary, metrics: measured };
+  const group = { id: source + ':1', label: 'North', source, createdAt: null, originals: 2, firstPass: 1,
+    metrics: { ...measured, linkedRepairMs: 45000, linkedRepeatMs: 15000 } };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: totals }))
+    .mockResolvedValueOnce(reply([group], { source, summary: totals }));
+  vi.stubGlobal('fetch', fetch);
+  render(<QualityDetails Results={Results} {...scope} />);
+  await table();
+  fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
+  const groups = within(await screen.findByRole('table', { name: 'Quality by ' + label }));
+  expect(fetch.mock.calls[1][0]).toBe(base + new URLSearchParams({ ...scope, source }));
+  expect(groups.getByRole('rowheader', { name: 'North' })).toBeTruthy();
+  expect(groups.getByText('1 / 2')).toBeTruthy();
+  expect(groups.getByText('30s / 1m 0s')).toBeTruthy();
+  expect(groups.getByText('34%')).toBeTruthy();
+  expect(groups.getByText('1m 42s / 5m 0s')).toBeTruthy();
+  expect(groups.getByText('45s linked')).toBeTruthy();
+  expect(groups.getByText('15s repeat')).toBeTruthy();
+});
+
+it('pages agent groups and avoids assigning a perfect yield to a repair-only agent', async () => {
+  const totals = { ...summary, metrics: measured };
+  const source = 'agent';
+  const metrics = { ...measured, linkedRepairMs: 0, linkedRepeatMs: 0 };
+  const groups = Array.from({ length: 11 }, (_, i) => ({
+    id: 'agent:' + i, label: 'Developer ' + i, source, createdAt: null, originals: 0, firstPass: 0, metrics,
+  }));
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: totals }))
+    .mockResolvedValueOnce(reply(groups.slice(0, 10), { source, summary: totals }, 0, 11))
+    .mockResolvedValueOnce(reply(groups.slice(10), { source, summary: totals }, 1, 11));
+  vi.stubGlobal('fetch', fetch);
+  render(<QualityDetails Results={Results} workflowRunId={workflowRunId} />);
+  await table();
+  fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
+  fireEvent.click(await screen.findByRole('button', { name: 'Next groups' }));
+  await screen.findByRole('rowheader', { name: 'Developer 10' });
+  expect(screen.getByText('N/A')).toBeTruthy();
+  expect(fetch.mock.calls[2][0]).toBe(base.replace('page=0', 'page=1') + 'workflowRunId=' + workflowRunId + '&source=agent');
 });

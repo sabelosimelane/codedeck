@@ -254,6 +254,8 @@ try {
       if (local) assert.equal(url.searchParams.get('crewRunId'), crewRunId);
       else assert.equal(url.searchParams.get('workflowRunId'), workflowRunId);
       const source = url.searchParams.get('source');
+      const metrics = { crewMs: 380000, repairMs: 114000, implementationMs: 30000, repeatMs: 0,
+        linkedRepairMs: 114000, linkedRepeatMs: 0 };
       const original = {
         crewRunId, memberId: 'm1', round: 1, pieceId: 'P2', stepIndex: 0, attempt: 1,
         agentId: pair.id, agentName: pair.name, agentRevision: 1,
@@ -272,14 +274,16 @@ try {
         summary: {
           accountability: { captured: 2, classified: 2, applicable: 2, linked: 2, assignments: 3, pinned: 3,
             confirmed: 1, inferred: 1, unresolved: 2, duplicateMs: 0, complete: false },
-          originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+          metrics, originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
           coverage: { complete: 1, partial: 1, unresolved: 0, inheritedOriginals: 0, findings: 3, linkedFindings: 2 },
           traceability: { failedChecks: 2, linkedChecks: 2, followUpPieces: 2, linkedPieces: 2, unmeasuredPieces: 0,
             implementationMs: 30000, supportingMs: 12000, unallocatedMs: 0 },
           unknownOrigins: 0, repairMs: 114000, measuredRepairs: 3, repairPieces: 3, verified: 0, runs: local ? 0 : 1,
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
-        data: source === 'work' ? work : [{
+        data: source === 'crew' ? [{
+          source, id: 'crew:' + crewRunId, label: 'Build a searchable catalog', createdAt: null, originals: 6, firstPass: 3, metrics,
+        }] : source === 'work' ? work : [{
           id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
           classification: 'integration', confidence: 'confirmed', needsReview: true, version: 0, reviewed: false,
           link: 'explicit', original, additionalOriginals: [{ ...original, pieceId: 'P4', memberId: 'm4' }],
@@ -517,10 +521,18 @@ try {
     await panel.getByText('Documentation · unassigned', { exact: true }).waitFor();
     assert.equal(await repairs.getByText('Pending review', { exact: true }).count(), 2);
     const metrics = panel.locator('dl.perf-metrics > div');
-    assert.equal(await metrics.count(), 6);
+    assert.equal(await metrics.count(), 8);
+    if (width === 1280) {
+      assert.deepEqual(await metrics.evaluateAll(tiles => Object.values(tiles.reduce((counts, el) => {
+        counts[el.offsetTop] = (counts[el.offsetTop] ?? 0) + 1;
+        return counts;
+      }, {}))), [4, 4], "Keep the eight quality measures in two balanced rows");
+    }
+    await metrics.getByText('30%', { exact: true }).waitFor();
+    await metrics.getByText('0 ms / 30s', { exact: true }).waitFor();
     assert.equal(await panel.getByRole('region', { name: 'Accountability' }).locator('dl > div').count(), 6);
     assert.equal(await metrics.evaluateAll(tiles => tiles[0].offsetTop === tiles[1].offsetTop), true,
-      'Keep the six measures compact at mobile width');
+      'Keep the measures compact at mobile width');
     assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), true);
     assert.equal(await panel.evaluate(el => el.clientWidth <= el.closest('.imp-table').clientWidth), true,
       'Run quality summary must fit the visible panel without scrolling the enclosing table');
@@ -530,6 +542,12 @@ try {
     }
   }
   const qualityPanel = page.getByRole('region', { name: 'First-pass quality' });
+  await qualityPanel.getByLabel('Show evidence').selectOption('crew');
+  const crewGroups = qualityPanel.getByRole('table', { name: 'Quality by Crew' });
+  await crewGroups.getByRole('rowheader', { name: 'Build a searchable catalog' }).waitFor();
+  await crewGroups.getByText('1m 54s / 6m 20s').waitFor();
+  await crewGroups.getByText('1m 54s linked').waitFor();
+  assert.equal(await qualityPanel.evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await qualityPanel.getByLabel('Show evidence').selectOption('pending');
   await repairs.getByRole('button', { name: 'Review AC-2' }).click();
   const form = qualityPanel.getByRole('form', { name: 'Review AC-2' });

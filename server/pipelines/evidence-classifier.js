@@ -1,4 +1,5 @@
 import { classifyEvidence as classifyProse } from '../../shared/workflow-improvements.mjs';
+import { traceProblem } from './review-scope.js';
 import { inspectTestProofs } from './test-proof.js';
 
 // Scope keyword heuristics to narrative text. TEST-PROOF metadata describes the
@@ -29,10 +30,16 @@ function withoutDeferred(text, proofs, deferrals) {
 }
 
 export function classifyEvidence(step, note, deferrals = []) {
-  if (!/test|verify|proof|acceptance/i.test(step) || !/^[ \t]*PROOF\b/m.test(note))
-    return classifyProse(step, note);
+  if (!/test|verify|proof|acceptance/i.test(step)) return classifyProse(step, note);
+  // A command path containing "evidence" and a control showing "pending"
+  // describe separate things. Keep genuine warnings within each field.
+  const text = narrative(note).replace(/^[ \t]*TRACE\b.*$/gm, (line) => {
+    if (line.split('|')[6]?.trim() !== 'EXECUTED' || traceProblem([line.trim()], [])) return line;
+    return line.replaceAll('|', '\n');
+  });
+  if (!/^[ \t]*PROOF\b/m.test(note)) return classifyProse(step, text);
   const { proofs, problems } = inspectTestProofs(note);
-  const flags = new Set(classifyProse(step, withoutDeferred(narrative(note), proofs, deferrals)));
+  const flags = new Set(classifyProse(step, withoutDeferred(text, proofs, deferrals)));
   if (
     problems.length ||
     proofs.some(

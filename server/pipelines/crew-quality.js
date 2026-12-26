@@ -1,7 +1,8 @@
 import { isVerifierStep } from './verification-requests.js';
 import { isDevelopmentStep } from '../../shared/pipeline-definitions.mjs';
 import { traceCounters, traceVerifier } from './verifier-trace.js';
-import { assessmentComplete } from '../../shared/crew-quality.mjs';
+import { qualityMetrics } from './quality-metrics.js';
+import { assessmentComplete, qualityDimensions } from '../../shared/crew-quality.mjs';
 import { isCrewLaunch } from '../crew-settings.js';
 import { verifierIssueId } from './verifier-issue-id.js';
 import * as preimage from './delivery-preimage.js';
@@ -698,8 +699,12 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
   ) {
     summary.costPerVerifiedUsd = summary.costUsd / summary.verified;
   }
+  const { metrics, groups } = qualityMetrics({
+    records, rows, work: work.values(), dimension: filter,
+    describeTiming: t => identity(contexts.get(t.workflowRunId), t, t),
+  });
   return {
-    rows:
+    rows: qualityDimensions.includes(filter) ? groups :
       filter === 'pending'
         ? rows.filter((row) => row.needsReview)
         : filter === 'work'
@@ -709,6 +714,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
             : rows,
     summary: {
       ...summary,
+      metrics,
       accountability: reconcileRepairs(rows, { ...summary, accountability }),
       repairPieces: repairs.size,
       firstPass: summary.originals - affected.size,

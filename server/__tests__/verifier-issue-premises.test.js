@@ -86,3 +86,25 @@ it.each([['candidateDigest','bogus'],['candidateDigest','a'.repeat(64)],['unknow
   db.prepare('UPDATE pipeline_verification_obligations SET obligations=?').run(JSON.stringify([row,{...alias,[key]:value}]));
   expect(()=>store.verificationObligations(id)).toThrow(key);
 });
+
+it('keeps old uncorroborated CASES prose separate in reports without weakening submission or alias checks', () => {
+  const { store } = setup();
+  const prose = link.replace('Keep order', 'Current input');
+  const content = [checks, rule, prose, 'CASES 1 C | Keep order | none: same rule as A'].join('\n');
+  store.add({ ...note, content });
+  let requests;
+  expect(() => { requests = verificationRequests(run, store); }).not.toThrow();
+  expect(requests).toMatchObject([
+    { checkId: 'A', checkIds: ['A', 'C'] }, { checkId: 'B' },
+  ]);
+  expect(() => repairRecords(content, 1)).toThrow(/same rule/);
+  for (const text of [
+    content + '\nREPAIR_ALIAS 1 B A',
+    content.replace('same rule as A', 'same rule as X'),
+    content.replace(rule, ''),
+  ]) {
+    const other = setup();
+    other.store.add({ ...note, content: text });
+    expect(() => verificationRequests(run, other.store)).toThrow(/Invalid verifier evidence/);
+  }
+});

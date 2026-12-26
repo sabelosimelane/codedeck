@@ -115,15 +115,20 @@ function causesFor(lines, findings, attempt) {
 
 // A CASES line naming a rule is not in itself a link. Only the exact saved
 // "same rule as" form, corroborated by the referenced CASES rule, is a link.
-function canonicalChecks(lines, findings, attempt, evidence) {
+function canonicalChecks(lines, findings, attempt, evidence, source) {
   const ids = new Set(findings.map(item=>item.split(' | ',1)[0]));
   const links = new Map();
   const rules = new Map();
   function link(id,target,historical) {
     if (!ids.has(id) || !ids.has(target) || id === target) throw new Error('REPAIR_ALIAS requires two different current REPAIR IDs');
     if (links.has(id) && links.get(id) !== target) throw new Error('Conflicting REPAIR_ALIAS targets');
-    if ((historical || (rules.has(id) && rules.has(target))) && rules.get(id) !== rules.get(target))
+    if ((historical || (rules.has(id) && rules.has(target))) && rules.get(id) !== rules.get(target)) {
+      // Before the obligation journal, CASES explanations could refer to a
+      // broader rule. Keep both checks independent unless the rules agree.
+      // Explicit aliases, missing rules and new submissions remain strict.
+      if (source === 'unpinned-note' && historical && rules.has(target)) return;
       throw new Error('REPAIR_ALIAS requires the same rule');
+    }
     links.set(id,target);
   }
   if (lines.some(line=>/^\s*REPAIR_ALIAS\b|\|\s*none:\s*same rule as \S+\s*$/.test(line))) {
@@ -157,17 +162,20 @@ function canonicalChecks(lines, findings, attempt, evidence) {
   return canonical;
 }
 
-export function repairRecords(content, attempt) {
+function parseRepairRecords(content, attempt, source) {
   const lines = records(content);
   const evidence = lines.map(line => line.trimStart()).join('\n');
   const findings = repairFindings(evidence, attempt);
   const origins = originsFor(lines, findings, attempt);
   const impacts = findings.length ? repairImpacts(evidence, attempt) : new Map();
-  return { findings, origins, impacts, causes: causesFor(lines, findings, attempt), canonical: canonicalChecks(lines,findings,attempt,evidence) };
+  return { findings, origins, impacts, causes: causesFor(lines, findings, attempt), canonical: canonicalChecks(lines,findings,attempt,evidence,source) };
 }
 
-function proofChecks(content,attempt) {
-  const {findings,origins,impacts,causes,canonical} = repairRecords(content,attempt);
+export function repairRecords(content, attempt) {
+  return parseRepairRecords(content, attempt, 'submission');
+}
+
+function proofChecks({findings,origins,impacts,causes,canonical}) {
   const grouped = new Map();
   for (const finding of findings) {
     const id = finding.split(' | ',1)[0];
@@ -203,7 +211,7 @@ function validateOrigins(checks,deliveries) {
 }
 
 export function repairObligations(content,step,deliveries = null) {
-  const checks = proofChecks(content,step.attempt);
+  const checks = proofChecks(repairRecords(content,step.attempt));
   if (deliveries !== null) validateOrigins(checks,deliveries);
   return checks.map(({attribution,...check})=>({
     ...step,...check,classification:attribution?.classification ?? 'unresolved',
@@ -281,7 +289,7 @@ export function verifierRepairs(run, noteStore) {
       if (note.status !== 'written' || !verifiers[stepIndex]) continue;
       if (pinned.has(stepIndex+':'+attempt)) continue;
       try {
-        for (const {checkId,canonicalCheckId,location,line,attribution,impact,originals} of proofChecks(content,attempt)) {
+        for (const {checkId,canonicalCheckId,location,line,attribution,impact,originals} of proofChecks(parseRepairRecords(content, attempt, 'unpinned-note'))) {
           const key = JSON.stringify([stepIndex, attempt, checkId]);
           const previous = requests.get(key);
           const sameFile = location && (!previous || previous.location === location);
