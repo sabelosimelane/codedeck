@@ -175,3 +175,92 @@ it('keeps changes of attempt and configuration visible even for the same member 
   for (const text of ['codex · example · effort unreported', 'Agent 33333333 · r5', 'Team 44444444 · r2',
     'Step 1 · attempt 3']) expect(table.getByText(text)).toBeTruthy();
 });
+
+const original = {
+  crewRunId: run.id, round: 1, pieceId: 'P1', memberId: 'm1', provider: 'codex', model: 'example',
+  stepIndex: 0, attempt: 1, agentId: member.agentId, agentName: 'Builder', agentRevision: 5,
+  teamId: member.teamId, teamRevision: 2, teamName: 'North',
+};
+const fix = { ...original, pieceId: 'P4', memberId: 'm3', teamName: 'Central', teamId: member.originTeamId,
+  teamRevision: 3, agentName: 'Fixer', agentId: member.workflowRunId, agentRevision: 1, attempt: 2 };
+const trace = {
+  id: 'internal-1', source: 'internal', workflowRunId: member.workflowRunId, createdAt: asOf,
+  checkId: null, impact: null, link: 'explicit', original, additionalOriginals: [], repair: fix,
+  requestedBy: null, effortMs: 72000,
+};
+const summary = {
+  originals: 4, firstPass: 3, internalAffected: 1, escaped: 0, internalRepairs: 1, verifierRequests: 0,
+  unknownOrigins: 0, repairMs: 72000, measuredRepairs: 1, repairPieces: 1, verified: 0, runs: 0,
+  costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
+};
+it('shows the original assignment separately from the repairer and scopes local quality to internal repairs', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
+    .mockResolvedValueOnce(reply({ ...page([trace]), summary }));
+  await open(fetch);
+  const toggle = await screen.findByRole('button', { name: 'First-pass quality' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  fireEvent.click(toggle);
+  const table = await screen.findByRole('table', { name: 'Repair attribution' });
+  expect(fetch.mock.calls[1][0]).toBe('/api/crew-performance/quality?page=0&size=10&sort=createdAt%2Cdesc&crewRunId=' + run.id);
+  const cells = within(table).getAllByRole('cell');
+  for (const label of ['P1', 'm1', 'codex', 'Agent Builder · r5', 'Team North · r2']) expect(cells[0].textContent).toContain(label);
+  for (const label of ['P4', 'm3', 'Agent Fixer · r1', 'Team Central · r3']) expect(cells[1].textContent).toContain(label);
+  expect(cells[0].textContent).not.toMatch(/Central|Fixer/);
+  for (const label of ['75%', '25%', '1m 12s', 'Internal repairs only', '3 / 4 without a linked repair'])
+    expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  expect(screen.queryByText('Escaped defect rate')).toBeNull();
+  expect(screen.queryByText('Cost per verified outcome')).toBeNull();
+  fireEvent.click(toggle);
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('shows both original contributors on one repair row and counts the effort once', async () => {
+  const second = { ...original, pieceId: 'P2', memberId: 'm2', agentId: run.id, agentName: 'Designer',
+    teamId: member.workflowRunId, teamName: 'South' };
+  const row = { ...trace, additionalOriginals: [second] };
+  const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
+    .mockResolvedValueOnce(reply({ ...page([row]), summary: { ...summary, firstPass: 2, internalAffected: 2 } }));
+  await open(fetch);
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
+  const table = within(await screen.findByRole('table', { name: 'Repair attribution' }));
+  expect(table.getAllByRole('row')).toHaveLength(2);
+  const [originals, repairer, , effort] = table.getAllByRole('cell');
+  expect(originals.textContent).toMatch(/P1.*Agent Builder · r5.*Team North · r2.*P2.*m2.*Agent Designer · r5.*Team South · r2/);
+  expect(repairer.textContent).toContain('Agent Fixer · r1');
+  expect(effort.textContent).toBe('1m 12s');
+  expect(screen.getByText('1 internal repair')).toBeTruthy();
+  expect(screen.getByText('1 / 1 linked to an original')).toBeTruthy();
+  expect(screen.getByText('1 / 1 repair pieces timed')).toBeTruthy();
+});
+
+it('pages repair attribution without recalculating rates from the visible page', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({ ...trace, id: 'repair-' + i }));
+  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000 };
+  const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
+    .mockResolvedValueOnce(reply({ ...page(rows, 0, 11), summary: totals }))
+    .mockResolvedValueOnce(reply({ ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null }], 1, 11),
+      summary: totals }));
+  await open(fetch);
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Next repairs' }));
+  expect(await screen.findByText('Multiple possible originals')).toBeTruthy();
+  expect(fetch.mock.calls[2][0]).toContain('page=1&size=10');
+  expect(screen.getByText('75%')).toBeTruthy();
+  const coverage = screen.getByText('Repair attribution').parentElement;
+  expect(within(coverage).getByText('90.9%')).toBeTruthy();
+  expect(within(coverage).getByText('10 / 11 linked to an original')).toBeTruthy();
+  expect(within(coverage).getByText('Includes inferred matches')).toBeTruthy();
+  expect(screen.getByText('10 / 11 repair pieces timed')).toBeTruthy();
+  expect(screen.getByText(/1 repair without a clear origin/)).toBeTruthy();
+});
+
+it('isolates a repair response for a different board', async () => {
+  const other = { ...trace, repair: { ...fix, crewRunId: member.workflowRunId } };
+  const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
+    .mockResolvedValueOnce(reply({ ...page([other]), summary }));
+  await open(fetch);
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
+  expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
+  expect(screen.queryByRole('table')).toBeNull();
+});

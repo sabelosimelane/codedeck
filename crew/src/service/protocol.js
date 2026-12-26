@@ -93,7 +93,7 @@ const COMMANDS = {
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
-  'piece.add': { run: 'pieceAdd', fields: pieceFields(pieceId) },
+  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
   'piece.list': { run: 'pieceList', fields: paging },

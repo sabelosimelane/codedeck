@@ -201,3 +201,47 @@
   min-width: 100%;
   white-space: normal;
 }
+
+.perf-runs {
+  container-type: inline-size;
+}
+.perf-run-effort .perf-quality {
+  /* The run table can scroll horizontally. Keep its summary in view within the cell padding. */
+  max-width: calc(100cqi - 16px);
+}
+.perf-quality {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  text-align: left;
+  white-space: normal;
+}
+.perf-quality h4 {
+  margin: 0;
+}
+.perf-quality .perf-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
+}
+.perf-quality .perf-issue {
+  max-width: none;
+}
+.perf-quality small {
+  display: block;
+  color: var(--text-secondary);
+}
+.perf-repairs :is(th, td) {
+  vertical-align: top;
+  text-align: left;
+  min-width: 120px;
+  max-width: 230px;
+  white-space: normal;
+}
+.perf-repairs :is(th, td) > span,
+.perf-repairs strong {
+  display: block;
+}
+.perf-repairs td strong:not(:first-child) {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}

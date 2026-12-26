@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { absolute, demand, isObject, text } from '../guard.js';
 import { Refused } from './errors.js';
-import { overlap, touches } from './paths.js';
+import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, readRows, update } from './rows.js';
 import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
@@ -468,9 +468,18 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
       const added = newPiece(run, member, id, given);
+      if (Object.hasOwn(given, 'repairs')) {
+        if (member.id !== REPORTER) throw new Refused('Only the reporter can add repair links.');
+        const ids = given.repairs;
+        if (!Array.isArray(ids) || !ids.length || ids.length > MOST_PIECES || new Set(ids).size !== ids.length
+          || !ids.every(ref => pieces.some(p => p.id === ref && p.status === 'merged' && p.kind !== 'split'))) {
+          throw new Refused('repairs must name distinct, already merged pieces in this round.');
+        }
+      }
       demandSound(run, [...pieces, added]);
       insert(db, 'pieces', added);
       event(run.id, member.id, 'piece_add', id);
+      for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
       return pieceNow(run, id);
     });
   }
@@ -616,7 +625,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
    * transaction, so that a killed crew never holds only some of them.
    */
   function merged(runId, { piece: id, changedFiles, commit, summary: told, done = [] }) {
-    demand(Array.isArray(changedFiles) && changedFiles.every(file => typeof file === 'string' && file !== ''), 'merged: changedFiles must be a list of files');
+    demand(Array.isArray(changedFiles) && changedFiles.every(changedFile) && new Set(changedFiles).size === changedFiles.length,
+      'merged: changedFiles must be a list of distinct repository files');
     text(commit, 'merged: commit');
     text(told, 'merged: summary');
     return transaction(() => {
@@ -630,6 +640,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       for (const unit of done) update(db, 'units', { run_id: runId, round: run.round, id: unit }, { done: 1 });
       const marked = notesOf(runId).filter(note => note.paths.some(entry => changedFiles.some(file => touches(entry, file))));
       for (const note of marked) update(db, 'notes', { run_id: runId, id: note.id }, { possibly_outdated_by: id });
+      // Persist attribution before the transaction makes the cleared claim visible.
+      event(runId, piece.claimed_by, 'merged_by', id, String(changedFiles.length));
+      for (const file of changedFiles) event(runId, piece.claimed_by, 'merged_path', id, file);
       event(runId, 'service', 'merged', id);
       return marked.map(note => shown({ ...note, possibly_outdated_by: id }));
     });

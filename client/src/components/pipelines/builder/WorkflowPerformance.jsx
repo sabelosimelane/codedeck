@@ -4,7 +4,7 @@ import { performanceCards, performanceRuns } from '../../../utils/performanceApi
 import { failureMessage } from '../definitionForm';
 import { categoryLabel, performanceLevels as levels } from '../performanceLevels';
 import { duration } from './ImprovementProposal';
-import CrewPerformance, { CrewEffortDetails } from './CrewPerformance';
+import CrewPerformance, { CrewEffortDetails, QualityButton, QualityDetails } from './CrewPerformance';
 import ComponentPerformance from './ComponentPerformance';
 import './improvements.css';
 import './workflow-performance.css';
@@ -22,7 +22,7 @@ const nothingFound = {
 
 // Each expanded table owns its page. Poll after the last read settles so a slow
 // response can neither overlap the next poll nor overwrite a different page.
-export function Results({ load, label, children }) {
+export function Results({ load, label, children, includeEmpty = false }) {
   const [page, setPage] = useState(0);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState(null);
@@ -85,8 +85,8 @@ export function Results({ load, label, children }) {
               </nav>
             )}
           </div>
-          {result.data.length ? (
-            children(result.data)
+          {result.data.length || includeEmpty ? (
+            children(result.data, result.summary)
           ) : (
             <p>{nothingFound[label]}</p>
           )}
@@ -98,8 +98,9 @@ export function Results({ load, label, children }) {
 
 export function RunTable({ runs }) {
   const [selected, setSelected] = useState(null);
+  const [quality, setQuality] = useState(null);
   return (
-    <div className="imp-table">
+    <div className="imp-table perf-runs">
       <table aria-label="Run evidence">
         <thead>
           <tr>
@@ -130,6 +131,10 @@ export function RunTable({ runs }) {
                     onClick={() => setSelected(selected === run.id ? null : run.id)}>
                     {selected === run.id ? 'Hide Crew effort' : 'Crew effort'}
                   </button>
+                  <div>
+                    <QualityButton open={quality === run.id} runId={run.id}
+                      onToggle={() => setQuality(quality === run.id ? null : run.id)} />
+                  </div>
                   {run.issue && <span className="perf-issue">{run.issue}</span>}
                 </td>
                 <td>{run.window}</td>
@@ -156,6 +161,15 @@ export function RunTable({ runs }) {
                 <td>{duration(run.waitMs)}</td>
                 <td>{run.loops}</td>
               </tr>
+              {quality === run.id && (
+                <tr>
+                  <td colSpan={8}>
+                    <div className="perf-run-effort">
+                      <QualityDetails Results={Results} workflowRunId={run.id} />
+                    </div>
+                  </td>
+                </tr>
+              )}
               {selected === run.id && (
                 <tr>
                   <td colSpan={8}>
@@ -176,6 +190,7 @@ export function RunTable({ runs }) {
 function Card({ card }) {
   const [open, setOpen] = useState(false);
   const [compare, setCompare] = useState(false);
+  const [quality, setQuality] = useState(false);
   const heading = useId();
   const { workflowId, revision, purpose } = card;
   const load = useCallback(
@@ -269,6 +284,7 @@ function Card({ card }) {
           · {card.userStops} user stops
         </p>
         <div className="imp-actions">
+          <QualityButton open={quality} onToggle={() => setQuality(!quality)} />
           <button className="perf-compare" aria-expanded={compare} onClick={() => setCompare(!compare)}>
             Compare components
             {compare ? <ChevronUp aria-hidden="true" size={15} /> : <ChevronDown aria-hidden="true" size={15} />}
@@ -278,6 +294,9 @@ function Card({ card }) {
           </button>
         </div>
       </div>
+      {quality && (
+        <QualityDetails Results={Results} workflowId={workflowId} revision={revision} purpose={purpose} />
+      )}
       {compare && <ComponentPerformance card={card} Results={Results} />}
       {open && (
         <Results load={load} label="runs">

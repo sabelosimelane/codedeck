@@ -1,5 +1,6 @@
 /** What a member is told: at its first turn, and between turns (Spec §9.5). */
-import { demand } from './guard.js';
+import { demand, integer } from './guard.js';
+import { PATTERNS } from './board/rows.js';
 
 const list = lines => lines.map(line => `- ${line}`).join('\n');
 
@@ -11,7 +12,15 @@ const focusedTests = 'Run only targeted tests for your piece. Write a failing te
 
 const focusedFinish = 'Once dependencies have merged and the targeted tests pass, commit your work and run `crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"`. Report your actual command without sensitive values and use "passed" or a positive count followed by "passed", e.g. `--tested "npx vitest run --maxWorkers=1 login.test.js | 4 passed"`. If a merge conflict changes your work, resolve it, rerun the targeted tests, commit and finish again.';
 
-const workflowReport = 'Include each piece’s exact targeted test command and result in the handoff as developer-reported evidence. Leave comprehensive verification to the workflow verifier. Do not run broad checks or claim they passed.';
+const repairLinks = 'When adding a repair, include `--repairs P1,P2` on `crew piece add`, replacing the example with the IDs of the merged pieces in this round that introduced the defect. Omit the flag if the source is unknown or the work was missing.';
+
+function workflowReport(runId, internalRepairs) {
+  demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'reporter runId must be a Crew UUID');
+  integer(internalRepairs, 'reporter internalRepairs', 0, Number.MAX_SAFE_INTEGER);
+  return `${repairLinks}
+In the handoff, list Crew ${runId} and the corresponding piece ID next to each changed path. Count ${internalRepairs} internal repairs separately from repairs requested by Verify.
+Include each piece’s exact targeted test command and result in the handoff as developer-reported evidence. Leave comprehensive verification to the workflow verifier. Do not run broad checks or claim they passed.`;
+}
 
 const pairedSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"api","title":"Build endpoint","goal":"Implement service","covers":["T1"],"paths":["src/api.js","test/api.test.js"],"depends_on":[]},{"key":"ui","title":"Build form","goal":"Implement client","covers":["T1"],"paths":["src/form.js","test/form.test.js"],"depends_on":[]},{"key":"browser","title":"Test the form","goal":"Write a failing browser test first","covers":["T1"],"paths":["test/form.browser.test.js"],"depends_on":[],"merge_after":["api","ui"]}]}
 - Plan 2 to 30 coding assignments covering every unit. Start with at least two independent development pieces with no development dependencies and disjoint paths. Split even a single unit across developers, e.g. API and client or two modules. Include focused unit tests with implementation. Assign independent browser, integration and acceptance tests to separate developers. Use specific files, not broad shared folders.
@@ -121,7 +130,7 @@ export function nextPrompt({ pending = [], workflow = false, held, claimable, me
 const asked = messages => (messages.length > 0 ? `\nMessages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : '');
 
 /** The reporter's first prompt (Spec §12). */
-export function reporterPrompt({ workflow = false, brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
+export function reporterPrompt({ workflow = false, runId, internalRepairs, brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
   checkWorkflow(workflow);
   return `You are the reporter of a crew of coding agents. The members have built and merged the work; it is in ${runWorktree}, uncommitted.
 Check that nothing the brief asks for is missing, and write the note the brief describes. You do not build.
@@ -144,7 +153,7 @@ Read the brief yourself: if that scope does not fit the brief, add a piece for w
 ## What was merged
 ${summaries.length > 0 ? list(summaries.map(piece => `${piece.id} ${piece.title}: ${piece.summary}`)) : 'Nothing in this round.'}
 
-${workflow ? workflowReport : '## Checks that ran\n' + list(checks)}
+${workflow ? workflowReport(runId, internalRepairs) : repairLinks + '\n\n## Checks that ran\n' + list(checks)}
 
 ## Notes of the members
 ${notes.length > 0 ? list(notes.map(note => `${note.id} (${note.kind}, ${note.author}): ${note.body}`)) : 'None.'}
@@ -154,10 +163,10 @@ ${brief}`;
 }
 
 /** A later turn of the same reporter session: a correction, an answer, or a turn that gave no report. */
-export function reporterAgainPrompt({ workflow = false, messages, missing }) {
+export function reporterAgainPrompt({ workflow = false, runId, internalRepairs, messages, missing }) {
   checkWorkflow(workflow);
   const parts = [];
-  if (workflow) parts.push(workflowReport);
+  parts.push(workflow ? workflowReport(runId, internalRepairs) : repairLinks);
   if (missing) parts.push('Your turn ended without a report. Finish what is left, then run `crew report`.');
   if (messages.length > 0) parts.push(`Messages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}`);
   parts.push('Report again with `crew report --status ... --summary "..."`, and write no signal yourself.');

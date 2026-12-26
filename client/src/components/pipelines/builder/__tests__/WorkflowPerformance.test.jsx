@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { performanceCards, performanceRuns } from '../../../../utils/performanceApi';
 import WorkflowsScreen from '../WorkflowsScreen';
+import WorkflowPerformance from '../WorkflowPerformance';
 
 vi.mock('../../../../utils/performanceApi', async (original) => ({
   ...(await original()),
@@ -92,6 +93,7 @@ function open() {
   fireEvent.click(screen.getByRole('button', { name: 'Performance' }));
 }
 afterEach(() => {
+  vi.unstubAllGlobals();
   cleanup();
   vi.resetAllMocks();
   vi.useRealTimers();
@@ -321,4 +323,74 @@ it('tracks exception status and kind on the supporting run', async () => {
   fireEvent.click(screen.getByRole('button', { name: /Show runs/ }));
   expect(await screen.findByText('Open · Owner · Live test')).toBeTruthy();
   expect(screen.getByText('Resolved · Baseline · Manifest check')).toBeTruthy();
+});
+
+const summary = {
+  originals: 4, firstPass: 3, internalAffected: 0, escaped: 1, internalRepairs: 0, verifierRequests: 1,
+  unknownOrigins: 0, repairMs: 0, measuredRepairs: 0, repairPieces: 0, verified: 2, runs: 4,
+  costUsd: 7, costTurns: 10, closed: 10, unresolved: 0, costPerVerifiedUsd: 3.5,
+};
+const original = {
+  crewRunId: '44444444-4444-4444-8444-444444444444', round: 1, pieceId: 'P1', memberId: 'm1',
+  provider: 'codex', model: 'example', stepIndex: 0, attempt: 1, agentId: run.id, agentRevision: 1,
+  agentName: null, teamId: null, teamName: null, teamRevision: null,
+};
+const request = {
+  id: 'verifier-1', source: 'verifier', workflowRunId: run.id, createdAt: asOf,
+  checkId: 'AC-1', impact: 'product', link: 'path', original, additionalOriginals: [], repair: null,
+  requestedBy: { ...original, crewRunId: null, round: null, pieceId: null, memberId: null, provider: null,
+    model: null, agentId: card.workflowId, agentName: 'Reviewer', stepIndex: 1, attempt: 3 },
+  effortMs: null,
+};
+it('distinguishes verifier requests from confirmed attribution and reports cost per verified outcome by revision', async () => {
+  performanceCards.mockResolvedValue(response([card]));
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...response([request]), summary })));
+  vi.stubGlobal('fetch', fetch);
+  render(<WorkflowPerformance workflows={[]} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
+  await screen.findByRole('table', { name: 'Repair attribution' });
+  const url = new URL(fetch.mock.calls[0][0], 'https://example.test');
+  expect(Object.fromEntries(url.searchParams)).toEqual({ workflowId: card.workflowId, revision: '3',
+    purpose: 'work', page: '0', size: '10', sort: 'createdAt,desc' });
+  for (const text of ['First-pass yield', 'Internal repair rate', 'Escaped defect rate', 'Rework effort',
+    'Cost per verified outcome', '$3.50', '2 / 4 verified', '25%', '1 verifier request',
+    'Repair attribution', '100%', '1 / 1 linked to an original', 'Includes inferred matches',
+    'Agent 22222222 · r1', 'No team recorded', 'Reviewer · r1', 'Step 2 · attempt 3', 'Inferred from path', 'AC-1'])
+    expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+});
+
+it('preserves coverage and unavailable rates for one live run with no repair rows', async () => {
+  performanceCards.mockResolvedValue(response([card]));
+  performanceRuns.mockResolvedValue(response([run]));
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...response([]),
+    summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0,
+      runs: 1, verified: 0, costTurns: 2, unresolved: 3, costPerVerifiedUsd: null } })));
+  vi.stubGlobal('fetch', fetch);
+  render(<WorkflowPerformance workflows={[]} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Show runs' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality for ' + run.id }));
+  expect(await screen.findByText('No recorded repairs.')).toBeTruthy();
+  expect(fetch.mock.calls[0][0]).toContain('workflowRunId=' + run.id);
+  expect(screen.getByText('No original pieces measured.')).toBeTruthy();
+  expect(screen.getByText('2 / 10 turns priced · 3 unresolved')).toBeTruthy();
+  expect(screen.getByText('Repair attribution').parentElement.querySelector('dd').textContent).toBe('Unavailable');
+  expect(screen.queryByText('0%')).toBeNull();
+  expect(screen.queryByText('$0.00')).toBeNull();
+});
+
+it('identifies inferred step attribution without treating it as a piece match', async () => {
+  performanceCards.mockResolvedValue(response([card]));
+  const step = { ...request.requestedBy, stepIndex: 0, attempt: null, agentId: run.id, agentName: 'Builder',
+    teamId: card.workflowId, teamName: 'Delivery team', teamRevision: 2 };
+  const body = { ...response([{ ...request, original: step, link: 'step' }]),
+    summary: { ...summary, originals: 0, firstPass: 0, escaped: 0 } };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))));
+  render(<WorkflowPerformance workflows={[]} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
+  expect(await screen.findByText('Inferred from step')).toBeTruthy();
+  expect(screen.getByText('Builder · r1')).toBeTruthy();
+  expect(screen.getByText('Step 1 · multiple attempts')).toBeTruthy();
+  expect(screen.getByText('Delivery team · r2')).toBeTruthy();
+  expect(screen.getByText(/Step matches are excluded from piece rates/)).toBeTruthy();
+  expect(screen.getByText('No original pieces measured.')).toBeTruthy();
 });

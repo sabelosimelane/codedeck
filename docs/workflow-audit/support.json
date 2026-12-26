@@ -245,5 +245,42 @@
     "proof": [
       ["server/__tests__/team-scoring-engine.test.js", "retains workflow v1 null timing, workload, safeguard and median rules"]
     ]
+  },
+  {
+    "id": "repair-origin",
+    "owner": "Crew and workflow verification",
+    "rule": "Reporter additions and service repairs remain distinct from verification requests. Trace each to its original assignment independently of the fixer and leave conflicting origins unresolved.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/quality.js",
+      "crew/src/board/rows.js",
+      "crew/src/board/paths.js",
+      "crew/src/merge.js",
+      "crew/src/crew.js",
+      "crew/src/prompts.js",
+      "crew/src/service/protocol.js",
+      "crew/src/effort.js",
+      "crew/src/performance.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/verification-requests.js",
+      "server/pipelines/crew-quality.js",
+      "server/crew-settings.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      ["crew/__tests__/quality.test.js", "counts internal additions separately from ordinary work"],
+      ["crew/__tests__/quality.test.js", "accepts the optional reference only for a reporter"],
+      ["crew/__tests__/quality.test.js", "records multiple distinct earlier pieces"],
+      ["crew/__tests__/quality.test.js", "uses an exact legacy reporter reference"],
+      ["crew/__tests__/quality.test.js", "does not double charge shared turns"],
+      ["server/__tests__/verification-requests.test.js", "keeps first request time, each distinct path"],
+      ["server/__tests__/crew-quality.test.js", "keeps original agent and team revisions after reassignment"],
+      ["server/__tests__/crew-quality.test.js", "counts historical reporter rework by path"],
+      ["server/__tests__/crew-quality.test.js", "counts each repair once even with several explicit originals"],
+      ["server/__tests__/verification-requests.test.js", "retains each original once per check"],
+      ["server/__tests__/crew-quality.test.js", "sums costs over the settled cohort"]
+    ]
   }
 ]

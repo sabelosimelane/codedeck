@@ -1,6 +1,8 @@
 import React, { useCallback, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { validateCrewEffortPage, validateCrewPerformancePage } from '../../../../../shared/crew-performance.mjs';
+import { validateQualityPage } from '../../../../../shared/crew-quality.mjs';
+import { Assignment, cost, QualityReport } from './CrewQuality';
 import { duration } from './ImprovementProposal';
 
 async function request(path, params, signal) {
@@ -20,7 +22,6 @@ async function loadRuns({ page, size, signal }) {
 }
 
 const count = (n, noun) => n + ' ' + noun + (n === 1 ? '' : 's');
-const cost = (usd) => usd > 0 && usd < 0.01 ? '<$0.01' : '$' + usd.toFixed(2);
 const share = (part, total) => {
   if (total === 0) return 'No measured effort';
   const value = (100 * part) / total;
@@ -36,11 +37,6 @@ function Usage({ run }) {
         : cost(run.costUsd) + ' · ' + run.costTurns + '/' + run.closed + ' turns'}</span>
     </>
   );
-}
-
-function Assignment({ type, id, name, revision }) {
-  if (id === null) return <span>{type === 'Agent' ? 'Agent unknown' : 'No ' + type.toLowerCase() + ' recorded'}</span>;
-  return <span title={id}>{name ?? type + ' ' + id.slice(0, 8)} · r{revision}</span>;
 }
 
 function MemberRow({ row }) {
@@ -138,7 +134,40 @@ export function CrewEffortDetails({ Results, scope, runId }) {
   );
 }
 
+export function QualityButton({ open, onToggle, runId }) {
+  const Chevron = open ? ChevronUp : ChevronDown;
+  return (
+    <button aria-label={runId ? 'First-pass quality for ' + runId : undefined}
+      aria-expanded={open} onClick={onToggle}>
+      First-pass quality <Chevron aria-hidden="true" size={15} />
+    </button>
+  );
+}
+
+export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, revision, purpose }) {
+  const load = useCallback(async ({ page, size, signal }) => {
+    const scope = crewRunId ? { crewRunId } : workflowRunId ? { workflowRunId } : { workflowId, revision, purpose };
+    const params = { page, size, sort: 'createdAt,desc', ...scope };
+    const result = validateQualityPage(await request('/quality', params, signal));
+    if (result.data.some(row => (workflowRunId && row.workflowRunId !== workflowRunId)
+      || (crewRunId && (row.source !== 'internal' || row.repair?.crewRunId !== crewRunId)))) {
+      throw new Error('Repair evidence belongs to a different run');
+    }
+    return result;
+  }, [crewRunId, workflowRunId, workflowId, revision, purpose]);
+  return (
+    <section className="perf-quality" aria-label="First-pass quality">
+      <Results label="repairs" load={load} includeEmpty>
+        {(rows, summary) => (
+          <QualityReport rows={rows} summary={summary} local={!!crewRunId} revision={!!workflowId} />
+        )}
+      </Results>
+    </section>
+  );
+}
+
 function Run({ run, Results }) {
+  const [quality, setQuality] = useState(false);
   const phase = run.phase ?? 'Run ' + run.id.slice(0, 8);
   return (
     <section className="perf-card" aria-label={phase}>
@@ -198,6 +227,10 @@ function Run({ run, Results }) {
           <Usage run={run} />
         </dd>
       </dl>
+      <div className="imp-heading">
+        <QualityButton open={quality} onToggle={() => setQuality(!quality)} />
+      </div>
+      {quality && <QualityDetails Results={Results} crewRunId={run.id} />}
       <CrewEffort Results={Results} scope="crewRunId" runId={run.id} />
     </section>
   );

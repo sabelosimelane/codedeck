@@ -20,7 +20,7 @@ const COMMANDS = {
   status: {},
   brief: {},
   'plan add': { file: true },
-  'piece add': { flags: pieceFlags },
+  'piece add': { flags: { ...pieceFlags, '--repairs': ['repairs', list] } },
   'piece amend': { values: ['id'], flags: pieceFlags },
   'piece drop': { values: ['id'] },
   'piece list': { flags: paging },

@@ -1,0 +1,246 @@
+import { isUuid } from './pipeline-definitions.mjs';
+import { checkedPage, isCrewRunId } from './crew-performance.mjs';
+
+function requireField(ok, field) {
+  if (!ok) throw new TypeError('Invalid quality ' + field);
+}
+const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+const positive = (v) => count(v) && v > 0;
+const money = (v) => Number.isFinite(v) && v >= 0;
+const iso = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
+const pieceId = (v) => typeof v === 'string' && /^P(0|[1-9]\d*)$/.test(v);
+const memberId = (v) => typeof v === 'string' && /^(m[1-9]\d*|reporter)$/.test(v);
+const text = (v, max) => typeof v === 'string' && v.trim() && v.length <= max && !/[\x00-\x1f\x7f]/.test(v);
+const path = (v) =>
+  text(v, 512) &&
+  (v === './' ||
+    (!/[*?\\]/.test(v) &&
+      v
+        .replace(/\/$/, '')
+        .split('/')
+        .every((part) => part && part !== '.' && part !== '..')));
+
+function usage(row) {
+  const { closed, unresolved, costTurns, costUsd } = row;
+  requireField(count(closed), 'closed');
+  requireField(count(unresolved), 'unresolved');
+  requireField(count(costTurns) && costTurns <= closed, 'costTurns');
+  requireField(costTurns ? money(costUsd) : costUsd === null, 'costUsd');
+  return { closed, unresolved, costTurns, costUsd };
+}
+
+function worker(row, check, isPiece, acrossAttempts = false) {
+  const { memberId: id, stepIndex, attempt, provider, model } = row;
+  check(memberId(id) || (!isPiece && id === null), 'memberId');
+  check(stepIndex === null || (count(stepIndex) && stepIndex <= 32), 'stepIndex');
+  check(
+    stepIndex === null ? attempt === null : positive(attempt) || (acrossAttempts && attempt === null),
+    'attempt',
+  );
+  check(provider === null || ['claude', 'codex', 'opencode'].includes(provider), 'provider');
+  check(
+    provider === null
+      ? model === null
+      : typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model),
+    'model',
+  );
+  return { memberId: id, stepIndex, attempt, provider, model };
+}
+
+// Private CLI evidence. Never include repository paths or task descriptions in the HTTP projection.
+export function validateQualitySource(value, selection) {
+  requireField(object(value) && Array.isArray(value.pieces), 'pieces');
+  const seen = new Set();
+  const pieces = Array.from(value.pieces, (row, i) => {
+    const check = (ok, field) => requireField(ok, 'pieces[' + i + '].' + field);
+    check(object(row), 'piece');
+    const {
+      crewRunId,
+      workflowRunId,
+      round,
+      pieceId: id,
+      paths,
+      createdAt,
+      mergedAt,
+      effortMs,
+      internal,
+      followUp,
+      originalIds,
+    } = row;
+    check(
+      isCrewRunId(crewRunId) && (selection.crewRunId === null || selection.crewRunId === crewRunId),
+      'crewRunId',
+    );
+    check(
+      (workflowRunId === null || isUuid(workflowRunId)) &&
+        (selection.workflowRunId === null || selection.workflowRunId === workflowRunId),
+      'workflowRunId',
+    );
+    check(positive(round), 'round');
+    const key = crewRunId + '/' + id;
+    check(pieceId(id) && !seen.has(key), 'pieceId');
+    seen.add(key);
+    check(
+      Array.isArray(paths) &&
+        ((paths.length > 0 && paths.length <= 40 && Array.from(paths).every(path)) ||
+          (mergedAt !== null &&
+            Array.from(paths).every(
+              (file) => text(file, 2000) && file.split('/').every((part) => part && part !== '.' && part !== '..'),
+            ))),
+      'paths',
+    );
+    check(createdAt === null || iso(createdAt), 'createdAt');
+    check(mergedAt === null || (iso(mergedAt) && (createdAt === null || createdAt <= mergedAt)), 'mergedAt');
+    check(typeof internal === 'boolean', 'internal');
+    check(typeof followUp === 'boolean', 'followUp');
+    check(
+      Array.isArray(originalIds) &&
+        (!originalIds.length || internal) &&
+        new Set(originalIds).size === originalIds.length &&
+        Array.from(originalIds).every((ref) => pieceId(ref) && ref !== id),
+      'originalIds',
+    );
+    check(effortMs === null || count(effortMs), 'effortMs');
+    check(row.owner === null || object(row.owner), 'owner');
+    const owner = row.owner === null ? null : worker(row.owner, check, true);
+    if (owner) check((workflowRunId === null) === (owner.stepIndex === null), 'owner.stepIndex');
+    check(
+      row.requester === null || (internal && object(row.requester) && row.requester.memberId === 'reporter'),
+      'requester',
+    );
+    const requester =
+      row.requester === null ? null : worker(row.requester, (ok, key) => check(ok, 'requester.' + key), true);
+    if (requester && workflowRunId === null) check(requester.stepIndex === null, 'requester.stepIndex');
+    return {
+      crewRunId,
+      workflowRunId,
+      round,
+      pieceId: id,
+      paths,
+      createdAt,
+      mergedAt,
+      effortMs,
+      internal,
+      followUp,
+      originalIds,
+      owner,
+      requester,
+    };
+  });
+  return { pieces, ...usage(value) };
+}
+
+function identity(value, check, field, acrossAttempts = false) {
+  if (value === null) return null;
+  check(object(value), field);
+  const { crewRunId, round, pieceId: id } = value;
+  check(crewRunId === null || isCrewRunId(crewRunId), field + '.crewRunId');
+  check(crewRunId === null ? round === null : positive(round), field + '.round');
+  check(id === null || (crewRunId !== null && pieceId(id)), field + '.pieceId');
+  const result = {
+    crewRunId,
+    round,
+    pieceId: id,
+    ...worker(value, (ok, key) => check(ok, field + '.' + key), false, acrossAttempts),
+  };
+  for (const key of ['agent', 'team']) {
+    const id = value[key + 'Id'],
+      revision = value[key + 'Revision'],
+      name = value[key + 'Name'];
+    check(id === null || isUuid(id), field + '.' + key + 'Id');
+    check(id === null ? revision === null : positive(revision), field + '.' + key + 'Revision');
+    check(name === null || (id !== null && text(name, 64)), field + '.' + key + 'Name');
+    Object.assign(result, { [key + 'Id']: id, [key + 'Name']: name, [key + 'Revision']: revision });
+  }
+  return result;
+}
+
+function trace(row, check) {
+  const { id, source, workflowRunId, createdAt, checkId, impact, link, effortMs } = row;
+  check(text(id, 256), 'id');
+  check(['internal', 'verifier'].includes(source), 'source');
+  check(isUuid(workflowRunId) || (source === 'internal' && workflowRunId === null), 'workflowRunId');
+  check(iso(createdAt) || (source === 'internal' && createdAt === null), 'createdAt');
+  check(
+    source === 'internal'
+      ? checkId === null
+      : typeof checkId === 'string' && /^(?=.{1,64}$)[\w.-]+(?:#[1-9]\d*)?$/.test(checkId),
+    'checkId',
+  );
+  check(impact === null || ['product', 'test', 'evidence'].includes(impact), 'impact');
+  check(['explicit', 'path', 'step', 'ambiguous', 'unknown'].includes(link), 'link');
+  check(effortMs === null || count(effortMs), 'effortMs');
+  const original = identity(row.original, check, 'original', link === 'step');
+  check((original !== null) === ['explicit', 'path', 'step'].includes(link), 'original');
+  check(
+    Array.isArray(row.additionalOriginals) &&
+      (!row.additionalOriginals.length || (original?.pieceId && (link === 'explicit' || link === 'path'))),
+    'additionalOriginals',
+  );
+  const seen = new Set(original ? [original.crewRunId + '/' + original.pieceId] : []);
+  const additionalOriginals = Array.from(row.additionalOriginals, (value, index) => {
+    const other = identity(value, check, 'additionalOriginals[' + index + ']');
+    check(other?.pieceId && !seen.has(other.crewRunId + '/' + other.pieceId), 'additionalOriginals');
+    seen.add(other.crewRunId + '/' + other.pieceId);
+    return other;
+  });
+  return {
+    id,
+    source,
+    workflowRunId,
+    createdAt,
+    checkId,
+    impact,
+    link,
+    effortMs,
+    original,
+    additionalOriginals,
+    repair: identity(row.repair, check, 'repair'),
+    requestedBy: identity(row.requestedBy, check, 'requestedBy'),
+  };
+}
+
+export function validateQualityPage(value) {
+  const page = checkedPage(value, trace, (row) => row.id);
+  const s = value.summary;
+  requireField(object(s), 'summary');
+  const summary = usage(s);
+  for (const key of [
+    'originals',
+    'firstPass',
+    'internalAffected',
+    'escaped',
+    'internalRepairs',
+    'verifierRequests',
+    'unknownOrigins',
+    'repairMs',
+    'measuredRepairs',
+    'repairPieces',
+    'verified',
+    'runs',
+  ]) {
+    requireField(count(s[key]), 'summary.' + key);
+    summary[key] = s[key];
+  }
+  requireField(s.firstPass + Math.max(s.internalAffected, s.escaped) <= s.originals, 'firstPass');
+  requireField(s.verified <= s.runs, 'verified');
+  requireField(s.measuredRepairs <= s.repairPieces, 'measuredRepairs');
+  requireField(
+    s.internalRepairs + s.verifierRequests === page.page.totalElements &&
+      s.unknownOrigins <= page.page.totalElements,
+    'repair counts',
+  );
+  const price = s.costPerVerifiedUsd;
+  requireField(
+    price === null ||
+      (money(price) &&
+        s.verified &&
+        !s.unresolved &&
+        s.costTurns === s.closed &&
+        s.costUsd !== null &&
+        price === s.costUsd / s.verified),
+    'costPerVerifiedUsd',
+  );
+  return { ...page, summary: { ...summary, costPerVerifiedUsd: price } };
+}

@@ -6,7 +6,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Refused } from './board/errors.js';
-import { touches } from './board/paths.js';
+import { changedFile, touches } from './board/paths.js';
 import { tickTasks } from './board/units.js';
 import { runCommand } from './command.js';
 import { failingTests } from './failures.js';
@@ -219,6 +219,9 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
 
     const head = await git(worktree, 'rev-parse', 'HEAD');
     const changed = await files(worktree, 'diff', '--name-only', '--no-renames', '-z', integration, head);
+    if (!changed.every(changedFile) || new Set(changed).size !== changed.length) {
+      throw new Refused('Each changed file must be a distinct repository path without control characters');
+    }
     if (paired && piece.kind === 'work' && changed.length === 0) {
       throw new Refused(`${piece.id}: no files changed. Implement and commit your assignment before finishing.`);
     }

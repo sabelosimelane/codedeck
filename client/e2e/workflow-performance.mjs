@@ -249,6 +249,35 @@ try {
         contentType: url.pathname.endsWith('css') ? 'text/css' : 'text/javascript',
         body: assets.get(url.pathname.slice(1)),
       });
+    if (url.pathname === '/api/crew-performance/quality') {
+      assert.equal(url.searchParams.get('workflowRunId'), workflowRunId);
+      const original = {
+        crewRunId, memberId: 'm1', round: 1, pieceId: 'P2', stepIndex: 0, attempt: 1,
+        agentId: pair.id, agentName: pair.name, agentRevision: 1,
+        teamId, teamName: 'Product', teamRevision: 1, provider: 'codex', model: 'example',
+      };
+      return route.fulfill({ json: {
+        asOf, page: { currentPage: 0, size: 10, totalPages: 1, totalElements: 2, hasNextPage: false },
+        summary: {
+          originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+          unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: 1,
+          costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
+        },
+        data: [{
+          id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
+          link: 'explicit', original, additionalOriginals: [{ ...original, pieceId: 'P4', memberId: 'm4' }],
+          repair: { ...original, pieceId: 'P7', memberId: 'm3' },
+          requestedBy: null, effortMs: 72000,
+        }, {
+          id: 'repair-2', source: 'verifier', workflowRunId, createdAt: asOf, checkId: 'AC-2', impact: 'product',
+          link: 'path', original: { ...original, memberId: 'm2', pieceId: 'P3' }, additionalOriginals: [],
+          repair: { ...original, pieceId: 'P8', round: 2, attempt: 2, agentId: builder.id, agentName: builder.name },
+          requestedBy: { ...original, stepIndex: 1, agentId: verifier.id, agentName: verifier.name,
+            crewRunId: null, round: null, pieceId: null, memberId: null, provider: null, model: null },
+          effortMs: 30000,
+        }],
+      } });
+    }
     if (url.pathname === '/api/crew-performance') {
       return route.fulfill({ json: {
         asOf, page: { currentPage: 0, size: 10, totalPages: 1, totalElements: 1, hasNextPage: false },
@@ -435,6 +464,36 @@ try {
   assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await runDetails.click();
   await linked.waitFor({ state: 'detached' });
+  const quality = page.getByRole('button', { name: 'First-pass quality for ' + workflowRunId });
+  await quality.click();
+  const repairs = page.getByRole('table', { name: 'Repair attribution' });
+  await repairs.getByText('P2', { exact: true }).waitFor();
+  const firstOriginals = repairs.locator('tbody tr').first().getByRole('cell').first();
+  assert.deepEqual(await firstOriginals.locator('strong').allTextContents(), ['P2', 'P4']);
+  await repairs.getByText('P7', { exact: true }).waitFor();
+  await repairs.getByText('AC-2', { exact: true }).waitFor();
+  await repairs.getByText('Reviewer · r1', { exact: true }).waitFor();
+  await repairs.getByText('Builder · r1', { exact: true }).waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    const panel = page.getByRole('region', { name: 'First-pass quality' });
+    await panel.getByText('50%', { exact: true }).waitFor();
+    await panel.getByText('2 / 2 linked to an original', { exact: true }).waitFor();
+    const metrics = panel.locator('dl > div');
+    assert.equal(await metrics.count(), 6);
+    assert.equal(await metrics.evaluateAll(tiles => tiles[0].offsetTop === tiles[1].offsetTop), true,
+      'Keep the six measures compact at mobile width');
+    assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert.equal(await panel.evaluate(el => el.clientWidth <= el.closest('.imp-table').clientWidth), true,
+      'Run quality summary must fit the visible panel without scrolling the enclosing table');
+    if (process.env.PERFORMANCE_SCREENSHOT) {
+      await panel.evaluate(el => el.scrollIntoView({ block: 'start' }));
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'quality-' + width + '.png' });
+    }
+  }
+  await quality.click();
+  await repairs.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Next runs' }).click();
   await page.getByText(rows.at(-1).id).waitFor();
   const card = page.locator('.perf-card').filter({ hasText: 'Revision 3 · Work' });

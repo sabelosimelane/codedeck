@@ -568,6 +568,12 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({ correction: expect.not.stringContaining('NEEDS_INPUT') });
 
     note = `# Test pass 2: verified\nVERDICT 1 PASS\nSUITE backend | npx vitest run --maxWorkers=1 | exit 0`;
+    const valid = note;
+    note += '\nREPAIR_ORIGIN 1 AC1 invalid/P1';
+    await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toMatchObject({
+      ok: false, action: 'correct', reason: expect.stringContaining('REPAIR_ORIGIN'),
+    });
+    note = valid;
     await expect(options.confirmSignal(1, 'COMPLETE')).resolves.toEqual({ ok: true });
     notify({ status: 'complete', active: false, error: null, requestId, iteration: 1, limitReached: false });
     await done;
@@ -4283,6 +4289,8 @@ describe('createRunEngine — a loop of steps', () => {
     expect(script.starts).toHaveLength(2);
     expect(script.starts[0].command).toContain(notePath(def, 1));
     expect(script.starts[1].command).toContain('REPAIR 6 ');
+    expect(script.starts[1].command).toContain("REPAIR_ORIGIN 6 <check-id> <run-uuid>/<piece-id>");
+    expect(script.starts[1].command).toContain("repository-relative file path");
     expect(script.starts[1].command).toContain('Keep each REPAIR line on one line: path at most 1024 characters, reason at most 1000.');
     expect(script.starts[1].command).toContain('Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings.');
     expect(ctx.runStore.get(run.id).error ?? '').not.toContain('REPAIR 6');

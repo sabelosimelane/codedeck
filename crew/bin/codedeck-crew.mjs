@@ -11,6 +11,7 @@ import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
 import { openCrew } from '../src/crew.js';
 import { CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
 import { createCrewDriver } from '../src/driver.js';
+import { quality } from '../src/quality.js';
 import { effortPage } from '../src/effort.js';
 import { performancePage } from '../src/performance.js';
 import { offeredModels } from '../src/models.js';
@@ -291,7 +292,7 @@ async function main(args) {
     return;
   }
   if (args[0] === 'clean') return cleanCommand(args.slice(1));
-  if (args[0] === 'performance' || args[0] === 'effort') {
+  if (['performance', 'effort', 'quality'].includes(args[0])) {
     if (args.length !== 2) throw new Error(`${args[0]} takes one query`);
     let query;
     try {
@@ -299,7 +300,7 @@ async function main(args) {
     } catch {
       throw new Error(`${args[0]} query must be JSON`);
     }
-    const page = args[0] === 'performance' ? performancePage : effortPage;
+    const page = { performance: performancePage, effort: effortPage, quality }[args[0]];
     print(JSON.stringify(page(crewHome(), query)));
     return;
   }
@@ -315,7 +316,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, clean, services, prune`);
 }
 
 try {

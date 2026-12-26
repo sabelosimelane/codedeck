@@ -38,6 +38,10 @@ function timing(turns) {
   return { activeMs, effortMs, errorMs, parallelMs, peak };
 }
 
+export function internalRepair(piece) {
+  return piece.status !== 'dropped' && (piece.kind === 'repair' || piece.created_by === 'reporter');
+}
+
 function summarize(db, run) {
   const rows = table => readRows(db, table, { run_id: run.id });
   const pieces = rows('pieces').filter(piece => piece.kind !== 'split');
@@ -47,7 +51,7 @@ function summarize(db, run) {
     id: run.id, phase: run.phase_heading, status: run.status, staffing: run.profile.staffing,
     createdAt: run.created_at, rounds: run.round,
     pieces: pieces.length, merged: pieces.filter(piece => piece.status === 'merged').length,
-    repairs: pieces.filter(piece => piece.kind === 'repair').length,
+    repairs: pieces.filter(internalRepair).length,
     releases: count('release'), conflicts: count('update_conflict'), checkFailures: count('check_failed'),
     reopenings: count('reopened'), finishRefusals: count('finish_refused'),
     ...turnMetrics(rows('turns')),
@@ -99,6 +103,10 @@ export function readSnapshot(home, { page, size }, select) {
       page: { currentPage: page, size, totalElements: total, totalPages, hasNextPage: page + 1 < totalPages },
     };
   }
+  return readStore(home, snapshot);
+}
+
+export function readStore(home, snapshot) {
   const file = path.join(home, 'crew.db');
   if (!statSync(file, { throwIfNoEntry: false })) return snapshot(null);
   const db = new Database(file, { readonly: true, fileMustExist: true });

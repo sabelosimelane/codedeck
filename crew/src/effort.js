@@ -22,15 +22,15 @@ function originsFor(db, runId) {
   return origins;
 }
 
-function groupsFor(db, { crewRunId, workflowRunId }) {
+export function *turnsByRun(db, { crewRunId, workflowRunId }) {
   // Route malformed JSON to originsFor so the error identifies the event without showing its contents.
   const ids = crewRunId !== null ? [crewRunId] : db.prepare(`SELECT DISTINCT run_id FROM events
     WHERE kind = 'turn_origin' AND CASE WHEN json_valid(detail)
       THEN json_extract(detail, '$.workflowRunId') = ? ELSE 1 END`).pluck().all(workflowRunId);
-  const groups = new Map();
   for (const runId of ids) {
     demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'turn_origin run_id must be a UUID');
     const origins = originsFor(db, runId);
+    const turns = [];
     const shared = new Map();
     for (const { id, subject, detail } of readRows(db, 'events', { run_id: runId, kind: 'shared_usage' })) {
       demand(origins.has(subject) && !shared.has(subject), `events row ${id}: shared_usage must identify a unique turn_origin`);
@@ -41,6 +41,23 @@ function groupsFor(db, { crewRunId, workflowRunId }) {
       const subject = `${turn.round}:${turn.member_id}:${turn.number}`;
       const origin = origins.get(subject) ?? historical;
       origins.delete(subject);
+      // Aggregate usage remains measurable even when no individual attempt
+      // owns the whole delta. Keep per-turn readings of the other metric.
+      const span = shared.get(subject);
+      if (span === 'both' || span === 'tokens') turn.input_tokens = turn.output_tokens = null;
+      if (span === 'both' || span === 'cost') turn.cost_usd = null;
+      turns.push({ turn, origin, subject });
+    }
+    demand(origins.size === 0, `turn_origin for Crew ${runId} must match a recorded turn`);
+    yield { runId, turns };
+  }
+}
+
+function groupsFor(db, query) {
+  const groups = new Map();
+  const { workflowRunId } = query;
+  for (const { runId, turns } of turnsByRun(db, query)) {
+    for (const { turn, origin } of turns) {
       // A single Crew may serve multiple attempts and workflows.
       if (workflowRunId !== null && origin.workflowRunId !== workflowRunId) continue;
       const { stepIndex, attempt, provider, model, effort } = origin;
@@ -50,14 +67,8 @@ function groupsFor(db, { crewRunId, workflowRunId }) {
       };
       const key = JSON.stringify(identity);
       if (!groups.has(key)) groups.set(key, { key, identity, turns: [] });
-      // Aggregate usage remains measurable even when no individual attempt
-      // owns the whole delta. Keep per-turn readings of the other metric.
-      const span = shared.get(subject);
-      if (span === 'both' || span === 'tokens') turn.input_tokens = turn.output_tokens = null;
-      if (span === 'both' || span === 'cost') turn.cost_usd = null;
       groups.get(key).turns.push(turn);
     }
-    demand(origins.size === 0, `turn_origin for Crew ${runId} must match a recorded turn`);
   }
   return Array.from(groups.values(), ({ key, identity, turns }) => {
     const { activeMs, parallelMs, peak, ...effort } = turnMetrics(turns);

@@ -107,3 +107,25 @@ describe('the reporter', () => {
     expect(at.rows('crew_runs')[0]).toMatchObject({ status: 'reported', round: 1 });
   }, 120_000);
 });
+
+it('links a real reporter request through the CLI and hands changed file identities to the workflow', async () => {
+  at = project({ reporter: 'reopen,linked' });
+  at.env.STANDIN_FOCUSED = '1';
+  const crew = await at.crew();
+  const link = { workflowRunId: '01000000-0000-4000-8000-000000000002', stepIndex: 0, attempt: 2 };
+  crew.post({ type: 'brief', brief: WITH_NOTE, link });
+  expect(await crew.advance()).toEqual({ status: 'complete' });
+  const [run] = at.rows('crew_runs');
+  const [first, second] = reporterTurns();
+  expect(first.prompt).toContain(run.id);
+  expect(second.prompt).toMatch(/1 internal repair.*separately/);
+  expect(second.prompt).toContain('P1');
+  const { quality } = await import('../src/quality.js');
+  const { pieces: data } = quality(at.home, { crewRunId: null, workflowRunId: link.workflowRunId });
+  expect(data).toMatchObject([
+    { pieceId: 'P1', internal: false, owner: { memberId: 'm1' } },
+    { pieceId: 'P2', internal: false, owner: { memberId: 'm1' } },
+    { pieceId: 'P3', internal: true, owner: { memberId: 'm1' }, requester: { memberId: 'reporter' }, originalIds: ['P1'] },
+  ]);
+  expect(data[2].paths).toContain('src/missing0/P3.txt');
+}, 120_000);

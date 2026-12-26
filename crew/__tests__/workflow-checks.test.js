@@ -72,3 +72,10 @@ it('cannot skip standalone checks by submitting a developer test report', async 
   expect(run.piece('P1').status).toBe('claimed');
   expect(run.integration()).toBe(run.commit);
 });
+it('refuses a changed path that cannot be reported before the integration ref moves', async () => {
+  run = await mergeRun({ inWorkflow: () => true });
+  run.build('P1', { 'src/form/a\tfile': 'ambiguous evidence' });
+  await expect(run.merge.finish(run.who, args)).rejects.toThrow(/changed file/);
+  expect(run.integration()).toBe(run.commit);
+  expect(run.piece('P1').status).toBe('claimed');
+});

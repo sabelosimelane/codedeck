@@ -1,12 +1,16 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
+import { assignmentAt, qualityReport } from '../pipelines/crew-quality.js';
+import { InvalidVerificationEvidence, verificationRequests } from '../pipelines/verification-requests.js';
+import { validateQualityPage } from '../../shared/crew-quality.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { crewStatuses, isCrewRunId, validateCrewEffortPage } from '../../shared/crew-performance.mjs';
 import { DEFAULT_SIZE, MAX_SIZE, paginate, parseCollectionQuery } from './collection-query.js';
 
 const BASE = '/api/crew-settings';
 const PERFORMANCE = '/api/crew-performance';
+const QUALITY = PERFORMANCE + '/quality';
 const EFFORT = PERFORMANCE + '/effort';
 
 /** `limits.active: must be …` as the field it names and what is wrong with it. */
@@ -19,13 +23,14 @@ function fieldErrors(problems) {
 
 const fieldError = (field, message) => new CrewSettingsError('One or more fields failed validation.', 400, [`${field}: ${message}`]);
 
-function performanceQuery(req, effort) {
+function performanceQuery(req, effort, quality = false) {
   const query = req.query;
   const problems = [];
   if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0) {
     problems.push('body: GET does not accept a body');
   }
-  const allowed = ['page', 'size', 'sort', ...(effort ? ['crewRunId', 'workflowRunId'] : ['status'])];
+  const allowed = ['page', 'size', 'sort', ...(effort || quality ? ['crewRunId', 'workflowRunId'] : ['status']),
+    ...(quality ? ['workflowId', 'revision', 'purpose'] : [])];
   if (Object.keys(query).some(key => !allowed.includes(key))) {
     problems.push('query: Allowed fields are ' + allowed.join(', '));
   }
@@ -42,13 +47,22 @@ function performanceQuery(req, effort) {
   const field = effort ? 'errorMs' : 'createdAt';
   const { sort = field + ',desc', status = null, crewRunId = null, workflowRunId = null } = query;
   if (![field + ',asc', field + ',desc'].includes(sort)) problems.push(`sort: Use ${field},asc or ${field},desc`);
-  if (effort) {
+  let filter;
+  if (quality && ['workflowId', 'revision', 'purpose'].some(key => Object.hasOwn(query, key))) {
+    if (crewRunId !== null || workflowRunId !== null) problems.push('query: Choose a revision or a single run');
+    if (!isUuid(query.workflowId)) problems.push('workflowId: Use a workflow UUID');
+    if (!['work', 'eval'].includes(query.purpose)) problems.push('purpose: Use work or eval');
+    const revision = integer('revision', 1, Number.MAX_SAFE_INTEGER);
+    if (revision === undefined) problems.push('revision: Supply a workflow revision');
+    filter = { workflowId: query.workflowId, revision, purpose: query.purpose };
+  } else if (effort || quality) {
+    filter = { crewRunId, workflowRunId };
     if (crewRunId !== null && !isCrewRunId(crewRunId)) problems.push('crewRunId: Use a crew run UUID');
     if (workflowRunId !== null && !isUuid(workflowRunId)) problems.push('workflowRunId: Use a workflow run UUID');
     if ((crewRunId === null) === (workflowRunId === null)) problems.push('query: Supply exactly one run ID');
   } else if (status !== null && !crewStatuses.includes(status)) problems.push('status: Use a valid run status');
   if (problems.length) throw new CrewSettingsError('One or more fields failed validation.', 400, problems);
-  return { page, size, direction: sort.split(',')[1], ...(effort ? { crewRunId, workflowRunId } : { status }) };
+  return { page, size, direction: sort.split(',')[1], ...(filter ?? { status }) };
 }
 
 // The journal and run store validate persisted fields on read. Names are available only
@@ -71,15 +85,52 @@ function effortPage(snapshot, store) {
     result.originTeamId = history.teamId;
     result.originTeamRevision = history.teamRevision;
     result.originTeamName = history.teamName;
-    const recorded = history.attempts.find(entry => entry.stepIndex === stepIndex && entry.attempt === attempt);
-    if (!recorded) return result;
-    const { agentId, agentRevision, teamId, teamRevision } = recorded;
-    const agent = run?.definition.steps[stepIndex]?.agent;
-    const agentName = agent?.id === agentId && agent.assignment?.agentRevision === agentRevision ? agent.name : null;
-    const teamName = history.teamId === teamId && history.teamRevision === teamRevision ? history.teamName : null;
-    return { ...result, agentId, agentRevision, agentName, teamId, teamRevision, teamName };
+    return { ...result, ...assignmentAt({ run, history }, stepIndex, attempt) };
   });
   return validateCrewEffortPage({ ...snapshot, data });
+}
+
+async function qualityPage({ page, size, direction, ...scope }, service, store, notes, monitor) {
+  const contexts = new Map();
+  function context(id) {
+    if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id) });
+    return contexts.get(id);
+  }
+  const records = [];
+  let asOf;
+  if (scope.crewRunId) {
+    const source = await service.quality(scope);
+    for (const piece of source.pieces) if (piece.workflowRunId) context(piece.workflowRunId);
+    records.push({ source, workflowRunId: null, verified: false, requests: [] });
+    asOf = new Date().toISOString();
+  } else {
+    const snapshot = monitor.read();
+    if (!snapshot) throw new CrewSettingsError('Performance measurements are not ready yet', 503);
+    asOf = snapshot.asOf;
+    const batch = Boolean(scope.workflowId);
+    let selected;
+    if (batch) {
+      const group = snapshot.groups.find(({ card }) => card.workflowId === scope.workflowId
+        && card.revision === scope.revision && card.purpose === scope.purpose);
+      selected = group ? group.runs.filter(row => row.window === 'current') : [];
+    } else {
+      const outcome = snapshot.groups.flatMap(group => group.runs).find(row => row.id === scope.workflowRunId);
+      selected = [outcome ?? { id: scope.workflowRunId }];
+    }
+    const queries = selected.map(({ id }) => ({ workflowRunId: id, crewRunId: null }));
+    const sources = batch ? (queries.length ? await service.quality(queries) : []) : [await service.quality(scope)];
+    for (const [index, outcome] of selected.entries()) {
+      const { run } = context(outcome.id);
+      if (!run && !batch) throw new CrewSettingsError('Workflow run not found', 404);
+      if (!run || (outcome.updatedAt !== undefined && run.updatedAt !== outcome.updatedAt)) {
+        throw new CrewSettingsError('Workflow measurements changed. Refresh the report.', 503);
+      }
+      records.push({ workflowRunId: run.id, source: sources[index], verified: outcome.quality === 'verified',
+        requests: verificationRequests(run, notes) });
+    }
+  }
+  const { rows, summary } = qualityReport(records, contexts);
+  return validateQualityPage({ asOf, summary, ...paginate(rows, { page, size, direction, field: 'createdAt' }) });
 }
 
 /**
@@ -89,7 +140,7 @@ function effortPage(snapshot, store) {
  * `GET /api/crew-performance/effort`: member measurements linked to exact assignment attempts.
  * `GET /api/crew-performance`: a page of local run measurements, computed by the crew program.
  */
-export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
+export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore, performanceMonitor } = {}) {
   if (!['read', 'save', 'models', 'performance', 'effort'].every(name => typeof service?.[name] === 'function')) {
     throw new Error('crew settings router: a service with read(), save(), models(), performance() and effort() is required');
   }
@@ -104,6 +155,12 @@ export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
   });
   router.use(BASE, express.json({ limit: '256kb' }));
 
+  router.get(QUALITY, route(async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const query = performanceQuery(req, false, true);
+    const result = await qualityPage(query, service, pipelineRunStore, noteStore, performanceMonitor);
+    res.set('Cache-Control', 'no-store').json(result);
+  }));
   router.get([PERFORMANCE, EFFORT], route(async (req, res, next) => {
     if (req.method !== 'GET') return next();
     const effort = req.path.toLowerCase().replace(/\/$/, '') === EFFORT;
@@ -111,7 +168,7 @@ export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
     const result = effort ? effortPage(await service.effort(query), pipelineRunStore) : await service.performance(query);
     res.set('Cache-Control', 'no-store').json(result);
   }));
-  router.all([PERFORMANCE, EFFORT], (_req, res, next) => {
+  router.all([PERFORMANCE, EFFORT, QUALITY], (_req, res, next) => {
     res.set('Allow', 'GET');
     next(new CrewSettingsError('Use GET to read crew performance', 405));
   });
@@ -145,7 +202,8 @@ export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
     const unreadableBody = error?.type === 'entity.parse.failed' || error?.type === 'entity.too.large';
     const status = error instanceof CrewSettingsError || unreadableBody ? error.status : 500;
     const failure = req.crewPerformance ? 'Crew performance could not be read' : 'The crew settings could not be read or saved';
-    const message = status === 500 ? failure : unreadableBody ? 'The request body is not valid JSON of at most 256 KB' : error.message;
+    const message = error instanceof InvalidVerificationEvidence ? error.detail
+      : status === 500 ? failure : unreadableBody ? 'The request body is not valid JSON of at most 256 KB' : error.message;
     const title = status === 400 ? 'Validation Error' : req.crewPerformance ? 'Crew Performance Error' : 'Crew Settings Error';
     const errors = error.problems?.length ? fieldErrors(error.problems) : [];
     if (req.crewPerformance) {

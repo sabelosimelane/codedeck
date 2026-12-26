@@ -6,6 +6,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isUuid } from '../shared/pipeline-definitions.mjs';
+import { validateQualitySource } from '../shared/crew-quality.mjs';
 import { crewStatuses, isCrewRunId, validateCrewEffortSource, validateCrewPerformancePage } from '../shared/crew-performance.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../crew/bin/codedeck-crew.mjs', import.meta.url));
@@ -120,9 +121,32 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     return result;
   }
 
+  async function quality(query) {
+    const batch = Array.isArray(query);
+    const scopes = batch ? query : [query];
+    if (!scopes.length || scopes.length > 10) throw new Error('quality: invalid batch size');
+    const seen = new Set();
+    for (const scope of scopes) {
+      if (!isObject(scope) || Object.keys(scope).length !== 2) throw new Error('quality: invalid scope');
+      const { crewRunId, workflowRunId } = scope;
+      if (crewRunId !== null && (batch || !isCrewRunId(crewRunId))) throw new Error('quality: invalid crewRunId');
+      if (workflowRunId !== null && !isUuid(workflowRunId)) throw new Error('quality: invalid workflowRunId');
+      if ((crewRunId === null) === (workflowRunId === null) || seen.has(workflowRunId)) {
+        throw new Error('quality: expected one distinct run per scope');
+      }
+      seen.add(workflowRunId);
+    }
+    return ask(['quality', JSON.stringify(query)], null, reply => {
+      if (!batch) return validateQualitySource(reply, query);
+      if (!Array.isArray(reply) || reply.length !== scopes.length) throw new Error('quality: invalid batch reply');
+      return reply.map((source, i) => validateQualitySource(source, scopes[i]));
+    });
+  }
+
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
+    quality,
     isCrewLaunch,
     /** The same discovery that runs in a member's checkout, without executing any commands. */
     async checkDevelopRoot(root) {

@@ -98,7 +98,7 @@ function checkedAssignment(row, requireField) {
   return result;
 }
 
-function checkedPage(value, project, identity) {
+export function checkedPage(value, project, identity) {
   check(object(value), 'response');
   check(timestamp(value.asOf), 'asOf');
   check(object(value.page), 'page');

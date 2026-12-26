@@ -14,7 +14,7 @@ describe('who verifies the integrated work', () => {
   const resumed = { held, messages: [], claimable: [], needsUpdate: false };
   const evidence = 'npx vitest run --maxWorkers=1 login.test.js | 4 passed';
   const report = {
-    ...initial, summaries: [{ id: held.id, title: held.title, summary: evidence }], checks: [], notes: [], messages: [],
+    ...initial, runId: '01000000-0000-4000-8000-000000000002', internalRepairs: 1, summaries: [{ id: held.id, title: held.title, summary: evidence }], checks: [], notes: [], messages: [],
   };
   const finish = 'crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"';
   const turns = (extra = {}) => [
@@ -56,7 +56,7 @@ describe('who verifies the integrated work', () => {
   it('passes targeted evidence to Verify as developer-reported on the first and later reporter turns', () => {
     const initialReport = reporterPrompt({ ...report, workflow: true });
     expect(initialReport).toContain(evidence);
-    for (const text of [initialReport, reporterAgainPrompt({ workflow: true, missing: true, messages: [] })]) {
+    for (const text of [initialReport, reporterAgainPrompt({ ...report, workflow: true, missing: true })]) {
       expect(text).toMatch(/exact.*command.*result.*developer-reported/i);
       expect(text).toMatch(/workflow verifier/i);
       expect(text).toMatch(/do not run.*claim.*pass/i);
