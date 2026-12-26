@@ -35,6 +35,7 @@ const ALLOWED_WORD = new Set([
   'shared/crew-quality.mjs',
   'server/pipelines/repair-reviews.js',
   'server/__tests__/repair-accountability-premises.test.js',
+  'server/__tests__/verify-three-premises.test.js',
   'client/src/components/pipelines/builder/CrewRepairReview.jsx',
   'server/pipelines/crew-quality.js',
   'server/pipelines/verifier-trace.js',

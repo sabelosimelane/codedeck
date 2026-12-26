@@ -2,7 +2,8 @@ import path from 'node:path';
 import { issueHistory } from './board/repair-issues.js';
 import { readFindings } from './repair-findings.js';
 import { applyReviews, reviewedOwner, reviewedPredecessors, reviewFor } from './quality-review.js';
-import { changedFile } from './board/paths.js';
+import { changedFile, touches } from './board/paths.js';
+import { MOST_PIECES } from './board/plan.js';
 import { changedRange, eventData, readAttribution } from './board/accountability.js';
 import { internalRepair, PATTERNS, readRows } from './board/rows.js';
 import { turnsByRun } from './effort.js';
@@ -26,6 +27,8 @@ function history(db, runId, pieces) {
   const starts = new Map();
   const events = new Map();
   const plans = new Map();
+  const changedBriefs = new Map();
+  const amended = new Set();
   const followUp = new Set();
   let round = 1;
   const journal = readRows(db, 'events', { run_id: runId });
@@ -44,7 +47,18 @@ function history(db, runId, pieces) {
       if (subject === 'follow_up') followUp.add(round);
     } else if (kind === 'plan') {
       demand(PATTERNS.piece.test(subject), `events row ${id}: plan requires a split piece`);
-      plans.set(round, event);
+      const legacy = /^([1-9]\d*) pieces$/.exec(detail);
+      const pin = legacy ? { count: Number(legacy[1]) } : eventData(event);
+      demand(isObject(pin) && Number.isSafeInteger(pin.count) && pin.count >= 1 && pin.count <= MOST_PIECES
+        && (legacy || (Object.keys(pin).length === 2 && (pin.turn === null || (Number.isSafeInteger(pin.turn) && pin.turn > 0)))),
+      label + ' requires the piece count and planner turn');
+      // Two decisions for the same split cannot establish one planner.
+      plans.set(round, plans.has(round) ? null : { ...event, ...pin });
+    } else if (kind === 'brief_changed') {
+      if (!changedBriefs.has(round)) changedBriefs.set(round, []);
+      changedBriefs.get(round).push(id);
+    } else if (kind === 'piece_amend' && /(?:^|, )(?:covers|paths)(?:,|$)/.test(detail)) {
+      amended.add(subject);
     } else if (['claim', 'merged', 'release'].includes(kind)) {
       demand(PATTERNS.piece.test(subject), `events row ${id}: ${kind} requires a piece`);
       if (kind === 'claim') demand(PATTERNS.member.test(event.actor) && event.actor !== 'reporter',
@@ -122,7 +136,7 @@ function history(db, runId, pieces) {
         'events row ' + item.by.id + ': merged_by must match the final claim and merge');
     }
   }
-  return { events, plans, followUp, evidence, starts, findings, issues };
+  return { events, plans, followUp, evidence, starts, findings, issues, changedBriefs, amended };
 }
 
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
@@ -203,9 +217,62 @@ function requesterOf(piece, added, turns, workflowRunId) {
   return matches.length === 1 && matches[0].origin.workflowRunId === workflowRunId ? ownerOf(matches) : unknown;
 }
 
+// An omitted workstream is a split decision only when nothing assigned
+// before the request already covered it. B1 represents the whole brief.
+function planningOrigin(piece, pieces, journal, turns, workflowRunId) {
+  const { id, round } = piece;
+  const { evidence, plans, events, starts, findings, issues, amended, changedBriefs } = journal;
+  const item = evidence.get(id);
+  const plan = plans.get(round);
+  if (piece.created_by !== 'reporter' || item?.attribution?.classification !== 'missing'
+    || item.attribution.checkId !== null || item.originalIds.length || findings.has(id) || amended.has(id)
+    || !workflowRunId || !plan || plan.turn === null || plan.id >= item.added.id
+    || changedBriefs.get(round)?.some(seq => seq > plan.id && seq < item.added.id)) return;
+
+  // A later fixing turn can identify a different workflow from the one
+  // that requested the omission. Require a single workflow up to the request.
+  if (turns.some(({ subject, origin }) => starts.get(subject) < item.added.id
+    && origin.workflowRunId !== workflowRunId)) return;
+  const split = pieces.get(plan.subject);
+  const claim = events.get(plan.subject)?.at(-1);
+  if (split?.kind !== 'split' || split.round !== round || split.status !== 'merged'
+    || claim?.kind !== 'claim' || claim.actor !== plan.actor || claim.id >= plan.id) return;
+  // Before the turn number was stored, only an unambiguous open interval
+  // with a recorded origin can establish the actor's identity.
+  const candidates = turns.filter(({ turn, subject }) => turn.member_id === plan.actor
+    && starts.get(subject) < plan.id && turn.started_at <= plan.at
+    && (plan.turn === undefined ? turn.ended_at === null || turn.ended_at > plan.at
+      : turn.number === plan.turn && (turn.ended_at === null || turn.ended_at >= plan.at)));
+  if (candidates.length !== 1) return;
+  const { origin } = candidates[0];
+  if (origin.workflowRunId !== workflowRunId || (claim.assignment &&
+    ['provider', 'model', 'workflowRunId', 'stepIndex', 'attempt'].some(field => claim.assignment[field] !== origin[field]))) return;
+
+  const requested = issues.links.get(id);
+  const paths = [...piece.paths, ...item.files];
+  let planned = 0;
+  for (const prior of pieces.values()) {
+    if (prior.kind !== 'work' || prior.round !== round) continue;
+    const earlier = evidence.get(prior.id);
+    if (earlier?.added?.id >= item.added.id) continue;
+    if (!earlier?.added) {
+      if (prior.created_by !== plan.actor) return;
+      planned++;
+    }
+    if (amended.has(prior.id)) return;
+    const assigned = issues.links.get(prior.id);
+    if (requested && assigned?.activity === requested.activity && assigned.issueIds.some(key => requested.issueIds.includes(key))) return;
+    if ((earlier?.units ?? prior.covers).some(unit => unit !== 'B1' && item.units.includes(unit))) return;
+    const files = earlier?.merged?.id < item.added.id ? earlier.files : [];
+    if ([...prior.paths, ...files].some(path => paths.some(target => touches(path, target)))) return;
+  }
+  if (planned === plan.count) return { pieceId: split.id, owner: ownerOf(candidates) };
+}
+
 function piecesOf(db, { runId, turns }, filter, commits, link = null) {
   const pieces = new Map(readRows(db, 'pieces', { run_id: runId }).map(piece => [piece.id, piece]));
-  const { events, plans, followUp, evidence, starts, findings, issues } = history(db, runId, pieces);
+  const journal = history(db, runId, pieces);
+  const { events, plans, followUp, evidence, starts, findings, issues } = journal;
   const uses = new Map();
   const rows = [];
   for (const piece of pieces.values()) {
@@ -245,6 +312,7 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
     }
     const workflowRunId = workflows.size === 1 ? [...workflows][0] : null;
     if (filter !== null && workflowRunId !== filter) continue;
+    const planOrigin = planningOrigin(piece, pieces, journal, roundTurns, workflowRunId);
     const initialOwner = first && workflows.size <= 1 && first.origin.workflowRunId === workflowRunId
       ? ownerOf([{ turn: { member_id: first.actor }, origin: first.origin }]) : null;
     rows.push({ entries, result: {
@@ -253,6 +321,7 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
       units: item?.units ?? piece.covers, commit: piece.merged_commit, ...parent, changes: item?.changes ?? [],
       attribution: item?.attribution ?? null, initialOwner,
       ...issues.links.get(id),
+      ...(planOrigin && { planOrigin }),
       ...(findings.has(id) && {findingEvidence:{method:'reported',findings:findings.get(id)}}),
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,
       owner: workflows.size <= 1 ? ownerOf(entries, item?.by?.actor) : null,

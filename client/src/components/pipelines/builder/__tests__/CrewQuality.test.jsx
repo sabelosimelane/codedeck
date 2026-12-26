@@ -85,6 +85,37 @@ const issues = [[0, 2], [1, 2], [3], [4], [5]].map((indexes, i) => {
   };
 });
 
+it('shows Verify 3 origins from an earlier board and pending evidence on the board doing the repairs', async () => {
+  const previous = '55555555-5555-4555-8555-555555555555';
+  const crossBoard = { ...issues[0], original: { ...assigned, crewRunId: previous, pieceId: 'P68' },
+    originBasis: 'delivery' };
+  const pending = { ...issues[1], original: null, link: 'unknown', confidence: 'unresolved', needsReview: true };
+  const totals = { ...grouped, unknownOrigins: 1, coverage: { ...grouped.coverage, complete: 5, unresolved: 1 },
+    accountability: { ...grouped.accountability, linked: 5, assignments: 5, pinned: 5, confirmed: 5,
+      unresolved: 1, complete: false } };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, crossBoard, pending, ...issues.slice(2)],
+    { summary: totals })));
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  const rows = await table();
+  expect(rows.getByText('P68')).toBeTruthy();
+  expect(rows.getByText('Replaced source lines')).toBeTruthy();
+  expect(rows.getByText('Pending review')).toBeTruthy();
+});
+
+it.each(['mixed pieces', 'foreign primary', 'no link'])('rejects out-of-scope verifier evidence with %s', async kind => {
+  const foreign = { ...pieces[2], piece: { ...pieces[2].piece, crewRunId: workflowRunId } };
+  const invalid = { ...issues[0] };
+  if (kind === 'mixed pieces') invalid.followUps = [pieces[0], foreign];
+  if (kind === 'foreign primary') invalid.repair = foreign.piece;
+  if (kind === 'no link') {
+    invalid.followUps = [];
+    invalid.original = foreign.piece;
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, invalid, ...issues.slice(1)], { summary: grouped })));
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
+});
+
 it('distinguishes failed checks, verifier issues and shared follow-up pieces without adding time twice', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, ...issues], { summary: grouped })));
   render(<RunTable runs={[run]} />);
@@ -452,4 +483,20 @@ it('keeps a partially attributed repair pending and charges its effort once acro
   expect(rows.getByText('Pending review')).toBeTruthy();
   expect(rows.getByText('1m 42s')).toBeTruthy();
   expect(rows.getByRole('button', { name: 'Review P39' })).toBeTruthy();
+});
+
+it('distinguishes the planning decision from replaced source lines and lets reviewers retain the actual split', async () => {
+  const omission = { ...repair, classification: 'missing', original: { ...assigned, pieceId: 'P0' }, originBasis: 'plan' };
+  const fix = { ...finding, link: 'explicit', originBasis: 'delivery', confidence: 'confirmed', needsReview: false };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([omission, fix])));
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  const list = await table();
+  expect(list.getByText('Planning decision')).toBeTruthy();
+  expect(list.getByText('Replaced source lines')).toBeTruthy();
+  fireEvent.click(list.getByRole('button', { name: 'Review P8' }));
+  expect(screen.getByDisplayValue(crewRunId + '/P0')).toBeTruthy();
+  const reason = screen.getByLabelText(/reason|evidence for/i);
+  fireEvent.change(reason, { target: { value: 'Initial split omitted the documented work' } });
+  expect(screen.getByRole('button', { name: /save review/i }).disabled).toBe(false);
 });

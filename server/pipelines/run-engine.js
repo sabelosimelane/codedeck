@@ -14,6 +14,7 @@ import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
 import { isDeepStrictEqual } from 'node:util';
 import { verifierIssueId } from './verifier-issue-id.js';
+import { deliveryBrief } from './verification-deliveries.js';
 import { repairRecords, repairObligations, groupedChecks, deliveredChecks, isVerifierStep } from './verification-requests.js';
 import { REPAIR_CLASSES } from './repair-accountability.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, describeRepairDispatch } from './repair-evidence.js';
@@ -210,6 +211,7 @@ function setupDirtyMessage(paths, repository) {
 export function createRunEngine({
   runStore,
   developmentPolicy,
+  verificationDeliveries,
   createWorktree,
   startSession,
   attachBackground,
@@ -271,6 +273,8 @@ export function createRunEngine({
   promptPickupMs,
 } = {}) {
   if (!runStore) throw new Error('createRunEngine: runStore is required');
+  if (verificationDeliveries !== undefined && typeof verificationDeliveries !== 'function')
+    throw new TypeError('createRunEngine: verificationDeliveries must be a function');
   if (developmentPolicy !== undefined) {
     for (const method of ['select', 'checkRoot', 'owns']) {
       if (typeof developmentPolicy?.[method] !== 'function') throw new Error('createRunEngine: developmentPolicy.' + method + ' must be a function');
@@ -521,6 +525,8 @@ export function createRunEngine({
           fs: resolveHostTools(run.host).fs, worktreePath: run.worktreePath, notesDir, stepIndex, attempt,
           inspectRunners: !!testPass && run.host === 'local',
         }) : null;
+    const deliveries = noteStore.verificationDeliveries?.(run.id,stepIndex,attempt);
+    const references = () => deliveryBrief(deliveries,attempt,channel);
     const check = async (pass, signal, dryRun) => {
       const current = runStore.get(run.id);
       if (!current || handle.workflow !== workflow || current.currentStepIndex !== stepIndex ||
@@ -528,6 +534,11 @@ export function createRunEngine({
         throw new Error('Handoff no longer belongs to the current attempt');
       await channel?.verifyBrief();
       const answer = await confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
+      // The initial judgement must be durable before exposing earlier work,
+      // including the existence or names of files in the delivery manifest.
+      if (!dryRun && answer?.action === 'advance' && answer.correction &&
+          ['test-initial','review-initial'].includes(answer.stage) && deliveries?.length)
+        return {...answer,correction:answer.correction+await references()};
       const step = current.definition.steps[stepIndex];
       if (answer?.ok && current.definition.notesDir && current.purpose === 'work' && developmentNode(step)) {
         const note = await readStepNote(current, stepIndex);
@@ -548,14 +559,19 @@ export function createRunEngine({
           try {
             parseTestTimings(note.content);
             if (note.content.includes('PREMISE')) premiseReview([{attempt,content:note.content}]);
-            if (note.content.includes('REPAIR_') || note.content.includes('same rule as ')) repairRecords(note.content, attempt);
+            if (deliveries) repairObligations(note.content,{attempt},deliveries);
+            else if (note.content.includes('REPAIR_') || note.content.includes('same rule as ')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
               // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
               if (handle.casesAsked) repairCases(note.content, attempt);
               await repairTransferDispatch(current, attempt, note.content);
             }
-          } catch (error) { return noteCorrection(error.message); }
+          } catch (error) {
+            const reply = noteCorrection(error.message);
+            if (!dryRun && error.message.includes('REPAIR_ORIGIN')) reply.correction += await references();
+            return reply;
+          }
         }
       }
       return answer;
@@ -563,6 +579,7 @@ export function createRunEngine({
     handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
     return {
       guidance: channel?.guidance,
+      references,
       pinBrief: channel?.pinBrief,
       restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
@@ -1596,7 +1613,7 @@ export function createRunEngine({
   function previousProof(current, closer, attempt, dispatch) {
     const step = verificationStep(current,closer,attempt);
     const content = noteStore.lastContent(current.id,closer);
-    const observed = repairObligations(content,step);
+    const observed = repairObligations(content,step,noteStore.verificationDeliveries?.(current.id,closer,attempt));
     const recorded = () => noteStore.verificationObligations(current.id)
       .filter(row=>row.stepIndex === closer && row.attempt === attempt)
       .map(({createdAt,dispatchedAt,...item})=>item);
@@ -1663,7 +1680,8 @@ export function createRunEngine({
       pinHandoffOwner(current, pass, checks);
     }
     if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
-      const checks = repairObligations(noteStore.lastContent(current.id, index),verificationStep(current,index,attempt));
+      const checks = repairObligations(noteStore.lastContent(current.id, index),verificationStep(current,index,attempt),
+        noteStore.verificationDeliveries?.(current.id,index,attempt));
       if (checks.length) noteStore.pinVerification(current.id,checks);
     }
     if (readGradleReceipts && isVerificationStep(current.definition, step)) {
@@ -2490,10 +2508,18 @@ export function createRunEngine({
 
       attachAudit(runId, workflow);
       applyWorkflowTimeouts(workflow);
-      const handoff = needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null
+      const deliveryScope = verificationDeliveries && current.purpose === 'work' && current.definition.notesDir
+        && isVerifierStep(current.definition,defStep,stepIndex);
+      if (deliveryScope && noteStore.verificationDeliveries(runId,stepIndex,attempt) === null) {
+        const rows = await verificationDeliveries(current);
+        if (handle.stopped) return;
+        noteStore.pinVerificationDeliveries(runId,stepIndex,attempt,rows);
+      }
+      const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
       if (handoff?.guidance) command += '\n' + handoff.guidance;
+      if (deliveryScope && !independentReview && !independentTest) command += await handoff.references();
       const independent = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean).join('\n\n');
       if (independent) {
         let prefix = independent;
@@ -3226,7 +3252,8 @@ export function createRunEngine({
           if (isDelivery(run) && defStep.commitCapability) await requireExit(run,'commit');
           const sent = savedState.request.command.split(/\r?\n/);
           const pinnedTest = defStep.testCapability && (run.definition.closureCapability || sent.some(line=>line.startsWith('TEST-PROOF ')));
-          if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run)) {
+          if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run)
+              || noteStore.verificationDeliveries?.(run.id,stepIndex,step.attempt)) {
             const testPass = pinnedTest ? await prepareTest({
               run, stepIndex, attempt:step.attempt, store:runStore.quality, timing:runStore.testTiming, readStepNote, ...verificationInputs(run),
             }) : null;

@@ -73,7 +73,7 @@ import { createAgentReliability } from './pipelines/agent-reliability.js';
 import { createResumeCausesRouter } from './routes/resume-causes.js';
 import { createResumeCauses } from './pipelines/resume-causes.js';
 import { createAgentPluginsRouter } from './routes/agent-plugins.js';
-import { createCrewSettings } from './crew-settings.js';
+import { createCrewSettings, verificationDeliveries } from './crew-settings.js';
 import { createCrewSettingsRouter } from './routes/crew-settings.js';
 import { createClaudePlugins } from './pipelines/claude-plugins.js';
 import {
@@ -952,6 +952,7 @@ const developmentPolicy = {
 };
 const pipelineRunEngine = createRunEngine({
   developmentPolicy,
+  verificationDeliveries: run => verificationDeliveries(run, pipelineNoteStore, crewSettings),
   resolveHostTools,
   runStore: pipelineRunStore,
   onNoteWritten: note => {

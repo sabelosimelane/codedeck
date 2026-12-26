@@ -106,6 +106,13 @@ test('checks sensitivity to command replay and a conflicting team assignment', a
   }
 });
 
+test('keeps deliberate failures for the Verify 3 handoff, prior delivery and planning decision', async () => {
+  const { faults } = await import('./workflow-faults.mjs');
+  for (const id of ['unchecked-verifier-origin', 'lost-prior-delivery', 'lost-plan-origin']) {
+    assert.ok(faults.some(fault => fault.id === id), id);
+  }
+});
+
 test('a new command needs its own passing acceptance and rejection evidence', async () => {
   const { verifyCommands } = await import('./workflow-audit.mjs');
   const mapping = { 'command:check': 'verify' };

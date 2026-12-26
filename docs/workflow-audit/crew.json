@@ -626,5 +626,141 @@
         "refuses a marked dispatch"
       ]
     ]
+  },
+  {
+    "id": "pin-verifier-sources",
+    "owner": "Verification handoff",
+    "risk": "critical",
+    "rule": "Freeze delivered files for the verifier attempt. Reveal references after blind judgment. Require evidence from that workflow and file or an explicit unresolved cause.",
+    "sources": [
+      "server/index.js",
+      "server/crew-settings.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/verification-deliveries.js",
+      "server/pipelines/repair-accountability.js",
+      "server/pipelines/verifier-repairs.js",
+      "server/pipelines/handoff-channel.js",
+      "server/pipelines/run-notes.js",
+      "server/pipelines/test-proof.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verification-deliveries.test.js",
+        "pins the same delivery snapshot"
+      ],
+      [
+        "server/__tests__/verification-deliveries.test.js",
+        "requires an explicit decision for each known path"
+      ],
+      [
+        "server/__tests__/verification-deliveries.test.js",
+        "requires decisions across multiple files"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "requires sources on a fresh Verify 3"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "shows previous follow-up changes"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "withholds delivery references"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "keeps large delivery manifests"
+      ]
+    ]
+  },
+  {
+    "id": "prior-delivery",
+    "owner": "Repair attribution",
+    "risk": "critical",
+    "rule": "An earlier repair can introduce a defect. Preserve its assignment across boards without counting it as first-pass work. Require a unique earlier source for replaced lines and count shared effort once.",
+    "sources": [
+      "server/pipelines/crew-quality.js",
+      "server/pipelines/repair-reviews.js",
+      "server/pipelines/delivery-preimage.js",
+      "shared/crew-quality.mjs",
+      "server/routes/crew-settings.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "Verify 3 preserves five checks"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "attributes a repair of a prior verifier fix"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "does not infer ownership from a path"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "exposes the same four confirmed assignments"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "keeps distinct line evidence separate"
+      ],
+      [
+        "server/__tests__/delivery-preimage.test.js",
+        "attributes disjoint removed lines"
+      ],
+      [
+        "server/__tests__/delivery-preimage.test.js",
+        "requires a single eligible owner"
+      ],
+      [
+        "server/__tests__/delivery-preimage.test.js",
+        "requires the reported line"
+      ]
+    ]
+  },
+  {
+    "id": "omitted-plan-work",
+    "owner": "Crew planning",
+    "risk": "critical",
+    "rule": "An omitted assignment needs a unique split decision and planner turn. Preserve the workflow attempt, agent, team or override independently of the reporter and fixer.",
+    "sources": [
+      "crew/src/quality.js",
+      "crew/src/board/board.js",
+      "server/pipelines/crew-quality.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/plan-origin-premises.test.js",
+        "Verify 3 historical P5 docs"
+      ],
+      [
+        "crew/__tests__/plan-origin-premises.test.js",
+        "pins the exact planner"
+      ],
+      [
+        "crew/__tests__/plan-origin-premises.test.js",
+        "declines ambiguous historical planner turns"
+      ],
+      [
+        "crew/__tests__/plan-origin-premises.test.js",
+        "leaves an assigned phase unit"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "assigns omitted work to the earlier plan"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "keeps unassigned work pending"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "rejects invalid planner fields"
+      ]
+    ]
   }
 ]

@@ -249,6 +249,18 @@ export function validateQualitySource(value, selection) {
       row.requester === null ? null : worker(row.requester, (ok, key) => check(ok, 'requester.' + key), true);
     if (requester && workflowRunId === null) check(requester.stepIndex === null, 'requester.stepIndex');
     const extra = {};
+    if (Object.hasOwn(row, 'planOrigin')) {
+      const plan = row.planOrigin;
+      check(
+        internal && workflowRunId && row.attribution?.classification === 'missing' &&
+          row.attribution.checkId === null && !originalIds.length && !row.findingEvidence &&
+          object(plan) && pieceId(plan.pieceId) && plan.pieceId !== id && object(plan.owner),
+        'planOrigin',
+      );
+      const planner = worker(plan.owner, (ok, key) => check(ok, 'planOrigin.owner.' + key), true);
+      check(planner.memberId !== 'reporter' && planner.stepIndex !== null && planner.provider !== null, 'planOrigin.owner');
+      extra.planOrigin = { pieceId: plan.pieceId, owner: planner };
+    }
     if (Object.hasOwn(row, 'issueIds') || Object.hasOwn(row, 'activity')) {
       const { issueIds, activity } = row;
       check(
@@ -366,6 +378,15 @@ function trace(row, check) {
     return other;
   });
   const extra = {};
+  if (Object.hasOwn(row, 'originBasis')) {
+    check(
+      link === 'explicit' && original?.pieceId && original.memberId && !additionalOriginals.length &&
+        ((row.originBasis === 'plan' && source === 'internal' && classification === 'missing') ||
+          (row.originBasis === 'delivery' && source === 'verifier' && classification === 'implementation')),
+      'originBasis',
+    );
+    extra.originBasis = row.originBasis;
+  }
   if (Object.hasOwn(row, 'checkIds') || Object.hasOwn(row, 'followUps')) {
     const { checkIds, followUps } = row;
     check(
