@@ -88,7 +88,7 @@ export default function DependencyPreview({intentKey,onResult}) {
         </>}
       </div>;
     })}
-    {afterRun.length > 0 && <details open role="group" aria-label="Checks for you after the run" className="run-after-checks">
+    {afterRun.length > 0 && <details open={afterRun.length === 1} role="group" aria-label="Checks for you after the run" className="run-after-checks">
       <summary>{afterRun.length} {afterRun.length===1?'check':'checks'} for you after the run</summary>
       <p>The run does not wait for them. The agents check what they can of each.</p>
       <ul>{afterRun.map(item=><li key={item.id}><span>{item.label}</span><small>{item.source}</small></li>)}</ul>

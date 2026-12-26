@@ -117,6 +117,10 @@ export async function discoverDependencies(options) {
     const decisionLabels = new Set();
     const lines = documentLines(text);
     const rollout = lines.some(line => /not a phase gate|optional rollout/i.test(line));
+    // Only the document's status before the first subsection or list can mark a checklist as tracking only.
+    const header = lines.find(line => /^(?:status:|##|[-*+]\s)/i.test(line));
+    const trackingOnly = header !== undefined && /(?:^|\/)integration\//i.test(file) &&
+      /^status:\s*tracking only(?:$|\.(?:\s|$))/i.test(header);
     for (const line of lines) {
       lineNumber++;
       if (!line) continue;
@@ -162,7 +166,8 @@ export async function discoverDependencies(options) {
       const label = decision?.label ?? (declared ? declared[3] : item).replaceAll('`', '').trim();
       if (!safeField(label))
         invalid('Expected safe dependency label at line ' + lineNumber);
-      const followUp = !declared && ((rollout && open) || ownerSection || byHand);
+      const rolloutCheck = open && (rollout || (trackingOnly && !listed));
+      const followUp = !declared && (rolloutCheck || ownerSection || byHand);
       const critical = decision?.critical ?? (!/^optional/i.test(declared?.[1] ?? section) && !followUp);
       const afterRun = followUp && !decision;
       const contract = decision?.contract ?? (declared?.[2].toLowerCase() === 'contract');

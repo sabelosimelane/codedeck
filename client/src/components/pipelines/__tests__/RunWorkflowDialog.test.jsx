@@ -1333,10 +1333,13 @@ it('names the checks left for after the run, blocks on scan errors and starts wi
   expect(screen.getByText('Ready to start')).toBeTruthy();
   expect(screen.getByText('1 optional dependency, not needed to finish: Redis cache')).toBeTruthy();
   const after = screen.getByRole('group', { name: 'Checks for you after the run' });
-  expect(within(after).getByText('10 checks for you after the run')).toBeTruthy();
+  const summary = within(after).getByText('10 checks for you after the run');
+  expect(after.open).toBe(false);
+  expect(startButton().disabled).toBe(false);
+  fireEvent.click(summary);
+  expect(after.open).toBe(true);
   expect(within(after).getByText(/The run does not wait for them/)).toBeTruthy();
   expect(within(after).getAllByRole('listitem').map(item => item.textContent)).toEqual(rows.map(row => `${row.label}docs/integration/issues.md`));
-  expect(after.open).toBe(true);
   expect(screen.queryByLabelText(/^Decision for /)).toBeNull();
   expect(screen.queryByLabelText('Additional dependency')).toBeNull();
   expect(screen.queryByText('Hold')).toBeNull();

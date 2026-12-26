@@ -52,6 +52,61 @@ describe('discoverDependencies', () => {
     expect((await reviewLaunch(options)).pendingCount).toBe(1);
   });
 
+  it('keeps a linked tracking-only checklist for after the run without asking for launch decisions', async () => {
+    const { write, args } = await fixture();
+    const progressFile = 'docs/todos/suggestions.md';
+    const checklist = 'docs/integration/suggestions.md';
+    await write(progressFile, 'Spec: docs/specifications/suggestions.md');
+    await write('docs/specifications/suggestions.md', '[Integration checklist](../integration/suggestions.md)');
+    await write(checklist, [
+      '# Suggestions — Integration checklist',
+      '**Spec:** [Suggestions](../specifications/suggestions.md)',
+      '**Status:** Tracking only. No live checks have been performed as part of this specification.',
+      '## Before live use',
+      '- [ ] **Tester** confirms delivery',
+      '## Rollout record',
+      '- [ ] **Release owner** obtains separate release approval',
+    ].join('\n'));
+    const review = await reviewLaunch({ ...args, progressFile, choices: { decisions: [], additions: [] }, identity: { revision: 1 } });
+    expect(review.pendingCount).toBe(0);
+    expect(review.body.decisions).toEqual([]);
+    expect(review.body.dependencies).toMatchObject([
+      { label: 'Tester confirms delivery', source: checklist + ':5', available: false, critical: false, check: 'Check after the run' },
+      { label: 'Release owner obtains separate release approval', source: checklist + ':7', available: false, critical: false, check: 'Check after the run' },
+    ]);
+  });
+
+  it('keeps prerequisites in a tracking-only checklist blocking', async () => {
+    const { write, args } = await fixture();
+    const progressFile = 'docs/integration/report.md';
+    await write(progressFile, [
+      'STATUS: TRACKING ONLY',
+      '- [ ] Check live delivery',
+      '- [ ] Required dependency: Lab access',
+      '- [ ] Critical dependency: Test data',
+      '- [ ] Contract: missing.json',
+      '## Required dependencies',
+      '- [ ] Lab server',
+    ].join('\n'));
+    const { dependencies } = await discoverDependencies({ ...args, progressFile });
+    expect(dependencies.map(d => [d.label, d.critical])).toEqual([
+      ['Check live delivery', false], ['Lab access', true], ['Test data', true], ['missing.json', true], ['Lab server', true],
+    ]);
+  });
+
+  it.each([
+    ['docs/integration/report.md', '~~~md\nStatus: Tracking only\n~~~'],
+    ['docs/integration/report.md', 'Previous status: Tracking only.'],
+    ['docs/integration/report.md', 'Status: Tracking only for the last section.'],
+    ['docs/integration/report.md', '## Example\nStatus: Tracking only'],
+    ['docs/todos/report.md', 'Status: Tracking only\n## External checks'],
+  ])('ignores tracking-only text outside the integration header (%#)', async (progressFile, text) => {
+    const { args, write } = await fixture();
+    await write(progressFile, text + '\n- [ ] Verify delivery');
+    const { dependencies } = await discoverDependencies({ ...args, progressFile });
+    expect(dependencies).toMatchObject([{ label: 'Verify delivery', critical: true }]);
+  });
+
   it('keeps independent blockers even with a similarly named local check in a generated plan', async () => {
     const { write, args, root } = await fixture();
     const notesDir = '.codedeck/runs/ab123456';

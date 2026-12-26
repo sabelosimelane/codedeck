@@ -55,7 +55,11 @@ try {
         timeouts: { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 } });
       if (url.pathname.endsWith('/runs/preflight')) {
         preview = req.postDataJSON();
-        return json({ digest: 'b'.repeat(64), ready: true, pendingCount: 0, data: [], page: { currentPage: 0, size: 20, totalElements: 0, totalPages: 0, hasNextPage: false } });
+        const data = Array.from({ length: 16 }, (_, i) => ({
+          id: String(i), label: 'Live check ' + i, source: 'docs/integration/replies.md:' + (i + 1),
+          critical: false, available: false, check: 'Check after the run', reason: 'Left to a person.',
+        }));
+        return json({ digest: 'b'.repeat(64), ready: true, pendingCount: 0, data, page: { currentPage: 0, size: 20, totalElements: data.length, totalPages: 1, hasNextPage: false } });
       }
       if (end === 'preflight') return json({ project: 'Example', eligible: true, reasons: [], dirty: false, branch: 'main', head });
       if (end === 'worktrees') return json(list([{ path: '/example/sample', name: 'sample', current: true, branch: 'main', dirty: false, selectable: true, reason: null, head }]));
@@ -97,6 +101,14 @@ try {
     assert.equal(branch, 'codex/review-replies-and-confirmations');
     assert.equal(preview.intent.input, file.slice(5));
     assert.equal(preview.intent.worktreePath, path);
+    assert.deepEqual(preview.decisions, []);
+    const checks = page.getByRole('group', { name: 'Checks for you after the run' });
+    const summary = checks.getByText('16 checks for you after the run');
+    await summary.waitFor();
+    assert.equal(await checks.getByRole('listitem').count(), 0);
+    await summary.click();
+    assert.equal(await checks.getByRole('listitem').count(), 16);
+    await checkFit();
     assert.deepEqual(errors, []);
     await page.close();
     console.log('Workflow location passed at ' + width + 'px');
