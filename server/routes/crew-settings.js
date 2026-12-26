@@ -2,7 +2,7 @@ import { createRepairReviews, validateReview } from '../pipelines/repair-reviews
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
-import { assignmentAt, pinnedAssignment, qualityReport } from '../pipelines/crew-quality.js';
+import { assignmentAt, pinnedAssignment, qualityReport, deliveryOrigins } from '../pipelines/crew-quality.js';
 import { InvalidVerificationEvidence, verificationRequests } from '../pipelines/verification-requests.js';
 import { validateQualityPage } from '../../shared/crew-quality.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
@@ -166,6 +166,11 @@ async function qualityData(scope, service, store, notes, monitor, reviews) {
       records.push({ workflowRunId: run.id, source: sources[index], verified: outcome.quality === 'verified',
         requests: verificationRequests(run, notes) });
     }
+  }
+  for (const record of records) {
+    if (!record.workflowRunId || !record.requests.length) continue;
+    record.deliveryOrigins = await deliveryOrigins(context(record.workflowRunId).run,
+      record.source.pieces, record.requests, notes.verificationObligations?.(record.workflowRunId) ?? []);
   }
   return { records, contexts, asOf };
 }

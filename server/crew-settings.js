@@ -25,6 +25,21 @@ export function isCrewLaunch(launchCommand) {
   return LAUNCHES.test(launchCommand);
 }
 
+// The verifier gets file evidence only. An override can replace the launcher
+// after a previous round delivered work, so check the earlier handoffs too.
+export async function verificationDeliveries(run, notes, service) {
+  if (run.host !== 'local') return [];
+  const prior = run.definition.steps.slice(0, run.currentStepIndex);
+  const assigned = prior.some(step => step.kind === 'node' && isCrewLaunch(step.agent.launchCommand));
+  if (!assigned && !notes.developerHandoffs(run.id).some(row => prior[row.stepIndex]?.agent.id !== row.agentId))
+    return [];
+  const { pieces } = await service.quality({ workflowRunId: run.id, crewRunId: null });
+  return pieces.filter(piece => piece.mergedAt !== null)
+    .map(({ workflowRunId, crewRunId, pieceId, paths, changes, commit, mergedAt }) => ({
+      workflowRunId, id: crewRunId + '/' + pieceId, paths, changes, commit, mergedAt,
+    }));
+}
+
 /** A refusal of the program that the owner can do something about. */
 export class CrewSettingsError extends Error {
   constructor(message, status, problems = []) {

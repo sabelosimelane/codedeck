@@ -108,6 +108,8 @@ function OriginalTable({ rows }) {
 }
 
 function linkLabel(row) {
+  if (row.originBasis === 'plan') return 'Planning decision';
+  if (row.originBasis === 'delivery') return 'Replaced source lines';
   if (row.confidence === 'exception') return 'No original required';
   if (row.confidence === 'confirmed' && row.link === 'step') return 'Confirmed step';
   if (row.confidence === 'confirmed' && row.link === 'path') return 'Confirmed path';

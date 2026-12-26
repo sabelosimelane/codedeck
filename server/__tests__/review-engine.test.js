@@ -51,7 +51,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount } = {}) {
+function setup({ verificationDeliveries, db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount } = {}) {
   if (!databases.includes(db)) databases.push(db);
   const runStore = createRunStore(db,{interruptOnStart:false});
   let started = null;
@@ -78,7 +78,7 @@ function setup({ db = new Database(':memory:'), resolveHostTools, reviewProtocol
     readProgressCount: readProgressCount ?? (async () => null),
     decisionStore: createDecisionStore(db),
     answerStore: createAnswerStore(db),
-    noteStore: createNoteStore(db),
+    noteStore: createNoteStore(db), verificationDeliveries,
     readNote(options) {
       const pending = readNote(options).finally(() => pendingNotes.delete(pending));
       pendingNotes.add(pending);
@@ -252,6 +252,7 @@ describe('Phase 4 through the engine', () => {
     writeFileSync(path.join(dir,'.git/info/exclude'), '.codedeck/\n');
     if (params.suite || params.closing) writeFileSync(path.join(dir,'app.js'),'changed');
     const ctx = setup({
+      verificationDeliveries:params.verificationDeliveries,
       ...(params.renamed || params.fingerprint ? {fingerprintSources:async()=> "a".repeat(64)} : {}),
       ...(params.channel ? {resolveHostTools:()=>({fs,execFile})} : {}),
       ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
@@ -428,6 +429,43 @@ describe('Phase 4 through the engine', () => {
       expect(await restarted.started().options.confirmSignal(1,'CONTINUE')).toMatchObject({ok:false,stage:'note',
         reason:expect.stringContaining('Add a CASES line for each product REPAIR: AC-1')});
     });
+  });
+  const followUpId = 'b2d0b1c2-3456-4789-8abc-def012345678/P67';
+  const priorDeliveries = run=>[{id:followUpId,workflowRunId:run.id,paths:['app.js'],commit:'a'.repeat(40),
+    changes:[{path:'app.js',from:4,to:12}],mergedAt:'2025-01-10T00:00:00.000Z'}];
+  it('shows previous follow-up changes, rejects omitted and unknown origins and pins accepted references',async()=>{
+    const {ctx,run,request,write,confirm} = await launch(false,{verificationDeliveries:priorDeliveries});
+    for (const value of [followUpId,'app.js','"from":4','"to":12','a'.repeat(40)]) expect(request.command).toContain(value);
+    const repair = 'REPAIR 1 AC-1 | app.js:9 | invalid order';
+    write(proof,repair);
+    expect(await confirm('CONTINUE')).toMatchObject({ok:false,action:'correct',reason:expect.stringContaining('REPAIR_ORIGIN')});
+    write(proof,repair+'\nREPAIR_ORIGIN 1 AC-1 '+followUpId.replace('P67','P68'));
+    expect(await confirm('CONTINUE')).toMatchObject({ok:false,action:'correct',reason:expect.stringContaining('REPAIR_ORIGIN')});
+    write(proof,repair+'\nREPAIR_ORIGIN 1 AC-1 '+followUpId);
+    expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+    await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request),{timeout:3000});
+    expect(createNoteStore(ctx.db).verificationObligations(run.id)).toMatchObject([{checkId:'AC-1',originals:[followUpId]}]);
+  });
+  it('withholds delivery references until independent evidence has been recorded',async()=>{
+    const {ctx,run,request,first,confirm} = await launch(false,{delivery:true,channel:true,verificationDeliveries:priorDeliveries});
+    expect(request.command).not.toContain(followUpId);
+    expect((await fs.readdir(path.join(dir,NOTES))).join()).not.toContain('handoff-deliveries');
+    const draft=await confirm('CONTINUE');
+    expect(JSON.stringify(draft)).not.toContain(followUpId);
+    first();
+    const accepted = await confirm('CONTINUE');
+    expect(accepted).toMatchObject({action:'advance',recorded:true});
+    expect(accepted.correction).toContain(followUpId);
+    expect(createNoteStore(ctx.db).verificationDeliveries(run.id,1,1)).toEqual(priorDeliveries(run));
+  });
+  it('keeps large delivery manifests out of the terminal prompt without dropping later files',async()=>{
+    const verificationDeliveries = run=>Array.from({length:130},(_,i)=>({...priorDeliveries(run)[0],
+      id:followUpId.split('/')[0]+'/P'+(i+1)}));
+    const {request} = await launch(false,{channel:true,verificationDeliveries});
+    expect(request.command).toContain('handoff-deliveries-1-1.txt');
+    expect(request.command.length).toBeLessThanOrEqual(16384);
+    expect(await fs.readFile(path.join(dir,NOTES,'handoff-deliveries-1-1.txt'),'utf8')).toContain('/P130');
   });
   it.each([false,true])('binds repair dispatch to the final tested candidate including allowed test edits, drift %s',async drift=>{
     const {ctx,run,write,checks,confirm,header,request} = await launch();

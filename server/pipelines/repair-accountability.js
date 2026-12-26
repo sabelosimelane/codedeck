@@ -1,3 +1,4 @@
+import { createDeliveryJournal } from './verification-deliveries.js';
 import { repairFindings } from './repair-evidence.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -37,13 +38,17 @@ function checkEntry(runId, row, kind, createdAt) {
   return { ...row, createdAt };
 }
 
+export function evidencePath(raw) {
+  return raw.replace(/^\.\//, '').replace(/(?::[1-9]\d*(?::[1-9]\d*|-[1-9]\d*)?|#L[1-9]\d*(?:-L[1-9]\d*)?)$/, '');
+}
+
 // Project a location only when every observation identifies the same file and line.
 export function evidenceLocation(evidence) {
   let location = null, line = null;
   for (const [index, item] of evidence.entries()) {
     const raw = item.split(' | ', 2)[1];
     const part = /(?::|#L)([1-9]\d*)(?::[1-9]\d*|-L?[1-9]\d*)?$/.exec(raw);
-    const path = raw.replace(/^\.\//, '').replace(/(?::[1-9]\d*(?::[1-9]\d*|-[1-9]\d*)?|#L[1-9]\d*(?:-L[1-9]\d*)?)$/, '');
+    const path = evidencePath(raw);
     const safe = path.split('/').every(piece => /^[\p{L}\p{N}._@+-]+$/u.test(piece) && piece !== '.' && piece !== '..');
     const number = Number(part?.[1]);
     if (!safe || (index && path !== location)) return {location:null, line:null};
@@ -171,6 +176,7 @@ export function createRepairJournal(db, now) {
     }
   });
   return {
+    ...createDeliveryJournal(db,now),
     developerHandoffs,
     pinDeveloperHandoff(runId, value) {
       const row = checkEntry(runId, value, 'handoff', now());

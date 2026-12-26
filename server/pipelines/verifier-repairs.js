@@ -1,4 +1,4 @@
-import { checkCause, CHECK_ID, evidenceLocation } from './repair-accountability.js';
+import { checkCause, CHECK_ID, evidenceLocation, evidencePath } from './repair-accountability.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { UX_REVIEWER_ROLE, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS, VERIFICATION_NOTE_PROMPTS } from '../../shared/workflow-templates.mjs';
 import { checksAlone } from './run-progress.js';
@@ -175,8 +175,32 @@ function proofChecks(content,attempt) {
   }));
 }
 
-export function repairObligations(content,step) {
-  return proofChecks(content,step.attempt).map(({attribution,...check})=>({
+// Validate what the verifier actually saw, never the latest state of a board.
+// A match makes the decision mandatory. It does not prove who introduced a bug.
+function validateOrigins(checks,deliveries) {
+  const sources = new Map(deliveries.map(row=>[row.id,row.paths]));
+  const files = new Set(deliveries.flatMap(row=>row.paths));
+  const canonical = new Map(checks.map(row=>[row.checkId,row]));
+  for (const check of checks) {
+    const paths = new Set(check.evidence.map(item=>evidencePath(item.split(' | ',2)[1])));
+    const matches = id=>sources.get(id)?.some(path=>paths.has(path));
+    for (const id of check.originals) {
+      if (!matches(id)) throw new Error('REPAIR_ORIGIN '+check.checkId+' must reference a delivery for that file in this workflow');
+    }
+    if (check.attribution?.classification === 'unresolved') continue;
+    if (!check.originals.length && check.checkId !== check.canonicalCheckId)
+      check.originals = canonical.get(check.canonicalCheckId).originals.filter(matches);
+    for (const path of paths) {
+      if (files.has(path) && !check.originals.some(id=>sources.get(id).includes(path)))
+        throw new Error('REPAIR_ORIGIN required for each delivered file in '+check.checkId+' or give REPAIR_CAUSE unresolved with a specific reason');
+    }
+  }
+}
+
+export function repairObligations(content,step,deliveries = null) {
+  const checks = proofChecks(content,step.attempt);
+  if (deliveries !== null) validateOrigins(checks,deliveries);
+  return checks.map(({attribution,...check})=>({
     ...step,...check,classification:attribution?.classification ?? 'unresolved',
     reason:attribution?.reason ?? check.evidence[0].split(' | ').slice(2).join(' | '),
   }));

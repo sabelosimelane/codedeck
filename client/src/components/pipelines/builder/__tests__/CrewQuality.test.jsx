@@ -453,3 +453,19 @@ it('keeps a partially attributed repair pending and charges its effort once acro
   expect(rows.getByText('1m 42s')).toBeTruthy();
   expect(rows.getByRole('button', { name: 'Review P39' })).toBeTruthy();
 });
+
+it('distinguishes the planning decision from replaced source lines and lets reviewers retain the actual split', async () => {
+  const omission = { ...repair, classification: 'missing', original: { ...assigned, pieceId: 'P0' }, originBasis: 'plan' };
+  const fix = { ...finding, link: 'explicit', originBasis: 'delivery', confidence: 'confirmed', needsReview: false };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([omission, fix])));
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  const list = await table();
+  expect(list.getByText('Planning decision')).toBeTruthy();
+  expect(list.getByText('Replaced source lines')).toBeTruthy();
+  fireEvent.click(list.getByRole('button', { name: 'Review P8' }));
+  expect(screen.getByDisplayValue(crewRunId + '/P0')).toBeTruthy();
+  const reason = screen.getByLabelText(/reason|evidence for/i);
+  fireEvent.change(reason, { target: { value: 'Initial split omitted the documented work' } });
+  expect(screen.getByRole('button', { name: /save review/i }).disabled).toBe(false);
+});

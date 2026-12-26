@@ -1,5 +1,14 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'unchecked-verifier-origin', source: 'server/pipelines/verifier-repairs.js',
+    before: 'if (files.has(path) &&', after: 'if (false &&',
+    test: 'server/__tests__/verification-deliveries.test.js', title: 'requires an explicit decision for each known path' },
+  { id: 'lost-prior-delivery', source: 'server/pipelines/crew-quality.js',
+    before: 'if (source) origins.set(id, key(source));', after: 'if (source && !source.followUp) origins.set(id, key(source));',
+    test: 'server/__tests__/verify-three-premises.test.js', title: 'Verify 3 preserves five checks' },
+  { id: 'lost-plan-origin', source: 'crew/src/quality.js',
+    before: 'if (planned === plan.count)', after: 'if (false)',
+    test: 'crew/__tests__/plan-origin-premises.test.js', title: 'Verify 3 historical P5 docs' },
   { id: 'lost-supporting-effort', source: 'server/pipelines/verifier-trace.js',
     before: 'issue.links.push(p);', after: "if (p.activity === 'implementation') issue.links.push(p);",
     test: 'server/__tests__/verifier-trace-premises.test.js', title: 'reconciles 16 failed checks' },

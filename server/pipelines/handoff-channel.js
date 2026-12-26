@@ -111,6 +111,11 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
       return 'Independent brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
         ' in full first. All its instructions and requirements apply. Do not read earlier notes, brief.md or verdicts before reconciliation. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
     },
+    async pinDeliveries(text) {
+      const name = 'handoff-deliveries-'+scope+'.txt';
+      await write(name,text);
+      return notesDir+'/'+name+' (SHA-256 '+digest(text)+')';
+    },
     async publish(answer) {
       const name = 'handoff-'+scope+'.txt';
       await write(name,describe(answer));

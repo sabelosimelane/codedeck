@@ -57,7 +57,9 @@ export default function CrewRepairReview({ row, onClose, onRefresh }) {
   const crewRunId = row.workflowRunId === null ? row.repair.crewRunId : null;
   const needsOriginals = !['infrastructure', 'baseline', 'unresolved'].includes(classification);
   const originals = needsOriginals ? input.split(/[,\n]/).map(value => value.trim()) : [];
-  const valid = !needsOriginals || validOriginals(originals, crewRunId);
+  const samePlan = row.originBasis === 'plan' && classification === 'missing' &&
+    originals.length === 1 && originals[0] === references(row);
+  const valid = !needsOriginals || samePlan || validOriginals(originals, crewRunId);
   const canSave = !pending && !stale && valid && repairClasses.includes(classification)
     && reason.trim().length > 0 && reason.length <= 1000 && !reason.includes('\0');
 

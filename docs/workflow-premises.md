@@ -36,6 +36,23 @@ The incident fixture has five groups of 5, 3, 3, 2 and 3 checks. P58 addresses b
 
 Use the explicit link counts before judging individual performance. An override may have no executing team even when the workflow has a team. A baseline or infrastructure decision can close a review without crediting an author. Historical work without issue IDs stays visible as unallocated time, which can overlap inferred repair effort. Never add those totals. Review any uncertain origin against the original delivery and assignment. A historical decision on an alias alone needs a decision about the grouped issue.
 
+### Verify 3 and the next six pieces
+
+The [Verify 3 replay](../server/__tests__/verify-three-premises.test.js) has five checks, three verifier issues and one internal omission. The new board restarts numbering. The key includes the board and piece, and the original assignment uses the recorded developer attempt. P67 and P68 were earlier repairs, so neither increases the first-pass denominator.
+
+| Request | Original decision or delivery | Follow-up pieces |
+| --- | --- | --- |
+| External draft | Prior P67, m2, Develop 5 | P2, P3, P5 |
+| Emphasis | Prior P68, m3, Develop 5 | P1, P4, P5, P6 |
+| Replacement verbs | Prior P68, m3, Develop 5 | P1, P4, P5 |
+| Missing session notes | New P0 split, m1, Develop 6 | P5 |
+
+The six unique pieces account for 423,355 ms of implementation and 293,558 ms of supporting work. The three earlier deliveries in the fixture lack issue links. They still count against workflow-wide completeness. The simulated override preserves the workflow team's revision 8 as context. A second case assigns the executing team directly and checks its revision.
+
+* **At handoff**, freeze merged delivery references for the attempt. Independent reviewers see them only after their first judgment. A known file requires a matching source claim or a reason for leaving it unresolved. Claims establish what the verifier reported. Membership alone cannot establish causation.
+* **For historical implementation fixes**, check the dispatch record, tree continuity, first linked implementation change and unchanged file before that change. [Git proof](../server/__tests__/delivery-preimage.test.js) requires one eligible delivery for all removed lines, including the reported line when present. Unavailable history, mixed sources and additions alone cannot confirm an author. A replaced line identifies a contributor. Scope and preventability need separate evidence.
+* **For omitted work**, retain the [split actor and turn](../crew/__tests__/plan-origin-premises.test.js). Only use that decision when an earlier assignment does not cover the omission and the evidence is unambiguous. An existing assignment, a reporter and a later writer have distinct roles.
+
 ## How to extend the suite
 
 1. State the outcome and the actor allowed to change it before consulting the implementation. Give the expected count, forbidden effects and the event that should resume progress. Derive expectations from the product rule independently of the code being tested.

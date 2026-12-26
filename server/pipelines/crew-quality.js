@@ -3,6 +3,8 @@ import { isDevelopmentStep } from '../../shared/pipeline-definitions.mjs';
 import { traceCounters, traceVerifier } from './verifier-trace.js';
 import { assessmentComplete } from '../../shared/crew-quality.mjs';
 import { isCrewLaunch } from '../crew-settings.js';
+import { verifierIssueId } from './verifier-issue-id.js';
+import * as preimage from './delivery-preimage.js';
 
 // The journal attests to a specific attempt. Later assignments (including a
 // replacement that repairs the work) must never relabel an earlier developer.
@@ -118,7 +120,90 @@ function soloDeveloper(context, request) {
 const key = (p) => p.crewRunId + '/' + p.pieceId;
 const files = (p) => p.paths.filter((path) => !path.endsWith('/'));
 const original = (p) => !p.internal && !p.followUp && p.mergedAt !== null;
+// A previous repair can itself introduce a defect. Keep those deliveries
+// outside the first-pass denominator and require positive evidence of origin.
+const priorFix = (p, at) => p.followUp && !p.internal && p.commit && p.mergedAt && p.mergedAt < at;
 const unknown = { link: 'unknown', pieces: [] };
+
+// For a journaled failure without a source claim, use the first linked implementation
+// change only. A new board may have a different root commit with the same tree.
+export async function deliveryOrigins(run, pieces, requests, obligations, git = preimage) {
+  const origins = new Map();
+  if (run.host !== 'local' || !run.worktreePath || !requests.length) return origins;
+  const timeline = pieces
+    .filter((p) => p.workflowRunId === run.id && p.mergedAt && !p.inherited)
+    .sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
+  const checked = new Map(),
+    trees = new Map();
+  for (const r of requests) {
+    if (r.originals.length || r.attribution?.classification !== 'implementation' || !r.location) continue;
+    const obligation = obligations.find(
+      (o) =>
+        o.stepIndex === r.stepIndex &&
+        o.attempt === r.attempt &&
+        o.checkId === r.checkId &&
+        o.canonicalCheckId === r.checkId &&
+        o.createdAt === r.createdAt,
+    );
+    if (!obligation?.candidateDigest || !obligation.dispatchedAt) continue;
+    const id = verifierIssueId(run.id, r.stepIndex, r.attempt, r.checkId);
+    const before = timeline.filter((p) => p.mergedAt < r.createdAt);
+    const candidate = before.at(-1);
+    if (!candidate?.commit || candidate.mergedAt === before.at(-2)?.mergedAt) continue;
+    const after = timeline.filter((p) => p.mergedAt >= r.createdAt);
+    const fix = after.find(
+      (p) =>
+        p.followUp &&
+        p.activity === 'implementation' &&
+        p.issueIds?.includes(id) &&
+        files(p).includes(r.location),
+    );
+    if (!fix?.parentCommit || !fix.createdAt || fix.createdAt < obligation.dispatchedAt) continue;
+    const chain = after.filter((p) => p.mergedAt <= fix.mergedAt);
+    const base = chain[0].parentCommit;
+    if (
+      !base ||
+      chain.some(
+        (p, i) =>
+          p.crewRunId !== fix.crewRunId ||
+          (i && (p.parentCommit !== chain[i - 1].commit || p.mergedAt === chain[i - 1].mergedAt)),
+      )
+    )
+      continue;
+    const sources = before.filter(
+      (p) =>
+        p.crewRunId === candidate.crewRunId &&
+        !p.internal &&
+        p.owner?.memberId &&
+        p.commit &&
+        files(p).includes(r.location),
+    );
+    const commits = sources.map((p) => p.commit);
+    if (!sources.length || new Set(commits).size !== sources.length) continue;
+    const pair = candidate.commit + '/' + base;
+    if (!trees.has(pair))
+      trees.set(pair, await git.sameDeliveryTree(run.worktreePath, candidate.commit, base));
+    if (!trees.get(pair)) continue;
+    const proof = JSON.stringify([pair, fix.commit, fix.parentCommit, r.location, r.line, commits]);
+    if (!checked.has(proof)) {
+      checked.set(
+        proof,
+        await git.replacedDelivery({
+          cwd: run.worktreePath,
+          path: r.location,
+          line: r.line,
+          candidate: candidate.commit,
+          sources: commits,
+          fix: { commit: fix.commit, parentCommit: fix.parentCommit },
+        }),
+      );
+    }
+    const source = sources.find((p) => p.commit === checked.get(proof));
+    if (source) origins.set(id, key(source));
+  }
+  return origins;
+}
+
 // Explicit targets are authoritative. If any target is missing, outside the
 // workflow or still in progress, leave the request unresolved as a whole.
 function lineage(pieces, originals, reviewFor) {
@@ -148,7 +233,7 @@ function lineage(pieces, originals, reviewFor) {
     for (const id of ids) {
       const target = byId.get(id);
       if (!target?.mergedAt || target.mergedAt > at || target.workflowRunId !== workflowRunId) return unknown;
-      if (original(target)) found.add(target);
+      if (original(target) || priorFix(target, at)) found.add(target);
       else if (target.internal) {
         const review = reviewFor(id);
         const prior = originOf(
@@ -175,7 +260,11 @@ function lineage(pieces, originals, reviewFor) {
       const valid =
         p.createdAt &&
         targets.every(
-          (t) => t && original(t) && t.workflowRunId === p.workflowRunId && t.mergedAt <= p.createdAt,
+          (t) =>
+            t &&
+            (original(t) || priorFix(t, p.createdAt)) &&
+            t.workflowRunId === p.workflowRunId &&
+            t.mergedAt <= p.createdAt,
         );
       if (valid) for (const target of targets) sources.add(target);
       return { category, originalIds: valid ? originalIds : [] };
@@ -266,12 +355,24 @@ function originOf(row, inferred, pieces, context, evidence, review) {
     return priorAssignment(context, row, review.originals[0], classification);
   if (stepClasses.includes(classification)) return unknown;
   const board = row.source === 'internal' ? row.id.split('/')[0] : null;
+  const job = board && pieces.find((p) => key(p) === row.id);
+  if (job?.planOrigin && classification === 'missing') {
+    const { pieceId, owner } = job.planOrigin;
+    if (!review || (review.originals.length === 1 && review.originals[0] === board + '/' + pieceId)) {
+      return {
+        link: 'explicit',
+        basis: 'plan',
+        pieces: [],
+        solo: identity(context, owner, { ...job, pieceId }),
+      };
+    }
+  }
   const eligible = pieces.filter(
     (p) =>
       p.workflowRunId === row.workflowRunId &&
       (!board || board === p.crewRunId || (review && row.workflowRunId !== null)) &&
       !p.internal &&
-      !p.followUp &&
+      (!p.followUp || priorFix(p, row.createdAt)) &&
       p.createdAt &&
       p.createdAt < row.createdAt,
   );
@@ -291,7 +392,6 @@ function originOf(row, inferred, pieces, context, evidence, review) {
     return { link: 'explicit', pieces: targets };
   }
   if (classification === 'missing' && board && evidence.checkId) {
-    const job = pieces.find((p) => key(p) === row.id);
     if (job.originalIds.length) return inferred;
     const targets = eligible.filter((p) => p.round === job.round && p.units.includes(evidence.checkId));
     if (targets.length === 1) return { link: 'unit', pieces: targets };
@@ -462,6 +562,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       needsReview,
       version: review?.version ?? 0,
       reviewed: !!review,
+      ...(origin.basis && { originBasis: origin.basis }),
       ...(detail && { attribution: detail }),
       link: origin.link,
       original: people[0] ?? null,
@@ -471,7 +572,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     });
   }
 
-  for (const { source, workflowRunId, verified, requests, board, related } of records) {
+  for (const { source, workflowRunId, verified, requests, board, related, deliveryOrigins } of records) {
     const { pieces, costUsd } = source;
     const originals = pieces.filter(original);
     const candidates = related ? pieces.concat(related) : pieces;
@@ -534,6 +635,11 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     for (const { id, checkIds, request, links } of trace.issues) {
       const { checkId, impact, createdAt } = request;
       let origin = verifierOrigin(request, workflowRunId);
+      const ref = deliveryOrigins?.get(id);
+      if (ref && !request.originals.length) {
+        const proven = verifierOrigin({ ...request, originals: [ref] }, workflowRunId);
+        if (proven.link === 'explicit') origin = { ...proven, basis: 'delivery' };
+      }
       if (
         !board &&
         !request.originals.length &&

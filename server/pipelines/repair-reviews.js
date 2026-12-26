@@ -40,7 +40,10 @@ export function validateReview(value) {
       new Set(originals).size === originals.length &&
       (noTarget
         ? originals.length === 0
-        : originals.length > 0 && (originals.every(piece) || (originals.length === 1 && step(originals[0])))),
+        : originals.length > 0 && (originals.every(piece) || (originals.length === 1 && (
+          step(originals[0]) || (classification === 'missing' && piece(repairId) &&
+            originals[0] === repairId.slice(0, 36) + '/P0')
+        )))),
     'originals',
     'Name distinct original pieces or one earlier step and attempt. Leave exceptions and unresolved cases empty',
   );

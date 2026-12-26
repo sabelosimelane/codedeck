@@ -468,7 +468,12 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       }
       update(db, 'crew_runs', { id: run.id }, { scope, updated_at: time() });
       event(run.id, member.id, 'scope', scope, reason);
-      event(run.id, member.id, 'plan', split.id, `${given.length} pieces`);
+      // The split can finish in the same millisecond as the planner's turn.
+      // Pin that decision to its original turn, independent of later claims.
+      const active = readRows(db, 'turns', { run_id: run.id, round: run.round, member_id: member.id })
+        .filter(turn => turn.ended_at === null);
+      demand(active.length <= 1, 'plan: a member cannot have multiple active turns');
+      event(run.id, member.id, 'plan', split.id, JSON.stringify({ count: given.length, turn: active[0]?.number ?? null }));
       return { scope, pieces: ids };
     });
   }
