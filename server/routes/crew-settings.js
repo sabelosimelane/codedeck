@@ -101,7 +101,8 @@ function effortPage(snapshot, store) {
 async function qualityData(scope, service, store, notes, monitor, reviews, effortReviewDirectory) {
   const contexts = new Map();
   function context(id) {
-    if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id), notes, development: new Map() });
+    if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id), notes, development: new Map(),
+      attemptDurations: () => store.attemptDurations(id) });
     return contexts.get(id);
   }
   const records = [];

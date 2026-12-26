@@ -1,10 +1,11 @@
+import { validateRepairProof } from '../../shared/repair-proof.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 
 const positive = (value) => Number.isSafeInteger(value) && value > 0;
 const iso = (value) =>
   typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
-const fields = new Set(['id', 'workflowRunId', 'commit', 'mergedAt', 'paths', 'changes']);
+const fields = new Set(['id', 'workflowRunId', 'commit', 'mergedAt', 'paths', 'changes', 'proof']);
 
 function requireValue(ok, field) {
   if (!ok) throw new Error('Verification deliveries: invalid ' + field);
@@ -45,6 +46,10 @@ function validate(runId, rows, stamp) {
         Object.keys(row).every((key) => fields.has(key)),
       'fields',
     );
+    if (Object.hasOwn(row,'proof')) {
+      validateRepairProof(row.proof,check);
+      check(Object.keys(row.proof).length === 3,'proof fields');
+    }
     check(row.workflowRunId === runId, 'workflowRunId');
     check(
       typeof row.id === 'string' &&
@@ -118,7 +123,7 @@ export function createDeliveryJournal(db, now) {
 export async function deliveryBrief(rows, attempt, channel) {
   if (!rows?.length) return '';
   const lines = rows
-    .map(({ id, commit, paths, changes }) => JSON.stringify({ id, commit, paths, changes }))
+    .map(({ id, commit, paths, changes, proof }) => JSON.stringify({ id, commit, paths, changes, ruleId:proof?.ruleId }))
     .join('\n');
   const data =
     channel && lines.length > 1500 ? 'Read all records in ' + (await channel.pinDeliveries(lines)) : lines;

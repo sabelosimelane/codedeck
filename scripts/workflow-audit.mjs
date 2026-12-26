@@ -145,15 +145,15 @@ export function detected(hits, title) {
     && hit.failureMessages.some(message => message.includes('AssertionError')));
 }
 
-const directories = ['server/pipelines','server/terminal-driver','server/tasks','server/agent-profiles',
+const directories = ['repair-proof','server/pipelines','server/terminal-driver','server/tasks','server/agent-profiles',
   'server/evals','crew/src','crew/bin','shared/scoring'];
 function scripts(dir) {
   return readdirSync(dir, { recursive: true }).filter(file => /\.[cm]?js$/.test(file)).map(file => dir + '/' + file);
 }
-function discover() {
+export function discover() {
   return [...directories.flatMap(scripts),
     ...scripts('server/routes').filter(file => /\/(pipelines|tasks|team-|agent-reliability|crew-|evals|workflow-|improvements|resume-causes|terminal-drivers)/.test(file)),
-    ...scripts('shared').filter(file => /^shared\/(workflow-|component-|pipeline-|quality-|round-|resume-|terminal-driver|team-|eval-|agent-|crew-|closure-|todo-)/.test(file)),
+    ...scripts('shared').filter(file => /^shared\/(repair-|workflow-|component-|pipeline-|quality-|round-|resume-|terminal-driver|team-|eval-|agent-|crew-|closure-|todo-)/.test(file)),
     ...readdirSync('server').filter(file => /^(terminal-|crew-|workflow-|pipeline-|team-|worker-terminal).*\.js$/.test(file)).map(file => 'server/' + file),
     'server/ws-handler.js','server/index.js'];
 }

@@ -5,6 +5,7 @@
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { testRepair } from './board/repair-proof.js';
 import { Refused } from './board/errors.js';
 import { changedRange } from './board/accountability.js';
 import { changedFile, touches } from './board/paths.js';
@@ -230,7 +231,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
   }
 
   /** Spec §11.1, in its order. */
-  async function merge({ member, piece, paired }, summary, tested, linked) {
+  async function merge({ member, piece, paired, plan }, summary, tested, linked) {
     const worktree = member.worktree;
     if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
     const { run } = state();
@@ -260,6 +261,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     const told = linked ? withTestReport(summary, tested, run.project_config.checks) : summary;
     // No developer-supplied text or paths enter the shell. The hook compares
     // HEAD to the exact integration parent we just brought into the checkout.
+    const proof = testRepair(piece,plan,worktree);
     let checked;
     if (!linked) checked = await runChecks(run.project_config.checks.piece, member);
     else if (run.project_config.checks.changed && changed.length) {
@@ -273,6 +275,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
       throw new Refused('the run worktree was changed by someone else; it was taken in: run `crew finish` again, which merges it into your worktree and checks both together');
     }
 
+    if (proof && checked) testRepair(piece,plan,worktree);
     const { units, pieces } = state();
     const merged = id => id === piece.id || pieces.find(one => one.id === id)?.status === 'merged';
     const done = units.filter(unit => {
@@ -284,7 +287,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     const commit = await commitTree(worktree, tree, [integration, head], `${piece.id}: ${piece.title}`);
     await moveRef(commit, integration);
     const outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, submitted: head, changes,
-      commit, summary: told, done: done.map(unit => unit.id) });
+      commit, proof, summary: told, done: done.map(unit => unit.id) });
     onEvent(`${piece.id} merged: ${piece.title}`);
     await applyIntegration();
     if (!tracked) tickIgnoredPlan();

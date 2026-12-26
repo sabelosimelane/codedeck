@@ -458,6 +458,67 @@ export function reconcileRepairs(rows, summary) {
   return result;
 }
 
+// Only executed, accepted fixes can establish an opening or reopening.
+// Never infer a rule from a path match or apportion a shared test duration.
+function repairProofs(records, contexts, describe) {
+  const events = [];
+  const internals = new Set();
+  for (const { workflowRunId, source, requests, board } of records) {
+    for (const piece of source.pieces) {
+      if (!piece.proof || internals.has(key(piece))) continue;
+      internals.add(key(piece));
+      const person = describe(piece);
+      events.push({
+        ...piece.proof, scope: piece.workflowRunId ?? 'standalone/' + piece.crewRunId,
+        opened: piece.createdAt, closed: piece.mergedAt,
+        people: [person], jobs: [{ id: key(piece), person, effortMs: piece.effortMs }],
+      });
+    }
+    if (!workflowRunId) continue;
+    const context = contexts.get(workflowRunId);
+    const receipts = context?.notes?.premiseProofs?.(workflowRunId) ?? [];
+    if (!receipts.length) continue;
+    let durations;
+    for (const receipt of receipts) {
+      const { ruleId, testMs, verifierIndex, verifierAttempt, stepIndex, attempt, checkIds, createdAt } = receipt;
+      const round = requests.filter(r => r.stepIndex === verifierIndex && r.attempt === verifierAttempt);
+      const matches = (r, ids) => (r.checkIds ?? [r.checkId]).some(id => ids.includes(id));
+      const covered = receipts.filter(p => p.stepIndex === stepIndex && p.attempt === attempt &&
+        p.verifierIndex === verifierIndex && p.verifierAttempt === verifierAttempt).flatMap(p => p.checkIds);
+      const findings = round.filter(r => matches(r, checkIds));
+      if (!findings.length) throw new Error('Missing verifier finding for repair proof in ' + workflowRunId);
+      const issue = r => verifierIssueId(workflowRunId, verifierIndex, verifierAttempt, r.checkId);
+      const ids = findings.map(issue);
+      const coveredIssues = round.filter(r => matches(r, covered)).map(issue);
+      const pieces = source.pieces.filter(p => p.activity === 'implementation' && p.mergedAt &&
+        p.issueIds.some(id => ids.includes(id)) && p.owner?.stepIndex === stepIndex && p.owner.attempt === attempt);
+      const jobs = pieces.map(p => ({
+        id: key(p), person: describe(p), effortMs: p.effortMs,
+        mixed: p.issueIds.some(id => !coveredIssues.includes(id)),
+      }));
+      if (!pieces.length && !board) {
+        const saved = context.history.attempts.find(a => a.stepIndex === stepIndex && a.attempt === attempt);
+        const agent = context.run.definition.steps[stepIndex].agent;
+        const person = identity(context, { stepIndex, attempt, provider: saved?.provider, model: saved?.model });
+        const solo = saved && (saved.provider || (agent.id === saved.agentId &&
+          agent.assignment?.agentRevision === saved.agentRevision && !isCrewLaunch(agent.launchCommand)));
+        const id = stepIndex + ':' + attempt;
+        if (solo) durations ??= context.attemptDurations();
+        jobs.push({
+          id: workflowRunId + '/step/' + id, person,
+          effortMs: solo ? durations.get(id) ?? null : null,
+          mixed: round.some(r => !matches(r, covered)),
+        });
+      }
+      events.push({
+        scope: workflowRunId, ruleId, testMs, opened: findings.map(r => r.createdAt).sort((a, b) => Date.parse(a) - Date.parse(b))[0],
+        closed: createdAt, people: jobs.map(j => j.person), jobs,
+      });
+    }
+  }
+  return events;
+}
+
 export function qualityReport(records, contexts, filter, reviewFor = () => null) {
   const accountability = {
     captured: 0,
@@ -569,6 +630,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       needsReview,
       version: review?.version ?? 0,
       reviewed: !!review,
+      ...(review && Object.hasOwn(review, 'designPause') && { designPause: review.designPause }),
       ...(origin.basis && { originBasis: origin.basis }),
       ...(detail && { attribution: detail }),
       link: origin.link,
@@ -699,7 +761,8 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
   ) {
     summary.costPerVerifiedUsd = summary.costUsd / summary.verified;
   }
-  const { metrics, groups } = qualityMetrics({
+  const { metrics, groups, prevention } = qualityMetrics({
+    proofs: repairProofs(records, contexts, describe),
     records, rows, work: work.values(), dimension: filter,
     describeTiming: t => identity(contexts.get(t.workflowRunId), t, t),
   });
@@ -715,6 +778,13 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     summary: {
       ...summary,
       metrics,
+      prevention: {
+        ...prevention,
+        assessedPauses: rows.filter(row => Object.hasOwn(row, 'designPause')).length,
+        unnecessaryPauses: rows.filter(row => row.designPause === 'unnecessary').length,
+        failed: records.filter(r => !r.board && !r.verified && contexts.get(r.workflowRunId)?.run?.status === 'error').length,
+        stopped: records.filter(r => !r.board && !r.verified && contexts.get(r.workflowRunId)?.run?.status === 'stopped').length,
+      },
       accountability: reconcileRepairs(rows, { ...summary, accountability }),
       repairPieces: repairs.size,
       firstPass: summary.originals - affected.size,

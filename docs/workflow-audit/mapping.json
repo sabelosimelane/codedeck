@@ -47,5 +47,6 @@
   "command:finish": "crew-verification",
   "command:update": "crew-verification",
   "command:check": "crew-verification",
-  "command:ask-owner": "crew-questions"
+  "command:ask-owner": "crew-questions",
+  "command:premise": "internal-repair-proof"
 }

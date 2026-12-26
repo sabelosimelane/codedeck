@@ -6,7 +6,11 @@ const piece = { title: 'First', goal: 'Build', covers: ['T1'], paths: ['src/'] }
 const plan = { scope: 'phase', reason: 'split', pieces: [{ key: 'a', ...piece }] };
 const note = { kind: 'fact', body: 'Ready' };
 const page = { page: 2, size: 5 };
+const premise = {key:'session.fresh',rule:'Keep the session current',cases:[
+  {name:'deleted',outcome:'fail'}, {name:'renamed',outcome:'pass'}, {name:'unchanged',outcome:'pass'},
+]};
 const commands = [
+  ['premise', 'premise', {premise}],
   ['board', 'board', {}], ['status', 'status', {}], ['brief', 'brief', {}],
   ['plan.add', 'planAdd', plan], ['piece.add', 'pieceAdd', piece],
   ['piece.amend', 'pieceAmend', { id: 'P1', title: 'Second' }],

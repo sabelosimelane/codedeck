@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { absolute, demand, isObject, text } from '../guard.js';
+import { checkBaseline, pinHistory, recordRule, repairPlan, repairGuidance } from './repair-proof.js';
 import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, roundIssues } from './repair-issues.js';
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
@@ -117,6 +118,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** The units and the split piece of a round that begins. */
   function begin(run, plan, brief, link) {
     pinIssues(db, run, brief, link, event);
+    pinHistory(db, run, brief, link, event);
     const { id: runId, round } = run;
     keepBrief(runId, round, brief);
     for (const unit of plan.units) insert(db, 'units', { run_id: runId, round, ...unit, done: 0 });
@@ -177,6 +179,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     transaction(() => {
       const run = runOf(runId);
       pinIssues(db, run, brief, link, event);
+      pinHistory(db, run, brief, link, event);
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -373,6 +376,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       })),
       limits: run.profile.limits ?? null,
       holds: held ? shown(held) : null,
+      ...(held && (held.kind === 'repair' || held.created_by === REPORTER) && repairGuidance(db,held)),
       unread: readRows(db, 'messages', { run_id: run.id, to_member: member.id }).filter(message => message.delivered_at === null).length,
     };
   }
@@ -439,6 +443,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandBuilder(member);
       const split = piecesOf(run).find(piece => piece.kind === 'split');
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
+      if (currentLink() !== null) checkBaseline(readFileSync(briefFile(run.id,run.round),'utf8'),run.run_worktree);
       const pin = roundIssues(db, run);
       if (pin && scope !== 'follow_up') throw new Refused('Repair issues require scope follow_up and unit B1.');
       for (const piece of given) checkIssues(pin, piece);
@@ -507,7 +512,22 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       event(run.id, member.id, 'piece_add', id, detail === null ? '' : JSON.stringify(detail));
       for (const item of given.findings ?? []) event(run.id, member.id, 'repair_finding', id, JSON.stringify(item));
       for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
+      if (given.premise !== undefined) recordRule(db,added,member.id,given.premise,currentLink(),event);
       return pieceNow(run, id);
+    });
+  }
+
+  // A failing final check has a command, not a known cause. Only the member
+  // holding it can declare the diagnosis. A retry cannot narrow the contract.
+  function premise(who, input) {
+    return transaction(() => {
+      const {run,member} = context(who);
+      demandBuilder(member);
+      const held = piecesOf(run).find(piece => piece.claimed_by === member.id && piece.status === 'claimed');
+      if (held?.kind !== 'repair') throw new Refused('Claim a final-check repair first.');
+      if (repairPlan(db,held)) throw new Refused('The premise is already recorded. See crew status.');
+      recordRule(db,held,member.id,input.premise,currentLink(),event);
+      return repairGuidance(db,held);
     });
   }
 
@@ -660,7 +680,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
    * (§8.4). The new integration commit and the units it completes are recorded in the same
    * transaction, so that a killed crew never holds only some of them.
    */
-  function merged(runId, { piece: id, changedFiles, commit, submitted, changes, summary: told, done = [] }) {
+  function merged(runId, { piece: id, changedFiles, commit, submitted, changes, proof, summary: told, done = [] }) {
     demand(Array.isArray(changedFiles) && changedFiles.every(changedFile) && new Set(changedFiles).size === changedFiles.length,
       'merged: changedFiles must be a list of distinct repository files');
     demand(typeof commit === 'string' && PATTERNS.git.test(commit), 'merged: integration commit must be a Git SHA');
@@ -689,6 +709,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       event(runId, piece.claimed_by, 'merged_by', id, String(changedFiles.length));
       for (const file of changedFiles) event(runId, piece.claimed_by, 'merged_path', id, file);
       event(runId, piece.claimed_by, 'submitted', id, submitted);
+      if (proof) {
+        const {cases,...header} = proof;
+        event(runId,piece.claimed_by,'repair_proof',id,JSON.stringify({...header,count:cases.length}));
+        for (const result of cases) event(runId,piece.claimed_by,'repair_result',id,JSON.stringify(result));
+      }
       for (const range of ranges) event(runId, piece.claimed_by, 'changed_lines', id, JSON.stringify(range));
       // The queue advances its ref from this exact integration SHA. Capture
       // it before later deliveries or outside edits can move the baseline.
@@ -882,7 +907,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         }
       }
       setPiece(run, piece.id, { status: 'merging' });
-      return { run, member, piece: pieceNow(run, piece.id), paired };
+      return { run, member, piece: pieceNow(run, piece.id), paired,
+        plan: piece.kind === 'repair' || piece.created_by === REPORTER ? repairPlan(db,piece) : null };
     });
   }
 
@@ -1026,7 +1052,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
-    status, brief, planAdd, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
+    status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
     noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn,
   };
 }

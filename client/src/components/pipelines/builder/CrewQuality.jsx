@@ -194,6 +194,7 @@ function RepairTable({ rows, onReview }) {
             {row.source === 'verifier' && <small>{row.impact ?? 'Unclassified'}</small>}
             <span>{title(row.classification)}</span>
             {row.reviewed && <small>Reviewed · v{row.version}</small>}
+            {row.designPause && <small>Design pause · {title(row.designPause)}</small>}
             {row.needsReview && <span className="perf-issue">Pending review</span>}
             <button type="button" aria-label={reviewLabel(row)} onClick={() => onReview(row)}>Review</button>
             <RunDetails row={row} />
@@ -237,21 +238,77 @@ function Share({ amount, total, time = false, summary = false }) {
   );
 }
 
-function GroupTable({ rows, source }) {
+function repeatTime(p, verified, local) {
+  if (!p.repeatMs && (!p.executions || p.untimed)) return 'N/A';
+  if (local) return duration(p.repeatMs);
+  return verified ? duration(Math.round(p.repeatMs / verified)) : 'N/A';
+}
+
+function Prevention({ summary, local }) {
+  const { prevention: p, verified } = summary;
+  return (
+    <div className="perf-accountability" role="region" aria-label="Repair prevention">
+      <div className="imp-heading">
+        <strong>Repair prevention</strong>
+        {!local && <small>{verified} verified · {p.failed} failed · {p.stopped} stopped</small>}
+      </div>
+      <dl>
+        <div>
+          <dt>First repairs reopened</dt>
+          <dd>{rate(p.reopened, p.firstRepairs, 'N/A')}</dd>
+          <small>{p.firstRepairs ? p.reopened + ' / ' + p.firstRepairs + ' rules repaired again' : 'No first repair proofs'}</small>
+        </div>
+        <div>
+          <dt>{local ? 'Repeat time' : 'Repeat time per verified delivery'}</dt>
+          <dd>{repeatTime(p, verified, local)}</dd>
+          {!local && p.repeatMs > 0 && <small>{duration(p.repeatMs)} measured across all runs</small>}
+          {p.untimed > 0 && <small className="perf-issue">{p.untimed} untimed repeat{p.untimed === 1 ? '' : 's'}</small>}
+        </div>
+        <div>
+          <dt>Focused test time</dt>
+          <dd>{p.executions ? p.executions + ' accepted proof' + (p.executions === 1 ? '' : 's') + ' · ' + duration(p.testMs) : 'Unmeasured'}</dd>
+        </div>
+        <div>
+          <dt>Unnecessary design pauses</dt>
+          <dd>{rate(p.unnecessaryPauses, p.assessedPauses, 'N/A')}</dd>
+          <small>{p.assessedPauses ? p.unnecessaryPauses + ' / ' + p.assessedPauses + ' owner-assessed repairs'
+            : 'No owner assessments'}</small>
+        </div>
+      </dl>
+      <small>
+        Reopenings require another accepted fix for the same rule after the first passed.
+        Repeat time combines confirmed repairs of earlier fixes with timed work on reopened rules. Each fix counts once.
+        Test time can overlap that work.
+      </small>
+    </div>
+  );
+}
+
+function GroupTable({ rows, source, verified, local }) {
   const label = qualityGroups[source];
   return (
     <>
       <small>
         Performed time goes to the group doing the repair. Linked time goes to the original work.
         These are two views of the same effort. Do not add them.
+        Reopenings follow the first fixer. Each group contributes to the same verified delivery total.
       </small>
       <EvidenceTable title={'Quality by ' + label} columns={[
-        label, 'First-pass yield', 'Repeat implementation performed', 'Repairs performed / Crew time', 'Linked to originals',
+        label, 'First-pass yield', 'First repairs reopened', local ? 'Repeat time' : 'Repeat time / verified delivery', 'Repeat implementation performed', 'Repairs performed / Crew time', 'Linked to originals',
       ]}>
-        {rows.map(({ id, label, firstPass, originals, metrics: m }) => (
+        {rows.map(({ id, label, firstPass, originals, metrics: m, prevention: p }) => (
           <tr key={id}>
             <th scope="row" title={id}>{label}</th>
             <td><Share amount={firstPass} total={originals} /></td>
+            <td>
+              <strong>{rate(p.reopened, p.firstRepairs, 'N/A')}</strong>
+              {p.firstRepairs > 0 && <small>{p.reopened} / {p.firstRepairs} reopened</small>}
+            </td>
+            <td>
+              <strong>{repeatTime(p, verified, local)}</strong>
+              {p.executions > 0 && <small>{duration(p.testMs)} focused tests</small>}
+              {p.untimed > 0 && <small className="perf-issue">{p.untimed} untimed</small>}
+            </td>
             <td><Share amount={m.repeatMs} total={m.implementationMs} time /></td>
             <td><Share amount={m.repairMs} total={m.crewMs} time /></td>
             <td><strong>{duration(m.linkedRepairMs)} linked</strong><small>{duration(m.linkedRepeatMs)} repeat</small></td>
@@ -388,7 +445,8 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
         Repeat implementation measures the share of implementation repair time spent fixing earlier repairs.
         It does not prove that the work was preventable. Repair share compares timed repairs with Crew agent time across closed turns.
       </small>
-      {grouped && rows.length > 0 && <GroupTable rows={rows} source={source} />}
+      <Prevention summary={s} local={local} />
+      {grouped && rows.length > 0 && <GroupTable rows={rows} source={source} verified={s.verified} local={local} />}
       <Accountability evidence={s.accountability} total={repairs} />
       {s.traceability && <VerifierCoverage trace={s.traceability} />}
       <div>

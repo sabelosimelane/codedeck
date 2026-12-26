@@ -1,4 +1,4 @@
-import { repairClasses } from '../../shared/crew-quality.mjs';
+import { designPauseAssessments, repairClasses } from '../../shared/crew-quality.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { CrewSettingsError } from '../crew-settings.js';
 
@@ -11,7 +11,7 @@ const step = (value) =>
   typeof value === 'string' &&
   /^step\/(?:[0-9]|[12][0-9]|3[0-2])\/[1-9]\d*$/.test(value) &&
   Number.isSafeInteger(Number(value.split('/')[2]));
-const fields = ['workflowRunId', 'crewRunId', 'repairId', 'classification', 'originals', 'reason', 'version'];
+const fields = ['workflowRunId', 'crewRunId', 'repairId', 'classification', 'originals', 'reason', 'version', 'designPause'];
 export function validateReview(value) {
   const errors = [];
   const check = (ok, name, detail) => {
@@ -32,6 +32,12 @@ export function validateReview(value) {
     'repairId',
     'Use a recorded repair ID',
   );
+  const assessed = obj && Object.hasOwn(value, 'designPause');
+  if (assessed) {
+    check(isUuid(workflowRunId) && typeof repairId === 'string' && /^[a-f0-9]{64}$/.test(repairId) &&
+      designPauseAssessments.includes(value.designPause), 'designPause',
+    'Choose useful or unnecessary only for a verifier repair');
+  }
   check(repairClasses.includes(classification), 'classification', 'Choose a repair classification');
   const noTarget = ['baseline', 'infrastructure', 'unresolved'].includes(classification);
   check(
@@ -61,7 +67,8 @@ export function validateReview(value) {
     'Use the displayed review version',
   );
   if (errors.length) throw new CrewSettingsError('Invalid repair review', 400, errors);
-  return { workflowRunId, crewRunId, repairId, classification, originals, reason, version };
+  return { workflowRunId, crewRunId, repairId, classification, originals, reason, version,
+    ...(assessed && { designPause: value.designPause }) };
 }
 
 // Append-only. A correction never overwrites the source finding or earlier decisions.

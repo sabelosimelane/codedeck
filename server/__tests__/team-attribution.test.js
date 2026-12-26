@@ -237,6 +237,7 @@ it('splits measured running time by actual attempt and excludes owner waiting', 
   update(8000, 'running', 2);
   update(12000, 'complete', 2);
   expect(runs.attribution(run.id).attempts.map((a) => a.activeMs)).toEqual([2000, 4000]);
+  expect(runs.attemptDurations(run.id)).toEqual(new Map([['0:1', 2000], ['0:2', 4000]]));
 });
 
 it.each([

@@ -1,3 +1,4 @@
+import { createPremiseProofStore } from './premise-proof-store.js';
 import { createRepairJournal } from './repair-accountability.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 
@@ -67,6 +68,7 @@ export function createNoteStore(db, { now = () => new Date().toISOString() } = {
   const stepGuard = stepIndex => { if (!Number.isInteger(stepIndex) || stepIndex < 0 || stepIndex > 32) throw new TypeError('stepIndex must be an integer from 0 to 32'); };
   return {
     ...createRepairJournal(db, now),
+    ...createPremiseProofStore(db, now),
     add(record) {
       if (!record || typeof record !== 'object' || Array.isArray(record)) throw new TypeError('note must be an object');
       for (const key of Object.keys(record)) if (!FIELDS.includes(key)) throw new TypeError(`${key} is an unknown field`);

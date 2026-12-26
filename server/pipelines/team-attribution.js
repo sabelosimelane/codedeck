@@ -266,6 +266,7 @@ export function createTeamAttribution(db) {
       }
     },
     // Individual and override assignments are useful even for a run that never had a team.
+    attemptDurations: id => attemptDurations(id, clock(id)),
     participation(id) {
       const origin = readOrigin(id);
       return { teamId: origin?.teamId ?? null, teamName: origin?.teamName ?? null,

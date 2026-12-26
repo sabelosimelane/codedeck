@@ -26,7 +26,16 @@ const findingLinks = [
   'For a simple known repair without check locations, use `--repairs P1,P2` alone with the merged piece IDs on this board.',
 ].join(' ');
 
-const repairLinks = [causeLinks, findingLinks].join('\n');
+const examplePremise = '{"key":"session.fresh","rule":"Only a current session may publish","cases":[{"name":"changed while awaiting read","outcome":"fail"},{"name":"changed during last write wait","outcome":"fail"},{"name":"unchanged session","outcome":"pass"}]}';
+const planning = 'Use a stable behavioral key across files, tasks and agents. Probe 3–6 distinct cases with their actual old outcomes, the failure first, a neighboring path or input next, a valid control last. Vary formatting, size, order, equivalent inputs and callers, or change state at the last wait before each effect. Cover checks triggered by edited files. On repeat, stop for structural review and add a review object with assumption, change and callers explaining the failed assumption, structural change and affected callers. Retest every prior case too.';
+const repairLinks = [causeLinks, findingLinks, planning,
+  'Every product defect, implementation or integration repair requires --premise with one single-quoted JSON object like ' + examplePremise
+  + '. Include test paths. Keep new scope separate using specification and its own evidence.'].join('\n');
+const builderProof = 'After claiming a repair run `crew update` and `crew status` before writing tests. Follow repairProof in your own checkout before editing and rerun green after any integration changes. For a failed final check without repairProof, diagnose first and run `crew premise --file <file>` with {"premise":'
+  + examplePremise + '}. ' + planning + ' If tests cannot run, ask the owner with evidence.';
+const executable = (workflow, brief) => workflow && /^(?:Executable repair proof v1|REPAIR_PLAN) /m.test(brief);
+const plannerProof = 'Only the split owner may create the ignored focused test harness under the notes directory in the run worktree. Run every red CASE there before submitting the plan. Keep the tests and exact commands for the reporter. Assign equivalent permanent tests in member worktrees. Leave all other run files untouched.';
+const reporterProof = 'In the run worktree, rerun every green CASE with the unchanged focused tests and commands before reporting completion, after any plan edits. If a case fails, report the defect. If blocked, ask the owner.';
 
 const issueLinks = 'When the workflow brief declares REPAIR_ISSUE lines, use the repairIssues in `crew status`. Set scope to follow_up and covers to ["B1"]. Give every plan entry an issueIds array of exact declared IDs and an activity of implementation, test, documentation or evidence. Cover every issue. For every `crew piece add`, including internal repairs, supply `--issue-ids <id>,<id> --activity <kind>` alongside any required cause. Link tests and evidence to the issues they address even on different files. Omit these fields when no issues are declared.';
 
@@ -85,11 +94,13 @@ export function firstPrompt({ pending = [], paired = false, workflow = false, me
   return `You are ${memberId}, a member of a crew of coding agents that builds one phase of a plan. No member leads it.
 
 ## Rules
-- Work only in your own worktree: ${worktree}. It is a detached Git worktree of your own.
+- ${executable(workflow,brief) ? 'Build in your own worktree:' : 'Work only in your own worktree:'} ${worktree}. It is a detached Git worktree of your own.
 - Work is split into pieces on a shared board. Build only a piece you have claimed, and only inside its paths.
 - Never change the plan file${phase.source ? ` (${phase.source})` : ''}; finished tasks are ticked for you.
 - Do not start sub-agents or other agents. Do not switch branches, push or create worktrees.
 - ${workflow ? focusedTests : "Run targeted tests yourself; use `crew check` for anything larger, as checks run one at a time. A piece is merged only when the project's checks pass."}
+
+- ${builderProof}
 
 ## The crew command
 It is \`crew\`, on your PATH; its full path is ${crewPath}.
@@ -113,7 +124,7 @@ ${workflow ? issueLinks : ''}
 ## Where you are
 Environment variables set for you: ${envNames.length > 0 ? envNames.join(', ') : 'none of the project’s own'}.
 You may read files the brief names in ${runWorktree} (review findings, test environment notes, attachments): Git ignores some of them, so your worktree lacks them.
-Where the brief names ${runWorktree}, use your own worktree.
+${executable(workflow,brief) ? plannerProof : 'Where the brief names ' + runWorktree + ', use your own worktree.'}
 ${phase.heading ? `\n## The phase\n${phase.heading} (from ${phase.source})\n` : ''}
 ## Units to deliver
 ${list(units.map(unit => `${unit.id}: ${unit.text}`))}
@@ -141,6 +152,7 @@ export function nextPrompt({ pending = [], workflow = false, held, claimable, me
     parts.push(focusedTests, issueLinks);
     if (!pending.length && (held || claimable.length)) parts.push(focusedFinish);
   }
+  if (held?.kind === 'repair' || held?.created_by === 'reporter' || claimable.length) parts.push(builderProof);
   if (messages.length > 0) parts.push(`Messages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}`);
   if (pieces) parts.push(`The board:\n${pieces}`);
   return parts.join('\n\n');
@@ -163,6 +175,7 @@ Check that nothing the brief asks for is missing, and write the note the brief d
 - For needs_input, first put each question with \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\`.
 - \`crew\` is on your PATH; its full path is ${crewPath}. \`crew status\` and \`crew piece list\` show the board.
 
+${executable(workflow,brief) ? reporterProof : ''}
 ## What this round was taken to be
 ${scope ? `The member that split the work gave it the scope \`${scope.scope}\` (${scope.scope === 'phase' ? 'the tasks of the current phase' : 'something else first, such as repairs'}): ${scope.reason}` : 'The work was not split.'}
 Units:

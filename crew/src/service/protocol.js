@@ -7,6 +7,7 @@ import { pathProblem } from '../board/paths.js';
 import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
 import { classifications, hasAttribution, repairProblem } from '../board/accountability.js';
 import { activities, issueProblem, validIssueIds } from '../board/repair-issues.js';
+import { validatePremise } from '../board/repair-proof.js';
 import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
 
@@ -32,9 +33,9 @@ const path = (value, at) => {
   return problem ? [[at, problem]] : [];
 };
 
-const findings = (value, at) => {
+const structured = validate => (value, at) => {
   try {
-    validateFindings(value, at);
+    validate(value, at);
     return [];
   } catch (error) {
     if (!(error instanceof TypeError)) throw error;
@@ -114,11 +115,12 @@ const COMMANDS = {
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
   'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), ...issueFields, repairs: optional(list(1, 30, pieceId)),
-    findings: optional(findings), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
+    premise: optional(structured(validatePremise)), findings: optional(structured(validateFindings)), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
   'piece.list': { run: 'pieceList', fields: paging },
   'piece.show': { run: 'pieceShow', fields: byPiece },
+  premise: { run: 'premise', fields: { premise: required(structured(validatePremise)) } },
   claim: { run: 'claim', fields: byPiece },
   release: { run: 'release', fields: { reason: required(textOf(500)) } },
   'note.add': { run: 'noteAdd', fields: noteFields },

@@ -51,7 +51,53 @@ function counters(crewMs) {
   return { crewMs, repairMs: 0, implementationMs: 0, repeatMs: 0, linkedRepairMs: 0, linkedRepeatMs: 0 };
 }
 
-export function qualityMetrics({ records, work, rows, dimension, describeTiming }) {
+function preventionCounters() {
+  return { firstRepairs: 0, reopened: 0, executions: 0, testMs: 0, repeatMs: 0, untimed: 0 };
+}
+
+function groupFor(dimension, people) {
+  const owners = people.map(p => groupOf(dimension, p));
+  if (!owners.length || owners.includes(unknown)) return unknown;
+  const identities = new Set(owners.map(([id]) => JSON.stringify(id)));
+  return identities.size > 1 ? ['shared', 'Shared'] : owners[0];
+}
+
+// The denominator is the first accepted fix per rule and workflow. A second
+// report that was already open at acceptance cannot be a reopening.
+function measureProofs(events, board, add, charged) {
+  const first = new Map(), reopened = new Set(), jobs = new Map();
+  const local = people => !board || (people.length && people.every(p => p.crewRunId === board));
+  for (const event of events.sort((a, b) => Date.parse(a.closed) - Date.parse(b.closed))) {
+    const id = JSON.stringify([event.scope, event.ruleId]);
+    const initial = first.get(id);
+    const repeat = initial && Date.parse(event.opened) > Date.parse(initial.closed);
+    if (!initial) {
+      first.set(id, event);
+      if (local(event.people)) add(event.people, 'firstRepairs', 1);
+    } else if (repeat && !reopened.has(id)) {
+      reopened.add(id);
+      if (local(initial.people)) add(initial.people, 'reopened', 1);
+    }
+    if (local(event.people)) {
+      add(event.people, 'executions', 1);
+      add(event.people, 'testMs', event.testMs);
+    }
+    for (const job of event.jobs) {
+      if (charged.has(job.id) || !local([job.person])) continue;
+      if (!jobs.has(job.id)) jobs.set(job.id, { ...job, repeat: false, first: false });
+      const total = jobs.get(job.id);
+      if (repeat) total.repeat = true;
+      else total.first = true;
+    }
+  }
+  for (const { person, first, repeat, mixed, effortMs } of jobs.values()) {
+    if (!repeat) continue;
+    if (first || mixed || effortMs === null) add([person], 'untimed', 1);
+    else add([person], 'repeatMs', effortMs);
+  }
+}
+
+export function qualityMetrics({ records, work, rows, dimension, describeTiming, proofs = [] }) {
   const grouped = qualityDimensions.includes(dimension);
   const groups = new Map();
   // A board query also carries whole-workflow records solely for tracing evidence.
@@ -59,10 +105,16 @@ export function qualityMetrics({ records, work, rows, dimension, describeTiming 
   const local = records.filter(r => !r.board);
   const measured = local.every(r => r.source.timing !== undefined);
   const metrics = counters(measured ? 0 : null);
+  const prevention = preventionCounters();
+  const charged = new Set();
+  function add(people, field, amount) {
+    prevention[field] += amount;
+    if (grouped) group(groupFor(dimension, people)).prevention[field] += amount;
+  }
   function group([identity, label]) {
     const id = dimension + ':' + JSON.stringify(identity);
     if (!groups.has(id))
-      groups.set(id, { source: dimension, id, label, createdAt: null, originals: 0, firstPass: 0, metrics: counters(null) });
+      groups.set(id, { source: dimension, id, label, createdAt: null, originals: 0, firstPass: 0, metrics: counters(null), prevention: preventionCounters() });
     return groups.get(id);
   }
   const byOwner = p => group(groupOf(dimension, p));
@@ -91,15 +143,16 @@ export function qualityMetrics({ records, work, rows, dimension, describeTiming 
     const { piece, effortMs, implementation, confirmed, partial, origins } = job;
     if (effortMs === null) continue;
     const repeat = implementation && confirmed && !partial && origins.size > 0 && [...origins.keys()].every(id => prior.has(id));
+    if (repeat) {
+      charged.add(key(piece));
+      add([piece], 'repeatMs', effortMs);
+    }
     const performed = [metrics], linked = [metrics];
     if (grouped) {
       performed.push(byOwner(piece).metrics);
-      const owners = [...origins.values()].map(p => groupOf(dimension, p));
-      const identities = new Set(owners.map(([id]) => JSON.stringify(id)));
       // Partial findings can still name confirmed source assignments (P39).
       // They never establish that every cause was itself a repair.
-      const target = !confirmed || !owners.length || owners.includes(unknown)
-        ? unknown : identities.size > 1 ? ['shared', 'Shared'] : owners[0];
+      const target = confirmed ? groupFor(dimension, [...origins.values()]) : unknown;
       linked.push(group(target).metrics);
     }
     for (const m of performed) {
@@ -112,5 +165,6 @@ export function qualityMetrics({ records, work, rows, dimension, describeTiming 
       if (repeat) m.linkedRepeatMs += effortMs;
     }
   }
-  return { metrics, groups: [...groups.values()] };
+  measureProofs(proofs, board, add, charged);
+  return { metrics, groups: [...groups.values()], prevention };
 }

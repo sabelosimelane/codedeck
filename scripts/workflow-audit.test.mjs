@@ -123,3 +123,11 @@ test('a new command needs its own passing acceptance and rejection evidence', as
     assert.throws(() => verifyCommands(mapping, bad), /command:check/);
   }
 });
+
+test('detects skipping first repair proof, dropping earlier probes and conflating rule histories', async () => {
+  const { faults } = await import('./workflow-faults.mjs');
+  for (const id of ['skip-execution','forget-repair-control','allow-unproven-fix','pool-reopenings'])
+    assert.ok(faults.some(f=>f.id===id),id);
+  const { discover } = await import('./workflow-audit.mjs');
+  for (const file of ['repair-proof/index.mjs','shared/repair-proof.mjs']) assert.ok(discover().includes(file),file);
+});

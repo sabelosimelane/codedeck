@@ -1,6 +1,9 @@
+import { validateRepairProof } from './repair-proof.mjs';
 import { AGENT_ASSIGNMENT_SOURCES, isUuid } from './pipeline-definitions.mjs';
 import { checkedPage, isCrewRunId } from './crew-performance.mjs';
 export const qualityDimensions = Object.freeze(['crew', 'team', 'agent', 'member', 'model']);
+
+export const designPauseAssessments = Object.freeze(['useful', 'unnecessary']);
 
 export const repairClasses = Object.freeze([
   'implementation',
@@ -250,6 +253,11 @@ export function validateQualitySource(value, selection) {
       row.requester === null ? null : worker(row.requester, (ok, key) => check(ok, 'requester.' + key), true);
     if (requester && workflowRunId === null) check(requester.stepIndex === null, 'requester.stepIndex');
     const extra = {};
+    if (Object.hasOwn(row, 'proof')) {
+      check(internal && createdAt && mergedAt && object(row.proof), 'proof');
+      check(Object.keys(row.proof).length === 3, 'proof fields');
+      extra.proof = validateRepairProof(row.proof, (ok, field) => check(ok, 'proof.' + field));
+    }
     if (Object.hasOwn(row, 'planOrigin')) {
       const plan = row.planOrigin;
       check(
@@ -418,6 +426,10 @@ function trace(row, check) {
     return other;
   });
   const extra = {};
+  if (Object.hasOwn(row, 'designPause')) {
+    check(reviewed && source === 'verifier' && designPauseAssessments.includes(row.designPause), 'designPause');
+    extra.designPause = row.designPause;
+  }
   if (Object.hasOwn(row, 'originBasis')) {
     check(
       link === 'explicit' && original?.pieceId && original.memberId && !additionalOriginals.length &&
@@ -556,6 +568,27 @@ function qualityMetrics(m, check) {
   return result;
 }
 
+function preventionMetrics(value, check, summary) {
+  check(object(value), 'prevention');
+  const result = {};
+  const fields = ['firstRepairs', 'reopened', 'executions', 'testMs', 'repeatMs', 'untimed'];
+  if (summary) fields.push('failed', 'stopped', 'assessedPauses', 'unnecessaryPauses');
+  for (const field of fields) {
+    check(count(value[field]), 'prevention.' + field);
+    result[field] = value[field];
+  }
+  check(result.reopened <= result.firstRepairs && result.firstRepairs <= result.executions, 'prevention.firstRepairs');
+  check(!result.testMs || result.executions > 0, 'prevention.executions');
+  if (summary) {
+    check(result.failed + result.stopped + summary.verified <= summary.runs, 'prevention.outcomes');
+    check(result.unnecessaryPauses <= result.assessedPauses && result.assessedPauses <= summary.verifierRequests,
+      'prevention.assessedPauses');
+    // A local board can receive the first-fix attribution even if a different board supplied the second proof.
+    if (summary.runs) check(result.firstRepairs + result.reopened <= result.executions, 'prevention.reopened');
+  }
+  return result;
+}
+
 function dimensionRow(row, check) {
   const { source, id, label, createdAt, originals, firstPass } = row;
   check(text(id, 1024) && id.startsWith(source + ':') && id.length > source.length + 1, 'id');
@@ -563,7 +596,8 @@ function dimensionRow(row, check) {
   check(createdAt === null, 'createdAt');
   check(count(originals), 'originals');
   check(count(firstPass) && firstPass <= originals, 'firstPass');
-  return { source, id, label, createdAt, originals, firstPass, metrics: qualityMetrics(row.metrics, check) };
+  return { source, id, label, createdAt, originals, firstPass, metrics: qualityMetrics(row.metrics, check),
+    prevention: preventionMetrics(row.prevention, check) };
 }
 
 export function validateQualityPage(value) {
@@ -607,6 +641,8 @@ export function validateQualityPage(value) {
     requireField(m.repairMs <= s.repairMs && m.linkedRepairMs === m.repairMs &&
       m.linkedRepeatMs === m.repeatMs, 'summary.metrics totals');
     summary.metrics = m;
+    summary.prevention = preventionMetrics(s.prevention, (ok, field) => requireField(ok, 'summary.' + field), summary);
+    requireField(summary.prevention.repeatMs >= m.repeatMs, 'summary.prevention.repeatMs');
   }
   requireField(s.firstPass + Math.max(s.internalAffected, s.escaped) <= s.originals, 'firstPass');
   requireField(s.verified <= s.runs, 'verified');

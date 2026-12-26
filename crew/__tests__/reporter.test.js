@@ -133,4 +133,5 @@ it('links a real reporter request through the CLI and hands changed file identit
     { pieceId: 'P3', internal: true, owner: { memberId: 'm1' }, requester: { memberId: 'reporter' }, originalIds: ['P1'] },
   ]);
   expect(data[2].paths).toContain('src/missing0/P3.txt');
+  expect(data[2].proof).toMatchObject({ruleId:'delivery.content', cases:[{before:'fail'},{before:'fail'},{before:'pass'}]});
 }, 120_000);

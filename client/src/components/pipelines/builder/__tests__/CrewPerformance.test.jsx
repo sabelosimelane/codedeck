@@ -189,7 +189,9 @@ const trace = {
   classification: 'implementation', confidence: 'confirmed', needsReview: false, reviewed: false, version: 0,
   requestedBy: null, effortMs: 72000,
 };
+const prevention = { firstRepairs: 0, reopened: 0, executions: 0, repeatMs: 0, testMs: 0, untimed: 0 };
 const summary = {
+  prevention: { ...prevention, failed: 0, stopped: 0, assessedPauses: 0, unnecessaryPauses: 0 },
   metrics: { crewMs: null, repairMs: 72000, linkedRepairMs: 72000, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
     unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true },

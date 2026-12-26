@@ -959,6 +959,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     recordAudit(id, kind, detail = null) { audit.append(get(id), {kind,detail}, now()); },
     attribution: attribution.get,
     participation: attribution.participation,
+    attemptDurations: attribution.attemptDurations,
     attributedIds: attribution.ids,
     recordAttempt(run) {
       if (run.purpose === 'work') attribution.recordAttempt(run);

@@ -1,5 +1,17 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'skip-execution', source: 'server/pipelines/run-engine.js',
+    before: "if (handle.proofTask && signal === 'COMPLETE')", after: 'if (false)',
+    test: 'server/__tests__/review-engine.test.js', title: 'blocks the first handoff until all three historical misses' },
+  { id: 'forget-repair-control', source: 'server/pipelines/repair-premises.js',
+    before: 'if (!cases.has(caseIdentity(name))) cases.set', after: 'if (false) cases.set',
+    test: 'server/__tests__/first-repair-premises.test.js', title: 'unites accepted prior probes' },
+  { id: 'allow-unproven-fix', source: 'crew/src/board/repair-proof.js',
+    before: 'if (product && !piece.premise)', after: 'if (false)',
+    test: 'crew/__tests__/first-repair-premises.test.js', title: 'requires the first executable premise' },
+  { id: 'pool-reopenings', source: 'server/pipelines/quality-metrics.js',
+    before: '[event.scope, event.ruleId]', after: '[event.ruleId]',
+    test: 'server/__tests__/crew-quality.test.js', title: 'never reopens on overlapping work' },
   { id: 'historical-prose-alias', source: 'server/pipelines/verifier-repairs.js',
     before: "source === 'unpinned-note' && historical", after: 'false && historical',
     test: 'server/__tests__/verifier-issue-premises.test.js', title: 'keeps old uncorroborated CASES prose separate' },

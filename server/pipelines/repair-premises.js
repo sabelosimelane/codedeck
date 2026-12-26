@@ -43,6 +43,7 @@ function references(reason) {
 function productPremises(content, attempt) {
   const {findings, canonical, impacts, causes} = repairRecords(content, attempt);
   const names = namedPremises(content, attempt, canonical);
+  const {scope} = matrix(content,attempt,canonical,causes);
   const families = new Map();
   const cases = new Map();
   if (findings.length && content.includes('CASES')) {
@@ -54,7 +55,7 @@ function productPremises(content, attempt) {
   for (const finding of findings) {
     const [id, , reason] = finding.split(' | ', 3);
     const root = canonical.get(id);
-    if ([id, root].some(check => ['test','evidence'].includes(impacts.get(check))
+    if (scope.has(root) || [id, root].some(check => ['test','evidence'].includes(impacts.get(check))
       || ['verification','infrastructure','baseline'].includes(causes.get(check)?.classification))) continue;
     const {location} = evidenceLocation([finding]);
     if (!location) continue;
@@ -185,4 +186,109 @@ export function premiseReview(rounds) {
     return labels.join(' → ') + ' (Verify ' + chain.map(report=>report.attempt).join(', ') + ')';
   }).join(', ');
   return {families, history:history.join('\n'), summary};
+}
+
+export function probeInstruction(attempt) {
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Expected positive probe attempt');
+  return `First repair v1. For every canonical product REPAIR, PREMISE is required. Use a behavioral ID independent of task, file, check, author and team. Add PROBES ${attempt} <check-id> | <text|state|boundary|path|policy> | <all affected callers and actions> | <what changes between cases>. Generate concrete CASES before dispatch. First the reported failure, then a distinct adjacent input or caller, last a working control. No none for a product root. Keep aliases under the same root. For text vary equivalent wording, formatting, ordering and size across the boundary. For state vary the input at the last wait before each action. Include repository checks triggered by changed files. Only for a changed requirement give REPAIR_CAUSE specification and SCOPE ${attempt} <check-id> | <what was newly requested>. Keep an independent adjacent case out of the developer brief and probe it yourself on return. You own comprehensive verification.`;
+}
+
+function matrix(content, attempt, canonical, causes) {
+  const probes = new Map();
+  const scope = new Set();
+  for (const raw of unfencedLines(content)) {
+    const line = raw.trimStart();
+    if (!/^(PROBES|SCOPE)(?:\s|$)/.test(line)) continue;
+    const [head,...fields] = line.split('|').map(s=>s.trim());
+    const match = /^(PROBES|SCOPE) ([1-9]\d*) ([\w.-]+(?:#[1-9]\d*)?)$/.exec(head);
+    if (!match || +match[2] > attempt || /[\x00-\x1f\x7f]/.test(line)) throw new Error('Invalid PROBES or SCOPE record');
+    if (+match[2] < attempt) continue;
+    const [,kind,,id] = match;
+    if (canonical.get(id) !== id || probes.has(id) || scope.has(id)) throw new Error(kind+' requires a unique current canonical check ID');
+    const property = (i,name)=>{
+      const value = fields[i];
+      if (!value || value.length > 300 || /^(?:none|unknown|todo|n\/a|<.*>)$/i.test(value)) throw new Error(kind+' requires concrete '+name+' for '+id);
+      return value;
+    };
+    if (kind === 'SCOPE') {
+      if (causes.get(id)?.classification !== 'specification' || fields.length !== 1) throw new Error('SCOPE requires a specification change for '+id);
+      property(0,'scope change');
+      scope.add(id);
+    } else {
+      if (fields.length !== 3 || !['text','state','boundary','path','policy'].includes(fields[0])) throw new Error('Invalid PROBES axis for '+id);
+      probes.set(id,{axis:fields[0],actions:property(1,'actions'),change:property(2,'change')});
+    }
+  }
+  return {probes,scope};
+}
+
+// One plan per exact behavioral ID. Prose similarity never merges proofs.
+export const caseIdentity = name=>name.normalize('NFKC').trim().replace(/\s+/g,' ').toLowerCase();
+export function repairPlan(content, attempt) {
+  const {canonical,impacts,causes} = repairRecords(content,attempt);
+  const names = namedPremises(content,attempt,canonical);
+  const {probes,scope} = matrix(content,attempt,canonical,causes);
+  const lines = unfencedLines(content).map(line=>line.trimStart()).join('\n');
+  const cases = new Map(repairCases(lines,attempt,{complete:false}).map(item=>[item.id,item]));
+  const plans = [];
+  for (const root of new Set(canonical.values())) {
+    const checkIds = [root,...[...canonical.keys()].filter(id=>id !== root && canonical.get(id) === root)];
+    if (scope.has(root) || ['test','evidence'].includes(impacts.get(root))
+      || ['verification','infrastructure','baseline'].includes(causes.get(root)?.classification)) {
+      if (checkIds.slice(1).some(id=>impacts.get(id)==='product' || ['implementation','integration'].includes(causes.get(id)?.classification)))
+        throw new Error('A product alias needs a product root for '+root);
+      continue;
+    }
+    if (!cases.has(root)) throw new Error('Add a CASES line for each product REPAIR: '+root);
+    const key = names.get(root);
+    if (!key) throw new Error('Missing PREMISE for '+root);
+    if (plans.some(p=>p.key === key)) throw new Error('Use REPAIR_ALIAS for checks sharing PREMISE '+key);
+    if (!probes.has(root)) throw new Error('Missing PROBES for '+root);
+    const item = cases.get(root);
+    if (!item || item.cases.length < 3 || item.cases[0].outcome !== 'fail') throw new Error('CASES needs an original failure, neighbor and control for '+root);
+    if (item.cases.at(-1).outcome !== 'pass') throw new Error('CASES must end with a passing control for '+root);
+    const all = checkIds.flatMap(id=>cases.get(id)?.cases ?? []);
+    const labels = all.map(c=>caseIdentity(c.name));
+    if (new Set(labels).size !== labels.length) throw new Error('Give distinct CASES for '+root);
+    plans.push({key,checkIds,...probes.get(root),rule:item.rule,cases:all});
+  }
+  return plans;
+}
+
+// Earlier fixed examples are controls on this baseline, unless explicitly
+// reproduced as failing again. Current failures keep their actual outcome.
+export function unionRepairs(plans, prior) {
+  return plans.map(plan=>{
+    const cases = new Map(plan.cases.map(c=>[caseIdentity(c.name),c]));
+    for (const proof of prior) if (proof.ruleId === plan.key) {
+      for (const {name} of proof.cases) if (!cases.has(caseIdentity(name))) cases.set(caseIdentity(name),{name,outcome:'pass'});
+    }
+    return {...plan,cases:[...cases.values()]};
+  });
+}
+
+function structuredRecord(content, prefix, names) {
+  const found = unfencedLines(content).map(s=>s.trim()).filter(line=>line.split('|')[0].trim()===prefix);
+  if (found.length !== 1 || /[\x00-\x1f\x7f]/.test(found[0])) throw new Error('Give exactly one '+prefix+' | '+names.join(' | '));
+  const [, ...values] = found[0].split('|').map(s=>s.trim());
+  if (values.length !== names.length) throw new Error('Required '+prefix+' | '+names.join(' | '));
+  for (const [i,name] of names.entries()) if (!values[i] || values[i].length>1000 || /^(?:todo|none|n\/a|<.*>)$/i.test(values[i]))
+    throw new Error(prefix+' needs a concrete '+name);
+  return values;
+}
+
+export function requireDesign(content,attempt,repeated) {
+  for (const key of repeated) {
+    const fields = structuredRecord(content,'REDESIGN '+attempt+' '+key,['earlier assumption','structural change','all affected callers']);
+    if (new Set(fields).size !== 3) throw new Error('Explain each REDESIGN field separately for '+key);
+  }
+}
+
+export function requireHoldouts(content,attempt,prior) {
+  for (const key of new Set(prior.map(p=>p.ruleId))) {
+    const [name,status] = structuredRecord(content,'HOLDOUT '+attempt+' '+key,['independent case','pass']);
+    if (name.length > 120 || prior.some(p=>p.ruleId === key && p.cases.some(c=>caseIdentity(c.name) === caseIdentity(name))))
+      throw new Error('HOLDOUT needs a distinct independent case for '+key);
+    if (status !== 'pass') throw new Error('Report a failing HOLDOUT as a REPAIR for '+key);
+  }
 }

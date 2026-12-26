@@ -897,5 +897,84 @@
         "rejects corrupt dimension identities"
       ]
     ]
+  },
+  {
+    "id": "internal-repair-proof",
+    "owner": "Crew board",
+    "rule": "Require a product rule and executable tests before merging internal repairs. Demand a design review on the first repeat. Keep full checks for standalone runs.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/repair-proof.js",
+      "crew/src/board/board.js",
+      "crew/src/prompts.js",
+      "crew/src/service/protocol.js",
+      "crew/src/merge.js",
+      "crew/src/reporter.js",
+      "crew/bin/crew.cjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "requires the first executable premise"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "refuses a self-reported pass before merging"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "requires structural review and the whole regression union"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "requires a diagnosis before an automatic standalone"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "blocks the workflow split until all cases"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "carries a solo or earlier board repair"
+      ],
+      [
+        "crew/__tests__/first-repair-premises.test.js",
+        "refuses malformed or mismatched workflow history"
+      ]
+    ]
+  },
+  {
+    "id": "repair-reopening-measure",
+    "owner": "Workflow quality",
+    "rule": "Count a later confirmed repair once per rule in the same workflow or standalone board. Keep first fixer and later effort separate. Do not count concurrent reports as reopenings.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/quality-metrics.js",
+      "server/pipelines/crew-quality.js",
+      "shared/repair-proof.mjs",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/crew-quality.test.js",
+        "never reopens on overlapping work"
+      ],
+      [
+        "server/__tests__/crew-quality.test.js",
+        "counts two reopened rules"
+      ],
+      [
+        "server/__tests__/crew-quality.test.js",
+        "pins a reopened rule to the first repairer"
+      ],
+      [
+        "server/__tests__/crew-quality.test.js",
+        "keeps standalone repairs scoped"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "counts only the current explicit owner assessment"
+      ]
+    ]
   }
 ]

@@ -2,6 +2,7 @@
  * What the reporter may do (Spec §12): report, and add a piece for what is missing. It may change
  * the plan file and files Git ignores, and nothing else, which is checked at both.
  */
+import { requireProductPremise } from './board/repair-proof.js';
 import { Refused } from './board/errors.js';
 import { gitOutput } from './git.js';
 import { demand, isObject, text } from './guard.js';
@@ -70,6 +71,7 @@ export function createReporting({ board, runId }) {
         }
         throw new Refused('this round was reopened twice already: the owner is asked. End with `crew report --status needs_input`');
       }
+      requireProductPremise(piece);
       const added = board.pieceAdd(who, piece);
       if (!session.added) {
         session.added = true;

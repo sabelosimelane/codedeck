@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { readProofs } from './board/repair-proof.js';
 import { issueHistory } from './board/repair-issues.js';
 import { readFindings } from './repair-findings.js';
 import { applyReviews, reviewedOwner, reviewedPredecessors, reviewFor } from './quality-review.js';
@@ -136,7 +137,8 @@ function history(db, runId, pieces) {
         'events row ' + item.by.id + ': merged_by must match the final claim and merge');
     }
   }
-  return { events, plans, followUp, evidence, starts, findings, issues, changedBriefs, amended };
+  const proofs = readProofs(journal,pieces,evidence);
+  return { events, plans, followUp, proofs, evidence, starts, findings, issues, changedBriefs, amended };
 }
 
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
@@ -321,6 +323,7 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
       units: item?.units ?? piece.covers, commit: piece.merged_commit, ...parent, changes: item?.changes ?? [],
       attribution: item?.attribution ?? null, initialOwner,
       ...issues.links.get(id),
+      ...(journal.proofs.has(id) && { proof:journal.proofs.get(id) }),
       ...(planOrigin && { planOrigin }),
       ...(findings.has(id) && {findingEvidence:{method:'reported',findings:findings.get(id)}}),
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,

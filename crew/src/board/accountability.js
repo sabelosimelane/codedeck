@@ -37,7 +37,7 @@ export function repairProblem(input) {
   return null;
 }
 
-export const hasAttribution = input => ['repairs', 'findings', 'classification', 'reason', 'checkId'].some(field => Object.hasOwn(input, field));
+export const hasAttribution = input => ['premise', 'repairs', 'findings', 'classification', 'reason', 'checkId'].some(field => Object.hasOwn(input, field));
 
 export function reporterAttribution(input) {
   const problem = repairProblem(input);

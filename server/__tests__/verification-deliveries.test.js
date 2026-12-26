@@ -101,3 +101,15 @@ it('requires decisions across multiple files and permits aliases to reuse valida
     [scheduler.id, packet.id],
   ]);
 });
+
+it('pins prior internal repair cases while withholding answers from the blind reviewer', async()=>{
+  const {deliveryBrief}=await import('../pipelines/verification-deliveries.js');
+  const proof={ruleId:'advice.fresh',testMs:3,cases:['private variant','adjacent','control'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
+  const rows=[{...scheduler,proof}];
+  notes.pinVerificationDeliveries(runId,1,3,rows);
+  expect(notes.verificationDeliveries(runId,1,3)).toEqual(rows);
+  const brief=await deliveryBrief(rows,3);
+  expect(brief).toContain('advice.fresh');
+  expect(brief).not.toContain('private variant');
+  expect(()=>notes.pinVerificationDeliveries(runId,1,4,[{...scheduler,proof:{...proof,testMs:-1}}])).toThrow(/testMs/);
+});

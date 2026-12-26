@@ -644,3 +644,44 @@ it.each(['partial', 'complete'])(
     });
   },
 );
+
+const pauseNotes = [{ ...verifyNote, createdAt: when(6),
+  content: 'REPAIR 1 A | file.js:5 | first defect\nREPAIR 1 B | file.js:6 | second defect' }];
+it('counts only the current explicit owner assessment per verifier repair across pages and restarts', async () => {
+  const { read, put } = setup({ notes: pauseNotes });
+  const pending = (await read({ source: 'verifier' })).body;
+  const [a, b] = pending.data.map(row => ({ ...review, repairId: row.id }));
+  expect(pending.summary.prevention).toMatchObject({ assessedPauses: 0, unnecessaryPauses: 0 });
+  await put(a).expect(200);
+  expect((await read()).body.summary.prevention.assessedPauses).toBe(0);
+  await put({ ...a, version: 1, designPause: 'useful' }).expect(200);
+  await put({ ...a, version: 1, designPause: 'unnecessary' }).expect(409);
+  await put({ ...b, designPause: 'unnecessary' }).expect(200);
+  const reloaded = setup({ notes: pauseNotes });
+  const { body } = await reloaded.read({ source: 'agent', size: 1 });
+  expect(body.summary.prevention).toMatchObject({ assessedPauses: 2, unnecessaryPauses: 1 });
+  expect((await read({ source: 'verifier' })).body.data.map(r => r.designPause)).toEqual(['useful', 'unnecessary']);
+  await put({ ...a, version: 2, designPause: 'unnecessary' }).expect(200);
+  expect((await read()).body.summary.prevention).toMatchObject({ assessedPauses: 2, unnecessaryPauses: 2 });
+  await put({ ...a, version: 3 }).expect(200);
+  expect((await read()).body.summary.prevention).toMatchObject({ assessedPauses: 1, unnecessaryPauses: 1 });
+  expect(db.prepare('SELECT count(*) as n FROM repair_reviews').get().n).toBe(5);
+});
+
+it('rejects malformed or internal assessments at ingestion and on stored review reads', async () => {
+  const { read, put, api } = setup({ notes: pauseNotes });
+  const repairId = (await read({ source: 'verifier' })).body.data[0].id;
+  const decision = { ...review, repairId };
+  await put({ ...review, designPause: 'useful' }).expect(400);
+  await put({ ...decision, workflowRunId: null, crewRunId, designPause: 'useful' }).expect(400);
+  for (const designPause of [null, false, 1, [], {}, '', 'useful ', 'UNNECESSARY', '<private>']) {
+    const { body } = await put({ ...decision, designPause }).expect(400);
+    expect(body.traceId).toBeTruthy();
+    expect(JSON.stringify(body.errors)).toContain('designPause');
+    expect(JSON.stringify(body)).not.toContain('private');
+  }
+  await put({ ...decision, designPause: 'useful' }).expect(200);
+  db.prepare('UPDATE repair_reviews SET decision=?').run(JSON.stringify({ ...decision, designPause: 'private' }));
+  const response = await api.get(url).query({ workflowRunId }).expect(500);
+  expect(response.text).not.toContain('private');
+});

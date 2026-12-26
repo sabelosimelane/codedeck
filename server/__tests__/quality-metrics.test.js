@@ -131,7 +131,9 @@ function replay() {
 
 it('reconciles the completed CodeDeck run across all five dimensions without double charging repairs', () => {
   for (const dimension of ['crew', 'team', 'agent', 'member', 'model']) {
-    const { metrics, groups } = qualityMetrics({ ...replay(), dimension });
+    const { metrics, groups, prevention } = qualityMetrics({ ...replay(), dimension });
+    expect(prevention).toMatchObject({ firstRepairs: 0, reopened: 0, repeatMs: 1718830, executions: 0 });
+    expect(groups.reduce((sum, r) => sum + r.prevention.repeatMs, 0)).toBe(1718830);
     expect(metrics).toEqual({ repairMs: 7238483, linkedRepairMs: 7238483, crewMs: 28084987,
       implementationMs: 2719231, repeatMs: 1718830, linkedRepeatMs: 1718830 });
     for (const field of Object.keys(metrics))

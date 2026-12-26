@@ -254,6 +254,7 @@ try {
       if (local) assert.equal(url.searchParams.get('crewRunId'), crewRunId);
       else assert.equal(url.searchParams.get('workflowRunId'), workflowRunId);
       const source = url.searchParams.get('source');
+      const prevention = { firstRepairs: 1, reopened: 1, executions: 2, repeatMs: 30000, testMs: 2100, untimed: 0 };
       const metrics = { crewMs: 380000, repairMs: 114000, implementationMs: 30000, repeatMs: 0,
         linkedRepairMs: 114000, linkedRepeatMs: 0 };
       const original = {
@@ -274,7 +275,7 @@ try {
         summary: {
           accountability: { captured: 2, classified: 2, applicable: 2, linked: 2, assignments: 3, pinned: 3,
             confirmed: 1, inferred: 1, unresolved: 2, duplicateMs: 0, complete: false },
-          metrics, originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+          prevention: { ...prevention, failed: 0, stopped: 0, assessedPauses: 0, unnecessaryPauses: 0 }, metrics, originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
           coverage: { complete: 1, partial: 1, unresolved: 0, inheritedOriginals: 0, findings: 3, linkedFindings: 2 },
           traceability: { failedChecks: 2, linkedChecks: 2, followUpPieces: 2, linkedPieces: 2, unmeasuredPieces: 0,
             implementationMs: 30000, supportingMs: 12000, unallocatedMs: 0 },
@@ -282,7 +283,7 @@ try {
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
         data: source === 'crew' ? [{
-          source, id: 'crew:' + crewRunId, label: 'Build a searchable catalog', createdAt: null, originals: 6, firstPass: 3, metrics,
+          source, id: 'crew:' + crewRunId, label: 'Build a searchable catalog', createdAt: null, originals: 6, firstPass: 3, metrics, prevention,
         }] : source === 'work' ? work : [{
           id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
           classification: 'integration', confidence: 'confirmed', needsReview: true, version: 0, reviewed: false,
@@ -520,6 +521,9 @@ try {
     await panel.getByText('2 / 3 findings linked', { exact: true }).waitFor();
     await panel.getByText('Documentation · unassigned', { exact: true }).waitFor();
     assert.equal(await repairs.getByText('Pending review', { exact: true }).count(), 2);
+    const prevention = panel.getByRole('region', { name: 'Repair prevention' });
+    await prevention.getByText('First repairs reopened').waitFor();
+    await prevention.getByText('2 accepted proofs · 2s').waitFor();
     const metrics = panel.locator('dl.perf-metrics > div');
     assert.equal(await metrics.count(), 8);
     if (width === 1280) {
@@ -552,6 +556,7 @@ try {
   await repairs.getByRole('button', { name: 'Review AC-2' }).click();
   const form = qualityPanel.getByRole('form', { name: 'Review AC-2' });
   assert.equal(await form.getByLabel('Original references').inputValue(), crewRunId + '/P3');
+  await form.getByLabel('Design pause (optional)').selectOption('useful');
   await form.getByLabel('Reason').fill('Checked the original change against the acceptance criteria.');
   assert.equal(await form.getByRole('button', { name: 'Save review' }).isEnabled(), true);
   for (const width of [1280, 390]) {

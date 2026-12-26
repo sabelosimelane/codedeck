@@ -35,7 +35,9 @@ const accountability = { captured: 2, classified: 2, applicable: 2, linked: 2, a
   unresolved: 1, duplicateMs: 0, confirmed: 1, inferred: 1, complete: false };
 const justInternal = { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
   unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true };
+const prevention = { firstRepairs: 0, reopened: 0, executions: 0, repeatMs: 0, testMs: 0, untimed: 0 };
 const summary = {
+  prevention: { ...prevention, failed: 0, stopped: 0, assessedPauses: 0, unnecessaryPauses: 0 },
   metrics: { crewMs: null, repairMs: 102000, linkedRepairMs: 102000, implementationMs: 0, repeatMs: 0, linkedRepeatMs: 0 },
   accountability,
   originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
@@ -576,8 +578,9 @@ it.each([
   ['member', 'Crew member', { crewRunId }],
   ['model', 'Model', { workflowRunId }],
 ])('keeps %s breakdowns in scope and separates repairs performed from repairs linked to originals', async (source, label, scope) => {
-  const totals = { ...summary, metrics: measured };
+  const totals = { ...summary, metrics: measured, prevention: { ...summary.prevention, repeatMs: 30000 } };
   const group = { id: source + ':1', label: 'North', source, createdAt: null, originals: 2, firstPass: 1,
+    prevention: { ...prevention, firstRepairs: 3, reopened: 1, executions: 4, repeatMs: 30000, testMs: 3000 },
     metrics: { ...measured, linkedRepairMs: 45000, linkedRepeatMs: 15000 } };
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: totals }))
     .mockResolvedValueOnce(reply([group], { source, summary: totals }));
@@ -594,14 +597,16 @@ it.each([
   expect(groups.getByText('1m 42s / 5m 0s')).toBeTruthy();
   expect(groups.getByText('45s linked')).toBeTruthy();
   expect(groups.getByText('15s repeat')).toBeTruthy();
+  expect(groups.getByText('1 / 3 reopened')).toBeTruthy();
+  expect(groups.getByText('3s focused tests')).toBeTruthy();
 });
 
 it('pages agent groups and avoids assigning a perfect yield to a repair-only agent', async () => {
-  const totals = { ...summary, metrics: measured };
+  const totals = { ...summary, metrics: measured, prevention: { ...summary.prevention, repeatMs: 30000 } };
   const source = 'agent';
   const metrics = { ...measured, linkedRepairMs: 0, linkedRepeatMs: 0 };
   const groups = Array.from({ length: 11 }, (_, i) => ({
-    id: 'agent:' + i, label: 'Developer ' + i, source, createdAt: null, originals: 0, firstPass: 0, metrics,
+    id: 'agent:' + i, label: 'Developer ' + i, source, createdAt: null, originals: 0, firstPass: 0, metrics, prevention,
   }));
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: totals }))
     .mockResolvedValueOnce(reply(groups.slice(0, 10), { source, summary: totals }, 0, 11))
@@ -612,6 +617,62 @@ it('pages agent groups and avoids assigning a perfect yield to a repair-only age
   fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
   fireEvent.click(await screen.findByRole('button', { name: 'Next groups' }));
   await screen.findByRole('rowheader', { name: 'Developer 10' });
-  expect(screen.getByText('N/A')).toBeTruthy();
+  expect(screen.getByRole('rowheader', { name: 'Developer 10' }).nextElementSibling.textContent).toContain('N/A');
   expect(fetch.mock.calls[2][0]).toBe(base.replace('page=0', 'page=1') + 'workflowRunId=' + workflowRunId + '&source=agent');
+});
+
+it('keeps the CodeDeck repeat time visible when older runs lack accepted rule proofs', () => {
+  render(<QualityReport rows={[]} summary={{ ...summary, originals: 51, firstPass: 36, verified: 1, runs: 1,
+    prevention: { ...summary.prevention, repeatMs: 1718830 } }} />);
+  expect(within(screen.getByText('Repeat time per verified delivery').parentElement).getByText('28m 39s')).toBeTruthy();
+  expect(within(screen.getByText('First repairs reopened').parentElement).getByText('N/A')).toBeTruthy();
+  expect(within(screen.getByText('Unnecessary design pauses').parentElement).getByText('N/A')).toBeTruthy();
+});
+
+it('includes unsuccessful runs in effort without counting them as deliveries', () => {
+  render(<QualityReport rows={[]} summary={{ ...summary, verified: 2, runs: 5,
+    prevention: { firstRepairs: 4, reopened: 1, executions: 6, testMs: 2000, repeatMs: 150000,
+      failed: 1, stopped: 2, untimed: 1, assessedPauses: 0, unnecessaryPauses: 0 } }} />);
+  expect(within(screen.getByText('Repeat time per verified delivery').parentElement).getByText('1m 15s')).toBeTruthy();
+  expect(screen.getByText(/2 verified · 1 failed · 2 stopped/)).toBeTruthy();
+  expect(within(screen.getByText('First repairs reopened').parentElement).getByText('25%')).toBeTruthy();
+  expect(screen.getByText(/6 accepted proofs · 2s/)).toBeTruthy();
+  expect(screen.getByText(/1 untimed repeat/)).toBeTruthy();
+});
+
+it('does not invent delivery rates without verified outcomes', () => {
+  render(<QualityReport rows={[]} summary={{ ...summary, verified: 0, runs: 1,
+    prevention: { ...summary.prevention, repeatMs: 45000 } }} />);
+  expect(within(screen.getByText('Repeat time per verified delivery').parentElement).getByText('N/A')).toBeTruthy();
+});
+
+it('does not turn absent implementation and rule evidence into zero repeat time', () => {
+  render(<QualityReport rows={[]} summary={{ ...summary, verified: 1, runs: 1 }} />);
+  expect(within(screen.getByText('Repeat time per verified delivery').parentElement).getByText('N/A')).toBeTruthy();
+});
+
+it('asks only on verifier reviews and preserves an explicit owner assessment on reload', async () => {
+  const changed = { ...finding, version: 1, reviewed: true, designPause: 'unnecessary', confidence: 'confirmed',
+    needsReview: false };
+  const updated = { ...summary, prevention: { ...summary.prevention, assessedPauses: 1, unnecessaryPauses: 1 } };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding]))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ version: 1 })))
+    .mockResolvedValueOnce(reply([repair, changed], { summary: updated }));
+  openReviewQueue(fetch);
+  const rows = await table();
+  fireEvent.click(rows.getByRole('button', { name: 'Review P8' }));
+  expect(screen.queryByLabelText('Design pause (optional)')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  fireEvent.click(rows.getByRole('button', { name: 'Review AC-1' }));
+  expect(screen.getByLabelText('Design pause (optional)').value).toBe('');
+  change('Design pause (optional)', 'unnecessary');
+  change('Reason', 'New scope caused this repair');
+  fireEvent.click(save());
+  expect(await screen.findByText('Design pause · Unnecessary')).toBeTruthy();
+  expect(JSON.parse(fetch.mock.calls[1][1].body).designPause).toBe('unnecessary');
+  const pauses = within(screen.getByText('Unnecessary design pauses').parentElement);
+  expect(pauses.getByText('100%')).toBeTruthy();
+  expect(pauses.getByText('1 / 1 owner-assessed repairs')).toBeTruthy();
+  fireEvent.click((await table()).getByRole('button', { name: 'Review AC-1' }));
+  expect(screen.getByLabelText('Design pause (optional)').value).toBe('unnecessary');
 });

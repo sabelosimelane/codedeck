@@ -392,6 +392,130 @@ describe('Phase 4 through the engine', () => {
     const failure = {...proof,outcome:'fail',observed:'Duplicate',disposition:'Repair the save'};
     const repair = 'REPAIR 1 AC-1 | app.js | Duplicate';
     const cases = 'CASES 1 AC-1 | A saved item is listed once | saved twice=fail; saved again after an error=fail; saved once=pass';
+    it('rejects a changed case between accepting the plan and archiving the verifier handoff',async()=>{
+      const {ctx,run,write,confirm}=await launch(false,{fingerprint:true});
+      const plan=[repair,cases,'PREMISE 1 AC-1 saved.unique','PROBES 1 AC-1 | state | persist and list | retry following network error'].join('\n');
+      write(failure,plan);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      write(failure,plan.replace('saved twice','other condition'));
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).error).toMatch(/repair plan changed/i));
+    });
+    it('rejects COMPLETE with an open product repair even when the primary check passed',async()=>{
+      const {write,confirm}=await launch(false,{fingerprint:true});
+      write(proof,[repair,cases,'PREMISE 1 AC-1 saved.unique','PROBES 1 AC-1 | state | persist and list | retry following network error'].join('\n'));
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/CONTINUE/)});
+    });
+    it('blocks the first handoff until all three historical misses and the control run on this revision',async()=>{
+      const {ctx,run,write,confirm,request}=await launch(false,{fingerprint:true});
+      const corrections=['`Swap` PostgreSQL for SQLite','Substitute SQLite for PostgreSQL','Use SQLite in lieu of PostgreSQL','Swap PostgreSQL for SQLite'];
+      const extra=[repair,'PREMISE 1 AC-1 advisor.correction',
+        'PROBES 1 AC-1 | text | context packet and advice | equivalent forms after history trimming',
+        'CASES 1 AC-1 | Keep corrections or withhold | '+corrections.map((s,i)=>s+(i===3?'=pass':'=fail')).join('; ')].join('\n');
+      write(failure,extra);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request));
+      const current=ctx.started();
+      expect(current.request.command).toContain('Executable repair proof v1');
+      const check=()=>current.options.confirmSignal(1,'COMPLETE');
+      const report=path.join(dir,NOTES,'00-develop.md');
+      writeFileSync(report,'Targeted tests passed. All fixed.');
+      expect(await check()).toMatchObject({ok:false,action:'correct',reason:expect.stringMatching(/proof/i)});
+      const testFile='regression.test.cjs';
+      const old=await fs.readFile(new URL('./fixtures/packet-retention.cjs',import.meta.url),'utf8');
+      const source=path.join(dir,'packet.cjs');
+      writeFileSync(source,old);
+      writeFileSync(path.join(dir,testFile),`const test=require('node:test'),assert=require('node:assert/strict'),keep=require('./packet.cjs');
+        ${JSON.stringify(corrections)}.forEach((form,i)=>test('example'+i,()=>{assert.ok(keep(form,1));assert.ok(keep(form,6))}));`);
+      const tokens=[...current.request.command.matchAll(/^CASE ([\w-]+) /gm)].map(m=>m[1]);
+      expect(tokens).toHaveLength(4);
+      const runner=path.resolve(import.meta.dirname,'../../repair-proof/index.mjs');
+      function record(stage,i) {
+        execFileSync(process.execPath,[runner,stage,tokens[i],testFile,'example'+i,'--',process.execPath,'--test',
+          '--test-reporter=tap','--test-name-pattern=example'+i,testFile],{cwd:dir});
+      }
+      for(let i=0;i<4;i++) record('red',i);
+      // Test-only conservative candidate. Withhold when history would be truncated.
+      const fixed=old.replace('const history = previous.map','if (previous.length > 6) return withheld("trimmed"); const history = previous.map');
+      writeFileSync(source,fixed);
+      for(let i=0;i<3;i++) record('green',i);
+      expect(await check()).toMatchObject({ok:false});
+      record('green',3);
+      expect(await check()).toMatchObject({ok:true});
+      writeFileSync(source,old);
+      expect(await check()).toMatchObject({ok:false,reason:expect.stringMatching(/stale/i)});
+      writeFileSync(source,fixed);
+      expect(await check()).toMatchObject({ok:true});
+      current.notify({status:'complete',iteration:1});
+      const journal=createNoteStore(ctx.db);
+      await vi.waitFor(()=>expect(journal.premiseProofs(run.id)).toMatchObject([{ruleId:'advisor.correction',checkIds:['AC-1'],
+        stepIndex:0,attempt:2,verifierIndex:1,verifierAttempt:1,cases:corrections.map(name=>({name,after:'pass'}))}]));
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(current.request));
+      const verify=ctx.started();
+      expect(verify.request.command).toContain('HOLDOUT 2');
+      const header=verify.request.command.match(/TEST-PROOF 2 [a-f0-9]{64}/)[0];
+      const note=header+'\nPROOF '+JSON.stringify(proof);
+      const submit=signal=>verify.options.confirmSignal(1,signal);
+      const file=path.join(dir,NOTES,'01-test.md');
+      writeFileSync(file,note);
+      for (const signal of ['COMPLETE','CONTINUE'])
+        expect(await submit(signal)).toMatchObject({ok:false,reason:expect.stringContaining('HOLDOUT')});
+      writeFileSync(file,note+'\nHOLDOUT 2 advisor.correction | reordered correction at boundary | pass');
+      expect(await submit('COMPLETE')).toMatchObject({ok:true});
+    },20000);
+    it('restores the first repair proof on reattachment and keeps prior cases in the next assignment',async()=>{
+      const {ctx,run,write,confirm,request}=await launch(false,{fingerprint:true});
+      const notes=createNoteStore(ctx.db);
+      const previous={ruleId:'storage.earlier',testMs:3,revision:'d'.repeat(64),stepIndex:0,attempt:1,verifierIndex:1,
+        verifierAttempt:1,checkIds:['old'],cases:['other input','limit','valid'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
+      notes.pinPremiseProofs(run.id,[previous]);
+      write(failure,[repair,cases,'PREMISE 1 AC-1 saved.unique','PROBES 1 AC-1 | state | persist and list | retry following network error'].join('\n'));
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request));
+      const restarted=setup({db:ctx.db,fingerprintSources:async()=>'a'.repeat(64)});
+      expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
+      const {options,request:next}=restarted.started();
+      writeFileSync(path.join(dir,NOTES,'00-develop.md'),'Passed all cases');
+      expect(await options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,reason:expect.stringMatching(/proof/i)});
+      expect(next.command).toContain('REPAIR_HISTORY '+JSON.stringify({workflowRunId:run.id,rules:[{key:previous.ruleId,cases:previous.cases.map(c=>c.name)}]}));
+    });
+    it('routes an explicit change of scope without demanding a fake red product test',async()=>{
+      const {write,confirm}=await launch(false,{fingerprint:true});
+      write(failure,[repair,'REPAIR_CAUSE 1 AC-1 specification | Owner requested a new count','SCOPE 1 AC-1 | New count per key'].join('\n'));
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    });
+    it('requires an independent case for a newly delivered internal repair before verification passes',async()=>{
+      const prior={ruleId:'saved.unique',testMs:3,cases:['prior duplicate','tap again','single tap'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
+      const {write,confirm,request}=await launch(false,{fingerprint:true,
+        verificationDeliveries:r=>[{id:followUpId,workflowRunId:r.id,paths:['app.js'],commit:'a'.repeat(40),changes:[],mergedAt:'2025-01-10T00:00:00.000Z',proof:prior}]});
+      expect(request.command).toContain('HOLDOUT 1');
+      write(proof);
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('HOLDOUT')});
+      write(proof,'HOLDOUT 1 saved.unique | single tap | pass');
+      expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('distinct')});
+      write(proof,'HOLDOUT 1 saved.unique | concurrent write | pass');
+      expect(await confirm('COMPLETE')).toMatchObject({ok:true});
+    });
+    it('stops a first verifier disclosure after an internal repair of the same rule and carries all cases on resume',async()=>{
+      const prior={ruleId:'saved.unique',testMs:3,cases:['prior duplicate','tap again','single tap'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
+      const {ctx,run,write,confirm,request}=await launch(false,{fingerprint:true,
+        verificationDeliveries:r=>[{id:followUpId,workflowRunId:r.id,paths:['app.js'],commit:'a'.repeat(40),changes:[],mergedAt:'2025-01-10T00:00:00.000Z',proof:prior}]});
+      write(failure,[repair,cases,'PREMISE 1 AC-1 saved.unique','PROBES 1 AC-1 | state | persist and list | retry following network error',
+        'REPAIR_ORIGIN 1 AC-1 '+followUpId].join('\n'));
+      expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+      ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'));
+      expect(ctx.runStore.get(run.id).steps[0].detail).toContain('Design review required');
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request));
+      const next=ctx.started();
+      expect(next.request.command).toContain('REDESIGN 2 saved.unique');
+      expect(next.request.command).toContain('prior duplicate');
+      expect(next.request.command.match(/^CASE /gm)).toHaveLength(6);
+      expect(await next.options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('REDESIGN')});
+    });
     it('asks Verify for them and sends back a product repair that names none',async()=>{
       const {write,confirm,request} = await launch(false,{fingerprint:true});
       expect(request.command).toContain('CASES 1 <check-id> | <the rule> | <reported case>=fail; <other case>=<pass|fail>');
@@ -403,6 +527,8 @@ describe('Phase 4 through the engine', () => {
       write(failure,repair+'\nIMPACT 1 AC-1 product\n'+cases.replace('saved once=pass','saved once=passed'));
       expect(await confirm('CONTINUE')).toMatchObject({ok:false,stage:'note',reason:expect.stringContaining('<case>=<pass|fail>')});
       write(failure,repair+'\nIMPACT 1 AC-1 product\n'+cases);
+      expect(await confirm('CONTINUE')).toMatchObject({ok:false,reason:expect.stringContaining('PREMISE')});
+      write(failure,repair+'\nIMPACT 1 AC-1 product\n'+cases+'\nPREMISE 1 AC-1 saved.unique\nPROBES 1 AC-1 | state | persist and list | retry following network error');
       expect(await confirm('CONTINUE')).toMatchObject({ok:true});
     });
     it('asks nothing more of a repair that only maintains a test',async()=>{

@@ -1,6 +1,6 @@
 import React, { useId, useState } from 'react';
 import { isCrewRunId } from '../../../../../shared/crew-performance.mjs';
-import { repairClasses } from '../../../../../shared/crew-quality.mjs';
+import { designPauseAssessments, repairClasses } from '../../../../../shared/crew-quality.mjs';
 
 export const title = value => value[0].toUpperCase() + value.slice(1);
 export const reviewLabel = row => 'Review ' + (row.checkId ?? row.repair?.pieceId ?? row.id);
@@ -50,6 +50,7 @@ export default function CrewRepairReview({ row, onClose, onRefresh }) {
   const [classification, setClassification] = useState(row.classification);
   const [input, setInput] = useState(() => references(row));
   const [reason, setReason] = useState('');
+  const [designPause, setDesignPause] = useState(() => Object.hasOwn(row, 'designPause') ? row.designPause : '');
   const [pending, setPending] = useState(false);
   const [stale, setStale] = useState(false);
   const [error, setError] = useState(null);
@@ -72,6 +73,7 @@ export default function CrewRepairReview({ row, onClose, onRefresh }) {
       const status = await submitReview({
         workflowRunId: row.workflowRunId, crewRunId, repairId: row.id, version: row.version,
         classification, originals, reason: reason.trim(),
+        ...(designPause && { designPause }),
       });
       if (status === 'stale') setStale(true);
       else onRefresh(true);
@@ -94,6 +96,15 @@ export default function CrewRepairReview({ row, onClose, onRefresh }) {
           {repairClasses.map(value => <option key={value} value={value}>{title(value)}</option>)}
         </select>
       </label>
+      {row.source === 'verifier' && (
+        <label>
+          Design pause (optional)
+          <select value={designPause} disabled={pending || stale} onChange={e => setDesignPause(e.target.value)}>
+            <option value="">No pause or unsure</option>
+            {designPauseAssessments.map(value => <option key={value} value={value}>{title(value)}</option>)}
+          </select>
+        </label>
+      )}
       {needsOriginals ? (
         <>
           <label>

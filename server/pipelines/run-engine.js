@@ -1,4 +1,5 @@
-import { premiseReview, premiseInstructions } from './repair-premises.js';
+import { checkProof, priorRepairs, repairHistory, proofBrief, proofMarker, proofTask } from './proof-dispatch.js';
+import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { stalledVerification } from './verification-progress.js';
@@ -545,6 +546,7 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             deliveredChecks(note.content, attempt);
+            if (handle.proofTask && signal === 'COMPLETE') await checkProof(handle.proofTask,note.content,current,resolveHostTools);
             if (handle.regressions.length && signal === 'COMPLETE') {
               const problem = validateRegression(note.content, handle.regressions, attempt);
               if (problem) return noteCorrection(problem);
@@ -558,15 +560,18 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             parseTestTimings(note.content);
+            const plan = handle.probesAsked && ['COMPLETE','CONTINUE'].includes(signal)
+              ? checkedPlan(handle,note.content,attempt,signal === 'COMPLETE') : null;
             if (note.content.includes('PREMISE')) premiseReview([{attempt,content:note.content}]);
             if (deliveries) repairObligations(note.content,{attempt},deliveries);
             else if (note.content.includes('REPAIR_') || note.content.includes('same rule as ')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
               // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
-              if (handle.casesAsked) repairCases(note.content, attempt);
+              if (!handle.probesAsked && handle.casesAsked) repairCases(note.content, attempt);
               await repairTransferDispatch(current, attempt, note.content);
             }
+            if (!dryRun && plan) handle.acceptedPlan = plan;
           } catch (error) {
             const reply = noteCorrection(error.message);
             if (!dryRun && error.message.includes('REPAIR_ORIGIN')) reply.correction += await references();
@@ -581,6 +586,7 @@ export function createRunEngine({
       guidance: channel?.guidance,
       references,
       pinBrief: channel?.pinBrief,
+      pinDeliveries: channel?.pinDeliveries,
       restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
         let answer = await check(pass,signal,false);
@@ -755,6 +761,10 @@ export function createRunEngine({
         noteBaselines: new Map(),
         preview: null,
         regressions: [],
+        proofTask: null,
+        probesAsked: false,
+        acceptedPlan: null,
+        holdouts: [],
         settleWorkflow: null,
         stopped: false,
         stopRequested: false,
@@ -1571,6 +1581,26 @@ export function createRunEngine({
       .map(attempt => ({attempt, content:notes.get(attempt)})));
   }
 
+  function checkedPlan(handle,content,attempt,completed) {
+    const plan = repairPlan(content,attempt);
+    if (completed && plan.length) throw new Error('Return CONTINUE for an outstanding product REPAIR');
+    // A failing independent case reopens that rule. All other repaired rules
+    // still need a fresh passing example, even on a clean phase advance.
+    const passed = handle.holdouts.filter(p=>!plan.some(item=>item.key === p.ruleId));
+    requireHoldouts(content,attempt,passed);
+    return plan;
+  }
+
+  function nextHoldouts(run,index,attempt) {
+    const previous = runStore.acceptedVerificationAttempts(run.id,index).at(-1);
+    const delivered = number => noteStore.verificationDeliveries(run.id,index,number) ?? [];
+    const seen = new Set(previous ? delivered(previous).map(row=>row.id) : []);
+    const internal = delivered(attempt).filter(row=>row.proof && !seen.has(row.id)).map(row=>row.proof);
+    const returning = noteStore.premiseProofs(run.id)
+      .filter(p=>p.verifierIndex === index && p.verifierAttempt === previous);
+    return [...internal,...returning];
+  }
+
   function repairPause(run, blocked) {
     const index = run.currentStepIndex;
     const step = run.definition.steps[index];
@@ -1586,6 +1616,15 @@ export function createRunEngine({
       + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.');
     if (run.definition.notesDir && (!blocked || blocked.route === 'repair')) {
       const {families, summary} = repeatedFailures(run, index, true);
+      const attempt = run.steps[index].attempt;
+      const active = noteStore.lastContent(run.id,index);
+      if (active?.includes('PROBES '+attempt+' ')) {
+        const previous = priorRepairs(noteStore,run,index,attempt);
+        const matches = repairPlan(active,attempt).filter(p=>previous.some(old=>old.ruleId===p.key)
+          && !families.some(f=>f.task===p.key));
+        if (matches.length) reasons.push('Design review required. Earlier repairs of '+matches.map(p=>p.key).join(', ')+
+          ' failed again. Explain the prior assumption, structural change and callers. Prove earlier and new cases together.');
+      }
       if (families.length) {
         reasons.push('Design review required. Review the repeated failures before Resume. '
           + 'Require a root cause, design change and targeted regression tests for each affected rule. ' + summary);
@@ -1676,10 +1715,21 @@ export function createRunEngine({
         const problem = validateRegression(noteStore.lastContent(current.id, index), families, attempt);
         if (problem) throw new Error(problem);
       }
+      const task = getHandle(current.id).proofTask;
+      const proofs = task && await checkProof(task,noteStore.lastContent(current.id,index),current,resolveHostTools);
       pinHandoffOwner(current, pass, checks);
+      if (proofs) noteStore.pinPremiseProofs(current.id,proofs);
     }
     if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
-      const checks = repairObligations(noteStore.lastContent(current.id, index),verificationStep(current,index,attempt),
+      const handle = getHandle(current.id);
+      const content = noteStore.lastContent(current.id,index);
+      // Recheck the exact note being archived. A successful preview never authorizes later changes.
+      if (handle.probesAsked && (handle.acceptedPlan || current.workflowState?.request?.command.includes(probeInstruction(attempt)))) {
+        const archived = checkedPlan(handle,content,attempt,completed);
+        if (handle.acceptedPlan && !isDeepStrictEqual(archived,handle.acceptedPlan))
+          throw new Error('The repair plan changed after verifier acceptance. Submit the checks again.');
+      }
+      const checks = repairObligations(content,verificationStep(current,index,attempt),
         noteStore.verificationDeliveries?.(current.id,index,attempt));
       if (checks.length) noteStore.pinVerification(current.id,checks);
     }
@@ -2322,6 +2372,10 @@ export function createRunEngine({
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       let repairDispatch;
       handle.regressions = [];
+      handle.proofTask = null;
+      handle.holdouts = [];
+      handle.probesAsked = false;
+      handle.acceptedPlan = null;
       if (current.definition.notesDir && (fingerprintSources || developmentNode(defStep))) {
         const closer = current.definition.steps.findIndex((item, index) => isVerifierStep(current.definition, item, index)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
@@ -2351,6 +2405,7 @@ export function createRunEngine({
                 command += '\n'+issueMarkers(runId,checks).join('\n');
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
+                handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content);
                 if (families.length) command += '\n' + history + regressionInstructions(families, attempt);
               }
               command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
@@ -2373,12 +2428,16 @@ export function createRunEngine({
           command += `\nUse a stable, unique check ID and one repository-relative file path for each REPAIR. When the handoff identifies the original piece, add REPAIR_ORIGIN ${attempt} <check-id> <run-uuid>/<piece-id> on its own line per original piece. Use the original board run UUID from the handoff. Omit uncertain links. Never name the fixer as the author of the original work.`;
           command += repairCasesInstruction(attempt);
           command += '\n' + premiseInstructions;
+          if (current.purpose === 'work' && developmentNode(current.definition.steps[defStep.repeat.toStepIndex])) {
+            command += '\n' + probeInstruction(attempt);
+          }
           command += '\nIf several checks fail because of one defect, keep every REPAIR and its proof. Add REPAIR_ALIAS '+attempt+' <check-id> <canonical-check-id> per additional check for that same rule in this attempt. Use identical rule wording in CASES. Leave independent failures separate.';
         }
       }
       if (current.definition.notesDir && current.purpose === 'work') {
         if (developmentNode(defStep) && current.definition.steps.some((candidate, index) =>
           index > stepIndex && isVerifierStep(current.definition, candidate, index))) {
+          command += repairHistory(noteStore,current.id);
           command += `\nFor each acceptance check implemented this attempt write DELIVERED ${attempt} <check-id> on its own line in your handoff. Use its stable workflow ID. Do not claim other checks or earlier work.`;
         }
         if (fingerprintSources && isVerifierStep(current.definition, defStep, stepIndex)) {
@@ -2514,9 +2573,20 @@ export function createRunEngine({
         if (handle.stopped) return;
         noteStore.pinVerificationDeliveries(runId,stepIndex,attempt,rows);
       }
+      if (command.includes(probeInstruction(attempt))) {
+        handle.holdouts = nextHoldouts(current,stepIndex,attempt);
+        if (handle.holdouts.length) command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', ');
+      }
       const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
+      if (handle.proofTask) {
+        const {marker,instructions} = await proofBrief(handle.proofTask,current,resolveHostTools);
+        command += marker;
+        if (command.length + instructions.length + 1000 > WORKFLOW_COMMAND_MAX && handoff?.pinDeliveries) {
+          command += '\nRead the full focused test instructions in '+await handoff.pinDeliveries(instructions);
+        } else command += '\n'+instructions;
+      }
       if (handoff?.guidance) command += '\n' + handoff.guidance;
       if (deliveryScope && !independentReview && !independentTest) command += await handoff.references();
       const independent = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean).join('\n\n');
@@ -2543,6 +2613,7 @@ export function createRunEngine({
         command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
+      handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));
       if (developmentNode(defStep)) {
         const declared = command.split(/\r?\n/).filter(line=>/^REPAIR_ISSUE(?:\s|$)/.test(line));
         if (!isDeepStrictEqual(declared,issueMarkers(runId,repairDispatch?.checks ?? [])))
@@ -3261,7 +3332,21 @@ export function createRunEngine({
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }
             const handoff = await bindHandoff(run,stepIndex,step.attempt,testPass,workflow);
-            getHandle(run.id).casesAsked = savedState.request.command.includes(repairCasesInstruction(step.attempt));
+            handle.casesAsked = savedState.request.command.includes(repairCasesInstruction(step.attempt));
+            handle.probesAsked = handle.casesAsked && savedState.request.command.includes(probeInstruction(step.attempt));
+            handle.holdouts = handle.probesAsked && sent.some(line=>line.startsWith('Before COMPLETE, independently test'))
+              ? nextHoldouts(run,stepIndex,step.attempt) : [];
+            if (developmentNode(defStep) && sent.some(line=>line.startsWith('Executable repair proof v1 '))) {
+              const closer = run.definition.steps.findIndex((item,i)=>item.repeat.mode === 'loop_back'
+                && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition,item,i));
+              if (closer < 0) throw new Error('Missing verifier for executable proof');
+              const from = run.steps[closer].attempt;
+              const {content} = previousProof(run,closer,from,true);
+              const task = proofTask(noteStore,run,stepIndex,step.attempt,closer,from,content);
+              if (!task || !sent.includes(proofMarker(task)) || !sent.includes('REPAIR_PLAN '+JSON.stringify(task.request)))
+                throw new Error('Executable repair plan changed during restart');
+              handle.proofTask = task;
+            }
             if (developmentNode(defStep) && sent.some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
               const closer = run.definition.steps.findIndex((item, i) => item.repeat.mode === 'loop_back'
                 && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition, item, i));

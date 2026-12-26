@@ -4,6 +4,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const argv = process.argv.slice(2);
 const prompt = readFileSync(0, 'utf8');
@@ -65,6 +66,11 @@ if (mode === 'sleep') await new Promise(resolve => setTimeout(resolve, 60_000));
 
 const answered = () => crew('note', 'search').items.some(found => found.kind === 'owner');
 
+const premise = { key:'delivery.content', rule:'Deliver the requested text unchanged.', cases:[
+  {name:'requested text exists',outcome:'fail'},{name:'text includes trailing newline',outcome:'fail'},
+  {name:'no extra text files',outcome:'pass'},
+], review:{assumption:'One file was sufficient',change:'Generate every specified file',callers:'final output writer'} };
+
 function report() {
   const brief = crew('brief').brief;
   if (reporting.includes('silent')) return;
@@ -78,7 +84,7 @@ function report() {
   const reopenAlways = reporting.includes('reopen-always');
   if (reopenAlways || (reporting.includes('reopen') && !titles.includes('Missing part'))) {
     const count = titles.filter(title => title === 'Missing part').length;
-    const links = reporting.includes('linked') ? ['--repairs', 'P1']
+    const links = reporting.includes('linked') ? ['--repairs', 'P1', '--premise',JSON.stringify(premise)]
       : ['--classification', 'missing', '--reason', 'The brief asks for it', '--check-id', status.units[0].id];
     const refused = refusal('piece', 'add', ...links, '--title', 'Missing part', '--goal', 'The brief asks for it', '--covers', status.units[0].id, '--paths', `src/missing${count}/`);
     if (refused) {
@@ -168,6 +174,30 @@ async function chat(id) {
   if (promptsOf(id).some(one => one.includes('Message three'))) throw new Error('two turns changed nothing, and a third was given');
   const { id: added } = crew('piece', 'add', '--title', 'More', '--goal', 'More of it', '--covers', 'T1', '--paths', 'src/more/');
   await until(`${added} is merged`, () => crew('piece', 'list', '--size', '100').items.find(piece => piece.id === added).status === 'merged', 100);
+}
+
+// Exercise the same command and runner that a developer must use.
+function repairTest(folder, id, output, service) {
+  const file = path.join(folder,id+'.repair.test.cjs');
+  if (service) {
+    const plan = process.env.STANDIN_LOG + '.' + id + '.json';
+    writeFileSync(plan,JSON.stringify({premise}));
+    crew('premise','--file',plan);
+  }
+  const proof = crew('status').repairProof;
+  const tokens = [...proof.matchAll(/^CASE ([\w-]+) /gm)].map(m=>m[1]);
+  writeFileSync(file,`const fs=require('node:fs'), test=require('node:test'), assert=require('node:assert/strict');
+const output=${JSON.stringify(output)};
+test('exists',()=>assert.ok(fs.existsSync(output)));
+test('newline',()=>assert.ok(fs.existsSync(output) && fs.readFileSync(output,'utf8').endsWith('\\n')));
+test('extra',()=>assert.equal(fs.existsSync(output+'.extra'),false));`);
+  const check = phase => tokens.forEach((token,index)=>{
+    const name = ['exists','newline','extra'][index];
+    execFileSync(process.execPath,[fileURLToPath(new URL('../../repair-proof/index.mjs',import.meta.url)),
+      phase,token,file,name,'--',process.execPath,'--test','--test-reporter=tap','--test-name-pattern='+name,file],{stdio:'pipe'});
+  });
+  check('red');
+  return () => check('green');
 }
 
 async function build() {
@@ -299,6 +329,8 @@ async function build() {
       continue;
     }
     const { paths, kind } = crew('piece', 'show', next.id);
+    const internal = kind === 'repair' || (reporting.includes('linked') && next.title === 'Missing part');
+    if (internal) crew('update');
     // Once: work left uncommitted, a process of its own, and a turn that does not end.
     const hung = `${process.env.STANDIN_LOG}.hung`;
     if (mode === 'hang' && !existsSync(hung)) {
@@ -338,7 +370,11 @@ async function build() {
       if (mode === 'tell-last' || mode === 'tell-all') await until('the other waits', () => statusOf(mateOf(now.you)) === 'waiting', 60);
     }
     const test = process.env.STANDIN_FOCUSED === '1' ? focusedTest(folder, next.id) : null;
-    writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
+    const output = path.join(folder,mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`);
+    const verify = internal
+      ? repairTest(folder,next.id,output,kind === 'repair') : null;
+    writeFileSync(output, `${next.id}\n`);
+    verify?.();
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
     git('add', '-A');

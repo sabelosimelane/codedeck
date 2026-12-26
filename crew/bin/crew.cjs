@@ -21,12 +21,13 @@ const COMMANDS = {
   brief: {},
   'plan add': { file: true },
   'piece add': { flags: { ...pieceFlags, '--issue-ids': ['issueIds', list], '--activity': ['activity', String],
-    '--repairs': ['repairs', list], '--findings': ['findings', readFindings], '--classification': ['classification', String],
+    '--premise': ['premise', readPremise], '--repairs': ['repairs', list], '--findings': ['findings', readFindings], '--classification': ['classification', String],
     '--reason': ['reason', String], '--check-id': ['checkId', String] } },
   'piece amend': { values: ['id'], flags: pieceFlags },
   'piece drop': { values: ['id'] },
   'piece list': { flags: paging },
   'piece show': { values: ['id'] },
+  premise: { file: true },
   claim: { values: ['id'] },
   release: { flags: { '--reason': ['reason', String] } },
   'note add': { flags: noteFlags },
@@ -54,6 +55,14 @@ class Failure extends Error {
   }
 }
 const usage = message => new Failure(2, `${message}\nCommands: ${Object.keys(COMMANDS).join(', ')}`);
+
+function readPremise(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw usage('--premise needs a JSON object');
+  }
+}
 
 function readFindings(value) {
   try {

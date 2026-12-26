@@ -35,8 +35,8 @@ export async function verificationDeliveries(run, notes, service) {
     return [];
   const { pieces } = await service.quality({ workflowRunId: run.id, crewRunId: null });
   return pieces.filter(piece => piece.mergedAt !== null)
-    .map(({ workflowRunId, crewRunId, pieceId, paths, changes, commit, mergedAt }) => ({
-      workflowRunId, id: crewRunId + '/' + pieceId, paths, changes, commit, mergedAt,
+    .map(({ workflowRunId, crewRunId, pieceId, paths, changes, commit, mergedAt, proof }) => ({
+      workflowRunId, id: crewRunId + '/' + pieceId, paths, changes, commit, mergedAt, ...(proof && { proof }),
     }));
 }
 

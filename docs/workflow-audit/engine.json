@@ -964,5 +964,105 @@
         "requires owner approval at the first failed verification boundary"
       ]
     ]
+  },
+  {
+    "id": "first-repair-proof",
+    "owner": "Run engine",
+    "rule": "Before the first product repair, require a stable rule, adjacent input and control. Accept only independently executed test results for this assignment and revision. Carry prior cases across tasks and return full verification to the verifier.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/proof-dispatch.js",
+      "server/pipelines/premise-proof-store.js",
+      "server/pipelines/proof-host.js",
+      "server/pipelines/repair-premises.js",
+      "server/pipelines/note-store.js",
+      "server/pipelines/run-notes.js",
+      "server/pipelines/verification-deliveries.js",
+      "repair-proof/index.mjs",
+      "shared/repair-proof.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/review-engine.test.js",
+        "blocks the first handoff until all three historical misses"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "asks Verify for them and sends back"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "unites accepted prior probes"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "gives all three missed corrections"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "pins once, validates every persisted field"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "requires a new independent check"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "keeps explicit specification changes apart"
+      ],
+      [
+        "server/__tests__/first-repair-premises.test.js",
+        "requires the assumption, structural change"
+      ],
+      [
+        "server/__tests__/verification-deliveries.test.js",
+        "pins prior internal repair cases"
+      ],
+      [
+        "server/__tests__/repair-proof.test.js",
+        "checks the full red baseline"
+      ],
+      [
+        "server/__tests__/repair-proof.test.js",
+        "requires unchanged tests and commands"
+      ],
+      [
+        "server/__tests__/repair-proof.test.js",
+        "rejects mixed green executions"
+      ],
+      [
+        "server/__tests__/repair-proof.test.js",
+        "rejects unexecuted, skipped"
+      ],
+      [
+        "server/__tests__/repair-proof.test.js",
+        "validates every saved field"
+      ],
+      [
+        "server/__tests__/proof-host.test.js",
+        "checks receipts asynchronously on both hosts"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "rejects a changed case between accepting"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "rejects COMPLETE with an open product repair"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "restores the first repair proof on reattachment"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "stops a first verifier disclosure after an internal repair"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "requires an independent case for a newly delivered internal repair"
+      ]
+    ]
   }
 ]
