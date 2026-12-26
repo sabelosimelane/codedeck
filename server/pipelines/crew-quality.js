@@ -306,7 +306,9 @@ function lineage(pieces, originals, reviewFor) {
 
 // A follow-up can address multiple checks. Never associate a later round's
 // work with a request that has already been superseded for this file.
-function followUp(pieces, requests, request) {
+function followUp(pieces, requests, request, issueId) {
+  // A board filter can hide the linked delivery. Never replace it with a path match.
+  if (pieces.some(p => p.issueIds?.includes(issueId))) return null;
   const path = request.location;
   const next = requests.find((r) => r.createdAt > request.createdAt && r.location === path);
   const matches = pieces.filter(
@@ -668,7 +670,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
         priorAlias ? unknown : origin,
         links.find((p) => p.activity === 'implementation') ??
           links[0] ??
-          (missingWork ? null : followUp(pieces, requests, request)),
+          (missingWork ? null : followUp(pieces, requests, request, id)),
         pieces,
         priorAlias ? null : request.attribution,
         board,

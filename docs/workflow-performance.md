@@ -90,6 +90,23 @@ Choose `implementation`, `missing` or `integration` for evidenced work. Supply c
 
 A unique earlier file, line range, unit or common developer assignment can suggest an owner. Such matches require review. Explicit references take precedence, and one invalid reference prevents partial attribution. Historical Crew records can lack a workflow or classification. The report preserves those gaps. A later assignment never supplies an earlier identity. Only a unique subsequent follow-up on the same file supplies inferred fix effort. Review reasons, filenames, prompts and note bodies stay out of the dashboard response.
 
+**Linking historical follow-up effort**
+
+For work that predates explicit issue links, compare the verifier request, dispatch, assignment and merged change. Record confirmed links locally in `~/.codedeck/effort-reviews/<workflowRunId>.json` (maximum 4 MiB). Use one object with `version` set to 1, the exact `workflowRunId` and a nonempty `links` array. Each entry has these fields.
+
+| Field | Evidence |
+| --- | --- |
+| `crewRunId`, `pieceId`, `round`, `commit` | Exact board, piece, round number and submitted commit from the merged follow-up. |
+| `issueIds` | Distinct canonical verifier row IDs from the workflow quality response. List all issues addressed by this piece in one entry. |
+| `activity` | Primary activity, one of `implementation`, `test`, `documentation` or `evidence`. |
+| `reason` | Private evidence for the association, up to 1,000 characters. |
+
+Cover every external follow-up in each reviewed board round and every canonical issue in the corresponding verifier attempt. A piece must have measured effort and must fall in that request's dispatch interval. An invalid review fails the whole read. Native links, internal repairs, original assignments, durations and classifications cannot be overwritten by this file. The report counts each board and piece once, including when several issues share the fix. Compare distinct pieces before and after review because earlier file matches may already have contributed time.
+
+**Reading an active workflow**
+
+The monitor samples every ten seconds. For a single open workflow that remains pending or running with the same status and stop reason, a newer stored update can be read immediately. The response uses the read time. A changed outcome, a backwards timestamp or a stale settled run still returns HTTP 503. Revision comparisons require all selected runs to match the same sample.
+
 ### From a signal to a decision
 
 1. **Observe.** During a weekly review, the workflow owner records the revision, purpose, sample size, affected IDs, baseline, quality gaps and any owner feedback. Use the existing card signals to choose where to look. Small or dissimilar samples are leads.

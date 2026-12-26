@@ -1,3 +1,4 @@
+import { reviewedEffortSource } from '../pipelines/effort-reviews.js';
 import { createRepairReviews, validateReview } from '../pipelines/repair-reviews.js';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
@@ -97,7 +98,7 @@ function effortPage(snapshot, store) {
   return validateCrewEffortPage({ ...snapshot, data });
 }
 
-async function qualityData(scope, service, store, notes, monitor, reviews) {
+async function qualityData(scope, service, store, notes, monitor, reviews, effortReviewDirectory) {
   const contexts = new Map();
   function context(id) {
     if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id), notes, development: new Map() });
@@ -160,23 +161,35 @@ async function qualityData(scope, service, store, notes, monitor, reviews) {
     for (const [index, outcome] of selected.entries()) {
       const { run } = context(outcome.id);
       if (!run && !batch) throw new CrewSettingsError('Workflow run not found', 404);
-      if (!run || (outcome.updatedAt !== undefined && run.updatedAt !== outcome.updatedAt)) {
+      // The monitor samples every ten seconds. A single active run can advance
+      // without changing its open outcome. Settled cohorts must stay on one sample.
+      const advanced = !batch && outcome.window === 'other' && outcome.quality === 'open'
+        && ['pending', 'running'].includes(outcome.status) && run?.status === outcome.status
+        && Date.parse(run.updatedAt) > Date.parse(outcome.updatedAt);
+      if (!run || (outcome.status !== undefined && run.status !== outcome.status)
+        || (outcome.stopReason !== undefined && run.stopReason !== outcome.stopReason)
+        || (outcome.updatedAt !== undefined && run.updatedAt !== outcome.updatedAt && !advanced)) {
         throw new CrewSettingsError('Workflow measurements changed. Refresh the report.', 503);
       }
+      if (advanced) asOf = new Date().toISOString();
       records.push({ workflowRunId: run.id, source: sources[index], verified: outcome.quality === 'verified',
         requests: verificationRequests(run, notes) });
     }
   }
   for (const record of records) {
-    if (!record.workflowRunId || !record.requests.length) continue;
-    record.deliveryOrigins = await deliveryOrigins(context(record.workflowRunId).run,
-      record.source.pieces, record.requests, notes.verificationObligations?.(record.workflowRunId) ?? []);
+    if (!record.workflowRunId) continue;
+    const obligations = notes?.verificationObligations?.(record.workflowRunId) ?? [];
+    // A historical link allocates effort only. It cannot establish Git authorship.
+    if (record.requests.length) record.deliveryOrigins = await deliveryOrigins(context(record.workflowRunId).run,
+      record.source.pieces, record.requests, obligations);
+    if (effortReviewDirectory !== undefined)
+      record.source = reviewedEffortSource(effortReviewDirectory, record, obligations);
   }
   return { records, contexts, asOf };
 }
 
-async function qualityPage({ page, size, direction, source: filter, field, ...scope }, service, store, notes, monitor, reviews) {
-  const { records, contexts, asOf } = await qualityData(scope, service, store, notes, monitor, reviews);
+async function qualityPage({ page, size, direction, source: filter, field, ...scope }, readQuality, reviews) {
+  const { records, contexts, asOf } = await readQuality(scope);
   const { rows, summary } = qualityReport(records, contexts, filter, reviews?.latest);
   return validateQualityPage({ asOf, source: filter, summary, ...paginate(rows, { page, size, direction, field }) });
 }
@@ -189,12 +202,13 @@ async function qualityPage({ page, size, direction, source: filter, field, ...sc
  * `GET /api/crew-performance/effort`: member measurements linked to exact assignment attempts.
  * `GET /api/crew-performance`: a page of local run measurements, computed by the crew program.
  */
-export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore, performanceMonitor, db } = {}) {
+export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore, performanceMonitor, db, effortReviewDirectory } = {}) {
   if (!['read', 'save', 'models', 'performance', 'effort'].every(name => typeof service?.[name] === 'function')) {
     throw new Error('crew settings router: a service with read(), save(), models(), performance() and effort() is required');
   }
   const router = express.Router();
   const reviews = db && createRepairReviews(db);
+  const readQuality = scope => qualityData(scope, service, pipelineRunStore, noteStore, performanceMonitor, reviews, effortReviewDirectory);
   const route = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
 
   router.use([BASE, PERFORMANCE], (req, res, next) => {
@@ -213,14 +227,7 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
       const decision = validateReview(req.body);
       if (!reviews) throw new CrewSettingsError('Review journal unavailable', 503);
       const { workflowRunId, crewRunId, repairId } = decision;
-      const { records, contexts } = await qualityData(
-        { workflowRunId, crewRunId },
-        service,
-        pipelineRunStore,
-        noteStore,
-        performanceMonitor,
-        reviews,
-      );
+      const { records, contexts } = await readQuality({ workflowRunId, crewRunId });
       // Resolve inside the same scope and against the same journal as the dashboard.
       const current = qualityReport(records, contexts, null, reviews.latest);
       if (!current.rows.some((r) => r.id === repairId && r.workflowRunId === workflowRunId))
@@ -249,7 +256,7 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
   router.get(QUALITY, route(async (req, res, next) => {
     if (req.method !== 'GET') return next();
     const query = performanceQuery(req, false, true);
-    const result = await qualityPage(query, service, pipelineRunStore, noteStore, performanceMonitor, reviews);
+    const result = await qualityPage(query, readQuality, reviews);
     res.set('Cache-Control', 'no-store').json(result);
   }));
   router.get([PERFORMANCE, EFFORT], route(async (req, res, next) => {

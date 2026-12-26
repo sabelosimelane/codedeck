@@ -1,5 +1,11 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'ignored-effort-review', source: 'server/pipelines/effort-reviews.js',
+    before: 'if (!info) return source;', after: 'return source;',
+    test: 'server/__tests__/historical-effort-premises.test.js', title: 'links all twelve historical pieces exactly once' },
+  { id: 'stale-active-quality', source: 'server/routes/crew-settings.js',
+    before: 'const advanced = !batch', after: 'const advanced = false && !batch',
+    test: 'server/__tests__/crew-settings-quality-live.test.js', title: 'evidence for one open run without waiting' },
   { id: 'delayed-design-review', source: 'server/pipelines/repair-premises.js',
     before: 'attempts.get(family.key).length >= 2', after: 'attempts.get(family.key).length >= 3',
     test: 'server/__tests__/repair-premises.test.js', title: 'identifies both recurring families by the second accepted verification' },

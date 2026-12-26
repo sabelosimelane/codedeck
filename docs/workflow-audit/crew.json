@@ -762,5 +762,85 @@
         "rejects invalid planner fields"
       ]
     ]
+  },
+  {
+    "id": "reviewed-effort",
+    "owner": "Performance dashboard",
+    "rule": "Pin each historical link to measured, merged work and its verifier attempt. Charge shared pieces once without changing original ownership or replacing native links.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/effort-reviews.js",
+      "server/pipelines/crew-quality.js",
+      "server/pipelines/verifier-trace.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "links all twelve historical pieces exactly once"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "rejects damaged, stale, ambiguous or foreign effort links"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "never replaces a native link"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "requires a complete reviewed round"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "refuses a file claiming work created before dispatch"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "rejects oversized review files"
+      ],
+      [
+        "server/__tests__/historical-effort-premises.test.js",
+        "never substitutes an unrelated same-file turn"
+      ]
+    ]
+  },
+  {
+    "id": "active-quality-read",
+    "owner": "Performance dashboard",
+    "rule": "Keep single-run quality readable while an open, active run advances. Reject a changed outcome or a stale member of a settled comparison.",
+    "risk": "critical",
+    "sources": [
+      "server/routes/crew-settings.js",
+      "server/pipelines/performance-monitor.js",
+      "server/pipelines/workflow-performance.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "evidence for one open run without waiting"
+      ],
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "rejects stale or changed workflow outcomes"
+      ],
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "rejects the whole revision"
+      ],
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "rejects a changed stop reason"
+      ],
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "preserves the monitor time"
+      ],
+      [
+        "server/__tests__/crew-settings-quality-live.test.js",
+        "keeps a newly created workflow visible"
+      ]
+    ]
   }
 ]

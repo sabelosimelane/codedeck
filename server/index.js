@@ -1193,7 +1193,10 @@ app.use(createEvalsRouter({
   pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
-app.use(createCrewSettingsRouter({ db, service: crewSettings, pipelineRunStore, noteStore: pipelineNoteStore, performanceMonitor }));
+app.use(createCrewSettingsRouter({
+  db, service: crewSettings, pipelineRunStore, noteStore: pipelineNoteStore, performanceMonitor,
+  effortReviewDirectory: path.join(os.homedir(), '.codedeck', 'effort-reviews'),
+}));
 const pipelinesRouter = createPipelinesRouter({
   launchRefusal: crewSettings.refusalToStart,
   developmentPolicy,
