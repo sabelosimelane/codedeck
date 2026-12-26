@@ -166,6 +166,72 @@ Start on a lost response: read the list first.
 Coverage: `server/__tests__/terminal-driver-api.test.js`, `terminal-driver-start.test.js`,
 `terminal-driver-store.test.js`, `terminal-driver-blocked.test.js` and `terminal-driver-journey.test.js`.
 
+## Prompt suggestions
+
+The advisor all terminals share with its eight switches, and each saved agent's background command. Four
+operations on single resources: no list, so nothing is paged, and no query parameters. The behavior is in
+`docs/specifications/2026-12-26-115529-next-prompt-suggestions-spec.md` §4, §7 and §8.
+
+| Method and path | Contract |
+| --- | --- |
+| GET `/api/prompt-suggestions/settings` | 200, `{revision, agentId, enabled}`. Until the first save: revision 0, `agentId` null, Claude off and the other seven on. An advisor that was removed is returned as saved |
+| PUT `/api/prompt-suggestions/settings` | The same three fields, all required; replaces the whole record. 200, what was saved, with `revision` one higher. `agentId` null switches suggestions off and keeps the switches |
+| GET `/api/prompt-suggestions/agents/:agentId/background` | 200, `{agentId, agentRevision, revision, mode, executable, args}`. Until the first save: revision 0, `auto`, null and `[]` |
+| PUT `/api/prompt-suggestions/agents/:agentId/background` | The same six fields, all required. 200, what was saved, with `revision` one higher. Saving never runs the command |
+
+`enabled` has exactly the booleans `claude`, `codex`, `cursor`, `agy`, `opencode`, `muse`, `kiro` and `aider`.
+`mode` is `auto`, with a null `executable` and no `args`, or `explicit`, with the absolute path of an existing
+executable file (1–1024 characters) and 0–32 arguments of 1–512 characters, without control characters or
+credentials. `agentId` in the body equals the one in the path, and `agentRevision` is the agent's current one.
+
+**Errors** are RFC 9457 problem documents with `type`, `title`, `timestamp`, `status`, `error`, `message`,
+`path` and `traceId`. Every answer of these routes has `X-Trace-Id` and `Cache-Control: no-store`. A refusal or
+failure has one log line with the same ID, `suggestions.request_refused` below 500 and
+`suggestions.request_failed` from there on: the method, the route template and known field names, never a
+value, an argument, a path or a name the caller made up.
+
+| Status | When |
+| --- | --- |
+| 400 | Every bad field at once in `errors`, one `{field, message}` each. `body`: missing, malformed, over 256 KiB, compressed, not UTF-8 `application/json`, or sent with a GET. `query`: any query parameter |
+| 403 | Refused by private access before anything is read, in the general problem format of that check |
+| 404 | Unknown agent or endpoint |
+| 405 | Another method; `Allow: GET, PUT` |
+| 409 | The record or the agent changed since it was read, or the advisor being switched on is not set up; `message` says which |
+| 500 | A damaged record, which is never replaced by defaults, or an unexpected fault |
+| 503 | Another process holds the database; `Retry-After: 1` |
+
+The router owns its body parser: the global one skips `isSuggestionPath`.
+
+Coverage includes `server/__tests__/suggestion-settings-api.test.js`, `suggestion-settings-store.test.js` and the
+settings journey in `client/e2e/suggestion-journey.mjs`. The [owner guide](../next-prompt-suggestions.md)
+describes the explicit advisor stdin and stdout contract.
+
+### Suggestions on `/ws/terminal`
+
+The `session` handshake has `suggestions: true` when the backend takes part. The field is left out for a phone
+attachment. A client sends `suggestion_focus` only after seeing it, because an older backend answers an unknown
+type with `protocol_error`. `shared/suggestion-protocol.mjs` validates the exact fields below.
+
+| Message | Fields |
+| --- | --- |
+| `suggestion_focus`, browser to server | `active`: boolean, whether this pane is the one being worked in. `inputGeneration`: a nonnegative safe integer, one higher for each new burst of typing |
+| `suggestion_state`, server to browser | `state`: `inactive`, `waiting`, `withheld`, `pending`, `visible`, `finished` or `failed`. `visible` also has `id` (1–128 letters, digits, `_` or `-`) and `text` (one trimmed line of 1–500 characters, without control or bidirectional characters). `withheld` and `failed` also have `reason` |
+| `suggestion_action`, browser to server | `id` from the visible suggestion and `action` of `insert` or `dismiss` |
+| `suggestion_insert`, server to browser | `id` from the accepted suggestion and the exact `inputGeneration` authorized for literal paste |
+
+- `withheld` reasons: `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`,
+  `instructions_unavailable`, `unsafe_context`, `context_too_large`.
+- `failed` reasons: `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed`, `invalid_reply`.
+- Only the socket that controls the terminal takes part. An observer or phone that sends `active: true` gets
+  `inactive`; its `active: false` is ignored. A socket that never sends a focus gets no `suggestion_state`.
+- A malformed focus or action gets the socket's usual `protocol_error`. An action from an observer or phone gets `inactive`.
+- The active controller can consume a visible ID once. Dismissal sends `finished`. Insertion rechecks the live
+  binding, configuration, eligibility, empty prompt and input generation. On success, the server sends
+  `suggestion_insert` followed by `finished`. The browser rechecks local eligibility before literal paste.
+
+Coverage includes the server scheduler and suggestion journey suites, the client tests of `usePromptSuggestions`,
+and `client/e2e/suggestion-races.mjs`.
+
 ## Terminal worktrees
 
 `GET /api/sessions` adds `worktreePath` to each existing session row. It is the

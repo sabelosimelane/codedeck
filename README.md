@@ -75,8 +75,9 @@ An agent CLI that reports its own state with the Program Status Protocol (OSC 75
 7. Use the pane **eye icon** — or **Cmd/Ctrl+Shift+M** on the active pane — to mute/show status colors without changing the terminal's real running/idle/finished state. Workflow runs also manage their terminals' status automatically; see **One terminal per agent** below.
 8. Click the **hourglass** on a tab — beside its close button — or press **Cmd/Ctrl+Shift+U** on the active tab, to mark it waiting when you have handed its work to an agent. Waiting tabs shrink, dim and group to the left of the tab bar, their status indicators stop pulsing everywhere (tab, pane header, and sidebar), and the sidebar shows a count per project. The mark clears itself as soon as the work finishes or the session dies, so the finished styling and completion notification still reach you. Phone pushes are held while the desktop UI has been used in the last two minutes.
 9. Click the **maximize icon** in a pane's header — or press **Cmd/Ctrl+Shift+Enter** on the active pane — to have that terminal fill the whole window, with the sidebar, tabs, task bar and assistant out of the way. The same icon (now a restore icon) or shortcut brings the workspace back. A maximized pane has no close button, so it cannot be closed by a stray click; **Cmd/Ctrl+Shift+X** still closes it, and that also brings the workspace back. The other panes of the tab keep their size while one is maximized. Dialogs, the shortcuts overlay and toasts still open on top.
-10. Click the **folder icon** on any project row to browse its files — clicking a file opens it in your configured editor.
-11. Toast notifications confirm every action and surface errors.
+10. When suggestions are set up under **Settings → Agents**, a bar below the terminal you work in offers a next prompt after the agent finishes its turn. **Insert**, or **Ctrl+Shift+Space** while the bar shows one, puts it into the empty prompt, where you can edit it; nothing is sent until you press Enter yourself. **Dismiss** or just typing takes it away. When there is none because something is missing, the bar says what.
+11. Click the **folder icon** on any project row to browse its files — clicking a file opens it in your configured editor.
+12. Toast notifications confirm every action and surface errors.
 
 ## Session search
 
@@ -165,6 +166,10 @@ When you ask the assistant to do something it can propose (commit, push, merge, 
 **Pushing from Main.** Commits on Main's branch that are not on the remote yet, or a branch whose upstream was deleted, come to you as a **push** card: the repository, the branch Main is on, the remote, and whether the remote branch becomes its upstream (`git push -u`). Approve pushes that branch alone. It is never forced: a remote that has moved on refuses the push and the card says why. It is also refused, with nothing pushed, when Main has moved to another branch or the remote does not exist. Git is not allowed to ask for a password, so a remote that needs one fails with Git's message. A task's branch is pushed by **Open a pull request**.
 
 Remote projects have no assistant (the situation is refused), and a project folder that is not a Git repository is named as such.
+
+## Next prompt suggestions
+
+Choose a shared advisor for your local terminal agents and insert follow-ups when you want to use them. See the [setup and usage guide](docs/next-prompt-suggestions.md).
 
 ## Terminal driver
 

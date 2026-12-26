@@ -30,6 +30,13 @@ const ALLOWED_WORD = new Set([
   'client/src/components/pipelines/CrewSettings.jsx',
   'client/src/components/pipelines/AgentSettings.jsx',
   'client/src/components/pipelines/__tests__/CrewSettings.test.jsx',
+  // The suggestion advisor may not touch the folder where the crew program keeps its state.
+  'server/prompt-suggestions/isolation.js',
+  'server/__tests__/suggestion-inference-isolation.test.js',
+  // They render AgentSettings.jsx, so they must stand in for the crew settings it shows.
+  'client/src/components/pipelines/__tests__/SuggestionSettings.test.jsx',
+  'client/src/components/pipelines/__tests__/SuggestionSettingsFlow.test.jsx',
+  'client/e2e/helpers/suggestion-stage.mjs',
 ]);
 const SOURCE_FILE = /\.(js|jsx|mjs|cjs)$/;
 const DOCUMENT = /\.md$/i;

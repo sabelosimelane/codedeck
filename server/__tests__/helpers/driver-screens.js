@@ -32,6 +32,7 @@ const LAYOUTS = {
   aider: { first: '> ', next: '', empty: '', head: w => ['Tokens: 1.2k sent, 10 received.', rule(w)], tail: () => [] },
   opencode: { first: '┃ ', next: '┃ ', empty: '', head: () => [''], tail: () => ['', 'Build · DeepSeek V4.1 Flash · 23.0K (2%) · OpenRouter · $0.00 · ctrl+p menu'] },
 };
+const SCREEN_COMMANDS = { '2.1.321': 'claude', 'cursor-agent': 'cursor', 'kiro-cli': 'kiro' };
 export const LAYOUT_NAMES = Object.keys(LAYOUTS);
 
 /**
@@ -40,7 +41,7 @@ export const LAYOUT_NAMES = Object.keys(LAYOUTS);
  * rows above them are only counted, as Claude Code does. Rows are trimmed at the end, as tmux captures them.
  */
 export function agentScreen(name, { transcript = ['• The parser test fails on line 12.'], draft = null, placeholder, width = 80, height = 24, working = false, inputRows = Infinity } = {}) {
-  const layout = LAYOUTS[name];
+  const layout = LAYOUTS[SCREEN_COMMANDS[name] ?? name];
   const typed = draft !== null;
   const lines = typed ? (Array.isArray(draft) ? draft : wrapWords(draft, width - 6)) : [placeholder ?? layout.empty];
   const hidden = typed ? Math.max(0, lines.length - inputRows) : 0;

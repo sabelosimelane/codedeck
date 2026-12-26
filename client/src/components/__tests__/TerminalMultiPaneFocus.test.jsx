@@ -81,7 +81,30 @@ vi.mock('../ToastContext', () => ({
 
 import Terminal from '../Terminal';
 
+const suggestionFocus = (active, inputGeneration = 0) => ({
+  type: 'suggestion_focus', active, inputGeneration,
+});
+const geometry = { cols: 120, rows: 30 };
+
+function receive(ws, frame) {
+  act(() => ws.onmessage({ data: JSON.stringify(frame) }));
+}
+
+function attach(ws, { attachmentId = 'attach-a', controllerId = attachmentId, ...capabilities } = {}) {
+  ws.readyState = WebSocket.OPEN;
+  act(() => ws.onopen());
+  receive(ws, { type: 'session', attachmentId, controllerId, controlRevision: 1, ...geometry, ...capabilities });
+  receive(ws, { type: 'attachment_ready' });
+}
+
+function suggestionAndInputFrames(ws) {
+  return ws.send.mock.calls.map(([raw]) => JSON.parse(raw))
+    .filter(({ type }) => type === 'suggestion_focus' || type === 'input');
+}
+
 describe('Multi-pane focus after window/visibility recovery', () => {
+  let documentVisibility;
+
   beforeEach(() => {
     vi.useFakeTimers();
     vi.spyOn(document, 'hasFocus').mockReturnValue(true);
@@ -106,9 +129,10 @@ describe('Multi-pane focus after window/visibility recovery', () => {
     WsMock.CLOSED = 3;
     global.WebSocket = WsMock;
 
+    documentVisibility = 'visible';
     Object.defineProperty(document, 'visibilityState', {
       configurable: true,
-      get: () => 'visible',
+      get: () => documentVisibility,
     });
 
     Object.defineProperty(document, 'fonts', {
@@ -125,6 +149,150 @@ describe('Multi-pane focus after window/visibility recovery', () => {
     cleanup();
     vi.useRealTimers();
     vi.restoreAllMocks();
+  });
+
+  it('reports only the active split pane and withdraws it when its tab is hidden', () => {
+    const panes = (active, isVisible) => (
+      <>
+        <Terminal sessionId="split-a" cwd="/tmp" isVisible={isVisible} isActivePane={active === 'a'} />
+        <Terminal sessionId="split-b" cwd="/tmp" isVisible={isVisible} isActivePane={active === 'b'} />
+      </>
+    );
+    const { rerender } = render(panes('a', true));
+    act(() => vi.advanceTimersByTime(60));
+    const [left, right] = mocks.wsInstances;
+    attach(left, { suggestions: true });
+    attach(right, { attachmentId: 'attach-b', suggestions: true });
+    expect(suggestionAndInputFrames(left)).toEqual([suggestionFocus(true)]);
+    expect(suggestionAndInputFrames(right)).toEqual([]);
+
+    rerender(panes('b', true));
+    expect(suggestionAndInputFrames(left)).toEqual([suggestionFocus(true), suggestionFocus(false)]);
+    expect(suggestionAndInputFrames(right)).toEqual([suggestionFocus(true)]);
+
+    rerender(panes('b', false));
+    expect(suggestionAndInputFrames(left)).toEqual([suggestionFocus(true), suggestionFocus(false)]);
+    expect(suggestionAndInputFrames(right)).toEqual([suggestionFocus(true), suggestionFocus(false)]);
+  });
+
+  it('withdraws focus on window blur and document hide and reports it again on return', () => {
+    render(<Terminal sessionId="single" cwd="/tmp" isVisible isActivePane />);
+    act(() => vi.advanceTimersByTime(60));
+    const [ws] = mocks.wsInstances;
+    attach(ws, { suggestions: true });
+    expect(suggestionAndInputFrames(ws)).toEqual([suggestionFocus(true)]);
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    act(() => window.dispatchEvent(new Event('blur')));
+    expect(suggestionAndInputFrames(ws)).toEqual([suggestionFocus(true), suggestionFocus(false)]);
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(suggestionAndInputFrames(ws)).toEqual([
+      suggestionFocus(true), suggestionFocus(false), suggestionFocus(true),
+    ]);
+
+    documentVisibility = 'hidden';
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(suggestionAndInputFrames(ws)).toEqual([
+      suggestionFocus(true), suggestionFocus(false), suggestionFocus(true), suggestionFocus(false),
+    ]);
+    documentVisibility = 'visible';
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(suggestionAndInputFrames(ws)).toEqual([
+      suggestionFocus(true), suggestionFocus(false), suggestionFocus(true), suggestionFocus(false), suggestionFocus(true),
+    ]);
+  });
+
+  it.each([
+    ['read-only', { readOnly: true }, { suggestions: true }],
+    ['mobile', { mobile: true }, { suggestions: true }],
+    ['old backend', {}, {}],
+  ])('does not report focus from a %s terminal', (_label, props, capabilities) => {
+    render(<Terminal sessionId="single" cwd="/tmp" isVisible isActivePane {...props} />);
+    act(() => vi.advanceTimersByTime(60));
+    const [ws] = mocks.wsInstances;
+    attach(ws, capabilities);
+    act(() => window.dispatchEvent(new Event('focus')));
+    expect(suggestionAndInputFrames(ws)).toEqual([]);
+  });
+
+  it('reports focus only after gaining control and waits for a fresh handshake on reconnect', () => {
+    render(<Terminal sessionId="single" cwd="/tmp" isVisible isActivePane />);
+    act(() => vi.advanceTimersByTime(60));
+    const [ws] = mocks.wsInstances;
+    attach(ws, { controllerId: 'other', suggestions: true });
+    expect(suggestionAndInputFrames(ws)).toEqual([]);
+    receive(ws, { type: 'control_state', controllerId: 'attach-a', controlRevision: 2, ...geometry });
+    expect(suggestionAndInputFrames(ws)).toEqual([suggestionFocus(true)]);
+    const [onData] = mocks.terms[0].onData.mock.calls[0];
+    act(() => onData('a'));
+    const sentByFirstSocket = [
+      suggestionFocus(true),
+      { type: 'input', data: 'a', controlRevision: 2 },
+      suggestionFocus(true, 1),
+      suggestionFocus(false, 1),
+    ];
+    receive(ws, { type: 'control_state', controllerId: 'other', controlRevision: 3, ...geometry });
+    expect(suggestionAndInputFrames(ws)).toEqual(sentByFirstSocket);
+    ws.readyState = WebSocket.CLOSED;
+    act(() => ws.onclose({ code: 1006 }));
+    act(() => vi.advanceTimersByTime(1100));
+    expect(mocks.wsInstances).toHaveLength(2);
+    const replacement = mocks.wsInstances[1];
+    replacement.readyState = WebSocket.OPEN;
+    act(() => replacement.onopen());
+    expect(suggestionAndInputFrames(replacement)).toEqual([]);
+    receive(replacement, {
+      type: 'session', attachmentId: 'attach-b', controllerId: 'attach-b',
+      controlRevision: 1, ...geometry, suggestions: true,
+    });
+    receive(replacement, { type: 'attachment_ready' });
+    expect(suggestionAndInputFrames(replacement)).toEqual([suggestionFocus(true, 1)]);
+    expect(suggestionAndInputFrames(ws)).toEqual(sentByFirstSocket);
+  });
+
+  it.each([
+    { type: 'suggestion_state', state: 'pending' },
+    { type: 'suggestion_state', state: 'visible', id: 'advice-1', text: 'Compare against the base branch.' },
+  ])('filters protocol replies and preserves user input during $state', frame => {
+    render(<Terminal sessionId="single" cwd="/tmp" isVisible isActivePane />);
+    act(() => vi.advanceTimersByTime(60));
+    const [ws] = mocks.wsInstances;
+    attach(ws, { suggestions: true });
+    receive(ws, frame);
+    const [onData] = mocks.terms[0].onData.mock.calls[0];
+
+    act(() => {
+      onData('\x1b[?1;2c');
+      onData('\x1b[12;34R');
+      onData('\x1b[I');
+    });
+    expect(suggestionAndInputFrames(ws)).toEqual([suggestionFocus(true)]);
+
+    act(() => {
+      onData('a');
+      onData('\x1b[D');
+    });
+    receive(ws, { type: 'suggestion_state', state: 'visible', id: 'late-advice', text: 'Arrived after typing.' });
+    act(() => onData('b'));
+    const firstBurst = [
+      suggestionFocus(true),
+      { type: 'input', data: 'a', controlRevision: 1 },
+      suggestionFocus(true, 1),
+      { type: 'input', data: '\x1b[D', controlRevision: 1 },
+      { type: 'input', data: 'b', controlRevision: 1 },
+    ];
+    expect(suggestionAndInputFrames(ws)).toEqual(firstBurst);
+
+    receive(ws, { type: 'suggestion_state', state: 'pending' });
+    if (frame.state === 'visible') receive(ws, { ...frame, id: 'advice-2' });
+    act(() => onData('c'));
+    expect(suggestionAndInputFrames(ws)).toEqual([
+      ...firstBurst,
+      { type: 'input', data: 'c', controlRevision: 1 },
+      suggestionFocus(true, 2),
+    ]);
   });
 
   it('does not refocus an inactive pane on window focus when another pane is the user-clicked active pane', () => {
@@ -238,5 +406,25 @@ describe('Multi-pane focus after window/visibility recovery', () => {
     });
 
     expect(mocks.terms[1].focus).not.toHaveBeenCalled();
+  });
+
+  it('leaves the focus alone when a suggestion comes and goes, in the active pane and its sibling', () => {
+    const { queryAllByRole } = render(
+      <>
+        <Terminal sessionId="split-a" cwd="/tmp" isVisible isActivePane />
+        <Terminal sessionId="split-b" cwd="/tmp" isVisible isActivePane={false} />
+      </>
+    );
+    act(() => vi.advanceTimersByTime(200));
+    const [left, right] = mocks.wsInstances;
+    attach(left, { suggestions: true });
+    attach(right, { attachmentId: 'attach-b', suggestions: true });
+    for (const term of mocks.terms) term.focus.mockClear();
+    const advice = { type: 'suggestion_state', state: 'visible', id: 'advice-1', text: 'Compare against the base branch.' };
+    for (const ws of [left, right]) receive(ws, advice);
+    expect(queryAllByRole('status', { name: 'Suggested next prompt' })).toHaveLength(1);
+    for (const ws of [left, right]) receive(ws, { type: 'suggestion_state', state: 'finished' });
+    expect(queryAllByRole('status', { name: 'Suggested next prompt' })).toHaveLength(0);
+    for (const term of mocks.terms) expect(term.focus).not.toHaveBeenCalled();
   });
 });

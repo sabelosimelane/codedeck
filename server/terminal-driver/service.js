@@ -58,6 +58,11 @@ export function createTerminalDriverService({ db, http, logger, runtime, client,
     projectStatus: createDriverProjection({ driving: engine.driving }).reading,
     /** Told of all keys that arrive for a terminal through CodeDeck: `(sessionId, data)`. */
     ownerInput: engine.ownerInput,
+    /**
+     * Whether a terminal is being closed or has a driver that is on, also one that waits for its owner.
+     * While unreadable records keep driving off, nothing is driven.
+     */
+    holds: sessionId => isClosing(sessionId) || (engine.isRunning() && store.active().some(driver => driver.sessionId === sessionId)),
     /** For the terminal deleter (closing.js). */
     deletion: fence.hooks(engine),
     /** This process's counters. They are not served anywhere. */

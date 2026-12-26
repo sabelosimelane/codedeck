@@ -24,6 +24,9 @@ import { INITIAL_COLS, INITIAL_ROWS } from './mobile-session-start.js';
 import { createTerminalWorkflow } from './terminal-workflow.js';
 import { workerParent } from './worker-terminal.js';
 import { DEFAULT_RUN_TIMEOUTS } from '../shared/pipeline-definitions.mjs';
+import {
+  requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
+} from '../shared/suggestion-protocol.mjs';
 
 const CSI_RE = /\x1b\[[0-?]*[ -/]*[@-~]/g;
 const OSC_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
@@ -78,10 +81,41 @@ function controlState(entry, requestId = null) {
     controlRevision: entry.controlRevision, cols: entry.cols, rows: entry.rows };
 }
 
+function requireSuggestionPort(port) {
+  if (port === undefined) return;
+  if (!port || typeof port !== 'object') throw new TypeError('suggestions must be a transport port.');
+  for (const method of ['focus', 'action', 'released', 'input']) {
+    if (typeof port[method] !== 'function') throw new TypeError(`suggestions.${method} must be a function.`);
+  }
+}
+
+function notifySuggestions(port, method, ...args) {
+  if (!port) return;
+  const failed = () => console.warn(`[prompt-suggestions] terminal ${method} notification failed`);
+  try {
+    const pending = port[method](...args);
+    if (pending?.then) Promise.resolve(pending).catch(failed);
+  } catch {
+    failed();
+  }
+}
+
+function releaseSuggestionFocus(attachment) {
+  if (!attachment?.suggestionFocused) return;
+  attachment.suggestionFocused = false;
+  notifySuggestions(attachment.suggestions, 'released', attachment.suggestionConnection);
+}
+
+function controllingAttachment(entry) {
+  if (!entry.suggestions || entry.controllerId === null) return;
+  return [...entry.attachments.values()].find(attachment => attachment.id === entry.controllerId);
+}
+
 function removeAttachment(entry, ws) {
   const attachment = entry.attachments?.get(ws);
   if (!attachment) return;
   entry.attachments.delete(ws);
+  releaseSuggestionFocus(attachment);
   attachment.attachState?.releaseGeometry?.();
   attachment.attachState = null;
   if (entry.controllerId === attachment.id) {
@@ -126,14 +160,22 @@ function validDimensions(cols, rows) {
     && Number.isInteger(rows) && rows >= 1 && rows <= 1000;
 }
 
-function validateMessage(value) {
+function validateMessage(value, suggestions) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.type !== 'string') throw new Error('Message type is required.');
+  if (value.type === 'suggestion_focus' && suggestions) {
+    requireFocusMessage(value);
+    return;
+  }
+  if (value.type === 'suggestion_action' && suggestions) {
+    requireActionMessage(value);
+    return;
+  }
   const fields = {
     claim_control: ['requestId', 'cols', 'rows'], input: ['data', 'controlRevision'], resize: ['cols', 'rows', 'controlRevision'],
     resume: ['lastSeenSeq'], rehydrate: [], visibility_change: ['state'], recovery_action: ['action'], user_activity: [],
     heartbeat: ['documentVisibility', 'lastMessageAt', 'lastPaintAt', 'lastResizeAt', 'lastSeenSeq', 'reconnectCount'],
   };
-  if (!fields[value.type]) throw new Error('Unknown message type.');
+  if (!Object.hasOwn(fields, value.type)) throw new Error('Unknown message type.');
   if (Object.keys(value).some(key => key !== 'type' && !fields[value.type].includes(key))) throw new Error('Message contains an unknown field.');
   if (['claim_control', 'resize'].includes(value.type) && !validDimensions(value.cols, value.rows)) throw new Error('cols and rows must be valid terminal dimensions.');
   if (value.type === 'claim_control' && (typeof value.requestId !== 'string' || !/^[\w-]{1,128}$/.test(value.requestId))) throw new Error('requestId is required.');
@@ -463,10 +505,12 @@ function applySnapshotHistoryState(entry, historyState) {
 
 function buildSessionHandshake(entry, sessionId, existing, ws) {
   const runtimeType = entry?.runtimeType ?? 'pty';
+  const attachment = ensureAttachment(entry, ws);
   return {
     type: 'session',
     protocol: TERMINAL_PROTOCOL_VERSION,
-    attachmentId: ensureAttachment(entry, ws).id,
+    attachmentId: attachment.id,
+    ...(attachment.suggestions && !attachment.isCompanion ? { suggestions: true } : {}),
     controllerId: entry.controllerId,
     controlRevision: entry.controlRevision,
     cols: entry.cols, rows: entry.rows,
@@ -640,6 +684,11 @@ function observeSessionInput(ops, sessionId, data) {
   });
 }
 
+function writeTerminalInput(entry, sessionId, data) {
+  notifySuggestions(entry.suggestions, 'input', sessionId, data);
+  entry.pty.write(data);
+}
+
 function removeWorkflowObserver(entry, fn) {
   if (!fn || !entry.workflowObservers) return;
   const index = entry.workflowObservers.indexOf(fn);
@@ -658,7 +707,7 @@ function ensureSessionWorkflow(entry, ops) {
     handoffIdleMs: DEFAULT_RUN_TIMEOUTS.finalSignalIdleSeconds * 1000,
     write: data => {
       if (!entry.alive || !ops.sessionExists()) throw new Error('Workflow terminal attachment is unavailable.');
-      entry.pty.write(data);
+      writeTerminalInput(entry, ops.sessionId, data);
       observeSessionInput(ops, ops.sessionId, data);
     },
     notify: state => {
@@ -679,6 +728,7 @@ function ensureSessionWorkflow(entry, ops) {
 }
 
 function buildBackgroundHandle(entry, sessionId, sessions, deletedSessionIds, ops) {
+  if (ops.suggestions) entry.suggestions = ops.suggestions;
   const workflow = ensureSessionWorkflow(entry, ops);
   entry.backgroundHolds = (entry.backgroundHolds ?? 0) + 1;
   let observer = null;
@@ -690,7 +740,7 @@ function buildBackgroundHandle(entry, sessionId, sessions, deletedSessionIds, op
       if (!entry.alive || sessions.get(sessionId) !== entry || deletedSessionIds.has(sessionId)) {
         throw new Error('Workflow terminal attachment is unavailable.');
       }
-      entry.pty.write(data);
+      writeTerminalInput(entry, sessionId, data);
       observeSessionInput(ops, sessionId, data);
     },
     observe(fn) {
@@ -753,6 +803,7 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
   if (runtime && typeof runtime.spawn === 'function') {
     return attachBackgroundSession(sessionId, sessions, runtime, deletedSessionIds, options);
   }
+  requireSuggestionPort(options.suggestions);
   if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256 || /[\x00-\x1f\x7f]/.test(sessionId)) {
     throw new Error('Background attach sessionId must be a valid terminal identity.');
   }
@@ -770,6 +821,7 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
   let entry = sessions.get(sessionId);
   const workflowOpsFor = (target) => ({
     sessionId,
+    suggestions: options.suggestions,
     onInput: options.onInput,
     sessionExists: () => sessions.get(sessionId) === target && !deletedSessionIds.has(sessionId),
   });
@@ -821,6 +873,7 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
 }
 
 export function attachBackgroundSession(sessionId, sessions, runtime, deletedSessionIds = new Set(), options = {}) {
+  requireSuggestionPort(options.suggestions);
   if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256 || /[\x00-\x1f\x7f]/.test(sessionId)) {
     throw new Error('Background attach sessionId must be a valid terminal identity.');
   }
@@ -838,6 +891,7 @@ export function attachBackgroundSession(sessionId, sessions, runtime, deletedSes
   let entry = sessions.get(sessionId);
   const workflowOpsFor = (target) => ({
     sessionId,
+    suggestions: options.suggestions,
     onInput: options.onInput,
     sessionExists: () => sessions.get(sessionId) === target && !deletedSessionIds.has(sessionId),
   });
@@ -984,6 +1038,7 @@ function registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, 
     s.tmuxServerLost = endedWithTmuxServer(s, exit, recoverable);
     s.workflow?.stop();
     s.alive = false;
+    releaseSuggestionFocus(controllingAttachment(s));
     s.clientDetached = false;
     s.wsAttached = false;
     s.onSessionEnded?.(sessionId);
@@ -995,6 +1050,7 @@ function registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, 
 
 export function handleWsConnection(ws, req, sessions, runtime, deletedSessionIds = new Set(), reservedSessionIds = new Set(), options = {}) {
   if (options.onDesktopActivity !== undefined && typeof options.onDesktopActivity !== 'function') throw new Error('onDesktopActivity must be a function.');
+  requireSuggestionPort(options.suggestions);
   try {
     return attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, reservedSessionIds, options);
   } catch {
@@ -1244,6 +1300,7 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
 
   registerSessionSocketHandlers(ws, entry, sessionId, {
     onInput: options.onInput,
+    suggestions: options.suggestions,
     onDesktopActivity: options.onDesktopActivity,
     isCompanion: params.get('companion') === '1',
     sessionExists: () => sessions.get(sessionId) === entry && !deletedSessionIds.has(sessionId),
@@ -1271,6 +1328,24 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
 function registerSessionSocketHandlers(ws, entry, sessionId, ops) {
   const attachment = ensureAttachment(entry, ws);
   attachment.isCompanion = ops.isCompanion;
+  const suggestions = ops.suggestions;
+  if (suggestions) {
+    entry.suggestions = suggestions;
+    attachment.suggestions = suggestions;
+    const controls = () => ws.readyState === 1 && entry.attachments.get(ws) === attachment
+      && ops.sessionExists() && entry.alive && entry.controllerId === attachment.id && !attachment.isCompanion;
+    attachment.suggestionConnection = Object.freeze({
+      sessionId,
+      attachmentId: attachment.id,
+      incarnationId: entry.incarnationId,
+      controls,
+      send(message) {
+        if (message?.type === 'suggestion_insert') requireInsertMessage(message);
+        else requireStateMessage(message);
+        if (attachment.suggestionFocused && controls()) sendAttachment(entry, attachment, message);
+      },
+    });
+  }
   const observeInput = (data) => observeSessionInput(ops, sessionId, data);
   const workflow = ensureSessionWorkflow(entry, { ...ops, sessionId });
   const controlFailure = () => {
@@ -1293,7 +1368,9 @@ function registerSessionSocketHandlers(ws, entry, sessionId, ops) {
         entry.pty.resize(parsed.cols, parsed.rows);
         entry.cols = parsed.cols; entry.rows = parsed.rows;
         if (claim && entry.attachments.has(ws) && ws.readyState === 1) {
+          const previousController = entry.controllerId === attachment.id ? null : controllingAttachment(entry);
           entry.controllerId = attachment.id; entry.controlRevision++;
+          releaseSuggestionFocus(previousController);
         }
         broadcast(entry, controlState(entry, claim ? parsed.requestId : null));
         const buffered = entry.controlOutput ?? [];
@@ -1325,7 +1402,7 @@ function registerSessionSocketHandlers(ws, entry, sessionId, ops) {
   };
   const writeInput = (parsed) => {
     if (workflow.snapshot().status === 'resetting') return;
-    entry.pty.write(parsed.data);
+    writeTerminalInput(entry, sessionId, parsed.data);
     observeInput(parsed.data);
     workflow.input(parsed.data);
   };
@@ -1336,7 +1413,26 @@ function registerSessionSocketHandlers(ws, entry, sessionId, ops) {
     try {
       if (Buffer.byteLength(msg) > 131072) throw new Error('Terminal message exceeds maximum size.');
       const parsed = JSON.parse(msg.toString());
-      validateMessage(parsed);
+      validateMessage(parsed, suggestions);
+      if (parsed.type === 'suggestion_focus') {
+        const connection = attachment.suggestionConnection;
+        if (!connection.controls()) {
+          if (parsed.active) sendAttachment(entry, attachment, { type: 'suggestion_state', state: 'inactive' });
+          return;
+        }
+        attachment.suggestionFocused = true;
+        notifySuggestions(suggestions, 'focus', connection, { active: parsed.active, inputGeneration: parsed.inputGeneration });
+        return;
+      }
+      if (parsed.type === 'suggestion_action') {
+        const connection = attachment.suggestionConnection;
+        if (!connection.controls()) {
+          sendAttachment(entry, attachment, { type: 'suggestion_state', state: 'inactive' });
+          return;
+        }
+        notifySuggestions(suggestions, 'action', connection, { id: parsed.id, action: parsed.action });
+        return;
+      }
       if (parsed.type === 'user_activity') {
         if (!attachment.isCompanion) ops.onDesktopActivity?.();
         return;
@@ -1524,6 +1620,7 @@ function registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRunti
 
     const markRemoteDetached = (err) => {
       s.alive = false;
+      releaseSuggestionFocus(controllingAttachment(s));
       s.clientDetached = false;
       s.wsAttached = s.wsAttached ?? false;
       s.remoteDetached = true;
@@ -1536,6 +1633,7 @@ function registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRunti
       s.tmuxServerLost = endedWithTmuxServer(s, exit, recoverable);
       s.workflow?.stop();
       s.alive = false;
+      releaseSuggestionFocus(controllingAttachment(s));
       s.clientDetached = false;
       s.wsAttached = false;
       s.onSessionEnded?.(sessionId);
@@ -1873,6 +1971,7 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
 
   registerSessionSocketHandlers(ws, entry, sessionId, {
     onInput: options.onInput,
+    suggestions: options.suggestions,
     onDesktopActivity: options.onDesktopActivity,
     isCompanion,
     sessionExists: () => sessions.get(sessionId) === entry && !deletedSessionIds.has(sessionId),

@@ -17,6 +17,7 @@ const SHORTCUTS = [
     { label: 'Mark tab waiting', mac: ['⌘', '⇧', 'U'], other: ['Ctrl', '⇧', 'U'] },
     { label: 'Close pane', mac: ['⌘', '⇧', 'X'], other: ['Ctrl', '⇧', 'X'] },
     { label: 'Maximize terminal', mac: ['⌘', '⇧', '↵'], other: ['Ctrl', '⇧', '↵'] },
+    { label: 'Insert suggested prompt', mac: ['⌃', '⇧', 'Space'], other: ['Ctrl', '⇧', 'Space'] },
   ]},
   { category: 'Workspace', items: [
     { label: 'Toggle project assistant', mac: ['⌘', '⇧', 'L'], other: ['Ctrl', '⇧', 'L'] },
