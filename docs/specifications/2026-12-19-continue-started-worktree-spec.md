@@ -60,7 +60,10 @@ label such as "Implementation and acceptance". Requirement extraction treats tha
 reference cycle and the suggested run fails preflight with "One or more fields failed validation." The
 walk already skipped a cycle labelled "todo" and the integration-to-spec back-link. It now also
 skips a link to an active todo path, because the folder and the active document identify the back
-reference. Every other cycle is still refused, including a cycle between two ordinary documents.
+reference. Two specifications can also cite each other through an explicit “Amends” or
+“Amended by” link. When that link points back to a specification already being read, both
+readers keep each document's checks and requirements once. Self-links and ordinary cycles
+are still refused.
 The preflight then returns its real dependency state (including any owner decisions needed)
 instead of a validation error. When a dependency scan is refused for any other reason, the dialog
 shows the server's field detail (for example "Requirement document cycle"), not only the generic

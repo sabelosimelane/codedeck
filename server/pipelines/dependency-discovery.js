@@ -140,7 +140,7 @@ export async function discoverDependencies(options) {
         if (/^(?:https?:|\/\/)/i.test(m[2]) || !/spec|integration|todo/i.test(m[1])) continue;
         if (path.isAbsolute(m[2])) invalid('Expected relative document reference');
         const target = path.join(file ? path.dirname(file) : '.', m[2]);
-        if (isBackReference({ label: m[1], file, target, active })) continue;
+        if (isBackReference({ label: m[1], file, target, active, linkPrefix: line.slice(0, m.index) })) continue;
         await visit(target);
       }
 

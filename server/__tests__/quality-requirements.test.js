@@ -131,6 +131,35 @@ describe('quality-requirements', () => {
     })).rejects.toThrow(/cycle/i);
   });
 
+  it.each(['review', 'other'])('reads amendment citations once from the %s spec', async entry => {
+    const { root, write } = await makeFixture();
+    const progressFile = 'docs/todos/review.md';
+    const specs = 'docs/specifications/';
+    await write(progressFile, '[Spec](../specifications/' + entry + '.md)');
+    await write(specs + 'review.md', '**Amends:** [Base spec](base.md) §4');
+    await write(specs + 'base.md', '| See §4. Amended by [Other spec](other.md) §4 |');
+    await write(specs + 'other.md', '**Amends:** [Base specification](base.md) §4\n- AC-1: The engine retains review history.');
+    const result = await extractRequirements({ host: 'local', roots: [root], input: 'work', progressFile });
+    const order = entry === 'review' ? ['review', 'base', 'other'] : ['other', 'base'];
+    expect(result.sources.map(source => source.path)).toEqual([progressFile, ...order.map(name => specs + name + '.md')]);
+    expect(result.requirements.map(item => item.id)).toEqual(['AC-1']);
+  });
+
+  it.each([
+    ['docs/specifications', '[Base specification](base.md)'],
+    ['docs/specifications', '**Amends:** [Other spec](other.md)'],
+    ['docs/specifications', 'Amends: [Base spec](base.md) and [Required spec](base.md)'],
+    ['docs/specifications', 'Amended by [Base spec](base.md) and [Required spec](base.md)'],
+    ['docs/specifications', 'Amends: [Integration](base.md)'],
+    ['docs/notes', 'Amends: [Base spec](base.md)'],
+  ])('keeps non-amendment and self cycles invalid %#', async (folder, citation) => {
+    const { root, write } = await makeFixture();
+    const progressFile = folder + '/base.md';
+    await write(progressFile, '[Other spec](other.md)');
+    await write(folder + '/other.md', citation);
+    await expect(extractRequirements({ host: 'local', roots: [root], input: 'work', progressFile })).rejects.toThrow(/cycle/i);
+  });
+
   it('accepts an integration checklist naming its specification and todo on plain lines', async () => {
     const { root, write } = await makeFixture();
     await write('docs/todos/example.md', '**Spec**: `docs/specifications/example.md`\n');

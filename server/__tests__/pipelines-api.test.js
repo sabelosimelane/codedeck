@@ -734,6 +734,27 @@ describe('pipelines API — progress file start boundary', () => {
       ]);
     });
 
+    it('previews and moves a new spec referencing an earlier amendment without losing its checks', async () => {
+      const { home, git } = repoWithUncommittedTodo();
+      const writeSpec = (file, text) => writeFileSync(path.join(home, 'docs/specifications', file), text);
+      writeSpec('base.md', 'Amended by [export spec](export.md) §4');
+      writeSpec('export.md', '**Amends:** [Base specification](base.md) §4\n- Optional dependency: printer');
+      git('add', 'docs/specifications/base.md', 'docs/specifications/export.md');
+      git('commit', '-m', 'Prior specifications');
+      writeSpec('feature.md', '**Amends:** [Base spec](base.md) §6');
+      writeFileSync(path.join(home, 'docs/todo.md'), 'Spec: docs/specifications/feature.md');
+      const { ctx, body } = await ready({ repo: home });
+      const intent = { ...body, teamId: fixtureTeams.get(ctx.app), newTask: {}, moveMainChanges: true, skipSync: true };
+      const choices = { decisions: [], additions: [] };
+      const preview = await request(ctx.app).post(base + '/runs/preflight').send({ intent, ...choices });
+      expect(preview.body).toMatchObject({ ready: true, pendingCount: 0, data: [{ label: 'printer' }] });
+      const started = await request(ctx.app).post(base + '/runs')
+        .send({ ...intent, preflight: { ...choices, digest: preview.body.digest } }).expect(201);
+      const task = ctx.taskStore.get(started.body.taskId);
+      expect(readFileSync(path.join(task.worktreePath, 'docs/specifications/feature.md'), 'utf8')).toContain('Base spec');
+      expect(git('status', '--porcelain')).toBe('');
+    });
+
     it('previews fixed documents and rejects edits in an already dirty checkout before moving anything', async () => {
       const repo = repoWithUncommittedTodo();
       const {ctx,body} = await ready({repo:repo.home});

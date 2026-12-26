@@ -11,14 +11,19 @@ function invalid(message, status = 400) {
   throw Object.assign(new Error(message), { status });
 }
 
+const specification = /^docs\/specifications\/[^/]+\.md$/i;
+
 /**
  * Whether a reference only points back at a document already being read, which is navigation and
  * not a reference loop: any document naming its todo, or an integration checklist naming its
- * specification. `label` is the link's text or the name before the colon. The todo's folder counts
- * too, because a link to it rarely says "todo" (for example "Delivery plan").
+ * specification, or a spec citing an amendment. `label` is the link's text or the name before the
+ * colon. The todo's folder counts too, because a link to it rarely says "todo" (for example "Delivery plan").
  */
-export function isBackReference({ label, file, target, active }) {
+export function isBackReference({ label, file, target, active, linkPrefix }) {
   if (target === file || !active.has(target)) return false;
+  // Only the link immediately following the amendment marker is a citation.
+  if (specification.test(file) && specification.test(target) && /\bspec(?:ification)?\b/i.test(label)
+    && typeof linkPrefix === 'string' && /(?:^Amends:|\bAmended by)\s*$/i.test(linkPrefix)) return true;
   return /todo/i.test(label) || /(?:^|\/)todos\/[^/]+\.md$/i.test(target) ||
     (/(?:^|\/)integration\//.test(file) && /spec/i.test(label));
 }
