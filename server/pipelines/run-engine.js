@@ -1585,11 +1585,10 @@ export function createRunEngine({
     if (budget.exceeded) reasons.push(REPAIR_BUDGET_STOP + '. ' + Math.floor(budget.spentMs / 60000)
       + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.');
     if (run.definition.notesDir && (!blocked || blocked.route === 'repair')) {
-      const {families} = repeatedFailures(run, index, true);
+      const {families, summary} = repeatedFailures(run, index, true);
       if (families.length) {
-        const list = families.map(f => f.key + ' (Verify ' + f.attempts.join(', ') + ')').join(', ');
         reasons.push('Design review required. Review the repeated failures before Resume. '
-          + 'Require a root cause, design change and targeted regression tests for each affected rule. ' + list);
+          + 'Require a root cause, design change and targeted regression tests for each affected rule. ' + summary);
       }
     }
     return reasons.length ? reasons.join(' ').slice(0,2000) : null;

@@ -38,3 +38,31 @@ export const repairPremiseRounds = [
     ])).join('\n');
   return {attempt,content};
 });
+
+// The next failure changed task, file and probe prefix. Keep this replay
+// separate so the five-round fixture still exercises notes without CASES.
+const captureRule = 'Only advice supported by current project instructions can be displayed or inserted';
+const claimRule = 'The first claim and advisor call require current readable instructions';
+export const crossTaskRounds = [
+  ...repairPremiseRounds.slice(0, 4),
+  {
+    attempt:5,
+    content:[
+      repairPremiseRounds[4].content,
+      `CASES 5 capture.instructions | ${captureRule} | revised delivery=fail; revised insert=fail; unchanged delivery=pass`,
+      `CASES 5 review-1-5-1 | ${captureRule} | none: same rule as capture.instructions`,
+    ].join('\n'),
+  },
+  {
+    attempt:6,
+    content:[
+      'REPAIR 6 claim.instructions | src/scheduler.js | Task 4.5. node probe failed',
+      'IMPACT 6 claim.instructions product',
+      `CASES 6 claim.instructions | ${claimRule} | automatic revised=fail; explicit revised=fail; automatic unchanged=pass; explicit unchanged=pass`,
+      'REPAIR 6 review-1-6-1 | src/scheduler.js | Task 4.5. node probe failed',
+      'IMPACT 6 review-1-6-1 product',
+      'REPAIR_ALIAS 6 review-1-6-1 claim.instructions',
+      `CASES 6 review-1-6-1 | ${claimRule} | none: same rule as claim.instructions`,
+    ].join('\n'),
+  },
+];

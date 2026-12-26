@@ -144,7 +144,7 @@
   "server/pipelines/repair-cases.js": ["parseCases","repairCases","repairCases>exec","repairCases>exec","repairCasesDispatch","repairCasesInstruction","requireAttempt","words"],
   "server/pipelines/repair-evidence.js": ["add","add>update","add>update","checkField","describeRepairDispatch","git","git>runGit","repairFindings","sourceFingerprint","sourceFingerprint>git","sourceFingerprint>git","sourceFingerprint>git","sourceFingerprint>git"],
   "server/pipelines/repair-impact.js": ["onlyMaintenance","repairImpacts","repairImpacts>exec"],
-  "server/pipelines/repair-premises.js": ["movedReports","namedPremises","namedPremises>exec","premiseReview","productPremises","recurringPremises","references","references>exec","references>exec","signatures"],
+  "server/pipelines/repair-premises.js": ["caseEvidence","caseEvidence>exec","label","movedReports","movedReports>delete","namedPremises","namedPremises>exec","premiseReview","productPremises","recurringPremises","references","references>exec","references>exec","sameRule","sameRule>exec","sharedFailure","terms"],
   "server/pipelines/repair-reviews.js": ["check","createRepairReviews","createRepairReviews>exec","createRepairReviews>run","createRepairReviews>transaction","latest","piece","references","step","validateReview"],
   "server/pipelines/repair-transfer.js": ["checkPatch","checkPatch>execFile","checkReceipt","fail","repairTransferDispatch","repairTransferInstruction","requireField","scope"],
   "server/pipelines/report-quality.js": ["disagrees","match","reportQuality","risk","severeCount"],

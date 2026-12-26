@@ -827,7 +827,7 @@
   {
     "id": "recurring-premise",
     "owner": "Verification",
-    "rule": "Two accepted product failures of a task or rule in one file require design review. Preserve history for an unambiguous move to a sibling file. Count each round once.",
+    "rule": "Two accepted product failures of one rule require design review. Keep the history across unambiguous task and file changes supported by a stable name or corroborating evidence. Count each round once.",
     "risk": "critical",
     "sources": [
       "server/pipelines/repair-premises.js",
@@ -855,6 +855,34 @@
       [
         "server/__tests__/pipeline-run-engine.test.js",
         "pauses for design review before the third repair dispatch"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "carries the six-round history into the claim"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "links a stable explicit premise"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "declines ambiguous predecessors or successors"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "does not merge on"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "does not bridge conflicting names"
+      ],
+      [
+        "server/__tests__/cross-task-premises.test.js",
+        "remembers a return to a known task"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "pauses across tasks 4.4 and 4.5"
       ]
     ]
   },

@@ -1,4 +1,4 @@
-import { repairPremiseRounds } from './fixtures/repair-premise-rounds.js';
+import { repairPremiseRounds, crossTaskRounds } from './fixtures/repair-premise-rounds.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -4503,6 +4503,36 @@ describe('createRunEngine — a loop of steps', () => {
     const plain = await start('');
     expect(plain[2].command).toContain('Address these checks with targeted regressions.');
     expect(plain[2].command).not.toContain('Fix the rule where it is decided');
+  });
+
+  it('pauses across tasks 4.4 and 4.5 and sends both sides of the rule on Resume', async () => {
+    let verify = 0;
+    const notes = crossTaskRounds.slice(-2).map(({content},i) =>
+      content.replace(/^(REPAIR|REPAIR_ALIAS|CASES|IMPACT) [56] /gm,'$1 '+(i+1)+' '));
+    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
+    const {run,script,ctx} = await runLoop(Array(4).fill('continue'),{definition:def,overrides:{engineExtras:{
+      prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
+      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? notes[verify++] : '# Changed'}),
+    }}});
+    expect(run.steps[0].detail).toMatch(/^Design review required/);
+    expect(run.steps[0].detail).toContain('4.4@src/context.js');
+    expect(run.steps[0].detail).toContain('4.5@src/scheduler.js');
+    expect(script.starts).toHaveLength(4);
+    expect(script.starts[1].command).toContain('even when the task or file changes');
+    let args;
+    script.createWorkflow.mockImplementation(() => ({
+      start(params, options) { args = {...params,confirmSignal:options.confirmSignal}; }, stop() {},
+      snapshot: () => ({status:'running',active:true,iteration:1,requestId:args?.requestId}),
+    }));
+    const resumed = ctx.engine.resume(run.id);
+    await vi.advanceTimersByTimeAsync(2500);
+    await resumed;
+    expect(args.command).toContain('Verify 1 failed 4.4@src/context.js on capture.instructions');
+    expect(args.command).toContain('DESIGN 3 4.5@src/scheduler.js');
+    expect(args.command).toContain('Recorded case "revised delivery"');
+    expect(args.command).toContain('Recorded case "automatic revised"');
+    expect(args.command).toContain('REGRESSION 3 4.5@src/scheduler.js | control');
+    await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:false,action:'correct',correction:expect.stringContaining('DESIGN')});
   });
 
   it('pauses for design review before the third repair dispatch even when failing check IDs change', async () => {
