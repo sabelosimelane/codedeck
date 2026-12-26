@@ -130,6 +130,14 @@ Crew refuses `crew check` and skips repository-wide checks and builds on merge a
 The workflow verifier independently runs the full suites, required checks and builds for changed
 repositories at final acceptance. Use a workflow with a verifier for that coverage.
 
+For a fast check before a workflow merge, a repository can define an npm script named
+`crew:changed` at its root. Automatic discovery records that opt-in when the round starts.
+With a manually configured project, `checks.changed: true` enables the same hook. Crew runs
+only this script, with npm pre/post hooks disabled, after updating the member's checkout.
+`CREW_INTEGRATION` gives the exact base commit to compare with `HEAD`. Keep the script scoped
+to that diff. CodeDeck checks B3 on the changed application files and returns violations to
+the developer before integration. Verify still runs the complete boundary check.
+
 Standalone Crew runs retain comprehensive checks on each piece and the combined result, including
 when using `--auto-checks`. To run a standalone round, use `codedeck-crew run --profile standard --auto-checks --brief brief.md`.
 It exits 0 when work is complete, 3 when work remains, 4 when a question needs an answer and 1 on failure.
@@ -251,3 +259,55 @@ npm run check:crew              # nothing crosses between crew/ and CodeDeck
 
 To remove the feature, delete `crew/`, `server/agent-profiles/crew.js` and its entry, the two
 `server/__tests__/crew-*.test.js` files, the `crew` workspace and the `check:crew` script and CI step.
+
+## Tracing repairs
+
+During reporting, `crew status` provides the current integration revision and eligible
+originals, including earlier rounds. For a simple repair, use `--repairs P1,P2` on
+`crew piece add`. For a mixed repair, use `--findings` instead. Supply a JSON array of
+objects with these fields.
+
+| Field | Evidence |
+| --- | --- |
+| `checkId`, `revision` | Check name and full integration commit from reporter status |
+| `path`, `line` | Relative file and positive line number, or null for the whole file |
+| `category` | product, test, policy, documentation, integration, scope, evidence or unclassified |
+| `originalIds` | Distinct `<board UUID>/P<number>` references. Use an empty array for missing or unproven origins. |
+
+Keep a documentation omission separate from a failed test. A policy exception identifies
+where a rule fired. It does not establish a product defect. If the integration moves,
+review findings at the new revision before submitting. A replacement board can refer to
+an earlier board only after a unique, recorded handoff for the same workflow step and
+applied Git tree. A repeated piece number has no meaning across boards on its own.
+
+First-pass yield counts merged originals without a linked repair. The workflow view
+includes earlier accepted work. The single-board view stays scoped to that board.
+Each affected original counts once, even if multiple findings name it. Shared developer
+time counts once per repair and has no per-origin allocation. Coverage separates complete,
+partial and unresolved repairs. Finding coverage covers structured evidence only.
+The escaped defect rate uses product findings from Verify.
+
+### Reviewed historical corrections
+
+The workflow quality reader accepts a local version 1 review file at
+`~/.codedeck-crew/quality-reviews/<workflow UUID>.json`. Keep it private and outside Git.
+It is a trusted review record. Before creating one, confirm the workflow from the archived
+brief and attempt journal, compare the previous integration tree to the replacement
+baseline, and check each source against the repair's preimage. Keep the Git replay and
+its results alongside the review. The report validates stored identifiers and commits.
+It does not run historical code or reconstruct Git blame on every read.
+
+- Set `version` to 1 and `workflowRunId` to the full workflow UUID.
+- Each item in `predecessors` gives the earlier `runId`, `successorId`, `stepIndex`,
+  `attempt`, integration `commit` and applied `baseTree`. Only finished boards without
+  recorded turn origins are eligible. The reader brings in all accepted original pieces
+  once, preserving the final claims. It leaves historical turn effort unassigned and
+  suppresses cost per verified outcome when cost coverage is incomplete.
+- Each item in `repairs` gives the board-qualified repair `id`, its merge `commit`,
+  the structured `findings` above and an `origins` array of board-qualified `id` and
+  merge `commit` pairs for every distinct source. Missing, contradictory or stale
+  references are errors. Existing explicit attribution cannot be overwritten.
+
+The reader uses the original SQLite journal in a read transaction. The reviewed file
+can be tested independently by passing its absolute parent directory as the third
+argument to `quality(home, query, directory)` in `src/quality.js`.

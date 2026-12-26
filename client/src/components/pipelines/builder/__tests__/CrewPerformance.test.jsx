@@ -190,6 +190,7 @@ const trace = {
 };
 const summary = {
   originals: 4, firstPass: 3, internalAffected: 1, escaped: 0, internalRepairs: 1, verifierRequests: 0,
+  coverage: { complete: 1, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0, repairMs: 72000, measuredRepairs: 1, repairPieces: 1, verified: 0, runs: 0,
   costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
 };
@@ -237,7 +238,7 @@ it('shows both original contributors on one repair row and counts the effort onc
 
 it('pages repair attribution without recalculating rates from the visible page', async () => {
   const rows = Array.from({ length: 10 }, (_, i) => ({ ...trace, id: 'repair-' + i }));
-  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000 };
+  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, coverage: { ...summary.coverage, complete: 10, unresolved: 1 }, repairPieces: 11, measuredRepairs: 10, repairMs: 720000 };
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
     .mockResolvedValueOnce(reply({ source: null, ...page(rows, 0, 11), summary: totals }))
     .mockResolvedValueOnce(reply({ source: null, ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null }], 1, 11),

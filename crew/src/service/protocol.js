@@ -5,6 +5,7 @@
 import { isObject } from '../guard.js';
 import { pathProblem } from '../board/paths.js';
 import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
+import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
 
 const KEY = /^[a-z0-9-]{1,32}$/;
@@ -27,6 +28,16 @@ const list = (least, most, item) => (value, at) => {
 const path = (value, at) => {
   const problem = pathProblem(value);
   return problem ? [[at, problem]] : [];
+};
+
+const findings = (value, at) => {
+  try {
+    validateFindings(value, at);
+    return [];
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return [[at, error.message]];
+  }
 };
 
 const optional = (check, fallback) => ({ check, optional: true, fallback });
@@ -93,7 +104,7 @@ const COMMANDS = {
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
-  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)) } },
+  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)), findings: optional(findings) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
   'piece.list': { run: 'pieceList', fields: paging },
@@ -162,6 +173,7 @@ export function readCommand(command, args) {
   // even on failure, or a retry could silently shed the rejected fields.
   const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
   const found = read(input, fields, '', problems);
+  if (found.repairs && found.findings) problems.push(['findings', 'cannot combine with repairs']);
   const changeable = Object.keys(fields).filter(name => name !== 'id');
   if (change && changeable.every(name => args[name] === undefined)) problems.push(['request', `changes nothing: give one of ${changeable.join(', ')}`]);
   refuse(problems);

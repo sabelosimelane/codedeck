@@ -11,7 +11,9 @@ import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, readRows, update } from './rows.js';
 import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
+import { recordHandoff } from '../ancestry.js';
 import { turnOrigin } from '../turn-origin.js';
+import { checkRepairLinks, reporterEvidence } from '../repair-findings.js';
 import { isReady } from '../worktrees.js';
 
 const RELEASES_BEFORE_STUCK = 3;
@@ -123,11 +125,12 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   }
 
   /** Keeps the brief, records the units and creates the round's split piece (§9.1). */
-  function startRound(runId, { brief, found: plan }) {
+  function startRound(runId, { brief, found: plan, link = null }) {
     demandPlan(brief, plan, 'startRound');
     transaction(() => {
       const run = runOf(runId);
       demand(piecesOf(run).length === 0, 'startRound: this round has already started');
+      if (link !== null) recordHandoff(db, run, link, record);
       begin(run, plan, brief);
     });
   }
@@ -353,6 +356,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     const held = pieces.find(piece => piece.claimed_by === member.id);
     return {
       you: member.id, round: run.round, state: run.status, scope: run.scope,
+      ...(member.id === REPORTER ? { evidence: reporterEvidence(db, run) } : {}),
       phase: run.phase_source === null ? null : { source: run.phase_source, heading: run.phase_heading },
       units: unitsOf(run).map(unit => ({ id: unit.id, text: unit.text, done: unit.done === 1 })),
       pieces: { total: pieces.length, items: pieces.slice(0, STATUS_PIECES).map(summary) },
@@ -468,17 +472,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
       const added = newPiece(run, member, id, given);
-      if (Object.hasOwn(given, 'repairs')) {
+      if (Object.hasOwn(given, 'repairs') || Object.hasOwn(given, 'findings')) {
         if (member.id !== REPORTER) throw new Refused('Only the reporter can add repair links.');
-        const ids = given.repairs;
-        if (!Array.isArray(ids) || !ids.length || ids.length > MOST_PIECES || new Set(ids).size !== ids.length
-          || !ids.every(ref => pieces.some(p => p.id === ref && p.status === 'merged' && p.kind !== 'split'))) {
-          throw new Refused('repairs must name distinct, already merged pieces in this round.');
-        }
+        checkRepairLinks(db, run, given);
       }
       demandSound(run, [...pieces, added]);
       insert(db, 'pieces', added);
-      event(run.id, member.id, 'piece_add', id);
+      event(run.id, member.id, 'piece_add', id, given.findings ? JSON.stringify({ findingCount: given.findings.length }) : '');
+      for (const item of given.findings ?? []) event(run.id, member.id, 'repair_finding', id, JSON.stringify(item));
       for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
       return pieceNow(run, id);
     });
@@ -798,7 +799,15 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   });
   const setConversation = (runId, id, conversationId) => setMember(runId, id, { conversation_id: conversationId });
 
-  const setRun = (runId, changes) => update(db, 'crew_runs', { id: runId }, { ...changes, updated_at: time() });
+  const setRun = (runId, changes) => {
+    const write = () => update(db, 'crew_runs', { id: runId }, { ...changes, updated_at: time() });
+    if (!Object.hasOwn(changes, 'last_applied_tree')) return write();
+    transaction(() => {
+      write();
+      const run = runOf(runId);
+      record(runId, 'applied_tree', run.integration_commit, run.last_applied_tree);
+    });
+  };
   const setMember = (runId, id, changes) => update(db, 'members', { run_id: runId, id }, { ...changes, updated_at: time() });
   const record = (runId, kind, subject, detail = '') => event(runId, 'service', kind, subject, detail.slice(0, 2000));
 

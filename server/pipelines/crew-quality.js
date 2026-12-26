@@ -121,7 +121,33 @@ function lineage(pieces, originals) {
     }
     return { link, pieces: [...found] };
   }
+  // Resolve each finding separately. Unassigned documentation must never inherit
+  // a file's last editor. A missing target invalidates only its own finding.
+  function fromFindings(p) {
+    const sources = new Set();
+    const findings = p.attribution.findings.map(({ category, originalIds }) => {
+      const targets = originalIds.map((id) => byId.get(id));
+      const valid =
+        p.createdAt &&
+        targets.every(
+          (t) => t && original(t) && t.workflowRunId === p.workflowRunId && t.mergedAt <= p.createdAt,
+        );
+      if (valid) for (const target of targets) sources.add(target);
+      return { category, originalIds: valid ? originalIds : [] };
+    });
+    const coverage = !sources.size
+      ? 'unresolved'
+      : findings.every((f) => f.originalIds.length)
+        ? 'complete'
+        : 'partial';
+    return {
+      link: sources.size ? 'explicit' : 'unknown',
+      pieces: [...sources],
+      attribution: { method: p.attribution.method, coverage, findings },
+    };
+  }
   function internalOrigin(p) {
+    if (p.attribution) return fromFindings(p);
     if (!resolved.has(p)) {
       resolved.set(p, unknown);
       resolved.set(
@@ -169,6 +195,14 @@ export function qualityReport(records, contexts, filter) {
   const repairs = new Map();
   const summary = {
     originals: 0,
+    coverage: {
+      complete: 0,
+      partial: 0,
+      unresolved: 0,
+      findings: 0,
+      linkedFindings: 0,
+      inheritedOriginals: 0,
+    },
     internalRepairs: 0,
     verifierRequests: 0,
     unknownOrigins: 0,
@@ -185,7 +219,15 @@ export function qualityReport(records, contexts, filter) {
   const describe = (p) => p && identity(contexts.get(p.workflowRunId), p.owner, p);
   function record(row, origin, repair) {
     const { solo } = origin;
-    if (!origin.pieces.length && !solo) summary.unknownOrigins++;
+    const unresolved = !origin.pieces.length && !solo;
+    if (unresolved) summary.unknownOrigins++;
+    const detail = origin.attribution;
+    const coverage = summary.coverage;
+    coverage[detail ? detail.coverage : unresolved ? 'unresolved' : 'complete']++;
+    if (detail) {
+      coverage.findings += detail.findings.length;
+      coverage.linkedFindings += detail.findings.filter((f) => f.originalIds.length).length;
+    }
     for (const piece of origin.pieces) {
       const id = key(piece);
       work.get(id)[row.source]++;
@@ -196,6 +238,7 @@ export function qualityReport(records, contexts, filter) {
     if (repair) repairs.set(key(repair), repair.effortMs);
     rows.push({
       ...row,
+      ...(detail && { attribution: detail }),
       link: origin.link,
       original: solo ?? describe(origin.pieces[0] ?? null),
       additionalOriginals: origin.pieces.slice(1).map(describe),
@@ -222,6 +265,7 @@ export function qualityReport(records, contexts, filter) {
         });
       }
       summary.originals += originals.length;
+      summary.coverage.inheritedOriginals += originals.filter((p) => p.inherited).length;
       if (workflowRunId !== null) summary.runs++;
       if (verified) summary.verified++;
       if (costUsd !== null) summary.costUsd = (summary.costUsd ?? 0) + costUsd;
@@ -284,6 +328,7 @@ export function qualityReport(records, contexts, filter) {
   }
   if (
     summary.verified &&
+    !summary.coverage.inheritedOriginals &&
     records.every(
       ({ source }) => source.closed > 0 && !source.unresolved && source.closed === source.costTurns,
     )

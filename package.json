@@ -30,6 +30,7 @@
   "scripts": {
     "check:catches": "node scripts/check-empty-catches.mjs",
     "check:crew": "node scripts/check-crew-boundary.mjs",
+    "crew:changed": "node scripts/check-crew-boundary.mjs --changed-b3",
     "audit:workflow": "node --test scripts/workflow-audit.test.mjs && node scripts/workflow-audit.mjs --verify",
     "test:premises": "npm exec --workspace=crew -- vitest run --maxWorkers=1 premises.test.js workflow-checks.test.js merge-reservations.test.js && npm exec --workspace=server -- vitest run --maxWorkers=1 premises.test.js pipeline-repair-evidence.test.js pipeline-run-store.test.js",
     "postinstall": "chmod +x node_modules/node-pty/prebuilds/darwin-arm64/spawn-helper 2>/dev/null || true"

@@ -38,6 +38,14 @@ describe('crew.json', () => {
     expect(validateProjectConfig(full())).toEqual(full());
   });
 
+  it('opts this repository into the targeted changed-file check in manual mode too', () => {
+    expect(loadProjectConfig(path.resolve(import.meta.dirname, '../..')).checks.changed).toBe(true);
+  });
+
+  it.each([null, 'true', 1, [], {}])('refuses a non-boolean checks.changed %#', value => {
+    expect(changed(c => { c.checks.changed = value; })).toEqual(['checks.changed: must be a boolean']);
+  });
+
   it('fills what may be absent, and the final check is then the piece check', () => {
     expect(validateProjectConfig({ version: 1, checks: { piece: ['npm test'] } })).toEqual({
       version: 1, setup: [], copy: [], ports: [], env: {}, services: null,

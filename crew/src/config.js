@@ -91,10 +91,14 @@ export function validateProjectConfig(value) {
   let checks = null;
   if (!isObject(value.checks)) bad('checks', 'is required and must be an object');
   else {
-    unknown(value.checks, 'checks.', ['piece', 'final']);
+    unknown(value.checks, 'checks.', ['piece', 'final', 'changed']);
     const piece = list(value.checks.piece, 'checks.piece', 1, 10, command);
     const final = value.checks.final === undefined ? piece : list(value.checks.final, 'checks.final', 1, 10, command);
     checks = { piece, final };
+    if (Object.hasOwn(value.checks, 'changed')) {
+      if (typeof value.checks.changed !== 'boolean') bad('checks.changed', 'must be a boolean');
+      else checks.changed = value.checks.changed;
+    }
   }
 
   const sharedPaths = optional('sharedPaths', 0, 30, relative);

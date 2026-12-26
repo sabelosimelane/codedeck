@@ -20,7 +20,7 @@ const COMMANDS = {
   status: {},
   brief: {},
   'plan add': { file: true },
-  'piece add': { flags: { ...pieceFlags, '--repairs': ['repairs', list] } },
+  'piece add': { flags: { ...pieceFlags, '--repairs': ['repairs', list], '--findings': ['findings', readFindings] } },
   'piece amend': { values: ['id'], flags: pieceFlags },
   'piece drop': { values: ['id'] },
   'piece list': { flags: paging },
@@ -52,6 +52,14 @@ class Failure extends Error {
   }
 }
 const usage = message => new Failure(2, `${message}\nCommands: ${Object.keys(COMMANDS).join(', ')}`);
+
+function readFindings(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw usage('--findings needs a JSON array');
+  }
+}
 
 function readFile(file) {
   let source;

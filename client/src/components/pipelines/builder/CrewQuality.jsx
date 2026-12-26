@@ -87,6 +87,24 @@ function OriginalTable({ rows }) {
   );
 }
 
+const categories = {
+  test: 'Test', policy: 'Policy exception', documentation: 'Documentation', scope: 'New scope',
+  integration: 'Integration', product: 'Product', evidence: 'Missing evidence', unclassified: 'Unclassified',
+};
+
+function Findings({ attribution }) {
+  const groups = new Map();
+  for (const { category, originalIds } of attribution.findings) {
+    const sources = originalIds.map(id => id.slice(0, 8) + '/' + id.split('/')[1]);
+    const label = categories[category] + ' · ' + (sources.join(', ') || 'unassigned');
+    groups.set(label, (groups.get(label) ?? 0) + 1);
+  }
+  return <>
+    <small>{attribution.method === 'reviewed' ? 'Reviewed evidence' : 'Reporter findings'} · {attribution.coverage}</small>
+    {[...groups].map(([label, n]) => <small key={label}>{label}{n > 1 && ' × ' + n}</small>)}
+  </>;
+}
+
 function RepairTable({ rows }) {
   return (
     <EvidenceTable title="Repair attribution"
@@ -104,7 +122,7 @@ function RepairTable({ rows }) {
             {row.additionalOriginals.map(person => (
               <Identity key={person.crewRunId + '/' + person.pieceId} person={person} />
             ))}
-            <small>{links[row.link]}</small>
+            {row.attribution ? <Findings attribution={row.attribution} /> : <small>{links[row.link]}</small>}
           </td>
           <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
           <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
@@ -125,7 +143,8 @@ function rate(n, total) {
 
 export function QualityReport({ rows, summary: s, local, source }) {
   const repairs = s.internalRepairs + s.verifierRequests;
-  const linked = repairs - s.unknownOrigins;
+  const c = s.coverage;
+  const linked = c.complete;
   return (
     <>
       <div className="imp-actions">
@@ -166,11 +185,17 @@ export function QualityReport({ rows, summary: s, local, source }) {
         <div>
           <dt>Repair attribution</dt>
           <dd>{rate(linked, repairs)}</dd>
-          <small>{linked} / {repairs} linked to an original</small>
+          {!c.partial && <small>{linked} / {repairs} linked to an original</small>}
+          <>
+            <small>{c.complete} complete · {c.partial} partial · {c.unresolved} unresolved</small>
+            {c.findings > 0 && <small>{c.linkedFindings} / {c.findings} findings linked</small>}
+          </>
           <small>Includes inferred matches</small>
         </div>
       </dl>
       <div>
+        {c.partial > 0 && <p>Partial repairs count linked originals only. Shared repair time is counted once and remains unallocated.</p>}
+        {c.inheritedOriginals > 0 && <p>{c.inheritedOriginals} earlier originals included from reviewed handoffs. Historical cost coverage is incomplete.</p>}
         {!s.originals && <p>No original pieces measured.</p>}
         {s.unknownOrigins > 0 && <p className="perf-issue">{s.unknownOrigins} repair{s.unknownOrigins === 1 ? '' : 's'} without a clear origin. Rates may understate rework.</p>}
         {local ? (

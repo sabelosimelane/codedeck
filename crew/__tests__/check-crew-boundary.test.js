@@ -4,7 +4,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { checkBoundary } from '../../scripts/check-crew-boundary.mjs';
+import { git, writeFiles } from '../test-support/repo.js';
+import { checkBoundary, checkChangedB3 } from '../../scripts/check-crew-boundary.mjs';
 
 const repository = fileURLToPath(new URL('../..', import.meta.url));
 const roots = [];
@@ -81,6 +82,48 @@ describe('the boundary check', () => {
     ['server/__tests__/other.test.js', "const CREW_TOKEN = 1;\n"],
   ])('refuses the word in %s', (file, content) => {
     expect(checkBoundary(tree({ [file]: content }))).toEqual([expect.stringContaining(`${file}:1  B3 `)]);
+  });
+
+  it('P39 surfaces 13 B3 locations on six touched files and ignores unrelated hits and exact exceptions', () => {
+    const root = tree({ 'server/unrelated.js': '// crew\n', 'server/deleted.js': '// crew\n' });
+    const commit = () => {
+      git(root, 'add', '-A');
+      git(root, '-c', 'user.name=Tests', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'piece', '--no-gpg-sign');
+    };
+    commit();
+    const base = git(root, 'rev-parse', 'HEAD');
+    git(root, 'rm', '-q', 'server/deleted.js');
+    const pieces = [
+      ['server/lib/isolation.js', 1], ['server/__tests__/isolation.test.js', 5],
+      ['server/__tests__/eligibility.test.js', 1], ['server/__tests__/advisor.test.js', 1],
+      ['client/settings.test.jsx', 1], ['client/flow.test.jsx', 4],
+    ];
+    writeFiles(root, {
+      ...Object.fromEntries(pieces.map(([file, count]) => [file, '// useCrew\n'.repeat(count)])),
+      'server/__tests__/crew-quality-findings.test.js': '// crew\n',
+      'client/src/notes.md': 'crew', 'shared/a.mjs': 'import (', 'crew/source.js': '// crew',
+    });
+    commit();
+    const hits = checkChangedB3(root, base);
+    expect(hits).toHaveLength(13);
+    for (const [file, count] of pieces) {
+      for (let line = 1; line <= count; line++) expect(hits).toContainEqual(expect.stringContaining(file + ':' + line + '  B3 '));
+    }
+    writeFiles(root, Object.fromEntries(pieces.map(([file]) => [file, '// valid\n'])));
+    commit();
+    expect(checkChangedB3(root, base)).toEqual([]);
+    expect(checkBoundary(root)).toContainEqual(expect.stringContaining('server/unrelated.js:1  B3 '));
+  });
+
+  it.each([null, undefined, '', 'HEAD', '--help', 'a'.repeat(39), 'z'.repeat(40)])('rejects invalid changed-file base %#', base => {
+    expect(() => checkChangedB3(repository, base)).toThrow(/integration commit/);
+  });
+
+  it('rejects an invalid changed-file root and an unsupported command mode', () => {
+    expect(() => checkChangedB3('relative', 'a'.repeat(40))).toThrow(/absolute/);
+    const result = spawnSync(process.execPath, [path.join(repository, 'scripts/check-crew-boundary.mjs'), '--bad'], { encoding: 'utf8' });
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('usage');
   });
 
   it('reports a source file it cannot parse instead of passing it', () => {

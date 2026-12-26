@@ -327,6 +327,7 @@ it('tracks exception status and kind on the supporting run', async () => {
 
 const summary = {
   originals: 4, firstPass: 3, internalAffected: 0, escaped: 1, internalRepairs: 0, verifierRequests: 1,
+  coverage: { complete: 1, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0, repairMs: 0, measuredRepairs: 0, repairPieces: 0, verified: 2, runs: 4,
   costUsd: 7, costTurns: 10, closed: 10, unresolved: 0, costPerVerifiedUsd: 3.5,
 };
@@ -363,7 +364,7 @@ it('preserves coverage and unavailable rates for one live run with no repair row
   performanceCards.mockResolvedValue(response([card]));
   performanceRuns.mockResolvedValue(response([run]));
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ source: null, ...response([]),
-    summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0,
+    summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0, coverage: { ...summary.coverage, complete: 0 },
       runs: 1, verified: 0, costTurns: 2, unresolved: 3, costPerVerifiedUsd: null } })));
   vi.stubGlobal('fetch', fetch);
   render(<WorkflowPerformance workflows={[]} />);

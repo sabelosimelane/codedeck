@@ -29,6 +29,7 @@ const finding = {
 const work = { id: 'work:P1', source: 'work', workflowRunId, createdAt: asOf, original: origin, internal: 1, verifier: 1 };
 const summary = {
   originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+  coverage: { complete: 2, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0, repairMs: 102000, measuredRepairs: 1, repairPieces: 1, runs: 1, verified: 0,
   closed: 1, costTurns: 0, costUsd: null, unresolved: 0, costPerVerifiedUsd: null,
 };
@@ -81,7 +82,7 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
   const fetch = vi.fn().mockResolvedValueOnce(reply([
     one, { ...one, id: 'verifier:AC-2', checkId: 'AC-2', link: 'ambiguous', original: null },
   ], { summary: { ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0,
-    internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
+    internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, coverage: { ...summary.coverage, complete: 1, unresolved: 1 }, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
   fireEvent.click(quality());
@@ -96,14 +97,14 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
 });
 
 it('pages Crew repair links, resets the page on filter change and retains the summary without matching rows', async () => {
-  const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10 };
+  const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10, coverage: { ...summary.coverage, complete: 11 } };
   const rows = Array.from({ length: 10 }, (_, n) => ({
     ...finding, checkId: 'AC-' + (n + 1), id: 'verifier:' + n,
   }));
   const fetch = vi.fn().mockResolvedValueOnce(reply(rows, { summary: totals }, 0, 11))
     .mockResolvedValueOnce(reply([repair], { summary: totals }, 1, 11))
     .mockResolvedValueOnce(reply([{ ...work, verifier: 10 }], { source: 'work', summary: totals }))
-    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0, verifierRequests: 0 } }));
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0, verifierRequests: 0, coverage: { ...summary.coverage, complete: 1 } } }));
   vi.stubGlobal('fetch', fetch);
   render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Next repairs' }));
@@ -131,7 +132,7 @@ it('pages Crew repair links, resets the page on filter change and retains the su
 it('rejects malformed summaries, other runs and mismatched repair sources even on empty pages', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: { ...summary, firstPass: 8 } }))
     .mockResolvedValueOnce(reply([repair, { ...finding, workflowRunId: crewRunId }]))
-    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0, escaped: 0 } }))
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0, escaped: 0, coverage: { ...summary.coverage, complete: 1 } } }))
     .mockResolvedValueOnce(reply([repair], { source: 'internal' }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
@@ -163,4 +164,22 @@ it.each([
   fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
   expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
   expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('shows partial coverage for P39 without charging the same measured repair to each finding', async () => {
+  const attribution = { method: 'reviewed', coverage:'partial', findings:[
+    {category:'policy', originalIds:[crewRunId+'/P1']}, {category:'documentation',originalIds:[]},
+  ] };
+  const coverage = {complete:0,partial:1,unresolved:0,inheritedOriginals:1,findings:2,linkedFindings:1};
+  vi.stubGlobal('fetch',vi.fn().mockResolvedValueOnce(reply([{...repair,attribution}], {summary:{
+    ...summary,verifierRequests:0,escaped:0,coverage
+  }})));
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  const rows = await table();
+  expect(screen.getByText('0 complete · 1 partial · 0 unresolved')).toBeTruthy();
+  expect(screen.getByText('1 / 2 findings linked')).toBeTruthy();
+  expect(rows.getByText('Reviewed evidence · partial')).toBeTruthy();
+  expect(rows.getByText(/Policy exception.*P1/)).toBeTruthy();
+  expect(rows.getByText('Documentation · unassigned')).toBeTruthy();
 });

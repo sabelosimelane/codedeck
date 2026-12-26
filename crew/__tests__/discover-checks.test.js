@@ -31,6 +31,21 @@ describe('discoverChecks', () => {
     expect(existsSync(path.join(root, 'SENSITIVE'))).toBe(false);
   });
 
+  it('opts in only through the root crew:changed script and leaves standalone checks intact', () => {
+    manifest({ scripts: { test: 'node --test', 'crew:changed': 'touch SENSITIVE' } });
+    const config = discoverChecks(root);
+    expect(config.checks).toEqual({ piece: ['npm test'], final: ['npm test'], changed: true });
+    expect(isStoredProjectConfig(config)).toBe(true);
+    expect(existsSync(path.join(root, 'SENSITIVE'))).toBe(false);
+    manifest({ scripts: { test: 'node --test' }, workspaces: ['client'] });
+    put({ 'client/package.json': '{"scripts":{"crew:changed":"touch SENSITIVE"}}' });
+    expect(discoverChecks(root).checks).not.toHaveProperty('changed');
+  });
+
+  it('discovers the repository changed-file check under automatic development', () => {
+    expect(discoverChecks(path.resolve(import.meta.dirname, '../..')).checks.changed).toBe(true);
+  });
+
   it('runs npm workspace tests in their own directories, including hoisted Vitest, and builds after merging', () => {
     manifest({ workspaces: ['server', 'client', 'crew'], devDependencies: { vitest: '^4' },
       scripts: { 'check:catches': 'node a.js', 'check:crew': 'node b.js' } });
