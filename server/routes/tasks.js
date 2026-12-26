@@ -203,6 +203,13 @@ export function createTasksRouter({ service, taskStore, landing, changes } = {})
     })));
   }));
 
+  router.post(`${BASE}/worktree-branch`, route(async (req, res) => {
+    if (Object.keys(req.query).length) throw fieldError('query', 'This request takes no query parameters');
+    const body = requireBody(req.body, ['project', 'host', 'worktreePath', 'branch']);
+    const { worktreePath, branch } = await service.createWorktreeBranch(body);
+    res.status(201).json({ worktreePath, branch });
+  }));
+
   router.get(`${BASE}/worktree-candidates`, route(async (req, res) => {
     const query = parseCollectionQuery(req.query, { sortFields: ['path'], defaultSort: 'path,asc', filters: CANDIDATE_FILTERS }, fieldError);
     if (query.filters.project === undefined) throw fieldError('project', 'A project name is required');

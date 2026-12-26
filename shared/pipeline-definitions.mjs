@@ -528,6 +528,11 @@ export function isBranchName(value) {
   return value.split('/').every(part => !part.startsWith('.') && !part.endsWith('.lock'));
 }
 
+/** Names accepted when creating a branch from a detached worktree. */
+export function isNewWorktreeBranch(value) {
+  return isBranchName(value) && value !== 'HEAD' && !/[<>;$\x60|&]/.test(value);
+}
+
 // A Claude Code plugin as its settings name it (name@marketplace). The characters are the ones a
 // launch command can carry unquoted, since the list is typed into a shell.
 export const PLUGIN_ID_RULE = 'Use name@marketplace with letters, digits and . _ - only, at most 100 characters each side';

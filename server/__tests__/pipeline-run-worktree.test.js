@@ -495,7 +495,7 @@ describe('listWorktrees', () => {
       { path: HOME, head: HEAD_A, branch: 'main', missing: false },
       { path: '/w/detached', head: HEAD_B, branch: null, missing: false },
       { path: '/w/gone', head: HEAD_C, branch: 'gone', missing: true },
-      { path: '/w/locked', head: HEAD_C, branch: 'locked', missing: false },
+      { path: '/w/locked', head: HEAD_C, branch: 'locked', missing: false, locked: true },
     ]);
   });
 

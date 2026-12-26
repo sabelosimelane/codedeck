@@ -40,3 +40,16 @@
 .run-after-checks ul { margin: 0; padding-left: 18px; max-height: 180px; overflow-y: auto; }
 .run-after-checks li { font-size: 13px; }
 .run-after-checks small { margin-left: 8px; color: var(--text-muted); }
+
+.workflow-match-file, .workflow-launch-fields .ui-field > .ui-button {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 460px) {
+  .workflow-launch-fields .ui-segmented[aria-label="Where to work"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workflow-launch-fields .ui-segmented[aria-label="Where to work"] .ui-segment {
+    padding: 9px 4px;
+  }
+}

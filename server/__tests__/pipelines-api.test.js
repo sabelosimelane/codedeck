@@ -7191,3 +7191,167 @@ describe('pipelines API — worktree continuation suggestions', () => {
     expect(repeated.body.errors).toContainEqual({ field: 'project', message: 'Use one value' });
   });
 });
+
+describe('pipelines API — workflow worktree matches', () => {
+  const url = `${base}/worktree-matches`;
+  const todo = 'docs/todos/example.md';
+  const spec = 'docs/specifications/example-spec.md';
+  const worktree = (root, branch, missing = false) => ({ path: root, head: 'a'.repeat(40), branch, missing });
+  const expected = root => ({ path: root, progressFile: todo, input: 'todos/example.md' });
+
+  async function fixture({ template = 'docs/{input}', routerDeps = {}, projectName = 'Demo' } = {}) {
+    const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'codedeck-matches-')));
+    cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+    const home = path.join(root, 'home');
+    const detached = path.join(home, 'nested', 'app');
+    const task = path.join(root, 'task');
+    const other = path.join(root, 'other');
+    function add(dir, file) {
+      mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+      writeFileSync(path.join(dir, file), '# Example');
+    }
+    const listed = [worktree(home, 'main'), worktree(detached, null), worktree(task, 'work'), worktree(root + '/gone', 'gone', true)];
+    const listWorktrees = vi.fn(async ({ projectPath }) => projectPath === other ? [worktree(other, 'main')] : listed);
+    const ctx = await setup({ routerDeps: { listWorktrees, ...routerDeps } });
+    ctx.projects.set(projectName, { ...PROJECT, name: projectName, path: home, repositories: [{ name: 'other', path: other }] });
+    const agent = ctx.agentStore.create(agentBody());
+    const workflow = ctx.workflowStore.create({ name: 'Example', agentsDecide: false, progressFile: template, nodes: [node(agent.id)] });
+    const get = (options = {}) => request(ctx.app).get(url).query({ project: projectName, workflowId: workflow.id, input: todo, ...options });
+    return { ...ctx, get, workflow, root, home, detached, task, other, listed, listWorktrees, add };
+  }
+
+  it('matches exact todos in Main, an open task, a detached worktree and an additional repository, ordered and paged', async () => {
+    const { get, add, root, detached, task, other, home, taskStore } = await fixture();
+    for (const dir of [detached, task, other, home, root + '/gone']) add(dir, todo);
+    taskStore.create({ id: randomUUID(), project: 'Demo', title: 'Example', titleSource: 'owner', folder: null,
+      repository: 'home', repositoryPath: null, worktreePath: task, branch: 'work', baseBranch: 'main', baseCommit: 'a'.repeat(40) });
+    const [first, second, replay] = await Promise.all([get({ size: 2 }), get({ size: 2, page: 1 }), get({ size: 2 })]);
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual({ data: [expected(home), expected(detached)], page: {
+      currentPage: 0, size: 2, totalElements: 4, totalPages: 2, hasNextPage: true,
+    } });
+    expect(second.body).toEqual({ data: [expected(other), expected(task)], page: {
+      currentPage: 1, size: 2, totalElements: 4, totalPages: 2, hasNextPage: false,
+    } });
+    expect(replay.body).toEqual(first.body);
+    expect((await get({ input: 'todos/example.md', sort: 'path,desc', size: 1 })).body.data).toEqual([expected(task)]);
+  });
+
+  it('resolves absolute todo and spec paths at the longest registered root, requiring both files for a spec', async () => {
+    const { get, detached, home, add } = await fixture();
+    add(detached, spec);
+    add(home, todo);
+    expect((await get({ input: spec })).body.data).toEqual([]);
+    add(detached, todo);
+    for (const input of [spec, path.join(detached, spec), path.join(detached, todo)]) {
+      expect((await get({ input })).body.data).toEqual([expected(detached)]);
+    }
+    expect((await get({ input: path.join(home, spec) })).body.data).toEqual([]);
+    expect((await get({ input: path.join(home, 'todos/example.md') })).body.data).toEqual([]);
+    expect((await get({ input: 'docs/todos/missing.md' })).body).toEqual({
+      data: [], page: { currentPage: 0, size: 20, totalElements: 0, totalPages: 0, hasNextPage: false },
+    });
+  });
+
+  it.each([
+    ['docs/todos/{input}.md', 'example', todo],
+    ['{input}', todo, todo],
+    ['docs/{input}/{input}.md', 'example', 'docs/example/example.md'],
+  ])('extracts the exact workflow input for %s', async (template, input, progressFile) => {
+    const { get, detached, add } = await fixture({ template });
+    add(detached, progressFile);
+    for (const value of [input, progressFile, path.join(detached, progressFile)]) {
+      expect((await get({ input: value })).body.data).toEqual([{ path: detached, input, progressFile }]);
+    }
+  });
+
+  it('checks the selected host through its Git and filesystem tools, never the local files for a remote checkout', async () => {
+    const execFile = vi.fn();
+    const fs = { realpath: vi.fn(async value => value), stat: vi.fn(async () => ({ isFile: () => true })) };
+    const host = 'h'.repeat(200);
+    const resolveHostTools = vi.fn(() => ({ execFile, fs }));
+    const listWorktrees = vi.fn(async () => [worktree('/srv/demo', null)]);
+    const { get, projects } = await fixture({ routerDeps: { resolveHostTools, listWorktrees } });
+    projects.set('Demo', { ...PROJECT, host, path: '/srv/demo' });
+    expect((await get({ host, input: '/srv/demo/' + todo })).body.data).toEqual([expected('/srv/demo')]);
+    expect(resolveHostTools).toHaveBeenCalledWith(host);
+    expect(listWorktrees).toHaveBeenCalledWith({ projectPath: '/srv/demo', execFile });
+    expect(fs.stat).toHaveBeenCalledWith('/srv/demo/' + todo);
+  });
+
+  it('does not expose files behind escaping symlinks, non-files, or roots with only a shared prefix', async () => {
+    const { get, root, home, detached, add } = await fixture();
+    add(root, todo);
+    add(detached, todo);
+    mkdirSync(home + '/docs', { recursive: true });
+    symlinkSync(root + '/docs/todos', home + '/docs/todos');
+    mkdirSync(path.dirname(detached + '/' + spec), { recursive: true });
+    symlinkSync(root + '/' + todo, detached + '/' + spec);
+    mkdirSync(home + '/docs/directory.md');
+    expect((await get({ input: todo })).body.data).toEqual([expected(detached)]);
+    expect((await get({ input: spec })).body.data).toEqual([]);
+    expect((await get({ input: 'docs/directory.md' })).body.data).toEqual([]);
+    for (const query of [{ input: home + '-other/' + todo }, { project: 'Missing' }, { workflowId: randomUUID() }, { host: 'remote' }]) {
+      const res = await get(query);
+      expect(res.status).toBe(404);
+      expect(res.body).toMatchObject({ status: 404, traceId: expect.any(String), path: url, title: expect.any(String) });
+    }
+  });
+
+  it('rejects invalid, repeated and hostile fields with traced Problem Details before inspecting any checkout', async () => {
+    const { get, listWorktrees } = await fixture();
+    const bad = {
+      project: [undefined, '', 'p'.repeat(201), ['a', 'b']], workflowId: [undefined, '', 'bad', ['a', 'b']],
+      host: ['', 'h'.repeat(201), ['a', 'b']], input: [undefined, null, '', ' ', ['a', 'b'], '/tmp/../example.md', '../file.md',
+        './file.md', 'docs//file.md', 'docs/./file.md', 'a\\file.md', 'a\0file.md', 'a\nfile.md', 'x'.repeat(4097)],
+      page: ['-1', '100001', 'NaN'], size: [0, 101, 'NaN'], sort: ['file,desc', 'path,sideways'], extra: ['field'],
+    };
+    for (const [field, values] of Object.entries(bad)) {
+      for (const value of values) {
+        const res = await get({ [field]: value });
+        expect(res.status, field).toBe(400);
+        expect(res.body).toMatchObject({ status: 400, path: url, traceId: res.headers['x-trace-id'],
+          errors: expect.arrayContaining([expect.objectContaining({ field, message: expect.any(String) })]) });
+      }
+    }
+    expect(listWorktrees).not.toHaveBeenCalled();
+  });
+
+  it('accepts valid limits, treats unusual file names literally, and rejects descriptive workflows', async () => {
+    const { get } = await fixture({ projectName: 'p'.repeat(200) });
+    for (const input of ['a', 'x'.repeat(4096), 'docs/<script>.md', "docs/x'; DROP TABLE tasks; --.md"]) {
+      const res = await get({ input, page: 100000, size: 100 });
+      expect(res.status).toBe(200);
+      expect(res.body.page).toMatchObject({ currentPage: 100000, size: 100, totalElements: 0 });
+      expect(JSON.stringify(res.body)).not.toContain('DROP TABLE');
+    }
+    const fixed = await fixture({ template: 'docs/fixed.md' });
+    expect((await fixed.get()).status).toBe(400);
+  });
+
+  it('uses the shared malformed-body handling and fails closed without the remote filesystem', async () => {
+    const { get, app, projects, listWorktrees } = await fixture();
+    const malformed = await request(app).get(url).type('json').send('{oops');
+    expect(malformed.status).toBe(400);
+    expect(malformed.body).toMatchObject({ traceId: expect.any(String), errors: [{ field: 'body', message: expect.any(String) }] });
+    projects.set('Demo', { ...PROJECT, host: 'builder' });
+    expect((await get({ host: 'builder' })).status).toBe(503);
+    expect(listWorktrees).not.toHaveBeenCalled();
+  });
+
+  it('does not return an empty or absolute substitution from a custom template', async () => {
+    const { get, detached, add } = await fixture({ template: 'docs/item{input}.md' });
+    for (const file of ['docs/item .md', 'docs/item/example.md']) {
+      add(detached, file);
+      expect((await get({ input: path.join(detached, file) })).body.data).toEqual([]);
+    }
+  });
+
+  it('rejects malformed Git data before it can select a path', async () => {
+    const { get, listed } = await fixture();
+    for (const [field, value] of [['path', 'relative'], ['path', '/tmp/../outside'], ['head', 'invalid'], ['branch', ''], ['missing', null], ['locked', 'yes']]) {
+      listed[0] = { ...worktree('/tmp/example', 'main'), [field]: value };
+      expect((await get()).status, field).toBe(500);
+    }
+  });
+});

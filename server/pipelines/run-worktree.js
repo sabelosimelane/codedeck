@@ -349,7 +349,7 @@ const LOCAL_BRANCH_PREFIX = 'refs/heads/';
 /**
  * The working trees of the repository `projectPath` belongs to: the home checkout and every
  * linked worktree, as git reports them. A bare repository entry has no working tree and is left out.
- * @returns {Promise<Array<{ path: string, head: string, branch: string | null, missing: boolean }>>}
+ * @returns {Promise<Array<{ path: string, head: string, branch: string | null, missing: boolean, locked?: true }>>}
  */
 export async function listWorktrees({ projectPath, execFile } = {}) {
   const { stdout } = await runGit(execFile, ['-C', projectPath, 'worktree', 'list', '--porcelain']);
@@ -380,7 +380,8 @@ export async function listWorktrees({ projectPath, execFile } = {}) {
       fail('has neither a branch nor detached');
     }
 
-    worktrees.push({ path: worktreePath, head, branch, missing: attributes.has('prunable') });
+    worktrees.push({ path: worktreePath, head, branch, missing: attributes.has('prunable'),
+      ...(attributes.has('locked') ? { locked: true } : {}) });
   });
   return worktrees;
 }

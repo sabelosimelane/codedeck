@@ -1,3 +1,4 @@
+import { isNewWorktreeBranch } from '../../../shared/pipeline-definitions.mjs';
 /** Tasks: a titled piece of work with its own place to work. The backend owns every field. */
 
 const FALLBACK = 'Something went wrong. Please try again.';
@@ -163,6 +164,19 @@ export async function listWorktreeCandidates(project, { host, signal } = {}) {
     body.data.forEach((entry, index) => candidates.push(parseWorktreeCandidate(entry, page * 100 + index)));
     if (!body.page.hasNextPage) return candidates;
   }
+}
+
+export async function createWorktreeBranch({ project, host, worktreePath, branch }) {
+  if (!text(project) || project.length > 200) throw new TypeError('Invalid branch project');
+  if (host !== undefined && (!text(host) || host.length > 200)) throw new TypeError('Invalid branch host');
+  if (!absolute(worktreePath) || worktreePath.length > 1024) throw new TypeError('Invalid worktreePath');
+  if (!isNewWorktreeBranch(branch)) throw new TypeError('Invalid branch name');
+  const result = await request('/worktree-branch', {
+    method: 'POST', body: { project, host, worktreePath, branch },
+  });
+  if (result?.worktreePath !== worktreePath) throw new Error('Unexpected worktreePath after creating branch');
+  if (result.branch !== branch) throw new Error('Unexpected branch after checkout');
+  return { worktreePath, branch };
 }
 
 export async function makeTaskFromWorktree({ project, worktreePath, title, host } = {}) {

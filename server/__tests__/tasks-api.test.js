@@ -22,8 +22,10 @@ async function setup({ openTerminal, landing, changes = [] } = {}) {
   let tick = 0;
   const taskStore = createTaskStore(db, { now: () => new Date(Date.UTC(2026, 10, 18, 10, 0, tick++)).toISOString() });
   let created = 0;
-  const real = createTaskService({ isRunWorking: () => false, taskStore, findProject: () => null, execFile: () => {}, startSession: async () => ({ id: 'Demo-1' }), pathExists: async () => true });
+  const real = createTaskService({ isRunWorking: () => false, taskStore, findProject: () => null, execFile: () => {}, startSession: async () => ({ id: 'Demo-1' }), pathExists: async () => true,
+    listRuns: () => [], reservedWorktreePaths: () => new Set() });
   const service = {
+    createWorktreeBranch: real.createWorktreeBranch,
     listWorktreeCandidates: vi.fn(async project => {
       if (project === 'Nope') throw new TaskError('Project not found', 404);
       if (project === 'Remote') throw new TaskError('Tasks are only available for local projects.', 409);
@@ -125,6 +127,37 @@ function expectProblem(response, status, path = base) {
 }
 
 describe('tasks API', () => {
+  it('validates every worktree branch field and reports malformed bodies and unknown projects as problem details', async () => {
+    const { server } = await setup();
+    const endpoint = `${base}/worktree-branch`;
+    const body = { project: 'Demo', worktreePath: '/repo/tree', branch: 'feat/test' };
+    const send = payload => request(server).post(endpoint).type('json').send(payload);
+    const invalid = {
+      project: [undefined, null, [], 3, '', '  ', 'x\ny'],
+      host: [null, [], 4, ' ', 'x\0y'],
+      worktreePath: [undefined, null, [], false, '', 'relative', '/bad\0path', '/bad\npath', '/' + 'a'.repeat(1024)],
+      branch: [undefined, null, [], false, '', ' ', 'a'.repeat(201), 'HEAD', '-delete', '../x', 'bad..ref',
+        'feat/<script>', 'a;echo', 'x\' OR 1=1', 'a$(test)', 'a.lock', 'feat//x'],
+      unexpected: [true],
+    };
+    for (const [field, values] of Object.entries(invalid)) {
+      for (const value of values) {
+        const response = await send({ ...body, [field]: value });
+        expectProblem(response, 400, endpoint);
+        expect(response.body.errors).toContainEqual({ field, message: expect.any(String) });
+      }
+    }
+    for (const payload of ['{', 'null', [], {}, { branch: 'x'.repeat(4096) }]) {
+      const response = await send(payload);
+      const oversized = payload.branch?.length === 4096;
+      expectProblem(response, oversized ? 413 : 400, endpoint);
+      if (!oversized) expect(response.body.errors.length).toBeGreaterThan(0);
+    }
+    expectProblem(await request(server).post(endpoint + '?force=true').send(body), 400, endpoint);
+    for (const length of [1, 2, 199, 200]) expectProblem(await send({ ...body, branch: 'b'.repeat(length) }), 404, endpoint);
+    for (const length of [1, 2, 1023, 1024]) expectProblem(await send({ ...body, worktreePath: '/'.padEnd(length, 'p') }), 404, endpoint);
+  });
+
   it('pages and sorts external worktree candidates with a full envelope', async () => {
     const { server } = await setup();
     const response = await request(server).get(`${base}/worktree-candidates?project=Demo&size=1&page=1&sort=path,desc`);

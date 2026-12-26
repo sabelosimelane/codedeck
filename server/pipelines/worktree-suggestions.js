@@ -30,7 +30,7 @@ function templateRoot(template) {
  * text, so the lengths alone say how long it is. A regular expression would backtrack over every
  * placeholder, and a template with many of them would hold up the whole backend.
  */
-function inputForPath(template, rel) {
+export function inputForPath(template, rel) {
   const pieces = template.split('{input}');
   const placeholders = pieces.length - 1;
   const inputLength = (rel.length - (template.length - placeholders * '{input}'.length)) / placeholders;

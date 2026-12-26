@@ -1,6 +1,6 @@
 import { validateBenchmarkPage } from './benchmarkResponse';
 import { teamScoreResponse } from '../../../shared/team-score-responses.mjs';
-import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody } from '../../../shared/pipeline-definitions.mjs';
+import { DESCRIPTION_MAX, WORKFLOW_KINDS, isUuid, validateWorkflowBody, isProgressFilePath, validateRunInputField } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs';
 import { parseAgentReliability } from './agentReliability';
 import { parseAgentPlugin } from './agentPlugins';
@@ -64,9 +64,8 @@ async function listAll(path, { signal, query = {}, onPage } = {}) {
   for (let page = 0; ; page++) {
     const params = new URLSearchParams({ page: String(page), size: '100', ...query });
     const body = await request(`${path}?${params}`, { signal });
-    if (!Array.isArray(body.data) || typeof body.page?.hasNextPage !== 'boolean') {
-      throw new PipelineApiError('Invalid pipelines response');
-    }
+    if (!Array.isArray(body?.data)) throw new PipelineApiError('Invalid pipelines response field data');
+    if (typeof body.page?.hasNextPage !== 'boolean') throw new PipelineApiError('Invalid pipelines response field page.hasNextPage');
     onPage?.(body);
     records.push(...body.data);
     if (!body.page.hasNextPage) return records;
@@ -82,6 +81,34 @@ export function worktreeSuggestions({ project, worktreePath, host }, { signal } 
   const query = new URLSearchParams({ project, worktreePath });
   if (host) query.set('host', host);
   return request(`/worktree-suggestions?${query}`, { signal });
+}
+
+/** Resolve a pasted spec or todo before it can enter a workflow request. */
+export async function listWorktreeMatches({ project, host, workflowId, input }, { signal } = {}) {
+  const check = (ok, field) => { if (!ok) throw new PipelineApiError(`Invalid worktree lookup field ${field}`); };
+  const name = value => typeof value === 'string' && value.trim() && value.length <= 200;
+  const validInput = value => !validateRunInputField(value, { mode: 'path' }) && value.trim();
+  check(name(project), 'project');
+  check(host === undefined || name(host), 'host');
+  check(isUuid(workflowId), 'workflowId');
+  check(validInput(input), 'input');
+  let index = 0;
+  const matches = await listAll('/worktree-matches', {
+    signal, query: { project, workflowId, input, ...(host === undefined ? {} : { host }), sort: 'path,asc' },
+    onPage({ page, data }) {
+      check(page.currentPage === index++, 'page.currentPage');
+      check(page.size === 100, 'page.size');
+      check(Number.isSafeInteger(page.totalElements) && page.totalElements >= data.length, 'page.totalElements');
+      check(page.totalPages === Math.ceil(page.totalElements / page.size), 'page.totalPages');
+      check(page.hasNextPage === (index < page.totalPages), 'page.hasNextPage');
+    },
+  });
+  return matches.map((entry, i) => {
+    check(typeof entry?.path === 'string' && entry.path.startsWith('/') && !entry.path.includes('\0'), `${i}.path`);
+    check(isProgressFilePath(entry.progressFile, 512), `${i}.progressFile`);
+    check(validInput(entry.input) && !entry.input.startsWith('/') && !entry.input.split('/').includes('..'), `${i}.input`);
+    return { path: entry.path, input: entry.input, progressFile: entry.progressFile };
+  });
 }
 
 export function listRoles({ signal } = {}) {

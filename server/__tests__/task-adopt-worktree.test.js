@@ -4,6 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import express from 'express';
+import request from 'supertest';
+import { loopbackTestServer } from './helpers/loopback-test-server.js';
+import { createTasksRouter } from '../routes/tasks.js';
 import { createTaskStore } from '../tasks/task-store.js';
 import { createTaskService } from '../tasks/task-service.js';
 
@@ -44,6 +48,120 @@ function fixture({ execFile = gitExecFile, reservedWorktreePaths = () => new Set
     listRuns: () => runs, reservedWorktreePaths });
   return { root, own, other, ownTree, otherTree, store, service, runs };
 }
+
+describe('creating a branch in an existing detached worktree', () => {
+  const endpoint = '/api/tasks/worktree-branch';
+  const input = worktreePath => ({ project: 'Demo', worktreePath, branch: 'feature/new-work' });
+
+  it('handles duplicate requests once, keeping HEAD, the index, tracked edits and untracked files intact for adoption', async () => {
+    const { ownTree, store, service } = fixture();
+    git(ownTree, 'switch', '--detach');
+    fs.writeFileSync(path.join(ownTree, 'README.md'), 'staged');
+    git(ownTree, 'add', 'README.md');
+    fs.writeFileSync(path.join(ownTree, 'README.md'), 'local edit');
+    const original = git(ownTree, 'rev-parse', 'HEAD');
+    const app = express();
+    const landing = { status: vi.fn(), commit: vi.fn(), merge: vi.fn(), pullRequest: vi.fn(),
+      close: vi.fn(), worktrees: vi.fn(), closeWorktree: vi.fn() };
+    app.use(createTasksRouter({ service, taskStore: store, landing, changes: { list: vi.fn() } }));
+    const server = await loopbackTestServer(app);
+    const body = { ...input(ownTree), host: 'local' };
+    const send = () => request(server).post(endpoint).send(body);
+    const responses = await Promise.all([send(), send()]);
+    expect(responses.map(r => r.status).sort()).toEqual([201, 409]);
+    expect(responses.find(r => r.status === 201).body).toEqual({ worktreePath: ownTree, branch: body.branch });
+    expect(responses.find(r => r.status === 409).body).toMatchObject({ status: 409, traceId: expect.any(String) });
+    expect(store.findOpenByWorktreePath(ownTree)).toBeFalsy();
+    expect(git(ownTree, 'rev-parse', 'HEAD')).toBe(original);
+    expect(git(ownTree, 'branch', '--show-current')).toBe(body.branch);
+    expect(git(ownTree, 'show', ':README.md')).toBe('staged');
+    expect(fs.readFileSync(path.join(ownTree, 'README.md'), 'utf8')).toBe('local edit');
+    expect(fs.readFileSync(path.join(ownTree, 'draft.md'), 'utf8')).toBe('untracked spec');
+    expect(await service.adoptWorktree({ project: 'Demo', worktreePath: ownTree })).toMatchObject({ branch: body.branch });
+  });
+
+  it('rejects unregistered, main, attached, wrong-host and task-owned worktrees', async () => {
+    const { service, own, ownTree, root } = fixture();
+    for (const target of [own, root]) await expect(service.createWorktreeBranch(input(target))).rejects.toMatchObject({ status: 404 });
+    await expect(service.createWorktreeBranch({ ...input(ownTree), host: 'other' })).rejects.toMatchObject({ status: 404 });
+    await expect(service.createWorktreeBranch(input(ownTree))).rejects.toMatchObject({ status: 409 });
+    await service.adoptWorktree({ project: 'Demo', worktreePath: ownTree });
+    git(ownTree, 'switch', '--detach');
+    await expect(service.createWorktreeBranch(input(ownTree))).rejects.toMatchObject({ status: 409 });
+    expect(git(ownTree, 'branch', '--show-current')).toBe('');
+  });
+
+  it('detects reservations, active runs, locks, and an unknown base before offering branch creation', async () => {
+    const reserved = new Set();
+    const { service, ownTree, own, runs } = fixture({ reservedWorktreePaths: () => reserved });
+    git(ownTree, 'switch', '--detach');
+    const refused = async (code, message) => {
+      const candidate = (await service.listWorktreeCandidates('Demo')).find(c => c.path === ownTree);
+      expect(candidate.reason).toMatchObject({ code, message: expect.stringMatching(message) });
+      await expect(service.createWorktreeBranch(input(ownTree))).rejects.toMatchObject({ status: 409, message: candidate.reason.message });
+      expect(git(ownTree, 'branch', '--show-current')).toBe('');
+    };
+    reserved.add(ownTree);
+    await refused('in_use', /workflow/i);
+    reserved.clear();
+    runs.push({ worktreePath: ownTree, taskId: null, status: 'running', worktreeState: 'present' });
+    await refused('in_use', /workflow/i);
+    runs.pop();
+    git(own, 'worktree', 'lock', ownTree);
+    await refused('in_use', /locked/i);
+    git(own, 'worktree', 'unlock', ownTree);
+    git(own, 'switch', '--detach');
+    await refused('base_unknown', /base/i);
+  });
+
+  it('refuses an unreadable detached candidate', async () => {
+    const { service, ownTree } = fixture({ execFile: (file, args, options, callback) => {
+      if (args.includes('status') && args[1] === ownTree) return callback(new Error('read denied'));
+      return gitExecFile(file, args, options, callback);
+    } });
+    git(ownTree, 'switch', '--detach');
+    await expect(service.createWorktreeBranch(input(ownTree))).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/cannot read/i) });
+    expect(git(ownTree, 'branch', '--show-current')).toBe('');
+  });
+
+  it.each(['attached', 'reserved', 'replaced'])('rechecks a candidate that became %s while reading status', async change => {
+    let changed = false;
+    const reserved = new Set();
+    const { service, ownTree, otherTree } = fixture({
+      reservedWorktreePaths: () => new Set(reserved),
+      execFile: (file, args, options, callback) => {
+        if (!changed && args.includes('status') && args[1] === ownTree) {
+          changed = true;
+          if (change === 'attached') git(ownTree, 'switch', 'feature/first_spec');
+          if (change === 'reserved') reserved.add(ownTree);
+          if (change === 'replaced') {
+            fs.renameSync(ownTree, ownTree + '-original');
+            fs.symlinkSync(otherTree, ownTree, 'dir');
+          }
+        }
+        return gitExecFile(file, args, options, callback);
+      },
+    });
+    git(ownTree, 'switch', '--detach');
+    git(otherTree, 'switch', '--detach');
+    await expect(service.createWorktreeBranch(input(ownTree))).rejects.toMatchObject({ status: 409 });
+    expect(changed).toBe(true);
+    expect(git(ownTree, 'branch', '--show-current')).toBe(change === 'attached' ? 'feature/first_spec' : '');
+    expect(git(otherTree, 'branch', '--show-current')).toBe('');
+  });
+
+  it('does not overwrite an existing branch and accepts boundary lengths in linked repositories', async () => {
+    const { service, ownTree, otherTree } = fixture();
+    git(ownTree, 'switch', '--detach');
+    git(otherTree, 'switch', '--detach');
+    await expect(service.createWorktreeBranch({ ...input(ownTree), branch: 'feature/first_spec' })).rejects.toMatchObject({ status: 409 });
+    expect(git(ownTree, 'branch', '--show-current')).toBe('');
+    for (const [target, branch] of [[ownTree, 'a'], [otherTree, 'b'.repeat(200)]]) {
+      await service.createWorktreeBranch({ ...input(target), branch });
+      expect(git(target, 'branch', '--show-current')).toBe(branch);
+    }
+  });
+});
 
 describe('adopting a Git worktree', () => {
   it('lists only unused linked worktrees with repository identity and untracked count', async () => {

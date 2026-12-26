@@ -94,6 +94,7 @@ import { createRunViewBuilder } from '../pipelines/run-view.js';
 import { holdsWorktree, isOpenRun } from '../pipelines/run-worktree-hold.js';
 import { getProjectLocation, LOCAL_HOST, normalizeHostName, normalizeProject } from '../project-config.js';
 import { syncProjectLocation } from '../git-sync-service.js';
+import { validLookupInput, worktreeMatches } from '../pipelines/worktree-matches.js';
 import { findWorktreeProgressSuggestions } from '../pipelines/worktree-suggestions.js';
 
 const BASE = '/api/pipelines';
@@ -1491,6 +1492,50 @@ export function createPipelinesRouter(deps) {
       repositories.push({ repository: entry.repository, role: entry.role, todo: entry.todo, input, listed: checkout !== null, present });
     }
     res.json({ ...plan, repositories });
+  }));
+
+  router.get(`${BASE}/worktree-matches`, route(async (req, res) => {
+    const nameFilter = name => ({ name, parse(value) {
+      if (!isText(value) || value.length > 200 || /[\x00-\x1f\x7f]/.test(value)) throw fieldError(name, 'Use a name of 1–200 characters on one line');
+      return value;
+    } });
+    const query = queryFor(req, {
+      sortFields: ['path'], defaultSort: 'path,asc',
+      filters: [
+        nameFilter('project'), nameFilter('host'),
+        { name: 'workflowId', parse(value) {
+          if (!isUuid(value)) throw fieldError('workflowId', 'Use a workflow UUID');
+          return value;
+        } },
+        { name: 'input', parse(value) {
+          if (!validLookupInput(value)) throw fieldError('input', 'Use a file path of 1–4096 characters without empty segments, . or ..');
+          return value;
+        } },
+      ],
+    });
+    for (const field of ['project', 'workflowId', 'input']) {
+      if (query.filters[field] === undefined) throw fieldError(field, 'This field is required');
+    }
+    const { project: name, host, workflowId, input } = query.filters;
+    const workflow = workflowStore.get(workflowId);
+    if (!workflow) throw new PipelineError('Workflow not found', 404);
+    if (runInputMode(workflow.progressFile) !== 'path') throw fieldError('workflowId', 'Choose a workflow with a progress file containing {input}');
+    const project = findProject(name);
+    if (!project) throw new PipelineError('Project not found', 404);
+    const { location, tools } = await requireRunnableProject(project, SETUP_AGENT_MISSING, { host });
+    if (location.host !== LOCAL_HOST && (!tools?.fs || typeof tools.execFile !== 'function')) {
+      throw new PipelineError('Worktree lookup is unavailable on this host.', 503);
+    }
+    const repositories = readStoredRepositories({ name, repositories: location.repositories });
+    const worktrees = [];
+    for (const projectPath of [location.path, ...repositories.map(repo => repo.path)]) {
+      const listed = await listWorktrees({ projectPath, execFile: tools ? tools.execFile : execFile });
+      if (!Array.isArray(listed)) throw new Error('Git worktrees must be an array');
+      worktrees.push(...listed);
+    }
+    const matches = await worktreeMatches({ worktrees, template: workflow.progressFile, input, fs: tools ? tools.fs : fs.promises });
+    if (matches === null) throw new PipelineError('This file is outside the worktrees of the selected project.', 404);
+    res.json(paginate(matches, query));
   }));
 
   /**

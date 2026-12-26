@@ -7,7 +7,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { BRANCH_NAME_RULE, isBranchName, isUuid } from '../../shared/pipeline-definitions.mjs';
+import { BRANCH_NAME_RULE, isBranchName, isNewWorktreeBranch, isUuid } from '../../shared/pipeline-definitions.mjs';
 import { create as createWorktree, listWorktrees, planNames, planTaskFolder, preflight, readWorktreeChanges, remove as removeWorktree, resolveHomeRepoPath, runGit } from '../pipelines/run-worktree.js';
 import { readStoredRepositories } from '../project-repositories.js';
 import { holdsWorktree } from '../pipelines/run-worktree-hold.js';
@@ -292,7 +292,7 @@ export function createTaskService({
   };
   const commitId = /^[0-9a-f]{40}$/;
 
-  async function candidateRecords(projectName, requestedHost) {
+  async function candidateRecords(projectName, requestedHost, targetPath) {
     if (typeof projectName !== 'string' || !projectName) throw invalid('project', 'A project name is required');
     if (typeof listRuns !== 'function') throw new TypeError('listRuns is required for worktree candidates');
     if (typeof reservedWorktreePaths !== 'function') throw new TypeError('reservedWorktreePaths is required for worktree candidates');
@@ -315,6 +315,7 @@ export function createTaskService({
         if (!commitId.test(worktree.head)) throw new Error('Git worktree head is invalid');
         if (worktree.branch !== null && (typeof worktree.branch !== 'string' || !worktree.branch)) throw new Error('Git worktree branch is invalid');
         if (typeof worktree.missing !== 'boolean') throw new Error('Git worktree missing is invalid');
+        if (targetPath !== undefined && worktree.path !== targetPath) continue;
         if (index === 0 || repositories.some(entry => entry.checkout === worktree.path) || taskStore.findOpenByWorktreePath(worktree.path)) continue;
         let uncommittedCount = null;
         let unreadable = false;
@@ -344,16 +345,53 @@ export function createTaskService({
             }
           }
         }
-        const code = worktree.missing ? 'missing' : worktree.branch === null ? 'detached' : unreadable ? 'unreadable'
-          : runs.some(run => holdsWorktree(run, worktree.path)) || reserved.has(worktree.path) ? 'in_use'
-            : base === 'HEAD' ? 'base_unknown' : null;
+        // A detached tree is actionable only after other blockers have been excluded.
+        const code = worktree.missing ? 'missing' : unreadable ? 'unreadable'
+          : worktree.locked || runs.some(run => holdsWorktree(run, worktree.path)) || reserved.has(worktree.path) ? 'in_use'
+            : base === 'HEAD' ? 'base_unknown' : worktree.branch === null ? 'detached' : null;
+        const message = code === 'in_use' && worktree.locked ? 'Git has locked this worktree.' : candidateReasons[code];
         candidates.push({ path: worktree.path, name: path.basename(worktree.path), repository: repo.name,
           own: repo.own, branch: worktree.branch, head: worktree.head, uncommittedCount,
-          selectable: code === null, reason: code === null ? null : { code, message: candidateReasons[code] },
+          selectable: code === null, reason: code === null ? null : { code, message },
           repositoryPath: repo.repositoryPath, checkout: repo.checkout, baseBranch: base, host });
       }
     }
     return candidates;
+  }
+
+  async function createWorktreeBranchNow({ project, host, worktreePath, branch } = {}) {
+    for (const [field, value] of [['project', project], ['host', host]]) {
+      if (field === 'host' && value === undefined) continue;
+      if (typeof value !== 'string' || !value.trim() || /[\x00-\x1f\x7f]/.test(value)) throw invalid(field, `Use a ${field} name`);
+    }
+    if (!isAbsoluteFolder(worktreePath) || /[\x00-\x1f\x7f]/.test(worktreePath)) {
+      throw invalid('worktreePath', `Use an absolute worktree path of up to ${PATH_MAX} characters`);
+    }
+    if (!isNewWorktreeBranch(branch)) throw invalid('branch', BRANCH_NAME_RULE);
+    const [candidate] = await candidateRecords(project, host, worktreePath);
+    if (taskStore.findOpenByWorktreePath(worktreePath)) throw new TaskError('This worktree already belongs to a task.', 409);
+    if (!candidate) throw new TaskError('Worktree not found', 404);
+    if (candidate.reason?.code !== 'detached') throw new TaskError(candidate.reason?.message ?? 'This worktree already has a branch.', 409);
+
+    const tools = toolsFor(candidate.host);
+    const git = (cwd, ...args) => runGit(tools.execFile, ['-C', cwd, ...args]);
+    // The listing comes from the checkout. Check the directory Git actually resolves
+    // at the target too, in case a stale path now leads to a different repository.
+    const common = (await git(candidate.checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir')).stdout.trimEnd();
+    const current = await git(worktreePath, 'rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel', '--abbrev-ref', 'HEAD');
+    if (!path.isAbsolute(common) || current.stdout.trimEnd() !== [common, worktreePath, 'HEAD'].join('\n')) {
+      throw new TaskError('This worktree changed. Refresh the list and check its branch.', 409);
+    }
+    if (taskStore.findOpenByWorktreePath(worktreePath) || reservedWorktreePaths().has(worktreePath)
+        || listRuns().some(run => holdsWorktree(run, worktreePath))) throw new TaskError('This worktree is now in use.', 409);
+    try {
+      // No start point, force, or reset. Git creates the branch at this tree's HEAD or fails.
+      await git(worktreePath, 'switch', '-c', branch);
+    } catch (error) {
+      if (typeof error?.code !== 'number') throw error;
+      throw new TaskError('Git could not create the branch. Check that its name is available and no Git operation is in progress.', 409, undefined, { cause: error });
+    }
+    return { worktreePath, branch };
   }
 
   async function adoptWorktreeNow({ project, worktreePath, title, host: requestedHost } = {}) {
@@ -635,6 +673,11 @@ export function createTaskService({
     plan,
     async listWorktreeCandidates(projectName, options = {}) {
       return (await candidateRecords(projectName, options?.host)).map(({ repositoryPath, checkout, baseBranch, ...publicCandidate }) => publicCandidate);
+    },
+    createWorktreeBranch(input) {
+      const run = queue.then(() => createWorktreeBranchNow(input));
+      queue = run.then(() => undefined, () => undefined);
+      return run;
     },
     adoptWorktree(input) {
       const run = queue.then(() => adoptWorktreeNow(input));

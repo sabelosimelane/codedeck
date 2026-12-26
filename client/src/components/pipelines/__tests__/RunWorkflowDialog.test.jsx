@@ -8,7 +8,7 @@ vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) })
 
 vi.mock('lucide-react', () => {
   const Icon = () => null;
-  return { X: Icon, Play: Icon };
+  return { X: Icon, Play: Icon, Check: Icon, Copy: Icon, GitBranch: Icon, Search: Icon };
 });
 
 import RunWorkflowDialog from '../RunWorkflowDialog';
@@ -60,6 +60,7 @@ function mockApi({ preflight = eligible(), worktrees = [HOME, worktree()], candi
     if (target.includes('/preflight')) return json(preflight);
     if (target.includes('/tasks/worktree-candidates')) return json({ data: candidates, page: { currentPage: 0, size: 100, totalElements: candidates.length, totalPages: candidates.length ? 1 : 0, hasNextPage: false } });
     if (target.includes('/worktree-suggestions')) return json({ worktreePath: new URL(target, 'http://codedeck.test').searchParams.get('worktreePath'), suggestions });
+    if (target.includes('/worktree-matches')) return json({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
     if (target.includes('/worktrees')) return json({ data: worktrees, page: { hasNextPage: false } });
     throw new Error(`unexpected request ${target}`);
   });
@@ -76,7 +77,7 @@ async function renderDialog(props = {}) {
   const onStart = props.onStart ?? vi.fn(async () => ({ id: 'r1' }));
   const onClose = props.onClose ?? vi.fn();
   render(<RunWorkflowDialog projectName="Demo" tasks={props.tasks ?? [TASK]} defaultTaskId={props.defaultTaskId ?? null}
-    host={props.host} initialCwd={props.initialCwd ?? null} onClose={onClose} onStart={onStart} />);
+    host={props.host} planDelay={0} initialCwd={props.initialCwd ?? null} onClose={onClose} onStart={onStart} />);
   await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' })).toBeTruthy());
   return { onStart, onClose };
 }
@@ -194,8 +195,8 @@ describe('RunWorkflowDialog', () => {
         worktrees: [part('7b000000-0000-4000-8000-000000000003', 'mobile-app', candidate.path, { own: false, branch: candidate.branch })] }) }
       : originalFetch(url, options));
     const { onStart } = await renderDialog({ tasks: [] });
-    fireEvent.click(where('An existing worktree'));
-    expect(screen.getByRole('option', { name: /mobile-busy/ }).disabled).toBe(true);
+    fireEvent.click(where('Worktree'));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose ' + candidate.path }));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/todo.md' } });
     await waitForPreview();
     fireEvent.click(startButton());
@@ -216,11 +217,11 @@ describe('RunWorkflowDialog', () => {
       ? { ok: true, status: 201, json: async () => made } : originalFetch(url, options));
     const onStart = vi.fn().mockRejectedValueOnce(new Error('Cannot start run')).mockResolvedValueOnce({ id: 'r2' });
     const { onClose } = await renderDialog({ tasks: [], onStart });
-    fireEvent.click(where('An existing worktree'));
+    fireEvent.click(where('Worktree'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'work' } });
     await waitForPreview();
     fireEvent.click(startButton());
-    await waitFor(() => expect(where('An open task').getAttribute('aria-checked')).toBe('true'));
+    await waitFor(() => expect(where('Open task').getAttribute('aria-checked')).toBe('true'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     expect(screen.getByRole('combobox', { name: 'Task' }).selectedOptions[0].disabled).toBe(false);
     expect(screen.getByRole('alert').textContent).toContain('Cannot start run');
@@ -244,11 +245,11 @@ describe('RunWorkflowDialog', () => {
     const refused = Object.assign(new Error('docs/wrong.md is not in the chosen worktree.'), { status: 400 });
     const onStart = vi.fn().mockRejectedValueOnce(refused).mockResolvedValueOnce({ id: 'r2' });
     await renderDialog({ tasks: [], onStart });
-    fireEvent.click(where('An existing worktree'));
+    fireEvent.click(where('Worktree'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/wrong.md' } });
     await waitForPreview();
     fireEvent.click(startButton());
-    await waitFor(() => expect(where('An open task').getAttribute('aria-checked')).toBe('true'));
+    await waitFor(() => expect(where('Open task').getAttribute('aria-checked')).toBe('true'));
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'docs/right.md' } });
     await waitForPreview();
     fireEvent.click(startButton());
@@ -262,8 +263,8 @@ describe('RunWorkflowDialog', () => {
     mockApi({ candidates: [tree], workflows: [...workflows, pathWorkflow], suggestions: [suggestion()] });
     await renderDialog({ tasks: [], initialCwd: `${tree.path}/backend` });
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(pathWorkflow.id));
-    expect(where('An existing worktree').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('combobox', { name: 'Existing worktree' }).value).toBe(tree.path);
+    expect(where('Worktree').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(tree.path)).toBeTruthy();
     expect(screen.getByLabelText('Input').value).toBe('todos/example.md');
     expect(screen.getByRole('dialog', { name: 'Run workflow' }).textContent).toContain('Continue in demo-feature · feature/x');
     expect(screen.getByText(/Found docs\/todos\/example\.md/)).toBeTruthy();
@@ -275,9 +276,9 @@ describe('RunWorkflowDialog', () => {
     const tree = candidate();
     mockApi({ candidates: [tree], workflows: [...workflows, pathWorkflow], suggestions: [suggestion()] });
     await renderDialog({ tasks: [] });
-    fireEvent.click(where('An existing worktree'));
+    fireEvent.click(where('Worktree'));
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(pathWorkflow.id));
-    expect(screen.getByRole('combobox', { name: 'Existing worktree' }).value).toBe(tree.path);
+    expect(screen.getByText(tree.path)).toBeTruthy();
     expect(screen.getByLabelText('Input').value).toBe('todos/example.md');
     expect(screen.getByText(/Found docs\/todos\/example\.md/)).toBeTruthy();
   });
@@ -296,7 +297,7 @@ describe('RunWorkflowDialog', () => {
       return originalFetch(url, options);
     });
     await renderDialog({ tasks: [], initialCwd: tree.path });
-    await waitFor(() => expect(where('An existing worktree').getAttribute('aria-checked')).toBe('true'));
+    await waitFor(() => expect(where('Worktree').getAttribute('aria-checked')).toBe('true'));
     expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/worktree-suggestions'))).toBe(true);
     fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: workflows[1].id } });
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'my own input' } });
@@ -311,9 +312,9 @@ describe('RunWorkflowDialog', () => {
       reason: { code: 'in_use', message: 'An open workflow run is already using it.' } });
     mockApi({ candidates: [tree] });
     await renderDialog({ tasks: [], initialCwd: tree.path });
-    expect(where('An existing worktree').getAttribute('aria-checked')).toBe('true');
-    expect(screen.getByRole('combobox', { name: 'Existing worktree' }).value).toBe(tree.path);
-    expect(screen.getByRole('option', { name: /demo-busy.*in use|demo-busy.*already using/i }).disabled).toBe(true);
+    expect(where('Worktree').getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByText(tree.path)).toBeTruthy();
+    expect(screen.getByText(/An open workflow run is already using it/)).toBeTruthy();
     expect(startButton().disabled).toBe(true);
     expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/worktree-suggestions'))).toBe(false);
   });
@@ -323,7 +324,7 @@ describe('RunWorkflowDialog', () => {
     mockApi({ candidates: [tree], workflows: [...workflows, pathWorkflow], suggestions: [] });
     await renderDialog({ tasks: [], initialCwd: tree.path });
     await waitFor(() => expect(screen.getByText(/No todo for a workflow that reads a Progress file/)).toBeTruthy());
-    expect(where('An existing worktree').getAttribute('aria-checked')).toBe('true');
+    expect(where('Worktree').getAttribute('aria-checked')).toBe('true');
     expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(workflows[0].id);
     expect(screen.getByLabelText('Input').value).toBe('');
 
@@ -335,13 +336,13 @@ describe('RunWorkflowDialog', () => {
       : originalFetch(url, options));
     await renderDialog({ tasks: [], initialCwd: tree.path });
     await waitFor(() => expect(screen.getByText(/Could not look for a todo in this worktree: The lookup is unavailable/)).toBeTruthy());
-    expect(where('An existing worktree').getAttribute('aria-checked')).toBe('true');
+    expect(where('Worktree').getAttribute('aria-checked')).toBe('true');
   });
 
   it('chooses an open task whose worktree holds the terminal directory', async () => {
     mockApi({ candidates: [], workflows: [...workflows, pathWorkflow], suggestions: [suggestion()] });
     await renderDialog({ tasks: [TASK], initialCwd: `${TASK.worktreePath}/docs` });
-    await waitFor(() => expect(where('An open task').getAttribute('aria-checked')).toBe('true'));
+    await waitFor(() => expect(where('Open task').getAttribute('aria-checked')).toBe('true'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(pathWorkflow.id));
   });
@@ -456,7 +457,7 @@ describe('RunWorkflowDialog', () => {
     workflows[1].progressFile = 'docs/todo.md';
     try {
       await renderDialog();
-      expect(screen.getByText("This workflow reads its progress from docs/{input}. Type the part that replaces {input}, or the file's whole path inside the project. A full path from your disk is not accepted.")).toBeTruthy();
+      expect(screen.getByText("Paste a todo or spec path from this project, or enter the part that replaces {input} in docs/{input}.")).toBeTruthy();
       expect(screen.queryByText('A description of the work, or the path of a file its steps should work from.')).toBeNull();
       fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: workflows[1].id } });
       expect(screen.queryByText(/so this must be that file/)).toBeNull();
@@ -471,7 +472,7 @@ describe('RunWorkflowDialog', () => {
     const { onStart, onClose } = await renderDialog();
 
     fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: workflows[0].id } });
-    expect(chosenPlace()).toBe('A new task');
+    expect(chosenPlace()).toBe('New task');
     expect(startButton().disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'ship the feature' } });
     expect(screen.getByLabelText('Task title').value).toBe('');
@@ -522,7 +523,7 @@ describe('RunWorkflowDialog', () => {
   it('asks for no base branch when the run works in an open task', async () => {
     mockApi();
     await renderDialog();
-    fireEvent.click(where('An open task'));
+    fireEvent.click(where('Open task'));
     expect(screen.queryByLabelText('Base branch')).toBeNull();
   });
 
@@ -586,8 +587,8 @@ describe('RunWorkflowDialog', () => {
     const foreign = { id: '7a000000-0000-4000-8000-000000000004', project: 'Other', title: 'Elsewhere', worktreePath: '/git/worktrees/other', worktrees: [part('7b000000-0000-4000-8000-000000000009', 'other', '/git/worktrees/other')] };
     await renderDialog({ tasks: [TASK, BUSY, gone, foreign] });
 
-    expect(screen.getAllByRole('radio').map(radio => [radio.textContent, radio.disabled])).toEqual([['A new task', false], ['An open task', false], ['Main', false]]);
-    fireEvent.click(where('An open task'));
+    expect(screen.getAllByRole('radio').map(radio => [radio.textContent, radio.disabled])).toEqual([['New task', false], ['Open task', false], ['Main', false]]);
+    fireEvent.click(where('Open task'));
     expect(taskOptions()).toEqual([
       { value: TASK.id, label: 'Replies · uncommitted changes', disabled: false },
       { value: BUSY.id, label: 'Busy one — An open workflow run is already using it.', disabled: true },
@@ -598,8 +599,8 @@ describe('RunWorkflowDialog', () => {
   it('does not offer an open task when the project has none, or Main when it cannot take a run', async () => {
     mockApi({ worktrees: [{ ...HOME, selectable: false, reason: { code: 'in_use', message: 'An open workflow run is already using it.' } }] });
     await renderDialog({ tasks: [] });
-    expect(where('An open task').disabled).toBe(true);
-    expect(where('An open task').title).toBe('This project has no open tasks');
+    expect(where('Open task').disabled).toBe(true);
+    expect(where('Open task').title).toBe('This project has no open tasks');
     expect(where('Main').disabled).toBe(true);
     expect(where('Main').title).toBe('An open workflow run is already using it.');
   });
@@ -608,7 +609,7 @@ describe('RunWorkflowDialog', () => {
     mockApi({ preflight: eligible({ dirty: true }), worktrees: [HOME, worktree({ dirty: true })] });
     const { onStart } = await renderDialog();
 
-    fireEvent.click(where('An open task'));
+    fireEvent.click(where('Open task'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     expect(screen.getByText('Runs in this task as it is, with no Setup step.')).toBeTruthy();
     expect(screen.getByText('There are uncommitted changes here.')).toBeTruthy();
@@ -626,7 +627,7 @@ describe('RunWorkflowDialog', () => {
   it('starts in the task the owner is looking at, and in Main when asked', async () => {
     mockApi();
     const { onStart } = await renderDialog({ defaultTaskId: TASK.id });
-    expect(chosenPlace()).toBe('An open task');
+    expect(chosenPlace()).toBe('Open task');
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     fireEvent.click(where('Main'));
     expect(screen.getByText('Runs directly in Main, with no copy of its own and no Setup step.')).toBeTruthy();
@@ -643,9 +644,9 @@ describe('RunWorkflowDialog', () => {
       worktree({ path: '/git/worktrees/demo-busy', name: 'demo-busy', branch: 'busy', selectable: false, reason: { code: 'in_use', message: 'An open workflow run is already using it.' } }),
     ] });
     await renderDialog({ tasks: [BUSY, TASK], defaultTaskId: BUSY.id });
-    expect(chosenPlace()).toBe('A new task');
+    expect(chosenPlace()).toBe('New task');
     // Asked for an open task, the owner gets the first one that can take a run.
-    fireEvent.click(where('An open task'));
+    fireEvent.click(where('Open task'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(TASK.id);
     await waitForPreview();
   });
@@ -656,8 +657,8 @@ describe('RunWorkflowDialog', () => {
       worktree({ path: '/git/worktrees/demo-busy', name: 'demo-busy', branch: 'busy', selectable: false, reason: { code: 'in_use', message: 'An open workflow run is already using it.' } }),
     ] });
     await renderDialog({ tasks: [BUSY], defaultTaskId: BUSY.id });
-    expect(chosenPlace()).toBe('A new task');
-    fireEvent.click(where('An open task'));
+    expect(chosenPlace()).toBe('New task');
+    fireEvent.click(where('Open task'));
     expect(screen.getByRole('combobox', { name: 'Task' }).value).toBe(BUSY.id);
     expect(screen.getByText('An open workflow run is already using it.', { selector: '.ui-note' })).toBeTruthy();
     expect(startButton().disabled).toBe(true);
@@ -666,7 +667,7 @@ describe('RunWorkflowDialog', () => {
   it('falls back to a new task when the task it opened on is no longer open', async () => {
     mockApi();
     await renderDialog({ tasks: [], defaultTaskId: TASK.id });
-    expect(chosenPlace()).toBe('A new task');
+    expect(chosenPlace()).toBe('New task');
     expect(screen.getByLabelText('Task title')).toBeTruthy();
   });
 
@@ -678,7 +679,7 @@ describe('RunWorkflowDialog', () => {
     expect(screen.getByText(SETUP_MISSING.message)).toBeTruthy();
     expect(startButton().disabled).toBe(true);
 
-    fireEvent.click(where('An open task'));
+    fireEvent.click(where('Open task'));
     expect(screen.queryByText(SETUP_MISSING.message)).toBeNull();
     await waitForPreview();
   });
@@ -772,7 +773,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
           { own: false, branch: candidate.branch, baseBranch: 'develop' })] }) }
       : base(url, options));
     const { onStart } = await renderAcross({ tasks: [] });
-    fireEvent.click(where('An existing worktree'));
+    fireEvent.click(where('Worktree'));
     type('docs/todo.md');
     await waitForPreview();
     fireEvent.click(startButton());
@@ -826,7 +827,7 @@ describe('RunWorkflowDialog in a project with several repositories', () => {
   it('asks which repository of an open task the run starts in, among those still open', async () => {
     mockRepositories();
     const { onStart } = await renderAcross({ defaultTaskId: ACROSS.id });
-    expect(chosenPlace()).toBe('An open task');
+    expect(chosenPlace()).toBe('Open task');
     expect(options(startIn())).toEqual([{ label: 'mobile-app', disabled: false }, { label: 'demo', disabled: false }]);
     expect(startIn().value).toBe('mobile-app');
     fireEvent.change(startIn(), { target: { value: 'demo' } });
@@ -901,6 +902,7 @@ describe('RunWorkflowDialog reading a todo\'s Repositories line', () => {
       if (target.includes('/runs/preflight')) return json({digest:'a'.repeat(64),ready:true,pendingCount:0,data:[],page:{currentPage:0,size:20,totalElements:0,totalPages:0,hasNextPage:false}});
     if (target.includes('/preflight')) return json(eligible());
       if (target.includes('/tasks/worktree-candidates')) return json({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
+      if (target.includes('/worktree-matches')) return json({ data: [], page: { currentPage: 0, size: 100, totalElements: 0, totalPages: 0, hasNextPage: false } });
       if (target.includes('/worktrees')) return json({ data: [HOME], page: { hasNextPage: false } });
       if (target.includes('/repositories')) return json({ data: REPOSITORIES, page: { hasNextPage: false, totalElements: REPOSITORIES.length } });
       throw new Error(`unexpected request ${target}`);
@@ -1433,4 +1435,144 @@ it('shows changed repository suite scope on feature workflows', async () => {
   mockApi({workflows:[{...workflows[0],nodes}]});
   await renderDialog();
   expect(await screen.findByText(/suites for all changed repositories/)).toBeTruthy();
+});
+
+describe('finding a workflow location from its file', () => {
+  const file = 'docs/todos/2026-01-02-124500-review-replies.md';
+  const tree = candidate({ path: '/git/trees/a1/demo', name: 'demo' });
+  const spec = tree.path + '/' + file.replace('todos/', 'specifications/').replace('.md', '-spec.md');
+  const match = path => ({ path, progressFile: file, input: file.slice(5) });
+  const detached = { ...tree, branch: null, selectable: false, reason: { code: 'detached', message: 'No branch is checked out in this worktree.' } };
+  const type = value => fireEvent.change(screen.getByLabelText('Input'), { target: { value } });
+  function setup(candidates, lookup, create) {
+    mockApi({ candidates, workflows: [pathWorkflow], suggestions: [suggestion()] });
+    const base = global.fetch;
+    global.fetch = vi.fn(async (url, options) => {
+      if (url.includes('/worktree-matches')) {
+        const data = await lookup(new URL(url, 'https://example.test').searchParams.get('input'));
+        return { ok: true, json: async () => ({ data, page: { currentPage: 0, size: 100, totalElements: data.length, totalPages: data.length ? 1 : 0, hasNextPage: false } }) };
+      }
+      if (url.endsWith('/worktree-branch')) return create(JSON.parse(options.body));
+      return base(url, options);
+    });
+  }
+  it('resolves a pasted spec in a detached tree, confirms a branch, then previews only the normalized todo', async () => {
+    const candidates = [candidate(), detached];
+    const create = vi.fn(body => {
+      candidates[1] = { ...tree, branch: body.branch };
+      return { ok: true, json: async () => ({ worktreePath: tree.path, branch: body.branch }) };
+    });
+    const lookup = vi.fn(() => [match(tree.path)]);
+    setup(candidates, lookup, create);
+    const { onStart } = await renderDialog({ tasks: [], initialCwd: candidate().path });
+    type(spec);
+    const button = await screen.findByRole('button', { name: 'Create branch' });
+    expect(lookup).toHaveBeenCalledWith(spec);
+    expect(chosenPlace()).toBe('Worktree');
+    expect(screen.getByText(tree.path)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+    fireEvent.click(button);
+    expect(create).not.toHaveBeenCalled();
+    expect(screen.getByLabelText('Branch name').value).toBe('codex/review-replies');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm branch creation' }));
+    await waitForPreview();
+    expect(create).toHaveBeenCalledExactlyOnceWith({ project: 'Demo', worktreePath: tree.path, branch: 'codex/review-replies' });
+    expect(onStart).not.toHaveBeenCalled();
+    const previews = global.fetch.mock.calls.filter(([url]) => url.includes('/runs/preflight')).map(([, opts]) => JSON.parse(opts.body));
+    expect(JSON.stringify(previews)).not.toContain('specifications/');
+    expect(JSON.stringify(previews.at(-1))).toContain(file.slice(5));
+    expect(JSON.stringify(previews.at(-1))).toContain(tree.path);
+  });
+
+  it('keeps branch conflicts visible and the detached checkout blocked', async () => {
+    setup([detached], () => [match(tree.path)], () => ({ ok: false, status: 409, json: async () => ({ message: 'Branch already exists.' }) }));
+    await renderDialog({ tasks: [] });
+    type(file);
+    fireEvent.click(await screen.findByRole('button', { name: 'Create branch' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm branch creation' }));
+    expect(await screen.findByText(/Branch already exists/)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+  });
+
+  it('requires an explicit choice among identical todos including Main and open tasks', async () => {
+    setup([tree], () => [match(tree.path), match(HOME.path), match(TASK.worktreePath)]);
+    const { onStart } = await renderDialog();
+    type(file);
+    expect(await screen.findByText(/3 locations contain this todo/)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Use task Replies' }));
+    expect(chosenPlace()).toBe('Open task');
+    await waitForPreview();
+    fireEvent.click(startButton());
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ input: file.slice(5), taskId: TASK.id })));
+  });
+
+  it('lets the owner pick between two matching worktrees and keeps their choice', async () => {
+    setup([tree, candidate()], () => [match(tree.path), match(candidate().path)]);
+    await renderDialog({ tasks: [] });
+    type(file);
+    expect(await screen.findByText(/2 locations contain this todo/)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Choose ' + tree.path }));
+    await waitForPreview();
+    expect(screen.getByText(tree.path)).toBeTruthy();
+    fireEvent.click(where('New task'));
+    expect(chosenPlace()).toBe('New task');
+  });
+
+  it('prevents accidental adoption when a manual choice does not contain the resolved todo', async () => {
+    setup([tree, candidate()], () => [match(tree.path)]);
+    await renderDialog({ tasks: [] });
+    type(spec);
+    fireEvent.click(await screen.findByRole('button', { name: 'Change location' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose ' + candidate().path }));
+    expect(screen.getByText(/This worktree does not contain the selected todo/)).toBeTruthy();
+    expect(startButton().disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Change location' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose ' + tree.path }));
+    await waitForPreview();
+  });
+
+  it('keeps a unique matching open task visible and sends its normalized input', async () => {
+    setup([tree], () => [match(TASK.worktreePath)]);
+    const { onStart } = await renderDialog();
+    type(file);
+    await waitForPreview();
+    expect(chosenPlace()).toBe('Open task');
+    expect(screen.getByText(TASK.worktreePath)).toBeTruthy();
+    fireEvent.click(startButton());
+    await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ taskId: TASK.id, input: file.slice(5) })));
+  });
+
+  it('allows changing a suggested open task and repository without starting on the wrong path', async () => {
+    const across = { ...TASK, worktrees: [...TASK.worktrees, part('7b000000-0000-4000-8000-000000000004', 'mobile', '/git/trees/other', { own: false, first: false })] };
+    setup([], () => [match('/git/trees/other')]);
+    await renderDialog({ tasks: [across, { ...BUSY, worktrees: [{ ...BUSY.worktrees[0], own: false }] }] });
+    type(file);
+    const repo = await screen.findByRole('combobox', { name: 'Start in' });
+    expect(repo.value).toBe('mobile');
+    fireEvent.change(repo, { target: { value: 'demo' } });
+    expect(repo.value).toBe('demo');
+    expect(startButton().disabled).toBe(true);
+    const task = screen.getByRole('combobox', { name: 'Task' });
+    fireEvent.change(task, { target: { value: BUSY.id } });
+    expect(task.value).toBe(BUSY.id);
+  });
+
+  it('ignores stale lookup responses and prevents an unmatched absolute path from reaching preflight', async () => {
+    let release;
+    const first = new Promise(resolve => { release = resolve; });
+    const lookup = vi.fn(value => value === spec ? first : []);
+    setup([tree], lookup);
+    await renderDialog({ tasks: [] });
+    type(spec);
+    await waitFor(() => expect(lookup).toHaveBeenCalledWith(spec));
+    type('/other/docs/todos/unknown.md');
+    expect(await screen.findByText(/No matching todo/)).toBeTruthy();
+    release([match(tree.path)]);
+    await first;
+    expect(chosenPlace()).toBe('New task');
+    expect(startButton().disabled).toBe(true);
+    expect(global.fetch.mock.calls.some(([url]) => url.includes('/runs/preflight') || url.includes('/run-plans'))).toBe(false);
+  });
 });

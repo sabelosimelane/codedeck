@@ -263,7 +263,13 @@ For rollback, hold incompatible work and select the prior compatible workflow fo
 
 ### Configure a workflow
 
-In **Run workflow → Where to work**, choose **An existing worktree** to make a worktree created outside CodeDeck into a task and start the run in it. The list shows each worktree's repository, branch and uncommitted file count. You can type a title or use one derived from its branch. The run uses that task directly, with no Setup step, so an untracked progress file already in the worktree is available. If starting the run fails after the task is made, the task remains open and the dialog switches to it for a retry.
+In **Run workflow**, choose a workflow with a Progress file that contains `{input}`. Paste a todo or specification path into **What is this run about?**. The path can be absolute or relative to the checkout. For example, `docs/specifications/login-spec.md` resolves to `docs/todos/login.md` when both files exist in the same checkout. For a workflow using `docs/{input}`, the run receives `todos/login.md`.
+
+CodeDeck checks the selected project's repositories on the selected host. An absolute path identifies one checkout. For a relative path with multiple matches, choose the location you want. A single matching worktree or open task is selected automatically. A file in Main can start a new task, and you can explicitly choose **Main** to work there directly.
+
+Under **Where to work → Worktree**, search by branch, folder, task name or matched file. The picker shows the folder ID, branch, change count and a copyable path. Use **Change location** to review other options. For a detached worktree, choose **Create branch**, review or edit the suggested name and choose **Confirm branch creation**. Git creates a local branch at the current commit and keeps staged, unstaged and untracked files in place. The branch remains even if you cancel the dialog.
+
+Choose **Start** to make the selected worktree a task and run there without Setup. You can enter a title or leave it to CodeDeck. If starting fails after the task is made, the dialog switches to the open task for a retry.
 
 When **Run workflow** is opened while a terminal is inside a linked worktree, that worktree is chosen for you instead of a new task. CodeDeck reads the worktree for the newest Markdown file that fits a saved workflow's Progress file, selects a workflow that reads it, fills in the input and shows the todo's next open phase. For example, a todo at `docs/todos/login.md` is offered as `todos/login.md` for **Feature Build from Spec**. **Start** makes the worktree a task at that point, keeps its uncommitted files and runs there without Setup. The workflow, input, title and team remain editable. When the lookup finds nothing or fails, the worktree stays chosen and the dialog works as before.
 
@@ -367,8 +373,8 @@ and says so, until you remove `--settings` from the agent or empty the list.
 
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks
-ineligible projects. **Where to work** offers **A new task**, each open task of the
-project, and **Main**. The dialog opens on the task you are looking at when a run can
+ineligible projects. **Where to work** offers **New task**, **Open task**,
+**Worktree** when linked worktrees are available, and **Main**. The dialog opens on the task you are looking at when a run can
 start in it, and on a new task otherwise. Type a title for the new
 task, or leave it empty: the task is then called after the run's input, and as soon as
 a step of the run writes its note CodeDeck asks the CLI chosen under **Settings →
@@ -446,9 +452,8 @@ an open task you choose among the repositories it still has open, and for Main a
 project's repositories (the run then works in that repository's own folder and changes it only).
 Every step is told which copies of the task it may change, and where the project's remaining
 repositories are so that it can read them and never change them; if one of those must change, the
-step asks you. A task takes one unfinished run at a time. When you type the full path of a file
-that is in one of the project's repositories, the refusal says which repository to start in and
-what to type instead.
+step asks you. A task takes one unfinished run at a time. When you paste a full path to a todo,
+the dialog identifies the matching repository and uses its relative path in the workflow.
 
 **One terminal per agent.** A step opens a tab only when its agent has none yet in that
 worktree. Otherwise it goes to the tab where that agent already runs, clears it with

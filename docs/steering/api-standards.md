@@ -370,6 +370,17 @@ Phase 4 adds proposals and approval (`assistant_proposals`, `server/assistant/pr
 - `POST /api/assistant/conversations` expires all pending proposals of the ended conversation and revokes its session tokens.
 - MCP adds `propose_commit`, `propose_merge`, `propose_pull_request`, `propose_close`, `propose_new_task`, and `propose_start_run`. Decisions since the previous prompt are prefixed to the next `session/prompt` as `[CodeDeck] Proposal <id> (<kind>): <state> — <one-line result>`. The WebSocket pushes `{type: 'proposal', proposal}` and refreshed `{type: 'situation', flags}` frames to the panel.
 
+## Workflow location and branch creation
+
+`POST /api/tasks/worktree-branch` accepts `project`, optional `host`, absolute
+`worktreePath` and `branch`. It creates a local branch at the detached checkout's
+current commit and returns 201 with `worktreePath` and `branch`. Only a registered,
+readable, available worktree outside Main and open tasks qualifies. Git never
+resets an existing branch. The task service serializes this action with adoption.
+A repeated request after success returns 409. Validation failures return 400,
+unknown targets 404 and state conflicts 409 through the task Problem Details
+handler with `traceId`. Creating a branch and starting a run are separate actions.
+
 ## Workflow pipelines
 
 All paths below are under `/api/pipelines`; the router owns a 512 KB JSON parser.
@@ -382,6 +393,7 @@ filters and sorts are rejected.
 
 | Method and path | Contract |
 | --- | --- |
+| GET `/worktree-matches` | Requires `project`, `workflowId`, `input` and accepts optional `host`. Returns paginated `path`, `progressFile` and normalized `input`, sorted by `path,asc` or `path,desc`. Relative inputs check all registered checkouts. An absolute path checks only its closest registered checkout. A specification and its paired todo must both exist there. Outside paths return 404 and missing pairs return an empty page. |
 | GET/POST `/agents`, GET/PUT/DELETE `/agents/:id` | Named launch/reset definitions; PUT requires revision; referenced agents cannot be deleted |
 | GET `/agent-reliability` | Read-only, one row per saved agent: `agentId`, `agentName`, `agentRevision`, `windowDays`, `passes`, `lostPrompts`, `lostPromptRate` (0–1, three places, null without passes), `unsentDrafts`, `restarts`, `runs`, `lastActiveAt` (null when none) and `verdict` (`no_runs`, `too_few_prompts` under 10 passes, `unreliable` at a rate of 0.10 or more, `reliable`). Counted per pass from the run audit, at the agent's current revision, eval runs excluded. Query `days` 1–90 (default 14), exact `agentId`, sort `agentName\|lostPromptRate` with `asc\|desc` (numeric, a null rate lowest, `agentId` tiebreaker). Every bad field is reported at once; other methods are 405 with `Allow: GET`. Its own router (`server/routes/agent-reliability.js`), mounted in front of the pipelines router |
 | GET `/resume-causes` | Read-only, how often the owner resumed a run, one row per cause, zeroes included: `kind` (`error`, `limit_reached`, `needs_input`, `interrupted`, `stop`, or `unrecorded` for rows written before causes were recorded), `windowDays`, `resumes`, `runs` (distinct) and `lastResumedAt` (null when none). Counted from the `resume` rows of the run audit, eval runs excluded; a run CodeDeck started again by itself (`terminal_reopened`) is not a Resume. The window ends at the time of the request, both ends included; a row dated later is not counted. Query `days` 1–90 (default 14), exact `kind`, sort `resumes\|kind` with `asc\|desc` (default `resumes,desc`, `kind` tiebreaker). Every bad field is reported at once; other methods, HEAD included, are 405 with `Allow: GET`, and an error's `path` is the requested path without its query. Its own router (`server/routes/resume-causes.js`), mounted in front of the pipelines router |

@@ -1,0 +1,48 @@
+.worktree-picker, .worktree-branch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.worktree-picker > .ui-button { justify-self: start; }
+.worktree-actions, .worktree-title, .worktree-detail, .worktree-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.worktree-actions { flex-wrap: wrap; justify-content: space-between; }
+.worktree-branch .worktree-actions { justify-content: end; }
+.worktree-search { position: relative; }
+.worktree-search svg { position: absolute; top: 50%; left: 10px; transform: translateY(-50%); pointer-events: none; }
+.worktree-search input { padding-left: 31px; }
+.worktree-list { max-height: min(36vh, 320px); overflow-y: auto; overscroll-behavior: contain; padding: 2px; }
+.worktree-list h4 { margin: 0; padding: 6px 0; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.worktree-row { padding: 8px 10px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg-base); }
+.worktree-row + .worktree-row { margin-top: 4px; }
+.worktree-row:has(.worktree-choice:enabled:hover) { background: var(--bg-hover); }
+.worktree-row[data-selected="true"] { border-color: var(--accent); background: var(--bg-elevated); }
+.worktree-choice {
+  display: block;
+  cursor: pointer;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  text-align: start;
+  color: inherit;
+  font: inherit;
+  overflow-wrap: anywhere;
+}
+.worktree-choice:focus-visible, .worktree-path button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.worktree-choice:disabled { cursor: not-allowed; }
+.worktree-title strong { font-size: 13px; color: var(--text-primary); }
+.worktree-title svg { color: var(--accent); flex-shrink: 0; }
+.worktree-title code { flex-shrink: 0; max-width: 44%; margin-left: auto; padding: 1px 5px; background: var(--bg-active); border-radius: 4px; font-size: 11px; }
+.worktree-detail { margin-top: 2px; justify-content: space-between; }
+.worktree-detail > span:last-child { flex-shrink: 0; }
+.worktree-path { justify-content: space-between; font-size: 11px; }
+.worktree-path span { user-select: all; }
+.worktree-warning { color: var(--warning); }
