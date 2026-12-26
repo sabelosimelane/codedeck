@@ -4,12 +4,17 @@ import { performanceCards, performanceRuns } from '../../../utils/performanceApi
 import { failureMessage } from '../definitionForm';
 import { categoryLabel, performanceLevels as levels } from '../performanceLevels';
 import { duration } from './ImprovementProposal';
+import CrewPerformance, { CrewEffortDetails } from './CrewPerformance';
+import ComponentPerformance from './ComponentPerformance';
 import './improvements.css';
 import './workflow-performance.css';
 
 const localTime = (iso) => new Date(iso).toLocaleString();
 
 const nothingFound = {
+  'Crew runs': 'No local Crew runs recorded yet.',
+  components: 'No matching components in the settled runs.',
+  effort: 'No linked effort recorded.',
   workflows: 'No workflow runs recorded yet.',
   revisions: 'No runs in this time frame.',
   runs: 'No runs on this page.',
@@ -92,6 +97,7 @@ export function Results({ load, label, children }) {
 }
 
 export function RunTable({ runs }) {
+  const [selected, setSelected] = useState(null);
   return (
     <div className="imp-table">
       <table aria-label="Run evidence">
@@ -115,36 +121,51 @@ export function RunTable({ runs }) {
         </thead>
         <tbody>
           {runs.map((run) => (
-            <tr key={run.id}>
-              <td>
-                <code>{run.id}</code>
-                <small>{localTime(run.updatedAt)}</small>
-                {run.issue && <span className="perf-issue">{run.issue}</span>}
-              </td>
-              <td>{run.window}</td>
-              <td>{run.timingWindow}</td>
-              <td>
-                {run.status.replaceAll('_', ' ')}
-                {run.stopReason && <small>{run.stopReason.replaceAll('_', ' ')}</small>}
-                {run.reportDelivered && <small>Report delivered</small>}
-              </td>
-              <td>
-                {run.quality}
-                {run.findings > 0 && (
-                  <small>
-                    {run.findings} high or critical {run.findings === 1 ? 'finding' : 'findings'}
-                  </small>
-                )}
-                {run.exceptions.map(({ id, label, kind, state }) => (
-                  <small className="perf-exception" key={id} title={id}>
-                    {categoryLabel(state)} · {categoryLabel(kind)} · {label}
-                  </small>
-                ))}
-              </td>
-              <td>{duration(run.activeMs)}</td>
-              <td>{duration(run.waitMs)}</td>
-              <td>{run.loops}</td>
-            </tr>
+            <React.Fragment key={run.id}>
+              <tr>
+                <td>
+                  <code>{run.id}</code>
+                  <small>{localTime(run.updatedAt)}</small>
+                  <button aria-expanded={selected === run.id} aria-label={'Crew effort for ' + run.id}
+                    onClick={() => setSelected(selected === run.id ? null : run.id)}>
+                    {selected === run.id ? 'Hide Crew effort' : 'Crew effort'}
+                  </button>
+                  {run.issue && <span className="perf-issue">{run.issue}</span>}
+                </td>
+                <td>{run.window}</td>
+                <td>{run.timingWindow}</td>
+                <td>
+                  {run.status.replaceAll('_', ' ')}
+                  {run.stopReason && <small>{run.stopReason.replaceAll('_', ' ')}</small>}
+                  {run.reportDelivered && <small>Report delivered</small>}
+                </td>
+                <td>
+                  {run.quality}
+                  {run.findings > 0 && (
+                    <small>
+                      {run.findings} high or critical {run.findings === 1 ? 'finding' : 'findings'}
+                    </small>
+                  )}
+                  {run.exceptions.map(({ id, label, kind, state }) => (
+                    <small className="perf-exception" key={id} title={id}>
+                      {categoryLabel(state)} · {categoryLabel(kind)} · {label}
+                    </small>
+                  ))}
+                </td>
+                <td>{duration(run.activeMs)}</td>
+                <td>{duration(run.waitMs)}</td>
+                <td>{run.loops}</td>
+              </tr>
+              {selected === run.id && (
+                <tr>
+                  <td colSpan={8}>
+                    <div className="perf-run-effort">
+                      <CrewEffortDetails Results={Results} scope="workflowRunId" runId={run.id} />
+                    </div>
+                  </td>
+                </tr>
+              )}
+            </React.Fragment>
           ))}
         </tbody>
       </table>
@@ -154,6 +175,7 @@ export function RunTable({ runs }) {
 
 function Card({ card }) {
   const [open, setOpen] = useState(false);
+  const [compare, setCompare] = useState(false);
   const heading = useId();
   const { workflowId, revision, purpose } = card;
   const load = useCallback(
@@ -246,10 +268,17 @@ function Card({ card }) {
           {card.total} total · {card.active} active · {card.waiting} waiting · {card.interrupted} interrupted
           · {card.userStops} user stops
         </p>
-        <button aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Hide runs' : 'Show runs'} <Chevron aria-hidden="true" size={15} />
-        </button>
+        <div className="imp-actions">
+          <button className="perf-compare" aria-expanded={compare} onClick={() => setCompare(!compare)}>
+            Compare components
+            {compare ? <ChevronUp aria-hidden="true" size={15} /> : <ChevronDown aria-hidden="true" size={15} />}
+          </button>
+          <button aria-expanded={open} onClick={() => setOpen(!open)}>
+            {open ? 'Hide runs' : 'Show runs'} <Chevron aria-hidden="true" size={15} />
+          </button>
+        </div>
       </div>
+      {compare && <ComponentPerformance card={card} Results={Results} />}
       {open && (
         <Results load={load} label="runs">
           {(runs) => <RunTable runs={runs} />}
@@ -260,6 +289,7 @@ function Card({ card }) {
 }
 
 export default function WorkflowPerformance({ workflows }) {
+  const [crew, setCrew] = useState(false);
   const [workflowId, setWorkflowId] = useState('');
   const [purpose, setPurpose] = useState('work');
   const [scope, setScope] = useState('current');
@@ -268,12 +298,13 @@ export default function WorkflowPerformance({ workflows }) {
     (options) => performanceCards({ ...options, workflowId, purpose, level, scope }),
     [workflowId, purpose, level, scope],
   );
-  return (
-    <div className="imp-page">
-      <div className="imp-inner perf-inner">
+  const workflowView = (
+    <>
         <header>
-          <h2>Workflow performance</h2>
-          <p>Each revision tracks work and evaluations separately. Refreshes every 10 seconds.</p>
+          <p>
+            Select Compare components on a revision to compare runs, steps, agents, crews and teams.
+            Open Crew for local diagnostics. Refreshes every 10 seconds.
+          </p>
           <p>
             Current view includes older revisions with live issues. Choose Evaluation under Purpose for
             replays.
@@ -362,6 +393,19 @@ export default function WorkflowPerformance({ workflows }) {
             ))
           }
         </Results>
+    </>
+  );
+  return (
+    <div className="imp-page">
+      <div className="imp-inner perf-inner">
+        <header className="imp-heading">
+          <h2>{crew ? 'Crew performance' : 'Workflow performance'}</h2>
+          <nav className="workflow-views" aria-label="Performance views">
+            <button aria-pressed={!crew} onClick={() => setCrew(false)}>Workflows</button>
+            <button aria-pressed={crew} onClick={() => setCrew(true)}>Crew</button>
+          </nav>
+        </header>
+        {crew ? <CrewPerformance Results={Results} /> : workflowView}
       </div>
     </div>
   );

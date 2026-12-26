@@ -10,6 +10,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import Database from 'better-sqlite3';
+import express from 'express';
+import request from 'supertest';
+import { createCrewSettings } from '../crew-settings.js';
+import { createCrewSettingsRouter } from '../routes/crew-settings.js';
 import { findAgentProfile } from '../agent-profiles/index.js';
 import { INITIAL_COLS, INITIAL_ROWS } from '../mobile-session-start.js';
 import { classify as classifyAgentReadiness } from '../pipelines/agent-readiness.js';
@@ -111,7 +115,7 @@ async function workspace() {
 }
 
 /** A run of the real engine whose every step is done by the crew in one terminal. */
-async function liveRun(ws, { steps = ['Build'], notesDir = null, worktree = null, baseCommit = null } = {}) {
+async function liveRun(ws, { steps = ['Build'], team = null, notesDir = null, worktree = null, baseCommit = null } = {}) {
   const { home, runtime, command } = ws;
   const db = new Database(':memory:');
   const runs = createRunStore(db);
@@ -138,7 +142,7 @@ async function liveRun(ws, { steps = ['Build'], notesDir = null, worktree = null
     homePath, worktreePath: runPath, worktreeBranch: checkout.branch,
     baseCommit: checkout.baseCommit, worktreeState: 'external', worktreeDetail: null,
     inputRequest: null, taskId: null, finishedAt: null,
-  });
+  }, team && { team, mixed: false, workload: 'a'.repeat(64) });
 
   const started = [];
   const readings = [];
@@ -413,8 +417,10 @@ const PLAN = '## Phase 1: Login\n- [ ] Add the form\n- [ ] Check the password\n\
 async function realCrew(ws, { mode = 'build' } = {}) {
   const pair = mode === 'pair';
   const count = pair ? 2 : 1;
-  if (pair) writeFileSync(path.join(ws.home, 'package.json'), JSON.stringify({ scripts: { test: 'node --test' } }));
-  else writeFileSync(path.join(ws.home, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['true'] } }));
+  const broad = path.join(ws.base, 'broad-checks');
+  writeFileSync(path.join(ws.home, 'broad.test.cjs'), `require('node:fs').appendFileSync(${JSON.stringify(broad)}, 'ran\\n');\n`);
+  if (pair) writeFileSync(path.join(ws.home, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', build: 'node broad.test.cjs' } }));
+  else writeFileSync(path.join(ws.home, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['node broad.test.cjs'] } }));
   mkdirSync(path.join(ws.home, 'docs'), { recursive: true });
   writeFileSync(path.join(ws.home, 'docs', 'todo.md'), pair ? PLAN.split('## Phase 2')[0] : PLAN);
   git(ws.home, ['add', '.']);
@@ -434,11 +440,35 @@ async function realCrew(ws, { mode = 'build' } = {}) {
   const log = path.join(ws.base, 'turns.jsonl');
   // A script, because a saved agent's launch command is short.
   const launcher = path.join(ws.base, 'crew.sh');
-  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' '${process.execPath}' '${CREW_BIN}' run --profile standard${pair ? ' --auto-checks' : ''}\n`, { mode: 0o755 });
+  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' STANDIN_FOCUSED=1 '${process.execPath}' '${CREW_BIN}' run --profile standard${pair ? ' --auto-checks' : ''}\n`, { mode: 0o755 });
   const turns = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
   const read = name => readFileSync(path.join(worktree, name), 'utf8');
   const agent = { id: '0c9e4b1a-cccc-4ccc-8ccc-cccccccccccc', name: 'crew', launchCommand: launcher, resetCommand: '/clear' };
-  return { worktree, turns, read, agent };
+  const origins = () => {
+    const board = new Database(path.join(user, '.codedeck-crew', 'crew.db'), { readonly: true, fileMustExist: true });
+    try {
+      return board.prepare("SELECT subject,detail FROM events WHERE kind='turn_origin' ORDER BY id").all()
+        .map(row => ({ subject: row.subject, ...JSON.parse(row.detail) }));
+    } finally {
+      board.close();
+    }
+  };
+  const service = createCrewSettings({ env: { ...process.env, HOME: user } });
+  function expectFocused(count) {
+    expect(existsSync(broad), 'Crew ran a repository-wide check or build').toBe(false);
+    const results = readFileSync(log + '.focused', 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    expect(results).toHaveLength(count);
+    for (const { round, member, tested, refused } of results) {
+      expect(refused).toBeTruthy();
+      expect(tested).toMatch(/^node --test (?:src|repairs)\/\w+\/P\d+\.test\.cjs \| 1 passed$/);
+      expect(turns().some(row => row.member === member && row.round === round && row.prompt.includes('--tested'))).toBe(true);
+      const reporter = turns().find(row => row.member === 'reporter' && row.round === round);
+      expect(reporter.prompt).toContain(tested);
+      expect(reporter.prompt).not.toMatch(/passed on every piece|passed on the merged work/);
+    }
+    return results;
+  }
+  return { worktree, turns, read, agent, origins, service, expectFocused };
 }
 
 /** The crew's data lives in the repository's folder, so its processes end before the folder goes. */
@@ -454,11 +484,13 @@ const endTerminals = sessions => cleanups.push(async () => {
 });
 
 describeLive('the crew program as a step of the run engine', () => {
-  it('shows one terminal while two workers use distinct worktrees and native checks', async () => {
+  it('uses distinct worktrees and only focused developer tests with automatic repository checks enabled', async () => {
     const ws = await workspace();
     const crew = await realCrew(ws, { mode: 'pair' });
-    const live = await liveRun(ws, { worktree: crew.worktree, steps: [
-      { name: 'Develop', prompt: 'Build the next phase of docs/todo.md.', agent: crew.agent },
+    const team = { id: '0c9e4b1a-dddd-4ddd-8ddd-dddddddddddd', name: 'Delivery', revision: 5 };
+    const assignment = { source: 'team', teamId: team.id, teamRevision: team.revision, agentRevision: 2 };
+    const live = await liveRun(ws, { team, worktree: crew.worktree, steps: [
+      { name: 'Develop', prompt: 'Build the next phase of docs/todo.md.', agent: { ...crew.agent, assignment } },
     ] });
     endTerminals(live.started);
     live.engine.start(RUN_ID).catch(error => { throw error; });
@@ -468,6 +500,27 @@ describeLive('the crew program as a step of the run engine', () => {
     const workers = crew.turns().filter(turn => ['m1', 'm2'].includes(turn.member));
     expect(new Set(workers.map(turn => turn.member))).toEqual(new Set(['m1', 'm2']));
     expect(new Set(workers.map(turn => turn.cwd)).size).toBe(2);
+    const origins = crew.origins();
+    expect(new Set(origins.map(row => row.subject.split(':')[1]))).toEqual(new Set(['m1','m2','reporter']));
+    for (const origin of origins) expect(origin).toMatchObject({
+      workflowRunId: RUN_ID, stepIndex: 0, attempt: 1, provider: 'claude', model: 'opus', effort: null,
+    });
+    expect(workers[0].prompt).not.toContain('CodeDeck workflow attempt:');
+    expect(new Set(crew.expectFocused(2).map(row => row.member))).toEqual(new Set(['m1', 'm2']));
+    const api = request(express().use(createCrewSettingsRouter({ service: crew.service, pipelineRunStore: live.runs })));
+    const endpoint = '/api/crew-performance/effort';
+    const { body } = await api.get(endpoint).query({ workflowRunId: RUN_ID }).expect(200);
+    expect(new Set(body.data.map(row => row.memberId))).toEqual(new Set(['m1', 'm2', 'reporter']));
+    for (const row of body.data) expect(row).toMatchObject({
+      workflowRunId: RUN_ID, stepIndex: 0, attempt: 1, agentId: crew.agent.id, agentRevision: 2,
+      teamId: team.id, teamName: team.name, teamRevision: team.revision, originTeamId: team.id,
+    });
+    const byCrew = await api.get(endpoint).query({ crewRunId: body.data[0].crewRunId }).expect(200);
+    expect(byCrew.body.data).toEqual(body.data);
+    const summary = await api.get('/api/crew-performance').expect(200);
+    for (const key of ['closed', 'unresolved', 'effortMs', 'errorMs']) {
+      expect(body.data.reduce((total, row) => total + row[key], 0)).toBe(summary.body.data[0][key]);
+    }
     expect(crew.read('docs/todo.md')).not.toContain('[ ]');
     expect(existsSync(path.join(crew.worktree, 'crew.json'))).toBe(false);
   }, 110_000);
@@ -529,6 +582,11 @@ describeLive('the crew program as a step of the run engine', () => {
     for (const file of ['docs/todo.md', 'verify.test.txt', 'repairs/2/', 'src/T1/']) expect(uncommitted).toContain(file);
     // The engine read the note the crew's reporter wrote.
     expect(live.noteStore.lastContent(RUN_ID, 0)).toContain('# Built by the crew, round 3');
+    const results = crew.expectFocused(4);
+    expect(results.map(row => row.round)).toEqual([1, 1, 2, 3]);
+    expect(live.noteStore.lastContent(RUN_ID, 0)).toContain(results.at(-1).tested);
+    expect(crew.origins().filter(row => row.subject.includes(':m1:')).map(row => [row.workflowRunId, row.stepIndex, row.attempt]))
+      .toEqual([[RUN_ID, 0, 1], [RUN_ID, 0, 2], [RUN_ID, 0, 3]]);
     expect(live.audits()).not.toContain('prompt_unclaimed');
   }, 300_000);
 
@@ -548,5 +606,6 @@ describeLive('the crew program as a step of the run engine', () => {
 
     expect(run).toMatchObject({ status: 'complete', error: null });
     expect(crew.turns().filter(turn => turn.member === 'm1')[1].prompt).toContain('The archive.');
+    crew.expectFocused(2);
   }, 200_000);
 });

@@ -308,6 +308,44 @@ describe('workflow performance', () => {
     };
   }
 
+  it('compares settled workflow instances with the recorded participants of that revision only', async () => {
+    const ctx = await monitorFixture();
+    const { app, performanceMonitor: monitor, runStore, advance, now } = ctx;
+    const { workflow, team } = await seedReady(ctx);
+    const query = { workflowId: workflow.id, revision: 1, purpose: 'work' };
+    const { body } = await request(app).post(base + '/runs').send({
+      requestId: randomUUID(), teamId: team.id, workflowId: workflow.id, project: 'Demo', input: 'Private text',
+    }).expect(201);
+    const run = runStore.get(body.id);
+    const steps = run.steps.map(step => ({ ...step, status: 'running', attempt: 1 }));
+    advance(1000);
+    const current = runStore.update(run.id, { currentStepIndex: steps.length - 1, status: 'running', steps });
+    runStore.recordAttempt(current);
+    monitor.refresh();
+    expect(monitor.components(query).data).toEqual([]);
+    advance(3000);
+    runStore.update(run.id, { status: 'error', error: 'Private text', finishedAt: now() });
+    monitor.refresh();
+    const result = monitor.components(query);
+    expect(result.asOf).toBe(now());
+    expect(result.data.map(row => row.kind).sort()).toEqual(['agent', 'run', 'step', 'team', 'workflow']);
+    for (const row of result.data) {
+      expect(row).toMatchObject({ settled: 1, errors: 1, completed: 0, medianActiveMs: 3000, runIds: [run.id] });
+    }
+    expect(JSON.stringify(result)).not.toContain('Private text');
+    const response = await request(app).get(path + '/components')
+      .query({ ...query, runId: run.id, kind: 'team' }).expect(200);
+    expect(response.body.data).toEqual(result.data.filter(row => row.kind === 'team'));
+    expect(response.body.page.totalElements).toBe(1);
+    expect(monitor.components({ ...query, runId: randomUUID() }).data).toEqual([]);
+    expect(monitor.components({ ...query, runId: run.id }).data).toEqual(result.data);
+    expect(monitor.components({ ...query, purpose: 'eval' }).data).toEqual([]);
+    expect(monitor.components({ ...query, revision: 2 }).data).toEqual([]);
+    advance(500);
+    runStore.update(run.id, { status: 'running', error: null, finishedAt: null });
+    expect(monitor.components(query)).toBeNull();
+  });
+
   it('observes without a page open, refreshes a resumed run in place and joins current evidence', async () => {
     const ctx = await monitorFixture();
     const { app, performanceMonitor: monitor, runStore, advance, now, improvements } = ctx;

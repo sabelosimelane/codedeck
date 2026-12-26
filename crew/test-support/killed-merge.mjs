@@ -4,7 +4,7 @@ import { createBoard } from '../src/board/board.js';
 import { openDatabase } from '../src/board/db.js';
 import { createMerge } from '../src/merge.js';
 
-const [home, runId, memberId, step] = process.argv.slice(2);
+const [home, runId, memberId, step, tested] = process.argv.slice(2);
 const die = () => process.kill(process.pid, 'SIGKILL');
 const real = createBoard({ db: openDatabase(path.join(home, 'crew.db')), home });
 const board = {
@@ -19,7 +19,7 @@ const board = {
   },
 };
 const merge = createMerge({
-  board, runId, home, services: { env: async () => ({}) },
+  inWorkflow: () => tested !== undefined, board, runId, home, services: { env: async () => ({}) },
   onEvent: line => { if (step === 'recorded' && line.includes(' merged')) die(); },
 });
-await merge.finish({ runId, memberId }, { summary: 'built' });
+await merge.finish({ runId, memberId }, { summary: 'built', tested });

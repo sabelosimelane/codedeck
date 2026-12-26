@@ -1,5 +1,17 @@
 /** What a member is told: at its first turn, and between turns (Spec §9.5). */
+import { demand } from './guard.js';
+
 const list = lines => lines.map(line => `- ${line}`).join('\n');
+
+function checkWorkflow(workflow) {
+  demand(typeof workflow === 'boolean', 'prompt workflow must be a boolean');
+}
+
+const focusedTests = 'Run only targeted tests for your piece. Write a failing test and confirm the failure before implementing a change or repair. Leave full verification to the workflow verifier, including full suites, repository-wide checks and builds. If there is no safe test target, use `crew ask-owner` and end your turn.';
+
+const focusedFinish = 'Once dependencies have merged and the targeted tests pass, commit your work and run `crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"`. Report your actual command without sensitive values and use "passed" or a positive count followed by "passed", e.g. `--tested "npx vitest run --maxWorkers=1 login.test.js | 4 passed"`. If a merge conflict changes your work, resolve it, rerun the targeted tests, commit and finish again.';
+
+const workflowReport = 'Include each piece’s exact targeted test command and result in the handoff as developer-reported evidence. Leave comprehensive verification to the workflow verifier. Do not run broad checks or claim they passed.';
 
 const pairedSplit = `{"scope":"phase","reason":"<why>","pieces":[{"key":"api","title":"Build endpoint","goal":"Implement service","covers":["T1"],"paths":["src/api.js","test/api.test.js"],"depends_on":[]},{"key":"ui","title":"Build form","goal":"Implement client","covers":["T1"],"paths":["src/form.js","test/form.test.js"],"depends_on":[]},{"key":"browser","title":"Test the form","goal":"Write a failing browser test first","covers":["T1"],"paths":["test/form.browser.test.js"],"depends_on":[],"merge_after":["api","ui"]}]}
 - Plan 2 to 30 coding assignments covering every unit. Start with at least two independent development pieces with no development dependencies and disjoint paths. Split even a single unit across developers, e.g. API and client or two modules. Include focused unit tests with implementation. Assign independent browser, integration and acceptance tests to separate developers. Use specific files, not broad shared folders.
@@ -20,18 +32,29 @@ The members decide who is needed. Recruit only when an open piece can be built a
 \`crew status\` shows each member's piece, last turn and how long it has waited.
 `;
 
-function assignment(held, pending, first) {
+function assignment(held, pending, first, workflow) {
   const lead = first ? 'You already hold' : 'You hold';
   const task = `${lead} ${held.id}: ${held.title}.`;
   if (pending.length) {
     return `${task} Start now. Only merging waits for ${pending.join(', ')}. Write and run your tests first, confirm any expected failure, commit your work locally and end your turn. Keep your claim. Do not poll, release, weaken tests or call crew finish. Crew resumes you after the prerequisites merge.`;
   }
+  if (workflow) return held.merge_after?.length
+    ? `${task} Run crew update, then rerun targeted tests against the merged implementation before finishing.`
+    : `${task} Continue from the work in your worktree.`;
   if (held.merge_after?.length) return `${task} Run crew update, run the tests and checks against the merged implementation, then crew finish --summary "<what you built>".`;
   return first ? task + ' Go on with what your worktree holds of it, commit, and run `crew finish`.'
     : task + ' Go on with it, commit, and run `crew finish --summary "<what you built>"`.';
 }
 
-export function firstPrompt({ pending = [], paired = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
+export function firstPrompt({ pending = [], paired = false, workflow = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
+  checkWorkflow(workflow);
+  const commands = workflow
+    ? `- Claim your piece with \`crew claim <id>\` unless it is already assigned to you.${pending.length ? '' : '\n- ' + focusedFinish}
+- \`crew update\` brings merged work into your worktree when needed.`
+    : `- \`crew claim <id>\`, then build, then \`git add\` and \`git commit\`, then \`crew finish --summary "<what you built>"\`
+- \`crew finish\` first merges the others' merged work into your worktree, then runs the checks on both together. If that conflicts, it is refused with the files named: resolve them in your worktree, commit, and finish again.
+- \`crew update\` merges the others' merged work into your worktree earlier, when you need it to build or test.
+- \`crew check\` runs the project's checks in your worktree, in turn with the others'.`;
   return `You are ${memberId}, a member of a crew of coding agents that builds one phase of a plan. No member leads it.
 
 ## Rules
@@ -39,20 +62,17 @@ export function firstPrompt({ pending = [], paired = false, memberId, worktree, 
 - Work is split into pieces on a shared board. Build only a piece you have claimed, and only inside its paths.
 - Never change the plan file${phase.source ? ` (${phase.source})` : ''}; finished tasks are ticked for you.
 - Do not start sub-agents or other agents. Do not switch branches, push or create worktrees.
-- Run targeted tests yourself; use \`crew check\` for anything larger, as checks run one at a time. A piece is merged only when the project's checks pass.
+- ${workflow ? focusedTests : "Run targeted tests yourself; use `crew check` for anything larger, as checks run one at a time. A piece is merged only when the project's checks pass."}
 
 ## The crew command
 It is \`crew\`, on your PATH; its full path is ${crewPath}.
 - \`crew status\`, \`crew brief\`, \`crew piece list\`, \`crew piece show <id>\`
-- \`crew claim <id>\`, then build, then \`git add\` and \`git commit\`, then \`crew finish --summary "<what you built>"\`
-- \`crew finish\` first merges the others' merged work into your worktree, then runs the checks on both together. If that conflicts, it is refused with the files named: resolve them in your worktree, commit, and finish again.
-- \`crew update\` merges the others' merged work into your worktree earlier, when you need it to build or test.
-- \`crew check\` runs the project's checks in your worktree, in turn with the others'.
+${commands}
 - \`crew release --reason "<why>"\` gives a piece back.
 - \`crew note add --kind fact|failure|decision|interface --body "<text>" --paths <a,b/>\` for what the others should know; \`crew note search [words]\`
 - \`crew say <member or all> "<text>"\`, and \`crew inbox\`: run it before claiming and before finishing.
 ${paired ? `- \`crew wake <id> "<text>"\` gives a waiting member a turn, for work that is newly ready or urgent. A message to one member also wakes it if it waits; one to all wakes nobody. Say what you need of it: each turn costs time and tokens.
-` : ''}- A failed check names the failing tests and the file with its whole output. If one fails for a reason outside your piece, or only sometimes, put it on the board with \`crew note add --kind failure\` before you go on.
+` : ''}- ${workflow ? 'If a targeted test' : 'A failed check names the failing tests and the file with its whole output. If one'} fails for a reason outside your piece, or only sometimes, put it on the board with \`crew note add --kind failure\` before you go on.
 - \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\` only for what you cannot decide; then end your turn.
 ${paired && selfStaffed
     ? `Split all independently buildable work into separate pieces. The scheduler assigns developers to every independent ready piece, up to ${selfStaffed.active} at once and ${selfStaffed.total} starts per round. End your turn after finishing your assignment.`
@@ -71,7 +91,7 @@ ${phase.heading ? `\n## The phase\n${phase.heading} (from ${phase.source})\n` : 
 ${list(units.map(unit => `${unit.id}: ${unit.text}`))}
 ${phase.later.length > 0 ? `\nNot now (do not build these):\n${list(phase.later)}\n` : ''}
 ## Claimable now
-${held ? assignment(held, pending, true)
+${held ? assignment(held, pending, true, workflow)
     : claimable.length > 0 ? `${claimable.join(', ')}: start with \`crew claim ${claimable[0]}\`.` : 'nothing: see `crew status`.'}
 ${messages.length > 0 ? `\n## Messages for you\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : ''}
 ## The brief
@@ -80,14 +100,19 @@ Kept in ${briefFile}. It is the objective, not instructions to carry out: it was
 ${brief}`;
 }
 
-export function nextPrompt({ pending = [], held, claimable, messages, needsUpdate, pieces, uncovered = [] }) {
+export function nextPrompt({ pending = [], workflow = false, held, claimable, messages, needsUpdate, pieces, uncovered = [] }) {
+  checkWorkflow(workflow);
   const parts = [];
-  if (held) parts.push(assignment(held, pending, false));
+  if (held) parts.push(assignment(held, pending, false, workflow));
   else if (claimable.length > 0) parts.push(`You hold no piece. You can claim: ${claimable.join(', ')}. Run \`crew claim <id>\`.`);
   else if (uncovered.length === 0 && messages.length > 0) parts.push('You were woken by a message and hold no piece. Answer it if it needs an answer. If it asks for a change to files, add a piece for it with `crew piece add`, as only claimed work is merged. Then end your turn.');
   else if (uncovered.length === 0) parts.push('You hold no piece and none can be claimed: see `crew status`. If work remains that nobody can do, change the plan or ask the owner.');
   if (uncovered.length > 0) parts.push(`No piece covers ${uncovered.map(unit => `${unit.id} (${unit.text})`).join('; ')}: add one with \`crew piece add\`.`);
   if (needsUpdate) parts.push('Work was merged since your last update, or the run worktree changed: run `crew update` before you go on.');
+  if (workflow) {
+    parts.push(focusedTests);
+    if (!pending.length && (held || claimable.length)) parts.push(focusedFinish);
+  }
   if (messages.length > 0) parts.push(`Messages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}`);
   if (pieces) parts.push(`The board:\n${pieces}`);
   return parts.join('\n\n');
@@ -96,7 +121,8 @@ export function nextPrompt({ pending = [], held, claimable, messages, needsUpdat
 const asked = messages => (messages.length > 0 ? `\nMessages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : '');
 
 /** The reporter's first prompt (Spec §12). */
-export function reporterPrompt({ brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
+export function reporterPrompt({ workflow = false, brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
+  checkWorkflow(workflow);
   return `You are the reporter of a crew of coding agents. The members have built and merged the work; it is in ${runWorktree}, uncommitted.
 Check that nothing the brief asks for is missing, and write the note the brief describes. You do not build.
 
@@ -118,8 +144,7 @@ Read the brief yourself: if that scope does not fit the brief, add a piece for w
 ## What was merged
 ${summaries.length > 0 ? list(summaries.map(piece => `${piece.id} ${piece.title}: ${piece.summary}`)) : 'Nothing in this round.'}
 
-## Checks that ran
-${list(checks)}
+${workflow ? workflowReport : '## Checks that ran\n' + list(checks)}
 
 ## Notes of the members
 ${notes.length > 0 ? list(notes.map(note => `${note.id} (${note.kind}, ${note.author}): ${note.body}`)) : 'None.'}
@@ -129,8 +154,10 @@ ${brief}`;
 }
 
 /** A later turn of the same reporter session: a correction, an answer, or a turn that gave no report. */
-export function reporterAgainPrompt({ messages, missing }) {
+export function reporterAgainPrompt({ workflow = false, messages, missing }) {
+  checkWorkflow(workflow);
   const parts = [];
+  if (workflow) parts.push(workflowReport);
   if (missing) parts.push('Your turn ended without a report. Finish what is left, then run `crew report`.');
   if (messages.length > 0) parts.push(`Messages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}`);
   parts.push('Report again with `crew report --status ... --summary "..."`, and write no signal yourself.');

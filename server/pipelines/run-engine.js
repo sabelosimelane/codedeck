@@ -1002,10 +1002,22 @@ export function createRunEngine({
     return runStore.get(runId);
   }
 
+  // Persisted before Git is called. Keep this value stable across upgrades.
+  const removalPending = 'Worktree removal is unconfirmed. Inspect the checkout before proceeding. Retry cleanup once the path is absent.';
+
   async function cleanupWorktree(runId) {
     const run = runStore.get(runId);
     if (!run) return run;
     if (run.worktreeState === 'not_created') {
+      return updateRun(runId, { worktreeState: 'removed', worktreeDetail: null });
+    }
+    // A crash may leave another checkout at the very same path, branch and
+    // commit. Don't sweep its notes, inspect its attachments or remove it.
+    if (run.worktreeState === 'removal_blocked' && run.worktreeDetail === removalPending) {
+      // The host tools propagate transport failures. Absence must be confirmed.
+      const exists = await resolveHostTools(run.host).pathExists(run.worktreePath);
+      if (typeof exists !== 'boolean') throw new TypeError(`Run ${runId} cleanup: pathExists must return a boolean`);
+      if (exists) return run;
       return updateRun(runId, { worktreeState: 'removed', worktreeDetail: null });
     }
     await sweepNotes(run);
@@ -1028,14 +1040,22 @@ export function createRunEngine({
         worktreeDetail: ['Attachment copies that do not match the run manifest would be lost:', ...atRisk.slice(0, 20)].join('\n').slice(0, 2000),
       });
     }
+    // Claim exactly the revision whose attachments we checked. A simultaneous
+    // cleanup or resume must not let this invocation act on a stale checkout.
+    const reserved = runStore.update(runId, {
+      worktreeState: 'removal_blocked', worktreeDetail: removalPending,
+    }, { expectedUpdatedAt: run.updatedAt });
+    if (!reserved) throw Object.assign(new Error('The run changed during worktree cleanup.'), { code: 'ACTION_REFUSED' });
     const result = await removeWorktree(run);
-    if (result?.ok) {
+    if (result?.unconfirmed === true) throw new Error(`Run ${runId} cleanup: removal is unconfirmed`);
+    if (typeof result?.ok !== 'boolean') throw new TypeError(`Run ${runId} cleanup: expected a boolean ok`);
+    if (result.ok) {
       return updateRun(runId, { worktreeState: 'removed', worktreeDetail: null });
     }
-    return updateRun(runId, {
-      worktreeState: 'removal_blocked',
-      worktreeDetail: String(result?.detail || 'git worktree remove failed').slice(0, 2000),
-    });
+    if (typeof result.detail !== 'string' || !result.detail.trim()) {
+      throw new TypeError(`Run ${runId} cleanup: expected a nonempty refusal detail`);
+    }
+    return updateRun(runId, { worktreeState: 'removal_blocked', worktreeDetail: result.detail.slice(0, 2000) });
   }
 
   /**
@@ -2213,7 +2233,7 @@ export function createRunEngine({
       const maxIterations = maxIterationsFor(current.definition.steps[stepIndex].repeat)
         + (defStep.repeat?.mode === 'until_complete' ? (current.steps[stepIndex].extraRounds ?? 0) : 0);
       const requestId = `run-${runId}-${stepIndex}-${attempt}`;
-      const guidance = buildStepGuidance(current.definition, stepIndex, {
+      let guidance = buildStepGuidance(current.definition, stepIndex, {
         worktreePath: current.worktreePath,
         attachments: current.attachments,
         attempt,
@@ -2222,6 +2242,11 @@ export function createRunEngine({
         ...(feedbackFile ? { feedbackPath: feedbackFile } : {}),
         ...(places === undefined ? {} : { places }),
       });
+      // Use the launcher that did the work, even if a replacement is queued for a later round.
+      if (current.purpose === 'work' && developmentPolicy && isVerifier(current, defStep)
+        && current.definition.steps.slice(0, stepIndex).some(step => step.kind === 'node' && developmentPolicy.owns(step.agent.launchCommand))) {
+        guidance += ' Test repairs with targeted probes. At final acceptance, independently run the full test suite, required checks and builds for each changed repository. Record commands and results. Developer test reports alone cannot establish acceptance.';
+      }
 
       let settled = false;
       const settleWorkflow = () => {
@@ -2297,6 +2322,9 @@ export function createRunEngine({
           if (independentTest) prefix += '\n' + testPass.marker;
         }
         command = prefix + '\n\n' + command;
+      }
+      if (ready.state.profile?.workflowHeader) {
+        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       workflow.start({

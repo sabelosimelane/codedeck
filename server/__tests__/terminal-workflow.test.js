@@ -16,6 +16,20 @@ const signal = (id, status) => `[[CDW:${id}:${status}]]`;
 describe('terminal workflow', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it('preserves the entire command budget across launch and recovery with a matching workflow frame', () => {
+    const requestId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
+    const header = 'CodeDeck workflow attempt: ' + requestId + '\n';
+    const input = { ...request, requestId, command: header + 'x'.repeat(16384) };
+    const { workflow, write } = setup();
+    workflow.start(input);
+    expect(write.mock.calls[0][0]).toContain(input.command);
+    setup().workflow.reattach(workflow.exportState());
+    for (const invalid of [
+      { ...input, command: header + ' ' }, { ...input, command: input.command + 'x' },
+      { ...input, requestId: requestId.slice(0, -1) + '4' },
+      { ...request, command: 'CodeDeck workflow attempt: request-1\n' + 'x'.repeat(16384) },
+    ]) expect(() => setup().workflow.start(invalid)).toThrow(/Workflow command/);
+  });
   it('requires positive integer timeout options', () => {
     const write = vi.fn();
     const notify = vi.fn();

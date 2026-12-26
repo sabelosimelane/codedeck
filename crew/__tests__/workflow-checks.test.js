@@ -1,0 +1,74 @@
+import { afterEach, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { mergeRun } from '../test-support/merge.js';
+import { createMerge } from '../src/merge.js';
+import { readCommand } from '../src/service/protocol.js';
+
+let run;
+afterEach(() => run?.close());
+const built = { 'src/form/form.js': 'export const form = 1;\n' };
+const tested = 'npx vitest run --maxWorkers=1 src/form/form.test.js | 4 passed';
+const args = { summary: 'Implemented form', tested };
+
+it('accepts a bounded, one-line test report through the member protocol', () => {
+  expect(readCommand('finish', args).args).toEqual(args);
+  expect(readCommand('finish', { summary: 'standalone' }).args).toEqual({ summary: 'standalone' });
+});
+it.each([null, 2, '', ' ', 'test\ntext', 'a\rb', 'a\0b', 'x'.repeat(1001)])('rejects malformed tested field %#', value => {
+  expect(() => readCommand('finish', { ...args, tested: value })).toThrow();
+});
+it('requires an explicit, boolean workflow decision from the host', async () => {
+  run = await mergeRun();
+  const options = { board: run.board, runId: run.runId, home: run.home, services: { env: async () => ({}) } };
+  expect(() => createMerge({ ...options, inWorkflow: 1 })).toThrow(/inWorkflow/);
+  const invalid = createMerge({ ...options, inWorkflow: () => 'true' });
+  expect(() => invalid.finish(run.who, args)).toThrow(/boolean/);
+});
+it('keeps integration and task updates, deferring all broad commands including explicit check', async () => {
+  let linked = true;
+  run = await mergeRun({ inWorkflow: () => linked, checks: ['exit 42'] });
+  run.build('P1', built);
+  await expect(run.merge.check(run.who)).rejects.toThrow(/targeted tests/);
+  const submission = run.merge.finish(run.who, args);
+  linked = false; // A later brief must not change a queued submission.
+  await expect(submission).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.piece('P1').summary).toContain(tested);
+  expect(readFileSync(path.join(run.worktree, 'src/form/form.js'), 'utf8')).toBe(built['src/form/form.js']);
+  expect(readFileSync(path.join(run.worktree, run.planFile), 'utf8')).toContain('[x] Add the form');
+  linked = true;
+  expect(await run.merge.finalCheck(run.who)).toEqual({ deferred: true });
+  expect(run.environments).toEqual([]);
+  linked = false;
+  await expect(run.merge.check(run.who)).rejects.toThrow(/exit code 42/);
+  expect(await run.merge.finalCheck(run.who)).toMatchObject({ passed: false });
+});
+it('rejects missing, failed, overlong and suite-wide evidence before integrating a workflow piece', async () => {
+  run = await mergeRun({ inWorkflow: () => true, checks: ['npm run all-suites'] });
+  run.build('P1', built);
+  for (const value of [undefined, 'passed', ' | passed', 'node --test form.js | ', 'node --test form.js | 0 passed',
+    'node --test form.js | 1 failed', 'node --test form.js | 4 passed, 1 failed', 'npm test | passed',
+    'true | passed', './mvnw test | passed', './gradlew test | passed', 'npm run build | passed',
+    'npm test --workspace ./app | passed', 'npx vitest run --maxWorkers 1 | passed',
+    'npx vitest run --maxWorkers=1 | 92 passed', 'npm run all-suites | passed', 'node --test | passed']) {
+    await expect(run.merge.finish(run.who, { summary: 'Form', tested: value })).rejects.toThrow(/--tested/);
+    expect(run.piece('P1').status).toBe('claimed');
+  }
+  await expect(run.merge.finish(run.who, { summary: 'x'.repeat(4000), tested })).rejects.toThrow(/4000/);
+  expect(run.integration()).toBe(run.commit);
+  expect(run.environments).toEqual([]);
+  await expect(run.merge.finish(run.who, args)).resolves.toMatchObject({ piece: 'P1' });
+});
+it('still rejects edits outside the claim in workflow mode', async () => {
+  run = await mergeRun({ inWorkflow: () => true, checks: ['exit 42'] });
+  run.build('P1', { 'another.txt': 'unrelated' });
+  await expect(run.merge.finish(run.who, args)).rejects.toThrow(/outside the piece/);
+  expect(run.integration()).toBe(run.commit);
+});
+it('cannot skip standalone checks by submitting a developer test report', async () => {
+  run = await mergeRun({ checks: ['exit 42'] });
+  run.build('P1', built);
+  await expect(run.merge.finish(run.who, args)).rejects.toThrow(/exit code 42/);
+  expect(run.piece('P1').status).toBe('claimed');
+  expect(run.integration()).toBe(run.commit);
+});

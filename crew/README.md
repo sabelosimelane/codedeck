@@ -106,14 +106,32 @@ CodeDeck adds `--auto-checks` to the launch command. The Crew program discovers 
 the repository at preview, launch and the beginning of each round. No project settings file is needed.
 Run `codedeck-crew checks --worktree /path/to/checkout` to test discovery without running the checks.
 
-- npm projects use test and check scripts, then build scripts on the combined result. Literal
+- Discovery finds npm test and check scripts, plus build scripts for the combined result. Literal
   workspace paths and declared Vitest runners with a config file are supported.
 - Maven and Gradle projects use their wrappers. A Makefile can supply a `test` target.
 - If discovery finds no supported check, launch stops with a reason. Add a test script or target
   to the repository before trying again. Workspace globs require a different layout or support
   in the discovery code.
 
-To run a round from the command line, use `codedeck-crew run --profile standard --auto-checks --brief brief.md`.
+### Who runs the tests
+
+In a CodeDeck workflow, each developer runs focused tests for their piece, including repairs.
+Confirm the failure before changing the code. Rerun the focused tests after resolving a conflict.
+If no safe target exists, ask the owner. Submit a passing result with the piece, for example
+
+```sh
+crew finish --summary "Prevent double submission" --tested "node --test test/login.test.js | 4 passed"
+```
+
+Use one line of up to 1,000 characters with the command and `passed` or `N passed` for a positive
+count. Omit sensitive values. The combined piece summary has a 4,000-character limit. Crew records
+the developer's report and never executes its text. The reporter passes this evidence to Verify.
+Crew refuses `crew check` and skips repository-wide checks and builds on merge and at round end.
+The workflow verifier independently runs the full suites, required checks and builds for changed
+repositories at final acceptance. Use a workflow with a verifier for that coverage.
+
+Standalone Crew runs retain comprehensive checks on each piece and the combined result, including
+when using `--auto-checks`. To run a standalone round, use `codedeck-crew run --profile standard --auto-checks --brief brief.md`.
 It exits 0 when work is complete, 3 when work remains, 4 when a question needs an answer and 1 on failure.
 
 ### Standalone runs with custom services
@@ -171,9 +189,10 @@ node crew/bin/codedeck-crew.mjs stats    # time, turns, tokens and cost by membe
 The work arrives in the run worktree **uncommitted**, and the branch does not move. Logs of each turn
 are under `~/.codedeck-crew/runs/<run>/members/<member>/`.
 
-- **Merging.** `crew finish` first merges the others' work into the developer's worktree, then runs the
-  checks on both together. Only a conflict goes back to the developer, with the files named.
-- **Failed checks.** The developer gets the failing tests by name, the last 100 lines, and the file with
+- **Merging.** `crew finish` merges the others' work into the developer's worktree and checks file
+  ownership. The developer resolves conflicts in the named files. Standalone runs also execute
+  the project checks on the combined work.
+- **Failed standalone checks.** The developer gets the failing tests by name, the last 100 lines, and the file with
   the whole output, under `~/.codedeck-crew/runs/<run>/checks/`.
 - **Messages.** `crew say <member>` or `crew wake <member>` gives a waiting developer a turn. A message
   to `all` is read with the next turn. After two turns that changed nothing, messages wake nobody until
@@ -218,6 +237,8 @@ round more.
 - A merge that passes its checks can still be wrong. Verify remains the judge.
 - OpenCode moves a shell command to the background after 2 minutes unless the agent asks for longer
   (10 at most), so a `crew finish` with slow checks can return before the merge is done.
+  If the turn ends first, Crew parks that developer until the queue accepts or refuses the piece.
+  Other developers can continue independent work.
 - A process that leaves its process group is not ended by the crew.
 
 ## Tests

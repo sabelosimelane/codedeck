@@ -29,6 +29,19 @@ describe('the boundary check', () => {
       'server/agent-profiles/crew.js': "export const id = 'crew';\n",
       'server/__tests__/crew-profile.test.js': "// crew\n",
       'server/__tests__/crew-live.test.js': "// codedeck-crew\n",
+      'shared/component-performance.mjs': '// crew metrics',
+      'server/__tests__/component-api.test.js': '// crew metrics',
+      'server/__tests__/component-performance.test.js': '// crew metrics',
+      'server/__tests__/attribution-premises.test.js': '// crew assignment test fixture',
+      'server/pipelines/component-performance.js': '// crew metrics',
+      'client/src/components/pipelines/builder/ComponentPerformance.jsx': '// Crew',
+      'client/src/components/pipelines/builder/__tests__/ComponentPerformance.test.jsx': '// Crew',
+      'shared/crew-performance.mjs': '// crew metrics',
+      'server/__tests__/crew-performance.test.js': '// crew performance',
+      'client/src/components/pipelines/builder/WorkflowPerformance.jsx': '// Crew',
+      'client/src/components/pipelines/builder/CrewPerformance.jsx': '// Crew',
+      'client/src/components/pipelines/builder/__tests__/CrewPerformance.test.jsx': '// Crew',
+      'client/e2e/workflow-performance.mjs': '// Crew',
       'server/README.md': 'the crew\n',
       'client/src/app.jsx': 'export default 1;\n',
       'shared/thing.mjs': 'export const a = 1;\n',
@@ -80,6 +93,15 @@ describe('the boundary check', () => {
 
   it('passes on this repository', () => {
     expect(checkBoundary(path.resolve(repository))).toEqual([]);
+  });
+
+  it('runs both premise suites in CI with a single worker per workspace', () => {
+    const { scripts } = JSON.parse(readFileSync(path.join(repository, 'package.json'), 'utf8'));
+    for (const workspace of ['crew', 'server']) {
+      expect(scripts['test:premises']).toContain(`--workspace=${workspace} -- vitest run --maxWorkers=1 premises.test.js`);
+    }
+    expect(scripts['test:premises']).toContain('pipeline-run-store.test.js');
+    expect(readFileSync(path.join(repository, '.github/workflows/ci.yml'), 'utf8')).toContain('npm run test:premises');
   });
 
   it('runs as npm run check:crew, and in CI beside check:catches', () => {

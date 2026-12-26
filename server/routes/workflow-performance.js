@@ -1,4 +1,5 @@
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { componentKinds, validateComponentSnapshot } from '../../shared/component-performance.mjs';
 import { performanceLevels as levels } from '../../shared/workflow-performance.mjs';
 import { paginate } from './collection-query.js';
 
@@ -91,6 +92,31 @@ export function mountPerformance({ router, monitor, route, queryFor, fieldError,
         ...(period ? { period } : {}),
         data: page.data.map(({ priority, id, ...card }) => card),
       });
+    }),
+  );
+  router.get(
+    path + '/components',
+    route((req, res) => {
+      const supplied = { workflowId: null, revision: null, purpose: null };
+      for (const [name, value] of Object.entries(req.query)) {
+        // The shared handler reports field names in both the refusal and the log.
+        const safe = /^[a-zA-Z][a-zA-Z0-9]{0,63}$/.test(name) ? name : 'query';
+        supplied[safe] = value;
+      }
+      const query = queryFor(
+        { query: supplied },
+        {
+          filters: [...identity, filter('runId', isUuid, 'Use a run UUID'), filter('kind', (v) => componentKinds.includes(v), 'Choose a component kind')],
+          sortFields: ['id', 'name'],
+          defaultSort: 'id,asc',
+        },
+      );
+      const { kind, ...group } = query.filters;
+      const snapshot = monitor.components(group);
+      if (snapshot === null) throw new PipelineError('Workflow performance is unavailable. Retry in 10 seconds.', 503);
+      const { asOf, data } = validateComponentSnapshot(snapshot);
+      const rows = kind === undefined ? data : data.filter((row) => row.kind === kind);
+      res.json({ ...paginate(rows, query), asOf });
     }),
   );
   router.get(

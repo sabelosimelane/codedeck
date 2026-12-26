@@ -391,6 +391,10 @@ function applyContinue(run, event) {
   const phaseGrant = step.limit === 'phase';
   if (phaseGrant && !Number.isInteger(repeat?.roundsPerPhase)) throw new Error('continue event: a phase limit needs rounds per phase');
   const extraRounds = (step.extraRounds ?? 0) + (phaseGrant ? 0 : 1);
+  if (repeat?.mode === 'until_complete' && repeat.max + extraRounds > PASS_CEILING)
+    throw new Error(`continue event: max plus extraRounds must be at most ${PASS_CEILING}`);
+  if (repeat?.mode === 'loop_back' && !phaseGrant && extraRounds > 100)
+    throw new Error('continue event: extraRounds must be at most 100');
   // Consume the closing round once. Upgrading the policy replaces the old grant,
   // without rewriting any earlier audit record or changing the launch identity.
   if (Object.hasOwn(event, 'roundLimits')) {
@@ -404,6 +408,8 @@ function applyContinue(run, event) {
       index === run.currentStepIndex ? { ...item, repeat: { ...repeat, ...event.roundLimits } } : item) };
   }
   const phaseBudget = phaseGrant && !event.roundLimits ? { ...step.phaseBudget, granted: step.phaseBudget.granted + repeat.roundsPerPhase } : (step.phaseBudget ?? null);
+  if (phaseGrant && phaseBudget.granted > 100)
+    throw new Error('continue event: phaseBudget.granted must be at most 100');
   // At a pass limit the step has run every pass it was allowed; the granted attempt starts after them.
   const passesRun = repeat?.mode === 'until_complete' ? repeat.max + (step.extraRounds ?? 0) : 0;
   if (applyQueuedAgent(run, run.currentStepIndex)) {
@@ -570,7 +576,7 @@ function applyQuotaTakeover(run, event) {
   if (run.status !== 'running') illegal(run.status, event.type);
   const step = currentStep(run);
   if (step.status !== 'running') illegal(`step:${step.status}`, event.type);
-  if (step.iteration < 1 || step.iteration !== event.pass) throw new Error('quota_takeover event: pass must match the running iteration');
+  if (!Number.isSafeInteger(event.pass) || event.pass < 1 || step.iteration !== event.pass) throw new Error('quota_takeover event: pass must match the running iteration');
   addWorkedTime(step, event.at);
   step.status = 'launching';
   step.attempt += 1;
@@ -611,9 +617,10 @@ const HANDLERS = {
  * @returns {object} new state (never mutates `state`)
  */
 export function applyEvent(state, event) {
-  const handler = HANDLERS[event?.type];
-  if (!handler) throw new Error(`unknown event: ${event?.type}`);
-  const next = handler(clone(state), event);
+  const type = event?.type;
+  if (typeof type !== 'string' || !Object.hasOwn(HANDLERS, type))
+    throw new Error('unknown event: type must name a supported workflow event');
+  const next = HANDLERS[type](clone(state), event);
   // A request belongs to the wait it was made in.
   if (next.status !== 'needs_input') next.inputRequest = null;
   if (next.status === 'complete' && next.definition?.steps.some(step => step.nextAgent)) {

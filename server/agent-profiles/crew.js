@@ -2,6 +2,7 @@
  * The screen of a crew (`crew/`), a Node program that CodeDeck drives as one agent. Its last line
  * is always a status line naming its state, and `crew>` stands above it only while it takes input.
  */
+import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { screenLines } from './live-region.js';
 
 export const id = 'crew';
@@ -25,4 +26,12 @@ export function promptVisible(lines) {
 
 export function read(lines) {
   return { turn: bottom(lines).state === 'working' ? 'working' : 'idle', backgroundShells: 0 };
+}
+
+// An existing terminal can process a different step or attempt on its next brief.
+export function workflowHeader(runId, stepIndex, attempt) {
+  if (!isUuid(runId)) throw new Error('Invalid workflow run ID');
+  if (!Number.isSafeInteger(stepIndex) || stepIndex < 0 || stepIndex > 32) throw new Error('Invalid workflow step index');
+  if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Invalid workflow attempt');
+  return `CodeDeck workflow attempt: run-${runId}-${stepIndex}-${attempt}\n`;
 }

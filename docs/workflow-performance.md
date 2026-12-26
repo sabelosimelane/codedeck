@@ -1,10 +1,58 @@
 # Workflow performance
 
+See [Workflow engine promises and tests](workflow-premises.md) for the repeatable checks behind scheduling, verification and attribution.
+
 Open **Performance** in the sidebar. Its badge counts distinct workflows with an Action needed or Watch signal on their current work revision. A live issue on an older revision also counts. Evaluations stay separate in the dashboard. The compact sidebar shows the same count beside the gauge. An exclamation mark means data is unavailable.
 
 In **Workflow builder**, the workflow list shows the current revision’s work signal, completion count and rate, and median active time. Use **History** for older revisions or **All revisions** to compare them. The default **Current** view includes older revisions while they have live issues. In a running task, **Slow run** compares active time with the recent median for that revision. These signals are advisory and never stop, resume or modify runs.
 
 You can also open **Settings → Workflows → Open the workflow builder → Performance**. Choose a workflow, purpose or attention level. **Show runs** lists the evidence behind the card, including the run ID, update time, outcome and timing windows, status, reason for stopping, quality signal, clocks and loop count. Each card lists individual incidents under the highest-priority recommendation. Inspect the other measures before acting.
+
+## Compare workflow instances, steps, agents, crews and teams
+
+Open **Compare components** on a workflow revision. Start with one question. **Of the work we took on, how often did we deliver a verified result, and where did we spend time getting there?**
+
+For delivery workflows, use **verified / settled** as the outcome measure. If eight of ten runs complete and six pass verification, the verified yield is 6/10. The existing card's 6/8 tells you how many *completions* passed. Read both to distinguish work that failed to finish from work that finished without sufficient evidence. For report workflows and replays, the result concerns the report. Keep those populations separate from delivery.
+
+The comparison uses the latest ten settled instances in the same workflow revision and purpose, ordered by update time. It uses the card's [outcome window](../server/pipelines/workflow-performance.js), including errors and non-user stops. Live work, waiting, interruptions and deliberate stops stay outside that window, subject to the existing delivered-replay rule. Review these counts on the parent card so a rise in cancellations cannot masquerade as improvement.
+
+| Goal | Signal and measure | What to inspect |
+| --- | --- | --- |
+| Deliver useful work | Completed / settled and verified / settled for runs involving the component | Flagged completions, unknown verification and the final decision in **Show runs** |
+| Locate failures | Instances with an error transition or a final non-user stop at the component / participating instances | Inspect a run ID. Check the step and its audit timeline, including earlier failures that recovered |
+| Reduce repeated work | Instances where the component handled an attempt numbered above one / participating instances | Distinguish expected review loops, repairs, interruptions and assignment changes |
+| Reduce delay | Median active and owner-wait time per participating instance, plus timed / settled | Compare like workloads and inspect time coverage. A short failed run can lower the median |
+| Understand resource use | Local Crew effort, failed or timed-out effort share and reported usage | Compare effort with time saved and verified outcomes. Check reporting coverage first |
+
+Select a component name for its contributing run IDs. Select an ID to isolate the instance, or **All settled runs** to return. A row counts an instance once even if it participated in several attempts. Rows overlap. For example, an agent can finish Build successfully on every run and still be associated with three failed workflows because Verify stopped. Check where the errors occurred and why. Finding a defect in Verify can indicate that Verify is doing its job.
+
+### How attribution works
+
+- The [run clock](../server/pipelines/run-clock.js) supplies running, input and approval intervals. Each row sums its own intervals per instance before taking medians over all timed instances, including failures. The card's separate trend uses recent timed **completions**. The two medians can differ.
+- The [assignment journal](../server/pipelines/team-attribution.js) records step index, attempt, agent ID and revision, and team ID and revision where applicable. A team row covers its assignments. An override can have no team. Mixed runs can contribute to multiple rows. These are participation measures, separate from eligibility for team trials.
+- [Component scoring](../server/pipelines/component-performance.js) identifies a Crew launcher from a pinned agent with the same ID and revision. **Executor** means an assignment exists but the launch type cannot be confirmed. **Unattributed** covers clock intervals or errors without a recorded assignment, including pre-launch work. Historical and evaluation runs can have limited attribution. Missing clocks do not count as zero time.
+- A workflow revisited after a resume can move within or out of the ten-run window. The read is rejected if the stored version changed since the monitor sampled it. The next refresh uses the new version.
+
+### Local Crew diagnostics
+
+Open **Performance → Show runs → Crew effort** for a live or historical workflow instance. For a settled run in the comparison window, you can also choose an agent or team under **Compare components**, select its run ID and expand **Crew effort**. To start from a local Crew run, use **Performance → Crew → Crew effort**. Each [Crew summary](../crew/src/performance.js) spans all its rounds. The title and staffing describe the latest recorded phase and profile.
+
+The [member report](../crew/src/effort.js) links each recorded turn to one workflow instance, step and attempt. A workflow can use several Crew runs and the same Crew can receive a new assignment. The workflow view shows only turns linked to that instance. The Crew view includes all its turns, even unlinked ones. Hover over shortened IDs or assignment names for full IDs. Steps start at 1 in the display.
+
+Read the rows in descending order of failed or timed-out effort. For each Crew, round and attempt, the member ID and recorded provider, model and reasoning effort identify who ran the turn. A member ID such as `m1` is local to its Crew. A configuration change splits the row. Reporting is a separate member. **Agent** and **Team** come from the workflow assignment at that exact attempt. **Origin team** is the first team recorded in the journal. A later assignment can belong to a different team or an override with no team. Names require the matching revision.
+
+Older turns and standalone briefs can lack workflow links. Missing assignment history or model data stays unknown. Never infer a link from the current settings, time or shared worktree. An empty workflow view means there are no matching local records. Check the Crew view for unlinked work.
+
+Active time counts the union of closed turns. Agent effort adds their durations, including reporting. Parallel time requires at least two distinct developers at once and excludes the reporter. Open records can represent active or interrupted work and are excluded. Failed or timed-out effort is a *possible* loss. Partial work can survive. Stops, usage limits, failed checks, finish refusals and repairs can overlap and must not be summed as a defect count. Tokens require both input and output figures. Cost and token coverage count the closed turns that supplied each figure. Some providers report cumulative usage after an earlier gap. For newly recorded turns, a cumulative reading spanning multiple attempts after a gap stays in the Crew total. Its ambiguous token or cost delta is left unassigned in the attempt report. The next reading can establish a separate delta. Earlier records without this marker cannot be separated retrospectively.
+
+For example, two parallel 30-minute timeouts account for 60 minutes of member effort. If all closed turns in that selection took 120 member-minutes, the share is 50%. Divide summed failed and timed-out durations by summed closed durations. Never add row percentages or count the same work again in the Crew summary. Check failures and conflicts stay at Crew level. Review the attempt timeline for common causes before assigning responsibility. Crew completion and piece merges alone do not certify a workflow outcome.
+
+### From a signal to a decision
+
+1. **Observe.** During a weekly review, the workflow owner records the revision, purpose, sample size, affected IDs, baseline, quality gaps and any owner feedback. Use the existing card signals to choose where to look. Small or dissimilar samples are leads.
+2. **Choose one change.** State a hypothesis, target, review date and guardrails. For example, if Develop repeatedly times out, try a smaller assignment on comparable tasks. Set a target for fewer repeat attempts while protecting verified yield, escaped defects and owner wait.
+3. **Test and review.** Keep the workload, agent versions, verification rules and budget comparable. For a Crew trial, pair the same scope with one developer in the same harness. Record total effort and usage coverage alongside elapsed time. Compare the next independent sample, avoiding overlap with the baseline.
+4. **Act.** Keep, revise or undo the change based on evidence and owner feedback. If quality or measurement coverage fell, investigate before crediting a speed gain. The scorecard stays available after the time-bound experiment ends.
 
 ## In-app alerts
 

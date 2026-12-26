@@ -7,6 +7,8 @@ import { chromium } from 'playwright';
 import express from 'express';
 import request from 'supertest';
 import { scorePerformance, scorePeriod } from '../../server/pipelines/workflow-performance.js';
+import { componentScores } from '../../server/pipelines/component-performance.js';
+import { createCrewSettingsRouter } from '../../server/routes/crew-settings.js';
 import { mountPerformance } from '../../server/routes/workflow-performance.js';
 import { parseCollectionQuery } from '../../server/routes/collection-query.js';
 
@@ -45,6 +47,33 @@ const allRows = [
 ];
 const definitions = [{ id: workflowId, revision: 3, name: 'Feature delivery' }];
 const groups = scorePerformance(allRows, definitions);
+const teamId = randomUUID();
+const executor = (name, launchCommand) => ({ name, launchCommand, id: randomUUID(), assignment: { agentRevision: 1 } });
+const pair = executor('Pair', 'node /tool/codedeck-crew.mjs run --profile demo');
+const builder = executor('Builder', 'codex');
+const verifier = executor('Reviewer', 'codex');
+const work = groups.find(({ card }) => card.revision === 3 && card.purpose === 'work');
+const records = work.runs.filter(run => run.window === 'current').map((outcome, i) => {
+  const developer = i % 3 === 0 ? pair : builder;
+  const start = Date.parse(outcome.updatedAt) - outcome.activeMs - outcome.waitMs;
+  const event = (step, attempt, status, ms) => ({ step, attempt, status, at: new Date(start + ms).toISOString() });
+  const attempt = (agent, stepIndex, number) => ({
+    agentId: agent.id, agentRevision: 1, stepIndex, attempt: number, teamId, teamRevision: 1,
+  });
+  const attempts = [attempt(developer, 0, 1)];
+  const events = [event(0, 1, 'running', 0)];
+  if (outcome.loops) {
+    attempts.push(attempt(developer, 0, 2));
+    events.push(event(0, 2, 'running', 180000));
+  }
+  attempts.push(attempt(verifier, 1, 1));
+  events.push(event(1, 1, 'running', outcome.activeMs - 120000),
+    event(1, 1, 'needs_input', outcome.activeMs), event(1, 1, 'complete', outcome.activeMs + outcome.waitMs));
+  return {
+    outcome, events, history: { teamId, teamName: 'Product', teamRevision: 1, attempts },
+    steps: [{ name: 'Develop', agent: developer }, { name: 'Verify', agent: verifier }],
+  };
+});
 const proposalId = randomUUID();
 const plan = {
   workflowId,
@@ -118,11 +147,43 @@ const proposal = {
 };
 let approval;
 const app = express();
+const crewRunId = randomUUID();
+const workflowRunId = rows[0].id;
+const origin = { crewRunId, workflowRunId, stepIndex: 0, attempt: 1, round: 1, stopped: 0, limited: 0 };
+const members = [
+  { ...origin, memberId: 'm2', provider: 'codex', model: 'gpt-6-sol', effort: 'high',
+    closed: 4, failed: 0, timedOut: 1, unresolved: 1, effortMs: 210000, errorMs: 45000,
+    tokens: 187000, tokenTurns: 3, costUsd: null, costTurns: 0 },
+  { ...origin, memberId: 'm1', provider: 'claude', model: 'opus', effort: 'high',
+    closed: 4, failed: 1, timedOut: 0, unresolved: 0, effortMs: 210000, errorMs: 15000,
+    tokens: 160000, tokenTurns: 4, costUsd: 7.85, costTurns: 4 },
+  { ...origin, memberId: 'reporter', provider: 'codex', model: 'gpt-6-sol', effort: 'medium',
+    closed: 1, failed: 0, timedOut: 0, unresolved: 0, effortMs: 60000, errorMs: 0,
+    tokens: 10000, tokenTurns: 1, costUsd: null, costTurns: 0 },
+];
+app.use(createCrewSettingsRouter({
+  service: {
+    read() {}, save() {}, models() {}, performance() {},
+    effort(query) {
+      assert.deepEqual(query, { page: 0, size: 10, direction: 'desc',
+        ...(query.crewRunId ? { crewRunId, workflowRunId: null } : { crewRunId: null, workflowRunId }) });
+      return { asOf, page: { currentPage: 0, size: 10, totalPages: 1, totalElements: 3, hasNextPage: false }, data: members };
+    },
+  },
+  pipelineRunStore: {
+    participation(id) { assert.equal(id, workflowRunId); return records[0].history; },
+    get(id) { assert.equal(id, workflowRunId); return { definition: records[0] }; },
+  },
+}));
 const fieldError = (field) => new Error('Invalid ' + field);
 mountPerformance({
   router: app,
   monitor: {
     read: () => ({ asOf, groups }),
+    components: ({ runId, ...group }) => {
+      assert.deepEqual(group, { workflowId, revision: 3, purpose: 'work' });
+      return { asOf, data: componentScores(work.card.name, records, runId) };
+    },
     readPeriod: (period) => ({ asOf, groups: scorePeriod(allRows, definitions, period) }),
   },
   route: (fn) => fn,
@@ -188,7 +249,20 @@ try {
         contentType: url.pathname.endsWith('css') ? 'text/css' : 'text/javascript',
         body: assets.get(url.pathname.slice(1)),
       });
-    if (url.pathname.startsWith('/api/pipelines/improvements/performance')) {
+    if (url.pathname === '/api/crew-performance') {
+      return route.fulfill({ json: {
+        asOf, page: { currentPage: 0, size: 10, totalPages: 1, totalElements: 1, hasNextPage: false },
+        data: [{
+          id: crewRunId, phase: 'Build a searchable catalog', createdAt: new Date(Date.parse(asOf) - 540000).toISOString(),
+          status: 'finished', staffing: 'self', rounds: 1, pieces: 9, merged: 5, repairs: 1,
+          releases: 2, conflicts: 1, checkFailures: 3, reopenings: 0, finishRefusals: 1,
+          closed: 9, unresolved: 1, failed: 1, timedOut: 1, stopped: 0, limited: 0,
+          activeMs: 330000, effortMs: 480000, errorMs: 60000, parallelMs: 150000,
+          peak: 2, tokens: 357000, tokenTurns: 8, costUsd: 7.85, costTurns: 4,
+        }],
+      } });
+    }
+    if (url.pathname.startsWith('/api/pipelines/improvements/performance') || url.pathname === '/api/crew-performance/effort') {
       const { status, body } = await request(app).get(url.pathname + url.search);
       return route.fulfill({ status, json: body });
     }
@@ -354,13 +428,70 @@ try {
     if (process.env.PERFORMANCE_SCREENSHOT)
       await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + width + '.png' });
   }
+  const runDetails = page.getByRole('button', { name: 'Crew effort for ' + workflowRunId });
+  await runDetails.click();
+  const linked = page.getByRole('table', { name: 'Crew member effort' });
+  await linked.getByText('m1', { exact: true }).waitFor();
+  assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+  await runDetails.click();
+  await linked.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Next runs' }).click();
   await page.getByText(rows.at(-1).id).waitFor();
+  const card = page.locator('.perf-card').filter({ hasText: 'Revision 3 · Work' });
+  await card.getByRole('button', { name: 'Hide runs' }).click();
+  await card.getByRole('button', { name: 'Compare components' }).click();
+  const comparison = page.getByRole('table', { name: 'Component comparison' });
+  await comparison.getByText(/^Pair · /).waitFor();
+  await comparison.getByRole('button', { name: 'Show run IDs for Pair' }).click();
+  await comparison.getByRole('button', { name: 'Inspect run ' + rows[0].id }).waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.locator('.imp-page').evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    await card.getByText('Component comparison', { exact: true }).evaluate(el => el.scrollIntoView({ block: 'start' }));
+    assert.ok(await comparison.locator('tbody th').first().evaluate(el => el.clientWidth >= 120),
+      'Component names should remain readable on narrow screens');
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'components-' + width + '.png' });
+  }
+  await comparison.getByRole('button', { name: 'Inspect run ' + rows[0].id }).click();
+  await comparison.getByText('0/1', { exact: true }).first().waitFor();
+  async function inspectMembers(container) {
+    await container.getByRole('button', { name: 'Crew effort' }).click();
+    const table = container.getByRole('table', { name: 'Crew member effort' });
+    await table.getByText('m2', { exact: true }).waitFor();
+    const member = table.locator('tbody tr').first();
+    for (const value of ['m2', 'codex · gpt-6-sol · high', 'Step 1 · attempt 1', '21.4% of effort', 'Pair · r1']) {
+      assert.ok((await member.innerText()).includes(value), value);
+    }
+    assert.equal(await member.getByText('Product · r1').count(), 2);
+    assert.equal(await member.locator('[title="' + workflowRunId + '"]').count(), 1);
+    assert.equal(await member.locator('[title="' + crewRunId + '"]').count(), 1);
+    assert.equal(await table.locator('tbody tr').count(), 3);
+  }
+  await inspectMembers(card);
+  await page.getByRole('button', { name: 'All settled runs' }).click();
+  await comparison.getByText('8/10', { exact: true }).first().waitFor();
+  await page.getByLabel('Component type').selectOption('agent');
+  await comparison.getByText(/^Builder · /).waitFor();
+  assert.equal(await comparison.getByText(/^Pair · /).count(), 0);
   await page.getByRole('combobox', { name: 'Purpose', exact: true }).selectOption('eval');
   await page.getByText('Revision 3 · Evaluation').waitFor();
   await page.getByRole('combobox', { name: 'Attention' }).selectOption('deferred');
   await page.locator('.perf-card').getByText('Completed with deferred verification', { exact: true }).waitFor();
   assert.equal(await page.getByRole('region', { name: 'Feature delivery' }).count(), 1);
+  await page.getByRole('button', { name: 'Crew', exact: true }).click();
+  const crew = page.getByRole('region', { name: 'Build a searchable catalog' });
+  await crew.getByText('12.5% of effort').waitFor();
+  await crew.getByText('$7.85 · 4/9 turns').waitFor();
+  await inspectMembers(crew);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await page.locator('.imp-page').evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    assert.equal(await crew.evaluate((el) => el.scrollWidth <= el.clientWidth), true);
+    await crew.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'crew-' + width + '.png' });
+  }
   await page.getByRole('button', { name: 'Improvements', exact: true }).click();
   const queue = page.getByRole('region', { name: 'Continuous improvement' });
   await queue.getByRole('button', { name: /Feature delivery.*Revision 3/ }).click();

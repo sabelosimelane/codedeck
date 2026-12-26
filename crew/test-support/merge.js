@@ -14,7 +14,7 @@ import { git, linkedWorktree, repository, temporaryFolder, writeFiles } from './
 export const PLAN = '## Phase 1: Login\n- [ ] Add the form\n- [ ] Check the password\n  with a hash\n\n## Phase 2: Logout\n- [ ] Add the button\n';
 const BRIEF = 'Read docs/todo.md and build its next phase.\n';
 
-export async function mergeRun({ paired = false, pieces = [planned('form', ['T1'], ['src/form/']), planned('check', ['T2'], ['src/check/'])], planIgnored = false, checks = ['test ! -f src/form/broken'], sharedPaths = ['package.json'] } = {}) {
+export async function mergeRun({ inWorkflow = () => false, paired = false, pieces = [planned('form', ['T1'], ['src/form/']), planned('check', ['T2'], ['src/check/'])], planIgnored = false, checks = ['test ! -f src/form/broken'], sharedPaths = ['package.json'] } = {}) {
   const folder = temporaryFolder();
   const home = path.join(folder.root, 'crew');
   const main = repository(folder.root, { 'README.md': 'app\n', '.gitignore': 'notes/\n', ...(planIgnored ? {} : { 'docs/todo.md': PLAN }) });
@@ -42,7 +42,7 @@ export async function mergeRun({ paired = false, pieces = [planned('form', ['T1'
   board.planAdd(who, { scope: 'phase', reason: 'as planned', pieces });
   const environments = [];
   const services = { env: async (cwd, options) => { environments.push({ cwd, options }); return { FROM_SERVICES: 'yes' }; } };
-  const merge = createMerge({ board, runId, home, services });
+  const merge = createMerge({ board, runId, home, services, inWorkflow });
   return {
     folder, home, main, worktree, member: memberFolder, db, board, runId, who, merge, ref, planFile, tree, commit, environments,
     /** Claims a piece, writes its files and commits them in the member's worktree. */

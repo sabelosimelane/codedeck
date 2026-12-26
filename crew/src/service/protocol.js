@@ -118,7 +118,7 @@ const COMMANDS = {
   wake: { run: 'wake', fields: { id: required(memberId), text: required(textOf(2000)) } },
   retire: { run: 'retire', fields: { id: optional(memberId), reason: required(textOf(500)) } },
   // `long`: the reply comes when the merge queue is done, and others are served meanwhile.
-  finish: { run: 'finish', fields: { summary: required(textOf(4000)) }, long: true },
+  finish: { run: 'finish', fields: { summary: required(textOf(4000)), tested: optional(textOf(1000, true)) }, long: true },
   update: { run: 'update', fields: {}, long: true },
   check: { run: 'check', fields: {}, long: true },
   'ask-owner': {
@@ -154,9 +154,14 @@ export function readEnvelope(line) {
 
 /** The board operation of a command and its checked arguments. */
 export function readCommand(command, args) {
+  if (typeof command !== 'string' || !Object.hasOwn(COMMANDS, command)) refuse([['command', 'must name a supported command']]);
+  if (!isObject(args)) refuse([['args', 'must be an object']]);
   const { run, fields, change, long = false } = COMMANDS[command];
   const problems = [];
-  const found = read(args, fields, '', problems);
+  // The pieces validator fills in defaults. Never replace the caller's entries,
+  // even on failure, or a retry could silently shed the rejected fields.
+  const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
+  const found = read(input, fields, '', problems);
   const changeable = Object.keys(fields).filter(name => name !== 'id');
   if (change && changeable.every(name => args[name] === undefined)) problems.push(['request', `changes nothing: give one of ${changeable.join(', ')}`]);
   refuse(problems);

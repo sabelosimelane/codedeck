@@ -5,6 +5,8 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isUuid } from '../shared/pipeline-definitions.mjs';
+import { crewStatuses, isCrewRunId, validateCrewEffortSource, validateCrewPerformancePage } from '../shared/crew-performance.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../crew/bin/codedeck-crew.mjs', import.meta.url));
 const TIMEOUT_MS = 15_000;
@@ -17,7 +19,7 @@ const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
-function isCrewLaunch(launchCommand) {
+export function isCrewLaunch(launchCommand) {
   if (typeof launchCommand !== 'string' || !launchCommand.trim()) throw new Error('crew settings: launchCommand must be non-empty text');
   return LAUNCHES.test(launchCommand);
 }
@@ -92,6 +94,32 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     child.stdin.end(input ?? '');
   });
 
+  async function measurements(command, query, validate) {
+    if (!isObject(query)) throw new Error('crew performance: expected a query');
+    const { page, size, direction } = query;
+    if (!Number.isInteger(page) || page < 0 || page > 100000) throw new Error('crew performance: invalid page');
+    if (!Number.isInteger(size) || size < 1 || size > 100) throw new Error('crew performance: invalid size');
+    if (!['asc', 'desc'].includes(direction)) throw new Error('crew performance: invalid direction');
+    const filters = {};
+    if (command === 'effort') {
+      const { crewRunId, workflowRunId } = query;
+      if (crewRunId !== null && !isCrewRunId(crewRunId)) throw new Error('crew performance: invalid crewRunId');
+      if (workflowRunId !== null && !isUuid(workflowRunId)) throw new Error('crew performance: invalid workflowRunId');
+      if ((crewRunId === null) === (workflowRunId === null)) throw new Error('crew performance: expected one run ID');
+      Object.assign(filters, { crewRunId, workflowRunId });
+    } else {
+      if (query.status !== null && !crewStatuses.includes(query.status)) throw new Error('crew performance: invalid status');
+      filters.status = query.status;
+    }
+    const args = [command, JSON.stringify({ page, size, direction, ...filters })];
+    const result = await ask(args, null, validate);
+    if (result.page.currentPage !== page || result.page.size !== size
+        || Object.entries(filters).some(([key, value]) => value !== null && result.data.some(row => row[key] !== value))) {
+      throw new Error('crew performance: program returned a different page or filter');
+    }
+    return result;
+  }
+
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
@@ -106,6 +134,8 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
     /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */
     models: () => ask(['models'], null, checkedModels),
+    performance: query => measurements('performance', query, validateCrewPerformancePage),
+    effort: query => measurements('effort', query, validateCrewEffortSource),
     /** Only a saved, enabled configuration takes over local Develop steps. */
     async developAgent(selection) {
       if (!isObject(selection)) throw new Error('crew settings: selection must be an object');

@@ -1,0 +1,385 @@
+[
+  {
+    "id": "crew-planning",
+    "owner": "Crew planner",
+    "rule": "Refuse the full split when it leaves a unit uncovered or introduces a cycle.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/plan.js",
+      "crew/src/board/paths.js",
+      "crew/src/board/units.js",
+      "crew/src/service/protocol.js",
+      "crew/src/service/server.js",
+      "crew/src/guard.js",
+      "crew/src/errors.js",
+      "crew/src/board/errors.js",
+      "crew/bin/crew.cjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/socket.test.js",
+        "leaves a unit uncovered or has a cycle refused whole"
+      ]
+    ]
+  },
+  {
+    "id": "crew-claim",
+    "owner": "Crew board",
+    "rule": "Only one of two simultaneous claims can take a piece.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/board/db.js",
+      "crew/src/board/rows.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/socket.test.js",
+        "claim one piece at once"
+      ]
+    ]
+  },
+  {
+    "id": "crew-notes",
+    "owner": "Crew board",
+    "rule": "A merge touching a note’s files marks the note potentially stale.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/socket.test.js",
+        "a note marked possibly outdated"
+      ]
+    ]
+  },
+  {
+    "id": "crew-recruit",
+    "owner": "Crew coordinator",
+    "rule": "A recruit receives the full handoff in order before beginning work.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/profiles.js",
+      "crew/src/models.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/recruit.test.js",
+        "keeps a long handoff whole"
+      ]
+    ]
+  },
+  {
+    "id": "crew-eligibility",
+    "owner": "Crew scheduler",
+    "rule": "An amendment cannot reserve a developer against their own prerequisite.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/staffing.js",
+      "crew/src/board/plan.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/merge-reservations.test.js",
+        "refuses an amendment that locks a waiting developer"
+      ]
+    ]
+  },
+  {
+    "id": "crew-scheduling",
+    "owner": "Crew scheduler",
+    "rule": "While integration owns the worktree, the submitting member gets no new turn even on a wake message.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/staffing.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/scheduling-premises.test.js",
+        "integration owns the member"
+      ]
+    ]
+  },
+  {
+    "id": "crew-progress",
+    "owner": "Crew coordinator",
+    "rule": "When a timed-out turn leaves a merge pending, independent work can start before the queue drains.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/crew.js",
+      "crew/src/merge.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/coordinator-premises.test.js",
+        "dispatches independent work before draining"
+      ]
+    ]
+  },
+  {
+    "id": "crew-turns",
+    "owner": "Crew board",
+    "rule": "An open turn reserves the member. A result can finalize it once without reviving a retired member.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/turns.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/turn-premises.test.js",
+        "reserves the member across attempts"
+      ],
+      [
+        "crew/__tests__/turn-premises.test.js",
+        "a late completion cannot overwrite"
+      ],
+      [
+        "crew/__tests__/turn-premises.test.js",
+        "closing a turn never revives"
+      ]
+    ]
+  },
+  {
+    "id": "crew-recovery",
+    "owner": "Integration queue",
+    "rule": "Restart during linked integration preserves owner edits and applies the piece once without a broad check.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/merge.js",
+      "crew/src/snapshot.js",
+      "crew/src/git.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/linked-recovery-premises.test.js",
+        "keeps one integration and charges each turn to its own attempt"
+      ]
+    ]
+  },
+  {
+    "id": "crew-verification",
+    "owner": "Workflow verifier",
+    "rule": "Linked developers supply focused evidence. Broad checks stay with the verifier and standalone checks remain enabled.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/merge.js",
+      "crew/src/discover-checks.js",
+      "crew/src/config.js",
+      "crew/src/prompts.js",
+      "crew/src/run.js",
+      "crew/src/failures.js",
+      "crew/src/services/checks.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "deferring all broad commands"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "rejects missing, failed, overlong"
+      ]
+    ]
+  },
+  {
+    "id": "crew-driver",
+    "owner": "Terminal driver",
+    "rule": "An incoming correction or answer waiting in the queue delays reporting.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/driver.js",
+      "crew/src/terminal/states.js",
+      "crew/src/terminal/input-reader.js",
+      "crew/src/terminal/program.js",
+      "crew/src/terminal/reports.js",
+      "crew/src/terminal/screen.js",
+      "crew/src/terminal/activity.js",
+      "crew/src/reporter.js",
+      "crew/bin/codedeck-crew.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/driver.test.js",
+        "does not report while something new is waiting"
+      ]
+    ]
+  },
+  {
+    "id": "crew-questions",
+    "owner": "Crew coordinator",
+    "rule": "An owner answer goes back to the member who asked and is retained on the board.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/service-questions.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/questions.test.js",
+        "answer goes back to the member that asked"
+      ]
+    ]
+  },
+  {
+    "id": "crew-session",
+    "owner": "Provider adapter",
+    "rule": "Claude starts a distinct conversation and receives the prompt over standard input.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/adapters/index.js",
+      "crew/src/adapters/result.js",
+      "crew/src/adapters/opencode.js",
+      "crew/src/adapters/codex.js",
+      "crew/src/adapters/claude.js",
+      "crew/src/terminal/pane.js",
+      "crew/src/terminal/pane-wire.js",
+      "crew/src/terminal/member-pane.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adapters.test.js",
+        "starts a conversation with its own id"
+      ]
+    ]
+  },
+  {
+    "id": "crew-stop",
+    "owner": "Process manager",
+    "rule": "An interrupted command and its children stop together and no further command starts.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/command.js",
+      "crew/src/processes.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/command.test.js",
+        "is ended with everything it started"
+      ],
+      [
+        "crew/__tests__/command.test.js",
+        "is not started once interrupted"
+      ]
+    ]
+  },
+  {
+    "id": "crew-start",
+    "owner": "Crew coordinator",
+    "rule": "A developer works in a detached checkout isolated from the run worktree.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/worktrees.js",
+      "crew/src/start-check.js",
+      "crew/src/settings.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/worktrees.test.js",
+        "is detached at the commit"
+      ]
+    ]
+  },
+  {
+    "id": "crew-services",
+    "owner": "Service coordinator",
+    "rule": "Concurrent members cannot receive the same port.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/services/ports.js",
+      "crew/src/services/stack.js",
+      "crew/src/services/templates.js",
+      "crew/src/services/records.js",
+      "crew/src/services/docker.js",
+      "crew/src/services/fixed-ports.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/ports.test.js",
+        "does not repeat between members"
+      ]
+    ]
+  },
+  {
+    "id": "crew-cleanup",
+    "owner": "Crew cleanup",
+    "rule": "Uncommitted work is retained under a piece-specific reference.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/clean.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/clean.test.js",
+        "keeps uncommitted work under a ref"
+      ]
+    ]
+  },
+  {
+    "id": "crew-attribution",
+    "owner": "Usage accounting",
+    "rule": "Every turn keeps its workflow attempt and model. Combined cumulative charges across attempts remain unallocated in attempt reports.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/turn-origin.js",
+      "crew/src/effort.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/turn-origin.test.js",
+        "pins the model and the actual attempt"
+      ],
+      [
+        "crew/__tests__/usage-recovery-premises.test.js",
+        "after a crash the next attempt cannot own a combined total"
+      ]
+    ]
+  },
+  {
+    "id": "crew-effort",
+    "owner": "Performance reporting",
+    "rule": "Separate elapsed time, member effort, overlap and unknown amounts across rounds.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/performance.js",
+      "crew/src/report.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/performance.test.js",
+        "separates wall time, builder overlap"
+      ]
+    ]
+  },
+  {
+    "id": "crew-protocol",
+    "owner": "Crew service",
+    "rule": "Each command selects its intended operation and wait policy. Validation must preserve the request and reject the same invalid plan on replay.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/service/protocol.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/protocol-premises.test.js",
+        "dispatches the documented operation"
+      ],
+      [
+        "crew/__tests__/protocol-premises.test.js",
+        "refuses extraneous and null fields"
+      ],
+      [
+        "crew/__tests__/protocol-premises.test.js",
+        "keeps a rejected plan invalid"
+      ],
+      [
+        "crew/__tests__/protocol-premises.test.js",
+        "refuses coerced and inherited names"
+      ]
+    ]
+  }
+]

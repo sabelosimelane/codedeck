@@ -418,6 +418,13 @@ describe('remove (Spec §8.2)', () => {
     expect(calls[0].args).not.toContain('--force');
   });
 
+  it('reports an unconfirmed removal to callers without losing their partial cleanup records', async () => {
+    const execFile = vi.fn((cmd, args, options, callback) => callback(new Error('lost reply')));
+    await expect(remove({ homePath: '/home', worktreePath: '/wt', execFile }))
+      .resolves.toEqual({ ok: false, unconfirmed: true, detail: expect.stringMatching(/unconfirmed/i) });
+    expect(execFile).toHaveBeenCalledOnce();
+  });
+
   it('on refusal returns detail with git message and up to 20 porcelain paths', async () => {
     const paths = Array.from({ length: 25 }, (_, i) => `file-${i}.txt`);
     const execFile = vi.fn((cmd, args, options, callback) => {

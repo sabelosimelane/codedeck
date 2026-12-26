@@ -11,7 +11,7 @@ export const PIECE_KINDS = ['split', 'work', 'repair'];
 export const PIECE_STATUS = ['open', 'claimed', 'merging', 'merged', 'stuck', 'dropped'];
 export const NOTE_KINDS = ['fact', 'failure', 'decision', 'interface', 'owner'];
 export const MEMBER_STATUS = ['preparing', 'idle', 'working', 'waiting', 'retired', 'failed'];
-const RUN_STATUS = ['preparing', 'working', 'asking', 'reporting', 'reported', 'paused', 'failed', 'finished'];
+export const RUN_STATUS = ['preparing', 'working', 'asking', 'reporting', 'reported', 'paused', 'failed', 'finished'];
 const OUTCOMES = ['ok', 'failed', 'timed_out', 'stopped', 'usage_limit'];
 
 export const PATTERNS = {
@@ -175,6 +175,18 @@ function condition(table, where) {
 export function readRows(db, table, where = {}) {
   const { sql, values } = condition(table, where);
   return db.prepare(`SELECT rowid AS _row, * FROM ${table}${sql} ORDER BY rowid`).all(...values).map(row => hydrate(table, row));
+}
+
+// Called inside a read transaction. Hydrate only the runs on the requested page.
+export function readRunPage(db, { page, size, direction, status }) {
+  const where = status === null ? '' : 'WHERE status = ?';
+  const params = status === null ? [] : [status];
+  const total = db.prepare(`SELECT count(*) FROM crew_runs ${where}`).pluck().get(...params);
+  demand(Number.isSafeInteger(total) && total >= 0, 'crew_runs: expected a non-negative count');
+  const order = direction === 'asc' ? 'ASC' : 'DESC';
+  const rows = db.prepare(`SELECT rowid AS _row, * FROM crew_runs ${where}
+    ORDER BY created_at ${order}, id ASC LIMIT ? OFFSET ?`).all(...params, size, page * size);
+  return { total, runs: rows.map(row => hydrate('crew_runs', row)) };
 }
 
 const stored = (table, field, value) => (tableOf(table).fields[field].json && typeof value !== 'string' ? JSON.stringify(value) : value);

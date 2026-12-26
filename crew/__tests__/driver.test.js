@@ -99,3 +99,11 @@ describe('the crew driver', () => {
     expect(() => createCrewDriver({ post() {}, advance() {} }, {})).toThrow(/report/);
   });
 });
+
+it('separates host metadata from the text delivered to the crew', () => {
+  const at = setup();
+  const workflowRunId = '0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  at.driver.brief({ ...brief, brief: 'CodeDeck workflow attempt: run-' + workflowRunId + '-1-4\n' + brief.brief });
+  expect(at.posted).toEqual([{ type: 'brief', brief: brief.brief, link: { workflowRunId, stepIndex: 1, attempt: 4 } }]);
+  at.calls[0].resolve({ status: 'complete' });
+});

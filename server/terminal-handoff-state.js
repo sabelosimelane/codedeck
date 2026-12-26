@@ -25,6 +25,29 @@ function validateRecovery(state) {
 // Both DB hydration and terminal reattachment must check the extended state.
 // A pre-upgrade workflow has neither of these fields.
 export function validateHandoffState(saved) {
+  const invalid = field => {
+    throw Object.assign(new Error(`Workflow ${field} is invalid for this pass.`), { field });
+  };
+  for (const field of ['askedForInput', 'workObserved']) {
+    if (Object.hasOwn(saved, field) && typeof saved[field] !== 'boolean') invalid(field);
+  }
+  if (Object.hasOwn(saved, 'promptSubmitted') && saved.promptSubmitted !== true) invalid('promptSubmitted');
+  if (Object.hasOwn(saved, 'handoffDeadline') && saved.handoffDeadline !== null
+    && (!Number.isSafeInteger(saved.handoffDeadline) || saved.handoffDeadline < 0 || !saved.workObserved)) invalid('handoffDeadline');
+  // A restored screen can only complete work for identifiers actually issued
+  // to the active pass. A reset between passes has no current identifier.
+  const isIdentifier = id => typeof id === 'string' && /^[\w-]+$/.test(id);
+  if (saved.identifier !== null && !isIdentifier(saved.identifier)) invalid('identifier');
+  for (const field of ['passIdentifiers', 'issuedIdentifiers']) {
+    if (!Array.isArray(saved[field]) || !saved[field].every(isIdentifier)) invalid(field);
+  }
+  const issued = new Set(saved.issuedIdentifiers);
+  if (!saved.passIdentifiers.every(id => issued.has(id))) invalid('passIdentifiers');
+  if (saved.phase === 'waiting' && !saved.passIdentifiers.includes(saved.identifier)) invalid('identifier');
+  const accepted = saved.acceptedSignal;
+  if (Object.hasOwn(saved, 'acceptedSignal') && (!accepted || !saved.passIdentifiers.includes(accepted.id)
+    || !['CONTINUE', 'COMPLETE', 'NEEDS_INPUT'].includes(accepted.signal)
+    || saved.phase !== 'waiting')) invalid('acceptedSignal');
   if (Object.hasOwn(saved, 'handoffRecovery')) validateRecovery(saved.handoffRecovery);
   if (Object.hasOwn(saved, 'pendingIdentifier')) {
     const id = saved.pendingIdentifier;

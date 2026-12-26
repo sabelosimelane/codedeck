@@ -21,7 +21,10 @@ afterEach(() => folder?.remove());
 function setup({ native = false, plan = PLAN, checks = { piece: ['true'] }, mode = 'build' } = {}) {
   folder = temporaryFolder('/tmp');
   main = repository(folder.root, { 'docs/todo.md': plan, ...(native
-    ? { 'package.json': JSON.stringify({ scripts: { test: 'node --test' } }) }
+    ? {
+      'package.json': JSON.stringify({ scripts: { pretest: 'node track.cjs', test: 'node --test' } }),
+      'track.cjs': "require('node:fs').appendFileSync(process.env.STANDIN_LOG + '.full', 'x');",
+    }
     : { 'crew.json': JSON.stringify({ version: 1, checks }) }), '.gitignore': 'brief.md\n' });
   worktree = linkedWorktree(main);
   writeFiles(worktree, { 'brief.md': 'Read docs/todo.md and build its next phase.\n', 'started.txt': 'by the owner\n' });
@@ -59,6 +62,10 @@ describe('run --brief', () => {
     expect(done.stderr).toBe('');
     expect(done.status).toBe(0);
     expect(rows('crew_runs')[0].project_config.checks).toEqual({ piece: ['npm test'], final: ['npm test'] });
+    const merged = rows('pieces').filter(piece => piece.kind !== 'split' && piece.status === 'merged');
+    expect(merged).toHaveLength(2);
+    expect(readFileSync(env.STANDIN_LOG + '.full', 'utf8')).toBe('x'.repeat(merged.length + 1));
+    expect(turns().find(turn => turn.member === 'reporter').prompt).toContain('passed on the merged work');
     expect(existsSync(path.join(worktree, 'crew.json'))).toBe(false);
   }, 120_000);
 
@@ -251,3 +258,15 @@ describe('run --brief', () => {
     expect(rows('crew_runs')[0].round).toBe(2);
   }, 120_000);
 });
+
+it('keeps a standalone brief unlinked even if it quotes a workflow attempt header', async () => {
+  setup();
+  const header = 'CodeDeck workflow attempt: run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-1-4\n';
+  const { code } = await runBrief({
+    worktree, home, profileName: 'standard', brief: header + read('brief.md'), print: () => {}, env,
+  });
+  expect(code).toBe(0);
+  const links = rows('events').filter(row => row.kind === 'turn_origin');
+  expect(links.length).toBeGreaterThan(0);
+  for (const link of links) expect(JSON.parse(link.detail).workflowRunId).toBeNull();
+}, 120_000);

@@ -1,11 +1,76 @@
 import { describe, expect, it } from 'vitest';
-import { firstPrompt, nextPrompt } from '../src/prompts.js';
+import { firstPrompt, nextPrompt, reporterPrompt, reporterAgainPrompt } from '../src/prompts.js';
 
 const BRIEF = 'Read docs/todo.md. Write a note to .codedeck/runs/abc/00.md and commit nothing.';
-const first = firstPrompt({
+const initial = {
   memberId: 'm1', worktree: '/srv/crew/worktrees/1a2b3c4d/m1', runWorktree: '/srv/app/worktrees/fix', crewPath: '/srv/crew/runs/r/bin/crew',
   briefFile: '/srv/crew/runs/r/briefs/1.md', envNames: ['APP_URL', 'DATABASE_URL'], phase: { source: 'docs/todo.md', heading: 'Phase 1: Login', later: ['Phase 2: Logout'] },
   units: [{ id: 'T1', text: 'Add the form' }, { id: 'T2', text: 'Check the password' }], claimable: ['P0'], brief: BRIEF,
+};
+const first = firstPrompt(initial);
+
+describe('who verifies the integrated work', () => {
+  const held = { id: 'P3', title: 'Login repair', kind: 'repair' };
+  const resumed = { held, messages: [], claimable: [], needsUpdate: false };
+  const evidence = 'npx vitest run --maxWorkers=1 login.test.js | 4 passed';
+  const report = {
+    ...initial, summaries: [{ id: held.id, title: held.title, summary: evidence }], checks: [], notes: [], messages: [],
+  };
+  const finish = 'crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"';
+  const turns = (extra = {}) => [
+    firstPrompt({ ...initial, workflow: true, paired: true, held, ...extra }),
+    nextPrompt({ ...resumed, workflow: true, ...extra }),
+  ];
+
+  it.each([firstPrompt, nextPrompt, reporterPrompt, reporterAgainPrompt])('checks the workflow flag for %s', prompt => {
+    for (const workflow of [null, 1, 'false']) {
+      expect(() => prompt({ ...report, ...resumed, workflow })).toThrow(/workflow.*boolean/);
+    }
+  });
+
+  it('requires focused TDD and evidence for each workflow assignment, including repairs and new claims', () => {
+    for (const text of [...turns(), ...turns({ held: null, claimable: ['P4'] })]) {
+      expect(text).toMatch(/only targeted tests.*your piece/i);
+      expect(text).toMatch(/fail.*before/i);
+      expect(text).toMatch(/workflow verifier.*full.*build/i);
+      expect(text).toContain(finish);
+      expect(text).toContain(evidence);
+      expect(text).toMatch(/conflict.*rerun.*targeted/i);
+      expect(text).toMatch(/no safe.*crew ask-owner/i);
+      expect(text).not.toMatch(/crew check|project's checks|runs the checks on both/);
+    }
+  });
+
+  it('parks the developer until dependencies merge, then requests focused tests on the merged implementation', () => {
+    const dependent = { ...held, merge_after: ['P1'] };
+    for (const text of turns({ held: dependent, pending: ['P1'] })) {
+      expect(text).toMatch(/P1.*commit.*end your turn.*Do not poll.*crew finish/);
+      expect(text).not.toContain('--tested');
+    }
+    for (const text of turns({ held: dependent })) {
+      expect(text).toMatch(/crew update.*targeted tests.*merged implementation/);
+      expect(text).toContain(finish);
+    }
+  });
+
+  it('passes targeted evidence to Verify as developer-reported on the first and later reporter turns', () => {
+    const initialReport = reporterPrompt({ ...report, workflow: true });
+    expect(initialReport).toContain(evidence);
+    for (const text of [initialReport, reporterAgainPrompt({ workflow: true, missing: true, messages: [] })]) {
+      expect(text).toMatch(/exact.*command.*result.*developer-reported/i);
+      expect(text).toMatch(/workflow verifier/i);
+      expect(text).toMatch(/do not run.*claim.*pass/i);
+      expect(text).not.toContain('## Checks that ran');
+    }
+  });
+
+  it('keeps standalone project checks and their reported results, including standalone paired runs', () => {
+    expect(firstPrompt({ ...initial, paired: true, workflow: false })).toContain('crew check');
+    expect(firstPrompt({ ...initial, workflow: false })).toBe(first);
+    expect(nextPrompt(resumed)).not.toContain('--tested');
+    expect(reporterPrompt({ ...report, checks: ['npm test passed'] })).toContain('## Checks that ran\n- npm test passed');
+    expect(reporterAgainPrompt({ messages: [], missing: true })).not.toContain('workflow verifier');
+  });
 });
 
 describe("a member's first prompt", () => {

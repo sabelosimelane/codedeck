@@ -1,4 +1,5 @@
 /** The terminal program's driver: hands what arrives to the crew, and the crew's outcome to the host. */
+import { parseBrief } from './turn-origin.js';
 import { demand } from './guard.js';
 
 export function createCrewDriver(crew, session, { onError = error => process.stderr.write(`codedeck-crew: ${error?.message || error}\n`) } = {}) {
@@ -60,7 +61,10 @@ export function createCrewDriver(crew, session, { onError = error => process.std
   }
 
   return {
-    brief: ({ brief }) => give({ type: 'brief', brief }),
+    brief: ({ brief: received }) => {
+      const { brief, link } = parseBrief(received);
+      give({ type: 'brief', brief, ...(link && { link }) });
+    },
     correction: ({ text }) => give({ type: 'correction', text }),
     answer: ({ text }) => give({ type: 'answer', text }),
     pause,

@@ -88,7 +88,8 @@ function report() {
   const noteFile = [...brief.matchAll(/\.codedeck\/runs\/[0-9a-f]{8}\/00-[a-z0-9-]+\.md/g)].at(-1)?.[0];
   if (noteFile) {
     mkdirSync(path.dirname(noteFile), { recursive: true });
-    writeFileSync(noteFile, `# Built by the crew, round ${status.round}\n\nProcess ${process.pid}.\n`);
+    const evidence = prompt.match(/node --test (?:src|repairs)\/\w+\/P\d+\.test\.cjs \| 1 passed/g) ?? [];
+    writeFileSync(noteFile, `# Built by the crew, round ${status.round}\n\nProcess ${process.pid}.\n${evidence.join('\n')}`);
   }
   const plan = existsSync('docs/todo.md') ? readFileSync('docs/todo.md', 'utf8') : '';
   const result = plan.includes('- [ ]') ? 'continue' : 'complete';
@@ -128,6 +129,28 @@ async function grow() {
 const telling = mode.startsWith('tell') || mode === 'chat';
 const mateOf = you => (you === 'm1' ? 'm2' : 'm1');
 const promptsOf = id => readFileSync(process.env.STANDIN_LOG, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(turn => turn.member === id).map(turn => turn.prompt);
+
+/** A workflow builder runs a failing test for its own piece, then supplies the passing result. */
+function focusedTest(folder, id) {
+  const file = path.join(folder, `${id}.test.cjs`);
+  writeFileSync(file, `const { test } = require('node:test');
+test('${id}', () => {
+  const contents = require('node:fs').readFileSync(__dirname + '/${id}.txt', 'utf8');
+  require('node:assert/strict').equal(contents, '${id}\\n');
+});
+`);
+  const red = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { encoding: 'utf8' });
+  if (red.status !== 1 || !red.stdout.includes('ENOENT')) throw new Error('Expected the piece file to be absent');
+  return () => {
+    execFileSync(process.execPath, ['--test', file], { stdio: 'pipe' });
+    const tested = `node --test ${file} | 1 passed`;
+    const refused = refusal('check');
+    const record = { member: status.you, round: status.round, tested, refused };
+    appendFileSync(process.env.STANDIN_LOG + '.focused', JSON.stringify(record) + '\n');
+    return ['--tested', tested];
+  };
+}
+
 const wakes = async (id, how, text) => {
   await until(`${id} waits`, () => statusOf(id) === 'waiting', 60);
   crew(how, id, text);
@@ -312,13 +335,14 @@ async function build() {
       if (mode === 'chat') await chat(mateOf(now.you));
       if (mode === 'tell-last' || mode === 'tell-all') await until('the other waits', () => statusOf(mateOf(now.you)) === 'waiting', 60);
     }
+    const test = process.env.STANDIN_FOCUSED === '1' ? focusedTest(folder, next.id) : null;
     writeFileSync(path.join(folder, mode === 'mend' && kind === 'repair' ? 'fixed.txt' : `${next.id}.txt`), `${next.id}\n`);
     // Both write the same shared file, each its own line.
     if (mode === 'clash') writeFileSync('shared.txt', `${next.id}\n`);
     git('add', '-A');
     git('commit', '-q', '--no-verify', '-m', next.id);
     for (let attempt = 1; ; attempt += 1) {
-      const refused = refusal('finish', '--summary', `built ${next.id}`);
+      const refused = refusal('finish', '--summary', `built ${next.id}`, ...(test ? test() : []));
       if (!refused) break;
       // The others' work is merged in by `finish` itself, so only a conflict comes back.
       const conflicts = execFileSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).split('\n').filter(Boolean);

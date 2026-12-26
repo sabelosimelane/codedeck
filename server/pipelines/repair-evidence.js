@@ -18,7 +18,9 @@ export function repairFindings(note, attempt) {
   if (typeof note !== 'string') throw new Error('Repair evidence requires a Test note');
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Repair evidence requires a positive attempt');
   const prefix = `REPAIR ${attempt} `;
-  const lines = note.split(/\r?\n/).filter(line => line.startsWith(prefix));
+  // Like VERDICT, PROOF and SUITE, an indented REPAIR still counts. Leave
+  // trailing field characters intact for the checks below.
+  const lines = note.split(/\r?\n/).map(line => line.trimStart()).filter(line => line.startsWith(prefix));
   // No lines: this round's phase passed and only later phases remain. The source fingerprint
   // and the progress guard still stop a loop that makes no progress.
   const findings = lines.map(line => {
@@ -69,9 +71,9 @@ export function describeRepairDispatch({ findings, progressPhase }) {
     focusedChecks: [],
     nextPhase: progressPhase,
     staleRepairLines: [],
-    promptFragment: `This round passed; build ${where} with no stale repair lines from earlier attempts. `
+    promptFragment: `This round passed. Build ${where} with no stale repair lines from earlier attempts. `
       + 'Reuse a passing result only while its relevant source, inputs and environment still match. '
-      + 'Run the final suite once per changed repository when all checks hold.',
+      + 'Run targeted tests for the new work.',
   };
 }
 

@@ -446,7 +446,7 @@ export async function readWorktreeChanges({ worktreePath, execFile } = {}) {
 
 /**
  * Remove a worktree (Spec §8.2). Never passes --force.
- * @returns {Promise<{ ok: true } | { ok: false, detail: string }>}
+ * @returns {Promise<{ ok: true } | { ok: false, detail: string, unconfirmed?: true }>}
  */
 export async function remove({ homePath, worktreePath, execFile } = {}) {
   try {
@@ -455,6 +455,11 @@ export async function remove({ homePath, worktreePath, execFile } = {}) {
     ]);
     return { ok: true };
   } catch (err) {
+    // A disconnected or killed command may already have removed the checkout.
+    // Only a known Git rejection permits inspecting the path and trying again.
+    if (isTransportFailure(err) || !Number.isInteger(err?.code) || err.signal) {
+      return { ok: false, unconfirmed: true, detail: 'Git worktree removal is unconfirmed. Inspect the checkout before proceeding.' };
+    }
     const gitMessage = String(err?.stderr || err?.message || 'git worktree remove failed')
       .trim()
       .split('\n')[0];

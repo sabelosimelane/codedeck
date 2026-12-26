@@ -948,6 +948,22 @@ describe('pipeline run store — loops and who decides', () => {
 
     const recovery = {count:2, repeats:1, stage:'test.initial', reason:'incomplete TRACE recovery', digest:'a'.repeat(64)};
 
+    it.each([
+      ['askedForInput', null], ['workObserved', 1], ['handoffDeadline', 20],
+      ['acceptedSignal', { id: 'old', signal: 'COMPLETE' }],
+      ['issuedIdentifiers', [...sampleWorkflowState.issuedIdentifiers, null]],
+      ['issuedIdentifiers', [...sampleWorkflowState.issuedIdentifiers, 'invalid id']],
+      ['issuedIdentifiers', []], ['passIdentifiers', ['old']], ['identifier', 'old'], ['identifier', null],
+    ])('checks workflow_state.%s before both writing and restoring a terminal', (field, value) => {
+      const { db, store } = setup();
+      const run = store.create(validRun({ status: 'running', workflowState: sampleWorkflowState }));
+      const workflowState = { ...sampleWorkflowState, [field]: value };
+      expect(() => store.update(run.id, { workflowState })).toThrow(/workflow_state/);
+      expect(store.get(run.id).workflowState).toEqual(sampleWorkflowState);
+      db.prepare('UPDATE pipeline_runs SET workflow_state = ? WHERE id = ?').run(JSON.stringify(workflowState), run.id);
+      expect(() => store.get(run.id)).toThrow(/workflow_state/);
+    });
+
     it('round-trips the sanitized handoff state through a reopened store', () => {
       const { db, store } = setup();
       const workflowState = { ...sampleWorkflowState, handoffRecovery: recovery };
@@ -1117,4 +1133,12 @@ describe('pipeline run store — owner-granted extra rounds', () => {
     expect(createRunStore(db).get(created.id).steps.map(s => [s.phaseBudget, s.limit])).toEqual([[null, null], [null, null]]);
     expect(JSON.parse(db.prepare('SELECT steps FROM pipeline_runs WHERE id = ?').get(created.id).steps)[1]).toMatchObject({ phaseBudget: null, limit: null });
   });
+});
+
+it.each(['write', 'hydrate'])('rejects an unrepresentable pass counter on %s', mode => {
+  const { db, store } = setup();
+  const run = store.create(validRun());
+  const steps = [step({ iteration: Number.MAX_SAFE_INTEGER + 1 })];
+  if (mode === 'hydrate') db.prepare('UPDATE pipeline_runs SET steps = ? WHERE id = ?').run(JSON.stringify(steps), run.id);
+  expect(() => mode === 'write' ? store.update(run.id, { steps }) : store.get(run.id)).toThrow(/iteration/);
 });

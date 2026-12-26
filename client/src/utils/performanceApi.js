@@ -1,4 +1,5 @@
 import { validatePerformancePage } from '../../../shared/workflow-performance.mjs';
+import { validateComponentPage } from '../../../shared/component-performance.mjs';
 
 async function request(path, options) {
   const response = await fetch('/api/pipelines' + path, options);
@@ -45,4 +46,11 @@ export async function performanceRuns({ workflowId, revision, purpose, page, siz
   addPeriod(params, period);
   const body = await request(performanceBase + '/runs?' + params, { signal });
   return validatePerformancePage(body, 'runs', period);
+}
+
+export async function performanceComponents({ workflowId, revision, purpose, kind, runId, page, size, signal }) {
+  const params = new URLSearchParams({ workflowId, revision, purpose, page, size });
+  if (runId !== null) params.set('runId', runId);
+  if (kind !== '') params.set('kind', kind);
+  return validateComponentPage(await request(performanceBase + '/components?' + params, { signal }));
 }

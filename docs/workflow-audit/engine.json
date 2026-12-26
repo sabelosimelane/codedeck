@@ -1,0 +1,748 @@
+[
+  {
+    "id": "definition-revision",
+    "owner": "Definition store",
+    "rule": "Stale edits cannot replace a newer agent revision.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/agent-store.js",
+      "server/pipelines/workflow-store.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-definition-store.test.js",
+        "throws a revision conflict when the revision is stale"
+      ]
+    ]
+  },
+  {
+    "id": "definition-seed",
+    "owner": "Workflow library",
+    "rule": "Initial seeding must preserve owner deletions and renames on restart.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/library-store.js",
+      "server/pipelines/workflow-seed.js",
+      "server/pipelines/role-migration.js",
+      "shared/workflow-templates.mjs",
+      "shared/workflow-capabilities.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-workflow-seed.test.js",
+        "workflows the owner deleted or renamed do not come back"
+      ]
+    ]
+  },
+  {
+    "id": "package-privacy",
+    "owner": "Workflow exchange",
+    "rule": "Export excludes private evaluation inputs and results.",
+    "risk": "standard",
+    "sources": [
+      "shared/workflow-package.mjs",
+      "shared/workflow-changes.mjs",
+      "server/routes/pipelines.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/workflow-sharing.test.js",
+        "keeps a stored private case"
+      ]
+    ]
+  },
+  {
+    "id": "effort-migration",
+    "owner": "Agent configuration",
+    "rule": "Repeated effort migration does not duplicate agents or overwrite existing role selections.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/agent-effort-migration.js",
+      "server/pipelines/settings-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/agent-effort-migration.test.js",
+        "moves effort to members"
+      ]
+    ]
+  },
+  {
+    "id": "request-identity",
+    "owner": "Launch coordinator",
+    "rule": "The request identity includes explicit per-run development choices.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/development-assignment.js",
+      "server/pipelines/request-store.js",
+      "server/pipelines/run-base.js",
+      "server/index.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-request-store.test.js",
+        "per-run development choice in the request identity"
+      ]
+    ]
+  },
+  {
+    "id": "attachments",
+    "owner": "Launch coordinator",
+    "rule": "Ordered attachment bytes belong to the correct run and must match their recorded digest.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/attachment-publisher.js",
+      "server/pipelines/attachment-reconcile.js",
+      "server/pipelines/attachment-verify.js",
+      "server/pipelines/attachments.js",
+      "server/pipelines/multipart-start.js",
+      "shared/workflow-attachments.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-attachment-publisher.test.js",
+        "publishes an ordered batch with exact bytes"
+      ],
+      [
+        "server/__tests__/pipeline-attachment-verify.test.js",
+        "accepts readable regular files"
+      ]
+    ]
+  },
+  {
+    "id": "dependency-proof",
+    "owner": "Launch review",
+    "rule": "Locally checked dependencies still require proof and remain separate from live checks.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/dependency-discovery.js",
+      "server/pipelines/launch-review.js",
+      "server/pipelines/safe-doc-reader.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/dependency-discovery.test.js",
+        "still requires their proof"
+      ]
+    ]
+  },
+  {
+    "id": "launch-command",
+    "owner": "Agent launcher",
+    "rule": "Launch optimization leaves unrelated programs unchanged.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/agent-readiness.js",
+      "server/pipelines/lean-launch.js",
+      "server/pipelines/claude-plugins.js",
+      "server/pipelines/skill-prefix.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-lean-launch.test.js",
+        "leaves another program as it is saved"
+      ]
+    ]
+  },
+  {
+    "id": "state-actions",
+    "owner": "Run coordinator",
+    "rule": "Owner actions are restricted by run and worktree state. Exit clears the outstanding question.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-machine.js",
+      "server/pipelines/run-view.js",
+      "shared/round-limits.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "exposes only actions permitted"
+      ],
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "and expires the request on exit"
+      ]
+    ]
+  },
+  {
+    "id": "state-replay",
+    "owner": "Run coordinator",
+    "rule": "Restart, takeover, pass updates and settled gates require the correct predecessor and reject duplicate delivery.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-machine.js",
+      "server/pipelines/run-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "preserves completed work and refuses replay"
+      ],
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "cannot authorize takeover"
+      ],
+      [
+        "server/__tests__/pipeline-run-store.test.js",
+        "rejects an unrepresentable pass counter"
+      ]
+    ]
+  },
+  {
+    "id": "loop-budget",
+    "owner": "Loop controller",
+    "rule": "Only the specified segment reopens and owner grants cannot exceed the pass ceiling.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-machine.js",
+      "server/pipelines/phase-round-store.js",
+      "server/pipelines/run-progress.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "only reopens steps"
+      ],
+      [
+        "server/__tests__/run-machine-premises.test.js",
+        "enforces the pass ceiling"
+      ]
+    ]
+  },
+  {
+    "id": "quota-ownership",
+    "owner": "Run coordinator",
+    "rule": "Late success or failure from a replaced agent cannot affect the successor. Each active interval stays with its original attempt.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-clock.js",
+      "server/pipelines/run-audit.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "quota takeover isolates a late handoff check"
+      ]
+    ]
+  },
+  {
+    "id": "terminal-restore",
+    "owner": "Terminal controller",
+    "rule": "Stale callbacks cannot unlock a replacement, and invalid recovery records have no partial effects.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-workflow.js",
+      "server/terminal-handoff-state.js",
+      "server/pipelines/run-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/terminal-premises.test.js",
+        "cannot unlock a newer pending verification"
+      ],
+      [
+        "server/__tests__/terminal-premises.test.js",
+        "before reserving the request or arming a timer"
+      ]
+    ]
+  },
+  {
+    "id": "terminal-question",
+    "owner": "Terminal controller",
+    "rule": "A premature closing signal while waiting for the owner cannot block the valid answer.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-workflow.js",
+      "server/ws-handler.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/terminal-premises.test.js",
+        "during an owner question cannot block verification"
+      ],
+      [
+        "server/__tests__/terminal-workflow-ws.test.js",
+        "stale browser state is cleared"
+      ]
+    ]
+  },
+  {
+    "id": "terminal-health",
+    "owner": "Session monitor",
+    "rule": "A failed screen capture is untrustworthy and dead panes take precedence over screen content.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-execution-classifier.js",
+      "server/terminal-runtime.js",
+      "server/terminal-session-status-cache.js",
+      "server/terminal-session-status-service.js",
+      "server/worker-terminal.js",
+      "server/terminal-waiting-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/terminal-runtime.test.js",
+        "reports an agent screen capture failure"
+      ],
+      [
+        "server/__tests__/terminal-execution-classifier.test.js",
+        "reports dead panes before inspecting"
+      ]
+    ]
+  },
+  {
+    "id": "terminal-identity",
+    "owner": "Session host",
+    "rule": "Allocations avoid collisions with active and recoverable session IDs.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-session-host-store.js",
+      "server/terminal-session-service.js",
+      "server/terminal-session-worktree-start.js",
+      "server/terminal-session-worktree-store.js",
+      "server/terminal-worktree-service.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/terminal-session-service.test.js",
+        "allocates the next session id"
+      ]
+    ]
+  },
+  {
+    "id": "terminal-release",
+    "owner": "Terminal coordinator",
+    "rule": "Closing a run closes only its own sessions, once each.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-terminals.js",
+      "server/pipelines/run-terminal-muting.js",
+      "server/pipelines/terminal-muting-adapter.js",
+      "server/pipelines/terminal-folder.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-terminals.test.js",
+        "each once, and no terminal the owner opened"
+      ]
+    ]
+  },
+  {
+    "id": "checkout-ownership",
+    "owner": "Cleanup coordinator",
+    "rule": "Unconfirmed removal cannot remove a replacement or enable resume. Confirmed absence can settle without a second Git removal.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-worktree.js",
+      "server/pipelines/run-worktree-hold.js",
+      "server/pipelines/released-task-run.js",
+      "server/pipelines/worktree-matches.js",
+      "server/pipelines/worktree-suggestions.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "never removes or resumes a replacement checkout"
+      ],
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "reconciles a removed worktree"
+      ],
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "a second coordinator that checked the same revision"
+      ],
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "releases an external checkout"
+      ],
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "keeps the reservation on malformed removal"
+      ],
+      [
+        "server/__tests__/cleanup-premises.test.js",
+        "preserves uncertainty on lost Git transport"
+      ]
+    ]
+  },
+  {
+    "id": "notes",
+    "owner": "Run notes",
+    "rule": "Feedback must never traverse a linked folder.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-notes.js",
+      "server/pipelines/note-store.js",
+      "server/pipelines/run-places.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-notes.test.js",
+        "rejects feedback through linked folder"
+      ]
+    ]
+  },
+  {
+    "id": "owner-answer",
+    "owner": "Owner handoff",
+    "rule": "Questions and answers remain ordered per run and step, and decisions stay scoped to their run.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/answer-store.js",
+      "server/pipelines/input-request.js",
+      "server/pipelines/decision-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-answer-store.test.js",
+        "keeps what was asked and answered"
+      ],
+      [
+        "server/__tests__/pipeline-decision-store.test.js",
+        "lists the decisions of one run only"
+      ]
+    ]
+  },
+  {
+    "id": "handoff",
+    "owner": "Handoff validator",
+    "rule": "Large reports are scoped to one attempt and protect linked targets.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/handoff-channel.js",
+      "server/pipelines/validate-handoff.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/handoff-channel.test.js",
+        "preserves large reports without terminal escape characters"
+      ]
+    ]
+  },
+  {
+    "id": "review",
+    "owner": "Independent reviewer",
+    "rule": "An unfinished phase cannot be presented as independent review.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/review-scope.js",
+      "server/pipelines/review-protocol.js",
+      "server/pipelines/review-store.js",
+      "server/pipelines/review-findings.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/review-protocol.test.js",
+        "while the last phase still has an unticked task"
+      ]
+    ]
+  },
+  {
+    "id": "repair",
+    "owner": "Develop and Test",
+    "rule": "After a phase passes, Develop gets targeted checks without stale repair instructions. Verify classifies each present repair.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/repair-evidence.js",
+      "server/pipelines/repair-cases.js",
+      "server/pipelines/repair-impact.js",
+      "server/pipelines/repair-transfer.js",
+      "server/pipelines/step-guidance.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-repair-evidence.test.js",
+        "routes a passed phase onward"
+      ],
+      [
+        "server/__tests__/repair-impact.test.js",
+        "requires positive classification for every current repair"
+      ]
+    ]
+  },
+  {
+    "id": "verification",
+    "owner": "Closing verifier",
+    "rule": "Outstanding repairs, missing suites, stale proof and developer-only proof block acceptance at Test, Commit and completion.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/closure-decision.js",
+      "server/pipelines/closure-protocol.js",
+      "server/pipelines/candidate-manifest.js",
+      "server/pipelines/test-proof.js",
+      "server/pipelines/test-protocol.js",
+      "server/pipelines/test-timing.js",
+      "server/pipelines/gradle-proof.mjs",
+      "server/pipelines/evidence-classifier.js",
+      "shared/closure-evidence.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verification-premises.test.js",
+        "indented outstanding repair"
+      ],
+      [
+        "server/__tests__/verification-premises.test.js",
+        "a second changed repository without a suite"
+      ],
+      [
+        "server/__tests__/verification-premises.test.js",
+        "newer stale proof"
+      ],
+      [
+        "server/__tests__/verification-premises.test.js",
+        "developer proof alone"
+      ],
+      [
+        "server/__tests__/verification-premises.test.js",
+        "current independent review and passing proof"
+      ]
+    ]
+  },
+  {
+    "id": "verification-progress",
+    "owner": "Verification controller",
+    "rule": "Changing source or interrupting an attempt cannot alone count as proof of progress.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/verification-progress.js",
+      "server/pipelines/owner-deferrals.js",
+      "server/pipelines/after-run-checks.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verification-progress.test.js",
+        "does not mistake renaming"
+      ],
+      [
+        "server/__tests__/after-run-checks.test.js",
+        "lists what the agents could not settle"
+      ]
+    ]
+  },
+  {
+    "id": "quality-ledger",
+    "owner": "Quality service",
+    "rule": "Historical snapshots stay immutable and conflicting event replays are rejected.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/quality-service.js",
+      "server/pipelines/quality-requirements.js",
+      "server/pipelines/quality-store.js",
+      "server/pipelines/quality-links.js",
+      "shared/quality-links.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/quality-store.test.js",
+        "enforces immutability and run ownership"
+      ],
+      [
+        "server/__tests__/quality-store.test.js",
+        "rejects conflicting replays"
+      ]
+    ]
+  },
+  {
+    "id": "attribution",
+    "owner": "Performance accounting",
+    "rule": "One attempt has one agent and team revision. Work and waits reconcile across retries and errors stay local.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-clock.js",
+      "server/pipelines/team-attribution.js",
+      "server/pipelines/component-performance.js",
+      "shared/component-performance.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/attribution-premises.test.js",
+        "conserves time and isolates failures"
+      ],
+      [
+        "server/__tests__/attribution-premises.test.js",
+        "on an occupied attempt instead"
+      ],
+      [
+        "server/__tests__/attribution-premises.test.js",
+        "counts two handoff timeouts"
+      ]
+    ]
+  },
+  {
+    "id": "crew-reporting",
+    "owner": "Performance reader",
+    "rule": "The local report reads bounded pages and keeps tied pages separate.",
+    "risk": "standard",
+    "sources": [
+      "server/crew-settings.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-performance.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/crew-performance.test.js",
+        "reads only performance with the default bounded page"
+      ],
+      [
+        "server/__tests__/crew-performance.test.js",
+        "keeps concurrent tied pages separate"
+      ]
+    ]
+  },
+  {
+    "id": "performance-window",
+    "owner": "Workflow monitor",
+    "rule": "Window start is inclusive and end is exclusive. Revisions retain their own targets.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/workflow-performance.js",
+      "server/pipelines/performance-monitor.js",
+      "server/pipelines/performance-exceptions.js",
+      "shared/workflow-performance.mjs",
+      "server/routes/workflow-performance.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/workflow-performance.test.js",
+        "inclusive start and exclusive end"
+      ],
+      [
+        "server/__tests__/workflow-performance.test.js",
+        "keeps the targets on their latest ten"
+      ]
+    ]
+  },
+  {
+    "id": "reliability",
+    "owner": "Agent reliability monitor",
+    "rule": "A small pass sample is distinguished from evidence of unreliability.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/agent-reliability.js",
+      "shared/agent-reliability.mjs",
+      "server/routes/agent-reliability.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/agent-reliability.test.js",
+        "has no runs at zero passes"
+      ]
+    ]
+  },
+  {
+    "id": "resume-accounting",
+    "owner": "Recovery monitor",
+    "rule": "Record repeated resumptions separately from distinct affected runs.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/resume-causes.js",
+      "shared/resume-cause.mjs",
+      "server/routes/resume-causes.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/resume-causes.test.js",
+        "every Resume, the runs apart"
+      ]
+    ]
+  },
+  {
+    "id": "team-delivery",
+    "owner": "Team assessment",
+    "rule": "Every proven criterion needs a requirement and a traceable observation on the delivered candidate.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/assessment-packet.js",
+      "server/pipelines/assessment-progress.js",
+      "server/pipelines/assessment-sources.js",
+      "server/pipelines/team-delivery-evidence.js",
+      "server/pipelines/team-observations.js",
+      "server/pipelines/report-quality.js",
+      "server/pipelines/legacy-report.js",
+      "shared/team-score-responses.mjs",
+      "server/routes/team-scoring.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/team-delivery-evidence.test.js",
+        "requires an original requirement"
+      ],
+      [
+        "server/__tests__/assessment-packet.test.js",
+        "binds actual criteria to cited observations"
+      ]
+    ]
+  },
+  {
+    "id": "team-trial",
+    "owner": "Team comparison",
+    "rule": "Different configurations and revisions cannot be pooled to fill an insufficient baseline.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/team-trials.js",
+      "server/pipelines/team-review-cycle.js",
+      "server/pipelines/benchmark-scoring.js",
+      "server/pipelines/reviewer-benchmarks.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/team-trials.test.js",
+        "never mixes revisions or configurations"
+      ]
+    ]
+  },
+  {
+    "id": "learning",
+    "owner": "Workflow reviewer",
+    "rule": "Evaluation outcomes cannot trigger a work review. An unrelated stopped run cannot become learning evidence.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/workflow-learning.js",
+      "server/pipelines/workflow-review-pages.js",
+      "server/pipelines/learning-signals.js",
+      "server/pipelines/improvement-evidence.js",
+      "server/pipelines/improvements.js",
+      "server/pipelines/workflow-kaizen.js",
+      "server/pipelines/escape-metrics.js",
+      "server/routes/improvements.js",
+      "shared/workflow-improvements.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/workflow-improvements.test.js",
+        "does not let an eval outcome trigger"
+      ],
+      [
+        "server/__tests__/learning-evidence.test.js",
+        "excludes unrelated stops"
+      ]
+    ]
+  },
+  {
+    "id": "experiments",
+    "owner": "Experiment coordinator",
+    "rule": "Paired experiments require compatible pinned inputs and reject stale approvals or replay.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/workflow-experiments.js",
+      "shared/workflow-experiments.mjs",
+      "server/routes/workflow-experiments.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "requires compatible pinned inputs"
+      ],
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "fences approval and replay"
+      ]
+    ]
+  }
+]

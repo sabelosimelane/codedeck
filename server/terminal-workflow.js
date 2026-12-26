@@ -49,7 +49,12 @@ function validateStart(request) {
     throw new Error(`Workflow guidance must contain 1–${GUIDANCE_MAX} characters on one line without terminal control codes.`);
   }
   if (typeof requestId !== 'string' || !/^[\w-]{1,128}$/.test(requestId)) throw new Error('Workflow requestId must contain 1–128 letters, digits, underscores or hyphens.');
-  if (typeof command !== 'string' || !command.trim() || command.length > WORKFLOW_COMMAND_MAX || /[\x00-\x08\x0b-\x1f\x7f]/.test(command)) throw new Error('Workflow command must contain 1–16384 characters without terminal control codes.');
+  // The host frame travels with the request across reattachment. Only the matching
+  // attempt can carry it outside the user's command budget.
+  const frame = `CodeDeck workflow attempt: ${requestId}\n`;
+  const body = typeof command === 'string' && /^run-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-(?:0|[1-9]\d*)-[1-9]\d*$/.test(requestId)
+    && command.startsWith(frame) ? command.slice(frame.length) : command;
+  if (typeof body !== 'string' || !body.trim() || body.length > WORKFLOW_COMMAND_MAX || /[\x00-\x08\x0b-\x1f\x7f]/.test(body)) throw new Error('Workflow command must contain 1–16384 characters without terminal control codes.');
   if (typeof resetCommand !== 'string' || !resetCommand.trim() || resetCommand.length > 256 || /[\x00-\x1f\x7f]/.test(resetCommand)) throw new Error('Workflow resetCommand must contain 1–256 characters on one line without terminal control codes.');
   if (maxIterations !== undefined && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 100)) {
     throw new Error('Workflow maxIterations must be an integer from 1 to 100.');
@@ -373,7 +378,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     publish();
     const checking = request;
     const current = () => request === checking && status === 'resetting' && phase === 'checking';
-    Promise.resolve().then(() => beforePass()).then(() => {
+    Promise.resolve().then(() => current() ? beforePass() : undefined).then(() => {
       if (!current()) return;
       phase = 'before_reset';
       publish();
@@ -444,14 +449,18 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   }
 
   function confirmBeforeEnding(id, signal) {
-    if (confirming || Date.now() < confirmAgainAt) return;
+    // An unanswered question can share the pass identifier with a redraw.
+    // Do not reserve the check until the pass can actually be confirmed.
+    if (status !== 'running' || confirming || Date.now() < confirmAgainAt) return;
     confirming = true;
     const checking = request;
     const checkedPass = pass;
     const current = () => request === checking && pass === checkedPass && status === 'running' && phase === 'waiting';
-    Promise.resolve().then(() => confirmSignal(checkedPass, signal)).then((answer) => {
-      confirming = false;
+    // Stop and a replacement start can happen before either promise callback.
+    // Only this request may call its check or release its confirmation lock.
+    Promise.resolve().then(() => current() ? confirmSignal(checkedPass, signal) : undefined).then((answer) => {
       if (!current()) return;
+      confirming = false;
       if (!answer || typeof answer !== 'object' || typeof answer.ok !== 'boolean') {
         finish('error', 'Workflow confirmSignal must answer { ok, reason }.');
         return;
@@ -515,8 +524,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         audit?.('signal_premature', lastDecline);
       }
     }, (err) => {
-      confirming = false;
       if (!current()) return;
+      confirming = false;
       finish('error', String(err?.message || err || 'The check of the final signal failed.').slice(0, 2000));
     });
   }
@@ -557,15 +566,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (!Number.isInteger(savedState.pass) || savedState.pass < 0) {
         throw new Error('Workflow reattach pass must be a nonnegative integer.');
       }
-      if (savedState.identifier !== null && (typeof savedState.identifier !== 'string' || !/^[\w-]+$/.test(savedState.identifier))) {
-        throw new Error('Workflow reattach identifier is invalid.');
-      }
-      if (!Array.isArray(savedState.passIdentifiers) || !savedState.passIdentifiers.every(id => typeof id === 'string' && /^[\w-]+$/.test(id))) {
-        throw new Error('Workflow reattach passIdentifiers must be an array of identifiers.');
-      }
-      if (!Array.isArray(savedState.issuedIdentifiers) || !savedState.issuedIdentifiers.every(id => typeof id === 'string' && /^[\w-]+$/.test(id))) {
-        throw new Error('Workflow reattach issuedIdentifiers must be an array of identifiers.');
-      }
       validateHandoffState(savedState);
       if (savedState.handoffRecovery && typeof options?.confirmSignal !== 'function')
         throw new Error('Workflow reattach requires confirmSignal to resume a handoff.');
@@ -596,14 +596,10 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       pass = savedState.pass;
       badIdentifierRetries = 0;
       askedForInput = savedState.askedForInput ?? (savedState.status === 'needs_input' || savedState.passIdentifiers.length > 1);
-      if (typeof askedForInput !== 'boolean') throw new Error('Workflow askedForInput must be boolean.');
       workObserved = savedState.workObserved ?? false;
-      if (Object.hasOwn(savedState, 'promptSubmitted') && savedState.promptSubmitted !== true) throw new Error('Workflow promptSubmitted must be true when present.');
       promptSubmitted = savedState.promptSubmitted === true;
       handoffDeadline = savedState.handoffDeadline ?? null;
-      if (typeof workObserved !== 'boolean') throw new Error('Workflow workObserved must be boolean.');
       if (handoffDeadline !== null) {
-        if (!Number.isSafeInteger(handoffDeadline) || handoffDeadline < 0 || !workObserved) throw new Error('Workflow handoffDeadline is invalid.');
         badIdentifierRetries = 1;
         armHandoffDeadline();
       }
@@ -612,9 +608,6 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       issuedIdentifiers.clear();
       for (const id of savedState.issuedIdentifiers) issuedIdentifiers.add(id);
       acceptedSignal = savedState.acceptedSignal ?? null;
-      if (acceptedSignal !== null && (!passIdentifiers.has(acceptedSignal.id)
-        || !['CONTINUE','COMPLETE','NEEDS_INPUT'].includes(acceptedSignal.signal)
-        || phase !== 'waiting')) throw new Error('Invalid persisted accepted disposition');
       pendingIdentifier = savedState.pendingIdentifier ?? null;
       rawOutput = '';
 

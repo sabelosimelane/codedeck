@@ -142,7 +142,7 @@ export function newMemberWanted({
 }
 
 /**
- * The members to start a turn for now. A holder goes on, unless it waits for the owner. A member
+ * The members to start a turn for now. A holder waits for the owner or integration. A member
  * with a message is woken. Of the others without a piece, as many are woken as there are claimable
  * pieces that a running member without one will not take.
  */
@@ -150,8 +150,10 @@ export function turnsToGive({ members, pieces, sharedPaths, unread, asking, unco
   const active = builders(members).filter(member => !GONE.includes(member.status));
   // Give a merge-only dependent one development turn. Its existing worktree and
   // claim survive a restart. Wake it for update and checks once all merges land.
-  const parked = new Set(pieces.filter(piece => piece.turns_used > 0 && piece.claimed_by
-    && pendingMerges(piece, pieces).length).map(piece => piece.claimed_by));
+  // A submission outlives its turn. Keep the worktree reserved, even on a
+  // wake message, until the queue releases the claim or returns it for repair.
+  const parked = new Set(pieces.filter(piece => piece.claimed_by && (piece.status === 'merging'
+    || (piece.turns_used > 0 && pendingMerges(piece, pieces).length))).map(piece => piece.claimed_by));
   const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id) && !parked.has(member.id));
   const chosen = new Set(idle.filter(member => (holds(pieces, member.id) ? !asking.has(member.id) : unread.has(member.id))).map(member => member.id));
   const taking = active.filter(member => (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;

@@ -40,7 +40,7 @@ const COMMANDS = {
   retire: { optional: 'id', flags: { '--reason': ['reason', String] } },
   update: {},
   check: {},
-  finish: { flags: { '--summary': ['summary', String] } },
+  finish: { flags: { '--summary': ['summary', String], '--tested': ['tested', String] } },
   'ask-owner': { flags: { '--question': ['question', String], '--recommended': ['recommended', String], '--option': ['options', String, 'each'] } },
   report: { flags: { '--status': ['status', String], '--summary': ['summary', String] } },
 };

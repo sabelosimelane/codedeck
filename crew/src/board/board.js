@@ -11,6 +11,7 @@ import { overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, readRows, update } from './rows.js';
 import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
+import { turnOrigin } from '../turn-origin.js';
 import { isReady } from '../worktrees.js';
 
 const RELEASES_BEFORE_STUCK = 3;
@@ -853,17 +854,22 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   }
 
   /** Records a turn and counts it against the piece held. Returns its number. */
-  function startTurn(runId, memberId) {
+  function startTurn(runId, memberId, link = null) {
     return transaction(() => {
       const run = runOf(runId);
-      const { status: now_ } = found(membersOf(runId), 'member', memberId, 'crew status');
+      const { status: now_, config } = found(membersOf(runId), 'member', memberId, 'crew status');
       demand(!GONE.includes(now_), `startTurn: ${memberId} is ${now_}, and a turn would bring it back`);
-      const number_ = readRows(db, 'turns', { run_id: runId, round: run.round, member_id: memberId }).length + 1;
+      const turns = readRows(db, 'turns', { run_id: runId, round: run.round, member_id: memberId });
+      demand(!turns.some(turn => turn.ended_at === null), `startTurn: ${memberId} already has an open turn`);
+      const held = piecesOf(run).find(piece => piece.claimed_by === memberId);
+      demand(held?.status !== 'merging', `startTurn: ${memberId} is merging ${held?.id}`);
+      const number_ = turns.length + 1;
       insert(db, 'turns', {
         run_id: runId, round: run.round, member_id: memberId, number: number_, started_at: time(), ended_at: null, exit_code: null, outcome: null,
         input_tokens: null, output_tokens: null, cost_usd: null,
       });
-      const held = piecesOf(run).find(piece => piece.claimed_by === memberId);
+      // The turn and its attribution must survive a crash together, including open turns.
+      record(runId, 'turn_origin', [run.round, memberId, number_].join(':'), JSON.stringify(turnOrigin(link, config)));
       if (held) setPiece(run, held.id, { turns_used: held.turns_used + 1 });
       setMember(runId, memberId, { status: 'working' });
       return number_;
@@ -887,21 +893,50 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     };
   }
 
+  const turnKey = row => [row.round, row.member_id, row.number].join(':');
+
+  // A cumulative reading after a gap still belongs in the run total. Only
+  // credit it to one attempt if every intervening turn has the same origin.
+  function markSharedUsage(turn, totals, usage) {
+    let tokens = totals.tokens && usage.tokens != null;
+    let cost = totals.cost && usage.costUsd != null;
+    if (!tokens && !cost) return;
+    const { run_id, member_id } = turn;
+    const eventFor = (row, kind) => readRows(db, 'events', { run_id, kind, subject: turnKey(row) })[0];
+    const prior = readRows(db, 'turns', { run_id, member_id }).filter(row => row.ended_at !== null);
+    for (const row of prior.reverse()) {
+      tokens &&= (row.input_tokens === null || row.output_tokens === null) && !eventFor(row, 'tokens_reset');
+      cost &&= row.cost_usd === null && !eventFor(row, 'cost_reset');
+      if (!tokens && !cost) return;
+      if (row.round !== turn.round || eventFor(row, 'turn_origin')?.detail !== eventFor(turn, 'turn_origin')?.detail) {
+        record(run_id, 'shared_usage', turnKey(turn), tokens && cost ? 'both' : tokens ? 'tokens' : 'cost');
+        return;
+      }
+    }
+  }
+
   /** `totals` says which of `tokens` and `costUsd` are those of the conversation so far, and not of this turn alone. */
   function endTurn(runId, memberId, number_, { outcome, exitCode, conversationId, totals, ...figures }) {
     demand(typeof totals?.tokens === 'boolean' && typeof totals.cost === 'boolean', 'endTurn: totals must say whether tokens and cost are the conversation\'s');
     transaction(() => {
       const run = runOf(runId);
+      const key = { run_id: runId, round: run.round, member_id: memberId, number: number_ };
+      const [turn] = readRows(db, 'turns', key);
+      demand(turn?.ended_at === null, `endTurn: ${memberId} turn ${number_} is not open in round ${run.round}`);
       const { tokens, costUsd } = (totals.tokens || totals.cost) && conversationId !== null
         ? usedSince(runId, memberId, conversationId, figures, totals) : figures;
-      update(db, 'turns', { run_id: runId, round: run.round, member_id: memberId, number: number_ }, {
+      const member = found(membersOf(runId), 'member', memberId, 'crew status');
+      // Falling counters supplied a new baseline even though this delta is unknown.
+      if (figures.tokens != null && tokens === null) record(runId, 'tokens_reset', turnKey(turn));
+      if (figures.costUsd != null && costUsd === null) record(runId, 'cost_reset', turnKey(turn));
+      if (conversationId !== null && member.conversation_id === conversationId) markSharedUsage(turn, totals, { tokens, costUsd });
+      update(db, 'turns', key, {
         ended_at: time(), outcome, exit_code: exitCode, input_tokens: tokens?.input ?? null, output_tokens: tokens?.output ?? null, cost_usd: costUsd,
       });
-      const member = found(membersOf(runId), 'member', memberId, 'crew status');
       // An interrupted turn and one that met a usage limit are nobody's failure.
       const failed = ['failed', 'timed_out'].includes(outcome) ? member.failed_turns + 1 : member.failed_turns;
-      // A member retired during its own turn stays retired.
-      const next = member.status === 'retired' ? 'retired' : 'idle';
+      // A late result records usage without reviving a departed member.
+      const next = GONE.includes(member.status) ? member.status : 'idle';
       setMember(runId, memberId, { status: next, conversation_id: conversationId, failed_turns: outcome === 'ok' ? 0 : failed });
     });
   }

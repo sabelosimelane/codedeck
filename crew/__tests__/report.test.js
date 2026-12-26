@@ -84,10 +84,9 @@ describe('the figures of a turn whose CLI counts its whole conversation', () => 
     expect(run.db.prepare('SELECT cost_usd FROM turns ORDER BY number').pluck().all()).toEqual([1.5, 0.25, null, 0.5]);
   });
 
-  it('need to be told which of the two they are', () => {
+  it.each([undefined, { tokens: true }])('rejects missing usage flags %j', totals => {
     run = scriptedRun();
-    expect(() => ended(1000, 50, { totals: undefined })).toThrow(/totals/);
-    expect(() => ended(1000, 50, { totals: { tokens: true } })).toThrow(/totals/);
+    expect(() => ended(1000, 50, { totals })).toThrow(/totals/);
   });
 });
 

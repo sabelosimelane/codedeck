@@ -76,9 +76,13 @@ describe('a crew in a terminal', () => {
       process.execPath, BIN, 'run', '--profile', 'standard', '--auto-checks');
     await until(() => screen().includes('crew>'), 'automatic terminal');
     paste('abcdef88-1');
-    const view = () => tmux('list-panes', '-a', '-F', '#{pane_id}').trim().split('\n')
-      .map(id => tmux('capture-pane', '-pt', id)).join('\n');
-    await until(() => /m1 · builder/.test(view()) && /m2 · builder/.test(view()), 'both worker panes');
+    // The initial planning pane can close between list-panes and capture-pane.
+    // The paired builders rendezvous before the empty check, then wait on STANDIN_GATE.
+    await until(() => existsSync(made.env.STANDIN_LOG + '.empty'), 'the two builders at the check');
+    const panes = tmux('list-panes', '-a', '-F', '#{pane_id}').trim().split('\n')
+      .map(id => tmux('capture-pane', '-pt', id));
+    expect(panes.some(text => text.includes('m1 · builder'))).toBe(true);
+    expect(panes.some(text => text.includes('m2 · builder'))).toBe(true);
     expect(screen()).toContain('working');
     writeFileSync(made.env.STANDIN_GATE, 'seen');
     await signal('abcdef88-1');

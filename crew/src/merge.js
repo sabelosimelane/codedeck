@@ -19,11 +19,36 @@ const CHECK_LINES = 100;
 export const refName = (runId, name) => `refs/codedeck-crew/${runId.slice(0, 8)}/${name}`;
 export const identityOf = (runId, member) => ({ run: runId.slice(0, 8), member });
 
-export function createMerge({ board, runId, home, services, onEvent = () => {}, processes, signal = () => undefined }) {
+// A developer runs the focused test in their own checkout. This is a report, never
+// a command to execute. Independent acceptance belongs to the workflow verifier.
+function withTestReport(summary, tested, checks) {
+  const separator = typeof tested === 'string' ? tested.lastIndexOf('|') : -1;
+  if (separator < 1 || !/^(?:[1-9]\d* )?passed$/i.test(tested.slice(separator + 1).trim())) {
+    throw new Refused('Supply --tested "<targeted test command> | <N> passed" after the targeted tests pass.');
+  }
+  const command = tested.slice(0, separator).trim().replace(/\s+/g, ' ');
+  // Catch common unscoped commands without interpreting a developer's shell syntax.
+  const invocation = command.replace(/ --(?:workspace|maxWorkers) \S+/g, '');
+  const bare = /^(?:(?:npx )?(?:vitest(?: run)?|jest)|node --test|npm (?:run )?(?:test|build)|pytest|(?:\.\/)?(?:mvnw?|gradlew?) test|make test)(?: --\S+)*$/;
+  if (!invocation.includes(' ') || bare.test(invocation) || checks.piece.includes(command) || checks.final.includes(command)) {
+    throw new Refused('Name the focused test target in --tested. The workflow verifier runs the full suite.');
+  }
+  const report = summary + '\nDeveloper-reported tests: ' + tested;
+  if (report.length > 4000) throw new Refused('Shorten --summary and --tested to fit the 4000 character piece summary.');
+  return report;
+}
+
+export function createMerge({ board, runId, home, services, inWorkflow, onEvent = () => {}, processes, signal = () => undefined }) {
   demand(isObject(board), 'createMerge: board must be a board');
   text(runId, 'createMerge: runId');
   absolute(home, 'createMerge: home');
   demand(typeof services?.env === 'function', 'createMerge: services must give an environment');
+  demand(typeof inWorkflow === 'function', 'createMerge: inWorkflow must be a function');
+  function workflow() {
+    const value = inWorkflow();
+    demand(typeof value === 'boolean', 'createMerge: inWorkflow must return a boolean');
+    return value;
+  }
   const ref = refName(runId, 'integration');
   const git = async (cwd, ...args) => (await gitOutput(cwd, args)).trim();
   const treeOf = (cwd, commit) => git(cwd, 'rev-parse', `${commit}^{tree}`);
@@ -181,7 +206,7 @@ export function createMerge({ board, runId, home, services, onEvent = () => {}, 
   }
 
   /** Spec §11.1, in its order. */
-  async function merge({ member, piece, paired }, told) {
+  async function merge({ member, piece, paired }, summary, tested, linked) {
     const worktree = member.worktree;
     if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
     const { run } = state();
@@ -205,9 +230,10 @@ export function createMerge({ board, runId, home, services, onEvent = () => {}, 
     if (outside.length > 0) problems.push(`you changed files outside the piece's paths: ${outside.join(', ')}. Undo them, or widen the paths with \`crew piece amend\``);
     if (problems.length > 0) throw new Refused(problems.join('; '));
 
-    const checked = await runChecks(run.project_config.checks.piece, member);
+    const told = linked ? withTestReport(summary, tested, run.project_config.checks) : summary;
+    const checked = linked ? null : await runChecks(run.project_config.checks.piece, member);
     interrupted();
-    if (!checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
+    if (checked && !checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
     if (await git(worktree, 'rev-parse', 'HEAD') !== head) throw new Refused('your HEAD moved while the checks ran: finish again');
 
     if (await takeInOutsideChanges()) {
@@ -230,13 +256,14 @@ export function createMerge({ board, runId, home, services, onEvent = () => {}, 
     return { piece: piece.id, merged: commit, outdated };
   }
 
-  function finish(who, { summary }) {
+  function finish(who, { summary, tested }) {
+    const linked = workflow();
     text(summary, 'finish: summary');
     // Taken into the queue at once, in the order the requests arrive.
     const begun = board.beginFinish(who);
     return queued(async () => {
       try {
-        return await merge(begun, summary);
+        return await merge(begun, summary, tested, linked);
       } catch (error) {
         board.refuseFinish(runId, begun.piece.id, error.message);
         throw error;
@@ -257,6 +284,7 @@ export function createMerge({ board, runId, home, services, onEvent = () => {}, 
 
   /** `crew check`: the piece checks in the member's worktree, in the queue the merges use (§9.7). */
   function check(who) {
+    if (workflow()) return Promise.reject(new Refused('Run targeted tests for your piece directly. Leave comprehensive checks to the workflow verifier.'));
     if (who.memberId === 'reporter') return Promise.reject(new Refused('the reporter does not check: the checks that ran are in its first prompt'));
     return queued(async () => {
       const member = memberOf(who.memberId);
@@ -289,8 +317,10 @@ export function createMerge({ board, runId, home, services, onEvent = () => {}, 
 
   /** `checks.final` at the integration commit, in a member's worktree (§11.2). */
   function finalCheck(who) {
+    const linked = workflow();
     return queued(async () => {
       await applyIntegration();
+      if (linked) return { deferred: true };
       const member = memberOf(who.memberId);
       const { run } = state();
       await settle(member, run.integration_commit);

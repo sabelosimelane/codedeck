@@ -1,0 +1,249 @@
+[
+  {
+    "id": "driver-terminal-ownership",
+    "owner": "Terminal driver",
+    "rule": "A driver refuses a replaced terminal or pane and stops driving when a workflow takes ownership.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-driver/start-rules.js",
+      "server/terminal-driver/targets.js",
+      "server/terminal-driver/stop-detector.js",
+      "server/terminal-driver/pane.js",
+      "server/terminal-driver/service.js",
+      "server/routes/terminal-drivers.js",
+      "shared/terminal-driver.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-start.test.js", "refuses a reused session ID and a replaced pane"],
+      ["server/__tests__/terminal-driver-turn.test.js", "ends at once when a workflow claims the terminal"]
+    ]
+  },
+  {
+    "id": "driver-observation",
+    "owner": "Driver scheduler",
+    "rule": "A single terminal has at most one observation in progress even when the next poll is due.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/engine.js",
+      "server/terminal-driver/events.js",
+      "server/terminal-driver/input-readers.js",
+      "server/terminal-driver/metrics.js",
+      "server/terminal-driver/turn.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-engine.test.js", "never has two readings of one terminal under way"]
+    ]
+  },
+  {
+    "id": "driver-prompt-reservation",
+    "owner": "Driver turn recorder",
+    "rule": "If the driver cannot record a prompt reservation, it stops without typing the prompt.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-driver/closing.js",
+      "server/terminal-driver/driver-records.js",
+      "server/terminal-driver/driver-schema.js",
+      "server/terminal-driver/driver-store.js",
+      "server/terminal-driver/model.js",
+      "server/terminal-driver/projection.js",
+      "server/terminal-driver/replay.js",
+      "server/terminal-driver/settings-store.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-recovery.test.js", "types nothing when the prompt could not be stored"]
+    ]
+  },
+  {
+    "id": "driver-input-isolation",
+    "owner": "Driver decision agent",
+    "rule": "Terminal output remains a single untrusted JSON string inside the decision packet even when it contains instructions and JSON delimiters.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-driver/brief.js",
+      "server/terminal-driver/decision-agent.js",
+      "server/terminal-driver/decision.js",
+      "server/terminal-driver/envelope.js",
+      "server/terminal-driver/packet.js",
+      "server/terminal-driver/redaction.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-decision.test.js", "keeps terminal text a JSON string, never instructions"]
+    ]
+  },
+  {
+    "id": "provider-effort-selection",
+    "owner": "Agent configuration",
+    "rule": "An unsupported effort setting produces a field error and no launch command.",
+    "risk": "standard",
+    "sources": [
+      "shared/agent-presets.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/agent-presets.test.js", "rejects an effort the provider does not offer"]
+    ]
+  },
+  {
+    "id": "provider-long-turn",
+    "owner": "Agent status classifier",
+    "rule": "An active Codex or Claude Code turn still reads as working when its elapsed counter passes an hour.",
+    "risk": "standard",
+    "sources": [
+      "server/agent-profiles/agy.js",
+      "server/agent-profiles/aider.js",
+      "server/agent-profiles/claude.js",
+      "server/agent-profiles/codex.js",
+      "server/agent-profiles/crew.js",
+      "server/agent-profiles/cursor.js",
+      "server/agent-profiles/index.js",
+      "server/agent-profiles/kiro.js",
+      "server/agent-profiles/live-region.js",
+      "server/agent-profiles/muse.js",
+      "server/agent-profiles/opencode.js"
+    ],
+    "proof": [
+      ["server/__tests__/agent-profile-generalization.test.js", "keeps a Codex turn running once its elapsed counter passes an hour"],
+      ["server/__tests__/agent-profile-generalization.test.js", "keeps a Claude Code turn running once its elapsed counter passes an hour"]
+    ]
+  },
+  {
+    "id": "task-idempotent-adoption",
+    "owner": "Task adoption",
+    "rule": "Adopting an open worktree twice creates one task and leaves previously released runs unassigned.",
+    "risk": "standard",
+    "sources": [
+      "server/tasks/task-adoption.js",
+      "server/tasks/task-naming.js",
+      "server/tasks/task-service.js",
+      "server/tasks/task-store.js",
+      "server/routes/tasks.js",
+      "shared/todo-repositories.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/task-adoption.test.js", "puts several runs of one worktree in one task and changes nothing when run again"]
+    ]
+  },
+  {
+    "id": "task-merge-conflict",
+    "owner": "Task landing",
+    "rule": "A conflicting merge preserves the base commit, leaves the task active and keeps its checkout and terminals.",
+    "risk": "critical",
+    "sources": [
+      "server/tasks/main-changes.js",
+      "server/tasks/task-changes.js",
+      "server/tasks/task-landing.js"
+    ],
+    "proof": [
+      ["server/__tests__/task-landing.test.js", "aborts a conflicting merge, names the files and leaves both sides untouched"]
+    ]
+  },
+  {
+    "id": "task-terminal-scope",
+    "owner": "Task terminal manager",
+    "rule": "Finishing one repository within a task closes only the terminals of that repository's worktree.",
+    "risk": "critical",
+    "sources": [
+      "server/tasks/task-terminals.js"
+    ],
+    "proof": [
+      ["server/__tests__/task-terminals.test.js", "closes only the terminals of one worktree when one repository of the task is finished"]
+    ]
+  },
+  {
+    "id": "eval-case-revision",
+    "owner": "Evaluation case store",
+    "rule": "Changing the manifest of a ready case advances its revision, clears validation and returns it to draft.",
+    "risk": "critical",
+    "sources": [
+      "server/evals/case-draft.js",
+      "server/evals/case-files.js",
+      "server/evals/case-store.js",
+      "server/routes/evals.js",
+      "shared/eval-cases.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/eval-case-store.test.js", "bumps the revision, clears validation and returns to draft when the manifest changes"]
+    ]
+  },
+  {
+    "id": "eval-discriminating-check",
+    "owner": "Evaluation validator",
+    "rule": "An evaluation case fails validation when none of its required checks can fail.",
+    "risk": "critical",
+    "sources": [
+      "server/evals/check-runner.js",
+      "server/evals/validation.js"
+    ],
+    "proof": [
+      ["server/__tests__/eval-validation-verdict.test.js", "fails when no required check can fail"]
+    ]
+  },
+  {
+    "id": "eval-cancellation-clock",
+    "owner": "Evaluation queue",
+    "rule": "Cancellation records a finish time without inventing a start for a queued run or changing a recorded start.",
+    "risk": "standard",
+    "sources": [
+      "server/evals/batch-service.js",
+      "server/evals/eval-queue.js",
+      "server/evals/run-store.js"
+    ],
+    "proof": [
+      ["server/__tests__/eval-run-store.test.js", "keeps a cancelled queued run without a start, and finishes it"]
+    ]
+  },
+  {
+    "id": "eval-measured-step",
+    "owner": "Evaluation runner",
+    "rule": "A single-step evaluation excludes Setup time from the measured node's duration and preserves its actual CONTINUE signal.",
+    "risk": "standard",
+    "sources": [
+      "server/evals/eval-pipeline.js",
+      "server/evals/eval-repository.js",
+      "server/evals/eval-run.js",
+      "server/evals/git.js",
+      "server/evals/workflow-executor.js"
+    ],
+    "proof": [
+      ["server/__tests__/eval-pipeline.test.js", "measures only the node, and retains the actual CONTINUE signal"]
+    ]
+  },
+  {
+    "id": "eval-missing-evidence",
+    "owner": "Evaluation scoring",
+    "rule": "A missing expected task or signal produces a mismatch in the evaluation result.",
+    "risk": "critical",
+    "sources": [
+      "shared/eval-results.mjs",
+      "shared/eval-scoring.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/eval-scoring.test.js", "treats a task that is not found, and a missing signal, as mismatches"]
+    ]
+  },
+  {
+    "id": "team-delivery-evidence",
+    "owner": "Team scoring",
+    "rule": "An empty criteria list leaves delivery unverified and a claimed pass requires references to known evidence.",
+    "risk": "critical",
+    "sources": [
+      "shared/scoring/engine.mjs",
+      "shared/scoring/index.mjs",
+      "shared/scoring/team.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/team-scoring-engine.test.js", "requires cited evidence for each acceptance criterion and never assumes success"]
+    ]
+  },
+  {
+    "id": "workflow-timing-comparison",
+    "owner": "Workflow scoring",
+    "rule": "A workflow speed comparison remains inconclusive when one measured duration in the candidate cohort is unknown.",
+    "risk": "standard",
+    "sources": [
+      "shared/scoring/workflow.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/team-scoring-engine.test.js", "retains workflow v1 null timing, workload, safeguard and median rules"]
+    ]
+  }
+]

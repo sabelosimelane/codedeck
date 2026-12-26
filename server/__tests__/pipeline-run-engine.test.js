@@ -1804,6 +1804,57 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     }
   });
 
+  it.each(['resolve', 'reject'])('quota takeover isolates a late handoff check (%s) and charges each attempt once', async settle => {
+    // Hold the primary's note read across takeover. A result already in flight is
+    // different from a new signal printed by a terminal that has already stopped.
+    const oldRead = Promise.withResolvers();
+    const note = { status: 'present', content: 'Successor completed the change' };
+    const readNote = vi.fn(async () => note);
+    const ctx = quotaFixture({ readNote });
+    const id = ctx.run.id;
+    const done = ctx.engine.start(id);
+    await advanceReadiness();
+    await vi.advanceTimersByTimeAsync(500);
+    readNote.mockImplementationOnce(() => oldRead.promise);
+    const primary = ctx.terminals[0];
+    ctx.signal(primary, 'COMPLETE');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(readNote.mock.results.at(-1).value).toBe(oldRead.promise);
+    ctx.refuse();
+    await vi.advanceTimersByTimeAsync(13000);
+    const successor = ctx.terminals[1];
+    const pending = ctx.runStore.get(id);
+    expect(pending.steps[0]).toMatchObject({ status: 'running', sessionId: 'Demo-2', attempt: 2, iteration: 1 });
+    expect(pending.workflowState.identifier).toBe(successor.signalIdentifier());
+
+    oldRead[settle](settle === 'resolve' ? { status: 'present', content: 'Obsolete' } : new Error('obsolete read'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ctx.runStore.get(id)).toEqual(pending);
+    expect(ctx.noteStore.hasPass(id, 0, 1, 1)).toBe(false);
+    ctx.signal(successor, 'COMPLETE');
+    await done;
+    expect(ctx.runStore.get(id).status).toBe('awaiting_approval');
+    expect(ctx.noteStore.lastContent(id, 0)).toBe(note.content);
+    expect(ctx.prompts('Demo-1')).toHaveLength(1);
+    expect(ctx.prompts('Demo-2')).toHaveLength(1);
+
+    // Compare the SQLite clock with the independent launch, transfer and
+    // approval audit boundaries. The primary owns no time after the transfer.
+    const audit = ctx.runStore.auditPage(id, { page: 0, size: 100, direction: 'asc', stepIndex: 0 }).data;
+    const boundaries = audit.filter(row => ['start', 'quota_takeover', 'approval_requested'].includes(row.kind));
+    expect(boundaries.map(row => [row.kind, row.attempt])).toEqual([
+      ['start', 1], ['quota_takeover', 1], ['approval_requested', 2],
+    ]);
+    const [start, transfer, end] = boundaries.map(row => Date.parse(row.createdAt));
+    expect(start).toBeLessThan(transfer);
+    expect(transfer).toBeLessThan(end);
+    const teamId = ctx.developer.assignment.teamId;
+    expect(ctx.runStore.attribution(id)).toMatchObject({ mixed: true, teamId, attempts: [
+      { attempt: 1, teamId, agentId: AGENT_ID, activeMs: transfer - start },
+      { attempt: 2, teamId, agentId: ctx.developer.id, activeMs: end - transfer },
+    ] });
+  });
+
   it('honours a development opt-out when the team lists the automatic agent as a quota backup', async () => {
     const ctx = quotaFixture({ mode: 'opted out' });
     const done = ctx.engine.start(ctx.run.id);
@@ -4113,6 +4164,33 @@ describe('createRunEngine — a loop of steps', () => {
     expect(test.guidance.endsWith(LOOP_GUIDANCE)).toBe(true);
     expect(develop.guidance).toBe(BOUNDARY);
     expect(review.guidance).toBe(BOUNDARY);
+  });
+
+  it('assigns full verification to the verifier after targeted developer checks, including repair rounds', async () => {
+    const def = looping();
+    def.steps[0].agent.launchCommand = 'builders run --auto-checks';
+    def.steps[1].name = 'Verify';
+    def.steps[1].role = 'Tester';
+    def.steps[1].prompt = 'V'.repeat(16384);
+    const developmentPolicy = { select: vi.fn(), checkRoot: vi.fn(), owns: command => command === 'builders run --auto-checks' };
+    const { script, run } = await runLoop(['continue', 'continue', 'complete', 'complete', 'complete'],
+      { definition: def, overrides: { engineExtras: { developmentPolicy } } });
+    expect(run.status).toBe('complete');
+    expect(script.starts).toHaveLength(5);
+    for (const index of [1, 3]) {
+      const { guidance, command } = script.starts[index];
+      expect(command).toBe(def.steps[1].prompt);
+      expect(guidance).toContain('Test repairs with targeted probes');
+      expect(guidance).toContain('At final acceptance, independently run the full test suite, required checks and builds for each changed repository');
+      expect(guidance).toContain('Record commands and results');
+    }
+    for (const index of [0, 2, 4]) expect(script.starts[index].guidance).not.toContain('At final acceptance');
+  });
+
+  it('keeps verification guidance unchanged when the completed developer used an individual launcher', async () => {
+    const developmentPolicy = { select: vi.fn(), checkRoot: vi.fn(), owns: () => false };
+    const { script } = await runLoop(['complete', 'complete', 'complete'], { overrides: { engineExtras: { developmentPolicy } } });
+    expect(script.starts[1].guidance.endsWith(LOOP_GUIDANCE)).toBe(true);
   });
 
   it('pauses at the round limit; Continue grants one more round at the loop target', async () => {
@@ -6903,6 +6981,10 @@ describe('createRunEngine — one more bounded round after the cap (limit recove
     expect(commands.slice(27, 30).map(command => command.split('\n')[0])).toEqual(['do Develop', 'do Review', 'do Test']);
     expect(commands[27]).toContain('Phase 9: Readiness (0/2 tasks done)');
     expect(commands[27]).not.toContain('batch-size-one');
+    for (const index of [24, 27]) {
+      expect(commands[index]).toContain('Leave the full suite to Test');
+      expect(commands[index]).not.toMatch(/run the final suite/i);
+    }
   });
 
   // A seeded pause for the durability probes below: Develop is done, Test capped at two.

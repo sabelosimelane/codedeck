@@ -69,3 +69,14 @@ describe('the crew screen profile', () => {
     expect(findAgentProfile({ foregroundCommand: 'zsh', lines: SCREENS.ready })).toBeNull();
   });
 });
+
+describe('workflow attempt header', () => {
+  const run = '0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  it('identifies the exact workflow attempt on every new brief', () => {
+    expect(crew.workflowHeader(run, 2, 3)).toBe('CodeDeck workflow attempt: run-' + run + '-2-3\n');
+  });
+  it.each([['bad', 0, 1], [run, -1, 1], [run, 33, 1], [run, 0, 0], [run, 0, 1.5]])
+    ('rejects invalid attempt coordinates %s %i %i', (id, index, attempt) => {
+      expect(() => crew.workflowHeader(id, index, attempt)).toThrow(/workflow/);
+    });
+});

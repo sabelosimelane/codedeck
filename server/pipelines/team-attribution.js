@@ -150,6 +150,33 @@ export function createTeamAttribution(db) {
     team_name=CASE WHEN team_id IS NULL THEN ? ELSE team_name END,
     team_revision=CASE WHEN team_id IS NULL THEN ? ELSE team_revision END,
     team_id=COALESCE(team_id,?) WHERE run_id=?`);
+  function readOrigin(id) {
+    check('run', 'id', isUuid(id));
+    const row = origins.get(id);
+    if (!row) return null;
+    check(id, 'run_id', row.run_id === id);
+    check(id, 'mixed', row.mixed === 0 || row.mixed === 1);
+    return validateOrigin(id, {
+      teamId: row.team_id,
+      teamName: row.team_name,
+      teamRevision: row.team_revision,
+      mixed: row.mixed === 1,
+      trialId: row.trial_id,
+      workload: row.workload,
+      configuration: JSON.parse(row.configuration),
+    });
+  }
+
+  function readAttempts(id) {
+    return attempts.all(id).map((a) => {
+      const item = checkObservation(id, JSON.parse(a.assignment));
+      check(id, 'attempt.run_id', a.run_id === id);
+      check(id, 'attempt.stepIndex', a.step_index === item.stepIndex);
+      check(id, 'attempt', positive(a.attempt));
+      return { ...item, attempt: a.attempt };
+    });
+  }
+
   return {
     ids() {
       const ids = runIds.all();
@@ -226,38 +253,34 @@ export function createTeamAttribution(db) {
       const assignment = observationFor(run.definition.steps[index], index);
       const attempt = run.steps[index].attempt;
       check(run.id, 'attempt', positive(attempt));
-      insertAttempt.run(run.id, index, attempt, JSON.stringify(assignment));
+      const { changes } = insertAttempt.run(run.id, index, attempt, JSON.stringify(assignment));
+      if (!changes) {
+        // Reattaching is idempotent. Switching participants requires a new attempt so that
+        // one clock interval can never be silently charged to the previous assignment.
+        const pinned = readAttempts(run.id).find(a => a.stepIndex === index && a.attempt === attempt);
+        const identity = `attempt[${index}:${attempt}]`;
+        check(run.id, identity, pinned);
+        for (const field of ['agentId', 'agentRevision', 'teamId', 'teamRevision']) {
+          check(run.id, `${identity}.${field}`, pinned[field] === assignment[field]);
+        }
+      }
+    },
+    // Individual and override assignments are useful even for a run that never had a team.
+    participation(id) {
+      const origin = readOrigin(id);
+      return { teamId: origin?.teamId ?? null, teamName: origin?.teamName ?? null,
+        teamRevision: origin?.teamRevision ?? null, attempts: readAttempts(id) };
     },
     get(id) {
-      check('run', 'id', isUuid(id));
-      const row = origins.get(id);
-      if (!row) return null;
-      check(id, 'run_id', row.run_id === id);
-      check(id, 'mixed', row.mixed === 0 || row.mixed === 1);
-      const origin = validateOrigin(id, {
-        teamId: row.team_id,
-        teamName: row.team_name,
-        teamRevision: row.team_revision,
-        mixed: row.mixed === 1,
-        trialId: row.trial_id,
-        workload: row.workload,
-        configuration: JSON.parse(row.configuration),
-      });
-      if (origin.teamId === null) return null;
+      const origin = readOrigin(id);
+      if (!origin?.teamId) return null;
       const durations = attemptDurations(id, clock(id));
       return {
         ...origin,
-        attempts: attempts.all(id).map((a) => {
-          const item = checkObservation(id, JSON.parse(a.assignment));
-          check(id, 'attempt.run_id', a.run_id === id);
-          check(id, 'attempt.stepIndex', a.step_index === item.stepIndex);
-          check(id, 'attempt', positive(a.attempt));
-          return {
-            ...item,
-            attempt: a.attempt,
-            activeMs: durations.get(a.step_index + ':' + a.attempt) ?? null,
-          };
-        }),
+        attempts: readAttempts(id).map(item => ({
+          ...item,
+          activeMs: durations.get(item.stepIndex + ':' + item.attempt) ?? null,
+        })),
       };
     },
   };

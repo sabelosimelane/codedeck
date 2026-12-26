@@ -93,5 +93,7 @@ it('routes a passed phase onward to the first unfinished phase with no stale rep
   expect(dispatch.focusedChecks).toEqual([]);
   expect(dispatch.staleRepairLines).toEqual([]);
   expect(dispatch.promptFragment).toMatch(/Phase 2/);
+  expect(dispatch.promptFragment).toMatch(/targeted tests/);
+  expect(dispatch.promptFragment).not.toMatch(/run the final suite/i);
   expect(dispatch.promptFragment).not.toMatch(/REPAIR/);
 });

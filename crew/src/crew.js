@@ -27,6 +27,7 @@ import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
 import { claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
+import { checkedLink } from './turn-origin.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
 
@@ -146,6 +147,7 @@ export async function openCrew({
   // Retired members whose worktree Git would not remove.
   const stays = new Set();
   let lastBrief = null;
+  let workflowLink = null;
   // A brief that could not be taken in yet; an answer tries it again.
   let refused = null;
   let later = [];
@@ -178,7 +180,7 @@ export async function openCrew({
     mkdirSync(path.dirname(crewPath()), { recursive: true, mode: 0o700 });
     copyFileSync(CLIENT, crewPath());
     chmodSync(crewPath(), 0o700);
-    merge = createMerge({ board, runId, home, services, onEvent: print, processes, signal: () => currentSignal });
+    merge = createMerge({ board, runId, home, services, inWorkflow: () => workflowLink !== null, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
     const commands = { ...board, finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
@@ -382,8 +384,10 @@ export async function openCrew({
   async function takeInputs() {
     while (inbox.length > 0) {
       const input = inbox.shift();
-      if (input.type === 'brief') await takeBrief(input.brief);
-      else if (input.type === 'answer') await takeAnswer(input.text);
+      if (input.type === 'brief') {
+        workflowLink = Object.hasOwn(input, 'link') ? input.link : null;
+        await takeBrief(input.brief);
+      } else if (input.type === 'answer') await takeAnswer(input.text);
       else await takeCorrection(input.text);
     }
   }
@@ -394,7 +398,7 @@ export async function openCrew({
 
   /** One turn of a member or of the reporter, recorded. */
   async function turn({ member, prompt, cwd, variables, signal }) {
-    const number = board.startTurn(runId, member.id);
+    const number = board.startTurn(runId, member.id, workflowLink);
     print(`${member.id}: turn ${number}`);
     const conversationId = member.conversation_id;
     const adapter = adapterOf(member.config.provider);
@@ -430,13 +434,13 @@ export async function openCrew({
     let prompt;
     if (member.conversation_id === null) {
       prompt = firstPrompt({
-        pending, paired: autoChecks, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        pending, paired: autoChecks, workflow: workflowLink !== null, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held,
         selfStaffed: profile.staffing === 'self' ? { members: profile.members, active: profile.limits.active, total: profile.limits.total } : null,
       });
     } else {
-      prompt = nextPrompt({ pending, held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+      prompt = nextPrompt({ workflow: workflowLink !== null, pending, held, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
     }
     if (autoChecks) {
       const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
@@ -496,13 +500,15 @@ The same unit may be covered twice. Crew starts the other developer automaticall
   }
 
   async function finalCheck(member) {
-    print('Every piece is merged; the final check runs.');
-    await bringUp(member);
+    if (workflowLink === null) {
+      print('Every piece is merged; the final check runs.');
+      await bringUp(member);
+    } else print('Every piece is merged. Full verification belongs to the workflow verifier.');
     const checked = await merge.finalCheck({ runId, memberId: member.id });
     // An interrupted check has not failed.
     if (currentSignal?.aborted) return;
-    if (checked.passed) {
-      // A new session each time the final check passes (§12).
+    if (checked.deferred || checked.passed) {
+      // Start a fresh reporter for this handoff (§12).
       if (!state().members.some(one => one.id === REPORTER)) {
         const config_ = profile.members.find(one => one.name === profile.reporter);
         tokens.set(REPORTER, board.addReporter(runId, { config: config_, worktree: root }).token);
@@ -528,7 +534,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
   /** The reporter's turns. Returns what it reported, or null when it added a piece. */
   async function report(signal) {
     const { run } = state();
-    const checks = [
+    const workflow = workflowLink !== null;
+    const checks = workflow ? [] : [
       ...run.project_config.checks.piece.map(command => `\`${command}\` passed on every piece that was merged`),
       ...run.project_config.checks.final.map(command => `\`${command}\` passed on the merged work`),
     ];
@@ -539,10 +546,10 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const messages = board.deliver(runId, REPORTER);
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            workflow, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
             planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
           })
-          : reporterAgainPrompt({ messages, missing: attempt > 1 });
+          : reporterAgainPrompt({ workflow, messages, missing: attempt > 1 });
         const ran = await turn({ member, prompt, cwd: root, variables: {}, signal });
         if (signal?.aborted) return null;
         if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
@@ -718,13 +725,12 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
         current = state();
         const shared = current.run.project_config.sharedPaths;
-        // A member that failed may have left its piece in the merge queue: what becomes of it is waited for.
-        if (running.size === 0 && current.pieces.some(piece => piece.status === 'merging')) {
-          await merge.idle();
-          continue;
-        }
+        // A submission can outlive its turn. Dispatch independent work before
+        // draining the queue, but never declare a stall or ask for help mid-merge.
+        const integrating = current.pieces.some(piece => piece.status === 'merging');
+        const waitForProgress = () => running.size > 0 ? change(signal) : merge.idle();
 
-        if (running.size === 0 && claimableOf(current.pieces, shared).length === 0) {
+        if (!integrating && running.size === 0 && claimableOf(current.pieces, shared).length === 0) {
           const stuck = current.pieces.filter(piece => piece.status === 'stuck');
           if (stuck.length > 0 && current.questions.length === 0) {
             for (const piece of stuck) {
@@ -741,8 +747,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const limit = limitReached();
         if (limit) {
           // Turns in progress finish, then the owner is asked.
-          if (running.size > 0) {
-            await change(signal);
+          if (running.size > 0 || integrating) {
+            await waitForProgress();
             continue;
           }
           if (!current.questions.some(one => asksFor(one, LIMIT_REACHED))) board.ask(runId, { question: limit, recommended: 'yes' });
@@ -766,8 +772,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const available = builders().filter(member => !['failed', 'retired', 'preparing'].includes(member.status) && !resting.has(member.id));
         if (autoChecks && available.length < 2) {
           // Pair the first turns even when the second worktree takes longer to prepare.
-          if (running.size > 0) {
-            await change(signal);
+          if (running.size > 0 || integrating) {
+            await waitForProgress();
             continue;
           }
           board.ask(runId, {
@@ -801,8 +807,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           if (member.status === 'idle' && !running.has(member.id) && !chosen.includes(member.id)) board.setStatus(runId, member.id, 'waiting');
         }
         for (const id of chosen) start(id, memberTurn(id, halt.signal));
-        if (running.size > 0) {
-          await change(signal);
+        if (running.size > 0 || integrating) {
+          await waitForProgress();
           continue;
         }
 
@@ -858,7 +864,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       const field = Object.hasOwn(INPUTS, input?.type) ? INPUTS[input.type] : null;
       demand(field !== null, 'post: type must be brief, correction or answer');
       text(input[field], `post: ${field}`);
-      inbox.push(input);
+      if (input.type === 'brief' && Object.hasOwn(input, 'link')) {
+        inbox.push({ type: 'brief', brief: input.brief, link: checkedLink(input.link) });
+      } else inbox.push(input);
       notify();
     },
     async advance(signal) {

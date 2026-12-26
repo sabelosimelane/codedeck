@@ -342,8 +342,8 @@ function validateStepProgress(id, index, step, project) {
   if (!Number.isInteger(step.attempt) || step.attempt < 0) {
     fieldError(id, `${prefix}.attempt`, 'must be ≥ 0');
   }
-  if (!Number.isInteger(step.iteration) || step.iteration < 0) {
-    fieldError(id, `${prefix}.iteration`, 'must be ≥ 0');
+  if (!Number.isSafeInteger(step.iteration) || step.iteration < 0) {
+    fieldError(id, `${prefix}.iteration`, 'must be a safe integer ≥ 0');
   }
   // How many rounds of its loop a step that loops back has finished and sent back to the start.
   if (!Number.isInteger(step.roundsCompleted) || step.roundsCompleted < 0) {
@@ -537,9 +537,6 @@ function validateRunRecord(id, record) {
       validateHandoffState(workflowState);
     } catch (err) {
       fieldError(id, 'workflow_state.' + (err.field ?? 'handoffRecovery'), err.message);
-    }
-    if (Object.hasOwn(workflowState, 'promptSubmitted') && workflowState.promptSubmitted !== true) {
-      fieldError(id, 'workflow_state.promptSubmitted', 'must be true when present');
     }
     const { startAfterPass, maxIterations, ownerContext } = workflowState.request;
     if (startAfterPass !== undefined && (!Number.isInteger(startAfterPass) || startAfterPass < 1
@@ -956,6 +953,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     lastAuditKindOf: audit.lastKindOf,
     recordAudit(id, kind, detail = null) { audit.append(get(id), {kind,detail}, now()); },
     attribution: attribution.get,
+    participation: attribution.participation,
     attributedIds: attribution.ids,
     recordAttempt(run) {
       if (run.purpose === 'work') attribution.recordAttempt(run);

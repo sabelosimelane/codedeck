@@ -113,3 +113,91 @@
     min-width: 0;
   }
 }
+.perf-evidence {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 18px;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.perf-evidence dt {
+  color: var(--text-secondary);
+}
+.perf-evidence dd {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+}
+@media (max-width: 600px) {
+  .perf-evidence {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+  .perf-evidence dd + dt {
+    margin-top: 6px;
+  }
+}
+.imp-page button.perf-compare {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.perf-comparison th:first-child {
+  position: sticky;
+  left: 0;
+  background: var(--bg-surface);
+  min-width: 132px;
+  max-width: min(34vw, 280px);
+  white-space: normal;
+}
+.perf-comparison tbody th small {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+}
+.perf-comparison th button {
+  display: inline-flex;
+  text-align: left;
+  align-items: center;
+  gap: 4px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.perf-comparison th svg {
+  flex-shrink: 0;
+}
+.perf-comparison code {
+  display: block;
+}
+.perf-fraction {
+  display: block;
+  background: var(--border);
+  margin-top: 5px;
+  border-radius: 3px;
+  overflow: hidden;
+}
+.perf-fraction span {
+  display: block;
+  height: 4px;
+  background: var(--accent);
+}
+.perf-effort td span {
+  display: block;
+}
+.perf-effort th strong {
+  color: var(--text-primary);
+  font-size: 13px;
+}
+.perf-effort td:nth-last-child(-n+2) {
+  white-space: normal;
+  min-width: 130px;
+  max-width: 220px;
+}
+.perf-run-effort {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+  width: 0;
+  min-width: 100%;
+  white-space: normal;
+}

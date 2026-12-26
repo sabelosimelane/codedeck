@@ -1,3 +1,4 @@
+import { componentScores } from './component-performance.js';
 import { createHash } from 'node:crypto';
 import { reportQuality } from './report-quality.js';
 import { performanceExceptions } from './performance-exceptions.js';
@@ -209,6 +210,22 @@ export function createPerformanceMonitor({
       snapshot = collect();
     },
     read: () => snapshot,
+    // Only read assignments for an expanded card's settled window. A resume between refreshes
+    // invalidates the comparison until the next sample rather than mixing two versions of a run.
+    components: db.transaction(({ workflowId, revision, purpose, runId }) => {
+      if (!snapshot) return null;
+      const { asOf, groups } = snapshot;
+      const group = groups.find(({ card }) => card.workflowId === workflowId &&
+        card.revision === revision && card.purpose === purpose);
+      if (!group) return { asOf, data: [] };
+      const records = [];
+      for (const outcome of group.runs.filter(row => row.window === 'current')) {
+        const run = runs.get(outcome.id);
+        if (!run || run.updatedAt !== outcome.updatedAt) return null;
+        records.push({ outcome, steps: run.definition.steps, history: runs.participation(run.id), events: clock(run.id) });
+      }
+      return { asOf, data: componentScores(group.card.name, records, runId) };
+    }),
     readPeriod(period) {
       if (!snapshot) return null;
       const groups = scorePeriod(collected.rows, collected.definitions, period);

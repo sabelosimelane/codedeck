@@ -191,7 +191,7 @@ app.use(createFileActions({
   editorCommand: () => getConfig('editorCommand'),
 }));
 // Naming and terminal waiting own their parsers so malformed bodies also use their Problem Details handlers.
-app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) ? next() : express.json()(req, res, next));
+app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || /^\/api\/crew-performance(?:\/|$)/i.test(req.path) || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) ? next() : express.json()(req, res, next));
 
 // -------------------------------------------------------------------
 // Config helpers (SQLite-backed)
@@ -1192,7 +1192,7 @@ app.use(createEvalsRouter({
   pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
-app.use(createCrewSettingsRouter({ service: crewSettings }));
+app.use(createCrewSettingsRouter({ service: crewSettings, pipelineRunStore }));
 const pipelinesRouter = createPipelinesRouter({
   launchRefusal: crewSettings.refusalToStart,
   developmentPolicy,

@@ -50,7 +50,7 @@ export function measuredTime(events, asOf) {
   return { activeMs, waitMs };
 }
 
-function median(rows, key) {
+export function median(rows, key) {
   if (!rows.length) return null;
   const sorted = rows.map((r) => r[key]).sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
