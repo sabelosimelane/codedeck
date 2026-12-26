@@ -23,6 +23,15 @@ function tree(files) {
 }
 
 describe('the boundary check', () => {
+  it('allows board identifiers only in the performance trace and its fixture, never in the issue engine', () => {
+    const root = tree({
+      'server/pipelines/verifier-trace.js': 'const crewRunId = 1;',
+      'server/__tests__/verifier-trace-premises.test.js': '// Crew quality projection',
+      'server/pipelines/verifier-issue-id.js': 'const crewRunId = 1;',
+    });
+    expect(checkBoundary(root)).toEqual([expect.stringMatching(/^server\/pipelines\/verifier-issue-id\.js:1 {2}B3 /)]);
+  });
+
   it('passes a clean tree, with the word only in the files that may hold it', () => {
     const root = tree({
       'server/index.js': "import './agent-profiles/index.js';\n// screws and screwed are other words\n",

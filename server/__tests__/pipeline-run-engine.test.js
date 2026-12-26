@@ -4100,6 +4100,81 @@ describe('createRunEngine — a loop of steps', () => {
     await done;
     return { ctx, script, sessions, run: ctx.runStore.get(run.id), done };
   }
+  it('dispatches a single repair issue for linked checks but preserves each proof on return', async () => {
+    let repairing = false;
+    const text = ['REPAIR 1 A | app.js:19 | invalid order','REPAIR 1 B | app.js:19 | invalid order','REPAIR_ALIAS 1 B A',
+      'REPAIR 1 C | c.js | another defect'].join('\n');
+    const {script,ctx,run} = await runLoop(['complete','continue','complete','complete','complete'],{
+      definition:{...looping(),notesDir:'.codedeck/runs/abcdef12'},
+      overrides:{engineExtras:{prepareNotes:vi.fn(),fingerprintSources:async ()=>{ repairing = true; return 'b'.repeat(64); },
+        readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 1 ? text : repairing ? 'DELIVERED 2 A\nDELIVERED 2 B' : 'Built'})}},
+    });
+    expect(script.starts[1].command).toContain('REPAIR_ALIAS 1');
+    expect(script.starts[2].command.match(/^REPAIR_ISSUE [a-f0-9]{64} (?:A|C)$/gm)).toHaveLength(2);
+    expect(script.starts[2].command.match(/invalid order/g)).toHaveLength(1);
+    expect(script.starts[2].command).toContain('A, B');
+    expect(script.starts[3].command).not.toContain('REPAIR_ISSUE');
+    expect(script.starts[3].command).toContain('Focused checks this round: A, B, C');
+    expect(ctx.noteStore.verificationObligations(run.id)).toMatchObject(['A','A','C'].map(canonicalCheckId=>({
+      canonicalCheckId,candidateDigest:null,dispatchedAt:expect.any(String),
+    })));
+    expect(ctx.noteStore.developerHandoffs(run.id).at(-1).checkIds).toEqual(['A','B']);
+  });
+
+  it('rejects unrecorded issue markers before handing a developer the command', async () => {
+    const definition = {...looping(),notesDir:'.codedeck/runs/abcdef12'};
+    definition.steps[0].prompt += '\nREPAIR_ISSUE '+'f'.repeat(64)+' invented';
+    const {run,script} = await runLoop(['complete'],{definition,overrides:{engineExtras:{
+      prepareNotes:vi.fn(),readNote:async ()=>({status:'present',content:'Built'}),
+    }}});
+    expect(script.starts).toHaveLength(0);
+    expect(run.error).toMatch(/recorded checks/i);
+  });
+
+  it('sends five issues to Develop and sixteen proof obligations back to Test', async () => {
+    const lines = [];
+    const ids = [];
+    const roots = [];
+    for (const [index,count] of [5,3,3,3,2].entries()) {
+      const root = 'rule-'+index;
+      roots.push(root);
+      for (let n = 0; n < count; n++) {
+        const id = n ? root+'-'+n : root;
+        ids.push(id);
+        lines.push('REPAIR 1 '+id+' | app.js:19 | broken rule '+index,
+          'CASES 1 '+id+' | rule '+index+' | none: '+(n ? 'same rule as '+root : 'no further cases'));
+      }
+    }
+    const {script,ctx,run} = await runLoop(['complete','continue','complete','complete','complete'],{
+      definition:{...looping(),notesDir:'.codedeck/runs/abcdef12'},
+      overrides:{engineExtras:{prepareNotes:vi.fn(),fingerprintSources:async ()=>'b'.repeat(64),
+        readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 1 ? lines.join('\n') : 'Built'})}},
+    });
+    expect(script.starts[2].command.match(/^REPAIR_ISSUE .+$/gm).map(line=>line.split(' ')[2])).toEqual(roots);
+    expect(script.starts[3].command).toContain('Focused checks this round: '+ids.join(', '));
+    expect(ctx.noteStore.verificationObligations(run.id)).toHaveLength(16);
+    const requests = verificationRequests(run,ctx.noteStore);
+    expect(requests.map(row=>row.checkId)).toEqual(roots);
+    expect(requests.flatMap(row=>row.checkIds)).toEqual(ids);
+  });
+
+  it('stops before the developer if dispatch would omit a recorded check', async () => {
+    const script = scriptedWorkflow(['complete','continue','complete']);
+    const ctx = setupEngine({createWorkflow:script.createWorkflow, engineExtras:{
+      prepareNotes:vi.fn(), fingerprintSources:async()=>{
+        ctx.db.prepare("UPDATE pipeline_run_notes SET content='REPAIR 1 A | a.js | failure' WHERE step_index=1").run();
+        return 'a'.repeat(64);
+      },
+      readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 0 ? 'Built' : 'REPAIR 1 A | a.js | failure\nREPAIR 1 B | b.js | failure'}),
+    }});
+    const run = ctx.runStore.create(validRun({definition:{...looping(),notesDir:'.codedeck/runs/abcdef12'}}));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(7000);
+    await done;
+    expect(script.starts).toHaveLength(2);
+    expect(ctx.runStore.get(run.id).error).toMatch(/recorded checks/i);
+  });
+
   it('pins check ownership and request evidence before the repair dispatch and across restart', async () => {
     const definition = { ...looping(), notesDir: '.codedeck/runs/abcdef12' };
     const script = scriptedWorkflow(['complete', 'continue', 'complete', 'complete', 'complete']);

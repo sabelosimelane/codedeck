@@ -24,8 +24,8 @@ const at = ms => new Date(ms).toISOString();
 const read = async (scope = query) => (await import('../src/quality.js')).quality(run.home, scope);
 const board = () => read({ workflowRunId: null, crewRunId: run.runId });
 function claim(id, member = 'm1') { run.board.claim(run.as(member), { id }); }
-function merge(piece, changedFiles = []) {
-  run.board.merged(run.runId, { piece, submitted: '1'.repeat(40), changes: [], changedFiles, commit: 'f'.repeat(40), summary: 'private summary', done: [] });
+function merge(piece, changedFiles = [], commit = 'f'.repeat(40)) {
+  run.board.merged(run.runId, { piece, submitted: '1'.repeat(40), changes: [], changedFiles, commit, summary: 'private summary', done: [] });
 }
 function start(member, origin = link) { return run.board.startTurn(run.runId, member, origin); }
 function end(member, number, costUsd = null) {
@@ -131,6 +131,25 @@ describe('reporter repair provenance', () => {
       attribution: { classification: 'unresolved', reason: expect.stringContaining(failed.output), checkId: expect.stringMatching(/^[0-9a-f]{64}$/) } });
     expect(two.attribution.checkId).toBe(one.attribution.checkId);
     expect(JSON.stringify(performancePage(run.home, { page: 0, size: 1, direction: 'asc', status: null }))).not.toContain(failed.output);
+  });
+
+  it('pins the integration at delivery, validates its parent and reads count-only history without inventing one', async () => {
+    run.split([form]);
+    claim('P1');
+    expect((await board()).pieces[0]).not.toHaveProperty('parentCommit');
+    const parentCommit = 'e'.repeat(40);
+    run.board.setRun(run.runId, { integration_commit: parentCommit });
+    merge('P1');
+    run.board.setRun(run.runId, { integration_commit: 'd'.repeat(40) });
+    expect((await board()).pieces[0].parentCommit).toBe(parentCommit);
+    const write = detail => update(run.db, 'events', {kind:'merged',subject:'P1'}, {detail});
+    for (const invalid of [{parentCommit:null}, {parentCommit:1}, {parentCommit:'private'}, {parentCommit:'e'.repeat(39)},
+      {count:null}, {count:1}, {count:'0'}, {extra:1}]) {
+      write(JSON.stringify({ parentCommit, count:0, ...invalid }));
+      await expect(board()).rejects.toThrow(/events row.*merged/);
+    }
+    write('0');
+    expect((await board()).pieces[0]).not.toHaveProperty('parentCommit');
   });
 
   it('rejects corrupted provenance, initial ownership and changed-line data without revealing private content', async () => {
@@ -362,16 +381,16 @@ describe('quality evidence', () => {
     clock = 24; claim('P2', 'm2');
     clock = 26; end('m2', 1, 0);
     clock = 30; start('m2');
-    clock = 32; merge('P2', repair.paths);
+    clock = 32; merge('P2', repair.paths, 'e'.repeat(40));
     clock = 34; end('m2', 2, 99);
     run.board.record(run.runId, 'shared_usage', '1:m2:2', 'cost');
     clock = 36; start('reporter');
     const before = dump(run.db);
     const piece = { crewRunId: run.runId, workflowRunId, round: 1, followUp: false, commit: 'f'.repeat(40), changes: [] };
     const evidence = { costUsd: 1.25, costTurns: 3, closed: 4, unresolved: 1, pieces: [
-      { ...piece, pieceId: 'P1', internal: false, originalIds: [], paths: [], owner, requester: null,
+      { ...piece, pieceId: 'P1', parentCommit: 'b'.repeat(40), internal: false, originalIds: [], paths: [], owner, requester: null,
         units: form.covers, attribution: null, initialOwner: owner, effortMs: 5, createdAt: at(1), mergedAt: at(12) },
-      { ...piece, pieceId: 'P2', internal: true, originalIds: ['P1'], paths: repair.paths,
+      { ...piece, pieceId: 'P2', commit: 'e'.repeat(40), parentCommit: piece.commit, internal: true, originalIds: ['P1'], paths: repair.paths,
         units: repair.covers, attribution: { classification: 'implementation', reason: repair.goal, checkId: null },
         initialOwner: { ...owner, memberId: 'm2' }, requester: { ...owner, memberId: 'reporter' },
         owner: { ...owner, memberId: 'm2' }, effortMs: 7, createdAt: at(18), mergedAt: at(32) },

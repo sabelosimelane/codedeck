@@ -768,5 +768,60 @@
         "still asks for a correction when an unknown identifier"
       ]
     ]
+  },
+  {
+    "id": "verifier-issue-dispatch",
+    "owner": "Workflow engine",
+    "risk": "critical",
+    "rule": "Preserve every failed check across restart. Only explicit same-rule references within an attempt may share an issue. Dispatch each issue once per handoff, with the recorded proof set and tested candidate when available.",
+    "sources": [
+      "server/pipelines/verifier-issue-id.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/verifier-repairs.js",
+      "server/pipelines/verification-requests.js",
+      "server/pipelines/repair-accountability.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verifier-issue-premises.test.js",
+        "keeps identical findings separate"
+      ],
+      [
+        "server/__tests__/verifier-issue-premises.test.js",
+        "resolves explicit chains"
+      ],
+      [
+        "server/__tests__/verifier-issue-premises.test.js",
+        "pins all obligations atomically"
+      ],
+      [
+        "server/__tests__/verifier-issue-premises.test.js",
+        "adds closure-only failures"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "sends five issues to Develop"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "stops before the developer if dispatch would omit"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "rejects unrecorded issue markers"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "binds repair dispatch to the final tested candidate"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "preserves the public repair ID"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "requires valid workflow"
+      ]
+    ]
   }
 ]

@@ -21,6 +21,22 @@ function Piece({ person }) {
   );
 }
 
+function Team({ person }) {
+  const override = person.assignmentSource === 'override';
+  return (
+    <>
+      {override ? <span>Individual override</span> : (
+        <span>
+          {person.teamName && 'Team '}
+          <Assignment type="Team" id={person.teamId} name={person.teamName} revision={person.teamRevision} />
+        </span>
+      )}
+      {!override && person.assignmentSource && <small>Assignment · {person.assignmentSource}</small>}
+      {person.originTeamName && <small>Workflow team · {person.originTeamName} · r{person.originTeamRevision}</small>}
+    </>
+  );
+}
+
 function Identity({ person }) {
   return (
     <>
@@ -29,10 +45,7 @@ function Identity({ person }) {
         {person.agentName && 'Agent '}
         <Assignment type="Agent" id={person.agentId} name={person.agentName} revision={person.agentRevision} />
       </span>
-      <span>
-        {person.teamName && 'Team '}
-        <Assignment type="Team" id={person.teamId} name={person.teamName} revision={person.teamRevision} />
-      </span>
+      <Team person={person} />
     </>
   );
 }
@@ -86,7 +99,7 @@ function OriginalTable({ rows }) {
               <code className="perf-piece-ref">{owner.crewRunId + '/' + owner.pieceId}</code>
             </td>
             <td><Assignment type="Agent" id={owner.agentId} name={owner.agentName} revision={owner.agentRevision} /></td>
-            <td><Assignment type="Team" id={owner.teamId} name={owner.teamName} revision={owner.teamRevision} /></td>
+            <td><Team person={owner} /></td>
           </tr>
         );
       })}
@@ -129,6 +142,31 @@ function Findings({ attribution }) {
   );
 }
 
+function Fixers({ row }) {
+  if (row.followUps?.length) {
+    return row.followUps.map(({ piece }) => (
+      <Identity key={piece.crewRunId + '/' + piece.pieceId} person={piece} />
+    ));
+  }
+  if (!row.repair) return 'No linked repair';
+  return (
+    <>
+      <Identity person={row.repair} />
+      {row.source === 'verifier' && <small>Inferred repair by path</small>}
+    </>
+  );
+}
+
+function RepairEffort({ row }) {
+  if (!row.followUps?.length) return duration(row.effortMs);
+  return row.followUps.map(({ piece, activity, effortMs }) => (
+    <React.Fragment key={piece.crewRunId + '/' + piece.pieceId}>
+      <strong title={piece.crewRunId}>{piece.crewRunId.slice(0, 8)}/{piece.pieceId}</strong>
+      <span>{title(activity)} · {duration(effortMs)}</span>
+    </React.Fragment>
+  ));
+}
+
 function RepairTable({ rows, onReview }) {
   return (
     <EvidenceTable title="Repair attribution"
@@ -138,6 +176,12 @@ function RepairTable({ rows, onReview }) {
           <th scope="row">
             <strong>{row.source === 'internal' ? 'Internal' : 'Verifier'}</strong>
             {row.checkId && <span>{row.checkId}</span>}
+            {row.checkIds?.length > 1 && (
+              <details>
+                <summary>{row.checkIds.length} failed checks</summary>
+                {row.checkIds.filter(id => id !== row.checkId).map(id => <small key={id}>{id}</small>)}
+              </details>
+            )}
             {row.source === 'verifier' && <small>{row.impact ?? 'Unclassified'}</small>}
             <span>{title(row.classification)}</span>
             {row.reviewed && <small>Reviewed · v{row.version}</small>}
@@ -153,9 +197,9 @@ function RepairTable({ rows, onReview }) {
             <span>{title(row.confidence)}</span>
             {row.attribution ? <Findings attribution={row.attribution} /> : <small>{linkLabel(row)}</small>}
           </td>
-          <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
+          <td><Fixers row={row} /></td>
           <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
-          <td>{duration(row.effortMs)}</td>
+          <td><RepairEffort row={row} /></td>
         </tr>
       ))}
     </EvidenceTable>
@@ -168,6 +212,31 @@ function rate(n, total) {
   if (n && percent < 0.1) return '<0.1%';
   if (n < total && percent > 99.9) return '>99.9%';
   return Number(percent.toFixed(1)) + '%';
+}
+
+function VerifierCoverage({ trace }) {
+  const { linkedChecks, failedChecks, linkedPieces, followUpPieces, unmeasuredPieces } = trace;
+  const incomplete = linkedChecks < failedChecks || linkedPieces < followUpPieces || unmeasuredPieces > 0;
+  return (
+    <div className="perf-accountability" role="region" aria-label="Verifier follow-up">
+      <div className="imp-heading">
+        <strong>Verifier follow-up</strong>
+        {incomplete && <strong className="perf-issue">Follow-up coverage incomplete</strong>}
+      </div>
+      <dl>
+        <div><dt>Checks linked to issues</dt><dd>{linkedChecks} / {failedChecks}</dd></div>
+        <div><dt>Pieces explicitly linked</dt><dd>{linkedPieces} / {followUpPieces}</dd></div>
+        <div><dt>Pieces timed</dt><dd>{followUpPieces - unmeasuredPieces} / {followUpPieces}</dd></div>
+        <div><dt>Implementation</dt><dd>{duration(trace.implementationMs)}</dd></div>
+        <div><dt>Supporting work</dt><dd>{duration(trace.supportingMs)}</dd></div>
+        <div><dt>Time without an explicit link</dt><dd>{duration(trace.unallocatedMs)}</dd></div>
+      </dl>
+      <small>
+        Shared pieces count once. Supporting work includes tests, documentation and evidence.
+        {trace.unallocatedMs > 0 && ' Time without an explicit link may include inferred matches already counted in rework.'}
+      </small>
+    </div>
+  );
 }
 
 function Accountability({ evidence, total }) {
@@ -213,7 +282,8 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
     <>
       <div className="imp-actions">
         <span>{s.internalRepairs} internal repair{s.internalRepairs === 1 ? '' : 's'}</span>
-        <span>{s.verifierRequests} verifier request{s.verifierRequests === 1 ? '' : 's'}</span>
+        <span>{s.verifierRequests} verifier {s.traceability ? 'issue' : 'request'}{s.verifierRequests === 1 ? '' : 's'}</span>
+        {s.traceability && <span>{s.traceability.failedChecks} failed check{s.traceability.failedChecks === 1 ? '' : 's'}</span>}
         <small>Totals include all evidence across filters and pages.</small>
       </div>
       <dl className="perf-metrics">
@@ -257,6 +327,7 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
         </div>
       </dl>
       <Accountability evidence={s.accountability} total={repairs} />
+      {s.traceability && <VerifierCoverage trace={s.traceability} />}
       <div>
         {c.partial > 0 && <p>Partial matches count as linked but still need review. The attribution rate counts fully linked repairs. Shared repair time counts once.</p>}
         {c.inheritedOriginals > 0 && <p>{c.inheritedOriginals} earlier original{c.inheritedOriginals === 1 ? '' : 's'} included from reviewed handoffs. Historical cost coverage is incomplete.</p>}

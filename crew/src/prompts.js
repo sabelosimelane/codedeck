@@ -28,10 +28,13 @@ const findingLinks = [
 
 const repairLinks = [causeLinks, findingLinks].join('\n');
 
+const issueLinks = 'When the workflow brief declares REPAIR_ISSUE lines, use the repairIssues in `crew status`. Set scope to follow_up and covers to ["B1"]. Give every plan entry an issueIds array of exact declared IDs and an activity of implementation, test, documentation or evidence. Cover every issue. For every `crew piece add`, including internal repairs, supply `--issue-ids <id>,<id> --activity <kind>` alongside any required cause. Link tests and evidence to the issues they address even on different files. Omit these fields when no issues are declared.';
+
 function workflowReport(runId, internalRepairs) {
   demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'reporter runId must be a Crew UUID');
   integer(internalRepairs, 'reporter internalRepairs', 0, Number.MAX_SAFE_INTEGER);
   return `${repairLinks}
+${issueLinks}
 In the handoff, list Crew ${runId} and the corresponding piece ID next to each changed path. Count ${internalRepairs} internal repairs separately from repairs requested by Verify.
 Include each piece’s exact targeted test command and result in the handoff as developer-reported evidence. Leave comprehensive verification to the workflow verifier. Do not run broad checks or claim they passed.`;
 }
@@ -105,6 +108,7 @@ Whoever claims the \`split\` piece reads the brief and the phase and adds every 
 ${paired ? pairedSplit : manualSplit}
 - \`scope\` is "phase" when the brief asks for the units below, or "follow_up" when it asks for something else first, such as repairs.
 
+${workflow ? issueLinks : ''}
 ## Where you are
 Environment variables set for you: ${envNames.length > 0 ? envNames.join(', ') : 'none of the project’s own'}.
 You may read files the brief names in ${runWorktree} (review findings, test environment notes, attachments): Git ignores some of them, so your worktree lacks them.
@@ -133,7 +137,7 @@ export function nextPrompt({ pending = [], workflow = false, held, claimable, me
   if (uncovered.length > 0) parts.push(`No piece covers ${uncovered.map(unit => `${unit.id} (${unit.text})`).join('; ')}: add one with \`crew piece add\`.`);
   if (needsUpdate) parts.push('Work was merged since your last update, or the run worktree changed: run `crew update` before you go on.');
   if (workflow) {
-    parts.push(focusedTests);
+    parts.push(focusedTests, issueLinks);
     if (!pending.length && (held || claimable.length)) parts.push(focusedFinish);
   }
   if (messages.length > 0) parts.push(`Messages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}`);

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { issueHistory } from './board/repair-issues.js';
 import { readFindings } from './repair-findings.js';
 import { applyReviews, reviewedOwner, reviewedPredecessors, reviewFor } from './quality-review.js';
 import { changedFile } from './board/paths.js';
@@ -28,6 +29,7 @@ function history(db, runId, pieces) {
   const followUp = new Set();
   let round = 1;
   const journal = readRows(db, 'events', { run_id: runId });
+  const issues = issueHistory(journal, pieces);
   const findings = readFindings(db, runId, pieces, journal);
   for (const event of journal) {
     const { kind, subject, id, actor, detail } = event;
@@ -88,8 +90,18 @@ function history(db, runId, pieces) {
         demand(item.submitted?.actor === actor, label + ' must match a submission');
         item.changes.push(changedRange(eventData(event), item.files, label));
       } else {
-        demand(actor === 'service' && (item.submitted ? detail === String(item.changes.length) : detail === ''),
-          label + ' must match its recorded submission and changed line count');
+        demand(actor === 'service', label + ' must be recorded by the service');
+        if (detail.startsWith('{')) {
+          const delivery = eventData(event);
+          demand(item.submitted && isObject(delivery) && Object.keys(delivery).length === 2
+            && typeof delivery.parentCommit === 'string' && PATTERNS.git.test(delivery.parentCommit)
+            && delivery.count === item.changes.length, label + ' requires the integration parent and changed line count');
+          item.parentCommit = delivery.parentCommit;
+        } else {
+          // Older deliveries recorded just the range count or no submission.
+          demand(item.submitted ? detail === String(item.changes.length) : detail === '',
+            label + ' must match its recorded submission and changed line count');
+        }
         demand(!item.by || (String(item.files.length) === item.by.detail && new Set(item.files).size === item.files.length),
           label + ' requires all distinct changed files');
         item.merged = event;
@@ -110,7 +122,7 @@ function history(db, runId, pieces) {
         'events row ' + item.by.id + ': merged_by must match the final claim and merge');
     }
   }
-  return { events, plans, followUp, evidence, starts, findings };
+  return { events, plans, followUp, evidence, starts, findings, issues };
 }
 
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
@@ -193,7 +205,7 @@ function requesterOf(piece, added, turns, workflowRunId) {
 
 function piecesOf(db, { runId, turns }, filter, commits, link = null) {
   const pieces = new Map(readRows(db, 'pieces', { run_id: runId }).map(piece => [piece.id, piece]));
-  const { events, plans, followUp, evidence, starts, findings } = history(db, runId, pieces);
+  const { events, plans, followUp, evidence, starts, findings, issues } = history(db, runId, pieces);
   const uses = new Map();
   const rows = [];
   for (const piece of pieces.values()) {
@@ -209,13 +221,14 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
     // Unclaimed work has no owner. Only a single workflow in this round can
     // identify it. Never export another workflow's paths to a filtered query.
     commits.set(runId + '/' + id, piece.merged_commit);
+    const parent = item?.parentCommit && { parentCommit: item.parentCommit };
     if (link) {
       if (!item?.merged || internalRepair(piece) || followUp.has(round)) continue;
       rows.push({entries:[],result:{
         crewRunId:runId, workflowRunId:link.workflowRunId, round, pieceId:id, inherited:true,
         paths:item.by ? item.files : piece.paths, internal:false, followUp:false, originalIds:[],
         createdAt:created?.at ?? null, mergedAt:item.merged.at,
-        units:item.units ?? piece.covers, commit:piece.merged_commit, changes:item.changes, initialOwner:null, attribution:null,
+        units:item.units ?? piece.covers, commit:piece.merged_commit, ...parent, changes:item.changes, initialOwner:null, attribution:null,
         owner:reviewedOwner(db,runId,log,link,item.merged), requester:null,
       }});
       continue;
@@ -224,6 +237,12 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
     const workflows = !entries.length && assignment?.workflowRunId
       ? new Set([assignment.workflowRunId])
       : new Set((entries.length ? entries : roundTurns).map(entry => entry.origin.workflowRunId));
+    const pin = issues.rounds.get(round);
+    if (pin) {
+      demand(followUp.has(round), 'Repair issues require follow_up scope for ' + id);
+      demand([...workflows].every(flow => flow === pin.workflowRunId), 'Conflicting repair issue workflow for ' + id);
+      workflows.add(pin.workflowRunId);
+    }
     const workflowRunId = workflows.size === 1 ? [...workflows][0] : null;
     if (filter !== null && workflowRunId !== filter) continue;
     const initialOwner = first && workflows.size <= 1 && first.origin.workflowRunId === workflowRunId
@@ -231,8 +250,9 @@ function piecesOf(db, { runId, turns }, filter, commits, link = null) {
     rows.push({ entries, result: {
       crewRunId: runId, workflowRunId, round, pieceId: id, paths: item?.by ? item.files : piece.paths, internal: internalRepair(piece),
       followUp: followUp.has(round), originalIds: findings.has(id) ? [] : links(piece, item, evidence, pieces),
-      units: item?.units ?? piece.covers, commit: piece.merged_commit, changes: item?.changes ?? [],
+      units: item?.units ?? piece.covers, commit: piece.merged_commit, ...parent, changes: item?.changes ?? [],
       attribution: item?.attribution ?? null, initialOwner,
+      ...issues.links.get(id),
       ...(findings.has(id) && {findingEvidence:{method:'reported',findings:findings.get(id)}}),
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,
       owner: workflows.size <= 1 ? ownerOf(entries, item?.by?.actor) : null,

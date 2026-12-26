@@ -1,6 +1,6 @@
 import { isVerifierStep } from './verification-requests.js';
 import { isDevelopmentStep } from '../../shared/pipeline-definitions.mjs';
-import { createHash } from 'node:crypto';
+import { traceCounters, traceVerifier } from './verifier-trace.js';
 import { assessmentComplete } from '../../shared/crew-quality.mjs';
 import { isCrewLaunch } from '../crew-settings.js';
 
@@ -22,7 +22,16 @@ function identity(context, owner, piece) {
   const stepIndex = owner?.stepIndex ?? null;
   const attempt = owner?.attempt ?? null;
   const assignment = context && stepIndex !== null ? assignmentAt(context, stepIndex, attempt) : null;
+  const history = context?.history;
+  const attemptRecord =
+    assignment && history.attempts.find((a) => a.stepIndex === stepIndex && a.attempt === attempt);
   return {
+    ...(attemptRecord &&
+      Object.hasOwn(attemptRecord, 'source') && {
+        assignmentSource: attemptRecord.source,
+        originTeamName: history.teamName ?? null,
+        originTeamRevision: history.teamRevision ?? null,
+      }),
     crewRunId: piece?.crewRunId ?? null,
     round: piece?.round ?? null,
     pieceId: piece?.pieceId ?? null,
@@ -64,7 +73,7 @@ function soloDeveloper(context, request) {
     (h) =>
       h.stepIndex === stepIndex &&
       Date.parse(h.createdAt) < Date.parse(request.createdAt) &&
-      h.checkIds.includes(request.checkId),
+      (request.checkIds ?? [request.checkId]).some((id) => h.checkIds.includes(id)),
   );
   if (delivered.length) {
     if (new Set(delivered.map((h) => h.attempt)).size > 1) return { link: 'ambiguous', pieces: [] };
@@ -214,6 +223,7 @@ function followUp(pieces, requests, request) {
   const matches = pieces.filter(
     (p) =>
       p.followUp &&
+      !p.issueIds &&
       !p.internal &&
       p.createdAt >= request.createdAt &&
       (!next || p.createdAt < next.createdAt) &&
@@ -321,18 +331,24 @@ export function reconcileRepairs(rows, summary) {
   const ids = new Set(),
     seen = new Set();
   let measured = 0;
-  for (const { id, repair, effortMs } of rows) {
+  for (const { id, repair, effortMs, followUps } of rows) {
     ids.add(id);
-    if (!repair || seen.has(key(repair))) continue;
-    seen.add(key(repair));
-    if (effortMs !== null) measured += effortMs;
+    for (const item of followUps?.length ? followUps : [{ piece: repair, effortMs }]) {
+      if (!item.piece || seen.has(key(item.piece))) continue;
+      seen.add(key(item.piece));
+      if (item.effortMs !== null) measured += item.effortMs;
+    }
   }
   const result = {
     ...summary.accountability,
     captured: ids.size,
     duplicateMs: Math.max(0, summary.repairMs - measured),
   };
-  result.complete = assessmentComplete(result, summary.internalRepairs + summary.verifierRequests);
+  result.complete = assessmentComplete(
+    result,
+    summary.internalRepairs + summary.verifierRequests,
+    summary.traceability,
+  );
   return result;
 }
 
@@ -355,6 +371,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     internal = new Set(),
     escaped = new Set();
   const repairs = new Map();
+  const traceability = traceCounters();
   const summary = {
     originals: 0,
     coverage: {
@@ -379,7 +396,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     costPerVerifiedUsd: null,
   };
   const describe = (p) => p && identity(contexts.get(p.workflowRunId), p.owner, p);
-  function record(row, inferred, repair, pieces, evidence, board) {
+  function record(row, inferred, repair, pieces, evidence, board, missingWork = false) {
     const review = reviewFor(row.id);
     if (
       review &&
@@ -389,10 +406,11 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       throw new Error('Review scope mismatch for ' + row.id);
     const classification = review?.classification ?? evidence?.classification ?? 'unresolved';
     const origin = originOf(row, inferred, pieces, contexts.get(row.workflowRunId), evidence, review);
-    const targets = board
-      ? origin.pieces.filter((p) => p.crewRunId === board && work.has(key(p)))
-      : origin.pieces;
-    if (board && !targets.length) return;
+    const targets =
+      board && !row.followUps?.length
+        ? origin.pieces.filter((p) => p.crewRunId === board && work.has(key(p)))
+        : origin.pieces;
+    if (board && !targets.length && !row.followUps?.length) return;
     if (board) summary.verifierRequests++;
     const people = origin.solo
       ? [origin.solo]
@@ -415,7 +433,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     } else summary.unknownOrigins++;
     accountability.assignments += people.length;
     accountability.pinned += pinned;
-    const needsReview = incomplete || origin.attribution?.coverage === 'partial';
+    const needsReview = missingWork || incomplete || origin.attribution?.coverage === 'partial';
     if (needsReview) accountability.unresolved++;
     const unresolved = !people.length;
     const detail = origin.attribution;
@@ -433,6 +451,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       if (row.source === 'internal') internal.add(id);
       if (row.impact === 'product') escaped.add(id);
     }
+    for (const item of row.followUps ?? []) repairs.set(key(item.piece), item.effortMs);
     if (repair) {
       repairs.set(key(repair), repair.effortMs);
     }
@@ -502,11 +521,18 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       }
     }
     const context = contexts.get(workflowRunId);
-    for (const request of requests) {
-      const { stepIndex, attempt, checkId, impact, createdAt } = request;
-      const id = createHash('sha256')
-        .update(JSON.stringify([workflowRunId, stepIndex, attempt, checkId]))
-        .digest('hex');
+    if (!workflowRunId) continue;
+    const trace = traceVerifier(
+      workflowRunId,
+      requests,
+      context?.notes?.verificationObligations?.(workflowRunId) ?? [],
+      pieces,
+      board,
+      traceability,
+    );
+    const included = new Set();
+    for (const { id, checkIds, request, links } of trace.issues) {
+      const { checkId, impact, createdAt } = request;
       let origin = verifierOrigin(request, workflowRunId);
       if (
         !board &&
@@ -515,9 +541,16 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       ) {
         origin = soloDeveloper(context, request);
       }
+      // A decision about one former check is not a decision about the
+      // group. Keep it pending until the canonical issue is reviewed.
+      const priorAlias = trace.aliasReview(request, reviewFor) && !reviewFor(id);
+      const missingWork = trace.missingWork(request);
+      const before = rows.length;
       record(
         {
           id,
+          checkIds,
+          followUps: links.map((p) => ({ piece: describe(p), activity: p.activity, effortMs: p.effortMs })),
           source: 'verifier',
           workflowRunId,
           checkId,
@@ -525,14 +558,20 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
           createdAt,
           requestedBy: identity(context, request),
         },
-        origin,
-        followUp(pieces, requests, request),
+        priorAlias ? unknown : origin,
+        links.find((p) => p.activity === 'implementation') ??
+          links[0] ??
+          (missingWork ? null : followUp(pieces, requests, request)),
         pieces,
-        request.attribution,
+        priorAlias ? null : request.attribution,
         board,
+        missingWork,
       );
+      if (rows.length > before) included.add(id);
     }
+    trace.reconcile(included);
   }
+  if (traceability.failedChecks || traceability.followUpPieces) summary.traceability = traceability;
   for (const ms of repairs.values()) {
     if (ms === null) continue;
     summary.repairMs += ms;

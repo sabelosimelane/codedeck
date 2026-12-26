@@ -17,8 +17,12 @@ it('records the submitted HEAD and exact post-image line ranges, separate from t
   run = await mergeRun({ inWorkflow: () => true });
   run.build('P1', { 'src/form/form.js': 'one\ntwo\n', 'src/form/log.txt': 'diff --git a/fake b/fake\n' });
   const submitted = git(run.member, 'rev-parse', 'HEAD');
+  const base = run.integration();
   await run.merge.finish(run.who, args);
   const piece = quality(run.home, { crewRunId: run.runId, workflowRunId: null }).pieces[0];
+  expect(piece.parentCommit).toBe(base);
+  expect(piece.parentCommit).toBe(git(run.member, 'rev-parse', piece.commit + '^1'));
+  expect(piece.parentCommit).not.toBe(submitted);
   expect(piece).toMatchObject({ units: ['T1'], commit: run.integration(), changes: [
     { path: 'src/form/form.js', from: 1, to: 2 },
     { path: 'src/form/log.txt', from: 1, to: 1 },

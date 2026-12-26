@@ -262,6 +262,27 @@ To remove the feature, delete `crew/`, `server/agent-profiles/crew.js` and its e
 
 ## Tracing repairs
 
+For workflow repairs, the dispatcher declares each issue on an unindented
+`REPAIR_ISSUE <issue ID> <canonical check ID>` line. Read `repairIssues` in
+`crew status` for the IDs pinned to this round. Use `scope: "follow_up"` and
+`covers: ["B1"]`. Every plan piece must supply a nonempty `issueIds` array of
+distinct declared IDs and an `activity` of `implementation`, `test`,
+`documentation` or `evidence`. Cover every issue at least once. Link a test
+or evidence file to each issue it supports even when its path differs from the fix.
+
+For later additions, including a reporter's internal repair, append
+`--issue-ids <id1>,<id2> --activity test` (or the actual activity) to
+`crew piece add`. Reporter cause evidence is still required separately. Add
+a replacement before dropping the last piece for an issue. A failed automatic
+final check has no proven issue link and remains unresolved. A repeated brief
+preserves the round's IDs, even if the update omits the markers. A different
+set needs a new round. Standalone and unmarked rounds omit the two fields.
+
+For each new delivery the private quality record includes `commit` and its
+`parentCommit`, the integration revision immediately before delivery. Historical
+records without the first parent omit it. The submitting developer's HEAD is
+stored separately in the journal.
+
 During reporting, `crew status` provides the current integration revision and eligible
 originals, including earlier rounds. For a simple repair, use `--repairs P1,P2` on
 `crew piece add` and describe the evidence in the goal. For a mixed repair, use

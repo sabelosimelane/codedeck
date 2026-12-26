@@ -1,4 +1,4 @@
-import { isUuid } from './pipeline-definitions.mjs';
+import { AGENT_ASSIGNMENT_SOURCES, isUuid } from './pipeline-definitions.mjs';
 import { checkedPage, isCrewRunId } from './crew-performance.mjs';
 
 export const repairClasses = Object.freeze([
@@ -31,6 +31,10 @@ const path = (v) =>
         .replace(/\/$/, '')
         .split('/')
         .every((part) => part && part !== '.' && part !== '..')));
+
+const activityTypes = ['implementation', 'test', 'documentation', 'evidence'];
+const checkKey = (id) =>
+  typeof id === 'string' && (id === '@remaining-tasks' || /^[\w.:#-]{1,256}$/.test(id));
 
 function usage(row) {
   const { closed, unresolved, costTurns, costUsd } = row;
@@ -93,6 +97,19 @@ function evidence(row, check) {
     return { path: r.path, from: r.from, to: r.to };
   });
   const result = { ...base, initialOwner: first, changes: ranges, attribution: null };
+  if (Object.hasOwn(row, 'parentCommit')) {
+    const { parentCommit, commit } = row;
+    check(
+      row.mergedAt &&
+        commit &&
+        typeof parentCommit === 'string' &&
+        parentCommit.length === commit.length &&
+        /^[a-f0-9]+$/.test(parentCommit) &&
+        parentCommit !== commit,
+      'parentCommit',
+    );
+    result.parentCommit = parentCommit;
+  }
   if (attribution === null) return result;
   check(row.internal && object(attribution), 'attribution');
   const { classification, reason, checkId } = attribution;
@@ -232,6 +249,20 @@ export function validateQualitySource(value, selection) {
       row.requester === null ? null : worker(row.requester, (ok, key) => check(ok, 'requester.' + key), true);
     if (requester && workflowRunId === null) check(requester.stepIndex === null, 'requester.stepIndex');
     const extra = {};
+    if (Object.hasOwn(row, 'issueIds') || Object.hasOwn(row, 'activity')) {
+      const { issueIds, activity } = row;
+      check(
+        workflowRunId &&
+          followUp &&
+          Array.isArray(issueIds) &&
+          issueIds.length &&
+          issueIds.length === new Set(issueIds).size &&
+          Array.from(issueIds).every((id) => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id)),
+        'issueIds',
+      );
+      check(activityTypes.includes(activity), 'activity');
+      Object.assign(extra, { issueIds: [...issueIds], activity });
+    }
     if (Object.hasOwn(row, 'inherited')) {
       check(row.inherited === true && !internal && !followUp && mergedAt && workflowRunId, 'inherited');
       extra.inherited = true;
@@ -283,6 +314,20 @@ function identity(value, check, field, acrossAttempts = false) {
     check(name === null || (id !== null && text(name, 64)), field + '.' + key + 'Name');
     Object.assign(result, { [key + 'Id']: id, [key + 'Name']: name, [key + 'Revision']: revision });
   }
+  if (['assignmentSource', 'originTeamName', 'originTeamRevision'].some((k) => Object.hasOwn(value, k))) {
+    const { assignmentSource, originTeamName, originTeamRevision } = value;
+    check(
+      AGENT_ASSIGNMENT_SOURCES.includes(assignmentSource) &&
+        ['team', 'trial', 'fallback'].includes(assignmentSource) === (value.teamId !== null),
+      field + '.assignmentSource',
+    );
+    check(originTeamName === null || text(originTeamName, 64), field + '.originTeamName');
+    check(
+      originTeamName === null ? originTeamRevision === null : positive(originTeamRevision),
+      field + '.originTeamRevision',
+    );
+    Object.assign(result, { assignmentSource, originTeamName, originTeamRevision });
+  }
   return result;
 }
 
@@ -292,12 +337,7 @@ function trace(row, check) {
   check(['internal', 'verifier'].includes(source), 'source');
   check(isUuid(workflowRunId) || (source === 'internal' && workflowRunId === null), 'workflowRunId');
   check(iso(createdAt) || (source === 'internal' && createdAt === null), 'createdAt');
-  check(
-    source === 'internal'
-      ? checkId === null
-      : typeof checkId === 'string' && (checkId === '@remaining-tasks' || /^[\w.:#-]{1,256}$/.test(checkId)),
-    'checkId',
-  );
+  check(source === 'internal' ? checkId === null : checkKey(checkId), 'checkId');
   check(impact === null || ['product', 'test', 'evidence'].includes(impact), 'impact');
   check(['explicit', 'path', 'unit', 'step', 'ambiguous', 'unknown'].includes(link), 'link');
   check(effortMs === null || count(effortMs), 'effortMs');
@@ -326,6 +366,32 @@ function trace(row, check) {
     return other;
   });
   const extra = {};
+  if (Object.hasOwn(row, 'checkIds') || Object.hasOwn(row, 'followUps')) {
+    const { checkIds, followUps } = row;
+    check(
+      source === 'verifier' &&
+        Array.isArray(checkIds) &&
+        checkIds[0] === checkId &&
+        new Set(checkIds).size === checkIds.length &&
+        Array.from(checkIds).every(checkKey),
+      'checkIds',
+    );
+    extra.checkIds = [...checkIds];
+    check(Array.isArray(followUps), 'followUps');
+    const pieces = new Set();
+    extra.followUps = Array.from(followUps, (f, i) => {
+      const path = 'followUps[' + i + ']';
+      check(object(f), path);
+      const piece = identity(f.piece, check, path + '.piece');
+      check(piece?.pieceId, path + '.piece');
+      const key = piece.crewRunId + '/' + piece.pieceId;
+      check(!pieces.has(key), path + '.pieceId');
+      pieces.add(key);
+      check(activityTypes.includes(f.activity), path + '.activity');
+      check(f.effortMs === null || count(f.effortMs), path + '.effortMs');
+      return { piece, activity: f.activity, effortMs: f.effortMs };
+    });
+  }
   if (Object.hasOwn(row, 'attribution')) {
     check(source === 'internal', 'attribution');
     extra.attribution = attribution(row.attribution, check, seen);
@@ -365,8 +431,12 @@ function work(row, check) {
   return { id, source, workflowRunId, createdAt, original, internal, verifier, ...coverage(row, check) };
 }
 
-export function assessmentComplete(a, total) {
+export function assessmentComplete(a, total, traceability) {
   return (
+    (!traceability ||
+      (traceability.failedChecks === traceability.linkedChecks &&
+        traceability.followUpPieces === traceability.linkedPieces &&
+        traceability.unmeasuredPieces === 0)) &&
     a.captured === total &&
     a.classified === total &&
     a.applicable === a.linked &&
@@ -376,7 +446,7 @@ export function assessmentComplete(a, total) {
   );
 }
 
-function checkedAccountability(value, total) {
+function checkedAccountability(value, total, traceability) {
   requireField(object(value), 'summary.accountability');
   const a = {};
   for (const key of [
@@ -404,7 +474,10 @@ function checkedAccountability(value, total) {
       a.confirmed + a.inferred === a.linked,
     'summary.accountability counts',
   );
-  requireField(value.complete === assessmentComplete(a, total), 'summary.accountability.complete');
+  requireField(
+    value.complete === assessmentComplete(a, total, traceability),
+    'summary.accountability.complete',
+  );
   return { ...a, complete: value.complete };
 }
 
@@ -446,7 +519,34 @@ export function validateQualityPage(value) {
   requireField(s.verified <= s.runs, 'verified');
   requireField(s.measuredRepairs <= s.repairPieces, 'measuredRepairs');
   const all = s.internalRepairs + s.verifierRequests;
-  summary.accountability = checkedAccountability(s.accountability, all);
+  if (Object.hasOwn(s, 'traceability')) {
+    const t = s.traceability;
+    const out = {};
+    for (const field of [
+      'failedChecks',
+      'linkedChecks',
+      'followUpPieces',
+      'linkedPieces',
+      'unmeasuredPieces',
+      'implementationMs',
+      'supportingMs',
+      'unallocatedMs',
+    ]) {
+      requireField(object(t) && count(t[field]), 'summary.traceability.' + field);
+      out[field] = t[field];
+    }
+    requireField(
+      t.failedChecks >= s.verifierRequests &&
+        t.linkedChecks <= t.failedChecks &&
+        t.linkedPieces <= t.followUpPieces &&
+        t.unmeasuredPieces <= t.followUpPieces &&
+        t.implementationMs + t.supportingMs <= s.repairMs &&
+        (!t.unallocatedMs || t.linkedPieces < t.followUpPieces),
+      'summary.traceability',
+    );
+    summary.traceability = out;
+  }
+  summary.accountability = checkedAccountability(s.accountability, all, summary.traceability);
   const total = {
     pending: summary.accountability.unresolved,
     work: s.originals,

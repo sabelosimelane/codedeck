@@ -413,5 +413,70 @@
         "reconciles a predecessor board"
       ]
     ]
+  },
+  {
+    "id": "verifier-reconciliation",
+    "owner": "Workflow performance",
+    "risk": "critical",
+    "rule": "Reconcile proof obligations, original assignments and linked work independently. Count shared time once, separate supporting work from implementation, and leave incomplete or disputed attribution open.",
+    "sources": [
+      "server/pipelines/verifier-trace.js",
+      "server/pipelines/crew-quality.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "reconciles 16 failed checks"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "blocks a complete assessment"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "rejects invalid issue and activity pairs"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "validates every trace counter"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "replays the sixteen proof IDs"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "keeps an internal service repair"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "retains a validated first parent"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "rejects a team silently attached"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "requires a matching earlier solo handoff"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "rejects issue receipts"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "keeps an inherited original visible"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "does not certify linked pieces"
+      ],
+      [
+        "server/__tests__/verifier-trace-premises.test.js",
+        "does not discard a historical decision"
+      ]
+    ]
   }
 ]

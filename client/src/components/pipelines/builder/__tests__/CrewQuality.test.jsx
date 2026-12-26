@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { Results, RunTable } from '../WorkflowPerformance';
 import { QualityDetails } from '../CrewPerformance';
+import { QualityReport } from '../CrewQuality';
 
 const crewRunId = '11111111-1111-4111-8111-111111111111';
 const workflowRunId = '22222222-2222-4222-8222-222222222222';
@@ -55,6 +56,96 @@ const table = async () => within(await screen.findByRole('table', { name: 'Repai
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+const assigned = { ...origin, teamId: null, teamName: null, teamRevision: null, assignmentSource: 'override',
+  originTeamName: 'Med Tier', originTeamRevision: 8 };
+const traceability = { failedChecks: 16, linkedChecks: 16, followUpPieces: 6, linkedPieces: 6, unmeasuredPieces: 0,
+  implementationMs: 90000, supportingMs: 30000, unallocatedMs: 0 };
+const grouped = {
+  ...summary, traceability, verifierRequests: 5, repairMs: 222000, repairPieces: 7, measuredRepairs: 7,
+  coverage: { ...summary.coverage, complete: 6 },
+  accountability: { ...accountability, captured: 6, classified: 6, applicable: 6, linked: 6, assignments: 6,
+    pinned: 6, confirmed: 6, inferred: 0, unresolved: 0, complete: true },
+};
+const pieces = ['implementation', 'implementation', 'test', 'documentation', 'evidence', 'implementation']
+  .map((activity, i) => ({
+    activity, effortMs: activity === 'implementation' ? 30000 : 10000,
+    piece: { ...origin, pieceId: 'P' + (i + 9), memberId: 'm' + (i + 4), round: 2, attempt: 3,
+      assignmentSource: 'team', originTeamName: null, originTeamRevision: null },
+  }));
+const issues = [[0, 2], [1, 2], [3], [4], [5]].map((indexes, i) => {
+  const checkIds = Array.from({ length: [5, 3, 3, 2, 3][i] }, (_, j) => 'check-' + i + '-' + j);
+  const followUps = indexes.map(n => pieces[n]);
+  const primary = followUps.find(f => f.activity === 'implementation');
+  return {
+    ...finding, original: assigned, link: 'explicit', confidence: 'confirmed', needsReview: false,
+    id: 'issue-' + i, checkId: checkIds[0], checkIds, followUps,
+    repair: primary?.piece ?? null, effortMs: primary?.effortMs ?? null,
+  };
+});
+
+it('distinguishes failed checks, verifier issues and shared follow-up pieces without adding time twice', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, ...issues], { summary: grouped })));
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  const repairs = await table();
+  expect(screen.getByText('Assessment complete')).toBeTruthy();
+  expect(screen.getByText('5 verifier issues')).toBeTruthy();
+  expect(screen.getByText('16 failed checks')).toBeTruthy();
+  expect(screen.getByText('7 / 7 repair pieces timed')).toBeTruthy();
+  expect(screen.getByText('3m 42s')).toBeTruthy();
+  const coverage = within(screen.getByRole('region', { name: 'Verifier follow-up' }));
+  for (const [label, value] of [['Checks linked to issues', '16 / 16'], ['Pieces explicitly linked', '6 / 6'],
+    ['Pieces timed', '6 / 6'], ['Implementation', '1m 30s'], ['Supporting work', '30s']])
+    expect(coverage.getByText(label).nextElementSibling.textContent).toBe(value);
+  expect(coverage.getByText(/Shared pieces count once/)).toBeTruthy();
+  expect(coverage.queryByText(/incomplete/)).toBeNull();
+  const rows = repairs.getAllByRole('row');
+  expect(rows.length).toBe(7);
+  const first = within(rows[2]);
+  const effort = within(first.getAllByRole('cell').at(-1));
+  expect(effort.getByText('Implementation · 30s')).toBeTruthy();
+  expect(effort.getByText('Test · 10s')).toBeTruthy();
+  expect(effort.getByText('11111111/P11')).toBeTruthy();
+  for (const text of ['check-0-0', 'check-0-4', 'P9', 'P11', 'Implementation · 30s', 'Test · 10s',
+    'm6 · codex · example', 'Individual override', 'Workflow team · Med Tier · r8']) {
+    expect(first.getByText(text)).toBeTruthy();
+  }
+  expect(first.getAllByText('North · r2')).toHaveLength(2);
+  expect(first.queryByText('No team recorded')).toBeNull();
+  expect(repairs.getAllByText('P11')).toHaveLength(2);
+  expect(repairs.getByText('Documentation · 10s')).toBeTruthy();
+  expect(repairs.getByText('Evidence · 10s')).toBeTruthy();
+});
+
+it('flags unlinked and untimed verifier work separately and labels legacy path matches', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair,
+    { ...issues[0], repair: pieces[0].piece, effortMs: 30000, followUps: [] },
+    { ...issues[1], followUps: [{ ...pieces[2], effortMs: null }], repair: null, effortMs: null },
+    ...issues.slice(2)], { summary: { ...grouped, repairMs: 182000, repairPieces: 6, measuredRepairs: 5,
+      accountability: { ...grouped.accountability, complete: false }, traceability: {
+        ...traceability, linkedChecks: 14, linkedPieces: 4, unmeasuredPieces: 1, unallocatedMs: 30000,
+        implementationMs: 30000, supportingMs: 20000 } } })));
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  await table();
+  const coverage = within(screen.getByRole('region', { name: 'Verifier follow-up' }));
+  expect(screen.getByText('Assessment incomplete')).toBeTruthy();
+  for (const text of ['Follow-up coverage incomplete', '14 / 16', '4 / 6', '5 / 6', 'Time without an explicit link'])
+    expect(coverage.getByText(text)).toBeTruthy();
+  expect(coverage.getByText(/may include inferred matches/)).toBeTruthy();
+  expect(screen.getByText('Inferred repair by path')).toBeTruthy();
+  expect(screen.getByText('P9')).toBeTruthy();
+  expect(screen.getByText('Test · Unavailable')).toBeTruthy();
+});
+
+it('keeps the assigned team distinct from the workflow team on original pieces', () => {
+  render(<QualityReport source="work" rows={[{ ...work, original: assigned }]} summary={grouped} />);
+  const originals = within(screen.getByRole('table', { name: 'Original work' }));
+  for (const text of ['Individual override', 'Workflow team · Med Tier · r8'])
+    expect(originals.getByText(text)).toBeTruthy();
+  expect(originals.queryByText('No team recorded')).toBeNull();
 });
 
 it('inspects a workflow without loading effort, counting distinct repaired originals and showing pinned assignments', async () => {

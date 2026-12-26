@@ -28,6 +28,14 @@ describe('who verifies the integrated work', () => {
     }
   });
 
+  it('teaches both new and resumed workflow members how to link all repair work', () => {
+    for (const text of [...turns(), reporterPrompt({ ...report, workflow:true }), reporterAgainPrompt({ ...report, workflow:true })]) {
+      for (const term of ['REPAIR_ISSUE', 'issueIds', 'activity', '--issue-ids', '--activity', 'documentation', 'evidence']) {
+        expect(text).toContain(term);
+      }
+    }
+  });
+
   it('requires focused TDD and evidence for each workflow assignment, including repairs and new claims', () => {
     for (const text of [...turns(), ...turns({ held: null, claimable: ['P4'] })]) {
       expect(text).toMatch(/only targeted tests.*your piece/i);

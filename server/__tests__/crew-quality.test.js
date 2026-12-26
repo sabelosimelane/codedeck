@@ -454,6 +454,8 @@ describe('repair attribution and quality measures', () => {
     expect(body.summary).toEqual({
       ...summary,
       verifierRequests: 2,
+      traceability: { failedChecks: 2, linkedChecks: 2, followUpPieces: 1, linkedPieces: 0,
+        unmeasuredPieces: 0, implementationMs: 0, supportingMs: 0, unallocatedMs: 450 },
       accountability: {
         ...summary.accountability,
         captured: 3,

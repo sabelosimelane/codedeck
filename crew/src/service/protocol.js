@@ -6,6 +6,7 @@ import { isObject } from '../guard.js';
 import { pathProblem } from '../board/paths.js';
 import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
 import { classifications, hasAttribution, repairProblem } from '../board/accountability.js';
+import { activities, issueProblem, validIssueIds } from '../board/repair-issues.js';
 import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
 
@@ -50,6 +51,11 @@ const noteId = matching(PATTERNS.note, 'must be a note, such as N1');
 const key = matching(KEY, 'must be 1 to 32 of a-z, 0-9 and -');
 const kind = oneOf(NOTE_KINDS.filter(name => name !== 'owner'));
 
+// The pair is optional only until the authenticated board identifies the round.
+const issueFields = {
+  issueIds: optional(test('must be a non-empty list of distinct SHA-256 issue IDs', validIssueIds)),
+  activity: optional(oneOf(activities)),
+};
 const pieceFields = dependency => ({
   title: required(textOf(120, true)),
   goal: required(textOf(4000)),
@@ -82,7 +88,9 @@ const pieces = (value, at) => {
   value.forEach((entry, index) => {
     if (!isObject(entry)) problems.push([`${at}[${index}]`, 'must be an object']);
     else {
-      value[index] = read(entry, { key: required(key), ...pieceFields(key) }, `${at}[${index}].`, problems);
+      value[index] = read(entry, { key: required(key), ...pieceFields(key), ...issueFields }, `${at}[${index}].`, problems);
+      const problem = issueProblem(entry);
+      if (problem && !problems.length) problems.push([`${at}[${index}]`, problem]);
     }
   });
   return problems;
@@ -105,7 +113,7 @@ const COMMANDS = {
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
-  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)),
+  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), ...issueFields, repairs: optional(list(1, 30, pieceId)),
     findings: optional(findings), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
@@ -175,6 +183,10 @@ export function readCommand(command, args) {
   // even on failure, or a retry could silently shed the rejected fields.
   const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
   const found = read(input, fields, '', problems);
+  if (command === 'piece.add') {
+    const issue = issueProblem(input);
+    if (issue && !problems.length) problems.push(['piece.add', issue]);
+  }
   if (!problems.length && command === 'piece.add' && hasAttribution(found)) {
     const problem = repairProblem(found);
     if (problem) problems.push(['piece.add', problem]);

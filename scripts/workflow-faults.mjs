@@ -1,5 +1,14 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'lost-supporting-effort', source: 'server/pipelines/verifier-trace.js',
+    before: 'issue.links.push(p);', after: "if (p.activity === 'implementation') issue.links.push(p);",
+    test: 'server/__tests__/verifier-trace-premises.test.js', title: 'reconciles 16 failed checks' },
+  { id: 'missing-proof-link', source: 'server/pipelines/verifier-trace.js',
+    before: 'if (expected.get(key) === observed.get(key)) totals.linkedChecks++;', after: 'totals.linkedChecks++;',
+    test: 'server/__tests__/verifier-trace-premises.test.js', title: 'blocks a complete assessment' },
+  { id: 'uncovered-issue', source: 'crew/src/board/repair-issues.js',
+    before: 'if ([...pin.issues.keys()].some(id => !covered.has(id)))', after: 'if (false)',
+    test: 'crew/__tests__/repair-issues-premises.test.js', title: 'rejects missing assignments' },
   { id: 'reused-piece-number', source: 'server/pipelines/crew-quality.js',
     before: 'originalIds.map((id) => byId.get(id))', after: "originalIds.map((id) => byId.get(p.crewRunId + '/' + id.split('/')[1]))",
     test: 'server/__tests__/crew-quality-findings.test.js', title: 'P10 uses the inherited P5 once' },

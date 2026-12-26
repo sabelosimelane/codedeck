@@ -6,6 +6,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { absolute, demand, isObject, text } from '../guard.js';
+import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, roundIssues } from './repair-issues.js';
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
@@ -114,7 +115,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     writeFileSync(briefFile(runId, round), brief, { mode: 0o600 });
   };
   /** The units and the split piece of a round that begins. */
-  function begin(run, plan, brief) {
+  function begin(run, plan, brief, link) {
+    pinIssues(db, run, brief, link, event);
     const { id: runId, round } = run;
     keepBrief(runId, round, brief);
     for (const unit of plan.units) insert(db, 'units', { run_id: runId, round, ...unit, done: 0 });
@@ -127,18 +129,18 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   }
 
   /** Keeps the brief, records the units and creates the round's split piece (§9.1). */
-  function startRound(runId, { brief, found: plan, link = null }) {
+  function startRound(runId, { brief, found: plan, link = currentLink() }) {
     demandPlan(brief, plan, 'startRound');
     transaction(() => {
       const run = runOf(runId);
       demand(piecesOf(run).length === 0, 'startRound: this round has already started');
       if (link !== null) recordHandoff(db, run, link, record);
-      begin(run, plan, brief);
+      begin(run, plan, brief, link);
     });
   }
 
   /** The round after a reported one: notes and earlier pieces stay, conversations and counts start again (§10.2). */
-  function newRound(runId, { brief, found: plan, profile, projectConfig }) {
+  function newRound(runId, { brief, found: plan, profile, projectConfig, link = currentLink() }) {
     demandPlan(brief, plan, 'newRound');
     demand(isObject(profile), 'newRound: profile must be an object');
     demand(isObject(projectConfig), 'newRound: projectConfig must be an object');
@@ -160,7 +162,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
           joined(runId, member.id, round);
         }
       }
-      begin({ ...run, round }, plan, brief);
+      begin({ ...run, round, scope: null }, plan, brief, link);
       record(runId, 'round', String(round));
     });
   }
@@ -170,10 +172,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
    * one keeps its id and whether it is done. A follow-up's one unit stays, and so does a phase that
    * is wholly done: its tasks are ticked, so the plan no longer shows them.
    */
-  function rebrief(runId, { brief, found: plan }) {
+  function rebrief(runId, { brief, found: plan, link = currentLink() }) {
     demandPlan(brief, plan, 'rebrief');
     transaction(() => {
       const run = runOf(runId);
+      pinIssues(db, run, brief, link, event);
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -356,7 +359,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const { run, member } = context(who);
     const pieces = piecesOf(run);
     const held = pieces.find(piece => piece.claimed_by === member.id);
+    const pin = roundIssues(db, run);
     return {
+      ...(pin && { repairIssues: [...pin.issues].map(([issueId, checkId]) => ({ issueId, checkId })) }),
       you: member.id, round: run.round, state: run.status, scope: run.scope,
       ...(member.id === REPORTER ? { evidence: reporterEvidence(db, run) } : {}),
       phase: run.phase_source === null ? null : { source: run.phase_source, heading: run.phase_heading },
@@ -420,11 +425,12 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     depends_on, merge_after, status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: member.id,
   });
 
-  function insertWork(piece) {
+  function insertWork(piece, input) {
     const units = JSON.stringify([...new Set(piece.covers)]);
     demand(units.length <= 6500, 'original piece coverage exceeds event capacity');
     insert(db, 'pieces', piece);
     event(piece.run_id, piece.created_by, 'piece_units', piece.id, units);
+    if (input) recordIssues(piece, input, event);
   }
 
   function planAdd(who, { scope, reason, pieces: given }) {
@@ -433,6 +439,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandBuilder(member);
       const split = piecesOf(run).find(piece => piece.kind === 'split');
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
+      const pin = roundIssues(db, run);
+      if (pin && scope !== 'follow_up') throw new Refused('Repair issues require scope follow_up and unit B1.');
+      for (const piece of given) checkIssues(pin, piece);
+      requireCoverage(pin, given);
       const units = scopeUnits({ scope, units: unitsOf(run) });
       const problems = planProblems({
         pieces: given.map(({ key, covers, depends_on, merge_after }) => ({ ref: key, covers, depends_on, merge_after })),
@@ -449,7 +459,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       for (const { merge_after = [], ...piece } of ordered) {
         insertWork(newPiece(run, member, ids[piece.key], {
           ...piece, depends_on: piece.depends_on.map(key => ids[key]), merge_after: merge_after.map(key => ids[key]),
-        }));
+        }), piece);
       }
       setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
       if (paired && given.some(piece => piece.merge_after?.length) &&
@@ -480,13 +490,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         }
       }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
+      checkIssues(roundIssues(db, run), given);
       const added = newPiece(run, member, id, given);
       if (member.id !== REPORTER && hasAttribution(given)) throw new Refused('Only the reporter can add repair evidence.');
       if (Object.hasOwn(given, 'findings')) checkRepairLinks(db, run, given);
       const attribution = member.id === REPORTER ? reporterAttribution(given) : null;
       if (Object.hasOwn(given, 'repairs')) checkRepairLinks(db, run, given);
       demandSound(run, [...pieces, added]);
-      insertWork(added);
+      insertWork(added, given);
       const detail = given.findings ? { findingCount: given.findings.length, attribution } : attribution;
       event(run.id, member.id, 'piece_add', id, detail === null ? '' : JSON.stringify(detail));
       for (const item of given.findings ?? []) event(run.id, member.id, 'repair_finding', id, JSON.stringify(item));
@@ -513,6 +524,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandSplit(run, pieces);
       const piece = found(pieces, 'piece', id, 'crew piece list');
       if (piece.kind === 'split') throw new Refused('the split piece cannot be changed');
+      if (Object.hasOwn(changes, 'issueIds') || Object.hasOwn(changes, 'activity')) {
+        throw new Refused('The issueIds and activity are pinned. Add a replacement before dropping an open piece.');
+      }
       if (!['open', 'claimed', 'stuck'].includes(piece.status)) throw new Refused(`${id} is ${piece.status}: only an open, claimed or stuck piece can be amended`);
       if (piece.status === 'claimed') {
         const blocker = changes.paths && inTheWay(run, pieces, id, changes.paths);
@@ -539,6 +553,12 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       if (piece.status !== 'open') throw new Refused(`${id} is ${piece.status}: only an open piece can be dropped`);
       const dependent = pieces.find(other => other.status !== 'dropped' && (other.depends_on.includes(id) || other.merge_after.includes(id)));
       if (dependent) throw new Refused(`${dependent.id} depends on ${id}: amend or drop ${dependent.id} first`);
+      const pin = roundIssues(db, run);
+      if (pin) {
+        const all = new Map(readRows(db, 'pieces', { run_id: run.id }).map(p => [p.id, p]));
+        const { links } = issueHistory(readRows(db, 'events', { run_id: run.id }), all);
+        requireCoverage(pin, pieces.filter(p => p.id !== id && p.kind === 'work' && p.status !== 'dropped').map(p => links.get(p.id)));
+      }
       setPiece(run, id, { status: 'dropped' });
       demandSound(run, piecesOf(run), pieces);
       event(run.id, member.id, 'piece_drop', id);
@@ -665,7 +685,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       for (const file of changedFiles) event(runId, piece.claimed_by, 'merged_path', id, file);
       event(runId, piece.claimed_by, 'submitted', id, submitted);
       for (const range of ranges) event(runId, piece.claimed_by, 'changed_lines', id, JSON.stringify(range));
-      event(runId, 'service', 'merged', id, String(ranges.length));
+      // The queue advances its ref from this exact integration SHA. Capture
+      // it before later deliveries or outside edits can move the baseline.
+      event(runId, 'service', 'merged', id, JSON.stringify({ parentCommit: run.integration_commit, count: ranges.length }));
       return marked.map(note => shown({ ...note, possibly_outdated_by: id }));
     });
   }

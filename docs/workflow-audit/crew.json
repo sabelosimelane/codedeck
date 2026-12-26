@@ -565,5 +565,66 @@
         "refuses sources assigned to a different workflow before the first turn"
       ]
     ]
+  },
+  {
+    "id": "follow-up-issues",
+    "owner": "Crew planner and board",
+    "risk": "critical",
+    "rule": "A marked round covers every dispatched issue. Preserve the complete issue set and activity for every planned and added piece. Keep a verifiable first parent on delivery and reject orphaned links on replay.",
+    "sources": [
+      "crew/src/board/repair-issues.js",
+      "crew/src/board/board.js",
+      "crew/src/prompts.js",
+      "crew/src/service/protocol.js",
+      "crew/src/quality.js",
+      "crew/src/effort.js",
+      "crew/bin/crew.cjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/quality.test.js",
+        "pins the integration at delivery"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "persists five exact issues"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "rejects missing assignments"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "links developer and reporter additions"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "validates issue IDs and activities"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "accepts issue declarations at the start"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "refuses malformed or duplicate declarations"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "leaves standalone and unmarked"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "fails closed on lost, malformed"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "rejects orphaned or duplicated evidence"
+      ],
+      [
+        "crew/__tests__/repair-issues-premises.test.js",
+        "refuses a marked dispatch"
+      ]
+    ]
   }
 ]

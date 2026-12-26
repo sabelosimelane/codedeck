@@ -259,6 +259,7 @@ try {
         agentId: pair.id, agentName: pair.name, agentRevision: 1,
         teamId, teamName: 'Product', teamRevision: 1, provider: 'codex', model: 'example',
       };
+      const builderPiece = { ...original, pieceId: 'P8', round: 2, attempt: 2, agentId: builder.id, agentName: builder.name };
       const work = Array.from({ length: 6 }, (_, i) => ({
         id: 'work-' + i, source: 'work', workflowRunId, createdAt: asOf,
         units: ['T' + (i + 1)], commit: 'ab'.repeat(20),
@@ -273,7 +274,9 @@ try {
             confirmed: 1, inferred: 1, unresolved: 2, duplicateMs: 0, complete: false },
           originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
           coverage: { complete: 1, partial: 1, unresolved: 0, inheritedOriginals: 0, findings: 3, linkedFindings: 2 },
-          unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: local ? 0 : 1,
+          traceability: { failedChecks: 2, linkedChecks: 2, followUpPieces: 2, linkedPieces: 2, unmeasuredPieces: 0,
+            implementationMs: 30000, supportingMs: 12000, unallocatedMs: 0 },
+          unknownOrigins: 0, repairMs: 114000, measuredRepairs: 3, repairPieces: 3, verified: 0, runs: local ? 0 : 1,
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
         data: source === 'work' ? work : [{
@@ -290,8 +293,12 @@ try {
         }, {
           id: 'repair-2', source: 'verifier', workflowRunId, createdAt: asOf, checkId: 'AC-2', impact: 'product',
           classification: 'implementation', confidence: 'inferred', needsReview: true, version: 0, reviewed: false,
-          link: 'path', original: { ...original, memberId: 'm2', pieceId: 'P3' }, additionalOriginals: [],
-          repair: { ...original, pieceId: 'P8', round: 2, attempt: 2, agentId: builder.id, agentName: builder.name },
+          link: 'path', original: { ...original, memberId: 'm2', pieceId: 'P3', assignmentSource: 'override',
+            teamId: null, teamName: null, teamRevision: null, originTeamName: 'Med Tier', originTeamRevision: 8 },
+          additionalOriginals: [],
+          checkIds: ['AC-2', 'review-1-1-1'], repair: builderPiece,
+          followUps: [{ piece: builderPiece, activity: 'implementation', effortMs: 30000 },
+            { piece: { ...original, pieceId: 'P9', round: 2, attempt: 2 }, activity: 'test', effortMs: 12000 }],
           requestedBy: { ...original, stepIndex: 1, agentId: verifier.id, agentName: verifier.name,
             crewRunId: null, round: null, pieceId: null, memberId: null, provider: null, model: null },
           effortMs: 30000,
@@ -494,6 +501,12 @@ try {
   await repairs.getByText('AC-2', { exact: true }).waitFor();
   await repairs.getByText('Reviewer · r1', { exact: true }).waitFor();
   await repairs.getByText('Builder · r1', { exact: true }).waitFor();
+  await repairs.getByText('Individual override', { exact: true }).waitFor();
+  await repairs.getByText('Workflow team · Med Tier · r8', { exact: true }).waitFor();
+  await repairs.getByText('Test · 12s', { exact: true }).waitFor();
+  await repairs.getByText('2 failed checks', { exact: true }).click();
+  await repairs.getByText('review-1-1-1', { exact: true }).waitFor();
+  await page.getByRole('region', { name: 'Verifier follow-up' }).getByText('Supporting work', { exact: true }).waitFor();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);

@@ -429,6 +429,34 @@ describe('Phase 4 through the engine', () => {
         reason:expect.stringContaining('Add a CASES line for each product REPAIR: AC-1')});
     });
   });
+  it.each([false,true])('binds repair dispatch to the final tested candidate including allowed test edits, drift %s',async drift=>{
+    const {ctx,run,write,checks,confirm,header,request} = await launch();
+    writeFileSync(path.join(dir,'app.test.js'),'assert.equal(save(),1)');
+    write({...proof,evidence:'app.test.js',repair:{path:'app.test.js',before:'missing coverage',after:'assertion passes'}},
+      'REPAIR 1 C | app.js | order is lost');
+    expect(await confirm('CONTINUE')).toMatchObject({ok:true});
+    const final = checks().at(-1).body.candidateDigest;
+    expect(final).not.toBe(header.split(' ')[2]);
+    if (drift) writeFileSync(path.join(dir,'app.js'),'changed after handoff');
+    ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
+    const state = ()=>ctx.runStore.get(run.id);
+    await vi.waitFor(()=>expect(ctx.started().request!==request || state().status!=='running').toBe(true),{timeout:3000});
+    if (drift) {
+      expect(state().error).toMatch(/candidate.*changed/i);
+      expect(ctx.started().request).toBe(request);
+    } else {
+      expect(ctx.started().request.command).toMatch(/^REPAIR_ISSUE [a-f0-9]{64} C$/m);
+      const original = ctx.started().request;
+      writeFileSync(path.join(dir,'app.js'),'partial repair');
+      await ctx.engine.stop(run.id);
+      await ctx.engine.resume(run.id);
+      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(original),{timeout:3000});
+      expect(ctx.started().request.command.match(/^REPAIR_ISSUE .+$/gm)).toEqual(original.command.match(/^REPAIR_ISSUE .+$/gm));
+    }
+    expect(createNoteStore(ctx.db).verificationObligations(run.id)).toMatchObject([
+      {checkId:'C',candidateDigest:final,dispatchedAt:drift ? null : expect.any(String)},
+    ]);
+  });
   it('binds documented test-only changes to the repaired candidate',async()=>{
     const {write,checks,confirm,header} = await launch();
     writeFileSync(path.join(dir,'app.test.js'),'assert.equal(save(),1)');
@@ -946,6 +974,7 @@ describe('Phase 4 through the engine', () => {
     const routes = () => quality.listEvents(run.id).filter(e=>e.kind==='closure').map(e=>e.body.route);
     const stepStarted = async (index, attempt) => {
       await vi.waitFor(()=>expect(state().steps[index]).toMatchObject({status:'running',attempt}),{timeout:3000});
+      await vi.waitFor(()=>expect(ctx.started().request.requestId).toBe('run-'+run.id+'-'+index+'-'+attempt),{timeout:3000});
       // The engine has composed this step's prompt: Test's carries its attempt, Develop's no Test header.
       await vi.waitFor(()=>expect(ctx.started().request.command.includes('TEST-PROOF '+attempt+' ')).toBe(index === 1),{timeout:3000});
     };
@@ -964,6 +993,7 @@ describe('Phase 4 through the engine', () => {
     }
     async function develop(attempt) {
       await stepStarted(0, attempt);
+      expect(ctx.started().request.command).toMatch(/^REPAIR_ISSUE [a-f0-9]{64} sync-replay$/m);
       ctx.started().notify({status:'complete',iteration:1});
     }
     await test(1);

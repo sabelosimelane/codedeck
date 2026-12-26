@@ -9,7 +9,9 @@ import path from 'node:path';
 import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
-import { repairRecords, deliveredChecks, isVerifierStep } from './verification-requests.js';
+import { isDeepStrictEqual } from 'node:util';
+import { verifierIssueId } from './verifier-issue-id.js';
+import { repairRecords, repairObligations, groupedChecks, deliveredChecks, isVerifierStep } from './verification-requests.js';
 import { REPAIR_CLASSES } from './repair-accountability.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, describeRepairDispatch } from './repair-evidence.js';
 import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
@@ -536,7 +538,7 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             parseTestTimings(note.content);
-            if (note.content.includes('REPAIR_')) repairRecords(note.content, attempt);
+            if (note.content.includes('REPAIR_') || note.content.includes('same rule as ')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
               // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
@@ -1519,11 +1521,62 @@ export function createRunEngine({
     });
   }
 
-  function pinRequest(run, cause) {
-    const stepIndex = run.currentStepIndex;
-    noteStore.pinVerification(run.id, {
-      stepIndex, stepName:run.definition.steps[stepIndex].name, attempt:run.steps[stepIndex].attempt, ...cause,
+  function verificationStep(run,stepIndex,attempt) {
+    const step = run.definition.steps[stepIndex];
+    let candidateDigest = null;
+    if (runStore.quality && (step.testCapability || step.reviewCapability)) {
+      const events = runStore.quality.listEvents(run.id)
+        .filter(event=>event.body.stepIndex === stepIndex && event.body.attempt === attempt);
+      // Initial evidence predates permitted Test edits. Use the final checkout
+      // from the accepted Test submission, or the reconciled Review-only one.
+      const final = events.findLast(event=>event.kind === 'check' && event.body.protocol === 'test-v1')
+        ?? events.findLast(event=>event.kind === 'reconciliation');
+      if (final) candidateDigest = final.body.candidateDigest;
+    }
+    return {stepIndex,stepName:step.name,attempt,candidateDigest};
+  }
+
+  function previousProof(current, closer, attempt, dispatch) {
+    const step = verificationStep(current,closer,attempt);
+    const content = noteStore.lastContent(current.id,closer);
+    const observed = repairObligations(content,step);
+    const recorded = () => noteStore.verificationObligations(current.id)
+      .filter(row=>row.stepIndex === closer && row.attempt === attempt)
+      .map(({createdAt,dispatchedAt,...item})=>item);
+    let checks = recorded();
+    // A resumed, pre-journal attempt may have only its note. Pin it once, when
+    // it is actually sent back to the developer. Never backfill old attempts.
+    if (!checks.length && observed.length && dispatch) {
+      noteStore.pinVerification(current.id,observed);
+      checks = recorded();
+    }
+    if ((checks.length || dispatch) && !isDeepStrictEqual(checks.filter(row=>row.evidence.length),observed))
+      throw new Error('Verifier note differs from the recorded checks for step '+closer+', attempt '+attempt);
+    return {content,checks:checks.length ? checks : observed};
+  }
+
+  function issueMarkers(runId,checks) {
+    return groupedChecks(checks).map(([root])=>{
+      const issueId = verifierIssueId(runId,root.stepIndex,root.attempt,root.checkId);
+      return 'REPAIR_ISSUE '+issueId+' '+root.checkId;
     });
+  }
+
+  function groupedDispatch(checks) {
+    const lines = [];
+    for (const group of groupedChecks(checks)) {
+      if (group.length > 1) lines.push('Fix once. Prove all linked checks: '+group.map(row=>row.checkId).join(', ')+'.');
+      const seen = new Set();
+      for (const row of group) {
+        if (!row.evidence.length) lines.push(row.checkId+' | '+row.reason);
+        for (const finding of row.evidence) {
+          const observation = finding.slice(row.checkId.length);
+          if (!seen.has(observation)) lines.push(finding);
+          seen.add(observation);
+        }
+      }
+    }
+    return lines.join('\n');
   }
 
   async function captureHandoff(current, pass, completed = false) {
@@ -1548,12 +1601,8 @@ export function createRunEngine({
       pinHandoffOwner(current, pass, checks);
     }
     if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
-      const {findings,causes} = repairRecords(noteStore.lastContent(current.id, index), attempt);
-      for (const finding of findings) {
-        const [checkId, , ...failure] = finding.split(' | ');
-        // The failure itself remains the private evidence if its cause is not known.
-        pinRequest(current, causes.get(checkId) ?? {checkId,classification:'unresolved',reason:failure.join(' | ')});
-      }
+      const checks = repairObligations(noteStore.lastContent(current.id, index),verificationStep(current,index,attempt));
+      if (checks.length) noteStore.pinVerification(current.id,checks);
     }
     if (readGradleReceipts && isVerificationStep(current.definition, step)) {
       const records = await readGradleReceipts({worktreePath:current.worktreePath,host:current.host,definition:current.definition,
@@ -1731,7 +1780,9 @@ export function createRunEngine({
         throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' ')
           + (blocked.repeated ? ' The previous attempt ended with the same open items, so no further automatic attempt was started.' : ''));
       if (blocked.route === 'repair' && step.repeat.mode === 'loop_back') {
-        for (const cause of blocked.repairs) pinRequest(current, cause);
+        const index = current.currentStepIndex;
+        if (blocked.repairs.length) noteStore.pinClosureRepairs(runId,
+          verificationStep(current,index,current.steps[index].attempt),blocked.repairs);
       }
       // Use the existing capped loop for a rejected COMPLETE, including its stop guards.
       snapshot = {...snapshot,status:'stopped',limitReached:true};
@@ -2188,27 +2239,37 @@ export function createRunEngine({
       command += dependencyData;
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
-      if (current.definition.notesDir && fingerprintSources) {
+      let repairDispatch;
+      if (current.definition.notesDir && (fingerprintSources || developmentNode(defStep))) {
         const closer = current.definition.steps.findIndex((item, index) => isVerifierStep(current.definition, item, index)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
         const loopTarget = closer < 0 ? -1 : current.definition.steps[closer].repeat.toStepIndex;
-        if (stepIndex === loopTarget) {
+        if (fingerprintSources && stepIndex === loopTarget) {
           command += '\nProve each acceptance check with a targeted red then green test before ticking it. Leave the full suite to Test.';
         }
         // An independent review gets no earlier conclusions; its own REPAIR format below still applies.
         if (!independentReview && !independentTest && closer >= 0 && (current.steps[closer].roundsCompleted > 0 || (current.steps[closer].extraRounds ?? 0) > 0)) {
           const evidence = runStore.lastAuditDetailOf(runId, closer, ['loop_back', 'limit_reached']);
           const latest = noteStore.latestByStep(runId).get(closer);
-          if (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence) && latest) {
-            const {findings} = repairRecords(noteStore.lastContent(runId, closer), latest.attempt);
+          const dispatch = stepIndex === loopTarget && developmentNode(defStep) && current.purpose === 'work';
+          const pinned = noteStore.verificationObligations(runId).filter(row=>row.stepIndex === closer && row.attempt === current.steps[closer].attempt);
+          if (dispatch && pinned.length && latest?.attempt !== current.steps[closer].attempt)
+            throw new Error('Missing verifier note for the recorded checks');
+          if (latest && (pinned.length || (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence)))) {
+            const {content,checks} = previousProof(current,closer,latest.attempt,dispatch);
+            const findings = checks.flatMap(row=>row.evidence.length ? row.evidence : [row.checkId+' | '+row.reason]);
             if (findings.length > 0) {
-              if (stepIndex === loopTarget) command += await repairTransferDispatch(current, latest.attempt, noteStore.lastContent(runId, closer));
+              if (stepIndex === loopTarget) command += await repairTransferDispatch(current,latest.attempt,content);
               const instruction = stepIndex === loopTarget ? 'Address these checks with targeted regressions.'
                 : stepIndex === closer ? 'Verify these checks.'
                 : 'Review only the changes for these checks.';
-              command += `\nRead the latest Test findings in ${notePath(current.definition, closer)}. ${instruction}\n${findings.join('\n')}`;
-              // A note written before Verify was asked for them has none, and Develop gets the plain instruction.
-              if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(noteStore.lastContent(runId, closer), latest.attempt, { complete: false }), notePath(current.definition, closer));
+              const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
+              if (dispatch) {
+                repairDispatch = {closer,attempt:latest.attempt,checks,first:!pinned[0]?.dispatchedAt};
+                command += '\n'+issueMarkers(runId,checks).join('\n');
+              }
+              command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
+              if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
               if (stepIndex === closer) {
                 command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
@@ -2216,16 +2277,17 @@ export function createRunEngine({
               const progress = await readProgress(current);
               command += '\n' + describeRepairDispatch({ findings, progressPhase: progress?.phase ?? null }).promptFragment;
             }
-          } else if (stepIndex === loopTarget) {
+          } else if (fingerprintSources && stepIndex === loopTarget) {
             command += `\nRead the latest Test note in ${notePath(current.definition, closer)} and address its outstanding checks.`;
           }
         }
-        if (isVerifierStep(current.definition, defStep, stepIndex) && defStep.repeat.mode === 'loop_back') {
+        if (fingerprintSources && isVerifierStep(current.definition, defStep, stepIndex) && defStep.repeat.mode === 'loop_back') {
           command += repairTransferInstruction(current, attempt);
           command += `\nFor each current REPAIR add IMPACT ${attempt} <check-id> <product|test|evidence> on its own line. Use product for any behaviour defect or uncertainty. Use test or evidence only for maintenance with no product defect.`;
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
           command += `\nUse a stable, unique check ID and one repository-relative file path for each REPAIR. When the handoff identifies the original piece, add REPAIR_ORIGIN ${attempt} <check-id> <run-uuid>/<piece-id> on its own line per original piece. Use the original board run UUID from the handoff. Omit uncertain links. Never name the fixer as the author of the original work.`;
           command += repairCasesInstruction(attempt);
+          command += '\nIf several checks fail because of one defect, keep every REPAIR and its proof. Add REPAIR_ALIAS '+attempt+' <check-id> <canonical-check-id> per additional check for that same rule in this attempt. Use identical rule wording in CASES. Leave independent failures separate.';
         }
       }
       if (current.definition.notesDir && current.purpose === 'work') {
@@ -2387,6 +2449,25 @@ export function createRunEngine({
         command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
+      if (developmentNode(defStep)) {
+        const declared = command.split(/\r?\n/).filter(line=>/^REPAIR_ISSUE(?:\s|$)/.test(line));
+        if (!isDeepStrictEqual(declared,issueMarkers(runId,repairDispatch?.checks ?? [])))
+          throw new Error('Developer issue markers differ from the recorded checks');
+      }
+      if (repairDispatch) {
+        const {closer,attempt:fromAttempt,checks,first} = repairDispatch;
+        const candidate = checks[0].candidateDigest;
+        // A previously dispatched developer may already have edited the checkout.
+        if (first && candidate !== null) {
+          const manifest = await verificationInputs(current).buildManifest(current);
+          if (handle.stopped) return;
+          if (!manifest.complete || manifest.manifestDigest !== candidate)
+            throw new Error('Verified candidate changed before the first repair dispatch. Reverify the changed work.');
+        }
+        if (!isDeepStrictEqual(previousProof(current,closer,fromAttempt,true).checks,checks))
+          throw new Error('Repair dispatch differs from the recorded checks');
+        noteStore.markVerificationDispatched(runId,closer,fromAttempt,checks.map(row=>row.checkId));
+      }
       workflow.start({
         requestId,
         command,
