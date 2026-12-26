@@ -42,7 +42,8 @@ export function isVerifierStep(definition, step, index) {
 
 // Code samples and quotations in a handoff are not requests. Preserve the
 // original record spacing for repairFindings' per-field validation.
-function records(content) {
+export function unfencedLines(content) {
+  if (typeof content !== 'string') throw new TypeError('Expected note content to be a string');
   let fence = null;
   return content.split(/\r?\n/).filter(line => {
     const marker = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
@@ -51,8 +52,12 @@ function records(content) {
       return false;
     }
     if (marker) fence = marker[1];
-    return !marker && /^\s*(?:REPAIR(?:_ORIGIN|_CAUSE|_ALIAS)?|IMPACT|DELIVERED|CASES)(?:\s|$)/.test(line);
+    return !marker;
   });
+}
+
+function records(content) {
+  return unfencedLines(content).filter(line => /^\s*(?:REPAIR(?:_ORIGIN|_CAUSE|_ALIAS)?|IMPACT|DELIVERED|CASES)(?:\s|$)/.test(line));
 }
 
 function originsFor(lines, findings, attempt) {

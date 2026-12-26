@@ -2,6 +2,7 @@ import { createTestTiming } from './test-timing.js';
 import { validateHandoffState } from '../terminal-handoff-state.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
+import { repairBudget } from './repair-budget.js';
 import { createQualityStore } from './quality-store.js';
 import { checkedAssignment, createTeamAttribution } from './team-attribution.js';
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
@@ -948,6 +949,10 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     testTiming: createTestTiming(db),
     auditPage: audit.page,
     verificationAttempts: audit.verificationAttempts,
+    acceptedVerificationAttempts: audit.acceptedVerificationAttempts,
+    repairBudget(runId, verifierIndex, at) {
+      return repairBudget(audit.timingEvents(runId), verifierIndex, at);
+    },
     lastAuditDetail: audit.lastDetail,
     lastAuditDetailOf: audit.lastDetailOf,
     lastAuditKindOf: audit.lastKindOf,

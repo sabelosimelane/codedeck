@@ -8,16 +8,21 @@ function check(field, valid) {
   if (!valid) throw new TypeError(`Invalid run audit ${field}`);
 }
 
-function checked(row) {
-  check('runId', isUuid(row.runId));
+export function checkAuditTiming(row) {
+  check('event', row !== null && typeof row === 'object' && !Array.isArray(row));
   check('stepIndex', Number.isInteger(row.stepIndex) && row.stepIndex >= 0 && row.stepIndex <= 32);
+  check('kind', kinds.has(row.kind));
+  check('detail', row.detail === null || (typeof row.detail === 'string' && row.detail.length <= 2000));
+  check('createdAt', typeof row.createdAt === 'string' && Number.isFinite(Date.parse(row.createdAt)));
+}
+
+function checked(row) {
+  checkAuditTiming(row);
+  check('runId', isUuid(row.runId));
   for (const key of ['attempt','pass']) check(key, Number.isSafeInteger(row[key]) && row[key] >= 0);
   for (const key of ['host','agentName']) check(key, typeof row[key] === 'string' && row[key].trim() !== '');
   check('worktreePath', typeof row.worktreePath === 'string' && isAbsolute(row.worktreePath));
   for (const key of ['sessionId','model','effort']) check(key, row[key] === null || (typeof row[key] === 'string' && row[key].trim() !== ''));
-  check('kind', kinds.has(row.kind));
-  check('detail', row.detail === null || (typeof row.detail === 'string' && row.detail.length <= 2000));
-  check('createdAt', typeof row.createdAt === 'string' && Number.isFinite(Date.parse(row.createdAt)));
   return row;
 }
 
@@ -29,6 +34,27 @@ export function createRunAudit(db) {
     CREATE INDEX IF NOT EXISTS pipeline_audit_run ON pipeline_run_audit(runId,stepIndex,id);`);
   const append = db.prepare(`INSERT INTO pipeline_run_audit(runId,stepIndex,attempt,pass,host,worktreePath,sessionId,agentName,model,effort,kind,detail,createdAt)
     VALUES(@runId,@stepIndex,@attempt,@pass,@host,@worktreePath,@sessionId,@agentName,@model,@effort,@kind,@detail,@createdAt)`);
+  // The consecutive progress window resets on a stop. A premise history spans
+  // owner decisions and keeps all accepted rounds for the same verifier.
+  function acceptedAttempts(runId, stepIndex, limit) {
+    check('runId',isUuid(runId));
+    check('stepIndex',Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);
+    const rows = db.prepare(`SELECT * FROM pipeline_run_audit WHERE runId=? AND stepIndex=?
+      AND kind IN ('loop_back','limit_reached','stop') ORDER BY id DESC`).iterate(runId,stepIndex);
+    const attempts = [];
+    for (const row of rows) {
+      checked(row);
+      if (row.kind === 'stop') {
+        if (limit !== null) break;
+        continue;
+      }
+      // A changed progress file invalidates the judgement before acceptance.
+      if (row.detail?.startsWith('Test progress retry ' + (row.attempt + 1) + ' ')) continue;
+      attempts.push(row.attempt);
+      if (attempts.length === limit) break;
+    }
+    return attempts.reverse();
+  }
   return {
     append(run, event, createdAt) {
       const stepIndex = run.currentStepIndex;
@@ -42,21 +68,15 @@ export function createRunAudit(db) {
         sessionId:step.sessionId,agentName:agent.name,model,effort,kind:event.kind,detail:event.detail,createdAt}));
     },
     verificationAttempts(runId,stepIndex,limit) {
-      check('runId',isUuid(runId));
-      check('stepIndex',Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);
       check('limit',Number.isInteger(limit) && limit >= 1 && limit <= 100);
-      const rows = db.prepare(`SELECT * FROM pipeline_run_audit WHERE runId=? AND stepIndex=?
-        AND kind IN ('loop_back','limit_reached','stop') ORDER BY id DESC`).iterate(runId,stepIndex);
-      const attempts = [];
-      for (const row of rows) {
-        checked(row);
-        if (row.kind === 'stop') break;
-        // A changed progress file invalidates the judgement before acceptance.
-        if (row.detail?.startsWith('Test progress retry ' + (row.attempt + 1) + ' ')) continue;
-        attempts.push(row.attempt);
-        if (attempts.length === limit) break;
-      }
-      return attempts.reverse();
+      return acceptedAttempts(runId, stepIndex, limit);
+    },
+    acceptedVerificationAttempts(runId, stepIndex) {
+      return acceptedAttempts(runId, stepIndex, null);
+    },
+    timingEvents(runId) {
+      check('runId',isUuid(runId));
+      return db.prepare('SELECT stepIndex, kind, detail, createdAt FROM pipeline_run_audit WHERE runId=? ORDER BY id').all(runId);
     },
     lastDetail(runId,stepIndex,kind) {
       check('runId',isUuid(runId));

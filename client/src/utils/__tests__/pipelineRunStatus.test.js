@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks } from '../pipelineRunStatus';
+import { verificationStopDetail, describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks } from '../pipelineRunStatus';
 
 describe('describeRunStatus', () => {
   it('shows a no-progress stop as waiting for the owner', () => {
@@ -355,4 +355,15 @@ describe('describeContinueToast', () => {
     expect(describeContinueToast(run({ mode: 'until_complete', max: 3 }), undefined)).toBe('Feature build started one more pass');
     expect(describeContinueToast({ steps: [] }, undefined)).toBe('Workflow started one more round');
   });
+});
+
+it.each([
+  ['Design review required','Design review required'],
+  ['Verification and rework budget reached','Budget decision required'],
+])('shows the owner why the workflow paused for %s', (prefix, label) => {
+  const detail = prefix + '. Review findings before Resume.';
+  const run = {status:'stopped', stopReason:'no_progress', currentStepIndex:0, steps:[{status:'stopped',detail}], actions:{resume:true}};
+  expect(verificationStopDetail(run)).toBe(detail);
+  expect(describeRunStatus(run)).toMatchObject({label,primaryAction:'resume',needsOwner:true});
+  expect(verificationStopDetail({...run,steps:[{detail:'Something unrelated'}]})).toBeNull();
 });

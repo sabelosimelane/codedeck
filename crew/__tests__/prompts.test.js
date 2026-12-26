@@ -36,6 +36,19 @@ describe('who verifies the integrated work', () => {
     }
   });
 
+  it('carries design review and targeted regression evidence through workflow repairs only', () => {
+    for (const text of turns()) {
+      expect(text).toMatch(/design review.*summary.*test names/i);
+    }
+    for (const text of [reporterPrompt({ ...report, workflow:true }), reporterAgainPrompt({ ...report, workflow:true })]) {
+      expect(text).toMatch(/brief.*DESIGN.*REGRESSION.*evidence/i);
+      expect(text).toMatch(/missing.*piece/i);
+    }
+    for (const text of [first, nextPrompt(resumed), reporterPrompt(report), reporterAgainPrompt(report)]) {
+      expect(text).not.toMatch(/DESIGN|REGRESSION/i);
+    }
+  });
+
   it('requires focused TDD and evidence for each workflow assignment, including repairs and new claims', () => {
     for (const text of [...turns(), ...turns({ held: null, claimable: ['P4'] })]) {
       expect(text).toMatch(/only targeted tests.*your piece/i);

@@ -8,7 +8,7 @@ function checkWorkflow(workflow) {
   demand(typeof workflow === 'boolean', 'prompt workflow must be a boolean');
 }
 
-const focusedTests = 'Run only targeted tests for your piece. Write a failing test and confirm the failure before implementing a change or repair. Leave full verification to the workflow verifier, including full suites, repository-wide checks and builds. If there is no safe test target, use `crew ask-owner` and end your turn.';
+const focusedTests = 'Run only targeted tests for your piece. Write a failing test and confirm the failure before implementing a change or repair. Leave full verification to the workflow verifier, including full suites, repository-wide checks and builds. If the brief requires a design review, do it before editing. In your summary include the cause, design change and test names for the failed rounds and control. If there is no safe test target, use `crew ask-owner` and end your turn.';
 
 const focusedFinish = 'Once dependencies have merged and the targeted tests pass, commit your work and run `crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"`. Report your actual command without sensitive values and use "passed" or a positive count followed by "passed", e.g. `--tested "npx vitest run --maxWorkers=1 login.test.js | 4 passed"`. If a merge conflict changes your work, resolve it, rerun the targeted tests, commit and finish again.';
 
@@ -36,6 +36,7 @@ function workflowReport(runId, internalRepairs) {
   return `${repairLinks}
 ${issueLinks}
 In the handoff, list Crew ${runId} and the corresponding piece ID next to each changed path. Count ${internalRepairs} internal repairs separately from repairs requested by Verify.
+When the brief requires DESIGN and REGRESSION lines, fill them in from the members’ evidence. If coverage is missing, add a piece for it.
 Include each piece’s exact targeted test command and result in the handoff as developer-reported evidence. Leave comprehensive verification to the workflow verifier. Do not run broad checks or claim they passed.`;
 }
 

@@ -1,3 +1,4 @@
+import { repairPremiseRounds } from './fixtures/repair-premise-rounds.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -4502,6 +4503,61 @@ describe('createRunEngine — a loop of steps', () => {
     const plain = await start('');
     expect(plain[2].command).toContain('Address these checks with targeted regressions.');
     expect(plain[2].command).not.toContain('Fix the rule where it is decided');
+  });
+
+  it('pauses for design review before the third repair dispatch even when failing check IDs change', async () => {
+    let verify = 0;
+    let handoff = '# Changed';
+    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
+    const {run,script,ctx} = await runLoop(Array(8).fill('continue'),{definition:def,overrides:{engineExtras:{
+      prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
+      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ?
+        repairPremiseRounds[verify++].content : handoff}),
+    }}});
+    expect(run).toMatchObject({status:'stopped',stopReason:'no_progress',currentStepIndex:0});
+    expect(script.starts).toHaveLength(4);
+    expect(script.starts[1].command).toContain('PREMISE <attempt>');
+    expect(script.starts[2].command).not.toContain('DESIGN 2');
+    expect(run.steps[0].detail).toMatch(/^Design review required/);
+    for (const key of ['4.4@src/scheduler.js','1.5@src/packet.js']) expect(run.steps[0].detail).toContain(key);
+    let args;
+    script.createWorkflow.mockImplementation(() => ({
+      start(params, options) { args = {...params,confirmSignal:options.confirmSignal}; }, stop() {},
+      snapshot: () => ({status:'running',active:true,iteration:1,requestId:args?.requestId}),
+    }));
+    const resumed = ctx.engine.resume(run.id);
+    await vi.advanceTimersByTimeAsync(2500);
+    await resumed;
+    expect(args.command).toContain('Verify 1 failed 4.4@src/scheduler.js on advice.current, review-1-1-1');
+    expect(args.command).toContain('packet.correction');
+    expect(args.command).not.toContain('binding.folder');
+    expect(args.command).toContain('DESIGN 3 4.4@src/scheduler.js');
+    expect(args.command).toContain('REGRESSION 3 1.5@src/packet.js');
+    await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:false,action:'correct',correction:expect.stringContaining('DESIGN')});
+    handoff = ['4.4@src/scheduler.js','1.5@src/packet.js'].flatMap(key=>[
+      'DESIGN 3 '+key+' | stale snapshot | compare versions before publish',
+      ...[1,2,'control'].map(id=>'REGRESSION 3 '+key+' | '+id+' | probe '+key+' variant '+id+' | passed'),
+    ]).join('\n');
+    await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:true});
+  });
+
+  it('requires owner approval at the first failed verification boundary over the active repair budget', async () => {
+    let elapsed = 0;
+    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
+    const {run,script,ctx} = await runLoop(['complete','continue','complete','complete','complete'],{definition:def,overrides:{
+      now:()=>new Date(Date.now()+elapsed).toISOString(),
+      engineExtras:{
+        prepareNotes:vi.fn(), fingerprintSources:async()=> 'a'.repeat(64),
+        readNote:async ({stepIndex})=>{
+          if (stepIndex===1) elapsed = 91*60_000;
+          return {status:'present',content:stepIndex===1 ? 'REPAIR 1 AC2 | Detector.kt | incorrect result' : '# Changed'};
+        },
+      },
+    }});
+    expect(run).toMatchObject({status:'stopped',stopReason:'no_progress',currentStepIndex:0});
+    expect(script.starts).toHaveLength(2);
+    expect(run.steps[0].detail).toMatch(/^Verification and rework budget reached.*Resume.*90/);
+    expect(ctx.runStore.lastAuditDetail(run.id,0,'stop')).toBe(run.steps[0].detail);
   });
 
   it('blocks an identical repair before a third developer launch', async () => {

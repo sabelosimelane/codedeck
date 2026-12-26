@@ -1,3 +1,6 @@
+import { premiseReview, premiseInstructions } from './repair-premises.js';
+import { regressionInstructions, validateRegression } from './premise-regression.js';
+import { REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { stalledVerification } from './verification-progress.js';
 import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
@@ -529,7 +532,13 @@ export function createRunEngine({
       if (answer?.ok && current.definition.notesDir && current.purpose === 'work' && developmentNode(step)) {
         const note = await readStepNote(current, stepIndex);
         if (note.status === 'present') {
-          try { deliveredChecks(note.content, attempt); }
+          try {
+            deliveredChecks(note.content, attempt);
+            if (handle.regressions.length && signal === 'COMPLETE') {
+              const problem = validateRegression(note.content, handle.regressions, attempt);
+              if (problem) return noteCorrection(problem);
+            }
+          }
           catch (error) { return noteCorrection(error.message); }
         }
       }
@@ -538,6 +547,7 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             parseTestTimings(note.content);
+            if (note.content.includes('PREMISE')) premiseReview([{attempt,content:note.content}]);
             if (note.content.includes('REPAIR_') || note.content.includes('same rule as ')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
@@ -727,6 +737,7 @@ export function createRunEngine({
         // The step note as each pass's prompt was submitted, by `${stepIndex}:${attempt}:${pass}`.
         noteBaselines: new Map(),
         preview: null,
+        regressions: [],
         settleWorkflow: null,
         stopped: false,
         stopRequested: false,
@@ -1521,6 +1532,52 @@ export function createRunEngine({
     });
   }
 
+  // The audit identifies accepted rounds. Notes alone also include interrupted
+  // attempts, and several snapshots can belong to the same attempt.
+  function repeatedFailures(run, stepIndex, closing = false) {
+    const attempts = runStore.acceptedVerificationAttempts(run.id, stepIndex);
+    const latest = run.steps[stepIndex].attempt;
+    if (closing) attempts.push(latest);
+    if (attempts.length < 2 || attempts.at(-1) !== latest) return premiseReview([]);
+    const wanted = new Set(attempts);
+    const notes = new Map();
+    for (let offset = 0; wanted.size; offset += 100) {
+      const page = noteStore.list(run.id, {stepIndex, offset, limit:100, direction:'desc'});
+      for (const note of page) {
+        if (note.status === 'written' && wanted.delete(note.attempt)) notes.set(note.attempt, note.content);
+      }
+      if (page.length < 100) break;
+    }
+    // An unchanged handoff is not a new report of the same failure.
+    if (!notes.has(latest)) return premiseReview([]);
+    return premiseReview(attempts.filter(attempt => notes.has(attempt))
+      .map(attempt => ({attempt, content:notes.get(attempt)})));
+  }
+
+  function repairPause(run, blocked) {
+    const index = run.currentStepIndex;
+    const step = run.definition.steps[index];
+    if (run.purpose !== 'work' || blocked?.progressRetry || !isVerifierStep(run.definition, step, index)) return null;
+    if (run.definition.notesDir && !blocked) {
+      const content = noteStore.lastContent(run.id,index);
+      // A clean phase can legitimately request development of the next phase.
+      if (!repairRecords(content, run.steps[index].attempt).findings.length) return null;
+    }
+    const reasons = [];
+    const budget = runStore.repairBudget(run.id, index, now());
+    if (budget.exceeded) reasons.push(REPAIR_BUDGET_STOP + '. ' + Math.floor(budget.spentMs / 60000)
+      + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.');
+    if (run.definition.notesDir && (!blocked || blocked.route === 'repair')) {
+      const {families} = repeatedFailures(run, index, true);
+      if (families.length) {
+        const list = families.map(f => f.key + ' (Verify ' + f.attempts.join(', ') + ')').join(', ');
+        reasons.push('Design review required. Review the repeated failures before Resume. '
+          + 'Require a root cause, design change and targeted regression tests for each affected rule. ' + list);
+      }
+    }
+    return reasons.length ? reasons.join(' ').slice(0,2000) : null;
+  }
+
   function verificationStep(run,stepIndex,attempt) {
     const step = run.definition.steps[stepIndex];
     let candidateDigest = null;
@@ -1598,6 +1655,11 @@ export function createRunEngine({
     const attempt = current.steps[index].attempt;
     if (developer) {
       const checks = present ? deliveredChecks(noteStore.lastContent(current.id, index), attempt) : [];
+      const families = getHandle(current.id).regressions;
+      if (families.length) {
+        const problem = validateRegression(noteStore.lastContent(current.id, index), families, attempt);
+        if (problem) throw new Error(problem);
+      }
       pinHandoffOwner(current, pass, checks);
     }
     if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
@@ -1867,7 +1929,8 @@ export function createRunEngine({
         const counts = phasedRead?.progress;
         const finalChecks = managed && (phaseBudget?.position === 0 ||
           (!phased && (!counts || counts.tasksDone === counts.tasksTotal)));
-        if (finalChecks && !blocked?.progressRetry) {
+        const progressDetail = repairPause(current, blocked);
+        if (!progressDetail && finalChecks && !blocked?.progressRetry) {
           const threshold = repeat.noProgressRounds;
           const completed = closing.roundsCompleted - (phaseBudget?.startRound ?? 0);
           if (completed >= threshold - 1) {
@@ -1895,7 +1958,7 @@ export function createRunEngine({
           const maintenance = !blocked && current.purpose === 'work'
             && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
           escalate = !finalChecks && maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
-          if (!finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
+          if (!progressDetail && !finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
             persistTransition(runId, {type:'stop', reason:'no_progress', at:now()});
             return {terminal:true};
           }
@@ -1932,8 +1995,9 @@ export function createRunEngine({
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
           repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
         recordFinishedPhase();
-        if (escalate || handle.roundsWithoutProgress >= (repeat.noProgressRounds ?? NO_PROGRESS_ROUNDS)) {
-          persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(escalate ? {repairKey: MAINTENANCE_STOP} : {}), at: now() });
+        if (progressDetail || escalate || handle.roundsWithoutProgress >= (repeat.noProgressRounds ?? NO_PROGRESS_ROUNDS)) {
+          persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(progressDetail
+            ? {progressDetail, repairKey:progressDetail} : escalate ? {repairKey: MAINTENANCE_STOP} : {}), at: now() });
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
           handle.roundsWithoutProgress = 0;
@@ -2240,6 +2304,7 @@ export function createRunEngine({
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       let repairDispatch;
+      handle.regressions = [];
       if (current.definition.notesDir && (fingerprintSources || developmentNode(defStep))) {
         const closer = current.definition.steps.findIndex((item, index) => isVerifierStep(current.definition, item, index)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
@@ -2267,6 +2332,9 @@ export function createRunEngine({
               if (dispatch) {
                 repairDispatch = {closer,attempt:latest.attempt,checks,first:!pinned[0]?.dispatchedAt};
                 command += '\n'+issueMarkers(runId,checks).join('\n');
+                const {families, history} = repeatedFailures(current, closer);
+                handle.regressions = families;
+                if (families.length) command += '\n' + history + regressionInstructions(families, attempt);
               }
               command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
               if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
@@ -2287,6 +2355,7 @@ export function createRunEngine({
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
           command += `\nUse a stable, unique check ID and one repository-relative file path for each REPAIR. When the handoff identifies the original piece, add REPAIR_ORIGIN ${attempt} <check-id> <run-uuid>/<piece-id> on its own line per original piece. Use the original board run UUID from the handoff. Omit uncertain links. Never name the fixer as the author of the original work.`;
           command += repairCasesInstruction(attempt);
+          command += '\n' + premiseInstructions;
           command += '\nIf several checks fail because of one defect, keep every REPAIR and its proof. Add REPAIR_ALIAS '+attempt+' <check-id> <canonical-check-id> per additional check for that same rule in this attempt. Use identical rule wording in CASES. Leave independent failures separate.';
         }
       }
@@ -3167,6 +3236,15 @@ export function createRunEngine({
             }
             const handoff = await bindHandoff(run,stepIndex,step.attempt,testPass,workflow);
             getHandle(run.id).casesAsked = savedState.request.command.includes(repairCasesInstruction(step.attempt));
+            if (developmentNode(defStep) && sent.some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
+              const closer = run.definition.steps.findIndex((item, i) => item.repeat.mode === 'loop_back'
+                && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition, item, i));
+              if (closer < 0) throw new Error('Missing verifier for saved design review');
+              const {families} = repeatedFailures(run, closer);
+              if (!families.length || !savedState.request.command.includes(regressionInstructions(families,step.attempt)))
+                throw new Error('Regression requirements changed during restart');
+              getHandle(run.id).regressions = families;
+            }
             const prefix = 'Independent brief SHA-256: ';
             if (sent[0].startsWith(prefix)) {
               if (!handoff.restoreBrief) throw new Error('Cannot verify the saved independent brief');

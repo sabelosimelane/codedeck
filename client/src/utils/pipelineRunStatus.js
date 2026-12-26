@@ -62,9 +62,20 @@ export function describeContinueToast(run, grant, upgradeOnResume) {
   return `${name} started one more ${granted?.repeat?.mode === 'until_complete' ? 'pass' : 'round'}`;
 }
 
+const verificationPauses = [
+  ['Design review required', 'Design review required'],
+  ['Verification and rework budget reached', 'Budget decision required'],
+  ['No verification progress', 'Stopped: no progress'],
+];
+
+function verificationPause(run) {
+  const detail = run.steps?.[run.currentStepIndex]?.detail;
+  return verificationPauses.find(([prefix]) => detail?.startsWith(prefix));
+}
+
 export function verificationStopDetail(run) {
   const detail = run.steps?.[run.currentStepIndex]?.detail;
-  return detail?.startsWith('No verification progress') ? detail : null;
+  return verificationPause(run) ? detail : null;
 }
 
 /**
@@ -97,7 +108,7 @@ export function describeRunStatus(run) {
   if (run.actions !== undefined && (run.actions === null || typeof run.actions !== 'object' || Array.isArray(run.actions))) throw new Error('run status: actions must be an object');
   const ownerChecks = ownerChecksWaiting(run);
   const [label, tone, action] = ownerChecks ? [`Waiting for you: ${ownerChecks.length} ${ownerChecks.length === 1 ? 'check' : 'checks'} to decide`, 'waiting', 'resume']
-    : run.status === 'stopped' && run.stopReason === 'no_progress' ? ['Stopped: no progress', 'waiting', 'resume']
+    : run.status === 'stopped' && run.stopReason === 'no_progress' ? [verificationPause(run)?.[1] ?? 'Stopped: no progress', 'waiting', 'resume']
     : run.status === 'stopped' && run.stopReason === 'terminal' ? ['Stopped: terminal closed', 'waiting', 'resume']
       : RUN_STATUS[run.status];
   // A run that finished in a task or in Main leaves its work there: the next thing to do is land

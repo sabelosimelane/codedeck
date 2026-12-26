@@ -1,5 +1,14 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'delayed-design-review', source: 'server/pipelines/repair-premises.js',
+    before: 'attempts.get(family.key).length >= 2', after: 'attempts.get(family.key).length >= 3',
+    test: 'server/__tests__/repair-premises.test.js', title: 'identifies both recurring families by the second accepted verification' },
+  { id: 'missing-variants', source: 'server/pipelines/premise-regression.js',
+    before: 'else probes.forEach', after: 'else probes.slice(0, 1).forEach',
+    test: 'server/__tests__/premise-regression.test.js', title: 'requires evidence for every recorded variant' },
+  { id: 'extra-repair-block', source: 'server/pipelines/repair-budget.js',
+    before: 'spentMs >= budgetMs', after: 'spentMs > budgetMs',
+    test: 'server/__tests__/repair-budget.test.js', title: 'counts the running verifier and repairs across phases' },
   { id: 'lost-supporting-effort', source: 'server/pipelines/verifier-trace.js',
     before: 'issue.links.push(p);', after: "if (p.activity === 'implementation') issue.links.push(p);",
     test: 'server/__tests__/verifier-trace-premises.test.js', title: 'reconciles 16 failed checks' },
