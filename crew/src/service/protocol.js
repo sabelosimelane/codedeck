@@ -5,6 +5,7 @@
 import { isObject } from '../guard.js';
 import { pathProblem } from '../board/paths.js';
 import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
+import { classifications, hasAttribution, repairProblem } from '../board/accountability.js';
 import { ProblemsError } from '../errors.js';
 
 const KEY = /^[a-z0-9-]{1,32}$/;
@@ -93,7 +94,8 @@ const COMMANDS = {
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
-  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)) } },
+  'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)),
+    classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
   'piece.list': { run: 'pieceList', fields: paging },
@@ -162,6 +164,10 @@ export function readCommand(command, args) {
   // even on failure, or a retry could silently shed the rejected fields.
   const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
   const found = read(input, fields, '', problems);
+  if (!problems.length && command === 'piece.add' && hasAttribution(found)) {
+    const problem = repairProblem(found);
+    if (problem) problems.push(['piece.add', problem]);
+  }
   const changeable = Object.keys(fields).filter(name => name !== 'id');
   if (change && changeable.every(name => args[name] === undefined)) problems.push(['request', `changes nothing: give one of ${changeable.join(', ')}`]);
   refuse(problems);

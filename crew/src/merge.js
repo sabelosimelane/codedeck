@@ -6,6 +6,7 @@ import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Refused } from './board/errors.js';
+import { changedRange } from './board/accountability.js';
 import { changedFile, touches } from './board/paths.js';
 import { tickTasks } from './board/units.js';
 import { runCommand } from './command.js';
@@ -15,6 +16,28 @@ import { absolute, demand, isObject, text } from './guard.js';
 import { commitSnapshot, commitTree, snapshotTree, withTemporaryIndex } from './snapshot.js';
 
 const CHECK_LINES = 100;
+
+// Git emits file sections in the same order as --name-only for these two
+// immutable trees. Avoid scraping quoted filenames or persisting patch text.
+async function changedLines(worktree, base, head, paths) {
+  if (!paths.length) return [];
+  const diff = await gitOutput(worktree, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color',
+    '--unified=0', '--inter-hunk-context=0', base, head]);
+  let index = -1;
+  const changes = [];
+  for (const match of diff.matchAll(/^diff --git |^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    if (match[1] === undefined) {
+      index += 1;
+      continue;
+    }
+    const from = Number(match[1]);
+    const count = Number(match[2] ?? '1');
+    // Deletions and binary files have paths but no new lines to assign.
+    if (count) changes.push(changedRange([index, from, from + count - 1], paths, 'git diff'));
+  }
+  demand(index + 1 === paths.length, 'git diff sections must agree with the changed files');
+  return changes;
+}
 
 export const refName = (runId, name) => `refs/codedeck-crew/${runId.slice(0, 8)}/${name}`;
 export const identityOf = (runId, member) => ({ run: runId.slice(0, 8), member });
@@ -249,10 +272,12 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
       const covering = pieces.filter(one => one.kind !== 'split' && one.status !== 'dropped' && one.covers.includes(unit.id));
       return covering.length > 0 && covering.every(one => merged(one.id));
     });
+    const changes = await changedLines(worktree, integration, head, changed);
     const { tree, tracked } = await mergedTree(worktree, head, run, done);
     const commit = await commitTree(worktree, tree, [integration, head], `${piece.id}: ${piece.title}`);
     await moveRef(commit, integration);
-    const outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, commit, summary: told, done: done.map(unit => unit.id) });
+    const outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, submitted: head, changes,
+      commit, summary: told, done: done.map(unit => unit.id) });
     onEvent(`${piece.id} merged: ${piece.title}`);
     await applyIntegration();
     if (!tracked) tickIgnoredPlan();

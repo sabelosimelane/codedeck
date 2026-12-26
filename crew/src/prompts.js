@@ -12,7 +12,10 @@ const focusedTests = 'Run only targeted tests for your piece. Write a failing te
 
 const focusedFinish = 'Once dependencies have merged and the targeted tests pass, commit your work and run `crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"`. Report your actual command without sensitive values and use "passed" or a positive count followed by "passed", e.g. `--tested "npx vitest run --maxWorkers=1 login.test.js | 4 passed"`. If a merge conflict changes your work, resolve it, rerun the targeted tests, commit and finish again.';
 
-const repairLinks = 'When adding a repair, include `--repairs P1,P2` on `crew piece add`, replacing the example with the IDs of the merged pieces in this round that introduced the defect. Omit the flag if the source is unknown or the work was missing.';
+const repairLinks = `Every reporter \`crew piece add\` requires evidence.
+- For a defect introduced by known merged pieces in this round, include \`--repairs P1,P2\` with their actual IDs and describe the evidence in the goal. Add \`--classification integration\` for an interaction between pieces.
+- For omitted work use \`--classification missing --reason "<what the brief requires and what is absent>"\`. Other classifications are integration, specification, verification, infrastructure, baseline and unresolved. Use unresolved with evidence when uncertain. Never guess an origin.
+- Include \`--check-id T1\` when you know the affected covered unit. Keep reasons under 1000 characters and omit secrets.`;
 
 function workflowReport(runId, internalRepairs) {
   demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'reporter runId must be a Crew UUID');
@@ -138,7 +141,7 @@ Check that nothing the brief asks for is missing, and write the note the brief d
 ## Rules
 - You may change ${planFile ? `the plan file (${planFile}) and ` : ''}files Git ignores, such as the run notes. Change nothing else, and do not commit: a report over other changes is refused.
 - If something is missing, or what was built does not answer the brief, add a piece for it with
-  \`crew piece add --title "<t>" --goal "<g>" --covers <units> --paths <a,b/>\` and end your turn without a report.
+  \`crew piece add --title "<t>" --goal "<g>" --covers <units> --paths <a,b/>\` plus the required evidence flags below. Then end your turn without a report.
 - End with \`crew report --status complete|continue|needs_input --summary "<text>"\`. The crew prints the signal the brief speaks of:
   never write or print a signal yourself. Where the brief says to report a status by a signal, give that status to \`crew report\`.
 - For needs_input, first put each question with \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\`.

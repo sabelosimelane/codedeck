@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { duration } from './ImprovementProposal';
+import CrewRepairReview, { reviewLabel, title } from './CrewRepairReview';
 
 export const cost = (usd) => usd > 0 && usd < 0.01 ? '<$0.01' : '$' + usd.toFixed(2);
 
@@ -39,6 +40,7 @@ function Identity({ person }) {
 const links = {
   explicit: 'Recorded link',
   path: 'Inferred from path',
+  unit: 'Inferred from covered unit',
   step: 'Inferred from step',
   ambiguous: 'Multiple possible originals',
   unknown: 'Original unknown',
@@ -77,7 +79,12 @@ function OriginalTable({ rows }) {
               <strong>{row.internal} Crew · {row.verifier} Verify</strong>
               <RunDetails row={row} />
             </th>
-            <td><Piece person={owner} /></td>
+            <td>
+              <Piece person={owner} />
+              {row.units.length > 0 && <span>{row.units.join(' · ')}</span>}
+              {row.commit && <code title={row.commit}>{row.commit.slice(0, 8)}</code>}
+              <code className="perf-piece-ref">{owner.crewRunId + '/' + owner.pieceId}</code>
+            </td>
             <td><Assignment type="Agent" id={owner.agentId} name={owner.agentName} revision={owner.agentRevision} /></td>
             <td><Assignment type="Team" id={owner.teamId} name={owner.teamName} revision={owner.teamRevision} /></td>
           </tr>
@@ -87,7 +94,14 @@ function OriginalTable({ rows }) {
   );
 }
 
-function RepairTable({ rows }) {
+function linkLabel(row) {
+  if (row.confidence === 'exception') return 'No original required';
+  if (row.confidence === 'confirmed' && row.link === 'step') return 'Confirmed step';
+  if (row.confidence === 'confirmed' && row.link === 'path') return 'Confirmed path';
+  return links[row.link];
+}
+
+function RepairTable({ rows, onReview }) {
   return (
     <EvidenceTable title="Repair attribution"
       columns={['Repair', 'Original work', 'Repaired by', 'Requested by', 'Rework effort']}>
@@ -97,6 +111,10 @@ function RepairTable({ rows }) {
             <strong>{row.source === 'internal' ? 'Internal' : 'Verifier'}</strong>
             {row.checkId && <span>{row.checkId}</span>}
             {row.source === 'verifier' && <small>{row.impact ?? 'Unclassified'}</small>}
+            <span>{title(row.classification)}</span>
+            {row.reviewed && <small>Reviewed · v{row.version}</small>}
+            {row.needsReview && <span className="perf-issue">Pending review</span>}
+            <button type="button" aria-label={reviewLabel(row)} onClick={() => onReview(row)}>Review</button>
             <RunDetails row={row} />
           </th>
           <td>
@@ -104,7 +122,8 @@ function RepairTable({ rows }) {
             {row.additionalOriginals.map(person => (
               <Identity key={person.crewRunId + '/' + person.pieceId} person={person} />
             ))}
-            <small>{links[row.link]}</small>
+            <span>{title(row.confidence)}</span>
+            <small>{linkLabel(row)}</small>
           </td>
           <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
           <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
@@ -123,9 +142,44 @@ function rate(n, total) {
   return Number(percent.toFixed(1)) + '%';
 }
 
-export function QualityReport({ rows, summary: s, local, source }) {
+function Accountability({ evidence, total }) {
+  const checks = [
+    ['Captured', evidence.captured, total],
+    ['Classified', evidence.classified, total],
+    ['Linked originals', evidence.linked, evidence.applicable],
+    ['Pinned assignments', evidence.pinned, evidence.assignments],
+    ['Pending review', evidence.unresolved, 0],
+    ['Duplicate effort', evidence.duplicateMs, 0],
+  ];
+  return (
+    <div className="perf-accountability" role="region" aria-label="Accountability">
+      <div className="imp-heading">
+        <strong className={evidence.complete ? undefined : 'perf-issue'}>
+          {evidence.complete ? 'Assessment complete' : 'Assessment incomplete'}
+        </strong>
+        <small>{evidence.confirmed} confirmed · {evidence.inferred} inferred</small>
+      </div>
+      <dl>
+        {checks.map(([label, count, target], i) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd className={count === target ? undefined : 'perf-issue'}>
+              {i < 4 ? count + ' / ' + target : i === 4 ? count : duration(count)}
+            </dd>
+          </div>
+        ))}
+      </dl>
+      <small>Target full coverage, zero pending reviews and zero duplicate effort. Inferred links need review.</small>
+    </div>
+  );
+}
+
+export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
+  const [review, setReview] = useState(null);
   const repairs = s.internalRepairs + s.verifierRequests;
-  const linked = repairs - s.unknownOrigins;
+  const { applicable, linked, captured } = s.accountability;
+  const missingOrigins = applicable - linked;
+  const exceptions = captured - applicable;
   return (
     <>
       <div className="imp-actions">
@@ -165,19 +219,21 @@ export function QualityReport({ rows, summary: s, local, source }) {
         )}
         <div>
           <dt>Repair attribution</dt>
-          <dd>{rate(linked, repairs)}</dd>
-          <small>{linked} / {repairs} linked to an original</small>
+          <dd>{rate(linked, applicable)}</dd>
+          <small>{linked} / {applicable} linked to an original</small>
+          {exceptions > 0 && <small>{exceptions} exception{exceptions === 1 ? '' : 's'} excluded</small>}
           <small>Includes inferred matches</small>
         </div>
       </dl>
+      <Accountability evidence={s.accountability} total={repairs} />
       <div>
         {!s.originals && <p>No original pieces measured.</p>}
-        {s.unknownOrigins > 0 && <p className="perf-issue">{s.unknownOrigins} repair{s.unknownOrigins === 1 ? '' : 's'} without a clear origin. Rates may understate rework.</p>}
+        {missingOrigins > 0 && <p className="perf-issue">{missingOrigins} repair{missingOrigins === 1 ? '' : 's'} without a clear origin. Rates may understate rework.</p>}
         {local ? (
           <p>Only verifier requests linked to this Crew are shown. Open the workflow run for complete verification and cost per verified outcome.</p>
         ) : (
           <>
-            <p>Rates count distinct merged originals and remain provisional until Verify finishes. An original can have both kinds of repair. Path and step matches are inferred. Step matches are excluded from piece rates.</p>
+            <p>Rates count distinct merged originals and remain provisional until Verify finishes. An original can have both kinds of repair. Step matches are excluded from piece rates.</p>
             <p>
               {s.costUsd === null ? 'Crew cost unreported' : cost(s.costUsd) + ' reported Crew spend'}
               {' · '}<span>{s.costTurns} / {s.closed} turns priced · {s.unresolved} unresolved</span>
@@ -186,6 +242,9 @@ export function QualityReport({ rows, summary: s, local, source }) {
           </>
         )}
       </div>
+      {review && (
+        <CrewRepairReview key={review.id} row={review} onClose={() => setReview(null)} onRefresh={onRefresh} />
+      )}
       {rows.length === 0 ? (
         <p>{source ? 'No matching evidence.' : 'No recorded repairs.'}</p>
       ) : source === 'work' ? (
@@ -193,7 +252,7 @@ export function QualityReport({ rows, summary: s, local, source }) {
           <small>One repair can affect several pieces. Totals count each repair once.</small>
           <OriginalTable rows={rows} />
         </>
-      ) : <RepairTable rows={rows} />}
+      ) : <RepairTable rows={rows} onReview={setReview} />}
     </>
   );
 }

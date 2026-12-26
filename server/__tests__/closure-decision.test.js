@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, deferralCandidates } from '../pipelines/closure-decision.js';
+import { assessClosure, decideClosure, requiredCheckIds, requiredCheckRisks, assessChecks, deferralCandidates } from '../pipelines/closure-decision.js';
 
 const digest = 'a'.repeat(64);
 const stale = 'b'.repeat(64);
@@ -502,4 +502,18 @@ describe('a test failure the run did not cause',()=>{
   it.each([undefined,'d'.repeat(40),['main']])('refuses base commits %j',value=>{
     expect(()=>decide([...review,check()],{baseCommits:value})).toThrow(/baseCommits/);
   });
+});
+
+it('returns structured repair IDs for failed cases and blocking findings only when routing to Develop', () => {
+  const input = {snapshot,events:[...review,check('A','fail'),event('finding',{severity:'high',key:'X'}),
+    event('finding',{severity:'low',key:'observation'})],candidateDigest:digest,reviewIndex:1,testIndex:2,tasksComplete:true,baseCommits};
+  expect(assessClosure(input).repairs).toEqual([
+    {checkId:'A', classification:'unresolved', reason:expect.any(String)},
+    {checkId:'X', classification:'unresolved', reason:expect.any(String)},
+  ]);
+  expect(assessClosure({...input,candidateDigest:null}).repairs).toEqual([]);
+  const unsafe = event('finding',{severity:'high',key:'private/path.txt'});
+  const {repairs} = assessClosure({...input,events:[...review,check(),unsafe]});
+  expect(repairs).toMatchObject([{checkId:expect.stringMatching(/^opaque:[a-f0-9]{64}$/)}]);
+  expect(JSON.stringify(repairs)).not.toContain('private');
 });

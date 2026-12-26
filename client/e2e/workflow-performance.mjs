@@ -261,6 +261,7 @@ try {
       };
       const work = Array.from({ length: 6 }, (_, i) => ({
         id: 'work-' + i, source: 'work', workflowRunId, createdAt: asOf,
+        units: ['T' + (i + 1)], commit: 'ab'.repeat(20),
         original: { ...original, pieceId: 'P' + (i + 1), memberId: 'm' + [1, 1, 2, 4, 2, 1][i] },
         internal: i === 1 || i === 3 ? 1 : 0, verifier: i === 2 ? 1 : 0,
       }));
@@ -268,23 +269,27 @@ try {
         asOf, source, page: { currentPage: 0, size: 10, totalPages: 1,
           totalElements: source === 'work' ? work.length : source ? 1 : 2, hasNextPage: false },
         summary: {
+          accountability: { captured: 2, classified: 2, applicable: 2, linked: 2, assignments: 3, pinned: 3,
+            confirmed: 1, inferred: 1, unresolved: 1, duplicateMs: 0, complete: false },
           originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
           unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: local ? 0 : 1,
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
         data: source === 'work' ? work : [{
           id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
+          classification: 'integration', confidence: 'confirmed', needsReview: false, version: 0, reviewed: false,
           link: 'explicit', original, additionalOriginals: [{ ...original, pieceId: 'P4', memberId: 'm4' }],
           repair: { ...original, pieceId: 'P7', memberId: 'm3' },
           requestedBy: null, effortMs: 72000,
         }, {
           id: 'repair-2', source: 'verifier', workflowRunId, createdAt: asOf, checkId: 'AC-2', impact: 'product',
+          classification: 'implementation', confidence: 'inferred', needsReview: true, version: 0, reviewed: false,
           link: 'path', original: { ...original, memberId: 'm2', pieceId: 'P3' }, additionalOriginals: [],
           repair: { ...original, pieceId: 'P8', round: 2, attempt: 2, agentId: builder.id, agentName: builder.name },
           requestedBy: { ...original, stepIndex: 1, agentId: verifier.id, agentName: verifier.name,
             crewRunId: null, round: null, pieceId: null, memberId: null, provider: null, model: null },
           effortMs: 30000,
-        }].filter(row => !source || row.source === source),
+        }].filter(row => source === 'pending' ? row.needsReview : !source || row.source === source),
       } });
     }
     if (url.pathname === '/api/crew-performance') {
@@ -489,8 +494,9 @@ try {
     const panel = page.getByRole('region', { name: 'First-pass quality' });
     await panel.getByText('50%', { exact: true }).waitFor();
     await panel.getByText('2 / 2 linked to an original', { exact: true }).waitFor();
-    const metrics = panel.locator('dl > div');
+    const metrics = panel.locator('dl.perf-metrics > div');
     assert.equal(await metrics.count(), 6);
+    assert.equal(await panel.getByRole('region', { name: 'Accountability' }).locator('dl > div').count(), 6);
     assert.equal(await metrics.evaluateAll(tiles => tiles[0].offsetTop === tiles[1].offsetTop), true,
       'Keep the six measures compact at mobile width');
     assert.equal(await panel.evaluate(el => el.scrollWidth <= el.clientWidth), true);
@@ -501,6 +507,22 @@ try {
       await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'quality-' + width + '.png' });
     }
   }
+  const qualityPanel = page.getByRole('region', { name: 'First-pass quality' });
+  await qualityPanel.getByLabel('Show evidence').selectOption('pending');
+  await repairs.getByRole('button', { name: 'Review AC-2' }).click();
+  const form = qualityPanel.getByRole('form', { name: 'Review AC-2' });
+  assert.equal(await form.getByLabel('Original references').inputValue(), crewRunId + '/P3');
+  await form.getByLabel('Reason').fill('Checked the original change against the acceptance criteria.');
+  assert.equal(await form.getByRole('button', { name: 'Save review' }).isEnabled(), true);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await qualityPanel.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await form.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'review-' + width + '.png' });
+  }
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  await form.waitFor({ state: 'detached' });
   await quality.click();
   await repairs.waitFor({ state: 'detached' });
   await page.getByRole('button', { name: 'Next runs' }).click();

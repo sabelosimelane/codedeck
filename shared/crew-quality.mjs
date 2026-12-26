@@ -1,6 +1,17 @@
 import { isUuid } from './pipeline-definitions.mjs';
 import { checkedPage, isCrewRunId } from './crew-performance.mjs';
 
+export const repairClasses = Object.freeze([
+  'implementation',
+  'missing',
+  'integration',
+  'specification',
+  'verification',
+  'infrastructure',
+  'baseline',
+  'unresolved',
+]);
+
 function requireField(ok, field) {
   if (!ok) throw new TypeError('Invalid quality ' + field);
 }
@@ -46,6 +57,55 @@ function worker(row, check, isPiece, acrossAttempts = false) {
     'model',
   );
   return { memberId: id, stepIndex, attempt, provider, model };
+}
+
+function coverage({ units, commit }, check) {
+  check(
+    Array.isArray(units) &&
+      units.length <= 1000 &&
+      new Set(units).size === units.length &&
+      Array.from(units).every((id) => typeof id === 'string' && /^(T[1-9]\d*|B1)$/.test(id)),
+    'units',
+  );
+  check(
+    commit === null || (typeof commit === 'string' && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)),
+    'commit',
+  );
+  return { units, commit };
+}
+
+function evidence(row, check) {
+  const { initialOwner, attribution, changes } = row;
+  const base = coverage(row, check);
+  check(initialOwner === null || object(initialOwner), 'initialOwner');
+  const first =
+    initialOwner === null ? null : worker(initialOwner, (ok, key) => check(ok, 'initialOwner.' + key), true);
+  if (first) check((row.workflowRunId === null) === (first.stepIndex === null), 'initialOwner.stepIndex');
+  check(Array.isArray(changes), 'changes');
+  const ranges = Array.from(changes, (r, i) => {
+    check(object(r), 'changes.' + i);
+    check(
+      text(r.path, 2000) && r.path.split('/').every((part) => part && part !== '.' && part !== '..'),
+      'changes.' + i + '.path',
+    );
+    check(positive(r.from), 'changes.' + i + '.from');
+    check(positive(r.to) && r.to >= r.from, 'changes.' + i + '.to');
+    return { path: r.path, from: r.from, to: r.to };
+  });
+  const result = { ...base, initialOwner: first, changes: ranges, attribution: null };
+  if (attribution === null) return result;
+  check(row.internal && object(attribution), 'attribution');
+  const { classification, reason, checkId } = attribution;
+  check(repairClasses.includes(classification), 'attribution.classification');
+  check(
+    typeof reason === 'string' && reason.trim() && reason.length <= 1000 && !reason.includes('\0'),
+    'attribution.reason',
+  );
+  check(
+    checkId === null || (typeof checkId === 'string' && /^(T[1-9]\d*|B1|[0-9a-f]{64})$/.test(checkId)),
+    'attribution.checkId',
+  );
+  return { ...result, attribution: { classification, reason, checkId } };
 }
 
 // Private CLI evidence. Never include repository paths or task descriptions in the HTTP projection.
@@ -125,6 +185,7 @@ export function validateQualitySource(value, selection) {
       internal,
       followUp,
       originalIds,
+      ...evidence(row, check),
       owner,
       requester,
     };
@@ -166,14 +227,24 @@ function trace(row, check) {
   check(
     source === 'internal'
       ? checkId === null
-      : typeof checkId === 'string' && /^(?=.{1,64}$)[\w.-]+(?:#[1-9]\d*)?$/.test(checkId),
+      : typeof checkId === 'string' && (checkId === '@remaining-tasks' || /^[\w.:#-]{1,256}$/.test(checkId)),
     'checkId',
   );
   check(impact === null || ['product', 'test', 'evidence'].includes(impact), 'impact');
-  check(['explicit', 'path', 'step', 'ambiguous', 'unknown'].includes(link), 'link');
+  check(['explicit', 'path', 'unit', 'step', 'ambiguous', 'unknown'].includes(link), 'link');
   check(effortMs === null || count(effortMs), 'effortMs');
+  const { classification, confidence, version, reviewed, needsReview } = row;
+  check(repairClasses.includes(classification), 'classification');
+  check(['confirmed', 'inferred', 'exception', 'unresolved'].includes(confidence), 'confidence');
+  check(count(version), 'version');
+  check(reviewed === version > 0, 'reviewed');
+  check(
+    typeof needsReview === 'boolean' &&
+      (needsReview || (classification !== 'unresolved' && ['confirmed', 'exception'].includes(confidence))),
+    'needsReview',
+  );
   const original = identity(row.original, check, 'original', link === 'step');
-  check((original !== null) === ['explicit', 'path', 'step'].includes(link), 'original');
+  check((original !== null) === ['explicit', 'path', 'unit', 'step'].includes(link), 'original');
   check(
     Array.isArray(row.additionalOriginals) &&
       (!row.additionalOriginals.length || (original?.pieceId && (link === 'explicit' || link === 'path'))),
@@ -198,6 +269,11 @@ function trace(row, check) {
     original,
     additionalOriginals,
     repair: identity(row.repair, check, 'repair'),
+    classification,
+    confidence,
+    version,
+    reviewed,
+    needsReview,
     requestedBy: identity(row.requestedBy, check, 'requestedBy'),
   };
 }
@@ -212,16 +288,62 @@ function work(row, check) {
   check(count(verifier), 'verifier');
   const original = identity(row.original, check, 'original');
   check(original?.pieceId, 'original.pieceId');
-  return { id, source, workflowRunId, createdAt, original, internal, verifier };
+  return { id, source, workflowRunId, createdAt, original, internal, verifier, ...coverage(row, check) };
+}
+
+export function assessmentComplete(a, total) {
+  return (
+    a.captured === total &&
+    a.classified === total &&
+    a.applicable === a.linked &&
+    a.assignments === a.pinned &&
+    !a.unresolved &&
+    !a.duplicateMs
+  );
+}
+
+function checkedAccountability(value, total) {
+  requireField(object(value), 'summary.accountability');
+  const a = {};
+  for (const key of [
+    'captured',
+    'classified',
+    'applicable',
+    'linked',
+    'assignments',
+    'pinned',
+    'unresolved',
+    'duplicateMs',
+    'confirmed',
+    'inferred',
+  ]) {
+    requireField(count(value[key]), 'summary.accountability.' + key);
+    a[key] = value[key];
+  }
+  requireField(
+    a.captured <= total &&
+      a.classified <= a.captured &&
+      a.applicable <= a.captured &&
+      a.linked <= a.applicable &&
+      a.unresolved <= total &&
+      a.pinned <= a.assignments &&
+      a.confirmed + a.inferred === a.linked,
+    'summary.accountability counts',
+  );
+  requireField(value.complete === assessmentComplete(a, total), 'summary.accountability.complete');
+  return { ...a, complete: value.complete };
 }
 
 export function validateQualityPage(value) {
   const source = value?.source;
-  requireField([null, 'work', 'internal', 'verifier'].includes(source), 'source');
+  requireField([null, 'work', 'internal', 'verifier', 'pending'].includes(source), 'source');
   const page = checkedPage(
     value,
     (row, check) => {
-      check(source === null || row.source === source, 'source');
+      check(
+        source === 'pending' ? row.needsReview === true : source === null || row.source === source,
+        'source',
+      );
       return source === 'work' ? work(row, check) : trace(row, check);
     },
     (row) => row.id,
@@ -250,7 +372,13 @@ export function validateQualityPage(value) {
   requireField(s.verified <= s.runs, 'verified');
   requireField(s.measuredRepairs <= s.repairPieces, 'measuredRepairs');
   const all = s.internalRepairs + s.verifierRequests;
-  const total = { work: s.originals, internal: s.internalRepairs, verifier: s.verifierRequests };
+  summary.accountability = checkedAccountability(s.accountability, all);
+  const total = {
+    pending: summary.accountability.unresolved,
+    work: s.originals,
+    internal: s.internalRepairs,
+    verifier: s.verifierRequests,
+  };
   requireField(
     (source === null ? all : total[source]) === page.page.totalElements && s.unknownOrigins <= all,
     'repair counts',

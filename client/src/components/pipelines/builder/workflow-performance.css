@@ -245,3 +245,57 @@
   padding-top: 6px;
   border-top: 1px solid var(--border);
 }
+.perf-accountability {
+  display: grid;
+  gap: 6px;
+}
+.perf-accountability dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 134px), 1fr));
+  gap: 8px 14px;
+  margin: 0;
+}
+.perf-accountability dt {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.perf-accountability dd {
+  font-weight: 600;
+  margin: 0;
+}
+.perf-piece-ref {
+  user-select: all;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+.perf-repair-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  border: 1px solid var(--border);
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--bg-base);
+}
+.perf-repair-form label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 3px;
+}
+.perf-repair-form textarea {
+  font: inherit;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px;
+  resize: vertical;
+}
+.imp-page .perf-repair-form button {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.perf-repair-form small.perf-issue {
+  color: var(--danger);
+}

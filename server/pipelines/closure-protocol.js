@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evidenceReader, closingNoteProblem } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
-import { decideClosure, openCheckReason } from './closure-decision.js';
+import { assessClosure, openCheckReason } from './closure-decision.js';
 
 export function isDelivery(run) {
   return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
@@ -97,7 +97,7 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   const snapshot = snapshots.at(-1);
   if (!snapshot || corruptRecords.length) throw new Error('Cannot verify missing or corrupt workflow evidence');
   const tasksOpen = plan.status === 'phased' ? plan.phases.reduce((sum, phase) => sum + phase.total - phase.done, 0) : undefined;
-  const decision = decideClosure({snapshot, events, candidateDigest, testIndex,
+  const {decision,repairs} = assessClosure({snapshot, events, candidateDigest, testIndex,
     reviewIndex: reviewIndex < 0 ? null : reviewIndex, tasksComplete, tasksOpen,
     // Unknown bases leave the candidate without a digest, which already blocks the close.
     baseCommits: manifest.repositories.map(repo => repo.baseCommit).filter(Boolean)});
@@ -141,5 +141,5 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
     previous.snapshotId === snapshot.id && blockerIdentity(previous.body) === blockerIdentity(body);
   const key = createHash('sha256').update(JSON.stringify([snapshot.id,body,events.at(-1)?.id])).digest('hex');
   if (record) store.appendEvent({runId:run.id,snapshotId:snapshot.id,kind:'closure',actor:'server',body,dedupeKey:'closure:'+key});
-  return { ...decision, candidateDigest, repeated, testIndex, reviewIndex };
+  return { ...decision, repairs, candidateDigest, repeated, testIndex, reviewIndex };
 }

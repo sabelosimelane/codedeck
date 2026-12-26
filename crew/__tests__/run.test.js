@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDatabase } from '../src/board/db.js';
 import { readRows } from '../src/board/rows.js';
+import { quality } from '../src/quality.js';
 import { runBrief } from '../src/run.js';
 import { createServices } from '../src/services/stack.js';
 import { profile } from '../test-support/profile.js';
@@ -161,6 +162,11 @@ describe('run --brief', () => {
     const done = run();
     expect(done.status).toBe(0);
     expect(rows('pieces').filter(piece => piece.kind === 'repair')).toHaveLength(1);
+    const { pieces } = quality(home, { crewRunId: rows('crew_runs')[0].id, workflowRunId: null });
+    expect(pieces.find(piece => piece.internal)).toMatchObject({
+      attribution: { classification: 'unresolved', reason: expect.stringContaining('exit code 1'), checkId: expect.stringMatching(/^[0-9a-f]{64}$/) },
+      changes: expect.arrayContaining([{ path: 'fixed.txt', from: 1, to: 1 }]),
+    });
     expect(read('fixed.txt')).toBeTruthy();
   }, 120_000);
 

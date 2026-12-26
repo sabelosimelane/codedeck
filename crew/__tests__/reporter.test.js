@@ -67,6 +67,11 @@ describe('the reporter', () => {
     at = project({ reporter: 'reopen' });
     expect(await brief(await at.crew())).toEqual({ status: 'complete' });
     expect(at.read('src/missing0/P3.txt')).toBe('P3\n');
+    const { quality } = await import('../src/quality.js');
+    const evidence = quality(at.home, { workflowRunId: null, crewRunId: at.rows('crew_runs')[0].id });
+    expect(evidence.pieces[2]).toMatchObject({ originalIds: [], attribution: {
+      classification: 'missing', checkId: 'T1', reason: 'The brief asks for it',
+    } });
     const [first, second] = reporterTurns();
     expect(sessionOf(second)).not.toBe(sessionOf(first));
     expect(second.argv).toContain('--session-id');

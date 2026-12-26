@@ -154,6 +154,12 @@ function matchesCrew(row, crewRunId) {
 
 export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, revision, purpose }) {
   const [source, setSource] = useState('');
+  const [generation, setGeneration] = useState(0);
+  const [saved, setSaved] = useState(false);
+  function refresh(didSave) {
+    setSaved(didSave);
+    setGeneration(previous => previous + 1);
+  }
   const load = useCallback(async ({ page, size, signal }) => {
     const scope = crewRunId ? { crewRunId } : workflowRunId ? { workflowRunId } : { workflowId, revision, purpose };
     const params = { page, size, sort: 'createdAt,desc', ...scope };
@@ -179,17 +185,19 @@ export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, 
         <h4>{crewRunId ? 'Crew run' : workflowId ? 'Latest 10 settled runs' : 'Workflow run'}</h4>
         <label>
           Show evidence{' '}
-          <select value={source} onChange={event => setSource(event.target.value)}>
+          <select value={source} onChange={event => { setSaved(false); setSource(event.target.value); }}>
             <option value="">All repairs</option>
+            <option value="pending">Pending review</option>
             <option value="internal">Internal Crew repairs</option>
             <option value="verifier">Verifier requests</option>
             <option value="work">Original work</option>
           </select>
         </label>
       </div>
-      <Results key={source} label={source === 'work' ? 'originals' : 'repairs'} load={load} includeEmpty>
+      {saved && <small role="status">Review saved.</small>}
+      <Results key={source + generation} label={source === 'work' ? 'originals' : 'repairs'} load={load} includeEmpty>
         {(rows, summary) => (
-          <QualityReport rows={rows} summary={summary} local={!!crewRunId} source={source} />
+          <QualityReport rows={rows} summary={summary} local={!!crewRunId} source={source} onRefresh={refresh} />
         )}
       </Results>
     </section>

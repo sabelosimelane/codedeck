@@ -4,12 +4,28 @@ import path from 'node:path';
 import { mergeRun } from '../test-support/merge.js';
 import { createMerge } from '../src/merge.js';
 import { readCommand } from '../src/service/protocol.js';
+import { quality } from '../src/quality.js';
+import { git } from '../test-support/repo.js';
 
 let run;
 afterEach(() => run?.close());
 const built = { 'src/form/form.js': 'export const form = 1;\n' };
 const tested = 'npx vitest run --maxWorkers=1 src/form/form.test.js | 4 passed';
 const args = { summary: 'Implemented form', tested };
+
+it('records the submitted HEAD and exact post-image line ranges, separate from the integration commit', async () => {
+  run = await mergeRun({ inWorkflow: () => true });
+  run.build('P1', { 'src/form/form.js': 'one\ntwo\n', 'src/form/log.txt': 'diff --git a/fake b/fake\n' });
+  const submitted = git(run.member, 'rev-parse', 'HEAD');
+  await run.merge.finish(run.who, args);
+  const piece = quality(run.home, { crewRunId: run.runId, workflowRunId: null }).pieces[0];
+  expect(piece).toMatchObject({ units: ['T1'], commit: run.integration(), changes: [
+    { path: 'src/form/form.js', from: 1, to: 2 },
+    { path: 'src/form/log.txt', from: 1, to: 1 },
+  ] });
+  expect(run.db.prepare("SELECT actor, detail FROM events WHERE kind='submitted' AND subject='P1'").get())
+    .toEqual({ actor: 'm1', detail: submitted });
+}, 30_000);
 
 it('accepts a bounded, one-line test report through the member protocol', () => {
   expect(readCommand('finish', args).args).toEqual(args);

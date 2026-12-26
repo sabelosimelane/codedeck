@@ -186,9 +186,12 @@ const fix = { ...original, pieceId: 'P4', memberId: 'm3', teamName: 'Central', t
 const trace = {
   id: 'internal-1', source: 'internal', workflowRunId: member.workflowRunId, createdAt: asOf,
   checkId: null, impact: null, link: 'explicit', original, additionalOriginals: [], repair: fix,
+  classification: 'implementation', confidence: 'confirmed', needsReview: false, reviewed: false, version: 0,
   requestedBy: null, effortMs: 72000,
 };
 const summary = {
+  accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
+    unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true },
   originals: 4, firstPass: 3, internalAffected: 1, escaped: 0, internalRepairs: 1, verifierRequests: 0,
   unknownOrigins: 0, repairMs: 72000, measuredRepairs: 1, repairPieces: 1, verified: 0, runs: 0,
   costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
@@ -237,10 +240,13 @@ it('shows both original contributors on one repair row and counts the effort onc
 
 it('pages repair attribution without recalculating rates from the visible page', async () => {
   const rows = Array.from({ length: 10 }, (_, i) => ({ ...trace, id: 'repair-' + i }));
-  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000 };
+  const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000,
+    accountability: { captured: 11, classified: 10, applicable: 11, linked: 10, assignments: 10, pinned: 10,
+      unresolved: 1, duplicateMs: 0, confirmed: 10, inferred: 0, complete: false } };
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
     .mockResolvedValueOnce(reply({ source: null, ...page(rows, 0, 11), summary: totals }))
-    .mockResolvedValueOnce(reply({ source: null, ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null }], 1, 11),
+    .mockResolvedValueOnce(reply({ source: null, ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null,
+      confidence: 'unresolved', classification: 'unresolved', needsReview: true }], 1, 11),
       summary: totals }));
   await open(fetch);
   fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));

@@ -277,3 +277,11 @@ it('treats a closed item, fewer open tasks or new requirements as progress', asy
   snapshot({ requirements: [{ id: 'A' }, { id: 'B' }] });
   expect((await attemptAt('test', { phases: { status: 'absent' } })).repeated).toBe(false);
 });
+
+it('surfaces missing tasks for private journalling without changing the closure audit contract', async () => {
+  const {attemptAt,closures} = unproved({status:'phased',phases:[{done:0,total:3}]});
+  expect((await attemptAt('test')).repairs).toEqual([
+    {checkId:'@remaining-tasks', classification:'missing', reason:expect.stringContaining('3 open')},
+  ]);
+  expect(closures()[0]).not.toHaveProperty('repairs');
+});

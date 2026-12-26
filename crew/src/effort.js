@@ -23,9 +23,10 @@ function originsFor(db, runId) {
 }
 
 export function *turnsByRun(db, { crewRunId, workflowRunId }) {
-  // Route malformed JSON to originsFor so the error identifies the event without showing its contents.
+  // A scheduler can pin the workflow before a turn exists. This also locates
+  // assigned pieces for quality. Usage totals continue to require actual turns.
   const ids = crewRunId !== null ? [crewRunId] : db.prepare(`SELECT DISTINCT run_id FROM events
-    WHERE kind = 'turn_origin' AND CASE WHEN json_valid(detail)
+    WHERE (kind = 'turn_origin' OR (kind = 'claim' AND detail != '')) AND CASE WHEN json_valid(detail)
       THEN json_extract(detail, '$.workflowRunId') = ? ELSE 1 END`).pluck().all(workflowRunId);
   for (const runId of ids) {
     demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'turn_origin run_id must be a UUID');

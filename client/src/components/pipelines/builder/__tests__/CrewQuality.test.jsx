@@ -18,6 +18,7 @@ const origin = {
   teamId: '44444444-4444-4444-8444-444444444444', teamName: 'North', teamRevision: 2,
 };
 const repair = {
+  classification: 'integration', confidence: 'confirmed', needsReview: false, reviewed: false, version: 0,
   id: 'internal:P8:P1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
   effortMs: 102000, link: 'explicit', original: origin, additionalOriginals: [],
   repair: { ...origin, pieceId: 'P8', attempt: 3, memberId: 'm3' }, requestedBy: null,
@@ -25,9 +26,16 @@ const repair = {
 const finding = {
   ...repair, id: 'verifier:AC-1:P1', source: 'verifier', checkId: 'AC-1', impact: 'product',
   link: 'path', effortMs: null, repair: null,
+  classification: 'implementation', confidence: 'inferred', needsReview: true,
 };
-const work = { id: 'work:P1', source: 'work', workflowRunId, createdAt: asOf, original: origin, internal: 1, verifier: 1 };
+const work = { id: 'work:P1', source: 'work', workflowRunId, createdAt: asOf, original: origin, internal: 1,
+  verifier: 1, units: ['T1'], commit: 'ab'.repeat(20) };
+const accountability = { captured: 2, classified: 2, applicable: 2, linked: 2, assignments: 2, pinned: 2,
+  unresolved: 1, duplicateMs: 0, confirmed: 1, inferred: 1, complete: false };
+const justInternal = { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 1,
+  unresolved: 0, duplicateMs: 0, confirmed: 1, inferred: 0, complete: true };
 const summary = {
+  accountability,
   originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
   unknownOrigins: 0, repairMs: 102000, measuredRepairs: 1, repairPieces: 1, runs: 1, verified: 0,
   closed: 1, costTurns: 0, costUsd: null, unresolved: 0, costPerVerifiedUsd: null,
@@ -79,8 +87,10 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
   };
   const one = { ...finding, link: 'step', original: assignment };
   const fetch = vi.fn().mockResolvedValueOnce(reply([
-    one, { ...one, id: 'verifier:AC-2', checkId: 'AC-2', link: 'ambiguous', original: null },
+    one, { ...one, id: 'verifier:AC-2', checkId: 'AC-2', link: 'ambiguous', original: null,
+      classification: 'unresolved', confidence: 'unresolved' },
   ], { summary: { ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0,
+    accountability: { ...accountability, classified: 1, linked: 1, assignments: 1, pinned: 0, confirmed: 0, unresolved: 2 },
     internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
@@ -96,14 +106,17 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
 });
 
 it('pages Crew repair links, resets the page on filter change and retains the summary without matching rows', async () => {
-  const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10 };
+  const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10,
+    accountability: { ...accountability, captured: 11, classified: 11, applicable: 11, linked: 11,
+      assignments: 11, pinned: 11, unresolved: 10, inferred: 10 } };
   const rows = Array.from({ length: 10 }, (_, n) => ({
     ...finding, checkId: 'AC-' + (n + 1), id: 'verifier:' + n,
   }));
   const fetch = vi.fn().mockResolvedValueOnce(reply(rows, { summary: totals }, 0, 11))
     .mockResolvedValueOnce(reply([repair], { summary: totals }, 1, 11))
     .mockResolvedValueOnce(reply([{ ...work, verifier: 10 }], { source: 'work', summary: totals }))
-    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0, verifierRequests: 0 } }));
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0,
+      verifierRequests: 0, accountability: justInternal } }));
   vi.stubGlobal('fetch', fetch);
   render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Next repairs' }));
@@ -119,6 +132,9 @@ it('pages Crew repair links, resets the page on filter change and retains the su
   for (const text of ['1 Crew · 10 Verify', 'Original agent', 'Original team', 'P1', 'Builder · r5', 'North · r2'])
     expect(originals.getByText(text)).toBeTruthy();
   for (const id of [crewRunId, workflowRunId, origin.agentId, origin.teamId]) expect(originals.getByTitle(id)).toBeTruthy();
+  expect(originals.getByText('T1')).toBeTruthy();
+  expect(originals.getByTitle(work.commit).textContent).toContain('abababab');
+  expect(originals.getByText(crewRunId + '/P1')).toBeTruthy();
   expect(fetch.mock.calls[2][0]).toBe(url + '&source=work');
   expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
   fireEvent.change(filter, { target: { value: 'verifier' } });
@@ -131,7 +147,8 @@ it('pages Crew repair links, resets the page on filter change and retains the su
 it('rejects malformed summaries, other runs and mismatched repair sources even on empty pages', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: { ...summary, firstPass: 8 } }))
     .mockResolvedValueOnce(reply([repair, { ...finding, workflowRunId: crewRunId }]))
-    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0, escaped: 0 } }))
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0,
+      escaped: 0, accountability: justInternal } }))
     .mockResolvedValueOnce(reply([repair], { source: 'internal' }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
@@ -163,4 +180,148 @@ it.each([
   fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
   expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
   expect(screen.queryByRole('table')).toBeNull();
+});
+
+function openReviewQueue(fetch) {
+  vi.stubGlobal('fetch', fetch);
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+}
+
+const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+const save = () => screen.getByRole('button', { name: 'Save review' });
+
+it('reports the six accountability checks, distinguishes inference and reviews the pending evidence', async () => {
+  const updated = { ...summary, accountability: {
+    ...accountability, confirmed: 2, inferred: 0, unresolved: 0, complete: true,
+  } };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding]))
+    .mockResolvedValueOnce(reply([finding], { source: 'pending' }))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ version: 1 })))
+    .mockResolvedValueOnce(reply([], { source: 'pending', summary: updated }));
+  openReviewQueue(fetch);
+  const rows = (await table()).getAllByRole('row');
+  expect(within(rows[1]).getByText('Confirmed')).toBeTruthy();
+  expect(within(rows[1]).getByText('Integration')).toBeTruthy();
+  expect(within(rows[2]).getByText('Inferred')).toBeTruthy();
+  expect(within(rows[2]).getByText('Pending review')).toBeTruthy();
+  const checks = within(screen.getByRole('region', { name: 'Accountability' }));
+  expect(checks.getByText('Assessment incomplete')).toBeTruthy();
+  for (const [metric, value] of [
+    ['Captured', '2 / 2'], ['Classified', '2 / 2'], ['Linked originals', '2 / 2'],
+    ['Pinned assignments', '2 / 2'], ['Pending review', '1'], ['Duplicate effort', '0 ms'],
+  ]) expect(checks.getByText(metric).nextElementSibling.textContent).toBe(value);
+  expect(checks.getByText('1 confirmed · 1 inferred')).toBeTruthy();
+  change('Show evidence', 'pending');
+  const queue = await table();
+  expect(queue.getAllByRole('row')).toHaveLength(2);
+  expect(fetch.mock.calls[1][0]).toContain('workflowRunId=' + workflowRunId + '&source=pending');
+  fireEvent.click(queue.getByRole('button', { name: 'Review AC-1' }));
+  expect(screen.getByLabelText('Original references').value).toBe(crewRunId + '/P1');
+  expect(save().disabled).toBe(true);
+  change('Reason', '  Reviewed both commits  ');
+  change('Classification', 'missing');
+  change('Original references', crewRunId + '/P1, ' + crewRunId + '/P2');
+  fireEvent.click(save());
+  expect(await screen.findByText('Review saved.')).toBeTruthy();
+  expect(await screen.findByText('Assessment complete')).toBeTruthy();
+  expect(screen.getByText('No matching evidence.')).toBeTruthy();
+  const [url, options] = fetch.mock.calls[2];
+  expect(url).toBe('/api/crew-performance/quality/review');
+  expect(options.method).toBe('PUT');
+  expect(new Headers(options.headers).get('Content-Type')).toBe('application/json');
+  expect(JSON.parse(options.body)).toEqual({ workflowRunId, crewRunId: null, version: 0, repairId: finding.id,
+    reason: 'Reviewed both commits', classification: 'missing', originals: [crewRunId + '/P1', crewRunId + '/P2'] });
+  expect(fetch.mock.calls[3][0]).toBe(fetch.mock.calls[1][0]);
+});
+
+it('validates references and reasons, rejects a stale review and reloads the reviewed exception', async () => {
+  const exception = { ...finding, classification: 'baseline', original: null, link: 'unknown',
+    confidence: 'exception', needsReview: false, version: 2, reviewed: true };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, { ...finding, reviewed: true, version: 1,
+    confidence: 'unresolved', classification: 'unresolved', original: null, link: 'unknown' }], {
+    summary: { ...summary, unknownOrigins: 1, escaped: 0, accountability: {
+      ...accountability, classified: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0,
+    } },
+  })).mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Outdated review' }), { status: 409 }))
+    .mockResolvedValueOnce(reply([repair, exception], { summary: { ...summary, escaped: 0, accountability: {
+      ...accountability, applicable: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0, unresolved: 0, complete: true,
+    } } }));
+  openReviewQueue(fetch);
+  const rows = await table();
+  expect(rows.getAllByText('Unresolved').length).toBeGreaterThan(0);
+  fireEvent.click(rows.getByRole('button', { name: 'Review AC-1' }));
+  change('Classification', 'specification');
+  change('Reason', 'Examined the plan');
+  for (const invalid of ['', 'P1', crewRunId + '/P0', crewRunId + '/P2, ' + crewRunId + '/P2', 'step/1/0', 'step/0/1, ' + crewRunId + '/P1']) {
+    change('Original references', invalid);
+    expect(save().disabled).toBe(true);
+  }
+  change('Original references', 'step/0/1');
+  for (const invalid of ['  ', 'x'.repeat(1001)]) {
+    change('Reason', invalid);
+    expect(save().disabled).toBe(true);
+  }
+  expect(fetch).toHaveBeenCalledTimes(1);
+  change('Reason', 'Checked against approved plan');
+  fireEvent.click(save());
+  expect((await screen.findByRole('alert')).textContent).toMatch(/changed/i);
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({ version: 1, originals: ['step/0/1'] });
+  expect(save().disabled).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'Reload evidence' }));
+  expect(await screen.findByText('Exception')).toBeTruthy();
+  expect(screen.getByText('Reviewed · v2')).toBeTruthy();
+});
+
+it('sends a standalone Crew exception without an original and requires a valid saved version', async () => {
+  const local = { ...repair, workflowRunId: null };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([local], { summary: {
+    ...summary, runs: 0, escaped: 0, verifierRequests: 0, accountability: justInternal,
+  } })).mockResolvedValueOnce(new Response(JSON.stringify({ version: '1' })));
+  vi.stubGlobal('fetch', fetch);
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  fireEvent.click((await table()).getByRole('button', { name: 'Review P8' }));
+  change('Classification', 'infrastructure');
+  expect(screen.queryByLabelText('Original references')).toBeNull();
+  change('Reason', 'Runner unavailable');
+  fireEvent.click(save());
+  expect((await screen.findByRole('alert')).textContent).toMatch(/version/);
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({ workflowRunId: null, crewRunId,
+    version: 0, repairId: repair.id, reason: 'Runner unavailable', classification: 'infrastructure', originals: [] });
+  expect(screen.queryByText('Review saved.')).toBeNull();
+});
+
+it('labels a reviewed step as confirmed and flags duplicate effort even when no reviews remain', async () => {
+  const step = { ...origin, crewRunId: null, round: null, pieceId: null, memberId: null, provider: null, model: null };
+  const reviewed = { ...finding, original: step, link: 'step', reviewed: true, version: 1,
+    confidence: 'confirmed', needsReview: false };
+  openReviewQueue(vi.fn().mockResolvedValueOnce(reply([repair, reviewed], { summary: { ...summary, escaped: 0,
+    accountability: { ...accountability, confirmed: 2, inferred: 0, unresolved: 0, duplicateMs: 15000 } } })));
+  const rows = await table();
+  expect(rows.getByText('Confirmed step')).toBeTruthy();
+  expect(rows.queryByText('Inferred from step')).toBeNull();
+  expect(screen.getByText('Assessment incomplete')).toBeTruthy();
+  expect(screen.getByText('Duplicate effort').nextElementSibling.textContent).toBe('15s');
+});
+
+it('identifies a matching covered unit as an inference distinct from a path match', async () => {
+  openReviewQueue(vi.fn().mockResolvedValueOnce(reply([repair, { ...finding, link: 'unit' }])));
+  const rows = await table();
+  expect(rows.getByText('Inferred from covered unit')).toBeTruthy();
+  expect(rows.queryByText('Inferred from path')).toBeNull();
+});
+
+it.each(['infrastructure', 'baseline'])('excludes %s exceptions from attribution and missing-origin warnings', async classification => {
+  const exception = { ...finding, classification, confidence: 'exception', original: null, link: 'unknown',
+    needsReview: false, reviewed: true, version: 1 };
+  const totals = { ...summary, escaped: 0, unknownOrigins: 1, accountability: {
+    ...accountability, applicable: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0, unresolved: 0, complete: true,
+  } };
+  openReviewQueue(vi.fn().mockResolvedValueOnce(reply([repair, exception], { summary: totals })));
+  await table();
+  const attribution = within(screen.getByText('Repair attribution').parentElement);
+  expect(attribution.getByText('1 / 1 linked to an original')).toBeTruthy();
+  expect(attribution.getByText('100%')).toBeTruthy();
+  expect(attribution.getByText('1 exception excluded')).toBeTruthy();
+  expect(screen.queryByText(/without a clear origin/)).toBeNull();
 });

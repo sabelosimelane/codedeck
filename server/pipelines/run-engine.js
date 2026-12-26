@@ -9,8 +9,9 @@ import path from 'node:path';
 import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
-import { repairRecords } from './verification-requests.js';
-import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
+import { repairRecords, deliveredChecks, isVerifierStep } from './verification-requests.js';
+import { REPAIR_CLASSES } from './repair-accountability.js';
+import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, describeRepairDispatch } from './repair-evidence.js';
 import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -523,12 +524,19 @@ export function createRunEngine({
       await channel?.verifyBrief();
       const answer = await confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
       const step = current.definition.steps[stepIndex];
-      if (answer?.ok && current.definition.notesDir && isVerifier(current, step)) {
+      if (answer?.ok && current.definition.notesDir && current.purpose === 'work' && developmentNode(step)) {
+        const note = await readStepNote(current, stepIndex);
+        if (note.status === 'present') {
+          try { deliveredChecks(note.content, attempt); }
+          catch (error) { return noteCorrection(error.message); }
+        }
+      }
+      if (answer?.ok && current.definition.notesDir && isVerifierStep(current.definition, step, stepIndex)) {
         const note = await readStepNote(current, stepIndex);
         if (note.status === 'present') {
           try {
             parseTestTimings(note.content);
-            if (note.content.includes('REPAIR_ORIGIN')) repairRecords(note.content, attempt);
+            if (note.content.includes('REPAIR_')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
               // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
@@ -598,7 +606,7 @@ export function createRunEngine({
     if (note.status !== 'present')
       return noteCorrection(`${run.definition.steps[stepIndex].name} gave ${signal} before writing its note ${notePath(run.definition, stepIndex)} (note ${note.status})`);
     if (!testPass && signal === 'CONTINUE' && isVerificationStep(run.definition, run.definition.steps[stepIndex])) {
-      try { repairFindings(note.content, attempt); }
+      try { repairRecords(note.content, attempt); }
       catch (error) { return noteCorrection(error.message); }
     }
     return { ok: true };
@@ -1496,17 +1504,56 @@ export function createRunEngine({
     return isVerificationStep(run.definition, step) || verificationPrompts.has(step.prompt) || step.role === 'Tester';
   }
 
+  function pinHandoffOwner(run, pass, checkIds) {
+    const stepIndex = run.currentStepIndex;
+    const {attempt} = run.steps[stepIndex];
+    const {agent} = run.definition.steps[stepIndex];
+    // The attempt journal includes solo assignments and team changes. Older
+    // definitions have no revision, so pin their executing agent at handoff.
+    const pinned = runStore.participation(run.id).attempts.find(row => row.stepIndex === stepIndex && row.attempt === attempt);
+    if (agent.assignment && !pinned) throw new Error('Developer handoff requires a matching attempt assignment');
+    noteStore.pinDeveloperHandoff(run.id, {
+      stepIndex, attempt, pass, checkIds, agentId:pinned ? pinned.agentId : agent.id,
+      agentRevision:pinned ? pinned.agentRevision : null,
+      teamId:pinned ? pinned.teamId : null, teamRevision:pinned ? pinned.teamRevision : null,
+    });
+  }
+
+  function pinRequest(run, cause) {
+    const stepIndex = run.currentStepIndex;
+    noteStore.pinVerification(run.id, {
+      stepIndex, stepName:run.definition.steps[stepIndex].name, attempt:run.steps[stepIndex].attempt, ...cause,
+    });
+  }
+
   async function captureHandoff(current, pass, completed = false) {
     const index = current.currentStepIndex;
     if (current.definition.steps[index].kind !== 'node') return;
     await recordNote(current, index, pass);
     const relative = notePath(current.definition, index);
-    if (!relative) return;
     const step = current.definition.steps[index];
+    const developer = current.purpose === 'work' && developmentNode(step);
+    if (!relative) {
+      if (developer) pinHandoffOwner(current, pass, []);
+      return;
+    }
     const note = noteStore.latestByStep(current.id).get(index);
     const present = note?.attempt === current.steps[index].attempt && note.pass === pass && ['written','unchanged'].includes(note.status);
     if (!present && (index < current.steps.length - 1 || step.repeat.mode === 'loop_back')) {
       throw new Error(`Required handoff verification note on ${current.host} at ${current.worktreePath}/${relative} is ${note?.status ?? 'unavailable'}.`);
+    }
+    const attempt = current.steps[index].attempt;
+    if (developer) {
+      const checks = present ? deliveredChecks(noteStore.lastContent(current.id, index), attempt) : [];
+      pinHandoffOwner(current, pass, checks);
+    }
+    if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
+      const {findings,causes} = repairRecords(noteStore.lastContent(current.id, index), attempt);
+      for (const finding of findings) {
+        const [checkId, , ...failure] = finding.split(' | ');
+        // The failure itself remains the private evidence if its cause is not known.
+        pinRequest(current, causes.get(checkId) ?? {checkId,classification:'unresolved',reason:failure.join(' | ')});
+      }
     }
     if (readGradleReceipts && isVerificationStep(current.definition, step)) {
       const records = await readGradleReceipts({worktreePath:current.worktreePath,host:current.host,definition:current.definition,
@@ -1683,6 +1730,9 @@ export function createRunEngine({
       if (!step.testCapability || blocked.route === 'owner' || (blocked.repeated && !resumed))
         throw new Error('Candidate evidence incomplete. ' + blocked.reasons.join(' ')
           + (blocked.repeated ? ' The previous attempt ended with the same open items, so no further automatic attempt was started.' : ''));
+      if (blocked.route === 'repair' && step.repeat.mode === 'loop_back') {
+        for (const cause of blocked.repairs) pinRequest(current, cause);
+      }
       // Use the existing capped loop for a rejected COMPLETE, including its stop guards.
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
@@ -1728,9 +1778,9 @@ export function createRunEngine({
       // here: the pause itself preserves everything for the owner's decision.
       const repairKeyForCap = async () => {
         if (blocked?.progressRetry) return blocked.reasons[0];
-        if (!(current.definition.notesDir && isVerificationStep(current.definition, closer) && fingerprintSources
+        if (!(current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt)))) return undefined;
-        const findings = repairFindings(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
+        const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
         const fingerprint = await fingerprintSources(current);
         if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
         return [createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex'), ...findings].join('\n').slice(0,2000);
@@ -1784,9 +1834,9 @@ export function createRunEngine({
         }
         let repairKey;
         let escalate = false;
-        if (!blocked?.progressRetry && current.definition.notesDir && isVerifier(current, current.definition.steps[current.currentStepIndex]) && fingerprintSources
+        if (!blocked?.progressRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
-          const findings = repairFindings(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
+          const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
           const fingerprint = await fingerprintSources(current);
           if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
           repairKey = createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex');
@@ -2139,7 +2189,7 @@ export function createRunEngine({
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       if (current.definition.notesDir && fingerprintSources) {
-        const closer = current.definition.steps.findIndex((item, index) => isVerifier(current, item)
+        const closer = current.definition.steps.findIndex((item, index) => isVerifierStep(current.definition, item, index)
           && item.repeat.mode === 'loop_back' && item.repeat.toStepIndex <= stepIndex && stepIndex <= index);
         const loopTarget = closer < 0 ? -1 : current.definition.steps[closer].repeat.toStepIndex;
         if (stepIndex === loopTarget) {
@@ -2150,7 +2200,7 @@ export function createRunEngine({
           const evidence = runStore.lastAuditDetailOf(runId, closer, ['loop_back', 'limit_reached']);
           const latest = noteStore.latestByStep(runId).get(closer);
           if (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence) && latest) {
-            const findings = repairFindings(noteStore.lastContent(runId, closer), latest.attempt);
+            const {findings} = repairRecords(noteStore.lastContent(runId, closer), latest.attempt);
             if (findings.length > 0) {
               if (stepIndex === loopTarget) command += await repairTransferDispatch(current, latest.attempt, noteStore.lastContent(runId, closer));
               const instruction = stepIndex === loopTarget ? 'Address these checks with targeted regressions.'
@@ -2170,7 +2220,7 @@ export function createRunEngine({
             command += `\nRead the latest Test note in ${notePath(current.definition, closer)} and address its outstanding checks.`;
           }
         }
-        if (isVerifier(current, defStep) && defStep.repeat.mode === 'loop_back') {
+        if (isVerifierStep(current.definition, defStep, stepIndex) && defStep.repeat.mode === 'loop_back') {
           command += repairTransferInstruction(current, attempt);
           command += `\nFor each current REPAIR add IMPACT ${attempt} <check-id> <product|test|evidence> on its own line. Use product for any behaviour defect or uncertainty. Use test or evidence only for maintenance with no product defect.`;
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
@@ -2179,6 +2229,13 @@ export function createRunEngine({
         }
       }
       if (current.definition.notesDir && current.purpose === 'work') {
+        if (developmentNode(defStep) && current.definition.steps.some((candidate, index) =>
+          index > stepIndex && isVerifierStep(current.definition, candidate, index))) {
+          command += `\nFor each acceptance check implemented this attempt write DELIVERED ${attempt} <check-id> on its own line in your handoff. Use its stable workflow ID. Do not claim other checks or earlier work.`;
+        }
+        if (fingerprintSources && isVerifierStep(current.definition, defStep, stepIndex)) {
+          command += `\nFor every current REPAIR include REPAIR_CAUSE ${attempt} <check-id> <${REPAIR_CLASSES.join('|')}> | <evidence or reason> in your note. Give a concrete observation (one line, up to 1000 characters). If the cause or original owner is uncertain, use unresolved and explain why. Never guess an owner or delay a repair because its origin is unknown.`;
+        }
         if (isVerifier(current, defStep)) {
           command += '\n' + TEST_TIMING_GUIDANCE;
           command += '\nRun affected probes first. If any fail or planned work remains, defer broad regression until final acceptance. Keep mandatory checks.';

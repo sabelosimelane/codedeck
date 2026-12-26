@@ -1,5 +1,7 @@
+import { isVerifierStep } from './verification-requests.js';
 import { isDevelopmentStep } from '../../shared/pipeline-definitions.mjs';
 import { createHash } from 'node:crypto';
+import { assessmentComplete } from '../../shared/crew-quality.mjs';
 import { isCrewLaunch } from '../crew-settings.js';
 
 // The journal attests to a specific attempt. Later assignments (including a
@@ -57,6 +59,26 @@ function soloDeveloper(context, request) {
   const stepIndex = repeat.toStepIndex;
   const step = run.definition.steps[stepIndex];
   if (!step?.agent || !isDevelopmentStep(step)) return unknown;
+  const handoffs = notes.developerHandoffs?.(run.id) ?? [];
+  const delivered = handoffs.filter(
+    (h) =>
+      h.stepIndex === stepIndex &&
+      Date.parse(h.createdAt) < Date.parse(request.createdAt) &&
+      h.checkIds.includes(request.checkId),
+  );
+  if (delivered.length) {
+    if (new Set(delivered.map((h) => h.attempt)).size > 1) return { link: 'ambiguous', pieces: [] };
+    const receipt = delivered[0];
+    const solo = identity(context, receipt);
+    if (
+      !solo.agentId ||
+      delivered.some((h) =>
+        ['agentId', 'agentRevision', 'teamId', 'teamRevision'].some((k) => h[k] !== solo[k]),
+      )
+    )
+      return unknown;
+    return { link: 'step', pieces: [], solo, confirmed: true };
+  }
   if (!development.has(stepIndex)) development.set(stepIndex, developmentNotes(run, stepIndex, notes));
   const attempts = new Set(
     development
@@ -90,10 +112,10 @@ const original = (p) => !p.internal && !p.followUp && p.mergedAt !== null;
 const unknown = { link: 'unknown', pieces: [] };
 // Explicit targets are authoritative. If any target is missing, outside the
 // workflow or still in progress, leave the request unresolved as a whole.
-function lineage(pieces, originals) {
+function lineage(pieces, originals, reviewFor) {
   const byId = new Map(pieces.map((p) => [key(p), p]));
   const resolved = new Map();
-  function resolve(ids, paths, at, workflowRunId, board) {
+  function resolve(ids, paths, at, workflowRunId, board, line) {
     if (!at) return unknown;
     if (!ids.length) {
       const matches = originals.filter(
@@ -103,7 +125,13 @@ function lineage(pieces, originals) {
           p.mergedAt <= at &&
           files(p).some((path) => paths.includes(path)),
       );
-      if (matches.length > 1) return { link: 'ambiguous', pieces: [] };
+      if (matches.length > 1) {
+        // Merged ranges are hints only. Subsequent edits can shift line numbers.
+        const exact = matches.filter((p) =>
+          p.changes.some((r) => paths.includes(r.path) && line >= r.from && line <= r.to),
+        );
+        return exact.length === 1 ? { link: 'path', pieces: exact } : { link: 'ambiguous', pieces: [] };
+      }
       return matches.length ? { link: 'path', pieces: matches } : unknown;
     }
     const found = new Set();
@@ -113,9 +141,17 @@ function lineage(pieces, originals) {
       if (!target?.mergedAt || target.mergedAt > at || target.workflowRunId !== workflowRunId) return unknown;
       if (original(target)) found.add(target);
       else if (target.internal) {
-        const prior = internalOrigin(target);
+        const review = reviewFor(id);
+        const prior = originOf(
+          { id, source: 'internal', workflowRunId, createdAt: target.createdAt },
+          internalOrigin(target),
+          pieces,
+          null,
+          target.attribution,
+          review,
+        );
         if (!prior.pieces.length) return prior;
-        if (prior.link === 'path') link = 'path';
+        if (prior.link !== 'explicit') link = 'path';
         for (const piece of prior.pieces) found.add(piece);
       } else return unknown;
     }
@@ -140,7 +176,7 @@ function lineage(pieces, originals) {
   return {
     internalOrigin,
     verifierOrigin: (request, id) =>
-      resolve(request.originals, [request.location], request.createdAt, id, null),
+      resolve(request.originals, [request.location], request.createdAt, id, null, request.line),
   };
 }
 
@@ -160,7 +196,124 @@ function followUp(pieces, requests, request) {
   return matches.length === 1 ? matches[0] : null;
 }
 
-export function qualityReport(records, contexts, filter) {
+const exceptions = ['infrastructure', 'baseline'];
+const stepClasses = ['specification', 'verification'];
+
+function priorAssignment(context, row, ref, classification) {
+  if (!context || !row.createdAt) return unknown;
+  const [, step, ordinal] = ref.split('/');
+  const stepIndex = Number(step),
+    attempt = Number(ordinal);
+  const node = context.run?.definition.steps[stepIndex];
+  if (!node) return unknown;
+  const eligible =
+    classification === 'specification'
+      ? ['Planner', 'Investigator', 'Analyst', 'Architect'].includes(node.role)
+      : classification === 'verification'
+        ? isVerifierStep(context.run.definition, node, stepIndex)
+        : isDevelopmentStep(node);
+  if (
+    !eligible ||
+    !developmentNotes(context.run, stepIndex, context.notes).some(
+      (n) => n.attempt === attempt && Date.parse(n.createdAt) < Date.parse(row.createdAt),
+    )
+  )
+    return unknown;
+  const solo = identity(context, { stepIndex, attempt });
+  return solo.agentId ? { link: 'step', pieces: [], solo, confirmed: true } : unknown;
+}
+
+function originOf(row, inferred, pieces, context, evidence, review) {
+  const classification = review?.classification ?? evidence?.classification ?? 'unresolved';
+  if (exceptions.includes(classification) || (review && classification === 'unresolved')) return unknown;
+  if (review?.originals[0]?.startsWith('step/'))
+    return priorAssignment(context, row, review.originals[0], classification);
+  if (stepClasses.includes(classification)) return unknown;
+  const board = row.source === 'internal' ? row.id.split('/')[0] : null;
+  const eligible = pieces.filter(
+    (p) =>
+      p.workflowRunId === row.workflowRunId &&
+      (!board || board === p.crewRunId || (review && row.workflowRunId !== null)) &&
+      !p.internal &&
+      !p.followUp &&
+      p.createdAt &&
+      p.createdAt < row.createdAt,
+  );
+  if (review) {
+    const targets = review.originals.map((id) => eligible.find((p) => key(p) === id));
+    if (
+      targets.some((p) => !p || (classification !== 'missing' && (!p.mergedAt || p.mergedAt > row.createdAt)))
+    )
+      return unknown;
+    return { link: 'explicit', pieces: targets };
+  }
+  if (classification === 'missing' && board && evidence.checkId) {
+    const job = pieces.find((p) => key(p) === row.id);
+    if (job.originalIds.length) return inferred;
+    const targets = eligible.filter((p) => p.round === job.round && p.units.includes(evidence.checkId));
+    if (targets.length === 1) return { link: 'unit', pieces: targets };
+    return targets.length ? { link: 'ambiguous', pieces: [] } : unknown;
+  }
+  return inferred;
+}
+
+// Each request is classified once, even if several original submissions contributed.
+function assessment(row, people, classification, reviewed, confirmed) {
+  const exception = exceptions.includes(classification);
+  const confidence = exception
+    ? 'exception'
+    : !people.length
+      ? 'unresolved'
+      : reviewed || confirmed || row.link === 'explicit'
+        ? 'confirmed'
+        : 'inferred';
+  const pinned = people.filter((p) =>
+    row.workflowRunId === null
+      ? !!p.memberId
+      : !!p.agentId && !!p.agentRevision && (!p.teamId || !!p.teamRevision) && (!p.pieceId || !!p.memberId),
+  ).length;
+  const needsReview =
+    classification === 'unresolved' ||
+    confidence === 'unresolved' ||
+    confidence === 'inferred' ||
+    pinned !== people.length;
+  return { confidence, needsReview, pinned, exception };
+}
+
+// Reconcile the projection before paging or applying a source filter. Count
+// repair effort by the fixing piece, independently of the aggregation below.
+export function reconcileRepairs(rows, summary) {
+  const ids = new Set(),
+    seen = new Set();
+  let measured = 0;
+  for (const { id, repair, effortMs } of rows) {
+    ids.add(id);
+    if (!repair || seen.has(key(repair))) continue;
+    seen.add(key(repair));
+    if (effortMs !== null) measured += effortMs;
+  }
+  const result = {
+    ...summary.accountability,
+    captured: ids.size,
+    duplicateMs: Math.max(0, summary.repairMs - measured),
+  };
+  result.complete = assessmentComplete(result, summary.internalRepairs + summary.verifierRequests);
+  return result;
+}
+
+export function qualityReport(records, contexts, filter, reviewFor = () => null) {
+  const accountability = {
+    captured: 0,
+    classified: 0,
+    applicable: 0,
+    linked: 0,
+    assignments: 0,
+    pinned: 0,
+    unresolved: 0,
+    duplicateMs: 0,
+    confirmed: 0,
+    inferred: 0,
+  };
   const work = new Map();
   const rows = [];
   const affected = new Set(),
@@ -183,31 +336,75 @@ export function qualityReport(records, contexts, filter) {
     costPerVerifiedUsd: null,
   };
   const describe = (p) => p && identity(contexts.get(p.workflowRunId), p.owner, p);
-  function record(row, origin, repair) {
-    const { solo } = origin;
-    if (!origin.pieces.length && !solo) summary.unknownOrigins++;
-    for (const piece of origin.pieces) {
+  function record(row, inferred, repair, pieces, evidence, board) {
+    const review = reviewFor(row.id);
+    if (
+      review &&
+      (review.workflowRunId !== row.workflowRunId ||
+        (!row.workflowRunId && review.crewRunId !== row.id.split('/')[0]))
+    )
+      throw new Error('Review scope mismatch for ' + row.id);
+    const classification = review?.classification ?? evidence?.classification ?? 'unresolved';
+    const origin = originOf(row, inferred, pieces, contexts.get(row.workflowRunId), evidence, review);
+    const targets = board
+      ? origin.pieces.filter((p) => p.crewRunId === board && work.has(key(p)))
+      : origin.pieces;
+    if (board && !targets.length) return;
+    if (board) summary.verifierRequests++;
+    const people = origin.solo
+      ? [origin.solo]
+      : targets.map((p) =>
+          classification === 'missing'
+            ? identity(contexts.get(p.workflowRunId), p.initialOwner, p)
+            : describe(p),
+        );
+    const { confidence, needsReview, pinned, exception } = assessment(
+      { ...row, link: origin.link },
+      people,
+      classification,
+      !!review,
+      origin.confirmed,
+    );
+    if (classification !== 'unresolved') accountability.classified++;
+    if (!exception) accountability.applicable++;
+    if (people.length) {
+      accountability.linked++;
+      accountability[confidence]++;
+    } else summary.unknownOrigins++;
+    accountability.assignments += people.length;
+    accountability.pinned += pinned;
+    if (needsReview) accountability.unresolved++;
+    for (const piece of targets) {
       const id = key(piece);
+      if (!work.has(id)) continue;
       work.get(id)[row.source]++;
       affected.add(id);
       if (row.source === 'internal') internal.add(id);
       if (row.impact === 'product') escaped.add(id);
     }
-    if (repair) repairs.set(key(repair), repair.effortMs);
+    if (repair) {
+      repairs.set(key(repair), repair.effortMs);
+    }
     rows.push({
       ...row,
+      classification,
+      confidence,
+      needsReview,
+      version: review?.version ?? 0,
+      reviewed: !!review,
       link: origin.link,
-      original: solo ?? describe(origin.pieces[0] ?? null),
-      additionalOriginals: origin.pieces.slice(1).map(describe),
+      original: people[0] ?? null,
+      additionalOriginals: people.slice(1),
       repair: describe(repair),
       effortMs: repair?.effortMs ?? null,
     });
   }
 
-  for (const { source, workflowRunId, verified, requests, board } of records) {
+  for (const { source, workflowRunId, verified, requests, board, related } of records) {
     const { pieces, costUsd } = source;
     const originals = pieces.filter(original);
-    const { internalOrigin, verifierOrigin } = lineage(pieces, originals);
+    const candidates = related ? pieces.concat(related) : pieces;
+    const { internalOrigin, verifierOrigin } = lineage(pieces, originals, reviewFor);
     if (!board) {
       for (const p of originals) {
         const id = key(p);
@@ -217,6 +414,8 @@ export function qualityReport(records, contexts, filter) {
           workflowRunId: p.workflowRunId,
           createdAt: p.createdAt,
           original: describe(p),
+          units: p.units,
+          commit: p.commit,
           internal: 0,
           verifier: 0,
         });
@@ -226,8 +425,10 @@ export function qualityReport(records, contexts, filter) {
       if (verified) summary.verified++;
       if (costUsd !== null) summary.costUsd = (summary.costUsd ?? 0) + costUsd;
       for (const field of ['costTurns', 'closed', 'unresolved']) summary[field] += source[field];
-      for (const p of pieces.filter((p) => p.internal)) {
-        summary.internalRepairs++;
+      const jobs = pieces.filter((p) => p.internal);
+      summary.internalRepairs += jobs.length;
+      summary.verifierRequests += requests.length;
+      for (const p of jobs) {
         const requestedBy =
           p.requester && identity(contexts.get(p.workflowRunId), p.requester, { ...p, pieceId: null });
         record(
@@ -242,6 +443,8 @@ export function qualityReport(records, contexts, filter) {
           },
           internalOrigin(p),
           p,
+          candidates,
+          p.attribution,
         );
       }
     }
@@ -252,16 +455,13 @@ export function qualityReport(records, contexts, filter) {
         .update(JSON.stringify([workflowRunId, stepIndex, attempt, checkId]))
         .digest('hex');
       let origin = verifierOrigin(request, workflowRunId);
-      if (board) {
-        origin = {
-          ...origin,
-          pieces: origin.pieces.filter((p) => p.crewRunId === board && work.has(key(p))),
-        };
-        if (!origin.pieces.length) continue;
-      } else if (!request.originals.length && !pieces.some((p) => !p.createdAt || p.createdAt <= createdAt)) {
+      if (
+        !board &&
+        !request.originals.length &&
+        !pieces.some((p) => !p.createdAt || p.createdAt <= createdAt)
+      ) {
         origin = soloDeveloper(context, request);
       }
-      summary.verifierRequests++;
       record(
         {
           id,
@@ -274,6 +474,9 @@ export function qualityReport(records, contexts, filter) {
         },
         origin,
         followUp(pieces, requests, request),
+        pieces,
+        request.attribution,
+        board,
       );
     }
   }
@@ -292,9 +495,16 @@ export function qualityReport(records, contexts, filter) {
   }
   return {
     rows:
-      filter === 'work' ? [...work.values()] : filter ? rows.filter((row) => row.source === filter) : rows,
+      filter === 'pending'
+        ? rows.filter((row) => row.needsReview)
+        : filter === 'work'
+          ? [...work.values()]
+          : filter
+            ? rows.filter((row) => row.source === filter)
+            : rows,
     summary: {
       ...summary,
+      accountability: reconcileRepairs(rows, { ...summary, accountability }),
       repairPieces: repairs.size,
       firstPass: summary.originals - affected.size,
       internalAffected: internal.size,

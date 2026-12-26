@@ -417,5 +417,47 @@
         "reports only the common assignment"
       ]
     ]
+  },
+  {
+    "id": "repair-creation",
+    "owner": "Crew board",
+    "rule": "Every reporter addition names earlier same-round originals or records an evidenced cause. A service repair preserves the failed check. First claim and submitted changes survive reassignment.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/accountability.js",
+      "crew/src/board/board.js",
+      "crew/src/board/rows.js",
+      "crew/src/merge.js",
+      "crew/src/quality.js",
+      "crew/src/service/protocol.js",
+      "crew/src/crew.js",
+      "crew/bin/crew.cjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/quality.test.js",
+        "requires explicit sources or an evidenced classification"
+      ],
+      [
+        "crew/__tests__/quality.test.js",
+        "requires the actual failed final check"
+      ],
+      [
+        "crew/__tests__/quality.test.js",
+        "identifies a workflow assignment even when work has not started"
+      ],
+      [
+        "crew/__tests__/quality.test.js",
+        "freezes the original unit and owner"
+      ],
+      [
+        "crew/__tests__/quality.test.js",
+        "rejects corrupted provenance"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "records the submitted HEAD"
+      ]
+    ]
   }
 ]

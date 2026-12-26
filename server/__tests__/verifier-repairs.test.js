@@ -29,9 +29,9 @@ it('counts requests once per check, step and attempt across repeated, unchanged 
   write(finding + '\nREPAIR 2 AC.1#2 | lib/main.ts:8-10 | bad', {attempt: 2});
   write('Final success', {attempt: 3});
   expect(verifierRepairs(run, store)).toEqual([
-    { stepIndex: 1, attempt: 1, impact: null, originals: [], checkId: 'AC.1#2', location: 'src/index.ts', createdAt },
-    { stepIndex: 1, attempt: 1, impact: null, originals: [], checkId: 'AC.2', location: 'test.js', createdAt },
-    { stepIndex: 1, attempt: 2, impact: null, originals: [], checkId: 'AC.1#2', location: 'lib/main.ts', createdAt },
+    { stepIndex: 1, attempt: 1, impact: null, originals: [], checkId: 'AC.1#2', location: 'src/index.ts', line: 12, attribution: null, createdAt },
+    { stepIndex: 1, attempt: 1, impact: null, originals: [], checkId: 'AC.2', location: 'test.js', line: 18, attribution: null, createdAt },
+    { stepIndex: 1, attempt: 2, impact: null, originals: [], checkId: 'AC.1#2', location: 'lib/main.ts', line: 8, attribution: null, createdAt },
   ]);
 });
 
@@ -76,4 +76,12 @@ it('requires a run ID, pinned steps, note store and matching note index', () => 
   expect(() => verifierRepairs(run, null)).toThrow(/noteStore/);
   write('REPAIR 1 A | file | bad', { stepIndex: 2 });
   expect(() => verifierRepairs(run, store)).toThrow(/stepIndex/);
+});
+
+it('requires structured developer markers and ignores obsolete, quoted or fenced markers', async () => {
+  const {deliveredChecks} = await import('../pipelines/verifier-repairs.js');
+  expect(deliveredChecks('DELIVERED 1 A\nDELIVERED 2 B\nDELIVERED 2 B\n> DELIVERED 2 C\n~~~\nDELIVERED 2 D\n~~~',2)).toEqual(['B']);
+  for (const marker of ['DELIVERED 0 A','DELIVERED 2','DELIVERED 3 A','DELIVERED 2 a/b','DELIVERED 2 A extra']) {
+    expect(()=>deliveredChecks(marker,2)).toThrow(/DELIVERED/);
+  }
 });

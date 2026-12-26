@@ -78,7 +78,8 @@ function report() {
   const reopenAlways = reporting.includes('reopen-always');
   if (reopenAlways || (reporting.includes('reopen') && !titles.includes('Missing part'))) {
     const count = titles.filter(title => title === 'Missing part').length;
-    const links = reporting.includes('linked') ? ['--repairs', 'P1'] : [];
+    const links = reporting.includes('linked') ? ['--repairs', 'P1']
+      : ['--classification', 'missing', '--reason', 'The brief asks for it', '--check-id', status.units[0].id];
     const refused = refusal('piece', 'add', ...links, '--title', 'Missing part', '--goal', 'The brief asks for it', '--covers', status.units[0].id, '--paths', `src/missing${count}/`);
     if (refused) {
       note(refused);

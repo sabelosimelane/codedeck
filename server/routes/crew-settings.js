@@ -1,3 +1,4 @@
+import { createRepairReviews, validateReview } from '../pipelines/repair-reviews.js';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
@@ -11,6 +12,7 @@ import { DEFAULT_SIZE, MAX_SIZE, paginate, parseCollectionQuery } from './collec
 const BASE = '/api/crew-settings';
 const PERFORMANCE = '/api/crew-performance';
 const QUALITY = PERFORMANCE + '/quality';
+const REVIEW = QUALITY + '/review';
 const EFFORT = PERFORMANCE + '/effort';
 
 /** `limits.active: must be …` as the field it names and what is wrong with it. */
@@ -50,8 +52,8 @@ function performanceQuery(req, effort, quality = false) {
   if (!fields.some(key => sort === key + ',asc' || sort === key + ',desc'))
     problems.push('sort: Use ' + fields.join(' or ') + ' with asc or desc');
   const { source = null } = query;
-  if (quality && ![null, 'internal', 'verifier', 'work'].includes(source))
-    problems.push('source: Use internal, verifier or work');
+  if (quality && ![null, 'internal', 'verifier', 'work', 'pending'].includes(source))
+    problems.push('source: Use internal, verifier, pending or work');
   let filter;
   if (quality && ['workflowId', 'revision', 'purpose'].some(key => Object.hasOwn(query, key))) {
     if (crewRunId !== null || workflowRunId !== null) problems.push('query: Choose a revision or a single run');
@@ -95,7 +97,7 @@ function effortPage(snapshot, store) {
   return validateCrewEffortPage({ ...snapshot, data });
 }
 
-async function qualityPage({ page, size, direction, source: filter, field, ...scope }, service, store, notes, monitor) {
+async function qualityData(scope, service, store, notes, monitor, reviews) {
   const contexts = new Map();
   function context(id) {
     if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id), notes, development: new Map() });
@@ -104,15 +106,29 @@ async function qualityPage({ page, size, direction, source: filter, field, ...sc
   const records = [];
   let asOf;
   if (scope.crewRunId) {
-    const source = await service.quality(scope);
+    const local = await service.quality(scope);
+    const source = { ...local, pieces: [...local.pieces] };
     for (const piece of source.pieces) if (piece.workflowRunId) context(piece.workflowRunId);
-    records.push({ source, workflowRunId: null, verified: false, requests: [] });
+    const related = [];
+    records.push({ source, workflowRunId: null, verified: false, requests: [], related });
     // Resolve paths against the entire workflow before restricting origins to this board.
     for (const [workflowRunId, { run }] of contexts) {
       if (!run) continue;
       const requests = verificationRequests(run, notes);
-      if (!requests.length) continue;
+      const reviewed = reviews?.references(workflowRunId, scope.crewRunId);
+      if (!requests.length && !reviewed) continue;
       const evidence = await service.quality({ workflowRunId, crewRunId: null });
+      if (reviewed) {
+        for (const piece of evidence.pieces) {
+          if (piece.crewRunId === scope.crewRunId) continue;
+          if (!piece.internal) {
+            related.push(piece);
+            continue;
+          }
+          const decision = reviews.latest(piece.crewRunId + '/' + piece.pieceId);
+          if (decision?.originals.some(ref => ref.startsWith(scope.crewRunId + '/'))) source.pieces.push(piece);
+        }
+      }
       records.push({ source: evidence, workflowRunId, requests, board: scope.crewRunId });
     }
     asOf = new Date().toISOString();
@@ -142,7 +158,12 @@ async function qualityPage({ page, size, direction, source: filter, field, ...sc
         requests: verificationRequests(run, notes) });
     }
   }
-  const { rows, summary } = qualityReport(records, contexts, filter);
+  return { records, contexts, asOf };
+}
+
+async function qualityPage({ page, size, direction, source: filter, field, ...scope }, service, store, notes, monitor, reviews) {
+  const { records, contexts, asOf } = await qualityData(scope, service, store, notes, monitor, reviews);
+  const { rows, summary } = qualityReport(records, contexts, filter, reviews?.latest);
   return validateQualityPage({ asOf, source: filter, summary, ...paginate(rows, { page, size, direction, field }) });
 }
 
@@ -150,14 +171,16 @@ async function qualityPage({ page, size, direction, source: filter, field, ...sc
  * `GET` and `PUT /api/crew-settings`: whether crews are switched on and their profiles. The crew
  * program validates every field and holds the revision; this passes on what it says.
  * `GET /api/crew-settings/models`: the models each CLI offers, one entry for each CLI.
+ * `PUT /api/crew-performance/quality/review`: save a versioned decision about an observed repair.
  * `GET /api/crew-performance/effort`: member measurements linked to exact assignment attempts.
  * `GET /api/crew-performance`: a page of local run measurements, computed by the crew program.
  */
-export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore, performanceMonitor } = {}) {
+export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore, performanceMonitor, db } = {}) {
   if (!['read', 'save', 'models', 'performance', 'effort'].every(name => typeof service?.[name] === 'function')) {
     throw new Error('crew settings router: a service with read(), save(), models(), performance() and effort() is required');
   }
   const router = express.Router();
+  const reviews = db && createRepairReviews(db);
   const route = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res, next)).catch(next);
 
   router.use([BASE, PERFORMANCE], (req, res, next) => {
@@ -168,10 +191,47 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
   });
   router.use(BASE, express.json({ limit: '256kb' }));
 
+  router.put(
+    REVIEW,
+    express.json({ limit: '256kb' }),
+    route(async (req, res) => {
+      if (Object.keys(req.query).length) throw fieldError('query', 'A review takes no query fields');
+      const decision = validateReview(req.body);
+      if (!reviews) throw new CrewSettingsError('Review journal unavailable', 503);
+      const { workflowRunId, crewRunId, repairId } = decision;
+      const { records, contexts } = await qualityData(
+        { workflowRunId, crewRunId },
+        service,
+        pipelineRunStore,
+        noteStore,
+        performanceMonitor,
+        reviews,
+      );
+      // Resolve inside the same scope and against the same journal as the dashboard.
+      const current = qualityReport(records, contexts, null, reviews.latest);
+      if (!current.rows.some((r) => r.id === repairId && r.workflowRunId === workflowRunId))
+        throw new CrewSettingsError('Repair not found', 404);
+      const { rows } = qualityReport(records, contexts, null, (id) =>
+        id === repairId ? { ...decision, version: decision.version + 1 } : reviews.latest(id),
+      );
+      const row = rows.find((r) => r.id === repairId);
+      if (!row) throw new CrewSettingsError('Repair not found', 404);
+      if (decision.originals.length && (!row.original || row.needsReview))
+        throw fieldError(
+          'originals',
+          'Use documented earlier work in this scope with a pinned assignment and the correct role',
+        );
+      res.set('Cache-Control', 'no-store').json(reviews.save(decision));
+    }),
+  );
+  router.all(REVIEW, (_req, res, next) => {
+    res.set('Allow', 'PUT');
+    next(new CrewSettingsError('Use PUT to review a repair', 405));
+  });
   router.get(QUALITY, route(async (req, res, next) => {
     if (req.method !== 'GET') return next();
     const query = performanceQuery(req, false, true);
-    const result = await qualityPage(query, service, pipelineRunStore, noteStore, performanceMonitor);
+    const result = await qualityPage(query, service, pipelineRunStore, noteStore, performanceMonitor, reviews);
     res.set('Cache-Control', 'no-store').json(result);
   }));
   router.get([PERFORMANCE, EFFORT], route(async (req, res, next) => {
@@ -218,7 +278,8 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
     const message = error instanceof InvalidVerificationEvidence ? error.detail
       : status === 500 ? failure : unreadableBody ? 'The request body is not valid JSON of at most 256 KB' : error.message;
     const title = status === 400 ? 'Validation Error' : req.crewPerformance ? 'Crew Performance Error' : 'Crew Settings Error';
-    const errors = error.problems?.length ? fieldErrors(error.problems) : [];
+    const errors = error.problems?.length ? fieldErrors(error.problems)
+      : status === 400 && unreadableBody ? [{ field: 'body', message }] : [];
     if (req.crewPerformance) {
       const log = status === 500 ? console.error : console.warn;
       log(`[${PERFORMANCE}] request failed status=${status} traceId=${traceId} fields=${errors.map(e => e.field).join(',')}`);

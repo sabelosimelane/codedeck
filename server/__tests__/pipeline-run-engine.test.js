@@ -23,6 +23,7 @@ import { createRunEngine } from '../pipelines/run-engine.js';
 import { createTerminalWorkflow } from '../terminal-workflow.js';
 import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
+import { verificationRequests } from '../pipelines/verification-requests.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
@@ -240,6 +241,7 @@ function setupEngine(overrides = {}) {
   });
 
   return {
+    db,
     runStore,
     engine,
     createWorktree,
@@ -4098,6 +4100,66 @@ describe('createRunEngine — a loop of steps', () => {
     await done;
     return { ctx, script, sessions, run: ctx.runStore.get(run.id), done };
   }
+  it('pins check ownership and request evidence before the repair dispatch and across restart', async () => {
+    const definition = { ...looping(), notesDir: '.codedeck/runs/abcdef12' };
+    const script = scriptedWorkflow(['complete', 'continue', 'complete', 'complete', 'complete']);
+    const requests = [];
+    const ctx = setupEngine({ createWorkflow: script.createWorkflow, engineExtras: {
+      prepareNotes: vi.fn(), fingerprintSources: async () => {
+        requests.push(verificationRequests(ctx.runStore.get(run.id), ctx.noteStore));
+        return 'a'.repeat(64);
+      },
+      readNote: async ({stepIndex}) => ({status:'present', content: stepIndex === 0
+        ? 'DELIVERED 1 A\nDELIVERED 1 A\n> DELIVERED 1 B'
+        : stepIndex === 1 && !requests.length ? 'REPAIR 1 A | src/main.js:19 | defect\nREPAIR 1 B | b.js | failed' : 'Done'}),
+    }});
+    const run = ctx.runStore.create(validRun({ definition }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(7000);
+    await done;
+    expect(script.starts[0].command).toContain('DELIVERED 1 <check-id>');
+    expect(script.starts[1].command).toContain('REPAIR_CAUSE 1 <check-id>');
+    expect(requests[0]).toMatchObject([
+      {checkId:'A', line:19, attribution:{classification:'unresolved', checkId:'A', reason:expect.any(String)}},
+      {checkId:'B', attribution:{classification:'unresolved', checkId:'B', reason:expect.any(String)}},
+    ]);
+    expect(script.starts[2].command).toContain('src/main.js:19');
+    const reopened = createNoteStore(ctx.db);
+    expect(verificationRequests(ctx.runStore.get(run.id), reopened)).toEqual(requests[0]);
+    expect(reopened.developerHandoffs(run.id)).toMatchObject([
+      { stepIndex:0, attempt:1, pass:1, agentId: AGENT_IDS.Develop, agentRevision:null, teamId:null, teamRevision:null, checkIds:['A'] },
+      { stepIndex:0, attempt:2, checkIds:[] },
+    ]);
+  });
+
+  it('retains a repair on a round limit before any further work can run', async () => {
+    const script = scriptedWorkflow(['complete','continue']);
+    const ctx = setupEngine({createWorkflow:script.createWorkflow, engineExtras:{
+      prepareNotes:vi.fn(), readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 0 ? 'Built' : 'REPAIR 1 A | app.js | broken'}),
+    }});
+    const run = ctx.runStore.create(validRun({ definition: {...looping(1),notesDir:'.codedeck/runs/abcdef12'} }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(4000);
+    await done;
+    expect(ctx.noteStore.verificationCauses(run.id)).toMatchObject([{checkId:'A',classification:'unresolved'}]);
+  });
+
+  it.each(['Reviewer','UX Reviewer','Verifier','Tester',''])('dispatches exactly the recorded repairs for role %s without fenced examples', async role => {
+    const definition = {...looping(),notesDir:'.codedeck/runs/abcdef12'};
+    if (role) Object.assign(definition.steps[1], {name:'Independent', role});
+    const text = ['REPAIR 1 A | src/main.js | fails', 'REPAIR_CAUSE 1 A verification | private observation',
+      '~~~','REPAIR 1 B | sample.js | example','~~~'].join('\n');
+    const {script,ctx,run} = await runLoop(['complete','continue','complete','complete','complete'], {
+      definition,
+      overrides:{engineExtras:{prepareNotes:vi.fn(),fingerprintSources:async ()=>'b'.repeat(64),
+        readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 1 ? text : 'Built'})}},
+    });
+    expect(verificationRequests(run,ctx.noteStore)).toMatchObject([{checkId:'A',attribution:{classification:'verification'}}]);
+    expect(script.starts[1].command).toContain('REPAIR_ORIGIN 1');
+    expect(script.starts[2].command).toContain('src/main.js');
+    expect(script.starts[2].command).not.toMatch(/sample.js|private observation/);
+  });
+
   it('records a queued replacement only on the pass that actually runs it', async () => {
     const script = scriptedWorkflow(['complete', 'continue', 'complete', 'complete', 'complete']);
     const ctx = setupEngine({createWorkflow: script.createWorkflow});
@@ -4119,6 +4181,24 @@ describe('createRunEngine — a loop of steps', () => {
       {attempt:1, source:'team', agentRevision:1, model:null},
       {attempt:2, source:'override', agentRevision:2, model:'replacement'},
     ]);
+    expect(ctx.noteStore.developerHandoffs(run.id)).toMatchObject([
+      {attempt:1,agentRevision:1,teamId:WORKFLOW_ID,teamRevision:1,checkIds:[]},
+      {attempt:2,agentRevision:2,teamId:null,teamRevision:null,checkIds:[]},
+    ]);
+  });
+
+  it('does not launch a repair when the request journal is unavailable', async () => {
+    const script = scriptedWorkflow(['complete','continue','complete']);
+    const ctx = setupEngine({createWorkflow:script.createWorkflow, engineExtras:{
+      prepareNotes:vi.fn(),readNote:async ({stepIndex})=>({status:'present',content:stepIndex === 0 ? 'Built' : 'REPAIR 1 A | x.js | broken'}),
+    }});
+    vi.spyOn(ctx.noteStore,'pinVerification').mockImplementation(()=>{throw new Error('Cannot persist request');});
+    const run = ctx.runStore.create(validRun({ definition: {...looping(),notesDir:'.codedeck/runs/abcdef12'} }));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(4000);
+    await done;
+    expect(script.starts).toHaveLength(2);
+    expect(ctx.runStore.get(run.id).error).toContain('Cannot persist request');
   });
 
   it('gates a step inside a loop in both rounds', async () => {
@@ -4299,11 +4379,13 @@ describe('createRunEngine — a loop of steps', () => {
   it('loops back to Develop when Test passes its phase with no REPAIR lines and later phases remain', async () => {
     let fingerprint = 0;
     const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
-    const {run,script} = await runLoop(['continue','continue','complete','complete','complete'],{definition:def,overrides:{engineExtras:{
+    const {run,script,ctx} = await runLoop(['continue','continue','complete','complete','complete'],{definition:def,overrides:{engineExtras:{
       prepareNotes:vi.fn(), fingerprintSources:async()=> String(++fingerprint).padStart(64,'0'),
       readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? '# Phase 5 passed\nThere are no repair findings for this round.':'# Built'}),
     }}});
     expect(run.status).toBe('complete');
+    expect(verificationRequests(run,ctx.noteStore)).toEqual([]);
+    expect(ctx.noteStore.verificationCauses(run.id)).toEqual([]);
     expect(script.starts.length).toBeGreaterThanOrEqual(4);
   });
 

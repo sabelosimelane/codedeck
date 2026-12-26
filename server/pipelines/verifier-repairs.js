@@ -1,5 +1,6 @@
+import { checkCause, CHECK_ID } from './repair-accountability.js';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
-import { PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS, VERIFICATION_NOTE_PROMPTS } from '../../shared/workflow-templates.mjs';
+import { UX_REVIEWER_ROLE, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS, VERIFICATION_NOTE_PROMPTS } from '../../shared/workflow-templates.mjs';
 import { checksAlone } from './run-progress.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { repairFindings } from './repair-evidence.js';
@@ -19,7 +20,7 @@ const verificationPrompts = new Set([
   PREVIOUS_VERIFICATION_PROMPTS.unphasedBugFix,
 ]);
 
-function isVerifier(definition, step, index) {
+export function isVerifierStep(definition, step, index) {
   const field = 'verification requests: steps[' + index + '].';
   if (!['setup', 'node'].includes(step?.kind)) throw new TypeError(field + 'kind is invalid');
   if (typeof step.name !== 'string' || !step.name.trim()) throw new TypeError(field + 'name is required');
@@ -34,7 +35,7 @@ function isVerifier(definition, step, index) {
   // Follow the run engine's pinned verification protocol. Old custom Verify steps
   // may predate both the capability and the Tester role.
   return step.kind === 'node' && (checksAlone(definition, step) || step.testCapability === 'test-v1'
-    || ['Tester', 'Reviewer', 'Verifier'].includes(step.role) || verificationPrompts.has(step.prompt)
+    || ['Tester', 'Reviewer', 'Verifier', UX_REVIEWER_ROLE.name].includes(step.role) || verificationPrompts.has(step.prompt)
     || (!Object.hasOwn(definition, 'closureCapability') && !step.role && step.name === 'Verify'));
 }
 
@@ -49,7 +50,7 @@ function records(content) {
       return false;
     }
     if (marker) fence = marker[1];
-    return !marker && /^\s*(?:REPAIR(?:_ORIGIN)?|IMPACT)(?:\s|$)/.test(line);
+    return !marker && /^\s*(?:REPAIR(?:_ORIGIN|_CAUSE)?|IMPACT|DELIVERED)(?:\s|$)/.test(line);
   });
 }
 
@@ -71,13 +72,48 @@ function originsFor(lines, findings, attempt) {
   return origins;
 }
 
+export function deliveredChecks(content, attempt) {
+  const ids = new Set();
+  for (const raw of records(content)) {
+    const line = raw.trimStart();
+    if (!line.startsWith('DELIVERED')) continue;
+    const match = /^DELIVERED ([1-9]\d*) (\S+)$/.exec(line);
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) > attempt || !CHECK_ID.test(match[2])) {
+      throw new Error('DELIVERED requires a valid attempt and check ID');
+    }
+    if (Number(match[1]) === attempt) ids.add(match[2]);
+  }
+  return [...ids];
+}
+
+function causesFor(lines, findings, attempt) {
+  const ids = new Set(findings.map(finding => finding.split(' | ', 1)[0]));
+  const causes = new Map();
+  for (const raw of lines) {
+    const line = raw.trimStart();
+    if (!line.startsWith('REPAIR_CAUSE')) continue;
+    const match = /^REPAIR_CAUSE ([1-9]\d*) (\S+) (\S+) \| (.+)$/.exec(line);
+    if (!match || !Number.isSafeInteger(Number(match[1])) || Number(match[1]) > attempt) {
+      throw new Error('REPAIR_CAUSE requires an attempt, check ID, classification and reason');
+    }
+    if (Number(match[1]) < attempt) continue;
+    const [, , checkId, classification, reason] = match;
+    if (!ids.has(checkId) || causes.has(checkId)) throw new Error('REPAIR_CAUSE requires a unique current REPAIR ID');
+    const cause = {checkId, classification, reason};
+    try { checkCause(cause); }
+    catch (error) { throw new Error('REPAIR_CAUSE ' + error.message); }
+    causes.set(checkId, cause);
+  }
+  return causes;
+}
+
 export function repairRecords(content, attempt) {
   const lines = records(content);
   const evidence = lines.map(line => line.trimStart()).join('\n');
   const findings = repairFindings(evidence, attempt);
   const origins = originsFor(lines, findings, attempt);
   const impacts = findings.length ? repairImpacts(evidence, attempt) : new Map();
-  return { findings, origins, impacts };
+  return { findings, origins, impacts, causes: causesFor(lines, findings, attempt) };
 }
 
 // Locations may be prose, multiple files, URLs or absolute paths. Project
@@ -106,7 +142,7 @@ export function verifierRepairs(run, noteStore) {
   }
   if (typeof noteStore?.list !== 'function') throw new TypeError('verification requests: noteStore.list is required');
 
-  const verifiers = definition.steps.map((step, index) => isVerifier(definition, step, index));
+  const verifiers = definition.steps.map((step, index) => isVerifierStep(definition, step, index));
   const requests = new Map();
   const limit = 100;
   for (let offset = 0; ; offset += limit) {
@@ -118,26 +154,46 @@ export function verifierRepairs(run, noteStore) {
       if (!step) throw new Error('verification note ' + note.id + ' stepIndex is missing from the pinned steps');
       if (note.stepName !== step.name) throw new Error('verification note ' + note.id + ' stepName differs from its pinned step');
       if (note.status !== 'written' || !verifiers[stepIndex]) continue;
-      let findings, impacts, origins;
+      let findings, impacts, origins, causes;
       try {
-        ({ findings, impacts, origins } = repairRecords(content, attempt));
+        ({ findings, impacts, origins, causes } = repairRecords(content, attempt));
       } catch (error) {
         throw new InvalidVerificationEvidence(run.id, stepIndex, attempt, error);
       }
       for (const finding of findings) {
         const [checkId, rawLocation] = finding.split(' | ', 2);
         const location = fileOf(rawLocation);
+        const line = Number(/(?::|#L)([1-9]\d*)(?::[1-9]\d*|-L?[1-9]\d*)?$/.exec(rawLocation)?.[1]);
         const key = JSON.stringify([stepIndex, attempt, checkId]);
         const previous = requests.get(key);
+        const sameFile = location && (!previous || previous.location === location);
         requests.set(key, {
           stepIndex, attempt, checkId,
-          location: previous && previous.location !== location ? null : location,
+          location: sameFile ? location : null,
+          line: sameFile && Number.isSafeInteger(line) && (!previous || previous.line === line) ? line : null,
+          attribution: previous?.attribution ?? causes.get(checkId) ?? null,
           createdAt: previous?.createdAt ?? createdAt,
           impact: impacts.get(checkId) ?? previous?.impact ?? null,
           originals: [...new Set([...(previous?.originals ?? []), ...(origins.get(checkId) ?? [])])],
         });
       }
     }
-    if (notes.length < limit) return [...requests.values()];
+    if (notes.length < limit) break;
   }
+  // Closure may demand a repair even when no line in the tester's note names it.
+  // A repair already identified by that check retains its original file and evidence.
+  if (noteStore.verificationCauses) {
+    for (const row of noteStore.verificationCauses(run.id)) {
+      const {stepIndex, stepName, attempt, createdAt, checkId, classification, reason} = row;
+      if (!verifiers[stepIndex]) throw new Error('Repair journal stepIndex is not a pinned verifier');
+      if (definition.steps[stepIndex].name !== stepName) throw new Error('Repair journal stepName differs from pinned step');
+      const key = JSON.stringify([stepIndex, attempt, checkId]);
+      const request = requests.get(key) ?? {
+        stepIndex, attempt, createdAt, checkId, location:null, line:null, impact:null, originals:[],
+      };
+      request.attribution ??= {checkId, classification, reason};
+      requests.set(key, request);
+    }
+  }
+  return [...requests.values()].sort((a,b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 }

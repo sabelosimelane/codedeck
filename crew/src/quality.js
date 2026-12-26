@@ -1,8 +1,10 @@
 import { changedFile } from './board/paths.js';
+import { changedRange, eventData, readAttribution } from './board/accountability.js';
 import { internalRepair, PATTERNS, readRows } from './board/rows.js';
 import { turnsByRun } from './effort.js';
 import { absolute, demand, isObject } from './guard.js';
 import { readStore, turnMetrics } from './performance.js';
+import { checkedOrigin } from './turn-origin.js';
 
 function checkQuery(query) {
   demand(isObject(query), 'quality query must be an object');
@@ -36,20 +38,29 @@ function history(db, runId, pieces) {
     } else if (kind === 'plan') {
       demand(PATTERNS.piece.test(subject), `events row ${id}: plan requires a split piece`);
       plans.set(round, event);
-    } else if (['piece_add', 'repair', 'claim', 'merged', 'release', 'repair_of', 'merged_by', 'merged_path'].includes(kind)) {
+    } else if (['claim', 'merged', 'release'].includes(kind)) {
       demand(PATTERNS.piece.test(subject), `events row ${id}: ${kind} requires a piece`);
       if (kind === 'claim') demand(PATTERNS.member.test(event.actor) && event.actor !== 'reporter',
         `events row ${id}: claim requires a builder member`);
+      if (kind === 'claim' && detail !== '') event.assignment = checkedOrigin(eventData(event));
       if (!events.has(subject)) events.set(subject, []);
       events.get(subject).push(event);
     }
-    if (!['piece_add', 'repair', 'repair_of', 'merged', 'merged_by', 'merged_path'].includes(kind)) continue;
+    if (!['piece_units', 'piece_add', 'repair', 'repair_of', 'merged', 'merged_by', 'merged_path', 'submitted', 'changed_lines'].includes(kind)) continue;
     const piece = pieces.get(subject);
     demand(piece && piece.kind !== 'split', label + ' must reference a work or repair piece');
-    if (!evidence.has(subject)) evidence.set(subject, { files: [], originalIds: [] });
+    if (!evidence.has(subject)) evidence.set(subject, { files: [], originalIds: [], changes: [] });
     const item = evidence.get(subject);
-    if (kind === 'piece_add' || kind === 'repair') {
+    if (kind === 'piece_units') {
+      const units = eventData(event);
+      demand(!item.units && !item.added && actor === piece.created_by && Array.isArray(units)
+        && (piece.kind === 'repair' ? !units.length : units.length > 0) && units.length <= 1000
+        && units.every(unit => typeof unit === 'string' && PATTERNS.unit.test(unit)) && new Set(units).size === units.length,
+      label + ' requires distinct original units');
+      item.units = units;
+    } else if (kind === 'piece_add' || kind === 'repair') {
       demand(!item.added && actor === piece.created_by, label + ' must identify the creator');
+      demand((kind === 'repair') === (actor === 'service' && piece.kind === 'repair'), label + ' must identify the repair source');
       item.added = event;
     } else if (kind === 'repair_of') {
       const original = pieces.get(detail);
@@ -63,9 +74,17 @@ function history(db, runId, pieces) {
         demand(!item.by && /^m[1-9]\d*$/.test(actor) && /^(0|[1-9]\d*)$/.test(detail), label + ' requires a member and file count');
         item.by = event;
       } else if (kind === 'merged_path') {
-        demand(item.by?.actor === actor && changedFile(detail), label + ' requires a changed file from the submitting member');
+        demand(!item.submitted && item.by?.actor === actor && changedFile(detail), label + ' requires a changed file from the submitting member');
         item.files.push(detail);
+      } else if (kind === 'submitted') {
+        demand(!item.submitted && item.by?.actor === actor && PATTERNS.git.test(detail), label + ' requires the submitting member and commit');
+        item.submitted = event;
+      } else if (kind === 'changed_lines') {
+        demand(item.submitted?.actor === actor, label + ' must match a submission');
+        item.changes.push(changedRange(eventData(event), item.files, label));
       } else {
+        demand(actor === 'service' && (item.submitted ? detail === String(item.changes.length) : detail === ''),
+          label + ' must match its recorded submission and changed line count');
         demand(!item.by || (String(item.files.length) === item.by.detail && new Set(item.files).size === item.files.length),
           label + ' requires all distinct changed files');
         item.merged = event;
@@ -73,6 +92,13 @@ function history(db, runId, pieces) {
     }
   }
   for (const [id, item] of evidence) {
+    const piece = pieces.get(id);
+    if (item.units && (piece.created_by === 'reporter' || piece.kind === 'repair')) {
+      demand(item.added, 'events for ' + id + ' require repair attribution');
+      item.attribution = readAttribution(item.added, item.units, item.originalIds);
+    } else if (item.added) {
+      demand(item.added.detail === '', 'events row ' + item.added.id + ': unexpected repair attribution');
+    }
     if (item.by) {
       const last = events.get(id).findLast(event => event.kind === 'claim' || event.kind === 'release');
       demand(item.merged && last?.kind === 'claim' && last.actor === item.by.actor && last.id < item.by.id,
@@ -85,7 +111,7 @@ function history(db, runId, pieces) {
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
 // Require the exact file in both sets and a completed merge at the time of the request.
 function links(piece, item, evidence, pieces) {
-  if (item?.originalIds.length) return item.originalIds;
+  if (item?.attribution || item?.originalIds.length) return item.originalIds;
   if (piece.created_by !== 'reporter' || !item?.added) return [];
   const match = /^Repair of (P[1-9]\d*) in ([^\s,]+)(?=,| |$)/.exec(piece.goal);
   if (!match || /\bP[1-9]\d*\b/.test(piece.goal.slice(match[0].length))) return [];
@@ -102,7 +128,9 @@ function links(piece, item, evidence, pieces) {
 // Never charge the same turn twice, even if its member works on two pieces.
 function heldTurns(events, turns, starts, uses) {
   const touched = new Set();
+  const firstClaim = events.find(event => event.kind === 'claim');
   let submitted = [];
+  const first = firstClaim?.assignment ? { actor: firstClaim.actor, origin: firstClaim.assignment } : null;
   let claim;
   function close(end) {
     if (!claim) return;
@@ -117,6 +145,12 @@ function heldTurns(events, turns, starts, uses) {
       if (turn.ended_at !== null && turn.ended_at < claim.at) continue;
       if (turn.ended_at === claim.at && !(start > claim.id)) continue;
       touched.add(entry);
+      // A claim can precede dispatch. The first matching turn proves the
+      // workflow for boards that did not yet know the link at claim time.
+      if (first && claim === firstClaim && !first.origin.workflowRunId && entry.origin.workflowRunId) {
+        const { workflowRunId, stepIndex, attempt } = entry.origin;
+        first.origin = { ...first.origin, workflowRunId, stepIndex, attempt };
+      }
       if (end?.kind !== 'release') submitted.push(entry);
     }
     claim = null;
@@ -129,7 +163,7 @@ function heldTurns(events, turns, starts, uses) {
   // A released claim still makes a turn shared with another piece. Only the
   // final assignment supplies the submitter and effort attributed to this piece.
   for (const entry of touched) uses.set(entry, (uses.get(entry) ?? 0) + 1);
-  return submitted;
+  return { entries: submitted, first };
 }
 
 function ownerOf(entries, submitter) {
@@ -163,18 +197,25 @@ function piecesOf(db, { runId, turns }, filter) {
     const log = events.get(id) ?? [];
     const plan = plans.get(round);
     const roundTurns = turns.filter(entry => entry.turn.round === round);
-    const entries = heldTurns(piece.kind === 'split' && plan ? [...log, plan] : log, roundTurns, starts, uses);
+    const { entries, first } = heldTurns(piece.kind === 'split' && plan ? [...log, plan] : log, roundTurns, starts, uses);
     if (piece.kind === 'split' || piece.status === 'dropped') continue;
     const added = item?.added;
     const created = added ?? plan ?? log.find(e => e.kind === 'claim');
     // Unclaimed work has no owner. Only a single workflow in this round can
     // identify it. Never export another workflow's paths to a filtered query.
-    const workflows = new Set((entries.length ? entries : roundTurns).map(entry => entry.origin.workflowRunId));
+    const assignment = log.findLast(event => event.kind === 'claim')?.assignment;
+    const workflows = !entries.length && assignment?.workflowRunId
+      ? new Set([assignment.workflowRunId])
+      : new Set((entries.length ? entries : roundTurns).map(entry => entry.origin.workflowRunId));
     const workflowRunId = workflows.size === 1 ? [...workflows][0] : null;
     if (filter !== null && workflowRunId !== filter) continue;
+    const initialOwner = first && workflows.size <= 1 && first.origin.workflowRunId === workflowRunId
+      ? ownerOf([{ turn: { member_id: first.actor }, origin: first.origin }]) : null;
     rows.push({ entries, result: {
       crewRunId: runId, workflowRunId, round, pieceId: id, paths: item?.by ? item.files : piece.paths, internal: internalRepair(piece),
       followUp: followUp.has(round), originalIds: links(piece, item, evidence, pieces),
+      units: item?.units ?? piece.covers, commit: piece.merged_commit, changes: item?.changes ?? [],
+      attribution: item?.attribution ?? null, initialOwner,
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,
       owner: workflows.size <= 1 ? ownerOf(entries, item?.by?.actor) : null,
       requester: requesterOf(piece, added, workflows.size === 1 ? roundTurns : [], workflowRunId),

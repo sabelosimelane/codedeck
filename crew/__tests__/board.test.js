@@ -122,7 +122,7 @@ describe('claims', () => {
 
   it('gives a piece once its dependency is merged', () => {
     board.claim(m1, { id: 'P1' });
-    board.merged(run.runId, { piece: 'P1', changedFiles: ['src/a/form.js'], commit: 'c'.repeat(40), summary: 'built' });
+    board.merged(run.runId, { piece: 'P1', submitted: '1'.repeat(40), changes: [], changedFiles: ['src/a/form.js'], commit: 'c'.repeat(40), summary: 'built' });
     expect(piece('P1')).toMatchObject({ status: 'merged', claimed_by: null });
     expect(board.claim(m2, { id: 'P4' }).status).toBe('claimed');
   });
@@ -212,12 +212,12 @@ describe('notes', () => {
     note('The check is slow', ['src/check/']);
     note('No paths');
     board.claim(m2, { id: 'P1' });
-    const marked = board.merged(run.runId, { piece: 'P1', changedFiles: ['src/form/index.js'], commit: 'c'.repeat(40), summary: 'built' });
+    const marked = board.merged(run.runId, { piece: 'P1', submitted: '1'.repeat(40), changes: [], changedFiles: ['src/form/index.js'], commit: 'c'.repeat(40), summary: 'built' });
     expect(marked.map(found => found.id)).toEqual(['N1']);
     expect(search().items.map(found => [found.id, found.possibly_outdated_by])).toEqual([['N3', null], ['N2', null], ['N1', 'P1']]);
     expect(board.noteConfirm(m1, { id: 'N1' }).possibly_outdated_by).toBeNull();
     board.claim(m1, { id: 'P2' });
-    board.merged(run.runId, { piece: 'P2', changedFiles: ['src/check/a.js'], commit: 'd'.repeat(40), summary: 'built' });
+    board.merged(run.runId, { piece: 'P2', submitted: '1'.repeat(40), changes: [], changedFiles: ['src/check/a.js'], commit: 'd'.repeat(40), summary: 'built' });
     expect(board.noteEdit(m1, { id: 'N2', body: 'The check is fast' }).possibly_outdated_by).toBeNull();
   });
 

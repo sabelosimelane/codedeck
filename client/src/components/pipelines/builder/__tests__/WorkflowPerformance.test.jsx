@@ -326,6 +326,8 @@ it('tracks exception status and kind on the supporting run', async () => {
 });
 
 const summary = {
+  accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 0,
+    unresolved: 1, duplicateMs: 0, confirmed: 0, inferred: 1, complete: false },
   originals: 4, firstPass: 3, internalAffected: 0, escaped: 1, internalRepairs: 0, verifierRequests: 1,
   unknownOrigins: 0, repairMs: 0, measuredRepairs: 0, repairPieces: 0, verified: 2, runs: 4,
   costUsd: 7, costTurns: 10, closed: 10, unresolved: 0, costPerVerifiedUsd: 3.5,
@@ -338,6 +340,7 @@ const original = {
 const request = {
   id: 'verifier-1', source: 'verifier', workflowRunId: run.id, createdAt: asOf,
   checkId: 'AC-1', impact: 'product', link: 'path', original, additionalOriginals: [], repair: null,
+  classification: 'implementation', confidence: 'inferred', needsReview: true, reviewed: false, version: 0,
   requestedBy: { ...original, crewRunId: null, round: null, pieceId: null, memberId: null, provider: null,
     model: null, agentId: card.workflowId, agentName: 'Reviewer', stepIndex: 1, attempt: 3 },
   effortMs: null,
@@ -364,6 +367,8 @@ it('preserves coverage and unavailable rates for one live run with no repair row
   performanceRuns.mockResolvedValue(response([run]));
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ source: null, ...response([]),
     summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0,
+      accountability: { captured: 0, classified: 0, applicable: 0, linked: 0, assignments: 0, pinned: 0,
+        unresolved: 0, duplicateMs: 0, confirmed: 0, inferred: 0, complete: true },
       runs: 1, verified: 0, costTurns: 2, unresolved: 3, costPerVerifiedUsd: null } })));
   vi.stubGlobal('fetch', fetch);
   render(<WorkflowPerformance workflows={[]} />);

@@ -100,7 +100,7 @@ describe('stats', () => {
     for (const kind of ['update_conflict', 'check_failed', 'check_failed', 'reopened']) run.board.record(run.runId, kind, 'x');
     run.board.claim(run.as('m1'), { id: 'P1' });
     run.board.release(run.as('m1'), { reason: 'not decided' });
-    run.board.addRepair(run.runId, 'mend it');
+    run.board.addRepair(run.runId, 'mend it', { passed: false, command: 'npm test', ended: 'exit code 1', output: 'failure' });
 
     const stats = statsOf(run.db, run.runId);
 

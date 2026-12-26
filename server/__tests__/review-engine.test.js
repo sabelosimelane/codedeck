@@ -13,6 +13,7 @@ import { createRunStore } from '../pipelines/run-store.js';
 import { createRunEngine } from '../pipelines/run-engine.js';
 import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createAnswerStore } from '../pipelines/answer-store.js';
+import { verificationRequests } from '../pipelines/verification-requests.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
@@ -978,6 +979,12 @@ describe('Phase 4 through the engine', () => {
     await test(4);
     await vi.waitFor(()=>expect(state().status).toBe('error'),{timeout:3000});
     expect(routes()).toEqual(['repair','repair','repair','repair']);
+    // Only attempts 1 and 3 actually request developer work. A repeated
+    // closure stop has no new dispatch and must not inflate the count.
+    expect(verificationRequests(state(), createNoteStore(ctx.db))).toMatchObject([1,3].map(attempt => ({
+      stepIndex:1, attempt, checkId:'sync-replay', location:null, line:null, originals:[],
+      attribution:{classification:'unresolved', reason:expect.any(String), checkId:'sync-replay'},
+    })));
     expect(state().steps[0].attempt).toBe(3);
     expect(ctx.runStore.lastAuditKindOf(run.id,['resume','loop_back'])).toBe('loop_back');
     expect(()=>ctx.runStore.lastAuditKindOf(run.id,['unknown'])).toThrow(/audit kinds/);

@@ -111,7 +111,7 @@ describe('scripted members over the socket', () => {
     await split();
     await send('note.add', { kind: 'fact', body: 'Two fields', paths: ['src/form/'] });
     await send('claim', { id: 'P1' });
-    run.board.merged(run.runId, { piece: 'P1', changedFiles: ['src/form/a.js'], commit: 'c'.repeat(40), summary: 'built' });
+    run.board.merged(run.runId, { piece: 'P1', submitted: '1'.repeat(40), changes: [], changedFiles: ['src/form/a.js'], commit: 'c'.repeat(40), summary: 'built' });
     expect((await crew(env(1), ['note', 'search'])).result.items[0].possibly_outdated_by).toBe('P1');
   });
 

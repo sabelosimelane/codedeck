@@ -145,7 +145,10 @@ const TABLES = {
     },
   },
   events: {
-    fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, 2000) },
+    fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, 6500) },
+    // JSON escaping can expand a 1000-character reason to six times its original length.
+    rules: row => [row.detail.length > 2000 && !['piece_add', 'repair', 'piece_units'].includes(row.kind)
+      && ['detail', 'must not exceed 2000 characters']],
   },
   counters: { fields: { run_id: matches('uuid'), name: string(1, 32, true), next: whole(1) } },
 };

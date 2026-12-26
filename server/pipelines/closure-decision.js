@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { CHECK_ID } from './repair-accountability.js';
 import { effectiveReviewEvents, reviewCheckId } from './review-findings.js';
 // Input events are in journal order. The store has validated test-v1 proofs and
 // review bodies on hydration. Legacy positive claims cannot verify a candidate.
@@ -224,13 +226,18 @@ export function openCheckReason({id,outcome}) {
  * the run, never as passed. While anything else is open they are reasons like any other, so that the
  * next round tries them again.
  */
-export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen,baseCommits}) {
+export function decideClosure(input) {
+  return assessClosure(input).decision;
+}
+
+export function assessClosure({snapshot,events,candidateDigest,reviewIndex,testIndex,tasksComplete,tasksOpen,baseCommits}) {
   if (!Array.isArray(baseCommits) || baseCommits.some(commit => typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)))
     throw new TypeError('Invalid closure baseCommits, expected a list of commit hashes');
   if ((reviewIndex !== null && !index(reviewIndex)) || typeof tasksComplete !== 'boolean') throw new TypeError('Invalid closure step, tasks or candidate digest');
   const {scope,reusable,latest,wrongRisk} = assessChecks({snapshot,events,candidateDigest,testIndex});
   const {required,deferrals,findings,cases,gaps,risks,conflicts} = scope;
   const issues = {owner:[],repair:[],review:[],test:[]};
+  const repairs = [];
   const unverified = [];
   const knownFailures = [];
   const {requirements,dependencies = [],requiredSuites = []} = snapshot.body;
@@ -239,6 +246,7 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
   // The open count makes this blocker's progress visible to the repeat guard.
   if (!tasksComplete) issues.repair.push('Complete the remaining implementation tasks' +
     (Number.isSafeInteger(tasksOpen) && tasksOpen > 0 ? ' (' + tasksOpen + ' open).' : '.'));
+  if (!tasksComplete) repairs.push({checkId:'@remaining-tasks', classification:'missing', reason:issues.repair[0]});
   if (reviewIndex !== null && !reviewed(events,snapshot,candidateDigest,reviewIndex))
     issues.review.push('Independent whole-change review and reconciliation required on this candidate.');
   if (['unavailable','partial'].includes(snapshot.body.coverage?.status))
@@ -252,7 +260,13 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
       issues.owner.push('Conflicting proof risks for ' + id + ' are ' + risks.get(id) + ' and ' + conflicts.get(id) + '. Reconcile the checks under distinct IDs.');
     else if (wrongRisk.has(id))
       issues.test.push(riskMismatch(id, {...cases.get(id), risk: risks.get(id)}, body.proof.risk));
-    else if (findings.has(id) || cases.get(id)?.failed) issues.repair.push('Resolve and prove repair of ' + id);
+    else if (findings.has(id) || cases.get(id)?.failed) {
+      issues.repair.push('Resolve and prove repair of ' + id);
+      // Legacy keys can be free text. Never pass that text on as a dashboard identifier.
+      const checkId = CHECK_ID.test(id) ? id : 'opaque:' + createHash('sha256').update(id).digest('hex');
+      const reason = findings.has(id) ? 'Blocking review finding without a later passing check.' : 'Failed verification without a later passing check.';
+      repairs.push({checkId,classification:'unresolved',reason});
+    }
     else {
       const claim = currentClaim(latest.get(id), {snapshot,candidateDigest,testIndex});
       if (!claim) issues.test.push(openCheckReason({id,outcome:body?.outcome}));
@@ -265,6 +279,7 @@ export function decideClosure({snapshot,events,candidateDigest,reviewIndex,testI
   if (Object.values(issues).some(list => list.length)) issues.test.push(...unverified.splice(0).map(openCheckReason));
   const route = Object.keys(issues).find(key => issues[key].length) ?? null;
   const status = route ? 'blocked' : deferrals.size || unverified.length ? 'deferred' : 'verified';
-  return {status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals],
+  const decision = {status,route,reasons:Object.values(issues).flat(),deferrals:[...deferrals],
     ...(unverified.length ? {unverified} : {}),...(knownFailures.length ? {knownFailures} : {})};
+  return {decision, repairs:route === 'repair' ? repairs : []};
 }

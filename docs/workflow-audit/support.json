@@ -282,5 +282,136 @@
       ["server/__tests__/verification-requests.test.js", "retains each original once per check"],
       ["server/__tests__/crew-quality.test.js", "sums costs over the settled cohort"]
     ]
+  },
+  {
+    "id": "repair-dispatch",
+    "owner": "Workflow engine",
+    "rule": "Record each verifier request and each closure repair decision once before dispatch, including pauses at the attempt limit. Phase advancement and repeated stops create no extra repair.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/repair-accountability.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/note-store.js",
+      "server/pipelines/verifier-repairs.js",
+      "server/pipelines/verification-requests.js",
+      "server/pipelines/closure-decision.js",
+      "server/pipelines/closure-protocol.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "pins check ownership and request evidence"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "retains a repair on a round limit"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "does not launch a repair when the request journal is unavailable"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "loops back to Develop when Test passes its phase"
+      ],
+      [
+        "server/__tests__/verification-requests.test.js",
+        "pins the assignment and exact checks"
+      ],
+      [
+        "server/__tests__/verification-requests.test.js",
+        "keeps explicit attribution private"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "A08 after a stop, Resume"
+      ],
+      [
+        "server/__tests__/closure-decision.test.js",
+        "returns structured repair IDs"
+      ],
+      [
+        "server/__tests__/closure-protocol.test.js",
+        "surfaces missing tasks for private journalling"
+      ]
+    ]
+  },
+  {
+    "id": "repair-accountability",
+    "owner": "Workflow performance",
+    "rule": "An assessment requires reconciled request counts, classified causes, confirmed original assignments for applicable repairs, and no duplicate charges. Validate versioned corrections against prior evidence in the same run.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/crew-quality.js",
+      "server/pipelines/repair-reviews.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "keeps ambiguous repairs pending"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "prevents concurrent overwrites"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "attributes an omission to the original unit owner"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "keeps a missing unit with its original round owner"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "follows a reviewed internal repair"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "reconciles projected repair IDs"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "can assign a verification fault"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "rejects unknown, future, self"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "pins an explicit developer check"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "charges multi-piece integrations"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "traces an explicit UX repair"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "recognizes an earlier independent review capability"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "keeps later handoffs out"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "does not count an unversioned assignment"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "keeps standalone service failures reviewable"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "reconciles a predecessor board"
+      ]
+    ]
   }
 ]

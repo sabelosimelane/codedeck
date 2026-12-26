@@ -14,7 +14,7 @@ const note = {
   status: 'written', summary: 'Check failed', content: 'REPAIR 1 C-1 | src/one.js | wrong value',
 };
 const expected = {
-  stepIndex: 1, attempt: 1, checkId: 'C-1', location: 'src/one.js', createdAt: started, impact: null, originals: [],
+  stepIndex: 1, attempt: 1, checkId: 'C-1', location: 'src/one.js', createdAt: started, impact: null, originals: [], line: null, attribution: null,
 };
 let db;
 afterEach(() => { db?.close(); db = undefined; });
@@ -172,4 +172,71 @@ it('rejects an origin with no corresponding request even in a note without repai
   const notes = setup();
   notes.add({ ...note, content: 'REPAIR_ORIGIN 1 stale ' + board + '/P1' });
   expect(() => verificationRequests(run, notes)).toThrow(/Invalid verifier evidence.*REPAIR_ORIGIN/);
+});
+
+const cause = {stepIndex:1, stepName:'Verify', attempt:1, checkId:'C-1', classification:'unresolved', reason:'No evidence for an owner'};
+const assignment = {stepIndex:0,attempt:1,pass:1,agentId:board,agentRevision:1,teamId:runId,teamRevision:2,checkIds:['C-1']};
+it('keeps explicit attribution private inside the request and merges a duplicate closure decision', () => {
+  const notes = setup();
+  notes.add({...note, content:[note.content, 'REPAIR_CAUSE 1 C-1 implementation | bounds check missing',
+    'REPAIR_CAUSE 1 C-1 implementation | bounds check missing'.replace(/^/, '> '),
+    '~~~', 'REPAIR_CAUSE 1 C-1 evidence | example','~~~'].join('\n')});
+  notes.pinVerification(runId,cause);
+  notes.pinVerification(runId,{...cause,checkId:'X'});
+  notes.pinVerification(runId,{...cause,checkId:'X'});
+  const reopened = createNoteStore(db);
+  expect(verificationRequests(run,reopened)).toEqual([
+    {...expected,attribution:{checkId:'C-1',classification:'implementation',reason:'bounds check missing'}},
+    {...expected,location:null,checkId:'X',createdAt:'2026-12-26T09:01:02.002Z',
+      attribution:{checkId:'X',classification:'unresolved',reason:'No evidence for an owner'}},
+  ]);
+});
+it('records a targeted location only when all references agree on the same positive line',()=>{
+  const notes = setup();
+  notes.add({...note,content:'REPAIR 1 C-1 | src/one.js:16 | failure\nREPAIR 1 C-1 | ./src/one.js:17:3 | failure'});
+  expect(verificationRequests(run,notes)).toEqual([expected]);
+});
+it.each(['implementation','missing','integration','specification','verification','infrastructure','baseline','unresolved'])(
+  'binds %s to the current check with a reason', classification=>{
+    const notes=setup();
+    notes.add({...note,content:note.content+'\nREPAIR_CAUSE 1 C-1 '+classification+' | evidence'});
+    expect(verificationRequests(run,notes)[0].attribution).toEqual({classification,checkId:'C-1',reason:'evidence'});
+  });
+it.each(['0 C-1 missing | reason','2 C-1 missing | reason','1 other missing | reason',
+  '1 C-1 guess | private','1 C-1 baseline | ','1 C-1 missing | a\tprivate','1 C-1 baseline | '+'a'.repeat(1001),
+  '1 C-1 missing | reason\nREPAIR_CAUSE 1 C-1 unresolved | reason'])('rejects invalid cause %# without disclosing the evidence',detail=>{
+  const notes=setup();
+  notes.add({...note,content:note.content+'\nREPAIR_CAUSE '+detail});
+  expect(()=>verificationRequests(run,notes)).toThrow(/REPAIR_CAUSE/);
+  expect(()=>verificationRequests(run,notes)).not.toThrow(/private/);
+});
+it('pins the assignment and exact checks across duplicate handoffs and restarts',()=>{
+  const notes=setup();
+  notes.pinDeveloperHandoff(runId,assignment);
+  notes.pinDeveloperHandoff(runId,assignment);
+  expect(createNoteStore(db).developerHandoffs(runId)).toEqual([{...assignment,createdAt:started}]);
+  expect(()=>notes.pinDeveloperHandoff(runId,{...assignment,agentId:runId})).toThrow(/handoff/);
+});
+it.each([['stepIndex',-1],['attempt',0],['pass',0],['agentId','wrong'],['agentRevision',0],['teamId','broken'],
+  ['teamRevision',null],['checkIds',null],['checkIds',['file name']],['checkIds',['A','A']]])(
+  'rejects invalid handoff %s', (field,value)=>{
+    const notes=setup();
+    expect(()=>notes.pinDeveloperHandoff(runId,{...assignment,[field]:value})).toThrow(field);
+  });
+it.each([['stepIndex',33],['stepName',''],['attempt',0],['checkId','private/task'],['classification','other'],['reason',' ']])(
+  'rejects invalid journal %s', (field,value)=>{
+    const notes=setup();
+    expect(()=>notes.pinVerification(runId,{...cause,[field]:value})).toThrow(field);
+  });
+it('rejects invalid run and creation time, corrupted stored fields and changed step identity on read',()=>{
+  const notes=setup();
+  expect(()=>notes.pinVerification('bad',cause)).toThrow('runId');
+  expect(()=>createNoteStore(db,{now:()=>''}).pinDeveloperHandoff(runId,assignment)).toThrow('createdAt');
+  notes.pinVerification(runId,{...cause,stepName:'Wrong'});
+  expect(()=>verificationRequests(run,notes)).toThrow('stepName');
+  db.exec("UPDATE pipeline_verification_causes SET classification='bad'");
+  expect(()=>notes.verificationCauses(runId)).toThrow('classification');
+  notes.pinDeveloperHandoff(runId,assignment);
+  db.exec("UPDATE pipeline_developer_handoffs SET agent_revision=0");
+  expect(()=>notes.developerHandoffs(runId)).toThrow('agentRevision');
 });

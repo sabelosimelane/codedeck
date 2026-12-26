@@ -6,6 +6,11 @@ const at = (n) => new Date(Date.UTC(2026, 0, 1, 0, n)).toISOString();
 const selection = { crewRunId: null, workflowRunId: uid(1) };
 const owner = { memberId: 'm1', stepIndex: 0, attempt: 1, provider: 'claude', model: 'opus' };
 const piece = {
+  units: ['T1'],
+  commit: 'a'.repeat(40),
+  changes: [{ path: 'server/main.js', from: 3, to: 8 }],
+  initialOwner: owner,
+  attribution: null,
   crewRunId: uid(2),
   workflowRunId: uid(1),
   round: 1,
@@ -35,6 +40,11 @@ const identity = {
 };
 const entry = {
   id: 'finding-1',
+  classification: 'unresolved',
+  confidence: 'inferred',
+  needsReview: true,
+  version: 0,
+  reviewed: false,
   source: 'internal',
   workflowRunId: uid(1),
   checkId: null,
@@ -48,6 +58,19 @@ const entry = {
   effortMs: 100,
 };
 const summary = {
+  accountability: {
+    captured: 1,
+    classified: 0,
+    applicable: 1,
+    linked: 1,
+    assignments: 1,
+    pinned: 1,
+    unresolved: 1,
+    duplicateMs: 0,
+    confirmed: 0,
+    inferred: 1,
+    complete: false,
+  },
   originals: 1,
   firstPass: 0,
   internalAffected: 1,
@@ -80,6 +103,8 @@ describe('quality data boundaries', () => {
     const row = {
       id: entry.id,
       source: 'work',
+      units: piece.units,
+      commit: piece.commit,
       workflowRunId: piece.workflowRunId,
       createdAt: piece.createdAt,
       original: identity,
@@ -100,6 +125,75 @@ describe('quality data boundaries', () => {
     for (const source of [undefined, 'bogus', 'internal', 'verifier', null])
       expect(() => validateQualityPage({ ...work, source })).toThrow();
     expect(() => validateQualityPage({ ...work, summary: { ...summary, originals: 2 } })).toThrow();
+  });
+  it('validates every accountability field and refuses a false completion', () => {
+    for (const key of Object.keys(summary.accountability)) {
+      for (const bad of [null, undefined, -1]) {
+        expect(
+          () =>
+            validateQualityPage({
+              ...page,
+              summary: { ...summary, accountability: { ...summary.accountability, [key]: bad } },
+            }),
+          key,
+        ).toThrow();
+      }
+    }
+    for (const patch of [
+      { complete: true },
+      { classified: 2 },
+      { captured: 2 },
+      { applicable: 2 },
+      { confirmed: 1 },
+      { inferred: 2 },
+      { linked: 2 },
+      { pinned: 2 },
+      { unresolved: 2 },
+    ]) {
+      expect(() =>
+        validateQualityPage({
+          ...page,
+          summary: { ...summary, accountability: { ...summary.accountability, ...patch } },
+        }),
+      ).toThrow();
+    }
+    for (const patch of [
+      { classification: 'no' },
+      { confidence: 'no' },
+      { version: -1 },
+      { reviewed: true },
+      { needsReview: false },
+    ]) {
+      expect(() => validateQualityPage({ ...page, data: [{ ...entry, ...patch }] })).toThrow();
+    }
+  });
+  it('checks private origins, coverage and changed line ranges field by field', () => {
+    const attribution = { classification: 'missing', reason: 'missing piece', checkId: 'T1' };
+    const test = (patch) =>
+      check({ ...source, pieces: [{ ...piece, internal: true, attribution, ...patch }] });
+    expect(test({}).pieces[0].attribution).toEqual(attribution);
+    for (const patch of [
+      { units: ['bad'] },
+      { units: ['T1', 'T1'] },
+      { commit: 'bad' },
+      { changes: [{}] },
+      { changes: [{ path: '../x', from: 1, to: 2 }] },
+      { changes: [{ path: 'x', from: 0, to: 1 }] },
+      { changes: [{ path: 'x', from: 2, to: 1 }] },
+      { initialOwner: {} },
+      { initialOwner: { ...owner, memberId: 'unknown' } },
+    ])
+      expect(() => test(patch)).toThrow();
+    for (const change of [
+      { classification: 'bad' },
+      { reason: '' },
+      { reason: 'x'.repeat(1001) },
+      { checkId: 'bad' },
+      ...Object.keys(attribution).map((k) => ({ [k]: undefined })),
+    ])
+      expect(() => test({ attribution: { ...attribution, ...change } })).toThrow();
+    for (const k of Object.keys(piece.changes[0]))
+      expect(() => test({ changes: [{ ...piece.changes[0], [k]: undefined }] })).toThrow();
   });
   it('accepts complete evidence and projects only public response fields', () => {
     expect(check(source)).toEqual(source);
@@ -359,6 +453,17 @@ describe('repair attribution and quality measures', () => {
     expect(body.summary).toEqual({
       ...summary,
       verifierRequests: 2,
+      accountability: {
+        ...summary.accountability,
+        captured: 3,
+        applicable: 3,
+        linked: 3,
+        assignments: 3,
+        pinned: 3,
+        unresolved: 3,
+        confirmed: 1,
+        inferred: 2,
+      },
       escaped: 1,
       measuredRepairs: 2,
       repairPieces: 2,

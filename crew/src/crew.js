@@ -119,7 +119,7 @@ export async function openCrew({
   useSettings(await readSettings());
 
   const db = openDatabase(path.join(home, 'crew.db'));
-  const board = createBoard({ db, home, now, paired: autoChecks });
+  const board = createBoard({ db, home, now, paired: autoChecks, currentLink: () => workflowLink });
   // Members that met a usage limit, and when they may be asked again.
   const resting = new Map();
   // Why a member failed, for the question when none is left.
@@ -527,7 +527,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       });
       return;
     }
-    board.addRepair(runId, `The final check failed. Find the cause and fix it.\n${failure}`.slice(0, 4000));
+    board.addRepair(runId, `The final check failed. Find the cause and fix it.\n${failure}`.slice(0, 4000), checked);
     print('The final check failed; a repair piece was added.');
   }
 

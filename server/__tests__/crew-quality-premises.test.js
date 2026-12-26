@@ -114,6 +114,7 @@ function snapshot(data) {
       internal: p.source === 'internal',
       followUp: p.followUp,
       originalIds: p.originalPieceIds,
+      units: [], commit: null, attribution: null, changes: [], initialOwner:null,
       requester: null,
       owner: {
         provider: p.provider,

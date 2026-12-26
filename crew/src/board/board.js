@@ -9,7 +9,8 @@ import { absolute, demand, isObject, text } from '../guard.js';
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
-import { insert, readRows, update } from './rows.js';
+import { insert, PATTERNS, readRows, update } from './rows.js';
+import { changedRange, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
 import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
 import { turnOrigin } from '../turn-origin.js';
 import { isReady } from '../worktrees.js';
@@ -31,9 +32,10 @@ const shown = ({ run_id, ...row }) => row;
 /** Where the worktree of a run's member is (§7.1). */
 export const memberFolder = (home, runId, memberId) => path.join(home, 'worktrees', runId.slice(0, 8), memberId);
 
-export function createBoard({ db, home, now = () => new Date(), paired = false } = {}) {
+export function createBoard({ db, home, now = () => new Date(), paired = false, currentLink = () => null } = {}) {
   demand(isObject(db) && typeof db.prepare === 'function', 'createBoard: db must be an open database');
   demand(typeof paired === 'boolean', 'createBoard: paired must be a boolean');
+  demand(typeof currentLink === 'function', 'createBoard: currentLink must supply the workflow at assignment');
   absolute(home, 'createBoard: home');
   const time = () => now().toISOString();
   const transaction = work => db.transaction(work)();
@@ -414,6 +416,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
     depends_on, merge_after, status: 'open', claimed_by: null, turns_used: 0, releases: 0, summary: null, merged_commit: null, created_by: member.id,
   });
 
+  function insertWork(piece) {
+    const units = JSON.stringify([...new Set(piece.covers)]);
+    demand(units.length <= 6500, 'original piece coverage exceeds event capacity');
+    insert(db, 'pieces', piece);
+    event(piece.run_id, piece.created_by, 'piece_units', piece.id, units);
+  }
+
   function planAdd(who, { scope, reason, pieces: given }) {
     return transaction(() => {
       const { run, member } = context(who);
@@ -434,7 +443,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       }
       const ids = Object.fromEntries(ordered.map(piece => [piece.key, `P${nextNumber(run.id, 'piece', 0)}`]));
       for (const { merge_after = [], ...piece } of ordered) {
-        insert(db, 'pieces', newPiece(run, member, ids[piece.key], {
+        insertWork(newPiece(run, member, ids[piece.key], {
           ...piece, depends_on: piece.depends_on.map(key => ids[key]), merge_after: merge_after.map(key => ids[key]),
         }));
       }
@@ -468,17 +477,18 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       }
       const id = `P${nextNumber(run.id, 'piece', 0)}`;
       const added = newPiece(run, member, id, given);
+      if (member.id !== REPORTER && hasAttribution(given)) throw new Refused('Only the reporter can add repair evidence.');
+      const attribution = member.id === REPORTER ? reporterAttribution(given) : null;
       if (Object.hasOwn(given, 'repairs')) {
-        if (member.id !== REPORTER) throw new Refused('Only the reporter can add repair links.');
         const ids = given.repairs;
-        if (!Array.isArray(ids) || !ids.length || ids.length > MOST_PIECES || new Set(ids).size !== ids.length
+        if (ids.length > MOST_PIECES
           || !ids.every(ref => pieces.some(p => p.id === ref && p.status === 'merged' && p.kind !== 'split'))) {
           throw new Refused('repairs must name distinct, already merged pieces in this round.');
         }
       }
       demandSound(run, [...pieces, added]);
-      insert(db, 'pieces', added);
-      event(run.id, member.id, 'piece_add', id);
+      insertWork(added);
+      event(run.id, member.id, 'piece_add', id, attribution === null ? '' : JSON.stringify(attribution));
       for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
       return pieceNow(run, id);
     });
@@ -566,7 +576,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
         }
       }
       setPiece(run, id, { status: 'claimed', claimed_by: member.id });
-      event(run.id, member.id, 'claim', id);
+      event(run.id, member.id, 'claim', id, JSON.stringify(turnOrigin(currentLink(), member.config)));
       return pieceNow(run, id);
     });
   }
@@ -624,10 +634,19 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
    * (§8.4). The new integration commit and the units it completes are recorded in the same
    * transaction, so that a killed crew never holds only some of them.
    */
-  function merged(runId, { piece: id, changedFiles, commit, summary: told, done = [] }) {
+  function merged(runId, { piece: id, changedFiles, commit, submitted, changes, summary: told, done = [] }) {
     demand(Array.isArray(changedFiles) && changedFiles.every(changedFile) && new Set(changedFiles).size === changedFiles.length,
       'merged: changedFiles must be a list of distinct repository files');
-    text(commit, 'merged: commit');
+    demand(typeof commit === 'string' && PATTERNS.git.test(commit), 'merged: integration commit must be a Git SHA');
+    demand(typeof submitted === 'string' && PATTERNS.git.test(submitted), 'merged: submitted commit must be a Git SHA');
+    demand(Array.isArray(changes), 'merged: changes must be a list of line ranges');
+    const indexes = new Map(changedFiles.map((file, index) => [file, index]));
+    const ranges = changes.map(change => {
+      demand(isObject(change) && Object.keys(change).length === 3, 'merged: a change must identify its path and range');
+      const range = [indexes.get(change.path), change.from, change.to];
+      changedRange(range, changedFiles, 'merged');
+      return range;
+    });
     text(told, 'merged: summary');
     return transaction(() => {
       const run = runOf(runId);
@@ -643,7 +662,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
       // Persist attribution before the transaction makes the cleared claim visible.
       event(runId, piece.claimed_by, 'merged_by', id, String(changedFiles.length));
       for (const file of changedFiles) event(runId, piece.claimed_by, 'merged_path', id, file);
-      event(runId, 'service', 'merged', id);
+      event(runId, piece.claimed_by, 'submitted', id, submitted);
+      for (const range of ranges) event(runId, piece.claimed_by, 'changed_lines', id, JSON.stringify(range));
+      event(runId, 'service', 'merged', id, String(ranges.length));
       return marked.map(note => shown({ ...note, possibly_outdated_by: id }));
     });
   }
@@ -842,12 +863,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false }
   }
 
   /** A piece over the whole repository, so that nothing is claimed beside it (§11.2). */
-  function addRepair(runId, goal) {
+  function addRepair(runId, goal, check) {
+    const attribution = failedCheckAttribution(check);
     return transaction(() => {
       const run = runOf(runId);
       const id = `P${nextNumber(runId, 'piece', 0)}`;
-      insert(db, 'pieces', { ...newPiece(run, { id: 'service' }, id, { title: 'Repair the final check', goal, covers: [], paths: ['./'], depends_on: [] }), kind: 'repair' });
-      record(runId, 'repair', id);
+      insertWork({ ...newPiece(run, { id: 'service' }, id, { title: 'Repair the final check', goal, covers: [], paths: ['./'], depends_on: [] }), kind: 'repair' });
+      event(runId, 'service', 'repair', id, JSON.stringify(attribution));
       return id;
     });
   }

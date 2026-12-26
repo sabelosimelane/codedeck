@@ -29,7 +29,7 @@ describe('Crew performance snapshot', () => {
     run = scriptedRun();
     run.split([planned('form', ['T1'], ['src/form/']), planned('check', ['T2'], ['src/check/'])]);
     update(run.db, 'pieces', { id: 'P1' }, { status: 'merged', summary: 'done', merged_commit: 'a'.repeat(40) });
-    run.board.addRepair(run.runId, 'private details');
+    run.board.addRepair(run.runId, 'private details', { passed: false, command: 'npm test', ended: 'exit code 1', output: 'failure' });
     for (const kind of ['release', 'check_failed', 'check_failed', 'finish_refused', 'update_conflict', 'reopened']) {
       run.board.record(run.runId, kind, 'x', 'private details');
     }
