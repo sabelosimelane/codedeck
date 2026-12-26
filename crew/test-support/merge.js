@@ -14,7 +14,7 @@ import { git, linkedWorktree, repository, temporaryFolder, writeFiles } from './
 export const PLAN = '## Phase 1: Login\n- [ ] Add the form\n- [ ] Check the password\n  with a hash\n\n## Phase 2: Logout\n- [ ] Add the button\n';
 const BRIEF = 'Read docs/todo.md and build its next phase.\n';
 
-export async function mergeRun({ inWorkflow = () => false, paired = false, pieces = [planned('form', ['T1'], ['src/form/']), planned('check', ['T2'], ['src/check/'])], planIgnored = false, checks = ['test ! -f src/form/broken'], sharedPaths = ['package.json'] } = {}) {
+export async function mergeRun({ inWorkflow = () => false, paired = false, changed, pieces = [planned('form', ['T1'], ['src/form/']), planned('check', ['T2'], ['src/check/'])], planIgnored = false, checks = ['test ! -f src/form/broken'], sharedPaths = ['package.json'] } = {}) {
   const folder = temporaryFolder();
   const home = path.join(folder.root, 'crew');
   const main = repository(folder.root, { 'README.md': 'app\n', '.gitignore': 'notes/\n', ...(planIgnored ? {} : { 'docs/todo.md': PLAN }) });
@@ -29,7 +29,7 @@ export async function mergeRun({ inWorkflow = () => false, paired = false, piece
   const board = createBoard({ db, home, paired });
   const runId = board.createRun({
     runWorktree: worktree, gitDir: path.join(main, '.git'), profile: profile(),
-    projectConfig: validateProjectConfig({ version: 1, checks: { piece: checks }, sharedPaths }), tree, commit,
+    projectConfig: validateProjectConfig({ version: 1, checks: { piece: checks, ...(changed === undefined ? {} : { changed }) }, sharedPaths }), tree, commit,
   });
   const ref = `refs/codedeck-crew/${runId.slice(0, 8)}/integration`;
   git(worktree, 'update-ref', ref, commit);

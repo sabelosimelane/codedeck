@@ -77,6 +77,7 @@ const summary = {
   escaped: 0,
   internalRepairs: 1,
   verifierRequests: 0,
+  coverage: { complete: 1, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0,
   repairMs: 100,
   measuredRepairs: 1,
@@ -468,6 +469,7 @@ describe('repair attribution and quality measures', () => {
       measuredRepairs: 2,
       repairPieces: 2,
       repairMs: 700,
+      coverage: { complete: 3, partial: 0, unresolved: 0, findings: 0, linkedFindings: 0, inheritedOriginals: 0 },
     });
     expect(body.data).toHaveLength(3);
     expect(body.data[2]).toMatchObject({

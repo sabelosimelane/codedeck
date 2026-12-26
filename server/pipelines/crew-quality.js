@@ -157,7 +157,33 @@ function lineage(pieces, originals, reviewFor) {
     }
     return { link, pieces: [...found] };
   }
+  // Resolve each finding separately. Unassigned documentation must never inherit
+  // a file's last editor. A missing target invalidates only its own finding.
+  function fromFindings(p) {
+    const sources = new Set();
+    const findings = p.findingEvidence.findings.map(({ category, originalIds }) => {
+      const targets = originalIds.map((id) => byId.get(id));
+      const valid =
+        p.createdAt &&
+        targets.every(
+          (t) => t && original(t) && t.workflowRunId === p.workflowRunId && t.mergedAt <= p.createdAt,
+        );
+      if (valid) for (const target of targets) sources.add(target);
+      return { category, originalIds: valid ? originalIds : [] };
+    });
+    const coverage = !sources.size
+      ? 'unresolved'
+      : findings.every((f) => f.originalIds.length)
+        ? 'complete'
+        : 'partial';
+    return {
+      link: sources.size ? 'explicit' : 'unknown',
+      pieces: [...sources],
+      attribution: { method: p.findingEvidence.method, coverage, findings },
+    };
+  }
   function internalOrigin(p) {
+    if (p.findingEvidence) return fromFindings(p);
     if (!resolved.has(p)) {
       resolved.set(p, unknown);
       resolved.set(
@@ -245,6 +271,13 @@ function originOf(row, inferred, pieces, context, evidence, review) {
       targets.some((p) => !p || (classification !== 'missing' && (!p.mergedAt || p.mergedAt > row.createdAt)))
     )
       return unknown;
+    // Confirming the same sources supplies a cause, not evidence for an unassigned finding.
+    if (
+      inferred.attribution &&
+      targets.length === inferred.pieces.length &&
+      targets.every((p) => inferred.pieces.includes(p))
+    )
+      return { ...inferred, pieces: targets };
     return { link: 'explicit', pieces: targets };
   }
   if (classification === 'missing' && board && evidence.checkId) {
@@ -257,6 +290,12 @@ function originOf(row, inferred, pieces, context, evidence, review) {
   return inferred;
 }
 
+export function pinnedAssignment(workflowRunId, p) {
+  return workflowRunId === null
+    ? !!p.memberId
+    : !!p.agentId && !!p.agentRevision && (!p.teamId || !!p.teamRevision) && (!p.pieceId || !!p.memberId);
+}
+
 // Each request is classified once, even if several original submissions contributed.
 function assessment(row, people, classification, reviewed, confirmed) {
   const exception = exceptions.includes(classification);
@@ -267,11 +306,7 @@ function assessment(row, people, classification, reviewed, confirmed) {
       : reviewed || confirmed || row.link === 'explicit'
         ? 'confirmed'
         : 'inferred';
-  const pinned = people.filter((p) =>
-    row.workflowRunId === null
-      ? !!p.memberId
-      : !!p.agentId && !!p.agentRevision && (!p.teamId || !!p.teamRevision) && (!p.pieceId || !!p.memberId),
-  ).length;
+  const pinned = people.filter((p) => pinnedAssignment(row.workflowRunId, p)).length;
   const needsReview =
     classification === 'unresolved' ||
     confidence === 'unresolved' ||
@@ -322,6 +357,14 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
   const repairs = new Map();
   const summary = {
     originals: 0,
+    coverage: {
+      complete: 0,
+      partial: 0,
+      unresolved: 0,
+      findings: 0,
+      linkedFindings: 0,
+      inheritedOriginals: 0,
+    },
     internalRepairs: 0,
     verifierRequests: 0,
     unknownOrigins: 0,
@@ -358,13 +401,12 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
             ? identity(contexts.get(p.workflowRunId), p.initialOwner, p)
             : describe(p),
         );
-    const { confidence, needsReview, pinned, exception } = assessment(
-      { ...row, link: origin.link },
-      people,
-      classification,
-      !!review,
-      origin.confirmed,
-    );
+    const {
+      confidence,
+      needsReview: incomplete,
+      pinned,
+      exception,
+    } = assessment({ ...row, link: origin.link }, people, classification, !!review, origin.confirmed);
     if (classification !== 'unresolved') accountability.classified++;
     if (!exception) accountability.applicable++;
     if (people.length) {
@@ -373,7 +415,16 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     } else summary.unknownOrigins++;
     accountability.assignments += people.length;
     accountability.pinned += pinned;
+    const needsReview = incomplete || origin.attribution?.coverage === 'partial';
     if (needsReview) accountability.unresolved++;
+    const unresolved = !people.length;
+    const detail = origin.attribution;
+    const coverage = summary.coverage;
+    coverage[detail ? detail.coverage : unresolved ? 'unresolved' : 'complete']++;
+    if (detail) {
+      coverage.findings += detail.findings.length;
+      coverage.linkedFindings += detail.findings.filter((f) => f.originalIds.length).length;
+    }
     for (const piece of targets) {
       const id = key(piece);
       if (!work.has(id)) continue;
@@ -392,6 +443,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       needsReview,
       version: review?.version ?? 0,
       reviewed: !!review,
+      ...(detail && { attribution: detail }),
       link: origin.link,
       original: people[0] ?? null,
       additionalOriginals: people.slice(1),
@@ -404,7 +456,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
     const { pieces, costUsd } = source;
     const originals = pieces.filter(original);
     const candidates = related ? pieces.concat(related) : pieces;
-    const { internalOrigin, verifierOrigin } = lineage(pieces, originals, reviewFor);
+    const { internalOrigin, verifierOrigin } = lineage(candidates, originals, reviewFor);
     if (!board) {
       for (const p of originals) {
         const id = key(p);
@@ -421,6 +473,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
         });
       }
       summary.originals += originals.length;
+      summary.coverage.inheritedOriginals += originals.filter((p) => p.inherited).length;
       if (workflowRunId !== null) summary.runs++;
       if (verified) summary.verified++;
       if (costUsd !== null) summary.costUsd = (summary.costUsd ?? 0) + costUsd;
@@ -487,6 +540,7 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
   }
   if (
     summary.verified &&
+    !summary.coverage.inheritedOriginals &&
     records.every(
       ({ source }) => source.closed > 0 && !source.unresolved && source.closed === source.costTurns,
     )

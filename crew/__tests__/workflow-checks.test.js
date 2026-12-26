@@ -1,11 +1,11 @@
 import { afterEach, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { git, writeFiles } from '../test-support/repo.js';
 import { mergeRun } from '../test-support/merge.js';
 import { createMerge } from '../src/merge.js';
 import { readCommand } from '../src/service/protocol.js';
 import { quality } from '../src/quality.js';
-import { git } from '../test-support/repo.js';
 
 let run;
 afterEach(() => run?.close());
@@ -59,6 +59,40 @@ it('keeps integration and task updates, deferring all broad commands including e
   await expect(run.merge.check(run.who)).rejects.toThrow(/exit code 42/);
   expect(await run.merge.finalCheck(run.who)).toMatchObject({ passed: false });
 });
+it('P39 blocks B3 hits before a workflow merge and accepts the corrected piece without broad checks', async () => {
+  run = await mergeRun({ inWorkflow: () => true, changed: true, checks: ['exit 42'], sharedPaths: ['server/', 'package.json'] });
+  const root = path.resolve(import.meta.dirname, '../..');
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+  const command = pkg.scripts['crew:changed'];
+  expect(command).toBe('node scripts/check-crew-boundary.mjs --changed-b3');
+  const script = command.replace('scripts/check-crew-boundary.mjs', JSON.stringify(path.join(root, 'scripts/check-crew-boundary.mjs')));
+  run.build('P1', {
+    'server/feature.js': '// isCrew\n',
+    'package.json': JSON.stringify({ scripts: { 'crew:changed': script, 'precrew:changed': 'exit 41' } }),
+  });
+  await expect(run.merge.finish(run.who, args)).rejects.toThrow(/server\/feature\.js:1  B3/);
+  expect(run.integration()).toBe(run.commit);
+  expect(run.piece('P1').status).toBe('claimed');
+  writeFiles(run.member, { 'server/feature.js': '// fixed\n' });
+  git(run.member, 'commit', '-qam', 'address the finding');
+  await expect(run.merge.finish(run.who, args)).resolves.toMatchObject({ piece: 'P1' });
+  expect(await run.merge.finalCheck(run.who)).toEqual({ deferred: true });
+});
+
+it('keeps opted-out workflow pieces free of repository commands', async () => {
+  run = await mergeRun({ inWorkflow: () => true, changed: false, checks: ['exit 42'] });
+  run.build('P1', built);
+  await expect(run.merge.finish(run.who, args)).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.environments).toHaveLength(0);
+});
+
+it('never invokes a changed-file workflow hook on standalone merges', async () => {
+  run = await mergeRun({ changed: true, checks: ['true'] });
+  run.build('P1', built);
+  await expect(run.finish()).resolves.toMatchObject({ piece: 'P1' });
+  expect(await run.merge.finalCheck(run.who)).toEqual({ passed: true });
+});
+
 it('rejects missing, failed, overlong and suite-wide evidence before integrating a workflow piece', async () => {
   run = await mergeRun({ inWorkflow: () => true, checks: ['npm run all-suites'] });
   run.build('P1', built);

@@ -104,6 +104,8 @@ function npmChecks(root, piece, builds, setup) {
     }
     if (scripts.build) builds.push('npm run build' + workspace);
   }
+  // Only the root can opt into the workflow-only changed-file hook.
+  return Boolean(pkg.scripts?.['crew:changed']);
 }
 
 export function discoverChecks(root) {
@@ -112,7 +114,7 @@ export function discoverChecks(root) {
   try {
     requireCheck(lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), 'Expected a checkout directory.');
     const has = file => regular(path.join(root, file));
-    if (has('package.json')) npmChecks(root, piece, builds, setup);
+    const changed = has('package.json') && npmChecks(root, piece, builds, setup);
     const final = [...piece, ...builds];
     if (has('pom.xml') && has('mvnw')) {
       piece.push('./mvnw test');
@@ -128,7 +130,7 @@ export function discoverChecks(root) {
     }
     requireCheck(piece.length, 'No supported test command found. Define an npm test script, Maven or Gradle wrapper, or Makefile test target.');
     requireCheck(final.length <= 10, 'Use at most 10 checks. Group related checks in a project test script.');
-    return validateProjectConfig({ version: 1, setup, checks: { piece, final } });
+    return validateProjectConfig({ version: 1, setup, checks: { piece, final, ...(changed ? { changed } : {}) } });
   } catch (error) {
     if (error instanceof CheckDiscoveryError) throw error;
     throw new CheckDiscoveryError('Could not read or validate the repository’s test and build commands.');

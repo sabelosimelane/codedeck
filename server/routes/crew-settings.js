@@ -2,7 +2,7 @@ import { createRepairReviews, validateReview } from '../pipelines/repair-reviews
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
-import { assignmentAt, qualityReport } from '../pipelines/crew-quality.js';
+import { assignmentAt, pinnedAssignment, qualityReport } from '../pipelines/crew-quality.js';
 import { InvalidVerificationEvidence, verificationRequests } from '../pipelines/verification-requests.js';
 import { validateQualityPage } from '../../shared/crew-quality.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
@@ -107,7 +107,7 @@ async function qualityData(scope, service, store, notes, monitor, reviews) {
   let asOf;
   if (scope.crewRunId) {
     const local = await service.quality(scope);
-    const source = { ...local, pieces: [...local.pieces] };
+    const source = { ...local, pieces: local.pieces.map(piece => ({ ...piece })) };
     for (const piece of source.pieces) if (piece.workflowRunId) context(piece.workflowRunId);
     const related = [];
     records.push({ source, workflowRunId: null, verified: false, requests: [], related });
@@ -116,15 +116,24 @@ async function qualityData(scope, service, store, notes, monitor, reviews) {
       if (!run) continue;
       const requests = verificationRequests(run, notes);
       const reviewed = reviews?.references(workflowRunId, scope.crewRunId);
-      if (!requests.length && !reviewed) continue;
+      const jobs = new Map(source.pieces.filter(p => p.internal && p.workflowRunId === workflowRunId
+        && p.crewRunId === scope.crewRunId).map(p => [p.pieceId, p]));
+      if (!requests.length && !reviewed && !jobs.size) continue;
       const evidence = await service.quality({ workflowRunId, crewRunId: null });
-      if (reviewed) {
+      // Reviewed historical findings live under the workflow ID. Bring only
+      // the scoped evidence back to this board, without charging it for other boards.
+      if (reviewed || jobs.size) {
         for (const piece of evidence.pieces) {
-          if (piece.crewRunId === scope.crewRunId) continue;
+          if (piece.crewRunId === scope.crewRunId) {
+            const job = jobs.get(piece.pieceId);
+            if (job && piece.findingEvidence) job.findingEvidence = piece.findingEvidence;
+            continue;
+          }
           if (!piece.internal) {
             related.push(piece);
             continue;
           }
+          if (!reviewed) continue;
           const decision = reviews.latest(piece.crewRunId + '/' + piece.pieceId);
           if (decision?.originals.some(ref => ref.startsWith(scope.crewRunId + '/'))) source.pieces.push(piece);
         }
@@ -216,7 +225,11 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
       );
       const row = rows.find((r) => r.id === repairId);
       if (!row) throw new CrewSettingsError('Repair not found', 404);
-      if (decision.originals.length && (!row.original || row.needsReview))
+      if (
+        decision.originals.length &&
+        (!row.original ||
+          ![row.original, ...row.additionalOriginals].every((p) => pinnedAssignment(row.workflowRunId, p)))
+      )
         throw fieldError(
           'originals',
           'Use documented earlier work in this scope with a pinned assignment and the correct role',

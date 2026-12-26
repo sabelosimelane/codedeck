@@ -39,6 +39,7 @@ const ALLOWED_WORD = new Set([
   'server/pipelines/crew-quality.js',
   'server/__tests__/crew-quality.test.js',
   'server/__tests__/crew-quality-premises.test.js',
+  'server/__tests__/crew-quality-findings.test.js',
   'client/src/components/pipelines/builder/__tests__/CrewQuality.test.jsx',
   'client/src/components/pipelines/builder/CrewQuality.jsx',
   'client/src/components/pipelines/builder/__tests__/WorkflowPerformance.test.jsx',
@@ -112,6 +113,28 @@ function destination(root, file, specifier) {
   return APPLICATION_PACKAGES.has(name) ? name.slice('codedeck-'.length) : null;
 }
 
+function checkWord(file, source, problems) {
+  if (DOCUMENT.test(file) || ALLOWED_WORD.has(file) || source.includes('\0')) return;
+  source.split('\n').forEach((text, index) => {
+    if (holdsWord(text)) problems.push(`${file}:${index + 1}  B3 the word "crew" outside the files that may hold it`);
+  });
+}
+
+/** Compare only the proposed piece with its integration parent. Reading the
+ * committed blobs avoids following symlinks or checking an uncommitted edit. */
+export function checkChangedB3(root, base) {
+  if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError('checkChangedB3: root must be an absolute path');
+  if (typeof base !== 'string' || !/^[0-9a-f]{40}$/.test(base)) throw new TypeError('expected a full integration commit in CREW_INTEGRATION');
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  const head = git('rev-parse', '--verify', 'HEAD').trim();
+  const files = git('diff', '--name-only', '--no-renames', '--diff-filter=AMT', '-z', base, head, '--', ...APPLICATION);
+  const problems = [];
+  for (const file of files.split('\0').filter(Boolean)) {
+    checkWord(file, git('cat-file', 'blob', `${head}:${file}`), problems);
+  }
+  return problems;
+}
+
 export function checkBoundary(root) {
   if (typeof root !== 'string' || !path.isAbsolute(root)) throw new TypeError('checkBoundary: root must be an absolute path');
   const files = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
@@ -132,10 +155,7 @@ export function checkBoundary(root) {
           if (!inCrew && to === 'crew') problems.push(`${file}:${line}  B2 ${top}/ imports from crew/: ${specifier}`);
         }
       }
-      if (inCrew || DOCUMENT.test(file) || ALLOWED_WORD.has(file)) continue;
-      source.split('\n').forEach((text, index) => {
-        if (holdsWord(text)) problems.push(`${file}:${index + 1}  B3 the word "crew" outside the files that may hold it`);
-      });
+      if (!inCrew) checkWord(file, source, problems);
     } catch (error) {
       problems.push(`${file}  could not be checked: ${error?.message || error}`);
     }
@@ -145,8 +165,13 @@ export function checkBoundary(root) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const problems = checkBoundary(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
-    if (problems.length === 0) process.stdout.write('check-crew-boundary: no crossing between crew/ and the application\n');
+    const args = process.argv.slice(2);
+    const focused = args.length === 1 && args[0] === '--changed-b3';
+    if (args.length && !focused) throw new Error('usage: check-crew-boundary.mjs [--changed-b3]');
+    const problems = focused ? checkChangedB3(process.cwd(), process.env.CREW_INTEGRATION)
+      : checkBoundary(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+    if (problems.length === 0) process.stdout.write(focused ? 'check-crew-boundary: changed files passed B3\n'
+      : 'check-crew-boundary: no crossing between crew/ and the application\n');
     else {
       process.stderr.write(`${problems.join('\n')}\n\ncheck-crew-boundary: ${problems.length} problem(s).\n`);
       process.exitCode = 1;

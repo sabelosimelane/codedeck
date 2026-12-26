@@ -267,18 +267,24 @@ try {
       }));
       return route.fulfill({ json: {
         asOf, source, page: { currentPage: 0, size: 10, totalPages: 1,
-          totalElements: source === 'work' ? work.length : source ? 1 : 2, hasNextPage: false },
+          totalElements: source === 'work' ? work.length : source && source !== 'pending' ? 1 : 2, hasNextPage: false },
         summary: {
           accountability: { captured: 2, classified: 2, applicable: 2, linked: 2, assignments: 3, pinned: 3,
-            confirmed: 1, inferred: 1, unresolved: 1, duplicateMs: 0, complete: false },
+            confirmed: 1, inferred: 1, unresolved: 2, duplicateMs: 0, complete: false },
           originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+          coverage: { complete: 1, partial: 1, unresolved: 0, inheritedOriginals: 0, findings: 3, linkedFindings: 2 },
           unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: local ? 0 : 1,
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
         data: source === 'work' ? work : [{
           id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
-          classification: 'integration', confidence: 'confirmed', needsReview: false, version: 0, reviewed: false,
+          classification: 'integration', confidence: 'confirmed', needsReview: true, version: 0, reviewed: false,
           link: 'explicit', original, additionalOriginals: [{ ...original, pieceId: 'P4', memberId: 'm4' }],
+          attribution: { method: 'reviewed', coverage: 'partial', findings: [
+            { category: 'policy', originalIds: [crewRunId + '/P2'] },
+            { category: 'test', originalIds: [crewRunId + '/P4'] },
+            { category: 'documentation', originalIds: [] },
+          ] },
           repair: { ...original, pieceId: 'P7', memberId: 'm3' },
           requestedBy: null, effortMs: 72000,
         }, {
@@ -492,8 +498,11 @@ try {
     await page.setViewportSize({ width, height: 900 });
     assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
     const panel = page.getByRole('region', { name: 'First-pass quality' });
-    await panel.getByText('50%', { exact: true }).waitFor();
-    await panel.getByText('2 / 2 linked to an original', { exact: true }).waitFor();
+    assert.equal(await panel.getByText('50%', { exact: true }).count(), 2);
+    await panel.getByText('1 complete · 1 partial · 0 unresolved', { exact: true }).waitFor();
+    await panel.getByText('2 / 3 findings linked', { exact: true }).waitFor();
+    await panel.getByText('Documentation · unassigned', { exact: true }).waitFor();
+    assert.equal(await repairs.getByText('Pending review', { exact: true }).count(), 2);
     const metrics = panel.locator('dl.perf-metrics > div');
     assert.equal(await metrics.count(), 6);
     assert.equal(await panel.getByRole('region', { name: 'Accountability' }).locator('dl > div').count(), 6);

@@ -6,6 +6,7 @@ import { isObject } from '../guard.js';
 import { pathProblem } from '../board/paths.js';
 import { NOTE_KINDS, PATTERNS } from '../board/rows.js';
 import { classifications, hasAttribution, repairProblem } from '../board/accountability.js';
+import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
 
 const KEY = /^[a-z0-9-]{1,32}$/;
@@ -28,6 +29,16 @@ const list = (least, most, item) => (value, at) => {
 const path = (value, at) => {
   const problem = pathProblem(value);
   return problem ? [[at, problem]] : [];
+};
+
+const findings = (value, at) => {
+  try {
+    validateFindings(value, at);
+    return [];
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    return [[at, error.message]];
+  }
 };
 
 const optional = (check, fallback) => ({ check, optional: true, fallback });
@@ -95,7 +106,7 @@ const COMMANDS = {
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
   'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), repairs: optional(list(1, 30, pieceId)),
-    classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
+    findings: optional(findings), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
   'piece.list': { run: 'pieceList', fields: paging },

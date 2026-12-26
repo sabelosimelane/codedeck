@@ -272,7 +272,7 @@ export async function openCrew({
     const id = board.createRun({ runWorktree: root, gitDir, profile, projectConfig: config, tree: start.tree, commit: start.commit });
     try {
       await gitOutput(root, ['update-ref', refName(id, 'integration'), start.commit, '']);
-      board.startRound(id, { brief, found: plan });
+      board.startRound(id, { brief, found: plan, link: workflowLink });
       processes = processLogOf(home, id);
       await prepareMember(id, addBuilder(id, slots[0]), start.commit);
       runId = id;

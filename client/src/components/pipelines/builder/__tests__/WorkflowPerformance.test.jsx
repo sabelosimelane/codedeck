@@ -329,6 +329,7 @@ const summary = {
   accountability: { captured: 1, classified: 1, applicable: 1, linked: 1, assignments: 1, pinned: 0,
     unresolved: 1, duplicateMs: 0, confirmed: 0, inferred: 1, complete: false },
   originals: 4, firstPass: 3, internalAffected: 0, escaped: 1, internalRepairs: 0, verifierRequests: 1,
+  coverage: { complete: 1, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0, repairMs: 0, measuredRepairs: 0, repairPieces: 0, verified: 2, runs: 4,
   costUsd: 7, costTurns: 10, closed: 10, unresolved: 0, costPerVerifiedUsd: 3.5,
 };
@@ -367,6 +368,7 @@ it('preserves coverage and unavailable rates for one live run with no repair row
   performanceRuns.mockResolvedValue(response([run]));
   const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ source: null, ...response([]),
     summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0,
+      coverage: { ...summary.coverage, complete: 0 },
       accountability: { captured: 0, classified: 0, applicable: 0, linked: 0, assignments: 0, pinned: 0,
         unresolved: 0, duplicateMs: 0, confirmed: 0, inferred: 0, complete: true },
       runs: 1, verified: 0, costTurns: 2, unresolved: 3, costPerVerifiedUsd: null } })));

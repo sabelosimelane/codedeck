@@ -175,9 +175,10 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
    * Runs the commands in a member's worktree. For the first that fails: the tests that failed, its
    * last lines, and the file that keeps its whole output. A long suite prints on after a failure.
    */
-  async function runChecks(commands, member) {
+  async function runChecks(commands, member, integration) {
     demand(Array.isArray(commands) && commands.length > 0, 'the checks of the project are not listed');
     const env = await checkEnvironment(member);
+    if (integration !== undefined) env.CREW_INTEGRATION = integration;
     const folder = path.join(home, 'runs', runId, 'checks');
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     for (const command of commands) {
@@ -257,7 +258,13 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     if (problems.length > 0) throw new Refused(problems.join('; '));
 
     const told = linked ? withTestReport(summary, tested, run.project_config.checks) : summary;
-    const checked = linked ? null : await runChecks(run.project_config.checks.piece, member);
+    // No developer-supplied text or paths enter the shell. The hook compares
+    // HEAD to the exact integration parent we just brought into the checkout.
+    let checked;
+    if (!linked) checked = await runChecks(run.project_config.checks.piece, member);
+    else if (run.project_config.checks.changed && changed.length) {
+      checked = await runChecks(['npm run --ignore-scripts --silent crew:changed'], member, integration);
+    }
     interrupted();
     if (checked && !checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
     if (await git(worktree, 'rev-parse', 'HEAD') !== head) throw new Refused('your HEAD moved while the checks ran: finish again');

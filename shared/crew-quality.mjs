@@ -108,6 +108,64 @@ function evidence(row, check) {
   return { ...result, attribution: { classification, reason, checkId } };
 }
 
+function attribution(value, check, originals) {
+  check(object(value) && ['reported', 'reviewed'].includes(value.method), 'attribution.method');
+  check(Array.isArray(value.findings) && value.findings.length > 0, 'attribution.findings');
+  const seen = new Set();
+  const findings = Array.from(value.findings, (f, i) => {
+    const field = 'attribution.findings[' + i + '].';
+    check(
+      object(f) &&
+        [
+          'product',
+          'test',
+          'policy',
+          'documentation',
+          'scope',
+          'integration',
+          'evidence',
+          'unclassified',
+        ].includes(f.category),
+      field + 'category',
+    );
+    check(
+      Array.isArray(f.originalIds) &&
+        f.originalIds.length <= 30 &&
+        new Set(f.originalIds).size === f.originalIds.length,
+      field + 'originalIds',
+    );
+    for (const id of f.originalIds) {
+      check(
+        typeof id === 'string' &&
+          isCrewRunId(id.split('/')[0]) &&
+          /^([^/]+)\/P[1-9]\d*$/.test(id) &&
+          (!originals || originals.has(id)),
+        field + 'originalIds',
+      );
+      seen.add(id);
+    }
+    const projected = { category: f.category, originalIds: f.originalIds };
+    if (originals) return projected;
+    check(text(f.checkId, 120), field + 'checkId');
+    check(
+      typeof f.revision === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(f.revision),
+      field + 'revision',
+    );
+    check(path(f.path) && !f.path.endsWith('/') && !/^[a-z]:/i.test(f.path), field + 'path');
+    check(f.line === null || positive(f.line), field + 'line');
+    return { ...projected, checkId: f.checkId, revision: f.revision, path: f.path, line: f.line };
+  });
+  const detail = { method: value.method, findings };
+  if (!originals) return detail;
+  const coverage = !seen.size
+    ? 'unresolved'
+    : findings.every((f) => f.originalIds.length)
+      ? 'complete'
+      : 'partial';
+  check(seen.size === originals.size && value.coverage === coverage, 'attribution.coverage');
+  return { ...detail, coverage };
+}
+
 // Private CLI evidence. Never include repository paths or task descriptions in the HTTP projection.
 export function validateQualitySource(value, selection) {
   requireField(object(value) && Array.isArray(value.pieces), 'pieces');
@@ -173,7 +231,17 @@ export function validateQualitySource(value, selection) {
     const requester =
       row.requester === null ? null : worker(row.requester, (ok, key) => check(ok, 'requester.' + key), true);
     if (requester && workflowRunId === null) check(requester.stepIndex === null, 'requester.stepIndex');
+    const extra = {};
+    if (Object.hasOwn(row, 'inherited')) {
+      check(row.inherited === true && !internal && !followUp && mergedAt && workflowRunId, 'inherited');
+      extra.inherited = true;
+    }
+    if (Object.hasOwn(row, 'findingEvidence')) {
+      check(internal && !originalIds.length, 'findingEvidence');
+      extra.findingEvidence = attribution(row.findingEvidence, check);
+    }
     return {
+      ...extra,
       crewRunId,
       workflowRunId,
       round,
@@ -257,7 +325,13 @@ function trace(row, check) {
     seen.add(other.crewRunId + '/' + other.pieceId);
     return other;
   });
+  const extra = {};
+  if (Object.hasOwn(row, 'attribution')) {
+    check(source === 'internal', 'attribution');
+    extra.attribution = attribution(row.attribution, check, seen);
+  }
   return {
+    ...extra,
     id,
     source,
     workflowRunId,
@@ -383,6 +457,30 @@ export function validateQualityPage(value) {
     (source === null ? all : total[source]) === page.page.totalElements && s.unknownOrigins <= all,
     'repair counts',
   );
+  {
+    const c = s.coverage;
+    const coverage = {};
+    for (const field of [
+      'complete',
+      'partial',
+      'unresolved',
+      'findings',
+      'linkedFindings',
+      'inheritedOriginals',
+    ]) {
+      requireField(object(c) && count(c[field]), 'summary.coverage.' + field);
+      coverage[field] = c[field];
+    }
+    requireField(
+      c.complete + c.partial + c.unresolved === all &&
+        c.unresolved === s.unknownOrigins &&
+        c.inheritedOriginals <= s.originals &&
+        c.linkedFindings <= c.findings &&
+        c.partial <= c.findings - c.linkedFindings,
+      'summary.coverage',
+    );
+    summary.coverage = coverage;
+  }
   const price = s.costPerVerifiedUsd;
   requireField(
     price === null ||

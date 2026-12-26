@@ -1,3 +1,6 @@
+import path from 'node:path';
+import { readFindings } from './repair-findings.js';
+import { applyReviews, reviewedOwner, reviewedPredecessors, reviewFor } from './quality-review.js';
 import { changedFile } from './board/paths.js';
 import { changedRange, eventData, readAttribution } from './board/accountability.js';
 import { internalRepair, PATTERNS, readRows } from './board/rows.js';
@@ -24,7 +27,9 @@ function history(db, runId, pieces) {
   const plans = new Map();
   const followUp = new Set();
   let round = 1;
-  for (const event of readRows(db, 'events', { run_id: runId })) {
+  const journal = readRows(db, 'events', { run_id: runId });
+  const findings = readFindings(db, runId, pieces, journal);
+  for (const event of journal) {
     const { kind, subject, id, actor, detail } = event;
     const label = 'events row ' + id + ': ' + kind;
     if (kind === 'turn_origin') {
@@ -64,7 +69,7 @@ function history(db, runId, pieces) {
       item.added = event;
     } else if (kind === 'repair_of') {
       const original = pieces.get(detail);
-      demand(actor === 'reporter' && item.added?.kind === 'piece_add' && item.added.actor === actor && original?.round === piece.round
+      demand(actor === 'reporter' && item.added?.kind === 'piece_add' && item.added.actor === actor && original?.round <= piece.round
         && evidence.get(detail)?.merged?.id < item.added.id && !item.originalIds.includes(detail),
       label + ' must link a distinct earlier merged piece');
       item.originalIds.push(detail);
@@ -95,9 +100,9 @@ function history(db, runId, pieces) {
     const piece = pieces.get(id);
     if (item.units && (piece.created_by === 'reporter' || piece.kind === 'repair')) {
       demand(item.added, 'events for ' + id + ' require repair attribution');
-      item.attribution = readAttribution(item.added, item.units, item.originalIds);
+      item.attribution = readAttribution(item.added, item.units, item.originalIds, findings.get(id));
     } else if (item.added) {
-      demand(item.added.detail === '', 'events row ' + item.added.id + ': unexpected repair attribution');
+      demand(item.added.detail === '' || findings.has(id), 'events row ' + item.added.id + ': unexpected repair attribution');
     }
     if (item.by) {
       const last = events.get(id).findLast(event => event.kind === 'claim' || event.kind === 'release');
@@ -105,7 +110,7 @@ function history(db, runId, pieces) {
         'events row ' + item.by.id + ': merged_by must match the final claim and merge');
     }
   }
-  return { events, plans, followUp, evidence, starts };
+  return { events, plans, followUp, evidence, starts, findings };
 }
 
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
@@ -186,9 +191,9 @@ function requesterOf(piece, added, turns, workflowRunId) {
   return matches.length === 1 && matches[0].origin.workflowRunId === workflowRunId ? ownerOf(matches) : unknown;
 }
 
-function piecesOf(db, { runId, turns }, filter) {
+function piecesOf(db, { runId, turns }, filter, commits, link = null) {
   const pieces = new Map(readRows(db, 'pieces', { run_id: runId }).map(piece => [piece.id, piece]));
-  const { events, plans, followUp, evidence, starts } = history(db, runId, pieces);
+  const { events, plans, followUp, evidence, starts, findings } = history(db, runId, pieces);
   const uses = new Map();
   const rows = [];
   for (const piece of pieces.values()) {
@@ -203,6 +208,18 @@ function piecesOf(db, { runId, turns }, filter) {
     const created = added ?? plan ?? log.find(e => e.kind === 'claim');
     // Unclaimed work has no owner. Only a single workflow in this round can
     // identify it. Never export another workflow's paths to a filtered query.
+    commits.set(runId + '/' + id, piece.merged_commit);
+    if (link) {
+      if (!item?.merged || internalRepair(piece) || followUp.has(round)) continue;
+      rows.push({entries:[],result:{
+        crewRunId:runId, workflowRunId:link.workflowRunId, round, pieceId:id, inherited:true,
+        paths:item.by ? item.files : piece.paths, internal:false, followUp:false, originalIds:[],
+        createdAt:created?.at ?? null, mergedAt:item.merged.at,
+        units:item.units ?? piece.covers, commit:piece.merged_commit, changes:item.changes, initialOwner:null, attribution:null,
+        owner:reviewedOwner(db,runId,log,link,item.merged), requester:null,
+      }});
+      continue;
+    }
     const assignment = log.findLast(event => event.kind === 'claim')?.assignment;
     const workflows = !entries.length && assignment?.workflowRunId
       ? new Set([assignment.workflowRunId])
@@ -213,9 +230,10 @@ function piecesOf(db, { runId, turns }, filter) {
       ? ownerOf([{ turn: { member_id: first.actor }, origin: first.origin }]) : null;
     rows.push({ entries, result: {
       crewRunId: runId, workflowRunId, round, pieceId: id, paths: item?.by ? item.files : piece.paths, internal: internalRepair(piece),
-      followUp: followUp.has(round), originalIds: links(piece, item, evidence, pieces),
+      followUp: followUp.has(round), originalIds: findings.has(id) ? [] : links(piece, item, evidence, pieces),
       units: item?.units ?? piece.covers, commit: piece.merged_commit, changes: item?.changes ?? [],
       attribution: item?.attribution ?? null, initialOwner,
+      ...(findings.has(id) && {findingEvidence:{method:'reported',findings:findings.get(id)}}),
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,
       owner: workflows.size <= 1 ? ownerOf(entries, item?.by?.actor) : null,
       requester: requesterOf(piece, added, workflows.size === 1 ? roundTurns : [], workflowRunId),
@@ -223,31 +241,43 @@ function piecesOf(db, { runId, turns }, filter) {
   }
   return rows.map(({ entries, result }) => {
     const metrics = turnMetrics(entries.map(entry => entry.turn));
-    const known = metrics.closed && !metrics.unresolved && entries.every(entry => uses.get(entry) === 1);
+    const known = !link && metrics.closed && !metrics.unresolved && entries.every(entry => uses.get(entry) === 1);
     return { ...result, effortMs: known ? metrics.effortMs : null };
   });
 }
 
-function evidence(db, query) {
+function evidence(db, query, directory) {
   const pieces = [];
   const turns = [];
   if (db) {
-    for (const run of turnsByRun(db, query)) {
-      pieces.push(...piecesOf(db, run, query.workflowRunId));
+    const runs = [...turnsByRun(db, query)];
+    const commits = new Map();
+    for (const run of runs) {
+      pieces.push(...piecesOf(db, run, query.workflowRunId, commits));
       for (const { turn, origin } of run.turns) {
         if (query.workflowRunId === null || origin.workflowRunId === query.workflowRunId) turns.push(turn);
       }
+    }
+    const review = reviewFor(directory, query.workflowRunId);
+    if (review) {
+      const accepted = reviewedPredecessors(db,review,runs);
+      for (const {runId,link} of accepted) {
+        pieces.push(...piecesOf(db,{runId,turns:[]},query.workflowRunId,commits,link));
+      }
+      applyReviews(review,accepted,pieces,commits);
     }
   }
   const { costUsd, costTurns, closed, unresolved } = turnMetrics(turns);
   return { pieces, costUsd, costTurns, closed, unresolved };
 }
 
-export function quality(home, query) {
+export function quality(home, query, directory) {
   absolute(home, 'quality home');
+  if (directory === undefined) directory = path.join(home, 'quality-reviews');
+  absolute(directory, 'quality review directory');
   if (!Array.isArray(query)) {
     checkQuery(query);
-    return readStore(home, db => evidence(db, query));
+    return readStore(home, db => evidence(db, query, directory));
   }
   demand(query.length >= 1 && query.length <= 10, 'quality batch requires 1 to 10 queries');
   const ids = new Set();
@@ -257,5 +287,5 @@ export function quality(home, query) {
     demand(!ids.has(scope.workflowRunId), 'quality batch requires distinct workflowRunIds');
     ids.add(scope.workflowRunId);
   }
-  return readStore(home, db => query.map(scope => evidence(db, scope)));
+  return readStore(home, db => query.map(scope => evidence(db, scope, directory)));
 }

@@ -114,6 +114,7 @@ afterEach(() => {
 });
 function setup({
   pieces = [first, other, repair],
+  workflowPieces = pieces,
   notes = [],
   definition = run.definition,
   journal = history,
@@ -127,7 +128,7 @@ function setup({
     quality: async (q) =>
       validateQualitySource(
         snapshot(
-          pieces.filter((p) =>
+          (q.crewRunId ? pieces : workflowPieces).filter((p) =>
             q.crewRunId ? p.crewRunId === q.crewRunId : p.workflowRunId === q.workflowRunId,
           ),
         ),
@@ -581,3 +582,65 @@ it('reconciles a predecessor board in the same workflow from either board withou
     ).body.data,
   ).toHaveLength(0);
 });
+
+it('shows the workflow evidence for an inherited repair on its successor board without adding predecessor work to local yield', async () => {
+  const prior = { ...first, crewRunId: id(8), inherited: true };
+  const finding = {
+    category: 'test',
+    checkId: 'A',
+    path: 'file.js',
+    revision: first.commit,
+    line: 2,
+    originalIds: [id(8) + '/P1'],
+  };
+  const reviewed = { ...repair, findingEvidence: { method: 'reviewed', findings: [finding] } };
+  const { api, read } = setup({ pieces: [other, repair], workflowPieces: [prior, other, reviewed] });
+  const board = await api.get(url).query({ crewRunId }).expect(200);
+  const workflow = await read();
+  for (const r of [board, workflow]) {
+    expect(r.body.data[0]).toMatchObject({
+      original: { crewRunId: id(8), pieceId: 'P1', memberId: 'm1' },
+      attribution: { method: 'reviewed', coverage: 'complete' },
+    });
+    expect(r.body.summary).toMatchObject({
+      repairMs: 75,
+      firstPass: 1,
+      accountability: { pinned: 1, linked: 1, classified: 0, unresolved: 1 },
+    });
+  }
+  expect(board.body.summary.originals).toBe(1);
+  expect(workflow.body.summary.originals).toBe(2);
+});
+
+it.each(['partial', 'complete'])(
+  'retains finding coverage on a cause review with unchanged sources (%s)',
+  async (coverage) => {
+    const finding = {
+      category: 'test',
+      checkId: 'A',
+      path: 'file.js',
+      revision: first.commit,
+      line: 2,
+      originalIds: review.originals,
+    };
+    const doc = {
+      ...finding,
+      category: 'documentation',
+      path: 'd.md',
+      line: null,
+      originalIds: coverage === 'partial' ? [] : review.originals,
+    };
+    const job = { ...repair, findingEvidence: { method: 'reviewed', findings: [finding, doc] } };
+    const { read, put } = setup({ pieces: [first, job] });
+    const partial = coverage === 'partial';
+    await put({ ...review, classification: 'integration' }).expect(200);
+    const { body } = await read();
+    expect(body.data[0]).toMatchObject({ needsReview: partial, version: 1, attribution: { coverage } });
+    expect(body.summary.coverage).toMatchObject({ findings: 2, linkedFindings: partial ? 1 : 2 });
+    expect(body.summary.accountability).toMatchObject({
+      classified: 1,
+      unresolved: partial ? 1 : 0,
+      complete: !partial,
+    });
+  },
+);

@@ -1,5 +1,8 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'reused-piece-number', source: 'server/pipelines/crew-quality.js',
+    before: 'originalIds.map((id) => byId.get(id))', after: "originalIds.map((id) => byId.get(p.crewRunId + '/' + id.split('/')[1]))",
+    test: 'server/__tests__/crew-quality-findings.test.js', title: 'P10 uses the inherited P5 once' },
   { id: 'mutating-replay', source: 'crew/src/service/protocol.js',
     before: 'const found = read(input, fields,', after: 'const found = read(args, fields,',
     test: 'crew/__tests__/protocol-premises.test.js', title: 'keeps a rejected plan invalid' },

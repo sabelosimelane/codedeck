@@ -101,6 +101,34 @@ function linkLabel(row) {
   return links[row.link];
 }
 
+const categories = {
+  test: 'Test', policy: 'Policy exception', documentation: 'Documentation', scope: 'New scope',
+  integration: 'Integration', product: 'Product', evidence: 'Missing evidence', unclassified: 'Unclassified',
+};
+
+function Findings({ attribution }) {
+  const groups = new Map();
+  for (const { category, originalIds } of attribution.findings) {
+    // Group only exact matches. The short Crew ID in the display can collide.
+    const key = [category, ...originalIds].join(',');
+    const count = (groups.get(key)?.count ?? 0) + 1;
+    groups.set(key, { category, originalIds, count });
+  }
+  return (
+    <>
+      <small>{attribution.method === 'reviewed' ? 'Reviewed evidence' : 'Reporter findings'} · {attribution.coverage}</small>
+      {[...groups].map(([key, { category, originalIds, count }]) => {
+        const sources = originalIds.map(id => id.slice(0, 8) + '/' + id.split('/')[1]);
+        return (
+          <small key={key} title={originalIds.join(', ')}>
+            {categories[category]} · {sources.join(', ') || 'unassigned'}{count > 1 && ' × ' + count}
+          </small>
+        );
+      })}
+    </>
+  );
+}
+
 function RepairTable({ rows, onReview }) {
   return (
     <EvidenceTable title="Repair attribution"
@@ -123,7 +151,7 @@ function RepairTable({ rows, onReview }) {
               <Identity key={person.crewRunId + '/' + person.pieceId} person={person} />
             ))}
             <span>{title(row.confidence)}</span>
-            <small>{linkLabel(row)}</small>
+            {row.attribution ? <Findings attribution={row.attribution} /> : <small>{linkLabel(row)}</small>}
           </td>
           <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
           <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
@@ -177,6 +205,7 @@ function Accountability({ evidence, total }) {
 export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
   const [review, setReview] = useState(null);
   const repairs = s.internalRepairs + s.verifierRequests;
+  const c = s.coverage;
   const { applicable, linked, captured } = s.accountability;
   const missingOrigins = applicable - linked;
   const exceptions = captured - applicable;
@@ -219,14 +248,18 @@ export function QualityReport({ rows, summary: s, local, source, onRefresh }) {
         )}
         <div>
           <dt>Repair attribution</dt>
-          <dd>{rate(linked, applicable)}</dd>
-          <small>{linked} / {applicable} linked to an original</small>
+          <dd>{rate(c.complete, applicable)}</dd>
+          {!c.partial && <small>{c.complete} / {applicable} linked to an original</small>}
+          <small>{c.complete} complete · {c.partial} partial · {missingOrigins} unresolved</small>
+          {c.findings > 0 && <small>{c.linkedFindings} / {c.findings} findings linked</small>}
           {exceptions > 0 && <small>{exceptions} exception{exceptions === 1 ? '' : 's'} excluded</small>}
           <small>Includes inferred matches</small>
         </div>
       </dl>
       <Accountability evidence={s.accountability} total={repairs} />
       <div>
+        {c.partial > 0 && <p>Partial matches count as linked but still need review. The attribution rate counts fully linked repairs. Shared repair time counts once.</p>}
+        {c.inheritedOriginals > 0 && <p>{c.inheritedOriginals} earlier original{c.inheritedOriginals === 1 ? '' : 's'} included from reviewed handoffs. Historical cost coverage is incomplete.</p>}
         {!s.originals && <p>No original pieces measured.</p>}
         {missingOrigins > 0 && <p className="perf-issue">{missingOrigins} repair{missingOrigins === 1 ? '' : 's'} without a clear origin. Rates may understate rework.</p>}
         {local ? (

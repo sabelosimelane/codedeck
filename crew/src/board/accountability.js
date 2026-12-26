@@ -11,8 +11,15 @@ const validReason = value => nonblank(value) && value.length <= 1000;
 // The member command and the board enforce the same choice. Only the board
 // knows who authenticated, and whether a cited piece actually merged.
 export function repairProblem(input) {
-  const { classification, reason, checkId, repairs } = input;
-  if (repairs !== undefined) {
+  const { classification, reason, checkId, repairs, findings } = input;
+  if (findings !== undefined) {
+    if (repairs !== undefined) return 'findings and repairs cannot be combined';
+    if (!classifications.includes(classification)) return 'findings require an explicit classification';
+    if (classification === 'implementation' && !findings.every(item => item.originalIds.length)) {
+      return 'implementation findings require a proven origin for every location';
+    }
+    if (!validReason(reason)) return 'reason requires 1 to 1000 nonblank characters';
+  } else if (repairs !== undefined) {
     if (!Array.isArray(repairs) || !repairs.length || new Set(repairs).size !== repairs.length) return 'repairs must be distinct';
     if (classification !== undefined && !['implementation', 'integration'].includes(classification)) {
       return 'repairs require implementation or integration classification';
@@ -30,7 +37,7 @@ export function repairProblem(input) {
   return null;
 }
 
-export const hasAttribution = input => ['repairs', 'classification', 'reason', 'checkId'].some(field => Object.hasOwn(input, field));
+export const hasAttribution = input => ['repairs', 'findings', 'classification', 'reason', 'checkId'].some(field => Object.hasOwn(input, field));
 
 export function reporterAttribution(input) {
   const problem = repairProblem(input);
@@ -62,14 +69,16 @@ export function eventData(event) {
   }
 }
 
-export function readAttribution(event, units, originals) {
-  const value = eventData(event);
+export function readAttribution(event, units, originals, findings) {
+  const detail = eventData(event);
+  const value = findings ? detail.attribution : detail;
   const label = `events row ${event.id}: repair attribution`;
   demand(isObject(value) && Object.keys(value).length === 3, label + ' must contain exactly three fields');
   const { classification, reason, checkId } = value;
-  demand(classifications.includes(classification) && (originals.length
-    ? ['implementation', 'integration'].includes(classification) : classification !== 'implementation'),
-    label + ' classification must agree with the cited origins');
+  const consistent = findings
+    ? classification !== 'implementation' || findings.every(item => item.originalIds.length)
+    : originals.length ? ['implementation', 'integration'].includes(classification) : classification !== 'implementation';
+  demand(classifications.includes(classification) && consistent, label + ' classification must agree with the cited origins');
   demand(validReason(reason), label + ' requires a nonblank reason up to 1000 characters');
   if (event.actor === 'service') {
     demand(classification === 'unresolved' && typeof checkId === 'string' && PATTERNS.sha256.test(checkId),

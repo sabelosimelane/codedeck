@@ -37,6 +37,7 @@ const justInternal = { captured: 1, classified: 1, applicable: 1, linked: 1, ass
 const summary = {
   accountability,
   originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+  coverage: { complete: 2, partial: 0, unresolved: 0, inheritedOriginals: 0, findings: 0, linkedFindings: 0 },
   unknownOrigins: 0, repairMs: 102000, measuredRepairs: 1, repairPieces: 1, runs: 1, verified: 0,
   closed: 1, costTurns: 0, costUsd: null, unresolved: 0, costPerVerifiedUsd: null,
 };
@@ -90,6 +91,7 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
     one, { ...one, id: 'verifier:AC-2', checkId: 'AC-2', link: 'ambiguous', original: null,
       classification: 'unresolved', confidence: 'unresolved' },
   ], { summary: { ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0,
+    coverage: { ...summary.coverage, complete: 1, unresolved: 1 },
     accountability: { ...accountability, classified: 1, linked: 1, assignments: 1, pinned: 0, confirmed: 0, unresolved: 2 },
     internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
   vi.stubGlobal('fetch', fetch);
@@ -107,6 +109,7 @@ it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pie
 
 it('pages Crew repair links, resets the page on filter change and retains the summary without matching rows', async () => {
   const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10,
+    coverage: { ...summary.coverage, complete: 11 },
     accountability: { ...accountability, captured: 11, classified: 11, applicable: 11, linked: 11,
       assignments: 11, pinned: 11, unresolved: 10, inferred: 10 } };
   const rows = Array.from({ length: 10 }, (_, n) => ({
@@ -116,7 +119,7 @@ it('pages Crew repair links, resets the page on filter change and retains the su
     .mockResolvedValueOnce(reply([repair], { summary: totals }, 1, 11))
     .mockResolvedValueOnce(reply([{ ...work, verifier: 10 }], { source: 'work', summary: totals }))
     .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0,
-      verifierRequests: 0, accountability: justInternal } }));
+      verifierRequests: 0, coverage: { ...summary.coverage, complete: 1 }, accountability: justInternal } }));
   vi.stubGlobal('fetch', fetch);
   render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
   fireEvent.click(await screen.findByRole('button', { name: 'Next repairs' }));
@@ -148,7 +151,7 @@ it('rejects malformed summaries, other runs and mismatched repair sources even o
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: { ...summary, firstPass: 8 } }))
     .mockResolvedValueOnce(reply([repair, { ...finding, workflowRunId: crewRunId }]))
     .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0,
-      escaped: 0, accountability: justInternal } }))
+      escaped: 0, coverage: { ...summary.coverage, complete: 1 }, accountability: justInternal } }))
     .mockResolvedValueOnce(reply([repair], { source: 'internal' }));
   vi.stubGlobal('fetch', fetch);
   render(<RunTable runs={[run]} />);
@@ -240,11 +243,13 @@ it('validates references and reasons, rejects a stale review and reloads the rev
     confidence: 'exception', needsReview: false, version: 2, reviewed: true };
   const fetch = vi.fn().mockResolvedValueOnce(reply([repair, { ...finding, reviewed: true, version: 1,
     confidence: 'unresolved', classification: 'unresolved', original: null, link: 'unknown' }], {
-    summary: { ...summary, unknownOrigins: 1, escaped: 0, accountability: {
+    summary: { ...summary, unknownOrigins: 1, escaped: 0,
+      coverage: { ...summary.coverage, complete: 1, unresolved: 1 }, accountability: {
       ...accountability, classified: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0,
     } },
   })).mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Outdated review' }), { status: 409 }))
-    .mockResolvedValueOnce(reply([repair, exception], { summary: { ...summary, escaped: 0, accountability: {
+    .mockResolvedValueOnce(reply([repair, exception], { summary: { ...summary, escaped: 0, unknownOrigins: 1,
+      coverage: { ...summary.coverage, complete: 1, unresolved: 1 }, accountability: {
       ...accountability, applicable: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0, unresolved: 0, complete: true,
     } } }));
   openReviewQueue(fetch);
@@ -276,7 +281,7 @@ it('validates references and reasons, rejects a stale review and reloads the rev
 it('sends a standalone Crew exception without an original and requires a valid saved version', async () => {
   const local = { ...repair, workflowRunId: null };
   const fetch = vi.fn().mockResolvedValueOnce(reply([local], { summary: {
-    ...summary, runs: 0, escaped: 0, verifierRequests: 0, accountability: justInternal,
+    ...summary, runs: 0, escaped: 0, verifierRequests: 0, coverage: { ...summary.coverage, complete: 1 }, accountability: justInternal,
   } })).mockResolvedValueOnce(new Response(JSON.stringify({ version: '1' })));
   vi.stubGlobal('fetch', fetch);
   render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
@@ -314,7 +319,8 @@ it('identifies a matching covered unit as an inference distinct from a path matc
 it.each(['infrastructure', 'baseline'])('excludes %s exceptions from attribution and missing-origin warnings', async classification => {
   const exception = { ...finding, classification, confidence: 'exception', original: null, link: 'unknown',
     needsReview: false, reviewed: true, version: 1 };
-  const totals = { ...summary, escaped: 0, unknownOrigins: 1, accountability: {
+  const totals = { ...summary, escaped: 0, unknownOrigins: 1,
+    coverage: { ...summary.coverage, complete: 1, unresolved: 1 }, accountability: {
     ...accountability, applicable: 1, linked: 1, assignments: 1, pinned: 1, inferred: 0, unresolved: 0, complete: true,
   } };
   openReviewQueue(vi.fn().mockResolvedValueOnce(reply([repair, exception], { summary: totals })));
@@ -323,5 +329,36 @@ it.each(['infrastructure', 'baseline'])('excludes %s exceptions from attribution
   expect(attribution.getByText('1 / 1 linked to an original')).toBeTruthy();
   expect(attribution.getByText('100%')).toBeTruthy();
   expect(attribution.getByText('1 exception excluded')).toBeTruthy();
+  expect(attribution.getByText('1 complete · 0 partial · 0 unresolved')).toBeTruthy();
   expect(screen.queryByText(/without a clear origin/)).toBeNull();
+});
+
+it('keeps a partially attributed repair pending and charges its effort once across findings', async () => {
+  const attribution = { method: 'reviewed', coverage: 'partial', findings: [
+    { category: 'policy', originalIds: [crewRunId + '/P1'] },
+    { category: 'documentation', originalIds: [] },
+  ] };
+  const coverage = { complete: 0, partial: 1, unresolved: 0, inheritedOriginals: 1, findings: 2, linkedFindings: 1 };
+  const partial = { ...repair, attribution, needsReview: true, repair: { ...repair.repair, pieceId: 'P39' } };
+  const totals = { ...summary, verifierRequests: 0, escaped: 0, coverage,
+    accountability: { ...justInternal, unresolved: 1, complete: false } };
+  openReviewQueue(vi.fn().mockResolvedValueOnce(reply([partial], { summary: totals }))
+    .mockResolvedValueOnce(reply([partial], { source: 'pending', summary: totals })));
+  await table();
+  change('Show evidence', 'pending');
+  const rows = await table();
+  const attributionTile = within(screen.getByText('Repair attribution').parentElement);
+  expect(attributionTile.getByText('0%')).toBeTruthy();
+  expect(attributionTile.getByText('0 complete · 1 partial · 0 unresolved')).toBeTruthy();
+  expect(attributionTile.getByText('1 / 2 findings linked')).toBeTruthy();
+  expect(screen.getByText('Linked originals').nextElementSibling.textContent).toBe('1 / 1');
+  expect(screen.getByText('Assessment incomplete')).toBeTruthy();
+  expect(screen.getByText(/earlier original.*reviewed handoffs/)).toBeTruthy();
+  expect(screen.queryByText(/without a clear origin/)).toBeNull();
+  expect(rows.getByText('Reviewed evidence · partial')).toBeTruthy();
+  expect(rows.getByText(/Policy exception.*P1/).title).toBe(crewRunId + '/P1');
+  expect(rows.getByText('Documentation · unassigned')).toBeTruthy();
+  expect(rows.getByText('Pending review')).toBeTruthy();
+  expect(rows.getByText('1m 42s')).toBeTruthy();
+  expect(rows.getByRole('button', { name: 'Review P39' })).toBeTruthy();
 });

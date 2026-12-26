@@ -12,10 +12,21 @@ const focusedTests = 'Run only targeted tests for your piece. Write a failing te
 
 const focusedFinish = 'Once dependencies have merged and the targeted tests pass, commit your work and run `crew finish --summary "<what you built>" --tested "<targeted test command> | <passed result>"`. Report your actual command without sensitive values and use "passed" or a positive count followed by "passed", e.g. `--tested "npx vitest run --maxWorkers=1 login.test.js | 4 passed"`. If a merge conflict changes your work, resolve it, rerun the targeted tests, commit and finish again.';
 
-const repairLinks = `Every reporter \`crew piece add\` requires evidence.
+const causeLinks = `Every reporter \`crew piece add\` requires evidence.
 - For a defect introduced by known merged pieces in this round, include \`--repairs P1,P2\` with their actual IDs and describe the evidence in the goal. Add \`--classification integration\` for an interaction between pieces.
 - For omitted work use \`--classification missing --reason "<what the brief requires and what is absent>"\`. Other classifications are integration, specification, verification, infrastructure, baseline and unresolved. Use unresolved with evidence when uncertain. Never guess an origin.
 - Include \`--check-id T1\` when you know the affected covered unit. Keep reasons under 1000 characters and omit secrets.`;
+const findingLinks = [
+  'When adding a repair with `crew piece add`, use `crew status` to get evidence.revision and the eligible originals, including earlier rounds.',
+  'With `--findings`, also supply `--classification <cause> --reason "<evidence>"`. Never combine findings and repairs. Use implementation only if every location has a proven source.',
+  'Pass `--findings` with a single-quoted JSON array. Give each check location its own object, for example',
+  '`[{"category":"test","checkId":"B3","revision":"<full integration SHA>","path":"src/a.test.js","line":6,"originalIds":["<Crew UUID>/P1"]}]`.',
+  'Use line null for file-level findings. Categories are product, test, policy, documentation, integration, scope, evidence and unclassified.',
+  'Separate rule exceptions and documentation from defects. List every proven source for each finding. Use [] for omissions and unknown sources. Never guess from the last editor.',
+  'For a simple known repair without check locations, use `--repairs P1,P2` alone with the merged piece IDs on this board.',
+].join(' ');
+
+const repairLinks = [causeLinks, findingLinks].join('\n');
 
 function workflowReport(runId, internalRepairs) {
   demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'reporter runId must be a Crew UUID');

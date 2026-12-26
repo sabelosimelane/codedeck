@@ -182,6 +182,14 @@
       [
         "crew/__tests__/workflow-checks.test.js",
         "rejects missing, failed, overlong"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "P39 blocks B3 hits before a workflow merge"
+      ],
+      [
+        "crew/__tests__/check-crew-boundary.test.js",
+        "P39 surfaces 13 B3 locations"
       ]
     ]
   },
@@ -421,7 +429,7 @@
   {
     "id": "repair-creation",
     "owner": "Crew board",
-    "rule": "Every reporter addition names earlier same-round originals or records an evidenced cause. A service repair preserves the failed check. First claim and submitted changes survive reassignment.",
+    "rule": "Every reporter addition names eligible merged originals from this or earlier rounds or records an evidenced cause. A service repair preserves the failed check. First claim and submitted changes survive reassignment.",
     "risk": "critical",
     "sources": [
       "crew/src/board/accountability.js",
@@ -457,6 +465,104 @@
       [
         "crew/__tests__/workflow-checks.test.js",
         "records the submitted HEAD"
+      ]
+    ]
+  },
+  {
+    "id": "crew-handoff",
+    "owner": "Crew coordinator",
+    "risk": "critical",
+    "rule": "Carry forward accepted originals once across a restart. Require confirmed workflow and Git evidence for an inherited board. Preserve the original member and attempt even after a late merge.",
+    "sources": [
+      "crew/src/ancestry.js",
+      "crew/src/crew.js",
+      "crew/src/board/board.js",
+      "crew/src/quality-review.js",
+      "crew/src/quality.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/ancestry-premises.test.js",
+        "P10 keeps the original board"
+      ],
+      [
+        "crew/__tests__/ancestry-premises.test.js",
+        "only records the matching applied integration tree"
+      ],
+      [
+        "crew/__tests__/quality-review-premises.test.js",
+        "P10 replays all accepted predecessor work exactly once"
+      ],
+      [
+        "crew/__tests__/quality-review-premises.test.js",
+        "keeps reviewed origins when a verifier follow-up"
+      ],
+      [
+        "crew/__tests__/quality-review-premises.test.js",
+        "rejects damaged, duplicate, foreign and stale historical links"
+      ],
+      [
+        "crew/__tests__/repair-findings-premises.test.js",
+        "P10 accepts inherited originals only"
+      ],
+      [
+        "server/__tests__/crew-quality-findings.test.js",
+        "P10 uses the inherited P5 once"
+      ],
+      [
+        "crew/__tests__/ancestry-premises.test.js",
+        "rejects foreign pins both when recording and replaying"
+      ],
+      [
+        "crew/__tests__/quality-review-premises.test.js",
+        "never transfers a pinned foreign assignment"
+      ]
+    ]
+  },
+  {
+    "id": "repair-findings",
+    "owner": "Crew reporter",
+    "risk": "critical",
+    "rule": "Keep separate findings, including unassigned scope, and count shared repair time once across all linked original pieces and rounds.",
+    "sources": [
+      "crew/src/repair-findings.js",
+      "crew/src/service/protocol.js",
+      "crew/bin/crew.cjs",
+      "server/pipelines/crew-quality.js",
+      "shared/crew-quality.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/repair-findings-premises.test.js",
+        "P39 preserves 13 locations"
+      ],
+      [
+        "server/__tests__/crew-quality-findings.test.js",
+        "P39 charges one interval"
+      ],
+      [
+        "server/__tests__/crew-quality-findings.test.js",
+        "never assigns an omission by path"
+      ],
+      [
+        "server/__tests__/crew-quality-findings.test.js",
+        "validates every private finding field"
+      ],
+      [
+        "server/__tests__/crew-quality-findings.test.js",
+        "keeps partially linked findings pending"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "shows the workflow evidence for an inherited repair"
+      ],
+      [
+        "server/__tests__/repair-accountability-premises.test.js",
+        "retains finding coverage on a cause review"
+      ],
+      [
+        "crew/__tests__/repair-findings-premises.test.js",
+        "refuses sources assigned to a different workflow before the first turn"
       ]
     ]
   }
