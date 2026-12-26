@@ -1,5 +1,8 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'lost-cleanup-origin', source: 'server/pipelines/crew-quality.js',
+    before: 'const repository = run.homePath;', after: 'const repository = run.worktreePath;',
+    test: 'server/__tests__/verify-three-premises.test.js', title: 'retains four original deliveries after worktree cleanup' },
   { id: 'ignored-effort-review', source: 'server/pipelines/effort-reviews.js',
     before: 'if (!info) return source;', after: 'return source;',
     test: 'server/__tests__/historical-effort-premises.test.js', title: 'links all twelve historical pieces exactly once' },

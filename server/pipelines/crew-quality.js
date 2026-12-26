@@ -129,7 +129,10 @@ const unknown = { link: 'unknown', pieces: [] };
 // change only. A new board may have a different root commit with the same tree.
 export async function deliveryOrigins(run, pieces, requests, obligations, git = preimage) {
   const origins = new Map();
-  if (run.host !== 'local' || !run.worktreePath || !requests.length) return origins;
+  if (run.host !== 'local' || !requests.length) return origins;
+  // The run pins the home of Git's common object store. Its task checkout
+  // may already be released or reused by a completely different project.
+  const repository = run.homePath;
   const timeline = pieces
     .filter((p) => p.workflowRunId === run.id && p.mergedAt && !p.inherited)
     .sort((a, b) => a.mergedAt.localeCompare(b.mergedAt));
@@ -182,14 +185,14 @@ export async function deliveryOrigins(run, pieces, requests, obligations, git = 
     if (!sources.length || new Set(commits).size !== sources.length) continue;
     const pair = candidate.commit + '/' + base;
     if (!trees.has(pair))
-      trees.set(pair, await git.sameDeliveryTree(run.worktreePath, candidate.commit, base));
+      trees.set(pair, await git.sameDeliveryTree(repository, candidate.commit, base));
     if (!trees.get(pair)) continue;
     const proof = JSON.stringify([pair, fix.commit, fix.parentCommit, r.location, r.line, commits]);
     if (!checked.has(proof)) {
       checked.set(
         proof,
         await git.replacedDelivery({
-          cwd: run.worktreePath,
+          cwd: repository,
           path: r.location,
           line: r.line,
           candidate: candidate.commit,

@@ -1,5 +1,9 @@
 // Verify 3 with synthetic identifiers. The fixing board restarted at P0. Never identify work by piece number alone.
 import { it, expect, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { verificationDeliveries } from '../crew-settings.js';
@@ -7,7 +11,7 @@ import { qualityReport } from '../pipelines/crew-quality.js';
 import { validateQualityPage, validateQualitySource } from '../../shared/crew-quality.mjs';
 import { verifierIssueId } from '../pipelines/verifier-issue-id.js';
 import { repairObligations, verificationRequests } from '../pipelines/verification-requests.js';
-import { validateReview } from '../pipelines/repair-reviews.js';
+import { createRepairReviews, validateReview } from '../pipelines/repair-reviews.js';
 import * as evidence from '../pipelines/crew-quality.js';
 import express from 'express';
 import supertest from 'supertest';
@@ -48,6 +52,7 @@ const notes = { verificationObligations: () => obligations, list: () => [] };
 const run = {
   id: workflowRunId,
   host: 'local',
+  homePath: '/home/repository',
   worktreePath: '/work',
   definition: {
     steps: [
@@ -132,6 +137,7 @@ const source = (pieces) =>
 function report({
   pieces = [...prior, ...fixes],
   issues = requests,
+  recordsForAttempt = obligations,
   review,
   assigned = false,
   origins,
@@ -151,7 +157,9 @@ function report({
         : { source: 'override', teamId: null, teamRevision: null }),
     })),
   };
-  const contexts = new Map([[workflowRunId, { run, history, notes }]]);
+  const contexts = new Map([[workflowRunId, {
+    run, history, notes: { ...notes, verificationObligations: () => recordsForAttempt },
+  }]]);
   const record = {
     workflowRunId,
     source: source(pieces),
@@ -373,6 +381,88 @@ function proof() {
 function replay(git, pieces = [...prior, ...fixes], context = run, records = obligations, issues = requests) {
   return evidence.deliveryOrigins(context, source(pieces).pieces, issues, records, git);
 }
+it('retains four original deliveries after worktree cleanup without using a replacement checkout', async () => {
+  const homePath = mkdtempSync(join(tmpdir(), 'origin-home-'));
+  const worktreePath = join(homePath, 'task');
+  const git = (...args) => execFileSync('git', args, {
+    cwd: homePath, encoding: 'utf8', timeout: 5000,
+    env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' },
+  }).trim();
+  git('init', '-q');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'user.name', 'Test');
+  const deliver = (piece, body) => {
+    writeFileSync(join(homePath, piece.paths[0]), body + '\n');
+    git('add', '--', piece.paths[0]);
+    git('commit', '-qm', piece.pieceId);
+    return { ...piece, commit: git('rev-parse', 'HEAD') };
+  };
+  const p68 = deliver(prior[1], 'return oldEmphasis;');
+  const p67 = deliver(prior[0], 'return staleDraft;');
+  const p71 = deliver(prior[2], 'notes');
+  const p1 = deliver({ ...fixes[0], parentCommit: p71.commit }, 'return newEmphasis;');
+  const p2 = deliver({ ...fixes[1], parentCommit: p1.commit }, 'return currentDraft;');
+  const p6 = deliver({ ...fixes[5], parentCommit: p2.commit }, 'return badUnderscore;');
+  const fourthId = verifierIssueId(workflowRunId, 1, 4, 'packet.triple.underscore');
+  const records = [...obligations, ...repairObligations(
+    'REPAIR 4 packet.triple.underscore | packet.js | incorrect width\n' +
+    'REPAIR_CAUSE 4 packet.triple.underscore implementation | failed independent probe',
+    { ...step, attempt: 4, candidateDigest: 'b'.repeat(64) },
+  ).map(o => ({ ...o, createdAt: when(47), dispatchedAt: when(48) }))];
+  const p10 = deliver({ ...p6, parentCommit: p6.commit, pieceId: 'P10', round: 2, issueIds: [fourthId],
+    createdAt: when(49), mergedAt: when(50), owner: member(3, 7) }, 'return correctUnderscore;');
+  const pieces = [p68, p67, p71, p1, p2, p6, p10];
+  const issues = verificationRequests(run, { ...notes, verificationObligations: () => records });
+  const context = { ...run, homePath, worktreePath };
+  const resolve = ctx => replay(preimage, pieces, ctx, records, issues);
+  git('worktree', 'add', '-q', '--detach', worktreePath, p10.commit);
+  const before = await resolve(context);
+  expect(before).toEqual(new Map([
+    [issue(0), previous + '/P68'], [issue(1), previous + '/P68'],
+    [issue(2), previous + '/P67'], [fourthId, current + '/P6'],
+  ]));
+  // A disposable fixture checkout vanishes. The recorded path can later be reused.
+  git('worktree', 'remove', worktreePath);
+  const released = { ...context, worktreeState: 'released' };
+  const origins = await resolve(released);
+  expect(origins).toEqual(before);
+  git('init', '-q', worktreePath);
+  expect(await resolve(released)).toEqual(before);
+  const missing = await resolve({ ...released, homePath: worktreePath, worktreePath: homePath });
+  expect(missing.size).toBe(0);
+  const inputs = { pieces, issues, recordsForAttempt: records };
+  for (const assigned of [true, false]) {
+    const { data, summary } = report({ ...inputs, assigned, origins });
+    expect(summary.accountability).toMatchObject({ confirmed: 4, pinned: 4, duplicateMs: 0 });
+    for (const [id, pieceId, memberId, attempt] of [
+      [issue(0), 'P68', 'm3', 5], [issue(1), 'P68', 'm3', 5],
+      [issue(2), 'P67', 'm2', 5], [fourthId, 'P6', 'm1', 6],
+    ]) {
+      expect(data.find(row => row.id === id).original).toMatchObject({
+        pieceId, memberId, attempt, agentId, agentRevision: 1,
+        teamId: assigned ? teamId : null, teamRevision: assigned ? 8 : null,
+        originTeamName: 'Example team', originTeamRevision: 8,
+      });
+    }
+  }
+  // Reviewed links remain usable even if the original Git objects no longer exist.
+  const db = new Database(':memory:');
+  try {
+    const { save } = createRepairReviews(db);
+    for (const [repairId, reference] of origins) {
+      save({ workflowRunId, crewRunId: null, repairId, originals: [reference],
+        classification: 'implementation', reason: 'Verified first-parent delivery before cleanup', version: 0 });
+    }
+    const restored = report({ ...inputs, origins: missing, review: createRepairReviews(db).latest });
+    const original = report({ ...inputs, origins });
+    expect(restored.data.map(r => r.original)).toEqual(original.data.map(r => r.original));
+    expect(restored.data.every(r => r.reviewed)).toBe(true);
+    expect(restored.summary.repairMs).toBe(original.summary.repairMs);
+    expect(restored.summary.accountability).toEqual(original.summary.accountability);
+  } finally {
+    db.close();
+  }
+});
 it('Verify 3 preserves five checks, three issues, six follow-ups and four original assignments after a board restart', async () => {
   const git = proof();
   const origins = await replay(git);

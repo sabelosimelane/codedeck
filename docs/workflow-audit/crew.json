@@ -678,7 +678,7 @@
     "id": "prior-delivery",
     "owner": "Repair attribution",
     "risk": "critical",
-    "rule": "An earlier repair can introduce a defect. Preserve its assignment across boards without counting it as first-pass work. Require a unique earlier source for replaced lines and count shared effort once.",
+    "rule": "An earlier repair can introduce a defect. Preserve its assignment across boards and after cleanup of the workflow checkout. Require a unique earlier source for replaced lines and count shared effort once outside first-pass work.",
     "sources": [
       "server/pipelines/crew-quality.js",
       "server/pipelines/repair-reviews.js",
@@ -690,6 +690,10 @@
       [
         "server/__tests__/verify-three-premises.test.js",
         "Verify 3 preserves five checks"
+      ],
+      [
+        "server/__tests__/verify-three-premises.test.js",
+        "retains four original deliveries after worktree cleanup"
       ],
       [
         "server/__tests__/verify-three-premises.test.js",
