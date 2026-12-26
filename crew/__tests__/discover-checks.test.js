@@ -88,6 +88,53 @@ describe('discoverChecks', () => {
     expect(discoverChecks(root).checks).toEqual({ piece: [piece], final: [final] });
   });
 
+  it.each([
+    '[project]\ndependencies = ["fastapi"]\n[project.optional-dependencies]\ntest = ["pytest"]\n'
+      + '[dependency-groups]\ndev = [\n  "pytest==9.2.0",\n  "ruff",\n]\n[tool.pytest.ini_options]\ntestpaths = ["tests"]',
+    '[project]\ndependencies = ["PyTest >= 8, < 10"]',
+    '[dependency-groups]\ndev = [{include-group = "lint"}, "pytest"]\nlint = ["ruff"]\n[tool.uv]\ndefault-groups = ["dev"]',
+  ])('uses locked uv for a declared pytest dependency without executing project code %#', source => {
+    put({ 'pyproject.toml': source, 'uv.lock': '', 'conftest.py': 'raise Exception("SENSITIVE")' });
+    const config = discoverChecks(root);
+    expect(config.setup).toEqual([]);
+    expect(config.checks).toEqual({ piece: ['uv run --locked pytest'], final: ['uv run --locked pytest'] });
+  });
+
+  it.each([
+    { 'pyproject.toml': 'project.dependencies = ["pytest"]' },
+    { 'uv.lock': '' },
+    { 'uv.lock': '', 'pyproject.toml': 'project.dependencies = ["pytest-cov"] # "pytest"\n[tool.pytest.ini_options]' },
+    { 'uv.lock': '', 'pyproject.toml': 'project.optional-dependencies.test = ["pytest"]' },
+    { 'uv.lock': '', 'pyproject.toml': 'dependency-groups.dev = ["pytest"]\ntool.uv.default-groups = []' },
+    { 'uv.lock': '', 'pyproject.toml': 'dependency-groups.dev = ["pytest"]', 'uv.toml': 'default-groups = []' },
+    { 'uv.lock': '', 'pyproject.toml': 'project.dependencies = ["pytest; sys_platform == \'win32\'"]' },
+  ])('does not assume uv installs pytest %#', files => {
+    put(files);
+    refused(/No .*test.*uv/);
+  });
+
+  it.each([
+    ['[SENSITIVE', /TOML/],
+    ['project = "SENSITIVE"', /project/],
+    ['project.dependencies = ["pytest", 12]', /project.dependencies/],
+    ['dependency-groups = 12', /dependency-groups/],
+    ['dependency-groups.dev = "pytest"', /dependency-groups.dev/],
+    ['dependency-groups.dev = ["pytest", {include-group = 12}]', /dependency-groups.dev/],
+    ['tool = 12', /tool/],
+    ['tool.uv = "SENSITIVE"', /tool.uv/],
+    ['tool.uv.default-groups = ["dev", 12]', /default-groups/],
+    [' '.repeat(262145), /size/],
+  ])('rejects invalid uv project metadata even alongside another check %#', (source, pattern) => {
+    put({ 'pyproject.toml': source, 'uv.lock': '', Makefile: 'test: build' });
+    refused(pattern);
+  });
+
+  it.each(['uv.lock', 'pyproject.toml'])('rejects a symlinked %s', file => {
+    put({ file: '', [file === 'uv.lock' ? 'pyproject.toml' : 'uv.lock']: '' });
+    symlinkSync(path.join(root, 'file'), path.join(root, file));
+    refused(/regular file/);
+  });
+
   it.each([null, '', 'relative', '/bad\0path'])('rejects invalid checkout %#', value => {
     expect(() => discoverChecks(value)).toThrow(CheckDiscoveryError);
     expect(() => discoverChecks(value)).toThrow(/absolute/);

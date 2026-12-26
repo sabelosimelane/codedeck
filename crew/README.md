@@ -109,6 +109,10 @@ Run `codedeck-crew checks --worktree /path/to/checkout` to test discovery withou
 - Discovery finds npm test and check scripts, plus build scripts for the combined result. Literal
   workspace paths and declared Vitest runners with a config file are supported.
 - Maven and Gradle projects use their wrappers. A Makefile can supply a `test` target.
+- For Python projects with `uv.lock`, discovery selects `uv run --locked pytest` when
+  `pyproject.toml` declares pytest directly in project dependencies or in an enabled
+  default `dev` group. A pytest configuration section or optional extra alone is insufficient.
+  Preview reads metadata only. The checkout needs uv when the checks run.
 - If discovery finds no supported check, launch stops with a reason. Add a test script or target
   to the repository before trying again. Workspace globs require a different layout or support
   in the discovery code.

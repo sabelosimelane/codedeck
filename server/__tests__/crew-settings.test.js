@@ -212,6 +212,16 @@ describe('the project for a Develop crew', () => {
     await expect(service.checkDevelopRoot(user)).resolves.toBeUndefined();
   });
 
+  it('accepts a locked uv project at preview without requiring uv on the preview PATH', async () => {
+    writeFileSync(path.join(user, 'pyproject.toml'), [
+      '[project]', 'name = "demo"', 'version = "0.1.0"',
+      '[dependency-groups]', 'dev = ["pytest==9.2.0", "ruff"]',
+      '[tool.pytest.ini_options]', 'testpaths = ["tests"]',
+    ].join('\n'));
+    writeFileSync(path.join(user, 'uv.lock'), 'version = 1\n');
+    await expect(service.checkDevelopRoot(user)).resolves.toBeUndefined();
+  });
+
   it('flags missing checks even if a legacy file supplies commands', async () => {
     writeFileSync(path.join(user, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['true'] } }));
     await expect(service.checkDevelopRoot(user)).rejects.toMatchObject({

@@ -1,6 +1,7 @@
 /** Read repository metadata only. The commands run later in each member's checkout. */
 import { lstatSync, readFileSync } from 'node:fs';
 import path from 'node:path';
+import { parse, TomlError } from 'smol-toml';
 import { validateProjectConfig } from './config.js';
 import { isObject } from './guard.js';
 
@@ -108,6 +109,46 @@ function npmChecks(root, piece, builds, setup) {
   return Boolean(pkg.scripts?.['crew:changed']);
 }
 
+function readToml(root, name) {
+  try {
+    return parse(readText(path.join(root, name)));
+  } catch (error) {
+    if (error instanceof TomlError) throw new CheckDiscoveryError('Invalid TOML in ' + name + '.');
+    throw error;
+  }
+}
+
+// Recognise direct, unconditional requirements only. Never put manifest text into the command.
+function uvPytest(root) {
+  const doc = readToml(root, 'pyproject.toml');
+  for (const field of ['project', 'dependency-groups', 'tool', 'tool.uv']) {
+    const value = field === 'tool.uv' ? doc.tool?.uv : doc[field];
+    requireCheck(value === undefined || (isObject(value) && !(value instanceof Date)),
+      'Expected a table at pyproject.toml ' + field + '.');
+  }
+  const text = value => typeof value === 'string' && value.trim() && !value.includes('\0');
+  const dependencies = doc.project?.dependencies;
+  const dev = doc['dependency-groups']?.dev;
+  requireCheck(dependencies === undefined || (Array.isArray(dependencies) && dependencies.every(text)),
+    'Expected a list of requirements at pyproject.toml project.dependencies.');
+  requireCheck(dev === undefined || (Array.isArray(dev) && dev.every(entry => text(entry)
+    || (isObject(entry) && Object.keys(entry).length === 1 && text(entry['include-group'])))),
+    'Expected a list of requirements or group references at pyproject.toml dependency-groups.dev.');
+
+  // A separate uv.toml takes precedence over [tool.uv]. By default uv installs the dev group.
+  const settings = regular(path.join(root, 'uv.toml')) ? readToml(root, 'uv.toml') : doc.tool?.uv;
+  const groups = settings?.['default-groups'];
+  requireCheck(groups === undefined || groups === 'all' || (Array.isArray(groups) && groups.every(text)),
+    'Expected uv default-groups to be "all" or a list of group names.');
+  const installsDev = groups === undefined || groups === 'all' || groups.includes('dev');
+  const pytest = entry => {
+    if (typeof entry !== 'string') return false;
+    const match = /^pytest\b(.*)$/i.exec(entry.trim());
+    return match && (!match[1] || match[1].split(',').every(spec => /^(?:[!<>=~]=|[<>])\s*[\w.*+!-]+$/.test(spec.trim())));
+  };
+  return dependencies?.some(pytest) || (installsDev && dev?.some(pytest));
+}
+
 export function discoverChecks(root) {
   requireCheck(typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0'), 'Expected an absolute checkout path.');
   const setup = [], piece = [], builds = [];
@@ -128,7 +169,11 @@ export function discoverChecks(root) {
       piece.push('make test');
       final.push('make test');
     }
-    requireCheck(piece.length, 'No supported test command found. Define an npm test script, Maven or Gradle wrapper, or Makefile test target.');
+    if (has('pyproject.toml') && has('uv.lock') && uvPytest(root)) {
+      piece.push('uv run --locked pytest');
+      final.push('uv run --locked pytest');
+    }
+    requireCheck(piece.length, 'No supported test command found. Define an npm test script, Maven or Gradle wrapper, Makefile test target, or pytest dependency in a locked uv project.');
     requireCheck(final.length <= 10, 'Use at most 10 checks. Group related checks in a project test script.');
     return validateProjectConfig({ version: 1, setup, checks: { piece, final, ...(changed ? { changed } : {}) } });
   } catch (error) {
