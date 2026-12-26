@@ -144,22 +144,52 @@ export function QualityButton({ open, onToggle, runId }) {
   );
 }
 
+function matchesCrew(row, crewRunId) {
+  if (row.source === 'work') return row.original.crewRunId === crewRunId;
+  if (row.source === 'internal' && row.repair?.crewRunId !== crewRunId) return false;
+  if (row.source === 'verifier' && !row.original) return false;
+  return (!row.original || row.original.crewRunId === crewRunId)
+    && row.additionalOriginals.every(person => person.crewRunId === crewRunId);
+}
+
 export function QualityDetails({ Results, crewRunId, workflowRunId, workflowId, revision, purpose }) {
+  const [source, setSource] = useState('');
   const load = useCallback(async ({ page, size, signal }) => {
     const scope = crewRunId ? { crewRunId } : workflowRunId ? { workflowRunId } : { workflowId, revision, purpose };
     const params = { page, size, sort: 'createdAt,desc', ...scope };
-    const result = validateQualityPage(await request('/quality', params, signal));
+    if (source) params.source = source;
+    const body = await request('/quality', params, signal);
+    let result;
+    try {
+      result = validateQualityPage(body);
+    } catch (error) {
+      // Keep contract errors distinct from network TypeErrors in Results.
+      throw new Error(error.message, { cause: error });
+    }
+    if (result.source !== (source || null)) throw new Error('Quality evidence has a different source');
     if (result.data.some(row => (workflowRunId && row.workflowRunId !== workflowRunId)
-      || (crewRunId && (row.source !== 'internal' || row.repair?.crewRunId !== crewRunId)))) {
+      || (crewRunId && !matchesCrew(row, crewRunId)))) {
       throw new Error('Repair evidence belongs to a different run');
     }
     return result;
-  }, [crewRunId, workflowRunId, workflowId, revision, purpose]);
+  }, [crewRunId, workflowRunId, workflowId, revision, purpose, source]);
   return (
     <section className="perf-quality" aria-label="First-pass quality">
-      <Results label="repairs" load={load} includeEmpty>
+      <div className="imp-heading">
+        <h4>{crewRunId ? 'Crew run' : workflowId ? 'Latest 10 settled runs' : 'Workflow run'}</h4>
+        <label>
+          Show evidence{' '}
+          <select value={source} onChange={event => setSource(event.target.value)}>
+            <option value="">All repairs</option>
+            <option value="internal">Internal Crew repairs</option>
+            <option value="verifier">Verifier requests</option>
+            <option value="work">Original work</option>
+          </select>
+        </label>
+      </div>
+      <Results key={source} label={source === 'work' ? 'originals' : 'repairs'} load={load} includeEmpty>
         {(rows, summary) => (
-          <QualityReport rows={rows} summary={summary} local={!!crewRunId} revision={!!workflowId} />
+          <QualityReport rows={rows} summary={summary} local={!!crewRunId} source={source} />
         )}
       </Results>
     </section>

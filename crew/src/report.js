@@ -6,8 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { readRows } from './board/rows.js';
-import { internalRepair } from './performance.js';
+import { internalRepair, readRows } from './board/rows.js';
 import { absolute, demand, isObject, text } from './guard.js';
 import { clean } from './terminal/screen.js';
 

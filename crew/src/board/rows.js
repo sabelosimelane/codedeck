@@ -7,6 +7,10 @@ import { COMPOSE_PROJECT } from '../services/ports.js';
 import { pathProblem } from './paths.js';
 import { digestOf } from './units.js';
 
+// Reporter additions use normal work pieces. Service-created final-check repairs use kind repair.
+export const internalRepair = piece => piece.status !== 'dropped'
+  && (piece.kind === 'repair' || (piece.kind === 'work' && piece.created_by === 'reporter'));
+
 export const PIECE_KINDS = ['split', 'work', 'repair'];
 export const PIECE_STATUS = ['open', 'claimed', 'merging', 'merged', 'stuck', 'dropped'];
 export const NOTE_KINDS = ['fact', 'failure', 'decision', 'interface', 'owner'];

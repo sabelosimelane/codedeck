@@ -67,6 +67,7 @@ const summary = {
   costPerVerifiedUsd: 1.25,
 };
 const page = {
+  source: null,
   asOf: at(4),
   page: { currentPage: 0, size: 20, totalElements: 1, totalPages: 1, hasNextPage: false },
   data: [entry],
@@ -75,6 +76,31 @@ const page = {
 
 describe('quality data boundaries', () => {
   const check = (s) => validateQualitySource(s, selection);
+  it('requires a valid source, matching totals and a complete original on work pages', () => {
+    const row = {
+      id: entry.id,
+      source: 'work',
+      workflowRunId: piece.workflowRunId,
+      createdAt: piece.createdAt,
+      original: identity,
+      internal: 1,
+      verifier: 0,
+    };
+    const work = { ...page, source: 'work', data: [row] };
+    expect(validateQualityPage(work)).toEqual(work);
+    for (const key of Object.keys(row))
+      expect(() => validateQualityPage({ ...work, data: [{ ...row, [key]: undefined }] }), key).toThrow();
+    for (const patch of [
+      { original: null },
+      { internal: -1 },
+      { verifier: 0.1 },
+      { original: { ...identity, pieceId: null } },
+    ])
+      expect(() => validateQualityPage({ ...work, data: [{ ...row, ...patch }] })).toThrow();
+    for (const source of [undefined, 'bogus', 'internal', 'verifier', null])
+      expect(() => validateQualityPage({ ...work, source })).toThrow();
+    expect(() => validateQualityPage({ ...work, summary: { ...summary, originals: 2 } })).toThrow();
+  });
   it('accepts complete evidence and projects only public response fields', () => {
     expect(check(source)).toEqual(source);
     expect(
@@ -157,8 +183,22 @@ const endpoint = '/api/crew-performance/quality';
 const scope = { workflowRunId: uid(1) };
 const card = { workflowId: uid(7), revision: 4, purpose: 'work' };
 const outcome = { id: uid(1), updatedAt: at(50), quality: 'verified', window: 'current' };
-const first = { stepIndex: 0, attempt: 1, agentId: uid(3), agentRevision: 2, teamId: uid(4), teamRevision: 3 };
-const second = { stepIndex: 0, attempt: 2, agentId: uid(5), agentRevision: 1, teamId: uid(6), teamRevision: 2 };
+const first = {
+  stepIndex: 0,
+  attempt: 1,
+  agentId: uid(3),
+  agentRevision: 2,
+  teamId: uid(4),
+  teamRevision: 3,
+};
+const second = {
+  stepIndex: 0,
+  attempt: 2,
+  agentId: uid(5),
+  agentRevision: 1,
+  teamId: uid(6),
+  teamRevision: 2,
+};
 const verifier = { ...first, stepIndex: 1, agentId: uid(8), teamId: null, teamRevision: null };
 const history = { teamId: uid(4), teamName: 'Team', teamRevision: 3, attempts: [first, second, verifier] };
 const developer = {
@@ -215,6 +255,7 @@ const fix = {
 function harness({
   evidence = source,
   notes = [note],
+  handoffs = [],
   outcomes = [outcome],
   assignment = history,
   get = () => run,
@@ -232,7 +273,23 @@ function harness({
       createCrewSettingsRouter({
         service,
         pipelineRunStore: { get, participation: () => assignment },
-        noteStore: { list: (_id, { stepIndex }) => (stepIndex === 1 ? notes : []) },
+        noteStore: {
+          list: (runId, { stepIndex, offset, limit }) =>
+            [
+              ...handoffs.map((attempt) => ({
+                ...note,
+                stepName: 'Develop',
+                stepIndex: 0,
+                createdAt: at(2),
+                attempt,
+                content: 'Built',
+              })),
+              ...notes.map((n) => ({ ...n, stepIndex: 1 })),
+            ]
+              .map((n, i) => ({ id: i + 1, runId, pass: 1, ...n }))
+              .filter((n) => stepIndex === undefined || n.stepIndex === stepIndex)
+              .slice(offset, offset + limit),
+        },
         performanceMonitor: {
           read: () => (offline ? null : { asOf: at(55), groups: [{ card, runs: outcomes }] }),
         },
@@ -264,7 +321,11 @@ describe('repair attribution and quality measures', () => {
       stepIndex: null,
       attempt: null,
     }).expect(200);
-    expect(unknown.body.data[0].requestedBy).toMatchObject({ memberId: 'reporter', agentId: null, teamId: null });
+    expect(unknown.body.data[0].requestedBy).toMatchObject({
+      memberId: 'reporter',
+      agentId: null,
+      teamId: null,
+    });
     for (const bad of [owner, { ...reporter, provider: 'bad' }, { ...reporter, stepIndex: null }]) {
       await result(bad).expect(500);
     }
@@ -370,12 +431,16 @@ describe('repair attribution and quality measures', () => {
       notes: [
         {
           ...note,
-          content: 'REPAIR 1 B | server/main.js | fixture\nIMPACT 1 B evidence\nREPAIR 1 C | later.js | private',
+          content:
+            'REPAIR 1 B | server/main.js | fixture\nIMPACT 1 B evidence\nREPAIR 1 C | later.js | private',
         },
       ],
       evidence: {
         ...source,
-        pieces: [piece, { ...piece, pieceId: 'P4', createdAt: at(12), mergedAt: at(16), paths: ['later.js'] }],
+        pieces: [
+          piece,
+          { ...piece, pieceId: 'P4', createdAt: at(12), mergedAt: at(16), paths: ['later.js'] },
+        ],
       },
     });
     const { body } = await read().expect(200);
@@ -397,6 +462,7 @@ describe('repair attribution and quality measures', () => {
   });
   it('only infers a non-piece developer from a single documented loop assignment', async () => {
     const { body } = await harness({
+      handoffs: [1],
       assignment: { ...history, attempts: [first, verifier] },
       evidence: { ...source, pieces: [], closed: 0, costTurns: 0, costUsd: null },
       get: () => ({
@@ -405,7 +471,12 @@ describe('repair attribution and quality measures', () => {
           steps: [
             {
               ...developer,
-              agent: { id: first.agentId, name: 'Dev', assignment: { agentRevision: 2 }, launchCommand: 'agent' },
+              agent: {
+                id: first.agentId,
+                name: 'Dev',
+                assignment: { agentRevision: 2 },
+                launchCommand: 'agent',
+              },
             },
             verify,
           ],
@@ -414,7 +485,10 @@ describe('repair attribution and quality measures', () => {
     })
       .read()
       .expect(200);
-    expect(body.data[0]).toMatchObject({ link: 'step', original: { ...first, pieceId: null, agentName: 'Dev' } });
+    expect(body.data[0]).toMatchObject({
+      link: 'step',
+      original: { ...first, pieceId: null, agentName: 'Dev' },
+    });
     expect(body.summary).toMatchObject({ originals: 0, escaped: 0, costPerVerifiedUsd: null });
   });
   it('infers an unchanged developer and team across attempts without inventing an attempt number', async () => {
@@ -424,9 +498,14 @@ describe('repair attribution and quality measures', () => {
     };
     const check = (next) =>
       harness({
+        handoffs: [1, 2],
         assignment: {
           ...history,
-          attempts: [{ ...first, provider: 'cursor', model: '' }, { ...first, attempt: 2, ...next }, verifier],
+          attempts: [
+            { ...first, provider: 'cursor', model: '' },
+            { ...first, attempt: 2, ...next },
+            verifier,
+          ],
         },
         evidence: { ...source, pieces: [], closed: 0, costTurns: 0, costUsd: null },
         get: () => ({ ...run, definition: { steps: [solo, verify] } }),
@@ -437,8 +516,13 @@ describe('repair attribution and quality measures', () => {
       link: 'step',
       original: { ...first, attempt: null, agentName: 'Dev', teamName: 'Team', provider: null, model: null },
     });
-    for (const change of [{ agentId: uid(19) }, { agentRevision: 3 }, { teamId: uid(22) }, { teamRevision: 4 }]) {
-      expect((await check(change)).body.data[0]).toMatchObject({ link: 'unknown', original: null });
+    for (const change of [
+      { agentId: uid(19) },
+      { agentRevision: 3 },
+      { teamId: uid(22) },
+      { teamRevision: 4 },
+    ]) {
+      expect((await check(change)).body.data[0]).toMatchObject({ link: 'ambiguous', original: null });
     }
     expect(() =>
       validateQualityPage({ ...page, data: [{ ...entry, original: { ...identity, attempt: null } }] }),
@@ -454,7 +538,7 @@ describe('repair attribution and quality measures', () => {
       mergedAt: at(8),
       effortMs: null,
     };
-    const { body } = await harness({ evidence: { ...source, pieces: [piece, p, later] } })
+    const { body } = await harness({ notes: [], evidence: { ...source, pieces: [piece, p, later] } })
       .read({ crewRunId: piece.crewRunId })
       .expect(200);
     expect(body.summary).toMatchObject({
@@ -525,7 +609,13 @@ describe('repair attribution and quality measures', () => {
       [0, 1, 0].map((page) => read({ ...scope, page, size: 1, sort: 'createdAt,asc' }).expect(200)),
     );
     expect(a.body.data).toEqual(c.body.data);
-    expect(a.body.page).toEqual({ currentPage: 0, size: 1, totalElements: 2, totalPages: 2, hasNextPage: true });
+    expect(a.body.page).toEqual({
+      currentPage: 0,
+      size: 1,
+      totalElements: 2,
+      totalPages: 2,
+      hasNextPage: true,
+    });
     expect(a.body.data[0].id).not.toBe(b.body.data[0].id);
     expect(b.body.summary.verifierRequests).toBe(2);
   });

@@ -193,9 +193,9 @@ const summary = {
   unknownOrigins: 0, repairMs: 72000, measuredRepairs: 1, repairPieces: 1, verified: 0, runs: 0,
   costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
 };
-it('shows the original assignment separately from the repairer and scopes local quality to internal repairs', async () => {
+it('shows the original assignment separately from the repairer and explains which verifier requests are included', async () => {
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
-    .mockResolvedValueOnce(reply({ ...page([trace]), summary }));
+    .mockResolvedValueOnce(reply({ source: null, ...page([trace]), summary }));
   await open(fetch);
   const toggle = await screen.findByRole('button', { name: 'First-pass quality' });
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -206,8 +206,9 @@ it('shows the original assignment separately from the repairer and scopes local 
   for (const label of ['P1', 'm1', 'codex', 'Agent Builder · r5', 'Team North · r2']) expect(cells[0].textContent).toContain(label);
   for (const label of ['P4', 'm3', 'Agent Fixer · r1', 'Team Central · r3']) expect(cells[1].textContent).toContain(label);
   expect(cells[0].textContent).not.toMatch(/Central|Fixer/);
-  for (const label of ['75%', '25%', '1m 12s', 'Internal repairs only', '3 / 4 without a linked repair'])
+  for (const label of ['75%', '25%', '1m 12s', 'Crew run', '3 / 4 without a linked repair'])
     expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  expect(screen.getByText(/Only verifier requests linked to this Crew are shown/)).toBeTruthy();
   expect(screen.queryByText('Escaped defect rate')).toBeNull();
   expect(screen.queryByText('Cost per verified outcome')).toBeNull();
   fireEvent.click(toggle);
@@ -220,7 +221,7 @@ it('shows both original contributors on one repair row and counts the effort onc
     teamId: member.workflowRunId, teamName: 'South' };
   const row = { ...trace, additionalOriginals: [second] };
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
-    .mockResolvedValueOnce(reply({ ...page([row]), summary: { ...summary, firstPass: 2, internalAffected: 2 } }));
+    .mockResolvedValueOnce(reply({ source: null, ...page([row]), summary: { ...summary, firstPass: 2, internalAffected: 2 } }));
   await open(fetch);
   fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
   const table = within(await screen.findByRole('table', { name: 'Repair attribution' }));
@@ -238,8 +239,8 @@ it('pages repair attribution without recalculating rates from the visible page',
   const rows = Array.from({ length: 10 }, (_, i) => ({ ...trace, id: 'repair-' + i }));
   const totals = { ...summary, internalRepairs: 11, unknownOrigins: 1, repairPieces: 11, measuredRepairs: 10, repairMs: 720000 };
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
-    .mockResolvedValueOnce(reply({ ...page(rows, 0, 11), summary: totals }))
-    .mockResolvedValueOnce(reply({ ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null }], 1, 11),
+    .mockResolvedValueOnce(reply({ source: null, ...page(rows, 0, 11), summary: totals }))
+    .mockResolvedValueOnce(reply({ source: null, ...page([{ ...trace, link: 'ambiguous', original: null, effortMs: null }], 1, 11),
       summary: totals }));
   await open(fetch);
   fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
@@ -258,7 +259,7 @@ it('pages repair attribution without recalculating rates from the visible page',
 it('isolates a repair response for a different board', async () => {
   const other = { ...trace, repair: { ...fix, crewRunId: member.workflowRunId } };
   const fetch = vi.fn().mockResolvedValueOnce(reply(page([run])))
-    .mockResolvedValueOnce(reply({ ...page([other]), summary }));
+    .mockResolvedValueOnce(reply({ source: null, ...page([other]), summary }));
   await open(fetch);
   fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
   expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');

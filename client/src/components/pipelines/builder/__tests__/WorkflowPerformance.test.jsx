@@ -344,7 +344,7 @@ const request = {
 };
 it('distinguishes verifier requests from confirmed attribution and reports cost per verified outcome by revision', async () => {
   performanceCards.mockResolvedValue(response([card]));
-  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...response([request]), summary })));
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ source: null, ...response([request]), summary })));
   vi.stubGlobal('fetch', fetch);
   render(<WorkflowPerformance workflows={[]} />);
   fireEvent.click(await screen.findByRole('button', { name: 'First-pass quality' }));
@@ -362,7 +362,7 @@ it('distinguishes verifier requests from confirmed attribution and reports cost 
 it('preserves coverage and unavailable rates for one live run with no repair rows', async () => {
   performanceCards.mockResolvedValue(response([card]));
   performanceRuns.mockResolvedValue(response([run]));
-  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ...response([]),
+  const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify({ source: null, ...response([]),
     summary: { ...summary, originals: 0, firstPass: 0, escaped: 0, verifierRequests: 0,
       runs: 1, verified: 0, costTurns: 2, unresolved: 3, costPerVerifiedUsd: null } })));
   vi.stubGlobal('fetch', fetch);
@@ -382,7 +382,7 @@ it('identifies inferred step attribution without treating it as a piece match', 
   performanceCards.mockResolvedValue(response([card]));
   const step = { ...request.requestedBy, stepIndex: 0, attempt: null, agentId: run.id, agentName: 'Builder',
     teamId: card.workflowId, teamName: 'Delivery team', teamRevision: 2 };
-  const body = { ...response([{ ...request, original: step, link: 'step' }]),
+  const body = { source: null, ...response([{ ...request, original: step, link: 'step' }]),
     summary: { ...summary, originals: 0, firstPass: 0, escaped: 0 } };
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify(body))));
   render(<WorkflowPerformance workflows={[]} />);

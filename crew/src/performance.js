@@ -2,7 +2,7 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { readRows, readRunPage, RUN_STATUS } from './board/rows.js';
+import { internalRepair, readRows, readRunPage, RUN_STATUS } from './board/rows.js';
 import { absolute, demand, integer, isObject } from './guard.js';
 
 // Sweep half-open intervals. A reporter adds to cost and active time, never to builder concurrency.
@@ -36,10 +36,6 @@ function timing(turns) {
     else open.set(member, count);
   }
   return { activeMs, effortMs, errorMs, parallelMs, peak };
-}
-
-export function internalRepair(piece) {
-  return piece.status !== 'dropped' && (piece.kind === 'repair' || piece.created_by === 'reporter');
 }
 
 function summarize(db, run) {

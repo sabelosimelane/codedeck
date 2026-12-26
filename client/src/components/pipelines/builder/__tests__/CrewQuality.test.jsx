@@ -1,0 +1,166 @@
+import React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { Results, RunTable } from '../WorkflowPerformance';
+import { QualityDetails } from '../CrewPerformance';
+
+const crewRunId = '11111111-1111-4111-8111-111111111111';
+const workflowRunId = '22222222-2222-4222-8222-222222222222';
+const asOf = '2026-11-12T08:00:00.000Z';
+const run = {
+  id: workflowRunId, status: 'running', exceptions: [], updatedAt: asOf, quality: 'open',
+  activeMs: 5000, waitMs: 1000, loops: 0, window: 'outside', timingWindow: 'outside',
+};
+const origin = {
+  crewRunId, stepIndex: 0, attempt: 2, round: 1, pieceId: 'P1',
+  memberId: 'm1', provider: 'codex', model: 'example',
+  agentId: '33333333-3333-4333-8333-333333333333', agentName: 'Builder', agentRevision: 5,
+  teamId: '44444444-4444-4444-8444-444444444444', teamName: 'North', teamRevision: 2,
+};
+const repair = {
+  id: 'internal:P8:P1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
+  effortMs: 102000, link: 'explicit', original: origin, additionalOriginals: [],
+  repair: { ...origin, pieceId: 'P8', attempt: 3, memberId: 'm3' }, requestedBy: null,
+};
+const finding = {
+  ...repair, id: 'verifier:AC-1:P1', source: 'verifier', checkId: 'AC-1', impact: 'product',
+  link: 'path', effortMs: null, repair: null,
+};
+const work = { id: 'work:P1', source: 'work', workflowRunId, createdAt: asOf, original: origin, internal: 1, verifier: 1 };
+const summary = {
+  originals: 7, firstPass: 6, internalAffected: 1, escaped: 1, internalRepairs: 1, verifierRequests: 1,
+  unknownOrigins: 0, repairMs: 102000, measuredRepairs: 1, repairPieces: 1, runs: 1, verified: 0,
+  closed: 1, costTurns: 0, costUsd: null, unresolved: 0, costPerVerifiedUsd: null,
+};
+const base = '/api/crew-performance/quality?page=0&size=10&sort=createdAt%2Cdesc&';
+function reply(data, extra = {}, currentPage = 0, totalElements = data.length) {
+  const totalPages = Math.ceil(totalElements / 10);
+  return new Response(JSON.stringify({
+    asOf, source: null, summary, data,
+    page: { currentPage, size: 10, totalElements, totalPages, hasNextPage: currentPage + 1 < totalPages },
+    ...extra,
+  }));
+}
+const quality = () => screen.getByRole('button', { name: 'First-pass quality for ' + workflowRunId });
+const table = async () => within(await screen.findByRole('table', { name: 'Repair attribution' }));
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('inspects a workflow without loading effort, counting distinct repaired originals and showing pinned assignments', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding]));
+  vi.stubGlobal('fetch', fetch);
+  render(<RunTable runs={[run]} />);
+  expect(fetch).not.toHaveBeenCalled();
+  fireEvent.click(quality());
+  const rows = (await table()).getAllByRole('row');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch.mock.calls[0][0]).toBe(base + 'workflowRunId=' + workflowRunId);
+  expect(screen.getByText('6 / 7 without a linked repair')).toBeTruthy();
+  expect(screen.getByText('1 / 1 repair pieces timed')).toBeTruthy();
+  const first = within(rows[1]);
+  for (const text of ['P8', 'Step 1 · attempt 3', '1m 42s', 'Recorded link', 'P1',
+    'm1 · codex · example', 'Step 1 · attempt 2', 'Builder · r5', 'North · r2']) {
+    expect(first.getAllByText(text).length).toBeGreaterThan(0);
+  }
+  for (const id of [origin.crewRunId, workflowRunId, origin.agentId, origin.teamId])
+    expect(first.getAllByTitle(id).length).toBeGreaterThan(0);
+  expect(within(rows[2]).getByText('AC-1')).toBeTruthy();
+  expect(within(rows[2]).getByText('Inferred from path')).toBeTruthy();
+  fireEvent.click(quality());
+  expect(fetch.mock.calls[0][1].signal.aborted).toBe(true);
+});
+
+it('keeps assignment-only and ambiguous verifier evidence distinct from Crew pieces and shows missing attribution', async () => {
+  const assignment = {
+    ...origin, attempt: null, crewRunId: null, pieceId: null, memberId: null, round: null, model: null, provider: null,
+    teamId: null, teamName: null, teamRevision: null,
+  };
+  const one = { ...finding, link: 'step', original: assignment };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([
+    one, { ...one, id: 'verifier:AC-2', checkId: 'AC-2', link: 'ambiguous', original: null },
+  ], { summary: { ...summary, originals: 0, firstPass: 0, internalAffected: 0, escaped: 0,
+    internalRepairs: 0, verifierRequests: 2, unknownOrigins: 1, measuredRepairs: 0, repairPieces: 0, repairMs: 0 } }));
+  vi.stubGlobal('fetch', fetch);
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  const rows = (await table()).getAllByRole('row');
+  expect(screen.getByText(/1 repair without a clear origin/)).toBeTruthy();
+  expect(screen.getByText('No original pieces measured.')).toBeTruthy();
+  expect(within(rows[1]).getByText('Step 1 · multiple attempts')).toBeTruthy();
+  expect(within(rows[1]).getByText('Inferred from step')).toBeTruthy();
+  expect(within(rows[1]).getByText('No team recorded')).toBeTruthy();
+  expect(within(rows[2]).getByText('Multiple possible originals')).toBeTruthy();
+  expect(within(rows[2]).queryByTitle(assignment.agentId)).toBeNull();
+});
+
+it('pages Crew repair links, resets the page on filter change and retains the summary without matching rows', async () => {
+  const totals = { ...summary, runs: 0, originals: 1, firstPass: 0, verifierRequests: 10 };
+  const rows = Array.from({ length: 10 }, (_, n) => ({
+    ...finding, checkId: 'AC-' + (n + 1), id: 'verifier:' + n,
+  }));
+  const fetch = vi.fn().mockResolvedValueOnce(reply(rows, { summary: totals }, 0, 11))
+    .mockResolvedValueOnce(reply([repair], { summary: totals }, 1, 11))
+    .mockResolvedValueOnce(reply([{ ...work, verifier: 10 }], { source: 'work', summary: totals }))
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, runs: 0, escaped: 0, verifierRequests: 0 } }));
+  vi.stubGlobal('fetch', fetch);
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Next repairs' }));
+  await screen.findByText('P8');
+  expect(screen.getByText('10 verifier requests')).toBeTruthy();
+  expect(screen.getByText('Escaped defect rate')).toBeTruthy();
+  expect(screen.queryByText('Cost per verified outcome')).toBeNull();
+  const url = base + 'crewRunId=' + crewRunId;
+  expect(fetch.mock.calls[1][0]).toBe(url.replace('page=0', 'page=1'));
+  const filter = screen.getByLabelText('Show evidence');
+  fireEvent.change(filter, { target: { value: 'work' } });
+  const originals = within(await screen.findByRole('table', { name: 'Original work' }));
+  for (const text of ['1 Crew · 10 Verify', 'Original agent', 'Original team', 'P1', 'Builder · r5', 'North · r2'])
+    expect(originals.getByText(text)).toBeTruthy();
+  for (const id of [crewRunId, workflowRunId, origin.agentId, origin.teamId]) expect(originals.getByTitle(id)).toBeTruthy();
+  expect(fetch.mock.calls[2][0]).toBe(url + '&source=work');
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  fireEvent.change(filter, { target: { value: 'verifier' } });
+  await screen.findByText('No matching evidence.');
+  expect(fetch.mock.calls[3][0]).toBe(url + '&source=verifier');
+  expect(screen.getByText('6 / 7 without a linked repair')).toBeTruthy();
+  expect(screen.queryByRole('table')).toBeNull();
+});
+
+it('rejects malformed summaries, other runs and mismatched repair sources even on empty pages', async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: { ...summary, firstPass: 8 } }))
+    .mockResolvedValueOnce(reply([repair, { ...finding, workflowRunId: crewRunId }]))
+    .mockResolvedValueOnce(reply([], { source: 'verifier', summary: { ...summary, verifierRequests: 0, escaped: 0 } }))
+    .mockResolvedValueOnce(reply([repair], { source: 'internal' }));
+  vi.stubGlobal('fetch', fetch);
+  render(<RunTable runs={[run]} />);
+  fireEvent.click(quality());
+  expect((await screen.findByRole('alert')).textContent).toMatch(/firstPass/);
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText(/Repair evidence belongs to a different run/);
+  fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: 'internal' } });
+  await screen.findByText(/Quality evidence has a different source/);
+  expect(fetch.mock.calls[2][0]).toContain('source=internal');
+  expect(screen.queryByRole('table', { name: 'Repair attribution' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  await screen.findByText('P8');
+  expect(screen.getByText('1 verifier request')).toBeTruthy();
+});
+
+const foreign = { ...origin, crewRunId: workflowRunId };
+it.each([
+  ['original work', 'work', { ...work, original: foreign }],
+  ['verifier origin', 'verifier', { ...finding, original: foreign }],
+  ['additional verifier origin', 'verifier', { ...finding, additionalOriginals: [foreign] }],
+])('rejects another Crew in %s', async (_, source, row) => {
+  const totals = { ...summary, originals: 1, firstPass: 0, runs: 0 };
+  const fetch = vi.fn().mockResolvedValueOnce(reply([repair, finding], { summary: totals }))
+    .mockResolvedValueOnce(reply([row], { source, summary: totals }));
+  vi.stubGlobal('fetch', fetch);
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  await table();
+  fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: source } });
+  expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
+  expect(screen.queryByRole('table')).toBeNull();
+});

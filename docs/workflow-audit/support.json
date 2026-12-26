@@ -275,7 +275,7 @@
       ["crew/__tests__/quality.test.js", "records multiple distinct earlier pieces"],
       ["crew/__tests__/quality.test.js", "uses an exact legacy reporter reference"],
       ["crew/__tests__/quality.test.js", "does not double charge shared turns"],
-      ["server/__tests__/verification-requests.test.js", "keeps first request time, each distinct path"],
+      ["server/__tests__/verification-requests.test.js", "keeps one request per attempt, with its first time"],
       ["server/__tests__/crew-quality.test.js", "keeps original agent and team revisions after reassignment"],
       ["server/__tests__/crew-quality.test.js", "counts historical reporter rework by path"],
       ["server/__tests__/crew-quality.test.js", "counts each repair once even with several explicit originals"],

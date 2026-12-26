@@ -24,21 +24,21 @@ function setup() {
   return createNoteStore(db, { now: () => new Date(stamp++).toISOString() });
 }
 
-it('keeps first request time, each distinct path, later attempts and impact across passes', () => {
+it('keeps one request per attempt, with its first time, impact and all origins when locations disagree', () => {
   const notes = setup();
-  notes.add(note);
+  notes.add({ ...note, content: note.content + '\nREPAIR_ORIGIN 1 C-1 ' + board + '/P1' });
   notes.add({ ...note, pass: 2, content: [
     '  REPAIR 1 C-1 | src/one.js | updated reason | details',
     'REPAIR 1 C-1 | src/two.js:17 | separate file',
     'IMPACT 1 C-1 product',
+    'REPAIR_ORIGIN 1 C-1 ' + board + '/P2',
     'REPAIR 1 C-2#1 | docs/guide.md | record the result',
     'IMPACT 1 C-2#1 evidence',
   ].join('\n') });
   notes.add({ ...note, attempt: 2, content: note.content + '\nREPAIR 2 C-1 | src/one.js | failed again\nIMPACT 2 C-1 test' });
   const second = '2026-12-26T09:01:02.001Z';
   expect(verificationRequests(run, notes)).toEqual([
-    { ...expected, impact: 'product' },
-    { ...expected, location: 'src/two.js:17', impact: 'product', createdAt: second },
+    { ...expected, location: null, impact: 'product', originals: [board + '/P1', board + '/P2'] },
     { ...expected, checkId: 'C-2#1', location: 'docs/guide.md', impact: 'evidence', createdAt: second },
     { ...expected, attempt: 2, impact: 'test', createdAt: '2026-12-26T09:01:02.002Z' },
   ]);
@@ -99,6 +99,21 @@ it.each([
 });
 it('requires a note store', () => {
   expect(() => verificationRequests(run, null)).toThrow('noteStore');
+});
+it('requires each note to match the requested run and a real pinned step', () => {
+  const other = 'bca68ea1-b24d-4bf9-8427-adef02810ac4';
+  expect(() => verificationRequests(run, { list: () => [{ ...note, id: 1, runId: other }] })).toThrow('runId');
+  const notes = setup();
+  notes.add({ ...note, stepIndex: 2 });
+  expect(() => verificationRequests(run, notes)).toThrow('stepIndex');
+});
+it('recognizes aliases of a single safe relative file while ignoring a developer named Verify', () => {
+  const notes = setup();
+  notes.add({ ...note, stepIndex: 0 });
+  const { createdAt } = notes.add(note);
+  notes.add({ ...note, pass: 2, content: 'REPAIR 1 C-1 | ./src/one.js#L19 | same file' });
+  const definition = { steps: [{ ...developer, name: 'Verify' }, verify] };
+  expect(verificationRequests({ ...run, definition }, notes)).toEqual([{ ...expected, createdAt }]);
 });
 it('rejects a note that does not belong to the pinned step', () => {
   const notes = setup();

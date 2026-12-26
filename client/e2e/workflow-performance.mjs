@@ -250,20 +250,29 @@ try {
         body: assets.get(url.pathname.slice(1)),
       });
     if (url.pathname === '/api/crew-performance/quality') {
-      assert.equal(url.searchParams.get('workflowRunId'), workflowRunId);
+      const local = url.searchParams.has('crewRunId');
+      if (local) assert.equal(url.searchParams.get('crewRunId'), crewRunId);
+      else assert.equal(url.searchParams.get('workflowRunId'), workflowRunId);
+      const source = url.searchParams.get('source');
       const original = {
         crewRunId, memberId: 'm1', round: 1, pieceId: 'P2', stepIndex: 0, attempt: 1,
         agentId: pair.id, agentName: pair.name, agentRevision: 1,
         teamId, teamName: 'Product', teamRevision: 1, provider: 'codex', model: 'example',
       };
+      const work = Array.from({ length: 6 }, (_, i) => ({
+        id: 'work-' + i, source: 'work', workflowRunId, createdAt: asOf,
+        original: { ...original, pieceId: 'P' + (i + 1), memberId: 'm' + [1, 1, 2, 4, 2, 1][i] },
+        internal: i === 1 || i === 3 ? 1 : 0, verifier: i === 2 ? 1 : 0,
+      }));
       return route.fulfill({ json: {
-        asOf, page: { currentPage: 0, size: 10, totalPages: 1, totalElements: 2, hasNextPage: false },
+        asOf, source, page: { currentPage: 0, size: 10, totalPages: 1,
+          totalElements: source === 'work' ? work.length : source ? 1 : 2, hasNextPage: false },
         summary: {
           originals: 6, firstPass: 3, internalAffected: 2, escaped: 1, internalRepairs: 1, verifierRequests: 1,
-          unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: 1,
+          unknownOrigins: 0, repairMs: 102000, measuredRepairs: 2, repairPieces: 2, verified: 0, runs: local ? 0 : 1,
           costUsd: 1.25, costTurns: 1, closed: 8, unresolved: 2, costPerVerifiedUsd: null,
         },
-        data: [{
+        data: source === 'work' ? work : [{
           id: 'repair-1', source: 'internal', workflowRunId, createdAt: asOf, checkId: null, impact: null,
           link: 'explicit', original, additionalOriginals: [{ ...original, pieceId: 'P4', memberId: 'm4' }],
           repair: { ...original, pieceId: 'P7', memberId: 'm3' },
@@ -275,7 +284,7 @@ try {
           requestedBy: { ...original, stepIndex: 1, agentId: verifier.id, agentName: verifier.name,
             crewRunId: null, round: null, pieceId: null, memberId: null, provider: null, model: null },
           effortMs: 30000,
-        }],
+        }].filter(row => !source || row.source === source),
       } });
     }
     if (url.pathname === '/api/crew-performance') {
@@ -550,6 +559,26 @@ try {
     await crew.evaluate(el => el.scrollIntoView({ block: 'start' }));
     if (process.env.PERFORMANCE_SCREENSHOT)
       await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'crew-' + width + '.png' });
+  }
+  await crew.getByRole('button', { name: 'First-pass quality' }).click();
+  const crewQuality = crew.getByRole('region', { name: 'First-pass quality' });
+  await crewQuality.getByText('AC-2').waitFor();
+  const filter = crewQuality.getByLabel('Show evidence');
+  await filter.selectOption('verifier');
+  await crewQuality.getByText('P7', { exact: true }).waitFor({ state: 'detached' });
+  await crewQuality.getByText('AC-2').waitFor();
+  await crewQuality.getByText('1 internal repair').waitFor();
+  await filter.selectOption('work');
+  const workTable = crewQuality.getByRole('table', { name: 'Original work' });
+  await workTable.getByText('0 Crew · 1 Verify').waitFor();
+  assert.equal(await workTable.locator('tbody tr').count(), 6);
+  assert.equal(await workTable.getByText('Product · r1').count(), 6);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await crew.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await crewQuality.evaluate(el => el.scrollIntoView({ block: 'start' }));
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'originals-' + width + '.png' });
   }
   await page.getByRole('button', { name: 'Improvements', exact: true }).click();
   const queue = page.getByRole('region', { name: 'Continuous improvement' });

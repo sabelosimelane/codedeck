@@ -30,7 +30,7 @@ function performanceQuery(req, effort, quality = false) {
     problems.push('body: GET does not accept a body');
   }
   const allowed = ['page', 'size', 'sort', ...(effort || quality ? ['crewRunId', 'workflowRunId'] : ['status']),
-    ...(quality ? ['workflowId', 'revision', 'purpose'] : [])];
+    ...(quality ? ['workflowId', 'revision', 'purpose', 'source'] : [])];
   if (Object.keys(query).some(key => !allowed.includes(key))) {
     problems.push('query: Allowed fields are ' + allowed.join(', '));
   }
@@ -46,7 +46,12 @@ function performanceQuery(req, effort, quality = false) {
   const size = integer('size', 1, MAX_SIZE, DEFAULT_SIZE);
   const field = effort ? 'errorMs' : 'createdAt';
   const { sort = field + ',desc', status = null, crewRunId = null, workflowRunId = null } = query;
-  if (![field + ',asc', field + ',desc'].includes(sort)) problems.push(`sort: Use ${field},asc or ${field},desc`);
+  const fields = quality ? [field, 'id'] : [field];
+  if (!fields.some(key => sort === key + ',asc' || sort === key + ',desc'))
+    problems.push('sort: Use ' + fields.join(' or ') + ' with asc or desc');
+  const { source = null } = query;
+  if (quality && ![null, 'internal', 'verifier', 'work'].includes(source))
+    problems.push('source: Use internal, verifier or work');
   let filter;
   if (quality && ['workflowId', 'revision', 'purpose'].some(key => Object.hasOwn(query, key))) {
     if (crewRunId !== null || workflowRunId !== null) problems.push('query: Choose a revision or a single run');
@@ -62,7 +67,7 @@ function performanceQuery(req, effort, quality = false) {
     if ((crewRunId === null) === (workflowRunId === null)) problems.push('query: Supply exactly one run ID');
   } else if (status !== null && !crewStatuses.includes(status)) problems.push('status: Use a valid run status');
   if (problems.length) throw new CrewSettingsError('One or more fields failed validation.', 400, problems);
-  return { page, size, direction: sort.split(',')[1], ...(filter ?? { status }) };
+  return { page, size, direction: sort.split(',')[1], ...(filter ?? { status }), ...(quality ? { source, field: sort.split(',')[0] } : {}) };
 }
 
 // The journal and run store validate persisted fields on read. Names are available only
@@ -90,10 +95,10 @@ function effortPage(snapshot, store) {
   return validateCrewEffortPage({ ...snapshot, data });
 }
 
-async function qualityPage({ page, size, direction, ...scope }, service, store, notes, monitor) {
+async function qualityPage({ page, size, direction, source: filter, field, ...scope }, service, store, notes, monitor) {
   const contexts = new Map();
   function context(id) {
-    if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id) });
+    if (!contexts.has(id)) contexts.set(id, { run: store.get(id), history: store.participation(id), notes, development: new Map() });
     return contexts.get(id);
   }
   const records = [];
@@ -102,6 +107,14 @@ async function qualityPage({ page, size, direction, ...scope }, service, store, 
     const source = await service.quality(scope);
     for (const piece of source.pieces) if (piece.workflowRunId) context(piece.workflowRunId);
     records.push({ source, workflowRunId: null, verified: false, requests: [] });
+    // Resolve paths against the entire workflow before restricting origins to this board.
+    for (const [workflowRunId, { run }] of contexts) {
+      if (!run) continue;
+      const requests = verificationRequests(run, notes);
+      if (!requests.length) continue;
+      const evidence = await service.quality({ workflowRunId, crewRunId: null });
+      records.push({ source: evidence, workflowRunId, requests, board: scope.crewRunId });
+    }
     asOf = new Date().toISOString();
   } else {
     const snapshot = monitor.read();
@@ -129,8 +142,8 @@ async function qualityPage({ page, size, direction, ...scope }, service, store, 
         requests: verificationRequests(run, notes) });
     }
   }
-  const { rows, summary } = qualityReport(records, contexts);
-  return validateQualityPage({ asOf, summary, ...paginate(rows, { page, size, direction, field: 'createdAt' }) });
+  const { rows, summary } = qualityReport(records, contexts, filter);
+  return validateQualityPage({ asOf, source: filter, summary, ...paginate(rows, { page, size, direction, field }) });
 }
 
 /**

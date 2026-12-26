@@ -86,7 +86,8 @@ export function validateQualitySource(value, selection) {
         ((paths.length > 0 && paths.length <= 40 && Array.from(paths).every(path)) ||
           (mergedAt !== null &&
             Array.from(paths).every(
-              (file) => text(file, 2000) && file.split('/').every((part) => part && part !== '.' && part !== '..'),
+              (file) =>
+                text(file, 2000) && file.split('/').every((part) => part && part !== '.' && part !== '..'),
             ))),
       'paths',
     );
@@ -201,8 +202,30 @@ function trace(row, check) {
   };
 }
 
+function work(row, check) {
+  const { id, source, workflowRunId, createdAt, internal, verifier } = row;
+  check(text(id, 256), 'id');
+  check(source === 'work', 'source');
+  check(workflowRunId === null || isUuid(workflowRunId), 'workflowRunId');
+  check(createdAt === null || iso(createdAt), 'createdAt');
+  check(count(internal), 'internal');
+  check(count(verifier), 'verifier');
+  const original = identity(row.original, check, 'original');
+  check(original?.pieceId, 'original.pieceId');
+  return { id, source, workflowRunId, createdAt, original, internal, verifier };
+}
+
 export function validateQualityPage(value) {
-  const page = checkedPage(value, trace, (row) => row.id);
+  const source = value?.source;
+  requireField([null, 'work', 'internal', 'verifier'].includes(source), 'source');
+  const page = checkedPage(
+    value,
+    (row, check) => {
+      check(source === null || row.source === source, 'source');
+      return source === 'work' ? work(row, check) : trace(row, check);
+    },
+    (row) => row.id,
+  );
   const s = value.summary;
   requireField(object(s), 'summary');
   const summary = usage(s);
@@ -226,9 +249,10 @@ export function validateQualityPage(value) {
   requireField(s.firstPass + Math.max(s.internalAffected, s.escaped) <= s.originals, 'firstPass');
   requireField(s.verified <= s.runs, 'verified');
   requireField(s.measuredRepairs <= s.repairPieces, 'measuredRepairs');
+  const all = s.internalRepairs + s.verifierRequests;
+  const total = { work: s.originals, internal: s.internalRepairs, verifier: s.verifierRequests };
   requireField(
-    s.internalRepairs + s.verifierRequests === page.page.totalElements &&
-      s.unknownOrigins <= page.page.totalElements,
+    (source === null ? all : total[source]) === page.page.totalElements && s.unknownOrigins <= all,
     'repair counts',
   );
   const price = s.costPerVerifiedUsd;
@@ -242,5 +266,5 @@ export function validateQualityPage(value) {
         price === s.costUsd / s.verified),
     'costPerVerifiedUsd',
   );
-  return { ...page, summary: { ...summary, costPerVerifiedUsd: price } };
+  return { ...page, source, summary: { ...summary, costPerVerifiedUsd: price } };
 }

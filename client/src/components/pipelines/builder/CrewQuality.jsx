@@ -8,12 +8,22 @@ export function Assignment({ type, id, name, revision }) {
   return <span title={id}>{name ?? type + ' ' + id.slice(0, 8)} · r{revision}</span>;
 }
 
-function Identity({ person }) {
+function Piece({ person }) {
   return (
     <>
       {person.pieceId && <strong>{person.pieceId}</strong>}
       {person.crewRunId && <small title={person.crewRunId}>Crew {person.crewRunId.slice(0, 8)} · round {person.round}</small>}
       {person.memberId && <span>{[person.memberId, person.provider, person.model].filter(Boolean).join(' · ')}</span>}
+      {person.pieceId && !person.memberId && <span>Member unknown</span>}
+      {person.stepIndex !== null && <small>Step {person.stepIndex + 1} · {person.attempt === null ? 'multiple attempts' : 'attempt ' + person.attempt}</small>}
+    </>
+  );
+}
+
+function Identity({ person }) {
+  return (
+    <>
+      <Piece person={person} />
       <span>
         {person.agentName && 'Agent '}
         <Assignment type="Agent" id={person.agentId} name={person.agentName} revision={person.agentRevision} />
@@ -22,7 +32,6 @@ function Identity({ person }) {
         {person.teamName && 'Team '}
         <Assignment type="Team" id={person.teamId} name={person.teamName} revision={person.teamRevision} />
       </span>
-      {person.stepIndex !== null && <small>Step {person.stepIndex + 1} · {person.attempt === null ? 'multiple attempts' : 'attempt ' + person.attempt}</small>}
     </>
   );
 }
@@ -35,41 +44,74 @@ const links = {
   unknown: 'Original unknown',
 };
 
-function RepairTable({ rows }) {
+function EvidenceTable({ title, columns, children }) {
   return (
-    <div className="imp-table perf-comparison perf-repairs" tabIndex={0} role="region" aria-label="Repair details">
-      <table aria-label="Repair attribution">
+    <div className="imp-table perf-comparison perf-repairs" tabIndex={0} role="region" aria-label="First-pass evidence">
+      <table aria-label={title}>
         <thead>
-          <tr>
-            {['Repair', 'Original work', 'Repaired by', 'Requested by', 'Rework effort']
-              .map(label => <th scope="col" key={label}>{label}</th>)}
-          </tr>
+          <tr>{columns.map(label => <th scope="col" key={label}>{label}</th>)}</tr>
         </thead>
-        <tbody>
-          {rows.map(row => (
-            <tr key={row.id}>
-              <th scope="row">
-                <strong>{row.source === 'internal' ? 'Internal' : 'Verifier'}</strong>
-                {row.checkId && <span>{row.checkId}</span>}
-                {row.source === 'verifier' && <small>{row.impact ?? 'Unclassified'}</small>}
-                {row.workflowRunId && <small title={row.workflowRunId}>Run {row.workflowRunId.slice(0, 8)}</small>}
-                {row.createdAt && <small><time dateTime={row.createdAt}>{new Date(row.createdAt).toLocaleString()}</time></small>}
-              </th>
-              <td>
-                {row.original && <Identity person={row.original} />}
-                {row.additionalOriginals.map(person => (
-                  <Identity key={person.crewRunId + '/' + person.pieceId} person={person} />
-                ))}
-                <small>{links[row.link]}</small>
-              </td>
-              <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
-              <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
-              <td>{duration(row.effortMs)}</td>
-            </tr>
-          ))}
-        </tbody>
+        <tbody>{children}</tbody>
       </table>
     </div>
+  );
+}
+
+function RunDetails({ row }) {
+  return (
+    <>
+      {row.workflowRunId && <small title={row.workflowRunId}>Run {row.workflowRunId.slice(0, 8)}</small>}
+      {row.createdAt && <small><time dateTime={row.createdAt}>{new Date(row.createdAt).toLocaleString()}</time></small>}
+    </>
+  );
+}
+
+function OriginalTable({ rows }) {
+  return (
+    <EvidenceTable title="Original work" columns={['Linked repairs', 'Original work', 'Original agent', 'Original team']}>
+      {rows.map(row => {
+        const owner = row.original;
+        return (
+          <tr key={row.id}>
+            <th scope="row">
+              <strong>{row.internal} Crew · {row.verifier} Verify</strong>
+              <RunDetails row={row} />
+            </th>
+            <td><Piece person={owner} /></td>
+            <td><Assignment type="Agent" id={owner.agentId} name={owner.agentName} revision={owner.agentRevision} /></td>
+            <td><Assignment type="Team" id={owner.teamId} name={owner.teamName} revision={owner.teamRevision} /></td>
+          </tr>
+        );
+      })}
+    </EvidenceTable>
+  );
+}
+
+function RepairTable({ rows }) {
+  return (
+    <EvidenceTable title="Repair attribution"
+      columns={['Repair', 'Original work', 'Repaired by', 'Requested by', 'Rework effort']}>
+      {rows.map(row => (
+        <tr key={row.id}>
+          <th scope="row">
+            <strong>{row.source === 'internal' ? 'Internal' : 'Verifier'}</strong>
+            {row.checkId && <span>{row.checkId}</span>}
+            {row.source === 'verifier' && <small>{row.impact ?? 'Unclassified'}</small>}
+            <RunDetails row={row} />
+          </th>
+          <td>
+            {row.original && <Identity person={row.original} />}
+            {row.additionalOriginals.map(person => (
+              <Identity key={person.crewRunId + '/' + person.pieceId} person={person} />
+            ))}
+            <small>{links[row.link]}</small>
+          </td>
+          <td>{row.repair ? <Identity person={row.repair} /> : 'No linked repair'}</td>
+          <td>{row.requestedBy ? <Identity person={row.requestedBy} /> : 'Unknown'}</td>
+          <td>{duration(row.effortMs)}</td>
+        </tr>
+      ))}
+    </EvidenceTable>
   );
 }
 
@@ -81,17 +123,15 @@ function rate(n, total) {
   return Number(percent.toFixed(1)) + '%';
 }
 
-export function QualityReport({ rows, summary: s, local, revision }) {
+export function QualityReport({ rows, summary: s, local, source }) {
   const repairs = s.internalRepairs + s.verifierRequests;
   const linked = repairs - s.unknownOrigins;
   return (
     <>
-      <div className="imp-heading">
-        <h4>{local ? 'Internal repairs only' : revision ? 'Latest 10 settled runs' : 'Workflow run'}</h4>
-        <div className="imp-actions">
-          <span>{s.internalRepairs} internal repair{s.internalRepairs === 1 ? '' : 's'}</span>
-          {!local && <span>{s.verifierRequests} verifier request{s.verifierRequests === 1 ? '' : 's'}</span>}
-        </div>
+      <div className="imp-actions">
+        <span>{s.internalRepairs} internal repair{s.internalRepairs === 1 ? '' : 's'}</span>
+        <span>{s.verifierRequests} verifier request{s.verifierRequests === 1 ? '' : 's'}</span>
+        <small>Totals include all evidence across filters and pages.</small>
       </div>
       <dl className="perf-metrics">
         <div>
@@ -104,7 +144,7 @@ export function QualityReport({ rows, summary: s, local, revision }) {
           <dd>{rate(s.internalAffected, s.originals)}</dd>
           <small>{s.internalAffected} / {s.originals} originals affected</small>
         </div>
-        {!local && (
+        {(!local || s.verifierRequests > 0) && (
           <div>
             <dt>Escaped defect rate</dt>
             <dd>{rate(s.escaped, s.originals)}</dd>
@@ -134,7 +174,7 @@ export function QualityReport({ rows, summary: s, local, revision }) {
         {!s.originals && <p>No original pieces measured.</p>}
         {s.unknownOrigins > 0 && <p className="perf-issue">{s.unknownOrigins} repair{s.unknownOrigins === 1 ? '' : 's'} without a clear origin. Rates may understate rework.</p>}
         {local ? (
-          <p>Open the workflow run to include verifier requests and cost per verified outcome.</p>
+          <p>Only verifier requests linked to this Crew are shown. Open the workflow run for complete verification and cost per verified outcome.</p>
         ) : (
           <>
             <p>Rates count distinct merged originals and remain provisional until Verify finishes. An original can have both kinds of repair. Path and step matches are inferred. Step matches are excluded from piece rates.</p>
@@ -146,7 +186,14 @@ export function QualityReport({ rows, summary: s, local, revision }) {
           </>
         )}
       </div>
-      {rows.length ? <RepairTable rows={rows} /> : <p>No recorded repairs.</p>}
+      {rows.length === 0 ? (
+        <p>{source ? 'No matching evidence.' : 'No recorded repairs.'}</p>
+      ) : source === 'work' ? (
+        <>
+          <small>One repair can affect several pieces. Totals count each repair once.</small>
+          <OriginalTable rows={rows} />
+        </>
+      ) : <RepairTable rows={rows} />}
     </>
   );
 }

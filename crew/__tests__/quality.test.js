@@ -152,6 +152,64 @@ describe('quality evidence', () => {
   const empty = { pieces: [], costUsd: null, costTurns: 0, closed: 0, unresolved: 0 };
   const owner = { memberId: 'm1', provider: 'claude', model: 'opus', stepIndex: 2, attempt: 3 };
   const batch = [query, { ...query, workflowRunId: other }];
+  it('uses the final claim after release and sums closed retries without the waiting interval', async () => {
+    run.split([form]);
+    claim('P1'); start('m1', { ...link, workflowRunId: other });
+    clock = 10; run.board.release(run.as('m1'), { reason: 'handoff' }); end('m1', 1, 0.1);
+    clock = 20; start('m2');
+    clock = 21; claim('P1', 'm2');
+    clock = 40; end('m2', 1, 0.2);
+    clock = 100; start('m2');
+    clock = 125; end('m2', 2, 0.3);
+    clock = 140; merge('P1', ['src/form.js']);
+    const [current, earlier] = await read(batch);
+    expect(current).toMatchObject({ pieces: [
+      { owner: { ...owner, memberId: 'm2' }, effortMs: 45, paths: ['src/form.js'], mergedAt: at(140) },
+    ], costUsd: 0.5, closed: 2 });
+    expect(earlier).toEqual({ ...empty, closed: 1, costUsd: 0.1, costTurns: 1 });
+  });
+
+  it('keeps the submitting turn when a scheduler starts and finishes in one clock tick', async () => {
+    run.split([form]);
+    claim('P1'); start('m1'); merge('P1'); end('m1', 1);
+    start('m1', { ...link, workflowRunId: other });
+    clock = 100; end('m1', 2);
+    const [current, later] = await read(batch);
+    expect(current.pieces).toMatchObject([{ pieceId: 'P1', owner, effortMs: 0 }]);
+    expect(later.pieces).toEqual([]);
+  });
+
+  it('does not assign an entire turn to the second piece after a release', async () => {
+    run.split([planned('one', ['T1'], ['a']), planned('two', ['T2'], ['b'])]);
+    start('m1');
+    clock = 5; claim('P1');
+    clock = 12; run.board.release(run.as('m1'), { reason: 'waiting' });
+    clock = 18; claim('P2');
+    clock = 25; merge('P2');
+    clock = 30; end('m1', 1);
+    expect((await board()).pieces).toMatchObject([
+      { pieceId: 'P1', owner: null, effortMs: null },
+      { pieceId: 'P2', owner, effortMs: null },
+    ]);
+  });
+
+  it('withholds partial effort while the final retry remains open', async () => {
+    run.split([form]);
+    claim('P1'); start('m1');
+    clock = 10; end('m1', 1);
+    clock = 13; start('m1');
+    clock = 19; merge('P1');
+    expect((await read()).pieces[0]).toMatchObject({ owner, effortMs: null });
+  });
+
+  it('retains the recorded submitter without inventing a model when there is no turn', async () => {
+    run.split([form]);
+    claim('P1', 'm2'); merge('P1');
+    expect((await board()).pieces[0]).toMatchObject({
+      owner: { memberId: 'm2', model: null, provider: null, stepIndex: null, attempt: null }, effortMs: null,
+    });
+  });
+
   it('measures closed post-claim turns including handoff, preserves the reporter link, and omits dropped work', async () => {
     run.split([form]);
     clock = 4; claim('P1');

@@ -381,5 +381,41 @@
         "refuses coerced and inherited names"
       ]
     ]
+  },
+  {
+    "id": "repair-lineage",
+    "owner": "Performance reporting",
+    "rule": "Count each repair once and link it to the original submitting member, agent and team revision. Keep ambiguous requests unassigned and exclude follow-up work from first-pass totals.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/quality.js",
+      "crew/src/board/board.js",
+      "server/pipelines/crew-quality.js",
+      "server/pipelines/verifier-repairs.js",
+      "shared/crew-quality.mjs",
+      "server/routes/crew-settings.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/quality.test.js",
+        "records multiple distinct earlier pieces"
+      ],
+      [
+        "server/__tests__/crew-quality-premises.test.js",
+        "charges both kinds to the original member"
+      ],
+      [
+        "server/__tests__/crew-quality-premises.test.js",
+        "path matches cannot cross time"
+      ],
+      [
+        "server/__tests__/verifier-repairs.test.js",
+        "counts requests once per check"
+      ],
+      [
+        "server/__tests__/crew-quality-premises.test.js",
+        "reports only the common assignment"
+      ]
+    ]
   }
 ]

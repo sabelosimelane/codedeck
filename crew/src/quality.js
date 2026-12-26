@@ -1,8 +1,8 @@
 import { changedFile } from './board/paths.js';
-import { PATTERNS, readRows } from './board/rows.js';
+import { internalRepair, PATTERNS, readRows } from './board/rows.js';
 import { turnsByRun } from './effort.js';
 import { absolute, demand, isObject } from './guard.js';
-import { internalRepair, readStore, turnMetrics } from './performance.js';
+import { readStore, turnMetrics } from './performance.js';
 
 function checkQuery(query) {
   demand(isObject(query), 'quality query must be an object');
@@ -17,6 +17,7 @@ function checkQuery(query) {
 // Plan and scope events belong to a round. Piece IDs are unique across the board.
 function history(db, runId, pieces) {
   const evidence = new Map();
+  const starts = new Map();
   const events = new Map();
   const plans = new Map();
   const followUp = new Set();
@@ -24,7 +25,9 @@ function history(db, runId, pieces) {
   for (const event of readRows(db, 'events', { run_id: runId })) {
     const { kind, subject, id, actor, detail } = event;
     const label = 'events row ' + id + ': ' + kind;
-    if (kind === 'round') {
+    if (kind === 'turn_origin') {
+      starts.set(subject, id);
+    } else if (kind === 'round') {
       demand(/^[1-9]\d*$/.test(subject) && Number.isSafeInteger(Number(subject)), `events row ${id}: invalid round`);
       round = Number(subject);
     } else if (kind === 'scope') {
@@ -76,7 +79,7 @@ function history(db, runId, pieces) {
         'events row ' + item.by.id + ': merged_by must match the final claim and merge');
     }
   }
-  return { events, plans, followUp, evidence };
+  return { events, plans, followUp, evidence, starts };
 }
 
 // Earlier reporters sometimes identified the source explicitly at the start of their goal.
@@ -97,27 +100,42 @@ function links(piece, item, evidence, pieces) {
 
 // A claim may be made during a turn or by the scheduler just before one starts.
 // Never charge the same turn twice, even if its member works on two pieces.
-function heldTurns(events, turns) {
-  const matches = new Set();
+function heldTurns(events, turns, starts, uses) {
+  const touched = new Set();
+  let submitted = [];
   let claim;
   function close(end) {
     if (!claim) return;
+    submitted = [];
     for (const entry of turns) {
       const { turn } = entry;
-      if (turn.member_id === claim.actor && (end === null || turn.started_at < end)
-        && (turn.ended_at === null || turn.ended_at > claim.at)) matches.add(entry);
+      if (turn.member_id !== claim.actor) continue;
+      // Timestamp ties need event order. A subsequent dispatch in the merge
+      // millisecond belongs to the next task, even if it used the same member.
+      const start = starts.get(entry.subject);
+      if (end && (turn.started_at > end.at || start > end.id)) continue;
+      if (turn.ended_at !== null && turn.ended_at < claim.at) continue;
+      if (turn.ended_at === claim.at && !(start > claim.id)) continue;
+      touched.add(entry);
+      if (end?.kind !== 'release') submitted.push(entry);
     }
     claim = null;
   }
   for (const event of events) {
     if (event.kind === 'claim') claim = event;
-    if (['plan', 'release', 'merged'].includes(event.kind)) close(event.at);
+    if (['plan', 'release', 'merged'].includes(event.kind)) close(event);
   }
   close(null);
-  return [...matches];
+  // A released claim still makes a turn shared with another piece. Only the
+  // final assignment supplies the submitter and effort attributed to this piece.
+  for (const entry of touched) uses.set(entry, (uses.get(entry) ?? 0) + 1);
+  return submitted;
 }
 
-function ownerOf(entries) {
+function ownerOf(entries, submitter) {
+  if (!entries.length && submitter) {
+    return { memberId: submitter, provider: null, model: null, stepIndex: null, attempt: null };
+  }
   const owners = entries.map(({ turn, origin }) => {
     const { provider, model, stepIndex, attempt } = origin;
     return { memberId: turn.member_id, provider, model, stepIndex, attempt };
@@ -136,7 +154,7 @@ function requesterOf(piece, added, turns, workflowRunId) {
 
 function piecesOf(db, { runId, turns }, filter) {
   const pieces = new Map(readRows(db, 'pieces', { run_id: runId }).map(piece => [piece.id, piece]));
-  const { events, plans, followUp, evidence } = history(db, runId, pieces);
+  const { events, plans, followUp, evidence, starts } = history(db, runId, pieces);
   const uses = new Map();
   const rows = [];
   for (const piece of pieces.values()) {
@@ -145,8 +163,7 @@ function piecesOf(db, { runId, turns }, filter) {
     const log = events.get(id) ?? [];
     const plan = plans.get(round);
     const roundTurns = turns.filter(entry => entry.turn.round === round);
-    const entries = heldTurns(piece.kind === 'split' && plan ? [...log, plan] : log, roundTurns);
-    for (const entry of entries) uses.set(entry, (uses.get(entry) ?? 0) + 1);
+    const entries = heldTurns(piece.kind === 'split' && plan ? [...log, plan] : log, roundTurns, starts, uses);
     if (piece.kind === 'split' || piece.status === 'dropped') continue;
     const added = item?.added;
     const created = added ?? plan ?? log.find(e => e.kind === 'claim');
@@ -159,13 +176,13 @@ function piecesOf(db, { runId, turns }, filter) {
       crewRunId: runId, workflowRunId, round, pieceId: id, paths: item?.by ? item.files : piece.paths, internal: internalRepair(piece),
       followUp: followUp.has(round), originalIds: links(piece, item, evidence, pieces),
       createdAt: created?.at ?? null, mergedAt: item?.merged?.at ?? null,
-      owner: workflows.size === 1 ? ownerOf(entries) : null,
+      owner: workflows.size <= 1 ? ownerOf(entries, item?.by?.actor) : null,
       requester: requesterOf(piece, added, workflows.size === 1 ? roundTurns : [], workflowRunId),
     } });
   }
   return rows.map(({ entries, result }) => {
     const metrics = turnMetrics(entries.map(entry => entry.turn));
-    const known = metrics.closed && entries.every(entry => uses.get(entry) === 1);
+    const known = metrics.closed && !metrics.unresolved && entries.every(entry => uses.get(entry) === 1);
     return { ...result, effortMs: known ? metrics.effortMs : null };
   });
 }
