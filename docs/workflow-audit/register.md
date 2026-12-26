@@ -4,7 +4,7 @@ Generated from [engine](engine.json), [support](support.json) and [Crew](crew.js
 
 A link identifies a test file and the title fragment checked at runtime. A dash means no deliberate fault is registered for that rule.
 
-## 38 critical rules
+## 39 critical rules
 
 | ID and owner | Expected outcome | Events or commands | Test evidence | Injected faults |
 |---|---|---|---|---|
@@ -46,6 +46,7 @@ A link identifies a test file and the title fragment checked at runtime. A dash 
 | crew-cleanup<br>Crew cleanup | Uncommitted work is retained under a piece-specific reference. | — | [keeps uncommitted work under a ref](../../crew/__tests__/clean.test.js) | — |
 | crew-attribution<br>Usage accounting | Every turn keeps its workflow attempt and model. Combined cumulative charges across attempts remain unallocated in attempt reports. | — | [pins the model and the actual attempt](../../crew/__tests__/turn-origin.test.js)<br>[after a crash the next attempt cannot own a combined total](../../crew/__tests__/usage-recovery-premises.test.js) | misallocated-usage |
 | crew-protocol<br>Crew service | Each command selects its intended operation and wait policy. Validation must preserve the request and reject the same invalid plan on replay. | — | [dispatches the documented operation](../../crew/__tests__/protocol-premises.test.js)<br>[refuses extraneous and null fields](../../crew/__tests__/protocol-premises.test.js)<br>[keeps a rejected plan invalid](../../crew/__tests__/protocol-premises.test.js)<br>[refuses coerced and inherited names](../../crew/__tests__/protocol-premises.test.js) | mutating-replay |
+| repair-lineage<br>Performance reporting | Count each repair once and link it to the original submitting member, agent and team revision. Keep ambiguous requests unassigned and exclude follow-up work from first-pass totals. | — | [persists exact files, submitting member](../../crew/__tests__/quality.test.js)<br>[charges both kinds to the original member](../../server/__tests__/crew-quality-premises.test.js)<br>[path matches cannot cross time](../../server/__tests__/crew-quality-premises.test.js)<br>[counts requests once per check](../../server/__tests__/verifier-repairs.test.js)<br>[reports only the common assignment](../../server/__tests__/crew-quality-premises.test.js) | misattributed-repair |
 
 ## 34 standard rules
 

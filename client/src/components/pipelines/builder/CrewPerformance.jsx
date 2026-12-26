@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { validateCrewEffortPage, validateCrewPerformancePage } from '../../../../../shared/crew-performance.mjs';
+import { validateCrewQualityPage } from '../../../../../shared/crew-quality.mjs';
 import { duration } from './ImprovementProposal';
 
 async function request(path, params, signal) {
@@ -87,16 +88,24 @@ const memberKey = (row) => JSON.stringify([
 ]);
 
 export function CrewEffort({ Results, scope, runId }) {
-  const [open, setOpen] = useState(false);
-  const Chevron = open ? ChevronUp : ChevronDown;
+  const [view, setView] = useState(null);
+  function toggle(key, label) {
+    const open = view === key;
+    const Chevron = open ? ChevronUp : ChevronDown;
+    return (
+      <button aria-expanded={open} onClick={() => setView(open ? null : key)}>
+        {label} <Chevron aria-hidden="true" size={15} />
+      </button>
+    );
+  }
   return (
     <>
-      <div className="imp-heading">
-        <button aria-expanded={open} onClick={() => setOpen(!open)}>
-          Crew effort <Chevron aria-hidden="true" size={15} />
-        </button>
+      <div className="imp-actions">
+        {toggle('effort', 'Crew effort')}
+        {toggle('quality', 'First-pass quality')}
       </div>
-      {open && <CrewEffortDetails Results={Results} scope={scope} runId={runId} />}
+      {view === 'effort' && <CrewEffortDetails Results={Results} scope={scope} runId={runId} />}
+      {view === 'quality' && <CrewQualityDetails Results={Results} scope={scope} runId={runId} />}
     </>
   );
 }
@@ -133,6 +142,123 @@ export function CrewEffortDetails({ Results, scope, runId }) {
             </table>
           </div>
         )}
+      </Results>
+    </>
+  );
+}
+
+function qualitySummary({ originals, affected, internal, verifier, unlinked, repairMs, measured }) {
+  return (
+    <>
+      <dl className="perf-metrics">
+        <div>
+          <dt>Original pieces without linked repairs</dt>
+          <dd>{originals ? (originals - affected) + ' / ' + originals : 'No original pieces'}</dd>
+          <small>Provisional until verified</small>
+        </div>
+        <div><dt>Internal Crew repairs</dt><dd>{internal}</dd></div>
+        <div><dt>Verifier requests</dt><dd>{verifier}</dd></div>
+        <div>
+          <dt>Crew repair effort</dt>
+          <dd>{measured ? duration(repairMs) : 'Unavailable'}</dd>
+          <small>{measured} of {internal} repairs timed</small>
+        </div>
+      </dl>
+      {unlinked > 0 && (
+        <p className="perf-issue">{count(unlinked, 'repair')} without a unique link. First-pass results may be overstated.</p>
+      )}
+    </>
+  );
+}
+
+const matchLabel = {
+  explicit: 'Explicit link', path: 'Path match', assignment: 'Assignment only',
+  ambiguous: 'Multiple candidates', unknown: 'Unknown origin', original: 'Original',
+};
+
+function OriginalWork({ origin }) {
+  if (!origin) return <td colSpan={3}>Unattributed</td>;
+  const { pieceId, memberId, round, provider, model, effort, workflowRunId, crewRunId } = origin;
+  return (
+    <>
+      <td>
+        {pieceId && <span>{pieceId} · {memberId ?? 'Member unknown'}</span>}
+        {round !== null && <small>Round {round}</small>}
+        {model && <small>{[provider, model, effort].filter(Boolean).join(' · ')}</small>}
+        {crewRunId && <small title={crewRunId}>Crew {crewRunId.slice(0, 8)}</small>}
+        {workflowRunId && <small title={workflowRunId}>Workflow {workflowRunId.slice(0, 8)}</small>}
+        {origin.stepIndex !== null && <small>Step {origin.stepIndex + 1} · {origin.attempt === null ? 'multiple attempts' : 'attempt ' + origin.attempt}</small>}
+      </td>
+      <td><Assignment type="Agent" id={origin.agentId} name={origin.agentName} revision={origin.agentRevision} /></td>
+      <td><Assignment type="Team" id={origin.teamId} name={origin.teamName} revision={origin.teamRevision} /></td>
+    </>
+  );
+}
+
+function QualityRows({ rows, work }) {
+  return (
+    <div className="imp-table perf-comparison perf-effort" tabIndex={0} role="region" aria-label="First-pass evidence">
+      <table aria-label={work ? 'Original work' : 'Repair attribution'}>
+        <thead>
+          <tr>
+            {[work ? 'Linked repairs' : 'Repair', 'Original work', 'Original agent', 'Original team']
+              .map((label) => <th key={label} scope="col">{label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <th scope="row">
+                {work ? <strong>{row.internal} Crew · {row.verifier} Verify</strong> : (
+                  <>
+                    <strong>{row.source === 'internal' ? 'Crew' : 'Verify'} · {row.reference}</strong>
+                    {row.stepIndex !== null && <small>Step {row.stepIndex + 1} · attempt {row.attempt}</small>}
+                    {row.source === 'internal' && <small>{duration(row.effortMs)}</small>}
+                    <small>{matchLabel[row.match]}</small>
+                  </>
+                )}
+              </th>
+              <OriginalWork origin={row.origin} />
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export function CrewQualityDetails({ Results, scope, runId }) {
+  const [source, setSource] = useState('');
+  const load = useCallback(async ({ page, size, signal }) => {
+    const params = { page, size, [scope]: runId };
+    if (source) params.source = source;
+    const result = validateCrewQualityPage(await request('/quality', params, signal));
+    if (result[scope] !== runId) throw new Error('Quality evidence belongs to a different run');
+    if (result.data.some((row) => source ? row.source !== source : row.source === 'work')) {
+      throw new Error('Quality evidence has a different source');
+    }
+    return result;
+  }, [scope, runId, source]);
+  return (
+    <>
+      <div className="imp-heading">
+        <h4>First-pass quality</h4>
+        <label>
+          Show evidence{' '}
+          <select value={source} onChange={(event) => setSource(event.target.value)}>
+            <option value="">All repairs</option>
+            <option value="internal">Internal Crew repairs</option>
+            <option value="verifier">Verifier requests</option>
+            <option value="work">Original work</option>
+          </select>
+        </label>
+      </div>
+      <p>
+        Totals cover the whole run. A repair linked to multiple pieces appears once per original and counts
+        once in the totals. A shared path or assignment alone cannot establish who caused a defect.
+      </p>
+      <Results key={source} load={load} label="quality" renderSummary={qualitySummary}>
+        {(rows) => <QualityRows rows={rows} work={source === 'work'} />}
       </Results>
     </>
   );

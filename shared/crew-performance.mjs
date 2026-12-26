@@ -58,7 +58,7 @@ function checkedRun(row, requireField) {
   return result;
 }
 
-const effortLevels = {
+export const effortLevels = {
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
   opencode: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
@@ -98,7 +98,7 @@ function checkedAssignment(row, requireField) {
   return result;
 }
 
-function checkedPage(value, project, identity) {
+export function checkedPage(value, project, identity) {
   check(object(value), 'response');
   check(timestamp(value.asOf), 'asOf');
   check(object(value.page), 'page');

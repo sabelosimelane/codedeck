@@ -4,6 +4,11 @@ import { demand } from '../guard.js';
 export const WHOLE = './';
 const LONGEST = 512;
 
+// Git returns concrete filenames, as distinct from the board's file and directory declarations.
+export const changedFile = file => typeof file === 'string' && file.length <= 2000 && file.trim().length > 0
+  && !/[\x00-\x1f\x7f]/.test(file)
+  && file.split('/').every(part => part !== '' && part !== '.' && part !== '..');
+
 /** What is wrong with a path, or null. */
 export function pathProblem(value) {
   if (typeof value !== 'string' || value === '' || value.length > LONGEST) return `must be a path of 1 to ${LONGEST} characters`;

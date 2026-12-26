@@ -161,9 +161,21 @@ const members = [
     closed: 1, failed: 0, timedOut: 0, unresolved: 0, effortMs: 60000, errorMs: 0,
     tokens: 10000, tokenTurns: 1, costUsd: null, costTurns: 0 },
 ];
+const original = {
+  crewRunId, workflowRunId, stepIndex: 0, attempt: 1, round: 1, pieceId: 'P1',
+  memberId: 'm2', provider: 'codex', model: 'gpt-6-sol', effort: 'high', source: 'work',
+  paths: ['src/search.js'], status: 'merged', createdAt: '2026-01-19T09:52:00.000Z',
+  mergedAt: '2026-01-19T09:54:00.000Z', effortMs: 120000, originalPieceIds: [], followUp: false,
+};
+const repair = {
+  ...original, memberId: 'm1', provider: 'claude', model: 'opus', pieceId: 'P2',
+  source: 'internal', originalPieceIds: ['P1'], createdAt: '2026-01-19T09:55:00.000Z',
+  mergedAt: '2026-01-19T09:56:00.000Z', effortMs: 60000,
+};
 app.use(createCrewSettingsRouter({
   service: {
     read() {}, save() {}, models() {}, performance() {},
+    quality() { return { asOf, data: [original, repair] }; },
     effort(query) {
       assert.deepEqual(query, { page: 0, size: 10, direction: 'desc',
         ...(query.crewRunId ? { crewRunId, workflowRunId: null } : { crewRunId: null, workflowRunId }) });
@@ -172,7 +184,21 @@ app.use(createCrewSettingsRouter({
   },
   pipelineRunStore: {
     participation(id) { assert.equal(id, workflowRunId); return records[0].history; },
-    get(id) { assert.equal(id, workflowRunId); return { definition: records[0] }; },
+    get(id) {
+      assert.equal(id, workflowRunId);
+      return { id, definition: { steps: [
+        { ...records[0].steps[0], kind: 'node', role: 'Developer', prompt: 'Develop' },
+        { ...records[0].steps[1], kind: 'node', role: 'Tester', prompt: 'Verify',
+          repeat: { mode: 'loop_back', toStepIndex: 0 } },
+      ] } };
+    },
+  },
+  pipelineNoteStore: {
+    list(id) {
+      assert.equal(id, workflowRunId);
+      return [{ stepIndex: 1, attempt: 1, pass: 1, status: 'written', createdAt: '2026-01-19T09:58:00.000Z',
+        content: 'REPAIR 1 AC-1 | src/search.js:5 | Missing case' }];
+    },
   },
 }));
 const fieldError = (field) => new Error('Invalid ' + field);
@@ -262,7 +288,7 @@ try {
         }],
       } });
     }
-    if (url.pathname.startsWith('/api/pipelines/improvements/performance') || url.pathname === '/api/crew-performance/effort') {
+    if (url.pathname.startsWith('/api/pipelines/improvements/performance') || url.pathname.startsWith('/api/crew-performance/')) {
       const { status, body } = await request(app).get(url.pathname + url.search);
       return route.fulfill({ status, json: body });
     }
@@ -435,6 +461,13 @@ try {
   assert.equal(await page.locator('.imp-page').evaluate(el => el.scrollWidth <= el.clientWidth), true);
   await runDetails.click();
   await linked.waitFor({ state: 'detached' });
+  const qualityDetails = page.getByRole('button', { name: 'First-pass quality for ' + workflowRunId });
+  await qualityDetails.click();
+  const attribution = page.getByRole('table', { name: 'Repair attribution' });
+  await attribution.getByText('Verify · AC-1').waitFor();
+  assert.equal(await attribution.getByText('P1 · m2').count(), 2);
+  assert.equal(await attribution.getByText('Product · r1').count(), 2);
+  await qualityDetails.click();
   await page.getByRole('button', { name: 'Next runs' }).click();
   await page.getByText(rows.at(-1).id).waitFor();
   const card = page.locator('.perf-card').filter({ hasText: 'Revision 3 · Work' });
@@ -492,6 +525,17 @@ try {
     if (process.env.PERFORMANCE_SCREENSHOT)
       await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'crew-' + width + '.png' });
   }
+  await crew.getByRole('button', { name: 'First-pass quality' }).click();
+  await attribution.getByText('Crew · P2').waitFor();
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    assert.equal(await crew.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await crew.getByRole('heading', { name: 'First-pass quality' }).evaluate(el => el.scrollIntoView({ block: 'start' }));
+    if (process.env.PERFORMANCE_SCREENSHOT)
+      await page.screenshot({ path: process.env.PERFORMANCE_SCREENSHOT + 'quality-' + width + '.png' });
+  }
+  await crew.getByLabel('Show evidence').selectOption('work');
+  await crew.getByRole('table', { name: 'Original work' }).getByText('1 Crew · 1 Verify').waitFor();
   await page.getByRole('button', { name: 'Improvements', exact: true }).click();
   const queue = page.getByRole('region', { name: 'Continuous improvement' });
   await queue.getByRole('button', { name: /Feature delivery.*Revision 3/ }).click();

@@ -6,7 +6,7 @@ import { randomBytes } from 'node:crypto';
 import { readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { readRows } from './board/rows.js';
+import { internalRepair, readRows } from './board/rows.js';
 import { absolute, demand, isObject, text } from './guard.js';
 import { clean } from './terminal/screen.js';
 
@@ -95,7 +95,7 @@ export function statsOf(db, runId) {
     released: count('release'),
     conflictedUpdates: count('update_conflict'),
     failedChecks: count('check_failed'),
-    repairPieces: pieces.filter(piece => piece.kind === 'repair').length,
+    repairPieces: pieces.filter(internalRepair).length,
     reopenings: count('reopened'),
   };
 }

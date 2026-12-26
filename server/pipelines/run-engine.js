@@ -9,6 +9,7 @@ import path from 'node:path';
 import { deliveryDefinition, isDelivery, inspectClosure } from './closure-protocol.js';
 import { createHash } from 'node:crypto';
 import { shellQuote } from '../command-runner.js';
+import { repairRecords } from './verifier-repairs.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, repairFindings, describeRepairDispatch } from './repair-evidence.js';
 import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
 import { execFile } from 'node:child_process';
@@ -527,6 +528,7 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             parseTestTimings(note.content);
+            if (note.content.includes('REPAIR_ORIGIN')) repairRecords(note.content, attempt);
             if (signal === 'CONTINUE' && step.repeat.mode === 'loop_back') {
               onlyMaintenance(note.content, attempt);
               // Asked only of an attempt whose prompt asked for the lines (set where the prompt is sent or restored).
@@ -2172,6 +2174,7 @@ export function createRunEngine({
           command += repairTransferInstruction(current, attempt);
           command += `\nFor each current REPAIR add IMPACT ${attempt} <check-id> <product|test|evidence> on its own line. Use product for any behaviour defect or uncertainty. Use test or evidence only for maintenance with no product defect.`;
           command += repairInstruction(attempt) + ` Keep each REPAIR line on one line: path at most ${MAX_REPAIR_PATH} characters, reason at most ${MAX_REPAIR_REASON}. Write REPAIR lines only for checks of the work this round built; tasks of later phases are not findings. When this round's work passes and later phases remain, signal CONTINUE with no REPAIR lines. For checks blocked on owner evidence use NEEDS_INPUT. Record each command and its result. Run targeted checks during repair; run the final suite once per changed repository when all checks hold.`;
+          command += `\nUse a stable, unique check ID and one repository-relative file path for each REPAIR. When the handoff identifies the original piece, add REPAIR_ORIGIN ${attempt} <check-id> <run-uuid>/<piece-id> on its own line per original piece. Use the original board run UUID from the handoff. Omit uncertain links. Never name the fixer as the author of the original work.`;
           command += repairCasesInstruction(attempt);
         }
       }

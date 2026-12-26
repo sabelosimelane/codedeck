@@ -6,7 +6,7 @@ import { checkedOrigin } from './turn-origin.js';
 // Older turns predate attribution. Neither today's member config nor a shared checkout proves their origin.
 const historical = { workflowRunId: null, stepIndex: null, attempt: null, provider: null, model: null, effort: null };
 
-function originsFor(db, runId) {
+export function originsFor(db, runId) {
   const origins = new Map();
   for (const event of readRows(db, 'events', { run_id: runId, kind: 'turn_origin' })) {
     const label = `events row ${event.id}`;
@@ -22,13 +22,16 @@ function originsFor(db, runId) {
   return origins;
 }
 
-function groupsFor(db, { crewRunId, workflowRunId }) {
+export function crewIdsFor(db, { crewRunId, workflowRunId }) {
   // Route malformed JSON to originsFor so the error identifies the event without showing its contents.
-  const ids = crewRunId !== null ? [crewRunId] : db.prepare(`SELECT DISTINCT run_id FROM events
+  return crewRunId !== null ? [crewRunId] : db.prepare(`SELECT DISTINCT run_id FROM events
     WHERE kind = 'turn_origin' AND CASE WHEN json_valid(detail)
       THEN json_extract(detail, '$.workflowRunId') = ? ELSE 1 END`).pluck().all(workflowRunId);
+}
+
+function groupsFor(db, { crewRunId, workflowRunId }) {
   const groups = new Map();
-  for (const runId of ids) {
+  for (const runId of crewIdsFor(db, { crewRunId, workflowRunId })) {
     demand(typeof runId === 'string' && PATTERNS.uuid.test(runId), 'turn_origin run_id must be a UUID');
     const origins = originsFor(db, runId);
     const shared = new Map();

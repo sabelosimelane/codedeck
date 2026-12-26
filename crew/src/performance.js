@@ -2,7 +2,7 @@
 import { statSync } from 'node:fs';
 import path from 'node:path';
 import Database from 'better-sqlite3';
-import { readRows, readRunPage, RUN_STATUS } from './board/rows.js';
+import { internalRepair, readRows, readRunPage, RUN_STATUS } from './board/rows.js';
 import { absolute, demand, integer, isObject } from './guard.js';
 
 // Sweep half-open intervals. A reporter adds to cost and active time, never to builder concurrency.
@@ -47,7 +47,7 @@ function summarize(db, run) {
     id: run.id, phase: run.phase_heading, status: run.status, staffing: run.profile.staffing,
     createdAt: run.created_at, rounds: run.round,
     pieces: pieces.length, merged: pieces.filter(piece => piece.status === 'merged').length,
-    repairs: pieces.filter(piece => piece.kind === 'repair').length,
+    repairs: pieces.filter(internalRepair).length,
     releases: count('release'), conflicts: count('update_conflict'), checkFailures: count('check_failed'),
     reopenings: count('reopened'), finishRefusals: count('finish_refused'),
     ...turnMetrics(rows('turns')),
@@ -99,6 +99,10 @@ export function readSnapshot(home, { page, size }, select) {
       page: { currentPage: page, size, totalElements: total, totalPages, hasNextPage: page + 1 < totalPages },
     };
   }
+  return readStore(home, snapshot);
+}
+
+export function readStore(home, snapshot) {
   const file = path.join(home, 'crew.db');
   if (!statSync(file, { throwIfNoEntry: false })) return snapshot(null);
   const db = new Database(file, { readonly: true, fileMustExist: true });

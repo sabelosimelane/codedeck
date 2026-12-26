@@ -47,6 +47,19 @@ Active time counts the union of closed turns. Agent effort adds their durations,
 
 For example, two parallel 30-minute timeouts account for 60 minutes of member effort. If all closed turns in that selection took 120 member-minutes, the share is 50%. Divide summed failed and timed-out durations by summed closed durations. Never add row percentages or count the same work again in the Crew summary. Check failures and conflicts stay at Crew level. Review the attempt timeline for common causes before assigning responsibility. Crew completion and piece merges alone do not certify a workflow outcome.
 
+### First-pass quality and rework
+
+Open **First-pass quality** on a workflow instance or a Crew run. Start with **Original work** to see the member, model, agent and team behind each merged piece. The two repair counts distinguish what Crew caught from what reached the workflow verifier. Use the repair filters to inspect the requests behind those counts.
+
+**Original pieces without linked repairs** is the number of merged original pieces that have no known repair divided by all merged original pieces. Planning splits, dropped pieces, internal repairs and follow-up rounds are excluded from the denominator. A piece that needed three repairs loses first-pass credit once. The result can change as verification proceeds. Unlinked requests can overstate first-pass quality. Use the workflow view to see requests that cannot be tied to a particular board.
+
+- **Internal Crew repairs** count retained repair pieces and reporter additions once each, including outstanding work. The reporter can identify earlier merged pieces with `crew piece add --repairs P1,P2` alongside the normal arguments. Crew records the submitting member and changed files on merge. Older boards may have only the declared paths. A historical reporter reference must name the piece and a matching file.
+- **Verifier requests** count a structured `REPAIR <attempt> <check-id> | <file> | <reason>` once per workflow step, attempt and check ID across note snapshots. Prose, quoted examples and findings alone do not request a repair. To identify the original piece, add `REPAIR_ORIGIN <attempt> <check-id> <board-run-uuid>/P1` on its own line. Repeat the line for each original. Use a distinct check ID for each separate request.
+- **Attribution** follows explicit links back through repairs to earlier originals. Without a link, only a unique exact file match within the same workflow or standalone board qualifies. An invalid target, shared file or missing history leaves the origin unresolved. Individual development handoffs can establish an assignment when all documented prior attempts agree on the agent, team and both revisions. Multiple matching attempts leave the specific attempt unknown. Assignment names require matching revisions. The person fixing a defect may differ from the original author.
+- **Effort** sums completed developer turns attributable to one internal repair under its final claim. Shared or incomplete turns remain unmeasured. A verifier request alone supplies no repair duration. A request that names several originals produces several links but contributes once to the summary.
+
+Use these records to investigate preventability. Check the requirement and evidence available at the original handoff before classifying a repair as avoidable. A request can represent changed scope, missing work or a defect. The two sources can describe the same underlying issue.
+
 ### From a signal to a decision
 
 1. **Observe.** During a weekly review, the workflow owner records the revision, purpose, sample size, affected IDs, baseline, quality gaps and any owner feedback. Use the existing card signals to choose where to look. Small or dissimilar samples are leads.
@@ -154,6 +167,8 @@ CodeDeck uses the same dispatch rules across work workflows with verification no
 - **Developer comparisons.** In **Improvements → Experiments**, select a workflow with a Developer step before the first gate. Choose the baseline preset and **Compare Developer with**, select 5–20 ready cases across the four required categories, then authorize a daily run cap. A saved version queues one comparison before prompt trials under the same cap. Each case uses two runs from the same starting commit, alternating which preset goes first. Only the Developer preset varies. A recommendation requires at least 10% less total active time, wins on at least 80% of pairs, successful candidate cases and all existing quality safeguards. The evidence does not switch agents. Changing the plan or its pinned inputs invalidates the comparison.
 
 ## Performance API contracts
+
+`GET /api/crew-performance/quality` requires exactly one UUID in `workflowRunId` or `crewRunId`. Omit `source` for all repair links or choose `internal`, `verifier` or `work`. Sort by `id,desc` (default) or `id,asc`. Pages are zero-based with `size` 1–100 (default 20). The [response](../shared/crew-quality.mjs) includes the scope, observation time, summary for the full selection, filtered page and attribution evidence. File paths, note bodies and reasons stay local to the calculation. Invalid queries return traced Problem Details.
 
 `GET /api/crew-performance` reads the local CLI's read-only snapshot. Use `page` 0–100000 (default 0), `size` 1–100 (default 20), optional exact run `status`, and `sort=createdAt,asc|desc` (descending by default, then ascending ID). The standard page envelope adds `asOf`. A missing store yields an empty page. Invalid queries or request bodies return 400, unknown subpaths 404, other methods 405 and an unreadable report 500. Errors carry traced Problem Details. [Response contract](../shared/crew-performance.mjs).
 

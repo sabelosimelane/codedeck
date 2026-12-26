@@ -1,3 +1,4 @@
+import { qualityPage, pinnedAssignment } from '../pipelines/crew-quality.js';
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
@@ -7,6 +8,7 @@ import { DEFAULT_SIZE, MAX_SIZE, paginate, parseCollectionQuery } from './collec
 
 const BASE = '/api/crew-settings';
 const PERFORMANCE = '/api/crew-performance';
+const QUALITY = PERFORMANCE + '/quality';
 const EFFORT = PERFORMANCE + '/effort';
 
 /** `limits.active: must be …` as the field it names and what is wrong with it. */
@@ -19,13 +21,19 @@ function fieldErrors(problems) {
 
 const fieldError = (field, message) => new CrewSettingsError('One or more fields failed validation.', 400, [`${field}: ${message}`]);
 
-function performanceQuery(req, effort) {
+function performanceQuery(req, effort, quality) {
   const query = req.query;
   const problems = [];
   if (req.headers['transfer-encoding'] || Number(req.headers['content-length']) > 0) {
     problems.push('body: GET does not accept a body');
   }
   const allowed = ['page', 'size', 'sort', ...(effort ? ['crewRunId', 'workflowRunId'] : ['status'])];
+  if (quality) {
+    allowed.push('source');
+    if (query.source !== undefined && !['work','internal','verifier'].includes(query.source)) {
+      problems.push('source: Use work, internal or verifier');
+    }
+  }
   if (Object.keys(query).some(key => !allowed.includes(key))) {
     problems.push('query: Allowed fields are ' + allowed.join(', '));
   }
@@ -39,7 +47,7 @@ function performanceQuery(req, effort) {
   }
   const page = integer('page', 0, 100000, 0);
   const size = integer('size', 1, MAX_SIZE, DEFAULT_SIZE);
-  const field = effort ? 'errorMs' : 'createdAt';
+  const field = quality ? 'id' : effort ? 'errorMs' : 'createdAt';
   const { sort = field + ',desc', status = null, crewRunId = null, workflowRunId = null } = query;
   if (![field + ',asc', field + ',desc'].includes(sort)) problems.push(`sort: Use ${field},asc or ${field},desc`);
   if (effort) {
@@ -48,7 +56,7 @@ function performanceQuery(req, effort) {
     if ((crewRunId === null) === (workflowRunId === null)) problems.push('query: Supply exactly one run ID');
   } else if (status !== null && !crewStatuses.includes(status)) problems.push('status: Use a valid run status');
   if (problems.length) throw new CrewSettingsError('One or more fields failed validation.', 400, problems);
-  return { page, size, direction: sort.split(',')[1], ...(effort ? { crewRunId, workflowRunId } : { status }) };
+  return { page, size, ...(quality ? {source:query.source ?? null} : {}), direction: sort.split(',')[1], ...(effort ? { crewRunId, workflowRunId } : { status }) };
 }
 
 // The journal and run store validate persisted fields on read. Names are available only
@@ -71,13 +79,7 @@ function effortPage(snapshot, store) {
     result.originTeamId = history.teamId;
     result.originTeamRevision = history.teamRevision;
     result.originTeamName = history.teamName;
-    const recorded = history.attempts.find(entry => entry.stepIndex === stepIndex && entry.attempt === attempt);
-    if (!recorded) return result;
-    const { agentId, agentRevision, teamId, teamRevision } = recorded;
-    const agent = run?.definition.steps[stepIndex]?.agent;
-    const agentName = agent?.id === agentId && agent.assignment?.agentRevision === agentRevision ? agent.name : null;
-    const teamName = history.teamId === teamId && history.teamRevision === teamRevision ? history.teamName : null;
-    return { ...result, agentId, agentRevision, agentName, teamId, teamRevision, teamName };
+    return { ...result, ...pinnedAssignment(row, history, run) };
   });
   return validateCrewEffortPage({ ...snapshot, data });
 }
@@ -86,10 +88,11 @@ function effortPage(snapshot, store) {
  * `GET` and `PUT /api/crew-settings`: whether crews are switched on and their profiles. The crew
  * program validates every field and holds the revision; this passes on what it says.
  * `GET /api/crew-settings/models`: the models each CLI offers, one entry for each CLI.
+ * `GET /api/crew-performance/quality`: original work and repair attribution.
  * `GET /api/crew-performance/effort`: member measurements linked to exact assignment attempts.
  * `GET /api/crew-performance`: a page of local run measurements, computed by the crew program.
  */
-export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
+export function createCrewSettingsRouter({ service, pipelineRunStore, pipelineNoteStore } = {}) {
   if (!['read', 'save', 'models', 'performance', 'effort'].every(name => typeof service?.[name] === 'function')) {
     throw new Error('crew settings router: a service with read(), save(), models(), performance() and effort() is required');
   }
@@ -104,14 +107,16 @@ export function createCrewSettingsRouter({ service, pipelineRunStore } = {}) {
   });
   router.use(BASE, express.json({ limit: '256kb' }));
 
-  router.get([PERFORMANCE, EFFORT], route(async (req, res, next) => {
+  router.get([PERFORMANCE, EFFORT, QUALITY], route(async (req, res, next) => {
     if (req.method !== 'GET') return next();
-    const effort = req.path.toLowerCase().replace(/\/$/, '') === EFFORT;
-    const query = performanceQuery(req, effort);
-    const result = effort ? effortPage(await service.effort(query), pipelineRunStore) : await service.performance(query);
+    const quality = req.path.toLowerCase().replace(/\/$/, '') === QUALITY;
+    const effort = quality || req.path.toLowerCase().replace(/\/$/, '') === EFFORT;
+    const query = performanceQuery(req, effort, quality);
+    const result = quality ? await qualityPage(query, service, pipelineRunStore, pipelineNoteStore)
+      : effort ? effortPage(await service.effort(query), pipelineRunStore) : await service.performance(query);
     res.set('Cache-Control', 'no-store').json(result);
   }));
-  router.all([PERFORMANCE, EFFORT], (_req, res, next) => {
+  router.all([PERFORMANCE, EFFORT, QUALITY], (_req, res, next) => {
     res.set('Allow', 'GET');
     next(new CrewSettingsError('Use GET to read crew performance', 405));
   });

@@ -10,7 +10,7 @@ import { adapterOf } from './adapters/index.js';
 import { createBoard, memberFolder } from './board/board.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
-import { readRows } from './board/rows.js';
+import { internalRepair, readRows } from './board/rows.js';
 import { readUnits } from './board/units.js';
 import { loadProjectConfig } from './config.js';
 import { discoverChecks } from './discover-checks.js';
@@ -544,12 +544,13 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       for (let attempt = 1; attempt <= REPORTER_TURNS; attempt += 1) {
         const member = state().members.find(one => one.id === REPORTER);
         const messages = board.deliver(runId, REPORTER);
+        const internalRepairs = state().pieces.filter(internalRepair).length;
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            workflow, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            workflow, runId, internalRepairs, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
             planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
           })
-          : reporterAgainPrompt({ workflow, messages, missing: attempt > 1 });
+          : reporterAgainPrompt({ workflow, runId, internalRepairs, messages, missing: attempt > 1 });
         const ran = await turn({ member, prompt, cwd: root, variables: {}, signal });
         if (signal?.aborted) return null;
         if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);

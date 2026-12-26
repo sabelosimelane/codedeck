@@ -6,6 +6,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isUuid } from '../shared/pipeline-definitions.mjs';
+import { qualityScope, validateQualitySnapshot } from '../shared/crew-quality.mjs';
 import { crewStatuses, isCrewRunId, validateCrewEffortSource, validateCrewPerformancePage } from '../shared/crew-performance.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../crew/bin/codedeck-crew.mjs', import.meta.url));
@@ -134,6 +135,14 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
     /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */
     models: () => ask(['models'], null, checkedModels),
+    async quality(query) {
+      const scope = qualityScope(query);
+      const snapshot = await ask(['quality', JSON.stringify(scope)], null, validateQualitySnapshot);
+      for (const [field, value] of Object.entries(scope)) {
+        if (value !== null && snapshot.data.some(row => row[field] !== value)) throw new Error('quality: mismatched ' + field);
+      }
+      return snapshot;
+    },
     performance: query => measurements('performance', query, validateCrewPerformancePage),
     effort: query => measurements('effort', query, validateCrewEffortSource),
     /** Only a saved, enabled configuration takes over local Develop steps. */

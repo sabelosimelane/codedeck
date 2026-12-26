@@ -4,7 +4,7 @@ import { performanceCards, performanceRuns } from '../../../utils/performanceApi
 import { failureMessage } from '../definitionForm';
 import { categoryLabel, performanceLevels as levels } from '../performanceLevels';
 import { duration } from './ImprovementProposal';
-import CrewPerformance, { CrewEffortDetails } from './CrewPerformance';
+import CrewPerformance, { CrewEffortDetails, CrewQualityDetails } from './CrewPerformance';
 import ComponentPerformance from './ComponentPerformance';
 import './improvements.css';
 import './workflow-performance.css';
@@ -15,6 +15,7 @@ const nothingFound = {
   'Crew runs': 'No local Crew runs recorded yet.',
   components: 'No matching components in the settled runs.',
   effort: 'No linked effort recorded.',
+  quality: 'No matching evidence.',
   workflows: 'No workflow runs recorded yet.',
   revisions: 'No runs in this time frame.',
   runs: 'No runs on this page.',
@@ -22,7 +23,7 @@ const nothingFound = {
 
 // Each expanded table owns its page. Poll after the last read settles so a slow
 // response can neither overlap the next poll nor overwrite a different page.
-export function Results({ load, label, children }) {
+export function Results({ load, label, children, renderSummary }) {
   const [page, setPage] = useState(0);
   const [retry, setRetry] = useState(0);
   const [result, setResult] = useState(null);
@@ -85,6 +86,7 @@ export function Results({ load, label, children }) {
               </nav>
             )}
           </div>
+          {renderSummary?.(result.summary)}
           {result.data.length ? (
             children(result.data)
           ) : (
@@ -98,6 +100,15 @@ export function Results({ load, label, children }) {
 
 export function RunTable({ runs }) {
   const [selected, setSelected] = useState(null);
+  function toggle(runId, view, label) {
+    const open = selected?.runId === runId && selected.view === view;
+    return (
+      <button aria-expanded={open} aria-label={label + ' for ' + runId}
+        onClick={() => setSelected(open ? null : { runId, view })}>
+        {open ? 'Hide ' + label : label}
+      </button>
+    );
+  }
   return (
     <div className="imp-table">
       <table aria-label="Run evidence">
@@ -126,10 +137,10 @@ export function RunTable({ runs }) {
                 <td>
                   <code>{run.id}</code>
                   <small>{localTime(run.updatedAt)}</small>
-                  <button aria-expanded={selected === run.id} aria-label={'Crew effort for ' + run.id}
-                    onClick={() => setSelected(selected === run.id ? null : run.id)}>
-                    {selected === run.id ? 'Hide Crew effort' : 'Crew effort'}
-                  </button>
+                  <div className="imp-actions">
+                    {toggle(run.id, 'effort', 'Crew effort')}
+                    {toggle(run.id, 'quality', 'First-pass quality')}
+                  </div>
                   {run.issue && <span className="perf-issue">{run.issue}</span>}
                 </td>
                 <td>{run.window}</td>
@@ -156,11 +167,13 @@ export function RunTable({ runs }) {
                 <td>{duration(run.waitMs)}</td>
                 <td>{run.loops}</td>
               </tr>
-              {selected === run.id && (
+              {selected?.runId === run.id && (
                 <tr>
                   <td colSpan={8}>
                     <div className="perf-run-effort">
-                      <CrewEffortDetails Results={Results} scope="workflowRunId" runId={run.id} />
+                      {selected.view === 'quality'
+                        ? <CrewQualityDetails Results={Results} scope="workflowRunId" runId={run.id} />
+                        : <CrewEffortDetails Results={Results} scope="workflowRunId" runId={run.id} />}
                     </div>
                   </td>
                 </tr>

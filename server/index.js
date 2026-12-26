@@ -1192,7 +1192,7 @@ app.use(createEvalsRouter({
   pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
-app.use(createCrewSettingsRouter({ service: crewSettings, pipelineRunStore }));
+app.use(createCrewSettingsRouter({ service: crewSettings, pipelineRunStore, pipelineNoteStore }));
 const pipelinesRouter = createPipelinesRouter({
   launchRefusal: crewSettings.refusalToStart,
   developmentPolicy,
