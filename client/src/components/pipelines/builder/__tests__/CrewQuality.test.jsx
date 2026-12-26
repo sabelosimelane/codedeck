@@ -85,6 +85,37 @@ const issues = [[0, 2], [1, 2], [3], [4], [5]].map((indexes, i) => {
   };
 });
 
+it('shows Verify 3 origins from an earlier board and pending evidence on the board doing the repairs', async () => {
+  const previous = '55555555-5555-4555-8555-555555555555';
+  const crossBoard = { ...issues[0], original: { ...assigned, crewRunId: previous, pieceId: 'P68' },
+    originBasis: 'delivery' };
+  const pending = { ...issues[1], original: null, link: 'unknown', confidence: 'unresolved', needsReview: true };
+  const totals = { ...grouped, unknownOrigins: 1, coverage: { ...grouped.coverage, complete: 5, unresolved: 1 },
+    accountability: { ...grouped.accountability, linked: 5, assignments: 5, pinned: 5, confirmed: 5,
+      unresolved: 1, complete: false } };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, crossBoard, pending, ...issues.slice(2)],
+    { summary: totals })));
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  const rows = await table();
+  expect(rows.getByText('P68')).toBeTruthy();
+  expect(rows.getByText('Replaced source lines')).toBeTruthy();
+  expect(rows.getByText('Pending review')).toBeTruthy();
+});
+
+it.each(['mixed pieces', 'foreign primary', 'no link'])('rejects out-of-scope verifier evidence with %s', async kind => {
+  const foreign = { ...pieces[2], piece: { ...pieces[2].piece, crewRunId: workflowRunId } };
+  const invalid = { ...issues[0] };
+  if (kind === 'mixed pieces') invalid.followUps = [pieces[0], foreign];
+  if (kind === 'foreign primary') invalid.repair = foreign.piece;
+  if (kind === 'no link') {
+    invalid.followUps = [];
+    invalid.original = foreign.piece;
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, invalid, ...issues.slice(1)], { summary: grouped })));
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  expect((await screen.findByRole('alert')).textContent).toContain('Repair evidence belongs to a different run');
+});
+
 it('distinguishes failed checks, verifier issues and shared follow-up pieces without adding time twice', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([repair, ...issues], { summary: grouped })));
   render(<RunTable runs={[run]} />);

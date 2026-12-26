@@ -147,6 +147,12 @@ export function QualityButton({ open, onToggle, runId }) {
 function matchesCrew(row, crewRunId) {
   if (row.source === 'work') return row.original.crewRunId === crewRunId;
   if (row.source === 'internal' && row.repair?.crewRunId !== crewRunId) return false;
+  // A verifier issue belongs to the board doing its explicit follow-ups.
+  // Its source can be on a prior board or still awaiting a decision.
+  if (row.source === 'verifier' && row.followUps?.length) {
+    return (!row.repair || row.repair.crewRunId === crewRunId)
+      && row.followUps.every(({ piece }) => piece.crewRunId === crewRunId);
+  }
   if (row.source === 'verifier' && !row.original) return false;
   return (!row.original || row.original.crewRunId === crewRunId)
     && row.additionalOriginals.every(person => person.crewRunId === crewRunId);
