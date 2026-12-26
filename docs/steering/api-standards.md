@@ -74,12 +74,6 @@ Run with Node 22: `cd server && npx vitest run --maxWorkers=1`.
 
 While crews are off, `POST /api/pipelines/runs` and `POST /api/pipelines/runs/preflight` answer 400 on `stepOverrides` for a local run in which a step's agent launches one.
 
-## Local Crew performance
-
-`GET /api/crew-performance` reads the local CLI's read-only snapshot. Use `page` 0–100000 (default 0), `size` 1–100 (default 20), optional exact run `status`, and `sort=createdAt,asc|desc` (descending by default, then ascending ID). The standard page envelope adds `asOf`. A missing store yields an empty page. Invalid queries or request bodies return 400, unknown subpaths 404, other methods 405 and an unreadable report 500. Errors carry traced Problem Details. [Response contract](../../shared/crew-performance.mjs).
-
-`GET /api/crew-performance/effort` requires exactly one UUID filter, either `workflowRunId` or `crewRunId`. The same paging, snapshot envelope and traced errors apply. Sort by `errorMs,desc` (default) or `errorMs,asc`, then by group identity. Each group contains a Crew, round, member and configuration, with the workflow run, zero-based step and attempt when recorded. The server looks up agent and team revisions by exact attempt. The report is read-only. Unknown attribution remains null.
-
 ## Terminal waiting
 
 | Method and path | Contract |
@@ -534,8 +528,6 @@ Launching with owner decisions requires the private same-origin browser. Program
 GET `/api/pipelines/workflows/:id/builtin-update` returns a single review document with saved revision, target version, digest, nullable conflict and field differences (field, before, after). A renamed copy keeps its display name. Only an unchanged definition with a recorded baseline may be updated. POST the same path with just the reviewed digest from the owner browser to apply it. Success returns the new revision and version. Neither operation accepts query parameters. Invalid input returns 400, denied writes 403, a missing workflow 404 and stale, conflicting or unavailable updates 409. See the A09 explicit built-in update cases in `server/__tests__/pipelines-api.test.js`.
 
 ## Workflow performance
-
-`GET /api/pipelines/improvements/performance/components` requires `workflowId`, `revision` and `purpose` as for the runs endpoint. Optional `runId` (UUID) isolates an instance within the revision’s latest ten settled outcomes. Filter by exact `kind` and sort by `id` (ascending by default) or `name` with an ID tiebreaker. Use zero-based `page` and `size` 1–100 (default 20). The standard response includes `asOf`, per-component measures and at most ten supporting IDs per row. Unmatched groups return an empty page. Invalid filters return 400 and unavailable or changed samples return 503 through the shared traced Problem Details handler. [Contract](../../shared/component-performance.mjs) and [metric definitions](../workflow-performance.md#compare-workflow-instances-steps-agents-crews-and-teams).
 
 The pipelines router serves read-only snapshots at `GET /api/pipelines/improvements/performance` and `GET /api/pipelines/improvements/performance/runs`. Both use the standard page envelope with an additional ISO timestamp `asOf`, zero-based `page` and `size` from 1 to 100 (default 20). The group filters `workflowId` (UUID), `revision` (positive integer) and `purpose` (work or eval) are optional for cards and required for run evidence.
 
