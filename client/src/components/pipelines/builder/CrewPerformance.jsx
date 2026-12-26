@@ -146,7 +146,18 @@ export function QualityButton({ open, onToggle, runId }) {
 
 function matchesCrew(row, crewRunId) {
   if (row.source === 'work') return row.original.crewRunId === crewRunId;
-  if (row.source === 'internal' && row.repair?.crewRunId !== crewRunId) return false;
+  if (row.source === 'internal') {
+    const fix = row.repair;
+    if (!fix) return false;
+    const local = fix.crewRunId === crewRunId;
+    const origins = row.original ? [row.original, ...row.additionalOriginals] : [];
+    if (local && origins.every(person => person.crewRunId === crewRunId)) return true;
+    // The workflow can link a local repair to earlier boards. A saved review
+    // also makes the repair visible on the boards named as sources.
+    return row.workflowRunId !== null && row.link === 'explicit'
+      && row.id === fix.crewRunId + '/' + fix.pieceId
+      && (local || (row.reviewed && origins.some(person => person.crewRunId === crewRunId)));
+  }
   // A verifier issue belongs to the board doing its explicit follow-ups.
   // Its source can be on a prior board or still awaiting a decision.
   if (row.source === 'verifier' && row.followUps?.length) {

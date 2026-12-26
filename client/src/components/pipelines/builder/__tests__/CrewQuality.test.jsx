@@ -291,7 +291,40 @@ it('rejects malformed summaries, other runs and mismatched repair sources even o
 });
 
 const foreign = { ...origin, crewRunId: workflowRunId };
+const earlier = { ...origin, crewRunId: '55555555-5555-4555-8555-555555555555', pieceId: 'P5' };
+const inherited = {
+  ...repair, id: crewRunId + '/P10', original: earlier, repair: { ...repair.repair, pieceId: 'P10' },
+};
+
+it('keeps the whole board visible when local P10 repairs earlier P5, including in the internal filter', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([inherited, finding]))
+    .mockResolvedValueOnce(reply([inherited], { source: 'internal' })));
+  render(<QualityDetails Results={Results} crewRunId={crewRunId} />);
+  const rows = await table();
+  expect(rows.getByText('AC-1')).toBeTruthy();
+  expect(rows.getByText('P5')).toBeTruthy();
+  expect(rows.getByText('P10')).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Show evidence'), { target: { value: 'internal' } });
+  expect((await table()).getByText('P10')).toBeTruthy();
+});
+
+it('shows a reviewed repair on an originating board named among multiple sources', async () => {
+  const reviewed = { ...inherited, additionalOriginals: [origin], reviewed: true, version: 1 };
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(reply([reviewed, { ...finding, original: earlier }], {
+    summary: { ...summary, accountability: { ...accountability, assignments: 3, pinned: 3 } },
+  })));
+  render(<QualityDetails Results={Results} crewRunId={earlier.crewRunId} />);
+  expect((await table()).getByText('P10')).toBeTruthy();
+});
+
 it.each([
+  ['standalone internal repair with a foreign source', 'internal', { ...inherited, workflowRunId: null }],
+  ['foreign internal repair without a review', 'internal', { ...inherited, original: origin,
+    id: earlier.crewRunId + '/P10', repair: { ...inherited.repair, crewRunId: earlier.crewRunId } }],
+  ['another board’s reviewed repair', 'internal', { ...inherited, reviewed: true, version: 1,
+    id: workflowRunId + '/P10', repair: { ...inherited.repair, crewRunId: workflowRunId } }],
+  ['internal repair with a mismatched key', 'internal', { ...inherited, id: earlier.crewRunId + '/P10' }],
+  ['internal repair inferred across boards', 'internal', { ...inherited, link: 'path' }],
   ['original work', 'work', { ...work, original: foreign }],
   ['verifier origin', 'verifier', { ...finding, original: foreign }],
   ['additional verifier origin', 'verifier', { ...finding, additionalOriginals: [foreign] }],

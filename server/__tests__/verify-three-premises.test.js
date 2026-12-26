@@ -176,7 +176,7 @@ function report({
     data: rows,
     source: null,
     summary,
-    page: { currentPage: 0, size: 10, totalElements: rows.length, totalPages: 1, hasNextPage: false },
+    page: { currentPage: 0, size: 10, totalElements: rows.length, totalPages: Math.ceil(rows.length / 10), hasNextPage: false },
   });
 }
 
@@ -252,6 +252,27 @@ it('attributes a repair of a prior verifier fix without treating that fix as fir
   ).toEqual(['P67', 'P68', 'P68']);
   expect(result.summary).toMatchObject({ firstPass: 0, originals: 0, escaped: 0 });
 });
+it('keeps reviewed prior fixes on the source board without counting them as first-pass deliveries', () => {
+  // As in Verify 2, older repairs predate explicit links to the follow-up work.
+  const local = prior.slice(0, 2).map(p => ({ ...p, crewRunId: current }));
+  const reviews = [current + '/P68', previous + '/P68', current + '/P67'];
+  const review = id => {
+    const index = ids.findIndex((_, i) => issue(i) === id);
+    return { workflowRunId, version: 1, classification: 'implementation', originals: [reviews[index]] };
+  };
+  const pieces = [...prior, ...local];
+  const workflow = report({ pieces, review });
+  const board = report({ pieces, review, board: true });
+  expect(workflow.summary.verifierRequests).toBe(3);
+  expect(board.data.map(r => r.checkId).sort()).toEqual([ids[0], ids[2]]);
+  expect(board.data.every(r => r.original.crewRunId === current && r.reviewed && !r.needsReview)).toBe(true);
+  expect(board.summary).toMatchObject({
+    firstPass: 0, originals: 0, escaped: 0, verifierRequests: 2, repairMs: 0,
+    accountability: { confirmed: 2, pinned: 2 },
+    traceability: { failedChecks: 4, linkedChecks: 4, linkedPieces: 0 },
+  });
+});
+
 it('allows review of a prior delivery and rejects the current fixer as its own source', () => {
   const review = (ref) => (id) =>
     id === issue(0)

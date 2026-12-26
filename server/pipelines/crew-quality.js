@@ -506,9 +506,10 @@ export function qualityReport(records, contexts, filter, reviewFor = () => null)
       throw new Error('Review scope mismatch for ' + row.id);
     const classification = review?.classification ?? evidence?.classification ?? 'unresolved';
     const origin = originOf(row, inferred, pieces, contexts.get(row.workflowRunId), evidence, review);
+    // A previous fix can be the source even though the first-pass work map excludes it.
     const targets =
       board && !row.followUps?.length
-        ? origin.pieces.filter((p) => p.crewRunId === board && work.has(key(p)))
+        ? origin.pieces.filter((p) => p.crewRunId === board && (work.has(key(p)) || priorFix(p, row.createdAt)))
         : origin.pieces;
     if (board && !targets.length && !row.followUps?.length) return;
     if (board) summary.verifierRequests++;
