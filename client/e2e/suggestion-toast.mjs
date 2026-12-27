@@ -73,7 +73,7 @@ async function runCase({ width, session, reversed = false, wrapped = false, expi
     await section.getByRole('button', { name: 'Save suggestion settings' }).click();
     const message = page.getByText('Suggestion settings saved', { exact: true });
     await message.waitFor();
-    const notification = message.locator('..');
+    const notification = page.locator('.toast-stack > *').filter({ has: message });
     const closeNotification = notification.locator('[title="Dismiss notification"]');
     await settings.getByRole('button', { name: 'Close settings' }).click();
     await screen.click();
