@@ -1,0 +1,77 @@
+# Next prompt suggestions
+
+CodeDeck can offer a follow-up after an agent finishes a turn in the local terminal you control and are working in. It asks once per eligible turn. When you return to a background terminal, only its latest completed turn is eligible. Switching tabs or reconnecting does not earn another request for the same turn. The prompt needs to be empty, and the terminal needs to be free of workflow or terminal-driver control.
+
+## Choose an advisor
+
+Open **Settings → Agents → Next prompt suggestions**. The initial selection is **No advisor (suggestions off)**. The switches below apply to the agents running in your terminals. One saved advisor serves every enabled terminal.
+
+| Terminal provider | First-use switch |
+| --- | --- |
+| `claude` | Off |
+| `codex` | On |
+| `cursor` | On |
+| `agy` | On |
+| `opencode` | On |
+| `muse` | On |
+| `kiro` | On |
+| `aider` | On |
+
+1. Select a saved agent under **Suggestion advisor**. Review the destination and model displayed below the selection.
+2. For a recognized Claude Code or Codex launch command, leave **Background command mode** on automatic. CodeDeck uses the selected agent's model or that CLI's default. For other saved commands, configure an explicit background command.
+3. Set the terminal switches and click **Save suggestion settings**. To stop all suggestions and keep your switch choices, select **No advisor (suggestions off)** and save.
+
+### Use an explicit background command
+
+Under **Background command**, choose the explicit mode. Enter an absolute path to a local executable and add arguments individually. Each argument is passed literally, including spaces. Use up to 32 arguments of up to 512 characters each. Shell expansion and redirection are unavailable. Keep API keys, passwords and tokens out of the command and arguments.
+
+Click **Save background command**, then save the suggestion settings. Saving the command does not run it. Review and save it again if the saved agent's launch configuration changes.
+
+Explicit commands run under macOS sandboxing in a temporary working directory. They can write there, and network access is possible. Choose an executable and destination you trust. On a host where CodeDeck cannot enforce the sandbox, explicit inference fails.
+
+Read one JSON object from stdin. It contains an `instruction` string and a `context` object. Write exactly one JSON object to stdout, with either of these shapes.
+
+```json
+{"kind":"suggestion","text":"Repeat the isolated test locally."}
+```
+
+```json
+{"kind":"none"}
+```
+
+Suggestion text is one trimmed line of plain text, up to 500 Unicode scalar values, with no control characters. Keep code fences and diagnostic output out of stdout.
+
+## What the advisor receives
+
+The selected advisor's provider may receive the original request, up to 6 earlier exchanges, the latest submitted request and its final reply, and applicable project instructions such as `AGENTS.md` and `CLAUDE.md`. Each exchange contains a submitted request and its final reply. Instructions include their worktree-relative paths and text. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
+
+The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text, instructions and advisor output are excluded from suggestion diagnostics.
+
+## Use the suggestion
+
+Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible and the terminal has focus. Insert pastes once and never sends. Edit the text in the terminal if you like, then press **Enter** yourself to submit. Use **Dismiss** to discard the suggestion. Typing or pasting into the terminal also clears it.
+
+## When a suggestion is unavailable
+
+| Message in the bar | Meaning and what you can do |
+| --- | --- |
+| Conversation of this terminal not identified | CodeDeck cannot tie the pane to one local conversation. Use a supported local CLI with an identifiable session. |
+| Original request missing | The start of the conversation could not be established. Start a fresh conversation if you need suggestions. |
+| Conversation history incomplete | A required part of the history is missing or ambiguous. Try a fresh conversation if the transcript stays incomplete. |
+| Latest reply missing | The turn ended without a usable final reply. Continue manually and check again after the next completed turn. |
+| Project instructions could not be read | The applicable instructions could not be verified. Check that the files are readable and resolve within the worktree. |
+| Conversation may contain a secret | The context triggered a secret check. Use a fresh conversation with sensitive material removed. |
+| Conversation too long to send | The required context exceeds the size or exchange budget. Start a focused conversation. |
+| The advisor needs setup in Settings → Agents | Review the saved advisor and its background command before enabling it. |
+| The advisor is not available | The saved advisor or its executable is missing or unavailable. Check the configuration or select another advisor. |
+| Stored data could not be used | A saved record or transcript was invalid. Check the settings and try a fresh conversation if the issue persists. |
+| The advisor took too long | The request exceeded its time limit. Check whether the advisor is responsive before the next turn. |
+| The advisor failed | The process failed or could not run with its required isolation. Check the executable, arguments and host support. |
+| The advisor gave an unusable answer | The response did not meet the output contract. Check stdout and the JSON format for a custom command. |
+
+## Current limits
+
+- Remote terminals have no conversation readers. An agent that tmux reports as `node` may be inactive without a message.
+- Cursor, Antigravity (`agy`), OpenCode and Kiro require command-line evidence that identifies the conversation.
+- Kiro's format is based on available log readers and has fixture coverage. Live Kiro behavior, including `/rewind` and cancellation records, still needs verification.
+- Extra retention for earlier scope limits uses English cue words. An instruction in another language can age out like any older exchange. Restate important limits in your current request.

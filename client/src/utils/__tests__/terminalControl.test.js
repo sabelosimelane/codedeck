@@ -42,3 +42,21 @@ describe('what a terminal says about who controls it',()=>{
   expect(()=>describeControlStatus({isController:'yes'})).toThrow('isController');
  });
 });
+
+describe('whether input would be sent at once',()=>{
+ it('is true only for a hydrated terminal this window controls on an open socket',()=>{
+  const {c,ws,sent}=setup(); expect(c.canSend()).toBe(false);
+  c.claim(); expect(c.canSend()).toBe(false);
+  c.ready(); expect(c.canSend()).toBe(false);
+  c.state({controllerId:'a',controlRevision:1,cols:80,rows:24,requestId:sent[0].requestId}); expect(c.canSend()).toBe(true);
+  ws.readyState=2; expect(c.canSend()).toBe(false);
+  ws.readyState=1; expect(c.canSend()).toBe(true);
+  c.state({controllerId:'b',controlRevision:2,cols:80,rows:24,requestId:'other'}); expect(c.canSend()).toBe(false);
+ });
+ it('is false for a controller that is not hydrated yet, and after a disconnect',()=>{
+  const {c}=setup(); c.session({attachmentId:'a',controllerId:'a',controlRevision:1,cols:80,rows:24});
+  expect(c.canSend()).toBe(false); c.ready(); expect(c.canSend()).toBe(true);
+  c.disconnect(); expect(c.canSend()).toBe(false);
+ });
+ it('sends nothing by itself',()=>{const {c,sent}=setup();c.ready();c.canSend();expect(sent).toEqual([]);});
+});

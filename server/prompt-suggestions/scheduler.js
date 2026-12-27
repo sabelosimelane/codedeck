@@ -1,0 +1,492 @@
+import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
+import { requireInsertMessage, requireStateMessage } from '../../shared/suggestion-protocol.mjs';
+import { LOCAL_HOST } from '../project-config.js';
+import { TerminalUnavailableError } from '../terminal-driver/targets.js';
+import { sameConfiguration } from './configuration.js';
+import { decideEligibility } from './eligibility.js';
+import { SuggestionRecordError } from './settings-store.js';
+
+const TICK_MS = 1000;
+const RETRY_EVIDENCE_MS = 10000;
+
+function samePane(binding, sessionId, hostId, observation, provider) {
+  return binding.sessionId === sessionId && binding.hostId === hostId
+    && binding.paneId === observation.paneId && binding.incarnationId === observation.incarnationId
+    && binding.provider === provider;
+}
+
+function errorState(error) {
+  if (error instanceof SuggestionRecordError || error?.name === 'SuggestionConversationError') {
+    return { state: 'failed', reason: 'invalid_data' };
+  }
+  return { state: 'failed', reason: 'execution_failed' };
+}
+
+export function createSuggestionScheduler({
+  configuration, panes, binder, sessions, context, claims, advisor, isAutomated, hostOf,
+  clock, wallClock = Date.now, newId = randomUUID, logger,
+}) {
+  const lastRunning = new Map();
+  const lastConversation = new Map();
+  const requests = new Set();
+  let active = null;
+  let timer;
+  let evaluation = null;
+  let requested = false;
+  let closed = false;
+
+  function send(activation, outcome) {
+    const message = requireStateMessage({ type: 'suggestion_state', ...outcome });
+    const previous = activation.message;
+    if (previous?.state === message.state && previous.reason === message.reason
+      && previous.id === message.id && previous.text === message.text) return;
+    if (sendToConnection(activation.connection, message)) activation.message = message;
+  }
+
+  function sendToConnection(connection, message) {
+    try {
+      connection.send(message);
+      return true;
+    } catch (error) {
+      logError(error);
+      return false;
+    }
+  }
+
+  function stopWork(activation) {
+    if (activation.work === null) return;
+    const { controller } = activation.work;
+    activation.work = null;
+    controller.abort();
+  }
+
+  function deactivate() {
+    if (active === null) return;
+    const previous = active;
+    active = null;
+    stopWork(previous);
+    send(previous, { state: 'inactive' });
+    clock.clearTimeout(timer);
+  }
+
+  function invalidate(activation) {
+    stopWork(activation);
+    send(activation, { state: 'finished' });
+  }
+
+  function logError(error) {
+    logger.warn('suggestion.scheduler', { name: error?.name ?? 'Error' });
+  }
+
+  function current(activation, generation, config, hostId, automated) {
+    return active === activation && activation.connection.controls()
+      && activation.generation === generation
+      && hostOf(activation.connection.sessionId) === hostId
+      && isAutomated(activation.connection.sessionId) === automated
+      && sameConfiguration(config, configuration.current());
+  }
+
+  function hasCompletionEvidence(binding, agentStartedAt) {
+    const previous = lastConversation.get(binding.sessionId);
+    const sameInstance = previous?.binding.incarnationId === binding.incarnationId
+      && previous.binding.paneId === binding.paneId && previous.binding.hostId === binding.hostId;
+    const sameConversation = sameInstance && previous.binding.provider === binding.provider
+      && previous.binding.conversationId === binding.conversationId;
+    let after = binding.origin === 'resume' ? agentStartedAt : null;
+    if (sameConversation) after = previous.after;
+    else if (sameInstance) after = previous.evaluatedAt;
+    lastConversation.set(binding.sessionId, { binding, after, evaluatedAt: wallClock() });
+    return after === null || lastRunning.get(binding.sessionId)?.at > after;
+  }
+
+  function startRequest(activation, binding, config, candidate) {
+    const work = {
+      binding, config, candidate, running: lastRunning.get(binding.sessionId),
+      controller: new AbortController(), outcome: null, delivered: false, acceptedId: null,
+    };
+    activation.work = work;
+    send(activation, { state: 'pending' });
+
+    function settle(outcome) {
+      if (active !== activation || activation.work !== work) return;
+      work.outcome = outcome;
+      schedule();
+    }
+    let result;
+    try {
+      result = advisor.suggest(candidate.packet, { signal: work.controller.signal });
+    } catch (error) {
+      result = Promise.reject(error);
+    }
+    const request = Promise.resolve(result).then(
+      result => settle({ result }),
+      error => settle({ error }),
+    );
+    requests.add(request);
+    void request.then(() => requests.delete(request));
+  }
+
+  function unreadable(activation, error) {
+    if (!activation.unreadable) logError(error);
+    activation.unreadable = true;
+    activation.dirty = true;
+    if (activation.work !== null) invalidate(activation);
+    else send(activation, { state: 'waiting' });
+  }
+
+  function deliver(activation, work, config) {
+    if (work.outcome === null || work.delivered) return;
+    work.delivered = true;
+    const { result } = work.outcome;
+    if (Object.hasOwn(work.outcome, 'error')) throw work.outcome.error;
+    if (result.status === 'suggestion' || result.status === 'none') {
+      if (!sameConfiguration(config, result.revisions)) {
+        invalidate(activation);
+      } else if (result.status === 'suggestion') {
+        send(activation, { state: 'visible', id: newId(), text: result.text });
+      } else {
+        activation.work = null;
+        send(activation, { state: 'finished' });
+      }
+      return;
+    }
+    const outcome = {
+      inactive: { state: 'inactive' },
+      cancelled: { state: 'finished' },
+      failed: { state: 'failed', reason: result.reason },
+    }[result.status];
+    if (outcome === undefined) throw new TypeError('Suggestion advisor status is invalid');
+    send(activation, outcome);
+    if (outcome.state === 'failed') activation.failure = activation.message;
+    activation.work = null;
+  }
+
+  async function evaluate(activation) {
+    const { connection, generation } = activation;
+    const { sessionId, incarnationId } = connection;
+    if (!connection.controls()) {
+      deactivate();
+      return;
+    }
+    const config = configuration.current();
+    const automated = isAutomated(sessionId);
+    const hostId = hostOf(sessionId);
+    const remote = hostId !== LOCAL_HOST;
+    const work = activation.work;
+    // An evaluation already in flight when the action arrives cannot authorize it.
+    const acceptedId = work?.acceptedId ?? null;
+    const running = lastRunning.get(sessionId);
+    const stillCurrent = () => {
+      if (activation.work !== work) return false;
+      if (current(activation, generation, config, hostId, automated)) return true;
+      if (active === activation) {
+        activation.dirty = true;
+        if (!connection.controls()) deactivate();
+        else if (activation.work !== null) invalidate(activation);
+      }
+      return false;
+    };
+    if (work !== null && (automated || remote || work.running !== running || !sameConfiguration(work.config, config))) {
+      invalidate(activation);
+      activation.dirty = true;
+      return;
+    }
+
+    let observation = null;
+    // Looking at a pane runs tmux, which nobody asked for while every switch is off.
+    const wanted = config !== null && SUGGESTION_PROVIDERS.some(provider => config.enabled[provider]);
+    if (wanted && !automated && !remote) {
+      try {
+        observation = await panes.observe(sessionId);
+      } catch (error) {
+        if (!stillCurrent()) return;
+        unreadable(activation, error);
+        return;
+      }
+      if (!stillCurrent()) return;
+      activation.unreadable = false;
+    }
+    if (observation?.executionStatus === 'running') lastRunning.set(sessionId, { at: wallClock() });
+    function eligibilityOf(seen) {
+      const paneMatches = seen !== null && seen.sessionId === sessionId && seen.incarnationId === incarnationId;
+      return decideEligibility({
+        controls: true, remote, automated, configuration: config, observation: paneMatches ? seen : null,
+      });
+    }
+    const eligibility = eligibilityOf(observation);
+    if (eligibility.state !== 'eligible') {
+      activation.dirty = true;
+      if (work !== null) invalidate(activation);
+      else send(activation, eligibility);
+      return;
+    }
+
+    const { provider } = eligibility;
+    const screen = observation.text;
+    const changed = activation.dirty || screen !== activation.screen
+      || provider !== activation.provider || observation.paneId !== activation.paneId
+      || !sameConfiguration(activation.config, config);
+    const retry = ['waiting', 'withheld'].includes(activation.message?.state)
+      && clock.now() - activation.lastRead >= RETRY_EVIDENCE_MS;
+    if (work === null && !changed && !retry) return;
+    activation.dirty = false;
+    activation.screen = screen;
+    activation.paneId = observation.paneId;
+    activation.provider = provider;
+    activation.config = config;
+
+    const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId });
+    if (!stillCurrent()) return;
+    if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
+      if (work !== null) invalidate(activation);
+      else send(activation, { state: 'withheld', reason: 'unbound_session' });
+      activation.lastRead = clock.now();
+      return;
+    }
+    const { binding, agentStartedAt } = found;
+    const hasEvidence = hasCompletionEvidence(binding, agentStartedAt);
+    function invalidateEvidence() {
+      activation.invalidatedIdentity = work.candidate.identity;
+      invalidate(activation);
+      activation.dirty = true;
+      schedule();
+    }
+
+    // Check both sides of the pane capture: either the draft or its backing evidence can change.
+    async function evidenceMatches() {
+      let latest;
+      try {
+        latest = await context.read(sessionId, hostId);
+      } catch (error) {
+        if (stillCurrent()) throw error;
+        return false;
+      }
+      if (!stillCurrent()) return false;
+      if (!isDeepStrictEqual(latest, work.candidate)) {
+        invalidateEvidence();
+        return false;
+      }
+      return true;
+    }
+
+    let candidate;
+    if (work !== null) {
+      if (binding !== work.binding) {
+        invalidate(activation);
+        activation.dirty = true;
+        return;
+      }
+      if (work.outcome === null || (work.delivered && acceptedId === null)) {
+        // A turn from another tmux client can finish between polls. Recheck only on a
+        // changed screen so a redraw keeps the offer and idle ticks read no transcripts.
+        if (changed) await evidenceMatches();
+        return;
+      }
+      if (!await evidenceMatches() || !stillCurrent()) return;
+    } else {
+      activation.lastRead = clock.now();
+      candidate = await context.read(sessionId, hostId);
+      if (!stillCurrent()) return;
+      if (candidate.state !== 'ready') {
+        const outcome = { state: candidate.state };
+        if (Object.hasOwn(candidate, 'reason')) outcome.reason = candidate.reason;
+        send(activation, outcome);
+        return;
+      }
+      if (!hasEvidence) {
+        send(activation, { state: 'finished' });
+        return;
+      }
+    }
+    // Capture after the binding lookup so a draft typed in another tmux client during
+    // that lookup also prevents the first claim.
+    let live = await sessions.current(sessionId, hostId);
+    if (!stillCurrent()) return;
+    let fresh;
+    try {
+      fresh = await panes.observe(sessionId);
+    } catch (error) {
+      if (stillCurrent()) unreadable(activation, error);
+      return;
+    }
+    if (!stillCurrent()) return;
+    const confirmed = eligibilityOf(fresh);
+    if (confirmed.state !== 'eligible') {
+      activation.dirty = true;
+      if (work !== null) invalidate(activation);
+      else send(activation, confirmed);
+      return;
+    }
+    if (live !== binding || !samePane(binding, sessionId, hostId, fresh, confirmed.provider)) {
+      activation.dirty = true;
+      if (work !== null) invalidate(activation);
+      else send(activation, { state: 'withheld', reason: 'unbound_session' });
+      return;
+    }
+    if (work !== null) {
+      if (!await evidenceMatches() || !stillCurrent()) return;
+      // That read takes time, and a draft typed in another tmux client sends no input event here. So the
+      // pane is captured again after that read. The conversation and applicable instructions are
+      // checked synchronously after the capture, before sending.
+      live = await sessions.current(sessionId, hostId);
+      if (!stillCurrent()) return;
+      let last;
+      try {
+        last = await panes.observe(sessionId);
+      } catch (error) {
+        if (stillCurrent()) unreadable(activation, error);
+        return;
+      }
+      if (!stillCurrent()) return;
+      const lastEligibility = eligibilityOf(last);
+      if (lastEligibility.state !== 'eligible' || last.text !== fresh.text || live !== binding
+        || !samePane(binding, sessionId, hostId, last, lastEligibility.provider)) {
+        activation.dirty = true;
+        invalidate(activation);
+        return;
+      }
+    }
+    if (fresh.text !== screen || lastRunning.get(sessionId) !== running) {
+      activation.dirty = true;
+      if (work !== null) invalidate(activation);
+      else send(activation, { state: 'waiting' });
+      return;
+    }
+    if (work === null && isDeepStrictEqual(candidate.identity, activation.invalidatedIdentity)) {
+      send(activation, { state: 'finished' });
+      return;
+    }
+    // Evidence can change during the captures and binding lookups. Confirm it at the
+    // last synchronous boundary before consuming a turn or sending advice.
+    if (!context.confirms(binding, work === null ? candidate : work.candidate)) {
+      if (work !== null) invalidateEvidence();
+      else {
+        activation.dirty = true;
+        send(activation, { state: 'waiting' });
+      }
+      return;
+    }
+    if (work !== null) {
+      if (acceptedId === null) {
+        deliver(activation, work, config);
+      } else {
+        sendToConnection(connection, requireInsertMessage({
+          type: 'suggestion_insert', id: acceptedId, inputGeneration: activation.inputGeneration,
+        }));
+        invalidate(activation);
+      }
+      return;
+    }
+    const { identity, ordinal } = candidate;
+    const claim = claims.claim({ identity, ordinal }, { binding: live });
+    if (claim === 'claimed') startRequest(activation, live, config, candidate);
+    else if (claim === 'duplicate' || claim === 'stale') {
+      // The bar with the reason changes the terminal's size, and the agent draws itself again: the
+      // reason of this turn's failed request has to outlive that, until the next turn or a draft.
+      if (activation.failure === undefined || activation.message !== activation.failure) send(activation, { state: 'finished' });
+    } else throw new TypeError('Suggestion claim status is invalid');
+  }
+
+  function schedule() {
+    if (closed || active === null) return;
+    requested = true;
+    clock.clearTimeout(timer);
+    if (evaluation !== null) return;
+    evaluation = Promise.resolve().then(async () => {
+      while (requested && active !== null && !closed) {
+        requested = false;
+        const activation = active;
+        try {
+          await evaluate(activation);
+        } catch (error) {
+          if (active !== activation) continue;
+          if (error instanceof TerminalUnavailableError) {
+            unreadable(activation, error);
+            continue;
+          }
+          const requestFailed = activation.work !== null;
+          stopWork(activation);
+          logError(error);
+          send(activation, errorState(error));
+          if (requestFailed) activation.failure = activation.message;
+        }
+      }
+    }).finally(() => {
+      evaluation = null;
+      if (active !== null && !closed) timer = clock.setTimeout(schedule, TICK_MS);
+    });
+  }
+
+  return {
+    focus(connection, { active: focused, inputGeneration }) {
+      if (closed) return;
+      if (!focused) {
+        if (active?.connection === connection) deactivate();
+        return;
+      }
+      if (!connection.controls()) {
+        connection.send(requireStateMessage({ type: 'suggestion_state', state: 'inactive' }));
+        return;
+      }
+      if (active?.connection !== connection) {
+        deactivate();
+        active = { connection, inputGeneration, generation: 0, dirty: true, work: null, lastRead: 0 };
+      } else if (inputGeneration > active.inputGeneration) {
+        active.inputGeneration = inputGeneration;
+        active.generation += 1;
+        active.dirty = true;
+        if (active.work !== null) invalidate(active);
+      }
+      schedule();
+    },
+    action(connection, { id, action }) {
+      if (closed) return;
+      if (active?.connection !== connection) {
+        sendToConnection(connection, requireStateMessage({ type: 'suggestion_state', state: 'finished' }));
+        return;
+      }
+      if (!connection.controls()) {
+        deactivate();
+        return;
+      }
+      const { work, message } = active;
+      if (work === null || message?.state !== 'visible' || message.id !== id) return;
+      if (action === 'dismiss') {
+        invalidate(active);
+      } else if (work.acceptedId === null) {
+        work.acceptedId = id;
+        schedule();
+      }
+    },
+    released(connection) {
+      if (active?.connection === connection) deactivate();
+    },
+    input(sessionId) {
+      if (active?.connection.sessionId !== sessionId) return;
+      active.generation += 1;
+      active.dirty = true;
+      if (active.work !== null) invalidate(active);
+    },
+    activity(sessionId, { executionStatus }) {
+      if (!closed && executionStatus === 'running') {
+        lastRunning.set(sessionId, { at: wallClock() });
+        if (active?.connection.sessionId === sessionId) active.dirty = true;
+      }
+    },
+    ended(sessionId) {
+      if (active?.connection.sessionId === sessionId) deactivate();
+      lastRunning.delete(sessionId);
+      lastConversation.delete(sessionId);
+    },
+    async close() {
+      closed = true;
+      deactivate();
+      await evaluation;
+      await Promise.all(requests);
+      lastRunning.clear();
+      lastConversation.clear();
+    },
+  };
+}

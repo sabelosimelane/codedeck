@@ -1,0 +1,6 @@
+.suggestion-fields { min-width: 0; margin: 12px 0 0; padding: 0; border: 0; }
+.suggestion-destination { margin-bottom: 12px; }
+.suggestion-switches { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 0 12px; }
+.suggestion-argument { display: flex; align-items: flex-end; gap: 6px; }
+.suggestion-argument > .ui-icon-button { margin-bottom: 12px; }
+.suggestion-problem, .suggestion-actions { margin-top: 12px; }

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, act } from '@testing-library/react';
 import React from 'react';
 
 /**
@@ -508,6 +508,20 @@ describe('Terminal input resume after refocus', () => {
     expect(mocks.term.paste).toHaveBeenCalledWith('one\ntwo');
     expect(mocks.ws.send).toHaveBeenCalledExactlyOnceWith(JSON.stringify({type:'input',data:(bracketed?'\x1b[200~one\rtwo\x1b[201~':'one\rtwo')+'\r',controlRevision:1}));
     expect(sent).toHaveBeenCalledOnce();
+  });
+
+  it.each([true,false])('refuses a suggestion while a resume is unanswered, and pastes it otherwise, resuming=%s',resuming=>{
+    const {getByRole}=render(<Terminal sessionId="advice" cwd="/tmp" isVisible/>);act(()=>vi.advanceTimersByTime(16));
+    mocks.term.paste=vi.fn(text=>mocks.term.onData.mock.calls[0][0](text));
+    const receive=message=>act(()=>mocks.ws.onmessage({data:JSON.stringify(message)}));
+    mocks.ws.readyState=1;act(()=>{mocks.ws.onopen();sessionMessage(mocks.ws,{type:'session',existing:false,suggestions:true});});
+    receive({type:'suggestion_state',state:'visible',id:'advice-1',text:'Run the tests.'});
+    fireEvent.click(getByRole('button',{name:/^Insert/}));
+    if(resuming)act(()=>sessionMessage(mocks.ws,{type:'session',existing:true,suggestions:true}));
+    receive({type:'suggestion_insert',id:'advice-1',inputGeneration:0});
+    if(resuming)receive({type:'replay',chunks:[]});
+    expect(mocks.ws.send.mock.calls.map(([raw])=>JSON.parse(raw)).filter(x=>x.type==='input'))
+      .toEqual(resuming?[]:[{type:'input',data:'Run the tests.',controlRevision:1}]);
   });
 
 });

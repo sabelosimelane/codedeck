@@ -47,6 +47,8 @@ export function createTerminalControl({dimensions,onState,onError}) {
   reject(message){pending=[];claimId=null;wantsClaim=false;onError(message);},
   resize(cols,rows){geometry({cols,rows});if(controller()&&hydrated)send({type:'resize',cols,rows,controlRevision:state.controlRevision});},
   isController:controller,
+  /** Whether input would leave now. Otherwise input() queues it or discards it. */
+  canSend:()=>controller() && hydrated,
   revision:()=>controller()?state.controlRevision:null,
  };
 }

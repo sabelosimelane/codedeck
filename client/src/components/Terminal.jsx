@@ -1,9 +1,12 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState, useCallback } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import { Terminal as XTerm } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import { createTerminalSelection } from '../utils/terminalSelection';
 import { useTerminalWorkflow } from '../hooks/useTerminalWorkflow';
+import { usePromptSuggestions } from '../hooks/usePromptSuggestions';
+import { isInsertShortcut } from '../utils/suggestionBar';
+import SuggestionBar from './SuggestionBar';
 import '@xterm/xterm/css/xterm.css';
 import { useToast } from './ToastContext';
 import { AlertTriangle, ChevronsDown } from 'lucide-react';
@@ -96,6 +99,31 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const sessionReadyRef = useRef(false);
   const controlRef = useRef(null);
   const workflow = useTerminalWorkflow({ wsRef });
+  const suggestible = Boolean(isVisible && isActivePane && !readOnly && !mobile);
+  const suggestions = usePromptSuggestions({
+    eligible: suggestible,
+    onInsert: pasteSuggestion,
+    onRefused: () => showToast({
+      type: 'warning', message: 'The suggestion was not inserted because the terminal changed. Nothing was typed.',
+    }),
+  });
+  // A resize ends a text selection. Keep the bar's height while copying, but hide expired
+  // advice and its controls immediately. New advice waits until the selection ends.
+  const shownSuggestionRef = useRef(null);
+  if (selectionState === 'idle') shownSuggestionRef.current = suggestions.state;
+  const expiredWhileSelecting = shownSuggestionRef.current !== suggestions.state;
+  const latestSuggestionRef = useRef(null);
+  latestSuggestionRef.current = suggestions.state;
+  const suggestionBarRef = useRef(null);
+  // A key that acted on the bar stays with it until it is released. Its repeats would otherwise
+  // reach the agent once the focus is back in the terminal, and an Enter would submit the prompt.
+  const barKeyRef = useRef(null);
+  const barHadFocus = suggestionBarRef.current?.contains(document.activeElement) === true;
+  useLayoutEffect(() => {
+    if (barHadFocus && !suggestionBarRef.current?.contains(document.activeElement) && canRestoreTerminalFocus()) {
+      termRef.current?.focus();
+    }
+  });
   const pendingOutputRef = useRef([]);
   const pendingSnapshotRef = useRef(null);
   const [controlState, setControlState] = useState(null);
@@ -121,10 +149,41 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     },
     onState: state => {
       setControlState(state);
+      suggestions.control(state.isController);
       termRef.current?.resize(state.cols, state.rows);
     },
     onError: message => showToast({ type: 'warning', message }),
   });
+
+  /** What xterm would send for a paste of this text, in the paste mode the program asked for. */
+  function capturePaste(text) {
+    const capture = { data: '' };
+    composerCaptureRef.current = capture;
+    try { termRef.current.paste(text); } finally { composerCaptureRef.current = null; }
+    return capture.data;
+  }
+
+  /** Pastes an authorized suggestion now or not at all: it is never queued, and no Enter is added. */
+  function pasteSuggestion(text) {
+    selectionRef.current?.release();
+    if (readOnlyRef.current || workflow.lockedRef.current || workflow.inputLockedRef.current) return false;
+    if (!sessionReadyRef.current || resumeInFlightRef.current) return false;
+    if (hydrationPendingRef.current || pendingSnapshotRef.current || !controlRef.current.canSend()) return false;
+    const data = capturePaste(text);
+    return data !== '' && controlRef.current.input(data);
+  }
+
+  function insertSuggestion() {
+    selectionRef.current?.release();
+    if (shownSuggestionRef.current === latestSuggestionRef.current) suggestions.insert();
+    termRef.current?.focus();
+  }
+
+  function dismissSuggestion() {
+    selectionRef.current?.release();
+    if (shownSuggestionRef.current === latestSuggestionRef.current) suggestions.dismiss();
+    termRef.current?.focus();
+  }
 
   // Upload a file to the backend and return the saved path
   async function uploadFile(file, host) {
@@ -476,11 +535,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     sendInput: (data,onSent) => sendInputRef.current(data,onSent),
     sendComposer: (text,onSent) => {
       if (typeof text !== 'string' || !text.length || text.length > 65500) throw new Error('Composer text must contain 1–65500 characters.');
-      const capture = { data: '' };
-      composerCaptureRef.current = capture;
-      try { termRef.current.paste(text); } finally { composerCaptureRef.current = null; }
-      if (!capture.data) throw new Error('Terminal did not produce composer paste input.');
-      return sendInputRef.current(`${capture.data}\r`,onSent);
+      const data = capturePaste(text);
+      if (!data) throw new Error('Terminal did not produce composer paste input.');
+      return sendInputRef.current(`${data}\r`,onSent);
     },
     claimControl: () => {
       if (!sessionReadyRef.current) openingClaimRef.current = true;
@@ -772,7 +829,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       // Protocol replies never arrive here; onData filters them first.
       if (readOnlyRef.current) return false;
       if (workflow.inputLockedRef.current) return false;
-      return controlRef.current.input(data,onSent);
+      const sent = controlRef.current.input(data,onSent);
+      suggestions.userInput(data);
+      return sent;
     }
     sendInputRef.current = sendOrBufferInput;
 
@@ -781,7 +840,23 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     // and send the control character directly to the PTY via WebSocket.
     const browserStolenKeys = new Set(['r', 'w', 't', 'n']);
     term.attachCustomKeyEventHandler((event) => {
+      if (barKeyRef.current !== null && event.code === barKeyRef.current) {
+        // A press that is not a repeat is a new one: the release was seen by another window.
+        const newPress = event.type === 'keydown' && !event.repeat;
+        if (newPress || event.type === 'keyup') barKeyRef.current = null;
+        if (!newPress) {
+          event.preventDefault();
+          return false;
+        }
+      }
       if (event.type !== 'keydown') return true;
+      if (shownSuggestionRef.current?.state === 'visible' &&
+          shownSuggestionRef.current === latestSuggestionRef.current && isInsertShortcut(event)) {
+        event.preventDefault();
+        barKeyRef.current = event.code;
+        insertSuggestion();
+        return false;
+      }
       if (event.ctrlKey && !event.shiftKey && !event.altKey && !event.metaKey) {
         const key = event.key.toLowerCase();
         if (browserStolenKeys.has(key)) {
@@ -840,6 +915,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       rehydrateAskedRef.current = false;
       wsRef.current = ws;
       controlRef.current.connect(ws);
+      suggestions.bind(ws);
       hydrationPendingRef.current = false;
       attachmentReadyRef.current = false;
 
@@ -892,6 +968,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
             if (incarnationRef.current && msg.incarnationId !== incarnationRef.current) throw new Error('The original terminal session has ended.');
             if (msg.incarnationId) incarnationRef.current = msg.incarnationId;
             controlRef.current.session(msg);
+            suggestions.session(msg);
             if (msg.historyGuaranteed === true) {
               setHistoryWarning(null);
             }
@@ -908,6 +985,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
             if (msg.type === 'protocol_error') { spawnFailed = true; setFailureMessage(msg.message); setConnectionStatus('failed'); }
           } else if (msg.type === 'workflow_state') {
             workflow.handleMessage(msg);
+          } else if (msg.type === 'suggestion_state' || msg.type === 'suggestion_insert') {
+            suggestions.handleMessage(msg);
           } else if (msg.type === 'snapshot') {
             if (msg.historyGuaranteed !== false) {
               setHistoryWarning(null);
@@ -990,6 +1069,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         sessionReadyRef.current = false;
         openingClaimRef.current = false;
         controlRef.current.disconnect();
+        suggestions.disconnected();
 
         // Don't retry if the server reported a permanent spawn failure
         if (spawnFailed) return;
@@ -1116,6 +1196,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       pendingOutputRef.current = [];
       pendingSnapshotRef.current = null;
       controlRef.current.disconnect();
+      suggestions.disconnected();
       fontSyncCancelled = true;
       retryConnectionRef.current = () => {};
       document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -1161,11 +1242,6 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       onDrop={handleDrop}
     >
       {describeControlStatus(controlState) && <div role="status" className="terminal-control-status">{describeControlStatus(controlState)}</div>}
-      {selectionState !== 'idle' && (
-        <div role="status" style={{ position: 'absolute', bottom: 8, right: 12, zIndex: 5, pointerEvents: 'none', background: 'var(--bg-base)', color: 'var(--text-primary)', padding: '4px 8px', fontSize: 12 }}>
-          Display paused for selection · Cmd+C to copy · Esc to resume
-        </div>
-      )}
       {/* Reconnecting overlay — dims terminal and shows spinner so user knows input is paused */}
       {connectionStatus === 'disconnected' && (
         <div style={reconnectOverlayStyle}>
@@ -1215,41 +1291,66 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
           </div>
         </div>
       )}
-      <div
-        ref={containerRef}
-        title="Hold Option/Alt and drag to select; Cmd+C copies; Esc resumes live output"
-        onPointerDown={event => {
-          if (mobile && event.pointerType === 'touch') return;
-          controlRef.current.claim();
-          if (!selectionRef.current?.isHolding()) syncTerminalViewport({ focus: true });
-          // Direct fallback: ensure focus even if syncTerminalViewport gates bail early
-          if (termRef.current) termRef.current.focus();
-        }}
-        style={{
-          width: '100%',
-          flex: 1,
-          minHeight: 0,
-          touchAction: mobile ? 'none' : 'auto',
-          background: 'var(--bg-base)',
-          padding: '4px 0 0 8px',
-        }}
-      />
-      {/* Scroll to bottom button */}
-      {showScrollBtn && (
-        <button
-          onClick={() => {
-            if (termRef.current) {
-              selectionRef.current?.release();
-              termRef.current.scrollToBottom();
-              setAutoScrollEnabled(true);
-            }
+      {/* The space above the terminal is this element's: the fit counts padding of the terminal's own container as rows. */}
+      <div style={{ position: 'relative', width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', paddingTop: 4, background: 'var(--bg-base)' }}>
+        {selectionState !== 'idle' && (
+          <div role="status" style={{ position: 'absolute', bottom: 8, right: 12, zIndex: 5, pointerEvents: 'none', background: 'var(--bg-base)', color: 'var(--text-primary)', padding: '4px 8px', fontSize: 12 }}>
+            Display paused for selection · Cmd+C to copy · Esc to resume
+          </div>
+        )}
+        <div
+          ref={containerRef}
+          title="Hold Option/Alt and drag to select; Cmd+C copies; Esc resumes live output"
+          onPointerDown={event => {
+            if (mobile && event.pointerType === 'touch') return;
+            controlRef.current.claim();
+            if (!selectionRef.current?.isHolding()) syncTerminalViewport({ focus: true });
+            // Direct fallback: ensure focus even if syncTerminalViewport gates bail early
+            if (termRef.current) termRef.current.focus();
           }}
-          style={scrollBtnStyle}
-          title="Scroll to bottom"
+          style={{
+            width: '100%',
+            flex: 1,
+            minHeight: 0,
+            touchAction: mobile ? 'none' : 'auto',
+            background: 'var(--bg-base)',
+            padding: '0 0 0 8px',
+          }}
+        />
+        {/* Scroll to bottom button */}
+        {showScrollBtn && (
+          <button
+            onClick={() => {
+              if (termRef.current) {
+                selectionRef.current?.release();
+                termRef.current.scrollToBottom();
+                setAutoScrollEnabled(true);
+              }
+            }}
+            style={scrollBtnStyle}
+            title="Scroll to bottom"
+          >
+            <ChevronsDown size={14} />
+            <span>Latest</span>
+          </button>
+        )}
+      </div>
+      {suggestible && (
+        <div
+          ref={suggestionBarRef}
+          // The bar itself is the item of this column: its greatest height is a share of the terminal's.
+          aria-hidden={expiredWhileSelecting || undefined}
+          style={{ display: 'contents', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
+          onKeyDownCapture={event => { barKeyRef.current = event.code; }}
+          onKeyUpCapture={() => { barKeyRef.current = null; }}
         >
-          <ChevronsDown size={14} />
-          <span>Latest</span>
-        </button>
+          <SuggestionBar
+            state={shownSuggestionRef.current}
+            inserting={suggestions.inserting}
+            onInsert={insertSuggestion}
+            onDismiss={dismissSuggestion}
+          />
+        </div>
       )}
     </div>
   );

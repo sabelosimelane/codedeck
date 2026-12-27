@@ -1,4 +1,6 @@
-import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
+import React, { createContext, useContext, useState, useCallback, useLayoutEffect, useRef } from 'react';
+import { flushSync } from 'react-dom';
+import { TOAST_CORNER, measureToastPosition, samePosition } from '../utils/toastPosition.js';
 
 const ToastContext = createContext(null);
 
@@ -48,17 +50,47 @@ const COLORS = {
 
 function ToastContainer({ toasts, onDismiss }) {
   if (toasts.length === 0) return null;
+  return <ToastStack toasts={toasts} onDismiss={onDismiss} />;
+}
+
+/** Mounted only while there is a notification, so nothing is measured without one. */
+function ToastStack({ toasts, onDismiss }) {
+  const stackRef = useRef(null);
+  const [position, setPosition] = useState(TOAST_CORNER);
+  const scrolls = position.maxHeight !== null;
+  const newestId = toasts[toasts.length - 1].id;
+
+  // Read every frame: a dragged divider or a tab switch moves a suggestion bar without any event for it.
+  useLayoutEffect(() => {
+    let placed = measureToastPosition(stackRef.current);
+    setPosition(placed);
+    const follow = () => {
+      frame = requestAnimationFrame(follow);
+      const next = measureToastPosition(stackRef.current);
+      if (samePosition(placed, next)) return;
+      placed = next;
+      flushSync(() => setPosition(next)); // drawn in this frame, together with the bar that moved
+    };
+    let frame = requestAnimationFrame(follow);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
+  // The newest is at the top, which a reversed column reaches with a negative offset.
+  useLayoutEffect(() => {
+    if (scrolls) stackRef.current.scrollTop = -stackRef.current.scrollHeight;
+  }, [scrolls, newestId]);
 
   return (
-    <div style={{
+    <div ref={stackRef} className="toast-stack" style={{
       position: 'fixed',
-      bottom: 16,
-      right: 16,
+      bottom: position.bottom,
+      right: position.right,
       zIndex: 9999,
       display: 'flex',
       flexDirection: 'column-reverse',
       gap: 8,
-      pointerEvents: 'none',
+      pointerEvents: scrolls ? 'auto' : 'none',
+      ...(scrolls ? { maxHeight: position.maxHeight, overflowX: 'hidden', overflowY: 'auto' } : {}),
     }}>
       {toasts.map(toast => (
         <Toast key={toast.id} toast={toast} onDismiss={onDismiss} />
@@ -73,6 +105,7 @@ function Toast({ toast, onDismiss }) {
   return (
     <div style={{
       pointerEvents: 'auto',
+      flexShrink: 0,
       padding: '10px 14px',
       borderRadius: 8,
       background: colors.bg,

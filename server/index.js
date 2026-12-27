@@ -102,6 +102,10 @@ import { createHostExecFile, resolveHostRunner } from './host-exec.js';
 import { createHostFs } from './host-fs.js';
 import { createHostToolsResolver } from './host-tools.js';
 import { createHostsRouter } from './routes/hosts.js';
+import { createConfigRouter } from './routes/config.js';
+import { createPromptSuggestionsRouter, isSuggestionPath } from './routes/prompt-suggestions.js';
+import { createSuggestionSettingsStore } from './prompt-suggestions/settings-store.js';
+import { createPromptSuggestionService } from './prompt-suggestions/service.js';
 import { createProjectsRouter } from './routes/projects.js';
 import { createProjectRepositoriesRouter, REPOSITORIES_PATH } from './routes/project-repositories.js';
 import { createAssistantRouter, ASSISTANT_PATH } from './routes/assistant.js';
@@ -153,6 +157,7 @@ import { createSessionAttentionRouter } from './routes/session-attention.js';
 import { fileURLToPath } from 'node:url';
 import { isDriverPath } from './routes/terminal-drivers.js';
 import { createTerminalDriverService, mountPrivateAccess } from './terminal-driver/service.js';
+import { workflowOwns } from './terminal-driver/start-rules.js';
 import { describeCompanionAccess, readLaunchSettings, resolveLaunchSettings } from './launch-settings.js';
 import { createMobileStore, MobileError } from './mobile-store.js';
 import { createMobileSessionStarter } from './mobile-session-start.js';
@@ -190,8 +195,9 @@ app.use(createFileActions({
   createRunner: createReachabilityAwareRunner,
   editorCommand: () => getConfig('editorCommand'),
 }));
-// Naming and terminal waiting own their parsers so malformed bodies also use their Problem Details handlers.
-app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || /^\/api\/crew-performance(?:\/|$)/i.test(req.path) || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) ? next() : express.json()(req, res, next));
+app.use(createConfigRouter({ db }));
+// Dedicated route parsers keep malformed bodies under their Problem Details handlers.
+app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || /^\/api\/crew-performance(?:\/|$)/i.test(req.path) || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) || isSuggestionPath(req.path) ? next() : express.json()(req, res, next));
 
 // -------------------------------------------------------------------
 // Config helpers (SQLite-backed)
@@ -309,36 +315,6 @@ const projectRepositories = createProjectRepositories({
   startSession: (project, options) => startSessionWithWorktree(project, options),
 });
 app.use(createProjectRepositoriesRouter({ service: projectRepositories }));
-
-// -------------------------------------------------------------------
-// REST API: Config (generic key-value)
-// -------------------------------------------------------------------
-app.get('/api/config/:key', (req, res) => {
-  const value = getConfig(req.params.key);
-  if (value === null) return res.status(404).json({ error: 'key not found' });
-  res.json({ key: req.params.key, value });
-});
-
-app.put('/api/config/:key', (req, res) => {
-  const { value } = req.body;
-  if (value === undefined) return res.status(400).json({ error: 'value required' });
-  setConfig(req.params.key, value);
-  res.json({ key: req.params.key, value });
-});
-
-app.delete('/api/config/:key', (req, res) => {
-  db.prepare('DELETE FROM configs WHERE key = ?').run(req.params.key);
-  res.json({ ok: true });
-});
-
-app.get('/api/config', (req, res) => {
-  const rows = db.prepare('SELECT key, value FROM configs').all();
-  const result = {};
-  for (const row of rows) {
-    result[row.key] = JSON.parse(row.value);
-  }
-  res.json(result);
-});
 
 // -------------------------------------------------------------------
 // REST API: Local system resources
@@ -644,6 +620,8 @@ const terminalRuntime = createTerminalRuntime(runtimeMode, { programStatus: prog
 await prepareMobileDatabase(db);
 const mobileStore = createMobileStore(db);
 const pipelineAgentStore = createAgentStore(db);
+const suggestionSettingsStore = createSuggestionSettingsStore(db, { agentStore: pipelineAgentStore });
+app.use(createPromptSuggestionsRouter({ store: suggestionSettingsStore, logger: console }));
 const namingStore = createNamingStore(db, { agentStore: pipelineAgentStore });
 const namingCli = createCliNamingClient({ agentStore: pipelineAgentStore });
 process.once('exit', () => namingCli.close());
@@ -690,19 +668,38 @@ const terminalStatusCache = createTerminalStatusCache({
   runtime: terminalRuntime,
   listAllSessionIds: () => listAllHostSessionIds(terminalRuntime),
   getReachability: hostReachability.getReachability,
-  onActivity: namingService.observe,
+  // The suggestions keep their own faults, so naming always hears of it too.
+  onActivity: (sessionId, activity) => { promptSuggestions.activity(sessionId, activity); namingService.observe(sessionId, activity); },
 });
 const pipelineRunEngineRef = { current: null };
 // Drives terminals the owner switched it on for. It starts further down, once the runs are reconciled.
+const hostOfTerminal = id => terminalSessionHostStore.get(id)?.host ?? resolveHostRuntime(id)?.host ?? LOCAL_HOST;
 const terminalDrivers = createTerminalDriverService({
   db, http: driverHttp, logger: console, runtime: terminalRuntime, client: namingCli, agentStore: pipelineAgentStore,
   // Read when asked: the run store is created below.
   runStore: { list: () => pipelineRunStore.list() },
-  hostOf: id => terminalSessionHostStore.get(id)?.host ?? resolveHostRuntime(id)?.host ?? LOCAL_HOST,
+  hostOf: hostOfTerminal,
   // A status read before the driver's last Enter must not count as the end of the work it started.
   onReleased: id => terminalStatusCache.renewSession(sessions.get(id) ?? { alive: true }, id),
 });
 app.use(terminalDrivers.router);
+// Asks the owner's advisor for one next prompt for the terminal they are looking at.
+const promptSuggestions = createPromptSuggestionService({
+  db, settingsStore: suggestionSettingsStore, agentStore: pipelineAgentStore, runtime: terminalRuntime, hostOf: hostOfTerminal,
+  isAutomated: id => terminalDrivers.holds(id) || workflowOwns(pipelineRunStore.list(), id),
+  home: os.homedir(), logger: console,
+  // An advisor's own command may not reach CodeDeck. Port 0 lets the system choose, which only tests do.
+  blockedPorts: [process.env.PORT || 43001, process.env.FRONTEND_PORT || 43000].map(Number).filter(port => port !== 0),
+});
+// An end without a signal, such as an uncaught error, waits for nothing: closing kills a running
+// advisor's process group before it first waits.
+process.once('exit', () => { void promptSuggestions.close(); });
+/** A terminal's attachment ended for good. When tmux still has the session, the terminal did not. */
+function terminalEnded(sessionId) {
+  mobileStore.retireSession(sessionId);
+  terminalSessionWorktreeStore.clear(sessionId);
+  if (!terminalRuntime.isSessionRecoverable(sessionId)) promptSuggestions.ended(sessionId);
+}
 const terminalDeleteDeps = {
   sessions, deletedSessionIds, reservedSessionIds, terminalRuntime,
   resolveHostRuntime, namingService, waitingStore: terminalWaitingStore,
@@ -711,6 +708,7 @@ const terminalDeleteDeps = {
   sessionAttention, mobileStore, statusCache: terminalStatusCache,
   driver: terminalDrivers.deletion,
   onSessionDeleted: (sessionId) => {
+    promptSuggestions.ended(sessionId);
     pipelineRunEngineRef.current?.notifySessionClosed?.(sessionId);
   },
 };
@@ -1046,7 +1044,7 @@ const pipelineRunEngine = createRunEngine({
   },
   attachBackground: (sessionId, { cwd } = {}) => attachBackgroundSessionAsync(
     sessionId, sessions, runtimeForSession(sessionId), deletedSessionIds,
-    { cwd, onSessionEnded: endedId => { mobileStore.retireSession(endedId); terminalSessionWorktreeStore.clear(endedId); } },
+    { cwd, onSessionEnded: terminalEnded, suggestions: promptSuggestions.transport },
   ),
   // Resume returns a step to its own terminal while that terminal can still be attached to.
   terminalAvailable: (sessionId) => backgroundSessionAvailableAsync(
@@ -1358,6 +1356,7 @@ const sessionPruneTimer = setInterval(() => {
   const onPruned = (sessionId, entry) => {
     mobileStore.retireSession(sessionId);
     terminalSessionWorktreeStore.clear(sessionId);
+    promptSuggestions.ended(sessionId);
     pipelineRunEngineRef.current?.notifySessionClosed?.(sessionId);
     console.log(`[terminal] pruned session=${sessionId} host=${entry.host ?? 'local'} alive=${entry.alive} wsAttached=${entry.wsAttached}`);
   };
@@ -1374,8 +1373,10 @@ const terminalWsOptions = {
   onInput: (sessionId, data) => { terminalDrivers.ownerInput(sessionId, data); sessionAttention.touch(sessionId); namingService.input(sessionId, data); },
   onDesktopActivity: () => { lastDesktopActivityAt = Date.now(); },
   getSessionIncarnation: (id, { create } = {}) => create ? mobileStore.ensureIncarnation(id) : mobileStore.currentIncarnation(id),
-  onSessionEnded: sessionId => { mobileStore.retireSession(sessionId); terminalSessionWorktreeStore.clear(sessionId); },
-  onNewSession: sessionId => terminalSessionWorktreeStore.clear(sessionId),
+  onSessionEnded: terminalEnded,
+  // Also what a terminal of this name left when it ended while the backend was down.
+  onNewSession: sessionId => { terminalSessionWorktreeStore.clear(sessionId); promptSuggestions.ended(sessionId); },
+  suggestions: promptSuggestions.transport,
   adoptSessionIncarnation: mobileStore.adoptIncarnation,
 };
 wss.on('connection', (ws, req) => {
@@ -1399,7 +1400,12 @@ app.get('/', (_req, res) => res.sendFile(path.join(clientDist, 'index.html')));
 const shutdown = createShutdown({
   pending: () => taskLanding.idle(),
   // Drivers type and ask nothing from the signal on. The ones that wait go on after the next start.
-  stopWork: () => terminalDrivers.close(),
+  // A running request for a suggestion is ended with its process.
+  stopWork: async () => {
+    const stops = await Promise.allSettled([terminalDrivers, promptSuggestions].map(async service => service.close()));
+    const failure = stops.find(({ status }) => status === 'rejected');
+    if (failure) throw failure.reason;
+  },
   timeoutMs: 60_000,
   exit: code => process.exit(code),
   log: message => console.log(message),

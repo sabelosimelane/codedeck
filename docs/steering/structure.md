@@ -315,6 +315,50 @@ The per-terminal Workflow bar and browser control messages were removed. Only pi
   unique legacy provider/model selection to that agent's UUID; `cli-naming-client.js`
   resolves the saved command to a fixed headless profile before each title or review.
 
+## Next prompt suggestions
+
+The [owner guide](../next-prompt-suggestions.md) covers setup, data sharing and insertion. The
+[acceptance record](../reports/2026-12-26-next-prompt-suggestions-acceptance.md) tracks verification evidence.
+`server/__tests__/helpers/suggestion-providers.js` supplies the eight transcript fixtures used by the
+context matrix and socket bench. The `suggestion-journey-*.test.js` server suites cover provider,
+matrix, race and guard cases. `client/e2e/suggestion-journey.mjs` and `suggestion-races.mjs`
+exercise the App through the local browser harness.
+
+When the agent in the focused local terminal completes a turn, CodeDeck recovers that turn (`server/prompt-suggestions/context.js`),
+asks the configured advisor for one reply and sends it to the socket that controls the terminal. A bar below the terminal
+shows it, and the owner inserts or dismisses it. Contract: `docs/specifications/2026-12-26-115529-next-prompt-suggestions-spec.md`.
+
+- `server/prompt-suggestions/service.js` puts the parts together; `server/index.js` gives it the backend's own and passes its
+  `transport` to `ws-handler.js`. `scheduler.js` follows the one active pane and makes at most one request per completed turn,
+  checking again before the claim and before the reply is sent. A terminal a workflow or a driver controls gets none.
+- `eligibility.js` decides from the live screen, `configuration.js` reads the settings, advisor and background command as one
+  value, and `terminal-processes.js` looks at the pane's processes and their open files. From these `conversation-binder.js`
+  binds the terminal to the one conversation it runs, or to none: then, and on a remote host, the suggestion is withheld.
+- `claim-store.js` stores the last claimed turn of a terminal before the advisor is asked, so a reconnect or restart never asks
+  twice. The claim is removed when the terminal really ends, not when a browser disconnects.
+- `shared/suggestion-protocol.mjs` checks the socket messages on both sides (see `/ws/terminal` in `api-standards.md`).
+  `client/src/hooks/usePromptSuggestions.js`, used by `Terminal.jsx`, reports focus and typing, holds the last state
+  and asks for an insertion, which it checks again before the terminal pastes the text.
+- `client/src/components/SuggestionBar.jsx` with `suggestion-bar.css` draws the bar. It binds no key and never takes the focus.
+  `client/src/utils/suggestionBar.js` holds its pure reducer, the words for every reason and `isInsertShortcut`.
+
+- `server/prompt-suggestions/advisor-service.js` wires the advisor. `advisor-resolver.js` resolves the saved selection,
+  and `advisory.js` serializes the fixed instruction and validated context as JSON.
+- `server/prompt-suggestions/isolation.js` checks provider flags or applies the explicit command sandbox.
+  `process-runner.js` bounds the child process, and `reply.js` validates the reply. `advisor.js` coordinates a single
+  request and tracks the configured advisor's circuit breaker.
+
+- `shared/prompt-suggestions.mjs` holds the field rules, first-use values and config keys. `shared/prompt-advisor.mjs`
+  `describeAdvisor` says what a saved agent would be asked as an advisor and what setup it still needs; it runs nothing.
+- `server/prompt-suggestions/settings-store.js` reads and writes the settings and one background command per agent, with
+  revisions compared in the write transaction. Only a missing row means first use; a damaged one is an error.
+- `server/routes/prompt-suggestions.js` serves both under `/api/prompt-suggestions` (see `api-standards.md`).
+- Reserved keys in `configs`: `promptSuggestions.v1` (settings), `promptAdvisor.v1.<agentId>` (background command) and
+  `promptLastTurn.v1.<scope>` (last claimed turn, written by `claim-store.js`). `server/prompt-suggestions/reserved-config.js` names
+  them, and the generic `/api/config` routes (`server/routes/config.js`) refuse them and leave them out of the list.
+- `client/src/components/pipelines/SuggestionSettings.jsx` is the section in Settings → Agents, over
+  `client/src/utils/promptSuggestionsApi.js`. `SuggestionSettingsFlow.test.jsx` runs it over the real store and routes.
+
 ## Role evals
 
 - `server/routes/evals.js` owns `/api/evals`. The stores in `server/evals/` guard rows from

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render } from '@testing-library/react';
+import { render, act } from '@testing-library/react';
 import React from 'react';
 
 /**
@@ -154,5 +154,22 @@ describe('Terminal readOnly', () => {
     sessionMessage(mocks.ws, { type: 'session', sessionId: 'eval-1', existing: true });
     mocks.ws.onmessage?.({ data: JSON.stringify({ type: 'output', data: 'agent did the thing', seq: 1 }) });
     expect(mocks.term.write).toHaveBeenCalled();
+  });
+
+  it('shows no suggestion bar and pastes nothing, whatever the backend sends', () => {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const { queryByRole } = render(<Terminal sessionId="eval-1" cwd="/tmp" isVisible readOnly />);
+    act(() => vi.advanceTimersByTime(16));
+    mocks.term.paste = vi.fn();
+    mocks.ws.readyState = 1;
+    act(() => {
+      mocks.ws.onopen?.();
+      sessionMessage(mocks.ws, { type: 'session', sessionId: 'eval-1', existing: false, suggestions: true });
+      mocks.ws.onmessage({ data: JSON.stringify({ type: 'suggestion_state', state: 'visible', id: 'advice-1', text: 'Run the tests.' }) });
+      mocks.ws.onmessage({ data: JSON.stringify({ type: 'suggestion_insert', id: 'advice-1', inputGeneration: 0 }) });
+    });
+    expect(queryByRole('status', { name: 'Suggested next prompt' })).toBeNull();
+    expect(mocks.term.paste).not.toHaveBeenCalled();
+    expect(mocks.ws.close).not.toHaveBeenCalled();
   });
 });
