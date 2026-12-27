@@ -4,7 +4,7 @@
 
 **Plan**: `docs/plans/2026-12-26-115529-next-prompt-suggestions-design.md`
 
-**Status**: Built, waiting for Verify
+**Status**: Phase 6 FULLY TESTED locally on 2026-12-27
 
 **Last completed**: Phase 6: Final verification and cleanup
 
@@ -471,3 +471,9 @@ Green, on the merged worktree with Node 22: `npx --no-install vitest run --maxWo
 
 - `suggestion-journey-freshness` "drops it on a malformed record" failed once on a busy machine (load average about 10): no outcome had arrived when its fixed wait of 0.7 seconds ended. It then passed 6 times alone and once with the whole file. The likely cause is the load; that is not proven, and the test was not changed.
 - Not run since this repair: both full suites, `check:crew`, the client build, the browser journeys and the other `suggestion-*` server suites. No client file changed.
+
+### Feature test — Phase 6, 2026-12-27
+
+**FULLY TESTED locally** on `codex/next-prompt-suggestions`. Three scheduler and eight client regressions first failed. Repairs cover drafts entered during a session lookup, a new turn between polls, command edits during a settings refresh and expired suggestions while copying. All 3,781 suggestion tests and the four Chrome journeys passed, including positive and withheld cases for all eight providers.
+
+The client suite passed 3,930 of 3,930. The server suite had one unrelated Analyse timeout and eight skips. The test agent now waits for a complete iteration identifier. Its file passed 18 of 18 on rerun, giving 12,341 passes and eight skips across the two runs. Build and repository checks passed. See the [acceptance record](../reports/2026-12-26-next-prompt-suggestions-acceptance.md) for evidence and limits. Check integration with current `main` before release. Live providers remain outside local acceptance.

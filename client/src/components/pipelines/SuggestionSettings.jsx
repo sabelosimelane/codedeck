@@ -18,7 +18,7 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
  * revision it was made from, so a change made elsewhere shows as a conflict when the draft is saved.
  * `read`, `write`, `toDraft` and `toPayload` must be stable; `write(payload, saved)` sends one save.
  */
-function useDraft({ read, write, toDraft, toPayload, isConflict, savedMessage }) {
+function useDraft({ read, write, toDraft, toPayload, isConflict, savedMessage, allowLoad }) {
   const { showToast } = useToast();
   const [state, setState] = useState({ saved: null, draft: null });
   const [errors, setErrors] = useState({});
@@ -27,8 +27,8 @@ function useDraft({ read, write, toDraft, toPayload, isConflict, savedMessage })
   const turn = useRef(0); // Only the newest read may answer, and none that began before a save.
   const busy = useRef(false);
   const dirty = state.saved !== null && !same(toPayload(state.draft), toPayload(toDraft(state.saved)));
-  const dirtyNow = useRef(dirty);
-  dirtyNow.current = dirty;
+  const latest = useRef(null);
+  latest.current = { dirty, draft: state.draft, allowLoad };
 
   const show = useCallback((record) => {
     setState({ saved: record, draft: toDraft(record) });
@@ -42,7 +42,9 @@ function useDraft({ read, write, toDraft, toPayload, isConflict, savedMessage })
     const current = () => own === turn.current && !signal?.aborted;
     try {
       const record = await read({ signal });
-      if (current() && (replace || !dirtyNow.current)) show(record);
+      if (!current() || (!replace && latest.current.dirty)) return;
+      const { draft, allowLoad } = latest.current;
+      if (!allowLoad || allowLoad(draft, record, replace)) show(record);
     } catch (failure) {
       if (!current()) return;
       // A draft in conflict keeps its way out: the saved settings can be asked for again.
@@ -208,13 +210,29 @@ async function settingsConflict(saved) {
 
 /** Settings → Agents: the shared advisor, the eight terminal switches and how the advisor is asked. */
 export default function SuggestionSettings({ agents, active = false, onDirtyChange, onReloadAgents }) {
+  const [commandDirty, setCommandDirty] = useState(false);
+  const deferredRefresh = useRef(false);
+  const confirmDiscard = () => window.confirm('Discard the unsaved background command of this agent?');
   const { saved, draft, dirty, errors, problem, saving, load, save, edit } = useDraft({
     read: getSuggestionSettings, write: writeSettings, toDraft: settingsPayload, toPayload: settingsPayload,
     isConflict: settingsConflict, savedMessage: 'Suggestion settings saved',
+    // Changing the advisor unmounts its command editor. Check at response time because
+    // the owner may have started editing while a settings read was in flight.
+    allowLoad(current, incoming, replace) {
+      if (!commandDirty || current.agentId === incoming.agentId) return true;
+      if (replace) return confirmDiscard();
+      deferredRefresh.current = true;
+      return false;
+    },
   });
   const [stored, setStored] = useState(null); // The selected agent's saved background command.
-  const [commandDirty, setCommandDirty] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!commandDirty && deferredRefresh.current) {
+      deferredRefresh.current = false;
+      load();
+    }
+  }, [commandDirty, load]);
   useEffect(() => {
     const controller = new AbortController();
     load({ signal: controller.signal });
@@ -237,7 +255,7 @@ export default function SuggestionSettings({ agents, active = false, onDirtyChan
   const agent = agents.find(one => one.id === agentId) ?? null;
   const background = agent !== null && stored?.agentId === agent.id ? stored : null;
   const choose = (value) => {
-    if (commandDirty && !window.confirm('Discard the unsaved background command of this agent?')) return;
+    if (commandDirty && !confirmDiscard()) return;
     edit({ agentId: value === '' ? null : value }, 'agentId');
   };
   return (

@@ -278,7 +278,12 @@ export function createSuggestionScheduler({
         activation.dirty = true;
         return;
       }
-      if (work.outcome === null || (work.delivered && acceptedId === null)) return;
+      if (work.outcome === null || (work.delivered && acceptedId === null)) {
+        // A turn from another tmux client can finish between polls. Recheck only on a
+        // changed screen so a redraw keeps the offer and idle ticks read no transcripts.
+        if (changed) await evidenceMatches();
+        return;
+      }
       if (!await evidenceMatches() || !stillCurrent()) return;
     } else {
       activation.lastRead = clock.now();
@@ -295,13 +300,10 @@ export function createSuggestionScheduler({
         return;
       }
     }
-    // For an insertion, check the binding before the last capture so a draft
-    // typed during that asynchronous lookup still wins.
-    let live;
-    if (acceptedId !== null) {
-      live = await sessions.current(sessionId, hostId);
-      if (!stillCurrent()) return;
-    }
+    // Capture after the binding lookup so a draft typed in another tmux client during
+    // that lookup also prevents the first claim.
+    let live = await sessions.current(sessionId, hostId);
+    if (!stillCurrent()) return;
     let fresh;
     try {
       fresh = await panes.observe(sessionId);
@@ -316,10 +318,6 @@ export function createSuggestionScheduler({
       if (work !== null) invalidate(activation);
       else send(activation, confirmed);
       return;
-    }
-    if (acceptedId === null) {
-      live = await sessions.current(sessionId, hostId);
-      if (!stillCurrent()) return;
     }
     if (live !== binding || !samePane(binding, sessionId, hostId, fresh, confirmed.provider)) {
       activation.dirty = true;

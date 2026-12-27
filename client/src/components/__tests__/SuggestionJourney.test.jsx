@@ -228,13 +228,13 @@ describe('suggestion client journey', () => {
     expect(inputs(ws)).toEqual([]);
   });
 
-  it('passes the shortcut to the terminal when a paused selection displays a withdrawn suggestion', () => {
+  it('passes the shortcut to the terminal when advice is withdrawn during selection', () => {
     const { ws, term, container } = open();
     receive(ws, visible());
     fireEvent.mouseDown(container.querySelector('[title^="Hold Option"]'), { button: 0, altKey: true });
     screen.getByText(/Display paused for selection/);
     receive(ws, state('finished'));
-    expect(bar()?.textContent).toContain(TEXT);
+    expect(bar()).toBeNull();
     expect(press(term, 'keydown', SHORTCUT)).toEqual(untouched);
     expect(actions(ws)).toEqual([]);
     expect(inputs(ws)).toEqual([]);

@@ -440,13 +440,32 @@ describe('suggestion bar in the terminal', () => {
       expect(bar()?.textContent).toContain(TEXT);
     });
 
-    it('inserts only the text that was on the screen', () => {
+    it.each(['blur', 'inactive', 'waiting'])('hides expired advice on %s without ending the selection', event => {
+      const { ws, container, term } = openVisible();
+      select(container);
+      const original = bar();
+      if (event === 'blur') act(() => window.dispatchEvent(new Event('blur')));
+      else receive(ws, state(event));
+      expect(bar()).toBeNull();
+      expect(original.isConnected).toBe(true); // keep the terminal's height until selection ends
+      expect(getComputedStyle(original).visibility).toBe('hidden');
+      expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+      screen.getByText(/Display paused for selection/);
+      expect(press(term, 'keydown', SHORTCUT)).toEqual(untouched);
+      expect(actions(ws)).toEqual([]);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+      expect(bar()).toBeNull();
+      expect(original.isConnected).toBe(false);
+    });
+
+    it('never transfers a click on expired advice to its replacement', () => {
       const { ws, container } = openVisible();
       select(container);
+      const originalInsert = button(/^Insert/);
       receive(ws, state('pending'));
       receive(ws, visible('advice-2', 'Another prompt.'));
-      expect(bar()?.textContent).toContain(TEXT);
-      fireEvent.click(button(/^Insert/));
+      expect(bar()).toBeNull();
+      fireEvent.click(originalInsert);
       expect(actions(ws)).toEqual([]);
       expect(bar()?.textContent).toContain('Another prompt.');
     });

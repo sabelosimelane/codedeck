@@ -455,6 +455,29 @@ describe('evidence before the first claim', () => {
     });
   });
 
+  it('waits for an external draft typed during the final binding lookup to clear', async () => {
+    const f = fixture();
+    recordedEvidence(f);
+    const resume = pauseCall(f.current, 3);
+    f.focus();
+    await advance();
+    f.screen(draft);
+    resume();
+    await advance(1000);
+    expect(f.claim).not.toHaveBeenCalled();
+    expect(f.suggest).not.toHaveBeenCalled();
+    expect(frames(f.a)).toEqual([state('waiting')]);
+
+    f.screen(empty);
+    await advance(1000);
+    expect(f.claim).toHaveBeenCalledTimes(1);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    f.resolve();
+    await advance();
+    expect(frames(f.a)).toEqual([state('waiting'), pending, visible]);
+    await f.scheduler.close();
+  });
+
   it('does not claim or suggest if confirmation throws', async () => {
     const f = fixture();
     f.confirms.mockImplementationOnce(() => { throw new Error('confirmation failed'); });
@@ -748,6 +771,43 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
     expect(f.signal().aborted).toBe(true);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.logger.warn.mock.calls).toEqual([['suggestion.scheduler', { name: 'Error' }]]);
+    await f.scheduler.close();
+  });
+});
+
+describe.each(['pending', 'visible'])('external turn while advice is %s', stage => {
+  it('keeps advice on a redraw and replaces it when another turn finishes between polls', async () => {
+    const f = fixture();
+    const changes = recordedEvidence(f);
+    let finishFirst;
+    f.suggest.mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }));
+    f.focus();
+    await advance();
+    if (stage === 'visible') {
+      finishFirst(suggestion);
+      await advance();
+    }
+    const initial = stage === 'visible' ? [pending, visible] : [pending];
+    f.screen({ ...empty, text: 'same answer after a resize' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual(initial);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    expect(f.signal().aborted).toBe(false);
+
+    // A request made through another tmux client can finish before we see it running.
+    changes['new turn']();
+    f.screen({ ...empty, text: 'a new answer and an empty prompt' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual([...initial, finished, pending]);
+    expect(f.signal().aborted).toBe(true);
+    expect(f.claim.mock.calls.map(([claim]) => claim.identity.turnId)).toEqual(['t1', 't2']);
+    expect(f.suggest.mock.calls.map(([packet]) => packet.latestReply)).toEqual(['Reviewed change 1', 'Reviewed change 2']);
+    if (stage === 'pending') finishFirst(suggestion);
+    f.resolve({ ...suggestion, text: 'Advice for turn two' });
+    await advance(2000);
+    const id = stage === 'visible' ? 'next-suggestion-id' : visible.id;
+    expect(frames(f.a)).toEqual([...initial, finished, pending, state('visible', { id, text: 'Advice for turn two' })]);
+    expect(f.suggest).toHaveBeenCalledTimes(2);
     await f.scheduler.close();
   });
 });

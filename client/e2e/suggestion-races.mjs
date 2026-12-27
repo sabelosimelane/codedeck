@@ -25,6 +25,12 @@ async function until(check, description, timeout = 8_000) {
   }
 }
 
+// React can mount the bar before ResizeObserver has fitted xterm to its new height.
+// Measure the first painted layout, after the observer has had a frame to run.
+const afterResize = page => page.evaluate(() => new Promise(resolve => {
+  requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+}));
+
 function journey(name, automation, { split = false } = {}) {
   test(name, { timeout: 45_000 }, async () => {
     const stage = await createSuggestionStage(NAMES);
@@ -222,6 +228,7 @@ journey('a narrow split pane presents and inserts one long suggestion', async ({
   await started(LEFT, request);
   await owner.visible(LEFT, request);
   const bar = owner.bar(LEFT);
+  await afterResize(owner.page);
   const fits = await bar.evaluate(element => {
     const bounds = element.getBoundingClientRect();
     const pane = element.closest('[data-testid="terminal-pane-card"]').getBoundingClientRect();
@@ -289,6 +296,35 @@ journey('changing the selected advisor invalidates inference before the next tur
   await owner.visible(LEFT, next);
   assert.equal(stage.bench.settings.settings().agentId, replacement.id);
   for (const name of NAMES) assert.equal(stage.agent(name).received, '');
+});
+
+journey('a second completed turn during copying retires the old bar without resizing the terminal', async ({ stage, owner, turn, started }) => {
+  const first = turn(LEFT, 'BeforeCopy');
+  await started(LEFT, first);
+  await owner.visible(LEFT, first);
+  await afterResize(owner.page);
+  const pane = owner.card(LEFT);
+  const terminal = pane.locator('.xterm-screen');
+  const { x, y, height } = await terminal.boundingBox();
+  const { keyboard, mouse } = owner.page;
+  await keyboard.down('Alt');
+  await mouse.move(x + 20, y + 200);
+  await mouse.down();
+  await mouse.move(x + 200, y + 260, { steps: 5 });
+  await mouse.up();
+  await keyboard.up('Alt');
+  const paused = pane.getByText(/^Display paused for selection/);
+  await paused.waitFor();
+
+  const next = turn(LEFT, 'DuringCopy');
+  await started(LEFT, next);
+  await until(() => owner.received.some(({ frame }) => frame.text === advice(next)), 'the newer answer');
+  await owner.bar(LEFT).waitFor({ state: 'hidden' });
+  assert.equal(await paused.isVisible(), true);
+  assert.equal((await terminal.boundingBox()).height, height);
+  await keyboard.press('Escape');
+  await owner.visible(LEFT, next);
+  assert.equal(stage.agent(LEFT).received, '');
 });
 
 journey('typing during inference keeps the exact draft and cancels the advice', async ({ stage, owner, hold, release, turn, started, privateText }) => {

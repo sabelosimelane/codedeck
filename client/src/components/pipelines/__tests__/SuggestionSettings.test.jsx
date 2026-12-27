@@ -290,6 +290,28 @@ describe('loading and saving', () => {
     expect(button('Load saved settings')).toBeTruthy();
   });
 
+  it('asks before a conflict reload replaces a different advisor’s command draft', async () => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    storeSettings();
+    await open();
+    await loadedCommand();
+    type('Background command mode', 'explicit');
+    type('Executable', '/opt/example/mine');
+    fireEvent.click(box('Kiro'));
+    storeSettings({ revision: 9, agentId: CODEX.id });
+    api.saveSuggestionSettings.mockRejectedValueOnce(refused(409, 'The settings were changed elsewhere'));
+    press(SAVE);
+    await screen.findByRole('button', { name: 'Load saved settings' });
+    await act(async () => press('Load saved settings'));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(advisor().value).toBe(CLAUDE.id);
+    expect(screen.getByLabelText('Executable').value).toBe('/opt/example/mine');
+    await act(async () => press('Load saved settings'));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(advisor().value).toBe(CODEX.id);
+    expect(api.saveAgentBackground).not.toHaveBeenCalled();
+  });
+
   it('offers the saved settings when the outcome of a save is unknown', async () => {
     api.saveSuggestionSettings.mockRejectedValueOnce(new api.SuggestionApiError('network', 'The backend cannot be reached'));
     await open();
@@ -458,6 +480,29 @@ describe('changes made elsewhere', () => {
     await screen.findByLabelText('Suggestion advisor');
     storeSettings({ agentId: CODEX.id });
     rerender(ui(AGENTS, true));
+    await waitFor(() => expect(advisor().value).toBe(CODEX.id));
+  });
+
+  it.each(['before the refresh', 'during the refresh'])('keeps a command edited %s when only the saved advisor changes', async timing => {
+    storeSettings();
+    const { rerender } = await open();
+    await loadedCommand();
+    const refresh = deferred();
+    api.getSuggestionSettings.mockReturnValueOnce(refresh.promise);
+    const changeAdvisor = () => rerender(ui([...AGENTS]));
+    if (timing === 'during the refresh') changeAdvisor();
+    type('Background command mode', 'explicit');
+    type('Executable', '/opt/example/mine');
+    if (timing === 'before the refresh') changeAdvisor();
+    storeSettings({ revision: 9, agentId: CODEX.id });
+    await act(async () => refresh.resolve(settings));
+    expect(advisor().value).toBe(CLAUDE.id);
+    expect(screen.getByLabelText('Executable').value).toBe('/opt/example/mine');
+    expect(dirty()).toBe(true);
+    press(SAVE_COMMAND);
+    await waitFor(() => expect(backgrounds[CLAUDE.id]?.executable).toBe('/opt/example/mine'));
+    expect(backgrounds[CODEX.id]).toBeUndefined();
+    expect(api.saveSuggestionSettings).not.toHaveBeenCalled();
     await waitFor(() => expect(advisor().value).toBe(CODEX.id));
   });
 

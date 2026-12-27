@@ -107,10 +107,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       type: 'warning', message: 'The suggestion was not inserted because the terminal changed. Nothing was typed.',
     }),
   });
-  // The bar takes height from the terminal, and a resize ends a text selection. So the bar stays as
-  // it is while text is selected, and only what it shows can be inserted.
+  // A resize ends a text selection. Keep the bar's height while copying, but hide expired
+  // advice and its controls immediately. New advice waits until the selection ends.
   const shownSuggestionRef = useRef(null);
   if (selectionState === 'idle') shownSuggestionRef.current = suggestions.state;
+  const expiredWhileSelecting = shownSuggestionRef.current !== suggestions.state;
   const latestSuggestionRef = useRef(null);
   latestSuggestionRef.current = suggestions.state;
   const suggestionBarRef = useRef(null);
@@ -1338,7 +1339,8 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         <div
           ref={suggestionBarRef}
           // The bar itself is the item of this column: its greatest height is a share of the terminal's.
-          style={{ display: 'contents' }}
+          aria-hidden={expiredWhileSelecting || undefined}
+          style={{ display: 'contents', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
           onKeyDownCapture={event => { barKeyRef.current = event.code; }}
           onKeyUpCapture={() => { barKeyRef.current = null; }}
         >

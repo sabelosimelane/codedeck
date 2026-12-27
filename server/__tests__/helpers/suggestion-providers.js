@@ -224,4 +224,3 @@ export const PROVIDER_FIXTURES = {
     malformed: append(Buffer.from('\ntimer \xff\n', 'latin1')),
   },
 };
-
