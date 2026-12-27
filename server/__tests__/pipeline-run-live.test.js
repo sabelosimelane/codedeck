@@ -90,7 +90,8 @@ process.stdin.on('data', chunk => {
   if (chunk.includes('/clear')) { buf = ''; armed = true; return; }
   if (!armed) return;
   buf += chunk;
-  const match = buf.match(/Iteration identifier: ([\\w-]+)/);
+  // The PTY can split the identifier itself across two chunks. Wait for its line ending.
+  const match = buf.match(/Iteration identifier: ([\\w-]+)\\n/);
   if (!match) return;
   const id = match[1];
   armed = false;
