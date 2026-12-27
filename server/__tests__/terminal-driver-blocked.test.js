@@ -61,7 +61,7 @@ describe('a driver that needs its owner', () => {
     expect(bench.calls).toHaveLength(2);
     expect(bench.calls[1].packet).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message: 'Approve the deploy?', reason: 'It needs the owner' }] });
     await answerCall(2, prompt(QUESTION));
-    await bench.advance(1_100);
+    await bench.advance(1_200);
     expect(bench.record(id)).toEqual(['driving', null, [[1, 'ask_owner', null, 'applied'], [2, 'prompt', QUESTION, 'sent']]]);
     bench.terminals.answer('demo-1', 'Line 12.');
     await bench.advance(10_000);
@@ -174,7 +174,7 @@ describe('what else keeps a driver from going on puts it to the owner instead of
     const { id } = bench.drive('demo-1');
     await bench.advance(5_000);
     await answerCall(1, prompt(QUESTION));
-    await bench.advance(1_100);
+    await bench.advance(1_200);
     bench.terminals.answer('demo-1', 'I cannot tell.');
     await bench.advance(10_000);
     await answerCall(2, prompt(QUESTION, 'Still missing'));
@@ -184,7 +184,7 @@ describe('what else keeps a driver from going on puts it to the owner instead of
     bench.terminals.answer('demo-1', 'Now I can.');
     await bench.advance(10_000);
     await answerCall(3, prompt(QUESTION));
-    await bench.advance(1_100);
+    await bench.advance(1_200);
     // The owner spoke in between, so the same question is not a repetition any more.
     expect(bench.record(id)[2].at(-1)).toEqual([3, 'prompt', QUESTION, 'sent']);
   });
@@ -194,7 +194,7 @@ describe('what else keeps a driver from going on puts it to the owner instead of
     await bench.advance(5_000);
     await answerCall(1, prompt(QUESTION));
     for (const _round of [1, 2]) {
-      await bench.advance(1_100);
+      await bench.advance(1_200);
       bench.terminals.answer('demo-1', 'Line 12.');
       await bench.advance(10_000);
       expect(standing(id)).toEqual(['driving', 'The limit of 1 prompt is used up. Switch off and drive again to go on.']);
@@ -296,7 +296,7 @@ describe('an agent that works without its owner', () => {
     const capped = bench.drive('demo-1', { promptCap: 1 });
     await bench.advance(5_000);
     await answerCall(1, prompt(QUESTION));
-    await bench.advance(1_100);
+    await bench.advance(1_200);
     bench.terminals.answer('demo-1', 'Line 12.');
     await bench.advance(10_000);
     const undecided = bench.drive('demo-2');
@@ -305,7 +305,7 @@ describe('an agent that works without its owner', () => {
     const repeating = bench.drive('demo-3');
     await bench.advance(5_000);
     await answerCall(3, prompt(QUESTION));
-    await bench.advance(1_100);
+    await bench.advance(1_200);
     bench.terminals.answer('demo-3', 'I cannot tell.');
     await bench.advance(10_000);
     await answerCall(4, prompt(QUESTION));

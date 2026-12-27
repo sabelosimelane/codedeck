@@ -386,6 +386,10 @@ export function createDriverEngine(dependencies) {
   /** Hands one write to tmux, unless the driver was stopped or its terminal is being closed. True when it succeeded. */
   async function write(watch, operation, dispatch) {
     if (watch.revoked || isClosing(watch.driver.sessionId)) return false;
+    if (watch.ownerTyped) {
+      doubt(watch, 'owner');
+      return false;
+    }
     // Set in the same step as the check: a stop that comes later waits for this write to settle.
     watch.writing = (async () => {
       try {
@@ -457,7 +461,7 @@ export function createDriverEngine(dependencies) {
   async function send(watch, { lastSeq, prompt, reason }) {
     const { stop } = watch;
     clock.clearTimeout(watch.timer);
-    Object.assign(watch, { phase: 'sending', timer: null });
+    Object.assign(watch, { phase: 'sending', timer: null, ownerTyped: false });
     const reserved = commit(watch, 'reserve', () => store.reserve(watch.driver.id, { lastSeq, prompt, reason }));
     if (reserved === null) return;
     const seq = reserved.lastSeq;
@@ -472,13 +476,28 @@ export function createDriverEngine(dependencies) {
     const { paneId } = reserved;
     const shown = await type(watch, { paneId, prompt, before: before.observation });
     if (shown === null) return;
-    await pause(watch, DRIVER_TIMING.echoMs);
-    if (watch.revoked) return;
-    const after = await look(watch);
-    if (watch.revoked) return;
-    const unlike = after.observation === undefined ? 'reading' : doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, shown, context: after.context });
-    if (unlike !== null) doubt(watch, unlike);
-    if (ends(watch, after)) return;
+    const codex = reserved.agentCli === 'codex';
+    let settling = false;
+    for (let reading = 1; ; reading += 1) {
+      await pause(watch, DRIVER_TIMING.echoMs);
+      if (watch.revoked) return;
+      const after = await look(watch);
+      if (watch.revoked) return;
+      if (watch.ownerTyped) doubt(watch, 'owner');
+      else if (watch.stale) watch.failure = askAboutInput();
+      else if (after.observation === undefined) doubt(watch, 'reading');
+      else {
+        // Until the first echo, only the original empty Codex prompt permits another read.
+        if (codex && !settling && reading < DRIVER_LIMITS.echoReadings && !after.failed
+            && compareStop(stop, after.observation, after.context) === 'same') continue;
+        const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, shown, context: after.context });
+        if (unlike !== null) doubt(watch, unlike);
+      }
+      if (ends(watch, after)) return;
+      // Codex may treat Enter as a newline just after drawing a paste. Verify it again one interval later.
+      if (!codex || settling) break;
+      settling = true;
+    }
 
     const entered = await write(watch, 'enter', () => panes.pressEnter(paneId));
     if (watch.revoked) return;
@@ -549,6 +568,7 @@ export function createDriverEngine(dependencies) {
      */
     ownerInput(sessionId, data) {
       const watch = watchOf(sessionId);
+      if (watch?.phase === 'sending') watch.ownerTyped = true;
       if (watch?.phase === 'blocked' && submits(data)) watch.ownerActed = true;
     },
     isDeciding: id => watches.get(id)?.phase === 'deciding',

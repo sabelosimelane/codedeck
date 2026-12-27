@@ -268,7 +268,7 @@ describe('in the real server/index.js', () => {
       await deck.boot();
       deck.answers.push(prompt(`Why is password=${AGENT[0]} refused?`, `It said Bearer ${AGENT[1]}`), askOwner(`Replace secret: ${AGENT[2]}`));
       const { id } = (await start()).body;
-      await deck.advance(6_100);
+      await deck.advance(6_200);
       deck.terminals.answer('demo-1', 'It was refused');
       await deck.advance(11_000);
       expect(deck.record(id)).toEqual(['driving', null, [[1, 'prompt', 'sent'], [2, 'ask_owner', 'applied']]]);

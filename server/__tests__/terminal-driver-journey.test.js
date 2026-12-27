@@ -63,7 +63,7 @@ const turns = async id => (await app.send('get', `${LIST}/${id}/turns`)).body.da
 /** One settled stop, the prompt that follows and the agent's reply to it. */
 async function turn(reply) {
   await clock.advance(5_000);
-  await clock.advance(1_100);
+  await clock.advance(1_200);
   terminals.answer('demo-1', reply);
   await clock.advance(5_000);
 }
@@ -79,7 +79,7 @@ describe('3.8 an investigation through the API', () => {
 
     await clock.advance(5_000);
     expect(await read(id)).toMatchObject({ activity: 'sending', promptsSent: 1 });
-    await clock.advance(1_100);
+    await clock.advance(1_200);
     expect(await read(id)).toMatchObject({ activity: 'waiting_for_agent', promptsSent: 1 });
     terminals.answer('demo-1', 'Line 12 shows it');
     await clock.advance(5_000);
@@ -194,7 +194,7 @@ describe('3.8 an investigation through the API', () => {
   it('masks a credential in a prompt before it is stored or typed', async () => {
     answers.push(prompt('Why is password=invented-value refused?'));
     const { id } = (await start()).body;
-    await clock.advance(6_100);
+    await clock.advance(6_200);
     const line = 'Why is password=[redacted] refused?';
     expect(terminals.inputs).toEqual([['literal', 'demo-1', line], ['enter', 'demo-1']]);
     expect((await turns(id))[0][2]).toBe(line);

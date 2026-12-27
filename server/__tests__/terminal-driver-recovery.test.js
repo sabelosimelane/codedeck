@@ -56,9 +56,10 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     'right after the prompt was stored': [bench => { bench.terminals.hooks.before = async () => { if (bench.store.get(bench.driverId).pending) await forever(); }; }, 0, []],
     'before the line reached tmux': [bench => { bench.terminals.hooks.before = async name => { if (name === 'literal') await forever(); }; }, 0, []],
     'before tmux answered for the line': [bench => { bench.terminals.hooks.after = async name => { if (name === 'literal') await forever(); }; }, 0, [LITERAL]],
-    'during the 100 ms': [() => {}, 50, [LITERAL]],
-    'before Enter reached tmux': [bench => { bench.terminals.hooks.before = async name => { if (name === 'enter') await forever(); }; }, 100, [LITERAL]],
-    'before tmux answered for Enter': [bench => { bench.terminals.hooks.after = async name => { if (name === 'enter') await forever(); }; }, 100, [LITERAL, ENTER]],
+    'before the first draft check': [() => {}, 50, [LITERAL]],
+    'between the two draft checks': [() => {}, 150, [LITERAL]],
+    'before Enter reached tmux': [bench => { bench.terminals.hooks.before = async name => { if (name === 'enter') await forever(); }; }, 200, [LITERAL]],
+    'before tmux answered for Enter': [bench => { bench.terminals.hooks.after = async name => { if (name === 'enter') await forever(); }; }, 200, [LITERAL, ENTER]],
     'before the agent was seen to start': [() => {}, 600, [LITERAL, ENTER]],
   };
 
@@ -117,7 +118,7 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     first.engine.start();
     const { id } = await deciding(first);
     first.calls[0].answer(prompt(QUESTION));
-    await first.advance(1_100);
+    await first.advance(1_200);
     first.terminals.answer('demo-1', 'Line 12');
     await first.advance(10_000);
     first.terminals.answer('demo-1', 'Line 13');
@@ -294,7 +295,7 @@ describe('3.7 shutting down', () => {
     expect(() => bench.engine.watch(bench.seed('demo-4'))).toThrow('not running');
   });
 
-  it.each([['literal', 0, [LITERAL]], ['enter', 100, [LITERAL, ENTER]]])('waits for a %s that tmux already has, writes no more, and the next process asks the owner', async (operation, ms, inputs) => {
+  it.each([['literal', 0, [LITERAL]], ['enter', 200, [LITERAL, ENTER]]])('waits for a %s that tmux already has, writes no more, and the next process asks the owner', async (operation, ms, inputs) => {
     const first = newProcess();
     first.engine.start();
     const { id } = await deciding(first);
@@ -376,7 +377,7 @@ describe('4.3 closing a driven terminal', () => {
     expect(bench.clock.pending()).toBe(0);
   });
 
-  it.each([['literal', 0, [LITERAL]], ['enter', 100, [LITERAL, ENTER]]])('lets a %s that tmux already has settle before the kill, and writes no more', async (operation, ms, inputs) => {
+  it.each([['literal', 0, [LITERAL]], ['enter', 200, [LITERAL, ENTER]]])('lets a %s that tmux already has settle before the kill, and writes no more', async (operation, ms, inputs) => {
     const { id } = await deciding(bench);
     const gate = deferred();
     bench.terminals.hooks.before = async name => { if (name === operation) await gate.promise; };
@@ -429,7 +430,7 @@ describe('4.3 closing a driven terminal', () => {
     expect(bench.calls).toHaveLength(3);
   });
 
-  it.each([['the line', 0, []], ['Enter', 100, [LITERAL]]])('after a kill that failed and held back %s: leaves the prompt unconfirmed', async (_name, ms, inputs) => {
+  it.each([['the line', 0, []], ['Enter', 200, [LITERAL]]])('after a kill that failed and held back %s: leaves the prompt unconfirmed', async (_name, ms, inputs) => {
     const { id } = await deciding(bench);
     // The deletion begins while the terminal is read for the last time before the write.
     let reads = 0;
@@ -437,7 +438,7 @@ describe('4.3 closing a driven terminal', () => {
     bench.terminals.hooks.after = async name => {
       if (name !== 'read' || !bench.store.get(id).pending) return;
       reads += 1;
-      if (reads === (ms === 0 ? 1 : 2)) removal = remove('demo-1').catch(error => error);
+      if (reads === (ms === 0 ? 1 : 3)) removal = remove('demo-1').catch(error => error);
     };
     failing.add('demo-1');
     const gate = deferred();
