@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { landingStatus, nextLandingStep, waitingReasons } from '../landingSteps.js';
 

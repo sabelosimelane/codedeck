@@ -90,40 +90,53 @@ describe('every command a member sends reaches the running service', () => {
 });
 
 describe('only the merge queue takes a piece that is merging from its member', () => {
-  const merging = async (checks, during) => {
-    const run = await mergeRun({ checks });
-    const config = { name: 'builder', provider: 'claude', model: 'opus', effort: null, count: 1 };
-    const other = { runId: run.runId, memberId: run.board.addMember(run.runId, { config, worktree: run.member }).id };
-    run.build('P1', { 'src/form/form.js': 'x\n' });
-    const going = run.finish().then(() => 'merged', () => 'refused');
-    await new Promise(resolve => setTimeout(resolve, 400));
-    let did = 'done';
+  // Keep both markers outside the member's Git worktree. A missing peer fails the check.
+  const waitForMarker = name => `n=0; while [ ! -f ../${name} ]; do n=$((n+1)); [ "$n" -lt 1000 ] || { echo "timed out waiting for ${name}" >&2; exit 1; }; sleep 0.02; done`;
+  const holdCheck = `touch ../check-running || exit 1; ${waitForMarker('check-release')}`;
+  const release = member => writeFileSync(path.join(member, '..', 'check-release'), '');
+  const merging = async (check, during) => {
+    const run = await mergeRun({ checks: [`${holdCheck}; ${check}`] });
     try {
-      during(run, other);
-    } catch {
-      did = 'refused';
+      const config = { name: 'builder', provider: 'claude', model: 'opus', effort: null, count: 1 };
+      const other = { runId: run.runId, memberId: run.board.addMember(run.runId, { config, worktree: run.member }).id };
+      run.build('P1', { 'src/form/form.js': 'x\n' });
+      const going = run.finish().then(() => 'merged', () => 'refused');
+      let did = 'done';
+      try {
+        const started = path.join(run.member, '..', 'check-running');
+        for (let n = 0; n < 500 && !existsSync(started); n++) await new Promise(resolve => setTimeout(resolve, 20));
+        expect(existsSync(started)).toBe(true);
+        expect(run.piece('P1').status).toBe('merging');
+        try {
+          during(run, other);
+        } catch {
+          did = 'refused';
+        }
+      } finally {
+        release(run.member);
+        await going;
+      }
+      const piece = run.piece('P1');
+      return { did, result: await going, status: piece.status, holder: piece.claimed_by, recorded: run.integration() === run.run().integration_commit };
+    } finally {
+      run.close();
     }
-    const result = await going;
-    const piece = run.piece('P1');
-    const found = { did, result, status: piece.status, holder: piece.claimed_by, recorded: run.integration() === run.run().integration_commit };
-    run.close();
-    return found;
   };
   const fail = run => run.board.endMember(run.runId, 'm1', 'failed');
 
   it.each([
-    ['its member fails and the check passes', 'sleep 1', fail, { did: 'done', result: 'merged', status: 'merged', holder: null }],
-    ['its member fails and the check fails', 'sleep 1; false', fail, { did: 'done', result: 'refused', status: 'open', holder: null }],
-    ['its member fails and another claims it', 'sleep 1', (run, other) => { fail(run); run.board.claim(other, { id: 'P1' }); }, { did: 'refused', result: 'merged', status: 'merged', holder: null }],
-    ['the service releases it', 'sleep 1', run => run.board.releaseByService(run.runId, 'P1', 'turns used'), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
-    ['its member releases it', 'sleep 1', run => run.board.release(run.who, { reason: 'r' }), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
-    ['another drops it', 'sleep 1', (run, other) => run.board.pieceDrop(other, { id: 'P1' }), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
+    ['its member fails and the check passes', 'true', fail, { did: 'done', result: 'merged', status: 'merged', holder: null }],
+    ['its member fails and the check fails', 'false', fail, { did: 'done', result: 'refused', status: 'open', holder: null }],
+    ['its member fails and another claims it', 'true', (run, other) => { fail(run); run.board.claim(other, { id: 'P1' }); }, { did: 'refused', result: 'merged', status: 'merged', holder: null }],
+    ['the service releases it', 'true', run => run.board.releaseByService(run.runId, 'P1', 'turns used'), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
+    ['its member releases it', 'true', run => run.board.release(run.who, { reason: 'r' }), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
+    ['another drops it', 'true', (run, other) => run.board.pieceDrop(other, { id: 'P1' }), { did: 'refused', result: 'merged', status: 'merged', holder: null }],
   ])('keeps the ref recorded when %s', async (name, check, during, wanted) => {
-    expect(await merging([check], during)).toEqual({ ...wanted, recorded: true });
+    expect(await merging(check, during)).toEqual({ ...wanted, recorded: true });
   }, 60_000);
 
   it('waits for the merge of a member that failed, and asks nothing meanwhile', async () => {
-    at = project({ checks: { piece: ['sleep 3'], final: ['true'] } });
+    at = project({ checks: { piece: [holdCheck], final: ['true'] } });
     writeFileSync(file('plan.json'), JSON.stringify({ scope: 'phase', reason: 'one', pieces: [{ key: 'a', title: 'form', goal: 'g', covers: ['T1', 'T2'], paths: ['src/a/'] }] }));
     // Turn 1 splits and fails. Turn 2 asks for the merge and fails while its piece's check runs.
     beforeTurns(`cat >/dev/null
@@ -133,11 +146,20 @@ if ! crew status | grep -q '"you": "reporter"'; then
   if [ $turn -eq 2 ]; then
     crew claim P1 >/dev/null; mkdir -p src/a; echo a > src/a/f; git add -A; git commit -qm P1
     (crew finish --summary done >/dev/null 2>&1 &)
-    while ! crew piece show P1 | grep -q '"status": "merging"'; do sleep 0.1; done
+    ${waitForMarker('check-running')}
     echo broken; exit 1
   fi
 fi`);
-    expect(await send(await at.crew())).toEqual({ status: 'complete' });
+    const crew = await at.crew({ print(line) {
+      if (line.startsWith('m1: 2 turns in a row failed')) {
+        expect(at.rows('pieces').find(piece => piece.id === 'P1').status).toBe('merging');
+        release(at.rows('members').find(member => member.id === 'm1').worktree);
+      }
+    } });
+    expect(await send(crew)).toEqual({ status: 'complete' });
+    const failed = at.rows('members').find(member => member.id === 'm1');
+    expect(failed.status).toBe('failed');
+    expect(existsSync(path.join(failed.worktree, '..', 'check-running'))).toBe(true);
     const [run] = at.rows('crew_runs');
     expect(git(at.worktree, 'rev-parse', `refs/codedeck-crew/${run.id.slice(0, 8)}/integration`)).toBe(run.integration_commit);
     expect(at.rows('questions')).toEqual([]);

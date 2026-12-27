@@ -80,8 +80,9 @@ function report() {
     crew('report', '--status', 'needs_input', '--summary', 'a question');
     return;
   }
-  const titles = crew('piece', 'list', '--size', '100').items.map(piece => piece.title);
   const reopenAlways = reporting.includes('reopen-always');
+  const titles = reopenAlways || reporting.includes('reopen')
+    ? crew('piece', 'list', '--size', '100').items.map(piece => piece.title) : [];
   if (reopenAlways || (reporting.includes('reopen') && !titles.includes('Missing part'))) {
     const count = titles.filter(title => title === 'Missing part').length;
     const links = reporting.includes('linked') ? ['--repairs', 'P1', '--premise',JSON.stringify(premise)]
@@ -216,7 +217,6 @@ async function build() {
   }
   for (let turn = 0; turn < 20; turn += 1) {
     const now = crew('status');
-    const brief = crew('brief').brief;
     const pieces = now.pieces.items;
     if (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) {
       const split = pieces.find(piece => piece.kind === 'split');
@@ -231,7 +231,7 @@ async function build() {
         return;
       }
       // The words CodeDeck adds to a repair prompt, with the failed checks under them.
-      const repair = /Address these checks/.test(brief);
+      const repair = /Address these checks/.test(crew('brief').brief);
       const units = repair ? [{ id: 'B1', text: 'the repairs' }] : now.units;
       const file = path.join(process.cwd(), '..', 'plan.json');
       writeFileSync(file, JSON.stringify({

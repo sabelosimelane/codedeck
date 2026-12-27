@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { verificationStopDetail, describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks } from '../pipelineRunStatus';
 

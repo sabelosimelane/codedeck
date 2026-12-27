@@ -140,3 +140,72 @@ test('guards against accepting a closing verdict from before a test correction',
   assert.ok(rules.find(r => r.id === 'verification').proof.some(([file, title]) =>
     file === probe.test && title === probe.title));
 });
+
+test('the reviewed inventory covers terminal suggestion ownership and control transfers', async () => {
+  const { discover } = await import('./workflow-audit.mjs');
+  const expected = JSON.parse(readFileSync('docs/workflow-audit/operations.json'));
+  const files = ['server/index.js', 'server/terminal-driver/service.js', 'server/ws-handler.js'];
+  const found = inventory(Object.fromEntries(files.map(file => [file, readFileSync(file, 'utf8')])));
+  for (const file of files) {
+    assert.ok(discover().includes(file));
+    assert.deepEqual(expected[file], found[file]);
+  }
+  const rules = JSON.parse(readFileSync('docs/workflow-audit/support.json'));
+  const ownership = rules.find(row => row.id === 'suggestion-terminal-ownership');
+  assert.deepEqual(ownership.sources, files);
+  assert.deepEqual(ownership.proof.map(([file]) => file), [
+    'server/__tests__/suggestion-scheduler-integration.test.js',
+    'server/__tests__/suggestion-insert-integration.test.js',
+  ]);
+});
+
+test('combined regression uses unfiltered one-worker suites and still injects every fault', async () => {
+  const { verify } = await import('./workflow-audit.mjs');
+  const { faults } = await import('./workflow-faults.mjs');
+  const proofs = faults.map(f => [f.test, f.title]);
+  const rows = [{ ...row, proof: proofs }];
+  const calls = [];
+  const run = (workspace, links, fault) => {
+    calls.push([workspace, links, fault?.id]);
+    return proofs.filter(([file]) => file.startsWith(workspace + '/'))
+      .map(([path, title]) => ({ path, title, status: 'passed' }));
+  };
+  verify(rows, {}, true, run, () => 'same');
+  assert.deepEqual(calls.slice(0, 3), ['crew','server','client'].map(w => [w, null, undefined]));
+  assert.deepEqual(calls.slice(3).map(call => call[2]), faults.map(f => f.id));
+  calls.length = 0;
+  verify(rows, {}, false, run, () => assert.fail('a focused audit needs no regression snapshot'));
+  assert.deepEqual(calls.slice(0, 2), ['crew','server'].map(w =>
+    [w, proofs.filter(([path]) => path.startsWith(w + '/')), undefined]));
+  assert.deepEqual(calls.slice(2).map(call => call[2]), faults.map(f => f.id));
+  assert.match(JSON.parse(readFileSync('package.json')).scripts['test:regression'], /workflow-audit\.mjs --regression$/);
+});
+
+test('combined verification rejects stale, missing and skipped evidence before fault injection', async () => {
+  const { verify } = await import('./workflow-audit.mjs');
+  let revision = 0;
+  assert.throws(() => verify([row], {}, true, () => [], () => ++revision), /inputs changed/);
+  assert.throws(() => verify([row], {}, true, () => [], () => 'same'), /requires passing proof/);
+  assert.throws(() => verify([row], {}, true, () => [
+    { path: evidence, title: row.proof[0][1], status: 'pending' },
+  ], () => 'same'), /requires passing proof/);
+});
+
+test('full suite reports must contain successful, identified assertions from the requested workspace', async () => {
+  const { suiteHits } = await import('./workflow-audit.mjs');
+  const assertion = { title: 'works', status: 'passed' };
+  const file = { name: process.cwd() + '/' + evidence, assertionResults: [assertion] };
+  const report = { success: true, numPassedTests: 1, testResults: [file] };
+  assert.deepEqual(suiteHits('server', report), [{ ...assertion, path: evidence }]);
+  // An empty input interpolated into it.each('%s') has an empty title but a named suite.
+  const emptyCase = { ...assertion, title: '', fullName: 'describeRemote' };
+  assert.equal(suiteHits('server', { ...report, testResults: [{ ...file, assertionResults: [emptyCase] }] })[0].title, '');
+  for (const invalid of [null, {}, { ...report, success: false }, { ...report, numPassedTests: 0 },
+    { ...report, testResults: [] }, { ...report, testResults: [null] },
+    ...[{ name: null }, { name: '/tmp/foreign.js' }, { assertionResults: null },
+      ...[null, { title: '', status: 'passed' }, { title: 'test', status: 'invalid' },
+        { title: 'test', status: 'failed' }].map(item => ({ assertionResults: [item] }))
+    ].map(change => ({ ...report, testResults: [{ ...file, ...change }] }))]) {
+    assert.throws(() => suiteHits('server', invalid), /server regression/);
+  }
+});

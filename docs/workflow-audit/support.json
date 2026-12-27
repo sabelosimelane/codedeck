@@ -1,5 +1,20 @@
 [
   {
+    "id": "suggestion-terminal-ownership",
+    "owner": "Terminal suggestions",
+    "rule": "A workflow or driver owns its terminal exclusively. After a transfer the previous controller cannot insert a suggestion.",
+    "risk": "critical",
+    "sources": [
+      "server/index.js",
+      "server/terminal-driver/service.js",
+      "server/ws-handler.js"
+    ],
+    "proof": [
+      ["server/__tests__/suggestion-scheduler-integration.test.js", "starts none while a workflow or a driver has the terminal"],
+      ["server/__tests__/suggestion-insert-integration.test.js", "rejects the authorized input with an obsolete control revision after a transfer"]
+    ]
+  },
+  {
     "id": "driver-terminal-ownership",
     "owner": "Terminal driver",
     "rule": "A driver refuses a replaced terminal or pane and stops driving when a workflow takes ownership.",

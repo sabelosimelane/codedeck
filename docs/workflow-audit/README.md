@@ -16,9 +16,16 @@ Start with the [coverage register](register.md). Look up the outcome at risk, wh
 |---|---|
 | `node scripts/workflow-audit.mjs --check` | Inspect inventory and proof link drift without running Vitest. |
 | `npm run test:premises` | Exercise the [scenario matrix](../workflow-premises.md) and companion integration suites. |
+| `npm run test:regression` | Run the full Crew, server and client suites once each in sequence, reconcile the workflow proofs and run all fault probes. |
 | `npm run audit:workflow` | Test the auditor, reconcile linked test results and inject the registered faults. |
 | `node scripts/workflow-audit.mjs --inventory` | Regenerate the source snapshot. Review its diff and account for each new operation before committing. |
 | `node scripts/workflow-audit.mjs --render` | Rebuild the readable register after updating the rules, links, command map or probes. |
+
+## Full regression with workflow verification
+
+Use `npm run test:regression` from the Git checkout when both full regression and the workflow audit are required. It checks the inventory, runs each workspace with one worker, and checks the linked passing assertions directly from those fresh results. It runs every injected fault separately. The focused audit command remains available for audit-only work.
+
+Keep the checkout unchanged during this command. Changes to source, tests, configuration or the audit register invalidate the run. The temporary reports are private to the command and cannot be supplied by a previous run. Docker tests, browser journeys and the client build are separate checks.
 
 ## How to read a passing run
 

@@ -1,6 +1,6 @@
-import { afterEach } from 'vitest';
+import { afterAll, afterEach } from 'vitest';
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createProjectRepositories } from '../../project-repositories.js';
@@ -24,6 +24,33 @@ export function repository(folder) {
   return folder;
 }
 
+// Build only on first use in each test file. Linked worktrees contain absolute paths,
+// so the template holds standalone repositories and each copy links its own checkout.
+let seed;
+afterAll(() => {
+  if (seed) rmSync(seed, { recursive: true, force: true });
+});
+
+function buildSeed() {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'codedeck-repos-seed-'));
+  try {
+    const group = path.join(root, 'group');
+    const backend = repository(path.join(group, 'backend'));
+    repository(path.join(group, 'mobile-app'));
+    const frontend = repository(path.join(group, 'frontend'));
+    git(frontend, ['checkout', '-q', '-b', 'feat/setup']);
+    repository(path.join(group, '.hidden'));
+    repository(path.join(root, 'elsewhere', 'tools'));
+    cpSync(backend, path.join(root, 'elsewhere', 'backend'), { recursive: true });
+    mkdirSync(path.join(group, 'notes'));
+    mkdirSync(path.join(group, 'worktrees'));
+    return root;
+  } catch (error) {
+    rmSync(root, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 /**
  * A group folder as the owner keeps them: repositories side by side, a `worktrees` folder
  * holding a worktree of one of them, and a folder that is not a repository.
@@ -31,19 +58,17 @@ export function repository(folder) {
 export function groupFixture({ exec = execFile } = {}) {
   const base = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'codedeck-repos-')));
   cleanups.push(() => rmSync(base, { recursive: true, force: true }));
+  seed ??= buildSeed();
+  cpSync(seed, base, { recursive: true });
   const group = path.join(base, 'group');
-  const backend = repository(path.join(group, 'backend'));
-  const mobile = repository(path.join(group, 'mobile-app'));
-  const frontend = repository(path.join(group, 'frontend'));
-  git(frontend, ['checkout', '-q', '-b', 'feat/setup']);
+  const backend = path.join(group, 'backend');
+  const mobile = path.join(group, 'mobile-app');
+  const frontend = path.join(group, 'frontend');
   const frontendMain = path.join(group, 'worktrees', 'frontend-main');
-  mkdirSync(path.dirname(frontendMain), { recursive: true });
   git(frontend, ['worktree', 'add', '-q', frontendMain, 'main']);
   const notes = path.join(group, 'notes');
-  mkdirSync(notes);
-  repository(path.join(group, '.hidden'));
-  const tools = repository(path.join(base, 'elsewhere', 'tools'));
-  const otherBackend = repository(path.join(base, 'elsewhere', 'backend'));
+  const tools = path.join(base, 'elsewhere', 'tools');
+  const otherBackend = path.join(base, 'elsewhere', 'backend');
 
   let projects = [
     { name: 'Demo', path: backend },

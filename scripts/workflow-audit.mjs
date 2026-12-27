@@ -1,7 +1,8 @@
 // The inventory is derived from the code. Rules and expected outcomes are reviewed separately.
 import { parse } from '@babel/parser';
-import { spawnSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { faults } from './workflow-faults.mjs';
@@ -159,7 +160,43 @@ export function discover() {
 }
 
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Never import a previous run's results. The full suite and its proof check
+// share one invocation, with fresh reports in a private temporary directory.
+export function suiteHits(workspace, report) {
+  const label = workspace + ' regression';
+  check(plain(report) && report.success === true && many(report.testResults), label + ' requires a successful report');
+  const hits = report.testResults.flatMap((file, index) => {
+    check(plain(file) && text(file.name) && Array.isArray(file.assertionResults), label + ' invalid file at ' + index);
+    const path = relative('.', file.name);
+    check(path.startsWith(workspace + '/'), label + ' unexpected file at ' + index);
+    return file.assertionResults.map((item, i) => {
+      check(plain(item) && typeof item.title === 'string' && (text(item.title) || text(item.fullName))
+        && ['passed', 'skipped', 'pending', 'todo'].includes(item.status),
+        label + ' invalid assertion in ' + path + ' at ' + i);
+      return { path, title: item.title, status: item.status };
+    });
+  });
+  check(report.numPassedTests > 0 && hits.filter(hit => hit.status === 'passed').length === report.numPassedTests,
+    label + ' inconsistent passing count');
+  return hits;
+}
+
+function fullSuite(workspace) {
+  const dir = mkdtempSync(resolve(tmpdir(), 'codedeck-regression-'));
+  try {
+    const file = resolve(dir, 'report.json');
+    const out = spawnSync(process.execPath, [resolve('node_modules/vitest/vitest.mjs'), 'run', '--maxWorkers=1',
+      '--reporter=default', '--reporter=json', '--outputFile.json=' + file], { cwd: workspace, stdio: 'inherit' });
+    if (out.error) throw out.error;
+    check(out.status === 0, workspace + ' regression failed');
+    return suiteHits(workspace, JSON.parse(read(file)));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 function run(workspace, links, fault) {
+  if (links === null) return fullSuite(workspace);
   const files = [...new Set(links.map(([file]) => file.slice(workspace.length + 1)))];
   const pattern = [...new Set(links.map(([, title]) => escape(title)))].join('|');
   const args = [resolve('node_modules/vitest/vitest.mjs'), 'run', '--maxWorkers=1', '--reporter=json', ...files, '-t', pattern];
@@ -204,14 +241,28 @@ export function render(rows, mapping, probes) {
   return lines.join('\n');
 }
 
+// Detect edits, additions and removals during a long local run, including
+// untracked source. Only inspect metadata, never the contents of local settings.
+function inputStamp() {
+  const files = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--',
+    'crew', 'server', 'client', 'shared', 'scripts', 'repair-proof', 'docs/workflow-audit', 'package*.json'],
+    { encoding: 'utf8' });
+  return files.split('\0').filter(Boolean).sort().map(file => {
+    const { ino, ctimeNs } = lstatSync(file, { bigint: true });
+    return file + ':' + ino + ':' + ctimeNs;
+  }).join('\0');
+}
+
 function main(mode) {
+  const full = mode === '--regression';
+  const initial = full && inputStamp();
   const sources = Object.fromEntries(discover().map(file => [file, read(file)]));
   if (mode === '--inventory') {
     const lines = Object.entries(inventory(sources)).map(([file, ops]) => '  ' + JSON.stringify(file) + ': ' + JSON.stringify(ops));
     writeFileSync(directory + 'operations.json', '{\n' + lines.join(',\n') + '\n}\n');
     return;
   }
-  check(['--check','--render','--verify'].includes(mode), 'Use --inventory, --render, --check or --verify');
+  check(['--check','--render','--verify','--regression'].includes(mode), 'Use --inventory, --render, --check, --verify or --regression');
   const rows = ['engine','support','crew'].flatMap(data);
   const tests = Object.fromEntries(['crew','server'].flatMap(w => scripts(w + '/__tests__')).filter(f => f.endsWith('.test.js')).map(file => [file, read(file)]));
   const mapping = data('mapping');
@@ -223,13 +274,24 @@ function main(mode) {
   console.log(Object.keys(sources).length + ' files, ' + Object.keys(mapping).length + ' events and commands, ' +
     rows.length + ' premises (' + rows.filter(row => row.risk === 'critical').length + ' critical)');
   if (mode === '--check') return;
+  verify(rows, mapping, full, run, inputStamp, initial);
+}
+
+export function verify(rows, mapping, full, execute, stamp, initial = full && stamp()) {
   const links = rows.flatMap(row => row.proof);
-  const hits = ['crew','server'].flatMap(workspace => run(workspace, links.filter(([file]) => file.startsWith(workspace + '/'))));
+  const unchanged = () => check(!full || initial === stamp(), 'Regression inputs changed during verification');
+  const workspaces = full ? ['crew', 'server', 'client'] : ['crew', 'server'];
+  const hits = workspaces.flatMap(workspace => {
+    const results = execute(workspace, full ? null : links.filter(([file]) => file.startsWith(workspace + '/')));
+    unchanged();
+    return results;
+  });
   reconcile(rows, hits);
   verifyCommands(mapping, hits);
   for (const fault of faults) {
     check(links.some(([file, title]) => file === fault.test && title === fault.title), fault.id + ' requires a passing control');
-    run(fault.test.split('/')[0], [[fault.test, fault.title]], fault);
+    execute(fault.test.split('/')[0], [[fault.test, fault.title]], fault);
   }
+  unchanged();
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) main(process.argv[2]);

@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { buildWorktreeGroups, describeWorktreeGroup, groupPlaces, parseSessionWorktree, placeForPath, repositoryLabelForPath, resolveSessionWorktrees, selectStoredWorktrees, selectTabAfterClose, sidebarSessionsForGroup } from '../worktreeGroups';
 

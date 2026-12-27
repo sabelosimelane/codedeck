@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import {
   CONTEXT_LIMITS, FAILURE_REASONS, firstUseSettings, SUGGESTION_PROVIDERS, WITHHELD_REASONS,

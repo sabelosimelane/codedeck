@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { FAILURE_REASONS, SUGGESTION_STATES, WITHHELD_REASONS } from '../../../../shared/prompt-suggestions.mjs';
 import { HIDDEN_BAR, isInsertShortcut, REASON_TEXT, suggestionBarReducer } from '../suggestionBar.js';
