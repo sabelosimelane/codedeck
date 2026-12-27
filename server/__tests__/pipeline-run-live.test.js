@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { execFile, execFileSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import os from 'node:os';
+import fs from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
@@ -657,6 +659,7 @@ describeLive('pipeline run live — an agent that needs input', () => {
  */
 function writeLoopAgent(dir, mode) {
   const script = path.join(dir, `stub-agent-loop-${mode}`);
+  const verifier = fileURLToPath(new URL('./helpers/correction-verifier.cjs', import.meta.url));
   writeFileSync(script, `#!/usr/bin/env node
 const mode = ${JSON.stringify(mode)};
 let buf = '';
@@ -695,6 +698,14 @@ process.stdin.on('data', chunk => {
   if (/\\/clear/.test(buf)) {
     buf = '';
     say('\\ncontext cleared\\n› \\n');
+    return;
+  }
+  if (mode.startsWith('correct-')) {
+    const reply = require(${JSON.stringify(verifier)})(buf, mode.slice('correct-'.length));
+    if (reply) {
+      buf = '';
+      say('\\n' + reply + '\\n› \\n');
+    }
     return;
   }
   const match = buf.match(/Iteration identifier: ([\\w-]+)\\n/);
@@ -757,6 +768,8 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     ['asks and completes', 'ask-then-complete', null],
     ['stops after two unchanged rounds', 'continue', 'no_progress'],
     ['keeps going while tasks are ticked', 'tick', 'tick'],
+    ['automatically retries a test correction after COMPLETE', 'correct-direct', 'correction'],
+    ['automatically retries a test correction after CONTINUE from the validator', 'correct-guided', 'correction'],
   ])('%s', async (_name, testMode, progressMode) => {
     const base = mkdtempSync(path.join(os.tmpdir(), 'cd-pipeline-loop-'));
     temps.push(base);
@@ -766,7 +779,17 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     initRepo(home);
     const developStub = writeLoopAgent(base, 'continue');
     const testStub = writeLoopAgent(base, testMode);
-    if (progressMode !== null) writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [ ] task 0\n- [ ] task 1\n- [ ] task 2');
+    const correction = progressMode === 'correction';
+    if (progressMode !== null && !correction) writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [ ] task 0\n- [ ] task 1\n- [ ] task 2');
+    if (correction) {
+      writeFileSync(path.join(home, '.git/info/exclude'), '.codedeck/runs/\n');
+      writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [x] document fixture\n');
+      writeFileSync(path.join(home, 'readme.test.cjs'), [
+        "const assert = require('node:assert/strict');",
+        "const text = require('node:fs').readFileSync('README.md', 'utf8');",
+        "assert.equal(text.trim(), '# pipeline obsolete');",
+      ].join('\n'));
+    }
     if (progressMode === 'tick') {
       writeFileSync(path.join(home, '.git', 'info', 'exclude'), '.codedeck/runs/\n');
       writeFileSync(path.join(home, 'readme.test.cjs'), [
@@ -819,13 +842,19 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
         workflowRevision: 1,
         agentsDecide: true,
         progressFile: progressMode === null ? null : 'todo.md',
-        notesDir: progressMode === 'tick' ? `.codedeck/runs/${runId.slice(0, 8)}` : null,
+        notesDir: correction || progressMode === 'tick' ? `.codedeck/runs/${runId.slice(0, 8)}` : null,
+        ...(correction && { closureCapability: 'delivery-v1' }),
         steps: [
           { kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Develop', prompt: 'build the next phase', repeat: { mode: 'once' }, agent: stubAgent('0d9e4b1a-8888-4888-8888-888888888888', 'develop-stub', developStub) },
-          { kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Test', prompt: 'test the phase', repeat: { mode: 'loop_back', toStepIndex: 0, max: 5 }, agent: stubAgent('0d9e4b1a-9999-4999-8999-999999999999', 'test-stub', testStub) },
+          { kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Test', prompt: 'test the phase', repeat: { mode: 'loop_back', toStepIndex: 0, max: 5 }, agent: stubAgent('0d9e4b1a-9999-4999-8999-999999999999', 'test-stub', testStub),
+            ...(correction && { name: 'Verify', testCapability: 'test-v1', reviewCapability: 'combined' }) },
         ],
       },
       steps: [pending(), pending()],
+      ...(correction && { qualitySnapshot: { digest: 'c'.repeat(64), body: {
+        version: 1, sources: [], requirements: [{ id: 'AC-1', excerpt: 'The heading is # pipeline live' }],
+        dependencies: [], decisions: [],
+      } } }),
       homePath: homeRepoPath,
       worktreePath: homeRepoPath,
       worktreeBranch: checkout.branch,
@@ -848,6 +877,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
+      ...(correction && { resolveHostTools: () => ({ fs, execFile }) }),
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
@@ -911,6 +941,37 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       const finished = runs.get(runId);
       if (['complete', 'stopped'].includes(finished.status)) await done;
 
+      if (correction) {
+        const audit = db.prepare('SELECT kind,attempt,stepIndex FROM pipeline_run_audit WHERE runId=? ORDER BY id').all(runId);
+        const verify = audit.filter(e => e.stepIndex === 1);
+        const attempts = kind => audit.filter(e => e.kind === kind).map(e => e.attempt);
+        const events = runs.quality.listEvents(runId);
+        const bodies = kind => events.filter(e => e.kind === kind).map(e => e.body);
+        const trace = readFileSync(path.join(base, 'trace.ndjson'), 'utf8').trim().split('\n').map(JSON.parse);
+        console.log(JSON.stringify({ trace, audit: verify.map(e => [e.kind, e.attempt]),
+          checks: bodies('check').map(c => c.attempt), closure: bodies('closure').map(c => c.status) }));
+        expect(finished, finished.error).toMatchObject({ status: 'complete', error: null });
+        expect(finished.steps.map(s => s.attempt)).toEqual([1, 2]);
+        expect(finished.steps[1].roundsCompleted).toBe(1);
+        expect(attempts('resume')).toEqual([]);
+        expect(verify.filter(e => e.kind === 'signal_accepted').map(e => e.attempt)).toEqual([2]);
+        expect(attempts('review_handoff')).toEqual([1, 2]);
+        expect(attempts('loop_back')).toHaveLength(1);
+        const pin = runs.lastAuditDetail(runId, 1, 'loop_back');
+        expect(pin).toMatch(/^Test correction retry 2 [a-f0-9]{64} [a-f0-9]{64} [a-f0-9]{64}$/);
+        const [, , , , digest] = pin.split(' ');
+        const guided = testMode === 'correct-guided';
+        expect(trace).toEqual([
+          { attempt: 1, before: 1, suite: 0, preview: guided ? 'REJECTED' : 'direct', signal: guided ? 'CONTINUE' : 'COMPLETE' },
+          { attempt: 2, before: 0, suite: 0, preview: guided ? 'READY' : 'direct', signal: 'COMPLETE' },
+        ]);
+        expect(bodies('initial_test').map(c => c.attempt)).toEqual([1, 2]);
+        expect(bodies('initial_test')[0].candidateDigest).not.toBe(digest);
+        expect(bodies('initial_test')[1].candidateDigest).toBe(digest);
+        expect(bodies('check').map(c => [c.attempt, c.candidateDigest])).toEqual([[2, digest], [2, digest]]);
+        expect(bodies('closure')).toMatchObject([{ status: 'verified', attempt: 2, candidateDigest: digest }]);
+        return;
+      }
       if (progressMode === 'no_progress') {
         expect(finished).toMatchObject({ status: 'stopped', stopReason: 'no_progress', currentStepIndex: 0, error: null });
         expect(finished.steps[1].roundsCompleted).toBe(3);
