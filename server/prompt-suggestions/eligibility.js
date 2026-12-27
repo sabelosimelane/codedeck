@@ -4,7 +4,6 @@ import { integerError, requireValid } from '../../shared/terminal-driver.mjs';
 import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
 import { findAgentProfilesByCommand } from '../agent-profiles/index.js';
 import { agentCliError, incarnationError, paneError } from '../terminal-driver/driver-records.js';
-import { isIdleAtPrompt } from '../terminal-driver/stop-detector.js';
 import { isShellCommand } from '../terminal-execution-classifier.js';
 import { requireConfiguration } from './configuration.js';
 
@@ -62,9 +61,11 @@ function runningProvider({ dead, foregroundCommand, agentCli }) {
   return agentCli === 'kiro' && isShellCommand(foregroundCommand) ? agentCli : null;
 }
 
-// Shells an agent left running are no work of its own: a development server can run for days.
-const hasFinished = observation => (isIdleAtPrompt(observation) || observation.executionReason === 'agent_background_shells')
-  && observation.backgroundAgents === 0 && !observation.needsInput;
+function hasFinished({ executionStatus, executionReason, backgroundAgents, needsInput }) {
+  const idlePrompt = executionStatus === 'idle' && executionReason === 'agent_prompt_idle';
+  // A background shell such as a development server can run for days.
+  return (idlePrompt || executionReason === 'agent_background_shells') && backgroundAgents === 0 && !needsInput;
+}
 
 const takesInput = ({ inMode, inputDisabled, input }) => !inMode && !inputDisabled && input.kind === 'empty';
 

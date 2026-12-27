@@ -1,11 +1,14 @@
 import { readdirSync, readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { firstUseSettings, SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
 import { findAgentProfileById } from '../agent-profiles/index.js';
 import { decideEligibility } from '../prompt-suggestions/eligibility.js';
 import { createDriverPanes } from '../terminal-driver/pane.js';
 import { classifyTerminalExecution } from '../terminal-execution-classifier.js';
 import { agentScreen, INCARNATION, LAYOUT_NAMES } from './helpers/driver-screens.js';
+
+// The terminal driver decides when it can submit a command independently of suggestions.
+vi.mock('../terminal-driver/stop-detector.js', () => ({}));
 
 const COMMANDS = {
   claude: '2.1.321', codex: 'codex', cursor: 'cursor-agent', agy: 'agy', opencode: 'opencode', muse: 'muse', kiro: 'kiro-cli', aider: 'aider',
@@ -97,6 +100,13 @@ describe.each(SUGGESTION_PROVIDERS)('a %s terminal', cli => {
 });
 
 describe('the other input states', () => {
+  it('requires both the idle status and the prompt reason without the driver stop detector', async () => {
+    const prompt = await idle('codex');
+    expect(decide(prompt)).toEqual({ state: 'eligible', provider: 'codex' });
+    expect(decide({ ...prompt, executionStatus: 'running' })).toEqual(WAITING);
+    expect(decide({ ...prompt, executionReason: 'agent_marker_stale' })).toEqual(WAITING);
+  });
+
   it('covers every layout an agent is drawn in', () => {
     expect(LAYOUT_NAMES.filter(name => !SUGGESTION_PROVIDERS.includes(name))).toEqual(['codexUnruled']);
   });
