@@ -131,3 +131,12 @@ test('detects skipping first repair proof, dropping earlier probes and conflatin
   const { discover } = await import('./workflow-audit.mjs');
   for (const file of ['repair-proof/index.mjs','shared/repair-proof.mjs']) assert.ok(discover().includes(file),file);
 });
+
+test('guards against accepting a closing verdict from before a test correction', async () => {
+  const { faults } = await import('./workflow-faults.mjs');
+  const probe = faults.find(f => f.id === 'stale-test-verdict');
+  assert.ok(probe, 'missing stale-test-verdict probe');
+  const rules = JSON.parse(readFileSync('docs/workflow-audit/engine.json','utf8'));
+  assert.ok(rules.find(r => r.id === 'verification').proof.some(([file, title]) =>
+    file === probe.test && title === probe.title));
+});

@@ -103,6 +103,31 @@ export function validateTestChanges(before, after, proofs, readOnly, locked = []
   if (repairs.size) throw new TestChangeError('correct', 'Test repair does not match the actual changed tests');
 }
 
+// The Git change lists omit required inputs outside Git and paths whose
+// contents could not be compared. Only the edits already authorized by
+// validateTestChanges may explain the difference between the two manifests.
+function correctionInputProblem(before, after) {
+  for (const repo of after) {
+    const original = before.find(item => item.repository === repo.repository);
+    for (const entry of [original, repo]) {
+      if (!Array.isArray(entry.inputFiles)) return 'Missing verification inputs for ' + repo.repository;
+      for (const file of entry.inputFiles) {
+        if (typeof file?.path !== 'string' || !file.path.trim()
+            || typeof file.digest !== 'string' || !/^(?:[a-f0-9]{64}|DELETED)$/.test(file.digest))
+          return 'Cannot compare all verification inputs for ' + repo.repository;
+      }
+    }
+    const index = entry => new Map(entry.inputFiles.map(file => [file.path, file.digest]));
+    const expected = index(original);
+    const previous = files(original);
+    for (const [path, digest] of files(repo)) {
+      if (previous.get(path) !== digest) expected.set(path, digest);
+    }
+    if (!isDeepStrictEqual(expected, index(repo))) return 'Other verification inputs changed for ' + repo.repository;
+  }
+  return null;
+}
+
 export function baselineProblem(proof, repositories, receipt) {
   const prefix = 'Baseline evidence for ' + proof.checkId + ': ';
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt))
@@ -364,7 +389,11 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   const risks = applicableRisks(snapshot.body, before.repositories);
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
   const plan = await readPlan(run);
-  const intermediate = selectReviewScope({plan}).scope === 'phase';
+  const scope = selectReviewScope({plan});
+  const intermediate = scope.scope === 'phase';
+  const canReverify = delivery && step.testCapability === 'test-v1' && step.readOnly === false
+    && step.repeat?.mode === 'loop_back' && stepIndex === run.definition.steps.length - 1
+    && run.definition.progressFile && !intermediate && !scope.completionBlocked;
   let closingLines = '';
   if (delivery) {
     closingLines += '\nVerification snapshot: ' + snapshot.digest;
@@ -456,6 +485,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       'Now read '+run.definition.notesDir+'/README.md, brief.md and earlier Developer, Review and Test notes. Compare their conclusions with your independent results. Verify disputed behaviour and affected checks against this candidate.',
       'Copy the independent PROOF lines unchanged from '+initialFile+' into '+notePath(run.definition,stepIndex)+' with the header, a separate line '+reconciled+', additional checks and any REPAIR lines.',
       productEditRule,
+      ...(canReverify ? ['This overrides earlier instructions about test edits. If you correct an unlocked test, document the repair in its PROOF and submit CONTINUE. CodeDeck starts a fresh Verify attempt for the final suite. Leave the corrected test unchanged on that attempt.'] : []),
       ...(movedRule ? [movedRule] : []),
       ...(timing ? [timing.workflowGuidance(run)] : []),
       intermediate
@@ -574,11 +604,11 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       if (!keepsIndependentClaim(body.proof,final.get(body.checkId)))
         problems.push('Preserve independent PROOF '+body.checkId+' from '+initialFile);
     }
-    let digests;
+    let digests, progressChanged;
     try {
       // A malformed proof may contain a documented repair. Only classify
       // checkout changes when the full set of proof records is usable.
-      if (!problems.length) validateCheckout(candidate, proofs);
+      if (!problems.length) progressChanged = validateCheckout(candidate, proofs);
       digests = await checkEvidence(proofs, candidate.repositories, fs, run, problems);
     } catch (error) {
       if (!(error instanceof TestChangeError)) throw error;
@@ -590,14 +620,27 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     }
     const latest = store.latestSnapshot(run.id);
     if (latest?.id !== snapshot.id || latest.digest !== snapshot.digest) return declineFinal(['Requirements changed during Test'],'blocked');
-    // A valid negative result survives an incorrect closing signal. A dry run
-    // never commits the draft, and no malformed note is partially recorded.
-    if (!dryRun && !problems.length) record(proofs,pass,candidate.manifestDigest,'check',digests);
     const failures = proofs.filter(p => p.outcome === 'fail');
-    if (failures.length && signal !== 'CONTINUE') problems.push('Use CONTINUE with matching REPAIR lines for behavioural failures');
+    const validProofs = !problems.length;
     let repairs;
     try { repairs = repairFindings(note.content, attempt); }
     catch (error) { problems.push(error.message); }
+    // validateCheckout matched each repair to an actual, permitted test edit.
+    // Independent results predate that edit. Never journal them against the
+    // repaired candidate or let a COMPLETE signal close the old attempt.
+    if (canReverify && !problems.length && !failures.length && !repairs.length && proofs.some(p => p.repair)) {
+      if (progressChanged)
+        return declineFinal(['Test changed progress as well as tests. Inspect the changes before resuming.'],'blocked');
+      const problem = correctionInputProblem(before.repositories, candidate.repositories);
+      if (problem) return declineFinal([problem],'blocked');
+      return {...declineFinal(['Test corrected an unlocked test. Verify the corrected files in a fresh attempt.'],'restart'),
+        restartDigest:candidate.manifestDigest, restartSnapshotDigest:snapshot.digest};
+    }
+    // A valid negative result survives an incorrect closing signal. A dry run
+    // never commits the draft, and no malformed note is partially recorded.
+    if (!dryRun && validProofs && (failures.length || !problems.length))
+      record(proofs,pass,candidate.manifestDigest,'check',digests);
+    if (failures.length && signal !== 'CONTINUE') problems.push('Use CONTINUE with matching REPAIR lines for behavioural failures');
     if (repairs) {
       const unmatched = failures.filter(p=>!repairs.some(line=>line.startsWith(p.checkId+' |')));
       if (unmatched.length) problems.push('Include a matching REPAIR line per failed check: '+unmatched.map(p=>p.checkId).join(', '));

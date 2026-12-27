@@ -14,11 +14,11 @@ const line = (fields = {}) => 'PROOF '+JSON.stringify({...proof,...fields});
 const dry = {dryRun:true};
 
 async function fixture({delivery=true,readOnly=true,progressFile=null,lockedTests=[],movedCommit=null,plan={status:'absent',required:false,phases:[]}}={}) {
-  const step = {kind:'node',name:'Verify',agent:{name:'tester'},testCapability:'test-v1',readOnly};
+  const step = {kind:'node',name:'Verify',agent:{name:'tester'},testCapability:'test-v1',readOnly,repeat:{mode:'loop_back'}};
   const run = {id:'example',host:'local',worktreePath:'/fixture',input:'x'.repeat(8000),
     definition:{steps:[step],notesDir:dir,progressFile,closureCapability:delivery?'delivery-v1':null}};
   const repository = {worktreePath:run.worktreePath,acceptanceDigest:'a'.repeat(64),repository:'fixture',baseCommit:'b'.repeat(40),headCommit:'a'.repeat(40),movedCommit,
-    committedFiles:[],stagedFiles:[],unstagedFiles:[],untrackedFiles:[]};
+    committedFiles:[],stagedFiles:[],unstagedFiles:[],untrackedFiles:[],inputFiles:[]};
   const manifest = {complete:true,progressRetryDigest:'8'.repeat(64),manifestDigest:'f'.repeat(64),repositories:[repository]};
   const snapshot = {id:'snapshot',digest:'d'.repeat(64),body:{lockedTests,requirements:[{id:'required',excerpt:'Convert a value'}]}};
   const events = [];
@@ -185,6 +185,63 @@ it.each([
   expect(events).toEqual([]);
 });
 
+async function correctedTest(options={}, extra=[]) {
+  const ctx=await fixture({readOnly:false,progressFile:'todo.md',...options});
+  const {test,repository,buildManifest,manifest,final}=ctx;
+  expect(await test.capture(1)).toMatchObject({recorded:true});
+  const repair={path:'src/count.test.js',before:'truthiness only',after:'checks exact count'};
+  const corrected=line({checkId:'required',repair});
+  final([line(),corrected,...extra]);
+  const edit={path:repair.path,digest:'b'.repeat(64)};
+  const changed={...repository,unstagedFiles:[edit],inputFiles:[edit]};
+  const candidate={...manifest,manifestDigest:'4'.repeat(64),repositories:[changed]};
+  buildManifest.mockResolvedValue(candidate);
+  return {...ctx,corrected,changed,candidate};
+}
+
+it.each(['COMPLETE','CONTINUE'])('restarts final verification on a documented test correction via %s without transferring passes',async signal=>{
+  const {test,events}=await correctedTest();
+  const expected={ok:false,action:'restart',stage:'test-final',restartDigest:'4'.repeat(64),restartSnapshotDigest:'d'.repeat(64)};
+  expect(await test.confirm(1,signal,dry)).toMatchObject(expected);
+  expect(await test.confirm(1,signal)).toMatchObject(expected);
+  expect(events.map(e=>e.kind)).toEqual(['initial_test']);
+});
+
+it('explains that a test correction needs fresh verification despite earlier instructions',async()=>{
+  const {test}=await correctedTest();
+  expect(await test.reconcile()).toMatch(/override.*test.*CONTINUE.*fresh.*suite/i);
+});
+
+it.each(['read-only','locked','undocumented','product edit','revision','requirements','deleted','progress','bad evidence',
+  'uncompared input','required input','missing input list','invalid input path','invalid input digest','missing edited input'])(
+  'does not grant a correction retry for %s',async kind=>{
+    const {test,events,store,final,changed,files}=await correctedTest({
+      readOnly:kind==='read-only',lockedTests:kind==='locked'?['src/count.test.js']:[],
+    });
+    if(kind==='undocumented') final();
+    if(kind==='product edit') changed.unstagedFiles.push({path:'app.js',digest:'a'.repeat(64)});
+    if(kind==='revision') changed.headCommit='f'.repeat(40);
+    if(kind==='requirements') store.latestSnapshot.mockReturnValue({id:'other',digest:'0'.repeat(64)});
+    if(kind==='deleted') changed.unstagedFiles[0].digest='DELETED';
+    if(kind==='progress') changed.acceptanceDigest='e'.repeat(64);
+    if(kind==='bad evidence') files.set(proof.evidence,'');
+    if(kind==='uncompared input') changed.inputFiles.push({path:'linked.js',digest:'UNCOMPARED'});
+    if(kind==='required input') changed.inputFiles.push({path:'ignored/spec.md',digest:'e'.repeat(64)});
+    if(kind==='missing input list') delete changed.inputFiles;
+    if(kind==='invalid input path') changed.inputFiles.push({path:null,digest:'a'.repeat(64)});
+    if(kind==='invalid input digest') changed.inputFiles[0]={path:'src/count.test.js',digest:null};
+    if(kind==='missing edited input') changed.inputFiles=[];
+    expect(await test.confirm(1,'COMPLETE')).toMatchObject({action:'blocked'});
+    expect(events.map(e=>e.kind)).toEqual(['initial_test']);
+  });
+
+it('still routes actual failures back to Develop when a test was also corrected',async()=>{
+  const failure=line({checkId:'other',outcome:'fail',disposition:'Repair the count'});
+  const {test,events}=await correctedTest({},[failure,'REPAIR 1 other | app.js | Wrong count']);
+  expect(await test.confirm(1,'CONTINUE')).toBeNull();
+  expect(events.some(e=>e.kind==='check' && e.body.outcome==='fail')).toBe(true);
+});
+
 it('does not rebaseline changed revisions or lost evidence once initial claims exist',async()=>{
   const {test,files,manifest,repository,buildManifest}=await fixture({readOnly:false,progressFile:'todo.md'});
   expect(await test.capture(1)).toMatchObject({recorded:true});
@@ -199,6 +256,13 @@ it('does not accept malformed REPAIR metadata on an otherwise positive result',a
   final([line(),'REPAIR 1 | app.js | Missing check']);
   expect(await test.confirm(1,'CONTINUE',dry)).toMatchObject({action:'correct',reason:expect.stringMatching(/check id/)});
   expect(events).toEqual([]);
+});
+
+it('preserves a valid failure when a malformed repair line needs correction',async()=>{
+  const {test,final,events}=await fixture({delivery:false});
+  final([line({outcome:'fail',disposition:'Return to developer'}),'REPAIR 1 | app.js | Wrong count']);
+  expect(await test.confirm(1,'CONTINUE')).toMatchObject({action:'correct',reason:expect.stringMatching(/check id/)});
+  expect(events.map(event=>event.body.outcome)).toEqual(['fail']);
 });
 
 it('checks the initial HEAD even if a different revision has the same content digest',async()=>{

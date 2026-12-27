@@ -18,6 +18,7 @@ import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { createRunProgressReader } from '../pipelines/run-progress.js';
+import { sourceFingerprint } from '../pipelines/repair-evidence.js';
 import { initialReviewPath, notePath, readNote } from '../pipelines/run-notes.js';
 
 const TIMEOUTS = { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 };
@@ -258,7 +259,8 @@ describe('Phase 4 through the engine', () => {
       ...(params.readProgressCount ? {readProgressCount:params.readProgressCount} : {}),
       ...(params.closing ? {
         readProgress:r=>createRunProgressReader().read({worktreePath:dir,progressFile:r.definition.progressFile}),
-        fingerprintSources:async()=>createHash('sha256').update(await fs.readFile(path.join(dir,'app.js'))).digest('hex'),
+        fingerprintSources:(run,{excludeProgress}={})=>sourceFingerprint([{repository:'app',path:dir}],execFile,
+          excludeProgress ? {path:dir,file:run.definition.progressFile} : null),
         listRunPlaces:async r=>({current:'app',readOnly:[],worktrees:[
           {repository:'app',path:dir,repositoryPath:dir,branch:'main',baseCommit:r.baseCommit}]}),
       } : {}),
@@ -270,7 +272,8 @@ describe('Phase 4 through the engine', () => {
     const header = request.command.match(/TEST-PROOF 1 [a-f0-9]{64}/)?.[0];
     expect(header).toBeTruthy();
     expect(request.command).toContain('AC-1');
-    const independent = params.large ? await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-1.txt'),'utf8') : request.command;
+    const independent = request.command.includes('Independent brief SHA-256:')
+      ? await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-1.txt'),'utf8') : request.command;
     expect(independent).toContain('retry-before');
     const file = path.join(dir,NOTES,combined?'01-review-test.md':'01-test.md');
     function write(item,extra = '') {
@@ -361,6 +364,63 @@ describe('Phase 4 through the engine', () => {
     await vi.waitFor(()=>expect(current().error).toMatch(/repeated/i),{timeout:2000});
     expect(checks()).toHaveLength(0);
   });
+
+  it.each(['retry','combined','changed again','changed HEAD','repeated','limit'])('rechecks a documented test correction before final closure — %s',async mode=>{
+    const testFile=path.join(dir,'app.test.js');
+    writeFileSync(testFile,'assert.ok(save())');
+    const combined=mode==='combined';
+    const {ctx,run,request,first,confirm,write,file,header,checks}=await launch(combined,{
+      delivery:true,channel:combined,closing:true,suite:!combined,progressFile:'docs/todo.md',cap:mode==='limit'?1:3,
+    });
+    first();
+    expect(await confirm('COMPLETE')).toMatchObject({ok:false,followUp:true});
+    writeFileSync(testFile,'assert.equal(save(),1)');
+    const corrected={...proof,checkId:'count',evidence:'app.test.js'};
+    const repair={path:'app.test.js',before:'truthiness only',after:'exactly one record'};
+    const review=attempt=>combined?'RECONCILED '+attempt+'\nNO FINDINGS\n'+coverage+'\n':'';
+    write(proof,review(1)+'PROOF '+JSON.stringify({...corrected,repair})+'\nVERDICT 1 PASS\nSUITE app | npm test | exit 0\n');
+    const result=await confirm('COMPLETE');
+    expect(result).toMatchObject({ok:false,action:'restart',stage:'test-final'});
+    expect(result.restartDigest).not.toBe(header.split(' ')[2]);
+    expect(checks()).toHaveLength(0);
+    if(mode==='changed again') appendFileSync(path.join(dir,'app.js'),'// unrelated change');
+    if(mode==='changed HEAD') execFileSync('git',['-C',dir,'commit','--allow-empty','-m','new revision'],{env:gitEnv});
+    const current=()=>ctx.runStore.get(run.id);
+    ctx.started().notify({status:'error',iteration:1,error:result.reason,active:false});
+    await vi.waitFor(()=>expect(ctx.started().request!==request || current().status!=='running').toBe(true),{timeout:3500});
+    expect(current().currentStepIndex).toBe(1);
+    expect(current().steps[0]).toMatchObject({attempt:1,status:'complete'});
+    if(mode==='limit') return expect(current().status).toBe('limit_paused');
+    if(mode.startsWith('changed')) return expect(current().error).toMatch(/changed.*retry/i);
+    expect(current().steps[1]).toMatchObject({attempt:2,roundsCompleted:1});
+    const next=ctx.started();
+    const nextHeader='TEST-PROOF 2 '+result.restartDigest;
+    expect(next.request.command).toContain(nextHeader);
+    const fingerprint=await sourceFingerprint([{repository:'app',path:dir}],execFile,{path:dir,file:'docs/todo.md'});
+    expect(next.request.command).toContain('Closing Test source fingerprint: '+fingerprint);
+    expect(request.command).not.toContain(fingerprint);
+    const instructions=next.request.command.includes('Independent brief SHA-256:')
+      ? await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-2.txt'),'utf8') : next.request.command;
+    const initial=combined?[instructions.match(/INITIAL 2 [a-f0-9]{64}/)[0],'NO FINDINGS']:[];
+    writeFileSync(path.join(dir,initialReviewPath(run.definition,1)),[...initial,coverage,nextHeader,'PROOF '+JSON.stringify(proof)].join('\n'));
+    expect(await next.options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:false,followUp:true});
+    if(mode==='repeated'){
+      appendFileSync(testFile,'\nassert.ok(save())');
+      writeFileSync(file,[nextHeader,'RECONCILED 2','PROOF '+JSON.stringify(proof),'PROOF '+JSON.stringify({...corrected,repair})].join('\n'));
+      const again=await next.options.confirmSignal(1,'CONTINUE');
+      expect(again.action).toBe('restart');
+      next.notify({status:'error',iteration:1,error:again.reason,active:false});
+      await vi.waitFor(()=>expect(current().status).toBe('stopped'));
+      expect(current().stopReason).toBe('no_progress');
+      expect(current().steps[1].attempt).toBe(2);
+      return;
+    }
+    writeFileSync(file,[nextHeader,review(2)||'RECONCILED 2','PROOF '+JSON.stringify(proof),'PROOF '+JSON.stringify(corrected),
+      'VERDICT 2 PASS','SUITE app | npm test | exit 0'].join('\n'));
+    expect(await next.options.confirmSignal(1,'COMPLETE')).toMatchObject({ok:true});
+    next.notify({status:'complete',iteration:1});
+    await vi.waitFor(()=>expect(current().status).toBe('complete'),{timeout:3500});
+  },15000);
 
   it('rejects generic and stale notes and missing evidence, then journals a check once', async()=>{
     const {write,checks,confirm,file,header} = await launch();

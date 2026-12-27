@@ -468,7 +468,7 @@
   {
     "id": "verification",
     "owner": "Closing verifier",
-    "rule": "Outstanding repairs, missing suites, stale proof and developer-only proof block acceptance at Test, Commit and completion.",
+    "rule": "Outstanding repairs, missing suites, stale proof and developer-only proof block acceptance at Test, Commit and completion. A documented test-only correction during final Verify requires a fresh attempt within the round limit.",
     "risk": "critical",
     "sources": [
       "server/pipelines/closure-decision.js",
@@ -476,6 +476,7 @@
       "server/pipelines/candidate-manifest.js",
       "server/pipelines/test-proof.js",
       "server/pipelines/test-protocol.js",
+      "server/pipelines/run-engine.js",
       "server/pipelines/test-timing.js",
       "server/pipelines/gradle-proof.mjs",
       "server/pipelines/evidence-classifier.js",
@@ -509,6 +510,14 @@
       [
         "server/__tests__/verification-premises.test.js",
         "current independent review and passing proof"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "rechecks a documented test correction before final closure"
+      ],
+      [
+        "server/__tests__/test-handoff-recovery.test.js",
+        "does not grant a correction retry"
       ]
     ]
   },
@@ -519,6 +528,7 @@
     "risk": "standard",
     "sources": [
       "server/pipelines/verification-progress.js",
+      "server/pipelines/run-audit.js",
       "server/pipelines/owner-deferrals.js",
       "server/pipelines/after-run-checks.js"
     ],
@@ -526,6 +536,10 @@
       [
         "server/__tests__/verification-progress.test.js",
         "does not mistake renaming"
+      ],
+      [
+        "server/__tests__/verification-progress.test.js",
+        "counts only accepted attempts after the last stop"
       ],
       [
         "server/__tests__/after-run-checks.test.js",

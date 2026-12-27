@@ -65,6 +65,8 @@ it('counts only accepted attempts after the last stop, excluding a controller re
     append(3, 'limit_reached');
     append(4, 'loop_back', 'Test progress retry 5 ' + 'a'.repeat(64) + ' ' + 'b'.repeat(64));
     append(5, 'loop_back');
+    append(6, 'loop_back', 'Test correction retry 7 ' + 'c'.repeat(64) + ' ' + 'd'.repeat(64));
+    append(7, 'limit_reached', 'Test correction retry 8 ' + 'd'.repeat(64) + ' ' + 'e'.repeat(64));
     expect(audit.verificationAttempts(id, 0, 2)).toEqual([3, 5]);
     expect(audit.verificationAttempts(id, 0, 5)).toEqual([3, 5]);
     expect(() => audit.verificationAttempts('', 0, 2)).toThrow(/runId/);

@@ -26,6 +26,13 @@ function checked(row) {
   return row;
 }
 
+// The retry is journalled on the attempt that ended, and names the next attempt.
+export function testRetryKind(detail, attempt) {
+  if (detail?.startsWith('Test progress retry ' + attempt + ' ')) return 'progress';
+  if (detail?.startsWith('Test correction retry ' + attempt + ' ')) return 'correction';
+  return null;
+}
+
 export function createRunAudit(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS pipeline_run_audit(
     id INTEGER PRIMARY KEY, runId TEXT NOT NULL, stepIndex INTEGER NOT NULL, attempt INTEGER NOT NULL, pass INTEGER NOT NULL,
@@ -48,8 +55,8 @@ export function createRunAudit(db) {
         if (limit !== null) break;
         continue;
       }
-      // A changed progress file invalidates the judgement before acceptance.
-      if (row.detail?.startsWith('Test progress retry ' + (row.attempt + 1) + ' ')) continue;
+      // A controller retry consumes a round, but has no accepted judgement.
+      if (testRetryKind(row.detail, row.attempt + 1)) continue;
       attempts.push(row.attempt);
       if (attempts.length === limit) break;
     }

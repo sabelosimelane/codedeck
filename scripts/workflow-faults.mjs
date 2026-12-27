@@ -1,5 +1,8 @@
 // One reversible, in-memory violation per probe. Never write mutated files.
 export const faults = [
+  { id: 'stale-test-verdict', source: 'server/pipelines/test-protocol.js',
+    before: 'if (canReverify &&', after: 'if (false &&',
+    test: 'server/__tests__/review-engine.test.js', title: 'rechecks a documented test correction before final closure' },
   { id: 'skip-execution', source: 'server/pipelines/run-engine.js',
     before: "if (handle.proofTask && signal === 'COMPLETE')", after: 'if (false)',
     test: 'server/__tests__/review-engine.test.js', title: 'blocks the first handoff until all three historical misses' },

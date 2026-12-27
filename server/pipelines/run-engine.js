@@ -3,6 +3,7 @@ import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requi
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { stalledVerification } from './verification-progress.js';
+import { testRetryKind } from './run-audit.js';
 import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { formatResumeCause } from '../../shared/resume-cause.mjs';
@@ -591,13 +592,17 @@ export function createRunEngine({
       async submit(pass,signal) {
         let answer = await check(pass,signal,false);
         if (!answer.ok && channel) answer = await channel.publish(answer);
-        if (answer.action === 'restart' && answer.stage === 'test-initial' && isDelivery(run)
+        const correction = answer.stage === 'test-final' && requiresClosingEvidence(run);
+        if (answer.action === 'restart' && (answer.stage === 'test-initial' || correction) && isDelivery(run)
             && run.definition.steps[stepIndex].testCapability === 'test-v1'
             && run.definition.steps[stepIndex].repeat.mode === 'loop_back' && handle.workflow === workflow) {
           if (![answer.restartDigest,answer.restartSnapshotDigest].every(value=>typeof value==='string' && /^[a-f0-9]{64}$/.test(value)))
-            throw new Error('Invalid Test progress retry identity');
-          handle.testRetry = {stepIndex,attempt,reason:answer.reason,
-            pin:'Test progress retry '+(attempt+1)+' '+answer.restartDigest+' '+answer.restartSnapshotDigest};
+            throw new Error('Invalid Test retry identity');
+          const inputs = [attempt+1,answer.restartDigest,answer.restartSnapshotDigest].join(' ');
+          const pin = correction
+            ? 'Test correction retry '+inputs+' '+await closingSourceFingerprint(run)
+            : 'Test progress retry '+inputs;
+          handle.testRetry = {stepIndex,attempt,reason:answer.reason,pin,correction};
         }
         return answer;
       },
@@ -1604,7 +1609,7 @@ export function createRunEngine({
   function repairPause(run, blocked) {
     const index = run.currentStepIndex;
     const step = run.definition.steps[index];
-    if (run.purpose !== 'work' || blocked?.progressRetry || !isVerifierStep(run.definition, step, index)) return null;
+    if (run.purpose !== 'work' || blocked?.verificationRetry || !isVerifierStep(run.definition, step, index)) return null;
     if (run.definition.notesDir && !blocked) {
       const content = noteStore.lastContent(run.id,index);
       // A clean phase can legitimately request development of the next phase.
@@ -1925,10 +1930,15 @@ export function createRunEngine({
         && current.status === 'running' && current.currentStepIndex === retry.stepIndex
         && current.steps[retry.stepIndex].attempt === retry.attempt) {
       owner.testRetry = null;
-      const previous = runStore.lastAuditDetail(runId,retry.stepIndex,'loop_back');
-      if (previous?.startsWith('Test progress retry '+retry.attempt+' '))
-        throw new Error('Repeated Test progress changes. Resolve the edits before resuming.');
-      blocked = {route:'test',testIndex:retry.stepIndex,reasons:[retry.pin],progressRetry:true};
+      const previous = testRetryKind(runStore.lastAuditDetail(runId,retry.stepIndex,'loop_back'), retry.attempt);
+      if (previous) {
+        if (!retry.correction && previous === 'progress')
+          throw new Error('Repeated Test progress changes. Resolve the edits before resuming.');
+        persistTransition(runId, {type:'stop', reason:'no_progress', at:now(),
+          repairKey:'Verification inputs changed again during the fresh attempt. Review the edits before resuming.'});
+        return {terminal:true};
+      }
+      blocked = {route:'test',testIndex:retry.stepIndex,reasons:[retry.pin],verificationRetry:true};
       snapshot = {...snapshot,status:'stopped',limitReached:true};
     }
     // The check before a pass ended the workflow because passes stopped ticking tasks: the work
@@ -1957,7 +1967,7 @@ export function createRunEngine({
       // dispatches the current repairs instead of the previous loop's. No progress stop
       // here: the pause itself preserves everything for the owner's decision.
       const repairKeyForCap = async () => {
-        if (blocked?.progressRetry) return blocked.reasons[0];
+        if (blocked?.verificationRetry) return blocked.reasons[0];
         if (!(current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt)))) return undefined;
         const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
@@ -1997,7 +2007,7 @@ export function createRunEngine({
         const finalChecks = managed && (phaseBudget?.position === 0 ||
           (!phased && (!counts || counts.tasksDone === counts.tasksTotal)));
         const progressDetail = repairPause(current, blocked);
-        if (!progressDetail && finalChecks && !blocked?.progressRetry) {
+        if (!progressDetail && finalChecks && !blocked?.verificationRetry) {
           const threshold = repeat.noProgressRounds;
           const completed = closing.roundsCompleted - (phaseBudget?.startRound ?? 0);
           if (completed >= threshold - 1) {
@@ -2015,7 +2025,7 @@ export function createRunEngine({
         }
         let repairKey;
         let escalate = false;
-        if (!blocked?.progressRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
+        if (!blocked?.verificationRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
           const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
           const fingerprint = await fingerprintSources(current);
@@ -2349,11 +2359,17 @@ export function createRunEngine({
         });
       }
       if (handle.stopped) return;
-      if (testPass && isDelivery(current)) {
+      let expectedSource;
+      if (isDelivery(current) && defStep.testCapability) {
         const pin = runStore.lastAuditDetail(runId,stepIndex,'loop_back');
-        if (pin?.startsWith('Test progress retry '+attempt+' ') &&
-            pin !== 'Test progress retry '+attempt+' '+testPass.header.split(' ').at(-1)+' '+testPass.snapshotDigest)
-          throw new Error('Verification inputs changed before Test retry. Inspect changes before resuming.');
+        const retry = testRetryKind(pin,attempt);
+        if (retry) {
+          if (!testPass) throw new Error('Verification inputs unavailable before Test retry.');
+          const inputs = ['Test',retry,'retry',attempt,testPass.header.split(' ').at(-1),testPass.snapshotDigest].join(' ');
+          if (retry === 'correction') expectedSource = pin.split(' ').at(-1);
+          if (pin !== (retry === 'correction' ? inputs+' '+expectedSource : inputs))
+            throw new Error('Verification inputs changed before Test retry. Inspect changes before resuming.');
+        }
       }
       const independentTest = !!testPass?.capture;
       let review = null;
@@ -2455,7 +2471,10 @@ export function createRunEngine({
       }
       if (requiresClosingEvidence(current)) {
         if (typeof fingerprintSources !== 'function') throw new Error('Closing Test requires a source fingerprint reader');
-        command += `\nClosing Test source fingerprint: ${await closingSourceFingerprint(current)}`;
+        const fingerprint = await closingSourceFingerprint(current);
+        if (expectedSource !== undefined && expectedSource !== fingerprint)
+          throw new Error('Source changed before Test retry. Inspect changes before resuming.');
+        command += `\nClosing Test source fingerprint: ${fingerprint}`;
         const repositories = (await listRunPlaces(current))?.worktrees?.map(tree => tree.repository) ?? [];
         if (repositories.length === 0) throw new Error('Closing Test requires the run\'s repositories');
         if (testPass?.intermediate) command += '\nPlanned work remains. Report CONTINUE after this phase. Closing evidence will be requested at final acceptance.';
