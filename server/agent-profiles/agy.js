@@ -1,4 +1,4 @@
-import { dialogTail, promptRegion, screenLines } from './live-region.js';
+import { dialogTail, ELAPSED, promptRegion, screenLines } from './live-region.js';
 
 export const id = 'agy';
 // How this CLI invokes a skill; workflow prompts are written with `/name`.
@@ -9,8 +9,8 @@ export const skillPrefix = '/';
 const INPUT_PROMPT = /^>(?: [A-Z][\w-]* mode: .*\(shift\+tab to cycle\))?$/;
 const DIALOG_OPTION = /^> \S/;
 const DIALOG_HINT = /↑\/↓ Navigate\b/;
-// `⣻  Generating...`: any braille spinner frame followed by a status phrase.
-const SPINNER = /^[⠀-⣿]+\s+\S.*\.\.\.$/u;
+// Longer turns append an elapsed counter, e.g. `⣻  Generating... 13s`.
+const SPINNER = new RegExp(String.raw`^[⠀-⣿]+\s+\S.*\.\.\.(?:\s+${ELAPSED})?$`, 'u');
 // Footer: `? for shortcuts   <model> · <effort>` idle, `esc to cancel   …` mid-turn.
 const FOOTER = /^(?:\? for shortcuts|esc to cancel)\s{2,}\S.* · \S+$/;
 const BUSY_FOOTER = /^esc to cancel\b/;

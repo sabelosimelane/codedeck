@@ -1,5 +1,9 @@
 # Changelog
 
+## [2026-12-27] - Active Antigravity turns stay marked as running
+
+CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time such as `13s`. The detector still requires the `esc to cancel` footer. Regression tests cover seconds, minutes and hours with both busy and idle footers.
+
 ## [2026-12-25] - The crew is controlled in Settings
 
 ### Executive Summary

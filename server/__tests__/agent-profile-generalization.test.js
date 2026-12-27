@@ -152,6 +152,14 @@ describe('agent profiles beyond the exact captured frame', () => {
     }
   });
 
+  it.each(['13s', '3m 12s', '1h 02m 03s'])('requires a busy footer for an Antigravity spinner timed at %s', elapsed => {
+    const working = edited('agy/working.txt', 'Generating...', `Checking assumptions... ${elapsed}`);
+    expect(classify(working.replace('esc to cancel', '? for shortcuts')))
+      .toMatchObject({ executionStatus: 'idle', executionReason: 'agent_prompt_idle' });
+    expect(classify(working))
+      .toMatchObject({ executionStatus: 'running', executionReason: 'agent_working' });
+  });
+
   it('recognises Antigravity whichever model its footer names', () => {
     expect(classify(screen('agy/working.txt').replaceAll('Gemini 3.8 Flash', 'Gemini 4 Pro').replace(/^.*Antigravity CLI.*$/m, '')))
       .toMatchObject({ agentCli: 'agy', executionStatus: 'running' });
