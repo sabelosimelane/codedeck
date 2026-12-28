@@ -72,7 +72,7 @@ describe('suggestion_focus', () => {
 
 describe('suggestion_state', () => {
   it.each([
-    state('inactive'), state('waiting'), state('pending'), state('finished'), visible,
+    state('inactive'), state('waiting'), state('pending'), state('finished'), state('declined'), visible,
     state('visible', { id: '-', text: 'x' }),
     state('visible', { id: 'a'.repeat(128), text: '😀'.repeat(500) }),
     ...WITHHELD_REASONS.map(reason => state('withheld', { reason })),
@@ -104,7 +104,7 @@ describe('suggestion_state', () => {
   });
 
   it.each([
-    ...['inactive', 'waiting', 'pending', 'finished'].flatMap(name => (
+    ...['inactive', 'waiting', 'pending', 'finished', 'declined'].flatMap(name => (
       ['id', 'text', 'reason'].map(field => [state(name), field])
     )),
     [withheld, 'id'], [withheld, 'text'], [failed, 'id'], [failed, 'text'], [visible, 'reason'],

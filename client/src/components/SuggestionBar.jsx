@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HIDDEN_BAR, REASON_TEXT, suggestionBarReducer } from '../utils/suggestionBar.js';
+import { DECLINED_TEXT, HIDDEN_BAR, REASON_TEXT, suggestionBarReducer } from '../utils/suggestionBar.js';
 import './suggestion-bar.css';
 
 // Pressing the bar must not take the focus from the terminal. The keyboard still reaches its buttons.
@@ -23,11 +23,14 @@ export default function SuggestionBar({ state, inserting, onInsert, onDismiss })
     onDismiss();
   };
   const pending = view === 'pending';
+  // Why there is no suggestion to insert: the advisor had none, or it could not be asked.
+  const notice = view === 'declined' ? DECLINED_TEXT
+    : reason !== null ? `Suggestion unavailable · ${REASON_TEXT[reason]}` : null;
   return (
     <div className="suggestion-bar" role="status" aria-label="Suggested next prompt" data-state={view} onMouseDown={keepFocus}>
-      {reason !== null ? (
+      {notice !== null ? (
         <>
-          <span className="suggestion-bar-reason">{`Suggestion unavailable · ${REASON_TEXT[reason]}`}</span>
+          <span className="suggestion-bar-reason">{notice}</span>
           <div className="suggestion-bar-actions">
             <button type="button" onClick={() => onDismiss()}>Dismiss</button>
           </div>

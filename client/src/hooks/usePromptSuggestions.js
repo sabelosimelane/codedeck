@@ -4,7 +4,10 @@ import {
 } from '../../../shared/suggestion-protocol.mjs';
 
 const isAdvice = state => state !== null && ['pending', 'visible'].includes(state.state);
-const isReason = state => state?.state === 'withheld' || state?.state === 'failed';
+// A bar without a suggestion: why it could not be asked for, or that the advisor had none. It has no
+// ID, so a dismissed one is known by its reason, or by its state where it has no reason.
+const isNotice = state => ['withheld', 'failed', 'declined'].includes(state?.state);
+const noticeKey = state => state.reason ?? state.state;
 
 function requireField(field, valid, expected) {
   if (!valid) throw new TypeError(`prompt suggestions: ${field} must be ${expected}`);
@@ -21,7 +24,7 @@ function createReporter(show) {
   let inputGeneration = 0;
   let typing = false;
   let state = null;
-  let dismissedReason = null;
+  let dismissedNotice = null;
   let accepted = null;
   let onInsert;
   let onRefused;
@@ -59,9 +62,9 @@ function createReporter(show) {
     const next = isForeground(windowFocused);
     // Focus pauses the scheduler. Keep a delivered bar on its pane, but never
     // carry a pending request or an insertion across a focus change.
-    if (!controller || !supported) dismissedReason = null;
+    if (!controller || !supported) dismissedNotice = null;
     if (!next && state !== null && (!controller || !supported || accepted !== null
-      || (state.state !== 'visible' && !isReason(state)))) clearForTerminalChange();
+      || (state.state !== 'visible' && !isNotice(state)))) clearForTerminalChange();
     if (next === active) return;
     active = next;
     report();
@@ -71,15 +74,15 @@ function createReporter(show) {
     supported = false;
     controller = false;
     active = false;
-    dismissedReason = null;
+    dismissedNotice = null;
     clearForTerminalChange();
     outdated = false;
   }
 
   function sendAction(action) {
     // Unavailable messages have no suggestion ID or server-side action.
-    if (action === 'dismiss' && isReason(state)) {
-      dismissedReason = state.reason;
+    if (action === 'dismiss' && isNotice(state)) {
+      dismissedNotice = noticeKey(state);
       clear();
       return true;
     }
@@ -154,7 +157,7 @@ function createReporter(show) {
     userInput(data) {
       requireField('data', typeof data === 'string' && data !== '', 'nonempty text');
       if (preservesSuggestion(data)) return;
-      dismissedReason = null;
+      dismissedNotice = null;
       clear();
       if (typing) return;
       typing = true;
@@ -170,13 +173,13 @@ function createReporter(show) {
       if (!active) {
         // The server can invalidate a retained offer while the pane is unfocused.
         if (['inactive', 'finished', 'waiting'].includes(next.state)) {
-          dismissedReason = null;
+          dismissedNotice = null;
           if (state !== null) clearForTerminalChange();
         }
         return;
       }
-      if (isReason(next) && next.reason === dismissedReason) return;
-      dismissedReason = null;
+      if (isNotice(next) && noticeKey(next) === dismissedNotice) return;
+      dismissedNotice = null;
       if (next.state === 'pending') outdated = false;
       if (next.state === 'visible' && outdated) return;
       const refused = accepted !== null && (

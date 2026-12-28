@@ -29,6 +29,7 @@ const visible = { type: 'suggestion_state', state: 'visible', id: 'advice-1', te
 const withheld = { type: 'suggestion_state', state: 'withheld', reason: 'missing_objective' };
 const failed = { type: 'suggestion_state', state: 'failed', reason: 'timeout' };
 const finished = { type: 'suggestion_state', state: 'finished' };
+const declined = { type: 'suggestion_state', state: 'declined' };
 const authorization = (id = visible.id, inputGeneration = 0) => ({ type: 'suggestion_insert', id, inputGeneration });
 const action = name => ({ type: 'suggestion_action', id: visible.id, action: name });
 
@@ -247,7 +248,7 @@ describe('usePromptSuggestions', () => {
     expect(view.state()).toBeNull();
   });
 
-  it.each([withheld, failed])('retains and locally dismisses $state without an insertion or a new request', reason => {
+  it.each([withheld, failed, declined])('retains and locally dismisses $state without an insertion or a new request', reason => {
     const view = mount();
     receive(view, reason);
     blur();
@@ -332,7 +333,7 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([0, 1, 2, 3].map(generation => focus(true, generation)));
   });
 
-  it.each([visible, withheld, failed])('keeps $state on a click into the terminal after blur until typing', message => {
+  it.each([visible, withheld, failed, declined])('keeps $state on a click into the terminal after blur until typing', message => {
     const view = mount();
     receive(view, message);
     blur();
@@ -367,7 +368,7 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([focus(true, 1)]);
   });
 
-  it.each([[pending], [visible], [withheld], [failed]])('clears $state on the first input', message => {
+  it.each([[pending], [visible], [withheld], [failed], [declined]])('clears $state on the first input', message => {
     const view = mount();
     receive(view, message);
     expect(view.state()).toEqual(message);

@@ -224,13 +224,15 @@ type with `protocol_error`. `shared/suggestion-protocol.mjs` validates the exact
 | Message | Fields |
 | --- | --- |
 | `suggestion_focus`, browser to server | `active`: boolean, whether this pane is the one being worked in. `inputGeneration`: a nonnegative safe integer, one higher for each new burst of typing |
-| `suggestion_state`, server to browser | `state`: `inactive`, `waiting`, `withheld`, `pending`, `visible`, `finished` or `failed`. `visible` also has `id` (1–128 letters, digits, `_` or `-`) and `text` (one trimmed line of 1–500 characters, without control or bidirectional characters). `withheld` and `failed` also have `reason` |
+| `suggestion_state`, server to browser | `state`: `inactive`, `waiting`, `withheld`, `pending`, `visible`, `declined`, `finished` or `failed`. `visible` also has `id` (1–128 letters, digits, `_` or `-`) and `text` (one trimmed line of 1–500 characters, without control or bidirectional characters). `withheld` and `failed` also have `reason` |
 | `suggestion_action`, browser to server | `id` from the visible suggestion and `action` of `insert` or `dismiss` |
 | `suggestion_insert`, server to browser | `id` from the accepted suggestion and the exact `inputGeneration` authorized for literal paste |
 
 - `withheld` reasons: `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`,
   `instructions_unavailable`, `unsafe_context`, `context_too_large`.
 - `failed` reasons: `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed`, `invalid_reply`.
+- `declined` has no other field: the advisor was asked about this turn and had nothing to suggest. The bar says so
+  until Dismiss, a draft or the next turn; the browser dismisses it locally, as it does a reason.
 - Only the socket that controls the terminal takes part. An observer or phone that sends `active: true` gets
   `inactive`; its `active: false` is ignored. A socket that never sends a focus gets no `suggestion_state`.
 - A malformed focus or action gets the socket's usual `protocol_error`. An action from an observer or phone gets `inactive`.

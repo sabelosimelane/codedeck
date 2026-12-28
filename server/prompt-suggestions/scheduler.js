@@ -56,26 +56,39 @@ export function createSuggestionScheduler({
     }
   }
 
-  function stopWork(activation) {
-    if (activation.work === null) return;
-    const { controller } = activation.work;
-    activation.work = null;
-    controller.abort();
+  /**
+   * What became of one request, once: `shown`, `declined`, `failed` (with its reason), `inactive`,
+   * `cancelled` (stopped before the answer) or `discarded` (answered, and not shown), the last two
+   * with what stopped it. A hidden bar looks the same for all of them. Fixed words only, never text.
+   */
+  function record(work, fields) {
+    if (work.recorded) return;
+    work.recorded = true;
+    const { sessionId, provider } = work.binding;
+    logger.info('suggestion.outcome', { sessionId, provider, ...fields });
   }
 
-  function deactivate() {
+  function stopWork(activation, cause) {
+    if (activation.work === null) return;
+    const work = activation.work;
+    activation.work = null;
+    record(work, { outcome: work.outcome === null ? 'cancelled' : 'discarded', cause });
+    work.controller.abort();
+  }
+
+  function deactivate(cause = 'left') {
     const previous = active ?? paused;
     if (previous === null) return;
     active = null;
     paused = null;
-    stopWork(previous);
+    stopWork(previous, cause);
     send(previous, { state: 'inactive' });
     clock.clearTimeout(timer);
   }
 
   function blur(connection, inputGeneration) {
     if (active?.connection !== connection) return;
-    const settled = ['visible', 'withheld', 'failed'].includes(active.message?.state);
+    const settled = ['visible', 'declined', 'withheld', 'failed'].includes(active.message?.state);
     if (!settled || active.inputGeneration !== inputGeneration || !connection.controls()
       || (active.work !== null && active.work.acceptedId !== null)) {
       deactivate();
@@ -89,8 +102,8 @@ export function createSuggestionScheduler({
     clock.clearTimeout(timer);
   }
 
-  function invalidate(activation) {
-    stopWork(activation);
+  function invalidate(activation, cause = 'changed') {
+    stopWork(activation, cause);
     send(activation, { state: 'finished' });
   }
 
@@ -122,7 +135,7 @@ export function createSuggestionScheduler({
   function startRequest(activation, binding, config, candidate) {
     const work = {
       binding, config, candidate, running: lastRunning.get(binding.sessionId),
-      controller: new AbortController(), outcome: null, delivered: false, acceptedId: null,
+      controller: new AbortController(), outcome: null, delivered: false, recorded: false, acceptedId: null,
     };
     activation.work = work;
     send(activation, { state: 'pending' });
@@ -163,10 +176,13 @@ export function createSuggestionScheduler({
       if (!sameConfiguration(config, result.revisions)) {
         invalidate(activation);
       } else if (result.status === 'suggestion') {
+        record(work, { outcome: 'shown' });
         send(activation, { state: 'visible', id: newId(), text: result.text });
       } else {
+        record(work, { outcome: 'declined' });
         activation.work = null;
-        send(activation, { state: 'finished' });
+        send(activation, { state: 'declined' });
+        activation.notice = activation.message;
       }
       return;
     }
@@ -176,8 +192,10 @@ export function createSuggestionScheduler({
       failed: { state: 'failed', reason: result.reason },
     }[result.status];
     if (outcome === undefined) throw new TypeError('Suggestion advisor status is invalid');
+    if (outcome.state === 'failed') record(work, { outcome: 'failed', reason: result.reason });
+    else record(work, { outcome: result.status, ...(result.status === 'cancelled' && { cause: 'advisor' }) });
     send(activation, outcome);
-    if (outcome.state === 'failed') activation.failure = activation.message;
+    if (outcome.state === 'failed') activation.notice = activation.message;
     activation.work = null;
   }
 
@@ -402,9 +420,10 @@ export function createSuggestionScheduler({
     const claim = claims.claim({ identity, ordinal }, { binding: live });
     if (claim === 'claimed') startRequest(activation, live, config, candidate);
     else if (claim === 'duplicate' || claim === 'stale') {
-      // The bar with the reason changes the terminal's size, and the agent draws itself again: the
-      // reason of this turn's failed request has to outlive that, until the next turn or a draft.
-      if (activation.failure === undefined || activation.message !== activation.failure) send(activation, { state: 'finished' });
+      // The bar with the reason changes the terminal's size, and the agent draws itself again: what
+      // this turn's request ended with, a failure or no suggestion, has to outlive that, until the
+      // next turn or a draft.
+      if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
     } else throw new TypeError('Suggestion claim status is invalid');
   }
 
@@ -426,10 +445,12 @@ export function createSuggestionScheduler({
             continue;
           }
           const requestFailed = activation.work !== null;
+          const outcome = errorState(error);
+          if (requestFailed) record(activation.work, { outcome: 'failed', reason: outcome.reason });
           stopWork(activation);
           logError(error);
-          send(activation, errorState(error));
-          if (requestFailed) activation.failure = activation.message;
+          send(activation, outcome);
+          if (requestFailed) activation.notice = activation.message;
         }
       }
     }).finally(() => {
@@ -460,7 +481,7 @@ export function createSuggestionScheduler({
         active.inputGeneration = inputGeneration;
         active.generation += 1;
         active.dirty = true;
-        if (active.work !== null) invalidate(active);
+        if (active.work !== null) invalidate(active, 'input');
       }
       schedule();
     },
@@ -496,7 +517,7 @@ export function createSuggestionScheduler({
       if (active?.connection.sessionId !== sessionId) return;
       active.generation += 1;
       active.dirty = true;
-      if (active.work !== null) invalidate(active);
+      if (active.work !== null) invalidate(active, 'input');
     },
     activity(sessionId, { executionStatus }) {
       if (!closed && executionStatus === 'running') {
@@ -512,7 +533,7 @@ export function createSuggestionScheduler({
     },
     async close() {
       closed = true;
-      deactivate();
+      deactivate('shutdown');
       await evaluation;
       await Promise.all(requests);
       lastRunning.clear();

@@ -332,6 +332,7 @@ shows it, and the owner inserts or dismisses it. Contract: `docs/specifications/
 - `server/prompt-suggestions/service.js` puts the parts together; `server/index.js` gives it the backend's own and passes its
   `transport` to `ws-handler.js`. `scheduler.js` follows the one active pane and makes at most one request per completed turn,
   checking again before the claim and before the reply is sent. A terminal a workflow or a driver controls gets none.
+  It logs what became of each request once, as `suggestion.outcome`, in fixed words.
 - `eligibility.js` decides from the live screen, `configuration.js` reads the settings, advisor and background command as one
   value, and `terminal-processes.js` looks at the pane's processes and their open files. From these `conversation-binder.js`
   binds the terminal to the one conversation it runs, or to none: then, and on a remote host, the suggestion is withheld.

@@ -69,7 +69,7 @@ stateDiagram-v2
   Waiting --> Inactive: disabled or unconfigured
 ```
 
-When a window, tab or pane loses focus, pause polling and retain its delivered suggestion or unavailable message on the same connection. Each pane keeps its own bar until dismissal, input or invalidation. A new turn, loss of control or a disconnect invalidates the old result. A newly completed background turn remains unclaimed until the pane becomes active. See §10.2 for a request already in flight.
+When a window, tab or pane loses focus, pause polling and retain its delivered suggestion, “No suggestion” or unavailable message on the same connection. Each pane keeps its own bar until dismissal, input or invalidation. A new turn, loss of control or a disconnect invalidates the old result. A newly completed background turn remains unclaimed until the pane becomes active. See §10.2 for a request already in flight.
 
 ## 4. Persistent settings
 
@@ -168,10 +168,13 @@ Reject unknown fields, extra messages, duplicate JSON keys, commands masqueradin
 | `withheld` | Missing evidence. Show a reason and Dismiss. No call. |
 | `pending` | One request running. Preserve focus and input responsiveness. |
 | `visible` | Current suggestion available for insertion or dismissal. |
-| `finished` | Dismissed, inserted, invalidated or no useful advice. No repeat on focus. |
+| `declined` | The advisor was asked and returned `none`. Show “No suggestion” and Dismiss. No repeat on focus. |
+| `finished` | Dismissed, inserted or invalidated. No bar. No repeat on focus. |
 | `failed` | Show a safe explanation and Dismiss. Keep ordinary terminal input available. |
 
 Withheld reasons are `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`, `unsafe_context` and `context_too_large`. Failure reasons are `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed` and `invalid_reply`. Do not include provider stderr or conversation text in a reason.
+
+Log every request once as `suggestion.outcome` with the terminal, the provider and one of `shown`, `declined`, `failed` (with its reason), `inactive`, `cancelled` (stopped before the answer) or `discarded` (answered, not shown). The last two name the cause: `left` (focus or control lost, or the terminal ended), `input`, `changed`, `shutdown` or `advisor`. Never log the suggestion or any conversation text.
 
 ## 7. Owner settings API
 

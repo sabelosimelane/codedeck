@@ -370,7 +370,7 @@ describe('evidence, answers and failures are told apart', () => {
   });
 
   it.each([
-    ['none', { state: 'finished' }],
+    ['none', { state: 'declined' }],
     ['crash', { state: 'failed', reason: 'execution_failed' }],
     ['chatter', { state: 'failed', reason: 'invalid_reply' }],
   ])('ends the turn after one call that answers with %s', async (mode, expected) => {

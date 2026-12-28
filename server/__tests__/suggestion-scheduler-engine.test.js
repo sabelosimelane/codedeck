@@ -14,6 +14,7 @@ const suggestion = { status: 'suggestion', text: 'Review this result', revisions
 const state = (value, fields) => ({ type: 'suggestion_state', state: value, ...fields });
 const inactive = state('inactive');
 const finished = state('finished');
+const declined = state('declined');
 const pending = state('pending');
 const visible = state('visible', { id: 'suggestion-id', text: suggestion.text });
 const empty = {
@@ -57,7 +58,7 @@ function fixture() {
   const current = vi.fn(async sessionId => bound[sessionId]);
   const suggest = vi.fn(() => new Promise(resolve => { resolution = resolve; }));
   const newId = vi.fn().mockReturnValueOnce(visible.id).mockReturnValue('next-suggestion-id');
-  const logger = { warn: vi.fn() };
+  const logger = { info: vi.fn(), warn: vi.fn() };
   const scheduler = createSuggestionScheduler({
     configuration: { current: () => currentConfig },
     panes: { observe },
@@ -262,7 +263,7 @@ describe('scheduler engine', () => {
   });
 
   it.each([
-    [{ status: 'none', revisions }, finished],
+    [{ status: 'none', revisions }, declined],
     [{ status: 'failed', reason: 'timeout' }, state('failed', { reason: 'timeout' })],
   ])('delivers %j once and never pays again on refocus', async (result, expected) => {
     const f = fixture();
@@ -273,8 +274,8 @@ describe('scheduler engine', () => {
     f.focus(f.a, false);
     f.focus();
     await advance();
-    expect(frames(f.a)).toEqual(expected.state === 'failed' ? [pending, expected] : [pending, expected, inactive, finished]);
-    expect(f.claim).toHaveBeenCalledTimes(expected.state === 'failed' ? 1 : 2);
+    expect(frames(f.a)).toEqual([pending, expected]);
+    expect(f.claim).toHaveBeenCalledTimes(1);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.signal().aborted).toBe(false);
   });
@@ -1081,7 +1082,114 @@ describe('the reason of a failed request', () => {
     await advance(1000);
     f.screen({ ...empty, text: 'and again' });
     await advance(1000);
-    expect(frames(f.a)).toEqual([pending, finished, state('failed', { reason: 'execution_failed' }), finished]);
+    expect(frames(f.a)).toEqual([pending, declined, state('failed', { reason: 'execution_failed' }), finished]);
+    await f.scheduler.close();
+  });
+});
+
+describe('an advisor that declined', () => {
+  it('says so, and stays while the terminal only draws itself again, until the next turn', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    expect(frames(f.a)).toEqual([pending, declined]);
+
+    f.screen({ ...empty, text: 'prompt at another size' });
+    await advance(3000);
+    expect(frames(f.a)).toEqual([pending, declined]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+
+    f.turns.a += 1;
+    f.screen({ ...empty, text: 'next answer' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, declined, pending]);
+    f.resolve();
+    await f.scheduler.close();
+  });
+
+  it('does not outlive a draft', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    f.screen(draft);
+    await advance(1000);
+    f.screen(empty);
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, declined, state('waiting'), finished]);
+    await f.scheduler.close();
+  });
+});
+
+describe('the outcome of a request', () => {
+  const outcomes = f => f.logger.info.mock.calls;
+  const outcome = fields => ['suggestion.outcome', { sessionId: 'a', provider: 'codex', ...fields }];
+
+  it.each([
+    ['a suggestion', suggestion, { outcome: 'shown' }],
+    ['no suggestion', { status: 'none', revisions }, { outcome: 'declined' }],
+    ['a failure', { status: 'failed', reason: 'timeout' }, { outcome: 'failed', reason: 'timeout' }],
+    ['an advisor that was switched off', { status: 'inactive' }, { outcome: 'inactive' }],
+    ['an answer for other settings', { ...suggestion, revisions: { ...revisions, settingsRevision: 2 } }, { outcome: 'discarded', cause: 'changed' }],
+  ])('is logged once for %s, without its text', async (_name, result, fields) => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    expect(outcomes(f)).toEqual([]);
+    f.resolve(result);
+    await advance(3000);
+    expect(outcomes(f)).toEqual([outcome(fields)]);
+    expect(JSON.stringify(outcomes(f))).not.toContain(suggestion.text);
+    await f.scheduler.close();
+    expect(outcomes(f)).toEqual([outcome(fields)]);
+  });
+
+  it('is logged as failed for a request that threw', async () => {
+    const f = fixture();
+    f.suggest.mockRejectedValueOnce(new Error('private'));
+    f.focus();
+    await advance();
+    await advance();
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'failed', reason: 'execution_failed' })]);
+    expect(JSON.stringify(outcomes(f))).not.toContain('private');
+    await f.scheduler.close();
+  });
+
+  it.each([
+    ['the owner looked away', f => f.focus(f.a, false), 'left'],
+    ['the owner typed', f => f.scheduler.input('a', 'x'), 'input'],
+    ['the terminal ended', f => f.scheduler.ended('a'), 'left'],
+    ['the backend stopped', f => f.scheduler.close(), 'shutdown'],
+  ])('is logged as cancelled when %s before the answer', async (_name, stop, cause) => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    // Closing waits for the request, which the advisor ends when it is told to stop.
+    const stopping = stop(f);
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'cancelled', cause })]);
+    f.resolve();
+    await advance(1000);
+    await stopping;
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'cancelled', cause })]);
+    await f.scheduler.close();
+  });
+
+  it('is logged as discarded when the terminal changed before the answer could be shown', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.turns.a += 1;
+    f.screen({ ...empty, text: 'another answer' });
+    f.resolve();
+    await advance(1000);
+    expect(outcomes(f)[0]).toEqual(outcome({ outcome: 'discarded', cause: 'changed' }));
+    // The turn that replaced it is asked about in its place.
+    f.resolve();
+    await advance(1000);
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'discarded', cause: 'changed' }), outcome({ outcome: 'shown' })]);
     await f.scheduler.close();
   });
 });

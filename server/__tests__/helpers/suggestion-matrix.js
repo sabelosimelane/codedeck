@@ -136,6 +136,7 @@ export const STATE_MATRIX = {
   withheld: { bar: true, buttons: ['Dismiss'] },
   pending: { bar: true, buttons: [] },
   visible: { bar: true, buttons: ['Insert Ctrl+Shift+Space', 'Dismiss'] },
+  declined: { bar: true, buttons: ['Dismiss'] },
   finished: { bar: false, buttons: [] },
   failed: { bar: true, buttons: ['Dismiss'] },
 };

@@ -16,11 +16,14 @@ export const REASON_TEXT = Object.freeze({
   invalid_reply: 'The advisor gave an unusable answer',
 });
 
+/** What the bar says when the advisor was asked and had nothing to suggest. */
+export const DECLINED_TEXT = 'No suggestion · The advisor sees nothing left to do in this request';
+
 export const HIDDEN_BAR = Object.freeze({
   view: 'hidden', id: null, text: null, reason: null, inserting: false, dismissedId: null,
 });
 
-const SHOWN = ['pending', 'visible', 'withheld', 'failed'];
+const SHOWN = ['pending', 'visible', 'declined', 'withheld', 'failed'];
 
 function showMessage(bar, message) {
   const hidden = { ...HIDDEN_BAR, dismissedId: bar.dismissedId };
@@ -32,7 +35,8 @@ function showMessage(bar, message) {
 
 /**
  * What the bar shows, from the backend's `suggestion_state` messages and what the owner did here.
- * An advisor that declined arrives as `finished`, which hides the bar like a consumed suggestion.
+ * An advisor that declined arrives as `declined` and is said in words; `finished` hides the bar, for a
+ * consumed suggestion and for a request that was stopped.
  */
 export function suggestionBarReducer(bar, event) {
   switch (event?.type) {

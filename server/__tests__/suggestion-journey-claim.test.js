@@ -10,7 +10,7 @@ const MAIN = 'claim-main';
 const TURN = ['Review the schema', 'The schema is reviewed.'];
 const STOP = 'Stop the review.\n';
 const ADVICE = `Go on after: ${TURN[0]}`;
-const SETTLED = ['visible', 'finished', 'withheld', 'failed'];
+const SETTLED = ['visible', 'declined', 'finished', 'withheld', 'failed'];
 
 // What the project's rules become while the pane is captured, and what a reader then gets.
 const changes = {

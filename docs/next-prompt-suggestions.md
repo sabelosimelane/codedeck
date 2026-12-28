@@ -53,9 +53,15 @@ Custom advisors receive four fields under `context` — `objective`, `exchanges`
 
 Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible and the terminal has focus. Insert pastes once and never sends. Edit the text in the terminal if you like, then press **Enter** yourself to submit.
 
-Switching windows, tabs or split panes keeps a suggestion or an unavailable message with its original terminal. You can click back into the terminal without clearing the bar. Choose **Dismiss** or start typing or pasting in that terminal to clear it. Each split pane can keep its own message.
+Switching windows, tabs or split panes keeps a suggestion, a “No suggestion” line or an unavailable message with its original terminal. You can click back into the terminal without clearing the bar. Choose **Dismiss** or start typing or pasting in that terminal to clear it. Each split pane can keep its own message.
 
 CodeDeck pauses checks when you switch away and cancels requests still in progress. It rechecks the original turn before inserting. A new turn, a disconnect or another client taking control can invalidate the old message.
+
+## When there is no suggestion
+
+**No suggestion · The advisor sees nothing left to do in this request** means the advisor was asked about this turn and declined. It is told to decline when the goal is met, when you asked to stop, or when no useful step remains within what you asked for. It is asked once per turn, so the line stays until you dismiss it, type, or the agent finishes another turn.
+
+A bar that stays hidden after a finished turn means the request was stopped before it could be shown, for example because you typed or looked away while it said “Preparing a suggestion…”, or the backend restarted. The backend log (`./server.sh logs`) has one `suggestion.outcome` line per request with the terminal and what became of it: `shown`, `declined`, `failed`, `inactive`, `cancelled` or `discarded`, the last two with the cause (`left`, `input`, `changed`, `shutdown` or `advisor`). It never contains the suggestion or the conversation.
 
 ## When a suggestion is unavailable
 

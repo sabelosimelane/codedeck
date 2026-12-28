@@ -2,7 +2,7 @@ export const SUGGESTION_PROVIDERS = Object.freeze([
   'claude', 'codex', 'cursor', 'agy', 'opencode', 'muse', 'kiro', 'aider',
 ]);
 export const SUGGESTION_STATES = Object.freeze([
-  'inactive', 'waiting', 'withheld', 'pending', 'visible', 'finished', 'failed',
+  'inactive', 'waiting', 'withheld', 'pending', 'visible', 'declined', 'finished', 'failed',
 ]);
 export const WITHHELD_REASONS = Object.freeze([
   'unbound_session', 'missing_objective', 'incomplete_history', 'missing_reply',

@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { FAILURE_REASONS, WITHHELD_REASONS } from '../../../../shared/prompt-suggestions.mjs';
-import { REASON_TEXT } from '../../utils/suggestionBar.js';
+import { DECLINED_TEXT, REASON_TEXT } from '../../utils/suggestionBar.js';
 import ShortcutsOverlay from '../ShortcutsOverlay.jsx';
 import SuggestionBar from '../SuggestionBar.jsx';
 
@@ -57,6 +57,17 @@ describe('what is shown', () => {
     expect(status().dataset.state).toBe(state);
     expect(within(status()).getByText(`Suggestion unavailable · ${REASON_TEXT[reason]}`)).toBeTruthy();
     expect(status().querySelector('[title]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+    fireEvent.click(button('Dismiss'));
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('says that the advisor has no suggestion, with Dismiss alone', () => {
+    const onDismiss = vi.fn();
+    render(bar({ state: message('declined'), onDismiss }));
+    expect(status().dataset.state).toBe('declined');
+    expect(within(status()).getByText(DECLINED_TEXT)).toBeTruthy();
+    expect(status().textContent).not.toContain('unavailable');
     expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
     fireEvent.click(button('Dismiss'));
     expect(onDismiss).toHaveBeenCalledOnce();
