@@ -41,6 +41,8 @@ function nextIncidents(previous, cards) {
   const next = new Map();
   for (const card of cards) {
     for (const issue of card.incidents) {
+      // Elapsed time spans steps. Keep it in the run and Performance without interrupting each handoff.
+      if (issue.reason === 'At least 2 hours active without a timing baseline') continue;
       const key = JSON.stringify([issue.runId, issue.step, issue.reason]);
       const dismissed = previous === null ? !issue.live : previous.get(key)?.dismissed === true;
       next.set(key, { card, issue, dismissed });
