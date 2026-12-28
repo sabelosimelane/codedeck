@@ -61,6 +61,7 @@ function displayed(screen, text) {
   const visible = text.replace(/^ {0,3}(?:```|~~~)[^\n]*$/gm, '');
   const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-REPLY_WINDOW);
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
+    .replace(/(?:\n+• Model changed to [\w.-]+ (?:minimal|low|medium|high|xhigh) for this session only)+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
     .replace(/\n +└ Tip: [^\n]+$/, '');
   if (suffix.length >= 12) {
@@ -86,15 +87,25 @@ function indexedThread(fs, home, cwd, reply) {
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
   try {
     const { at } = reply;
-    const rows = db.prepare(`SELECT id FROM threads WHERE archived = 0 AND source IN ('cli','vscode')
-      AND cwd = ? AND updated_at_ms BETWEEN ? AND ? LIMIT 3`).all(cwd, at - WINDOW_MS, at + WINDOW_MS);
+    // Exclude chats created after this rendering before counting candidates.
+    // Keep malformed creation times in the result so the guard can report them.
+    const rows = db.prepare(`SELECT id, created_at_ms AS createdAt, updated_at_ms AS updatedAt
+      FROM threads WHERE archived = 0 AND source IN ('cli','vscode') AND cwd = ? AND updated_at_ms >= ?
+      AND (created_at_ms <= ? OR typeof(created_at_ms) <> 'integer' OR created_at_ms > updated_at_ms)
+      LIMIT 3`).all(cwd, at - WINDOW_MS, at);
     // Two terminals can finish in the same second. Require complete evidence for both
     // and exactly one text match. A third candidate exceeds the bounded comparison.
     if (rows.length > 2) return null;
     let match = null;
-    for (const { id } of rows) {
+    for (const { id, createdAt, updatedAt } of rows) {
       if (typeof id !== 'string' || !UUID.test(id)) return null;
+      if (!Number.isSafeInteger(updatedAt) || updatedAt < 0) throw new Error(`${file}: invalid updated_at_ms`);
+      if (!Number.isSafeInteger(createdAt) || createdAt < 0 || createdAt > updatedAt) throw new Error(`${file}: invalid created_at_ms`);
       const answer = completedCodexReply({ fs, home, conversationId: id, cwd, at, windowMs: WINDOW_MS });
+      // Applying settings moves updated_at_ms without rendering a new answer.
+      // The final answer itself must still have been recorded at render time.
+      if (updatedAt > at + WINDOW_MS
+        && (answer?.settingsAt == null || Math.abs(answer.settingsAt - updatedAt) > WINDOW_MS)) continue;
       if (!answer) return null;
       if (answer.text !== reply.text) continue;
       if (match) return null;
