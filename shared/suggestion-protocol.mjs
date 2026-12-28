@@ -11,6 +11,13 @@ export function isPassiveTerminalReport(data) {
   );
 }
 
+// A left click can claim terminal control, but it does not type into the prompt.
+// Match only a complete SGR press or release so accompanying text still counts.
+export function preservesSuggestion(data) {
+  return isPassiveTerminalReport(data)
+    || (typeof data === 'string' && /^\x1b\[<0;[1-9]\d*;[1-9]\d*[Mm]$/.test(data));
+}
+
 const focusFields = ['type', 'active', 'inputGeneration'];
 const stateFields = ['type', 'state'];
 const visibleFields = [...stateFields, 'id', 'text'];

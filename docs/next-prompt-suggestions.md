@@ -53,7 +53,7 @@ Custom advisors receive four fields under `context` — `objective`, `exchanges`
 
 Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible and the terminal has focus. Insert pastes once and never sends. Edit the text in the terminal if you like, then press **Enter** yourself to submit.
 
-Switching windows, tabs or split panes keeps a suggestion or an unavailable message with its original terminal. Choose **Dismiss** or start typing or pasting in that terminal to clear it. Each split pane can keep its own message.
+Switching windows, tabs or split panes keeps a suggestion or an unavailable message with its original terminal. You can click back into the terminal without clearing the bar. Choose **Dismiss** or start typing or pasting in that terminal to clear it. Each split pane can keep its own message.
 
 CodeDeck pauses checks when you switch away and cancels requests still in progress. It rechecks the original turn before inserting. A new turn, a disconnect or another client taking control can invalidate the old message.
 

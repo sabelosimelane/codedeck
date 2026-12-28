@@ -221,6 +221,27 @@ journey('a delivered suggestion survives window blur and inserts once after refo
   assert.equal(stage.agent(RIGHT).received, '');
 });
 
+journey('an SGR left click after window blur keeps the suggestion insertable', async ({ stage, owner, turn, started }) => {
+  const agent = stage.agent(LEFT);
+  const request = turn(LEFT, 'SGR focus');
+  await started(LEFT, request);
+  await owner.visible(LEFT, request);
+  agent.enableSgrMouse();
+  await owner.card(LEFT).locator('.xterm.enable-mouse-events').waitFor();
+  const refocus = await otherWindow(owner.page);
+  await refocus();
+  await owner.focus(LEFT);
+  await until(() => /\x1b\[<0;(\d+;\d+)M\x1b\[<0;\1m/.test(agent.received), 'SGR left press and release at the same cell');
+  await stage.bench.pass();
+  assert.equal(agent.terminal.draft, null);
+  const bar = owner.bar(LEFT);
+  assert.ok(await bar.getByText(advice(request), { exact: true }).isVisible(), 'the SGR focus click cleared the suggestion');
+  await bar.getByRole('button', { name: /^Insert/ }).click();
+  await until(() => agent.terminal.draft === advice(request), 'one insertion after the mouse reports');
+  await bar.waitFor({ state: 'hidden' });
+  assert.equal(agent.received.replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, ''), PASTE(advice(request)));
+});
+
 for (const state of ['withheld', 'failed']) {
   journey(`an unavailable message survives window blur until ${state === 'withheld' ? 'dismissal' : 'typing'}`, async ({ stage, owner, turn, started }) => {
     if (state === 'withheld') stage.bind(LEFT, false);

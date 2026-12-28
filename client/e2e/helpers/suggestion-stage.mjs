@@ -60,12 +60,16 @@ function inventAgent(terminal, provider) {
     drawn = screen();
     for (const viewer of viewers) viewer(picture());
   };
+  agent.enableSgrMouse = () => {
+    for (const viewer of viewers) viewer('\x1b[?1003h\x1b[?1006h');
+  };
   Object.defineProperty(terminal, 'screen', { get: () => drawn });
   Object.assign(terminal, { cols: 80, rows: 24 });
 
   agent.read = data => {
     agent.received += data;
-    for (const [part] of data.matchAll(/\x1b\[20[01]~|\x1b\[[A-D]|[^]/g)) {
+    // Mouse reports arrive on stdin but do not add characters to the CLI's draft.
+    for (const [part] of data.matchAll(/\x1b\[<\d+;\d+;\d+[Mm]|\x1b\[20[01]~|\x1b\[[A-D]|[^]/g)) {
       if (part === '\x1b[200~' || part === '\x1b[201~') pasting = part === '\x1b[200~';
       else if (part === '\r' && !pasting) {
         if (terminal.draft) {

@@ -332,6 +332,20 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([0, 1, 2, 3].map(generation => focus(true, generation)));
   });
 
+  it.each([visible, withheld, failed])('keeps $state on a click into the terminal after blur until typing', message => {
+    const view = mount();
+    receive(view, message);
+    blur();
+    refocus();
+    type(view, '\x1b[<0;55;8M');
+    type(view, '\x1b[<0;55;8m');
+    expect(view.state()).toEqual(message);
+    expect(view.ws.frames()).toEqual([focus(true, 0), focus(false, 0), focus(true, 0)]);
+    type(view, '\x1b[<0;55;8mx');
+    expect(view.state()).toBeNull();
+    expect(view.ws.frames().at(-1)).toEqual(focus(true, 1));
+  });
+
   it('keeps advice during pointer movement and terminal colour reports but clears it for real input', () => {
     const view = mount();
     receive(view, pending);

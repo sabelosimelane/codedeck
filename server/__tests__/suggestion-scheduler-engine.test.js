@@ -303,6 +303,19 @@ function pauseObservation(f) {
 }
 
 describe('a completed result while the pane is unfocused', () => {
+  it('retains an insertable suggestion across a mouse press and release while regaining focus', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.scheduler.input('a', '\x1b[<0;55;8M');
+    f.focus(f.a, true, 7);
+    f.scheduler.input('a', '\x1b[<0;55;8m');
+    await advance();
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
   it('pauses polling and keeps one offer through blur and return, checking evidence again before insertion', async () => {
     const f = await withVisibleSuggestion();
     f.observe.mockClear();
