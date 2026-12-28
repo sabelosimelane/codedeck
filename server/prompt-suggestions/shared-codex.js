@@ -8,6 +8,9 @@ import { completedCodexReply } from '../agent-history/codex.js';
 const WINDOW_MS = 1000;
 const REPLY_WINDOW = 96;
 const MAX_BYTES = 1024 * 1024;
+// Codex appends this two-part footer only on screen. Wrapped lines align
+// under the recap text. Neither the recap nor the next step proves a reply.
+const RECAP = /(?:^|\n\n)  ↳ Recap: \S[^\n]*(?:\n {11}(?!Next:)\S[^\n]*)*\n {11}Next: \S[^\n]*(?:\n {11}(?!Next:)\S[^\n]*)*$/;
 
 export function isCodexLog(home, file) {
   const name = path.basename(file);
@@ -63,7 +66,8 @@ function displayed(screen, text) {
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
     .replace(/(?:\n+• Model changed to [\w.-]+ (?:minimal|low|medium|high|xhigh) for this session only)+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
-    .replace(/\n +└ Tip: [^\n]+$/, '');
+    .replace(/\n +└ Tip: [^\n]+$/, '').trimEnd()
+    .replace(RECAP, '');
   if (suffix.length >= 12) {
     // Codex pins the request above a scrolled answer. Never count that request as
     // part of the reply. For a clipped block require all visible text and at least
