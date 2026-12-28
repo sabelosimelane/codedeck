@@ -61,13 +61,15 @@ stateDiagram-v2
   Pending --> Finished: no useful next step or stale result
   Pending --> Failed: execution or validation error
   Visible --> Finished: insert, dismiss or type
+  Withheld --> Finished: dismiss or type
+  Failed --> Finished: dismiss or type
   Withheld --> Waiting: new verified evidence or new turn
   Failed --> Waiting: new turn
   Finished --> Waiting: new turn
   Waiting --> Inactive: disabled or unconfigured
 ```
 
-At any stage, loss of eligibility removes the bar and prevents late delivery. Inactive includes a hidden window or background pane. A newly completed background turn remains unclaimed until it becomes active. See §10.2 for a request already in flight.
+When a window, tab or pane loses focus, pause polling and retain its delivered suggestion or unavailable message on the same connection. Each pane keeps its own bar until dismissal, input or invalidation. A new turn, loss of control or a disconnect invalidates the old result. A newly completed background turn remains unclaimed until the pane becomes active. See §10.2 for a request already in flight.
 
 ## 4. Persistent settings
 
@@ -161,13 +163,13 @@ Reject unknown fields, extra messages, duplicate JSON keys, commands masqueradin
 
 | Value | Meaning and visible behavior |
 | --- | --- |
-| `inactive` | No selected advisor, inactive terminal or disabled provider. No bar. |
+| `inactive` | No selected advisor, ineligible terminal or disabled provider. No bar. |
 | `waiting` | No eligible completed turn. Do not occupy the prompt. |
-| `withheld` | Missing evidence. Show a quiet, keyboard-accessible reason. No call. |
+| `withheld` | Missing evidence. Show a reason and Dismiss. No call. |
 | `pending` | One request running. Preserve focus and input responsiveness. |
 | `visible` | Current suggestion available for insertion or dismissal. |
 | `finished` | Dismissed, inserted, invalidated or no useful advice. No repeat on focus. |
-| `failed` | Show a safe explanation. Keep ordinary terminal input available. |
+| `failed` | Show a safe explanation and Dismiss. Keep ordinary terminal input available. |
 
 Withheld reasons are `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`, `unsafe_context` and `context_too_large`. Failure reasons are `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed` and `invalid_reply`. Do not include provider stderr or conversation text in a reason.
 

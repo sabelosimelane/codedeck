@@ -99,9 +99,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const sessionReadyRef = useRef(false);
   const controlRef = useRef(null);
   const workflow = useTerminalWorkflow({ wsRef });
-  const suggestible = Boolean(isVisible && isActivePane && !readOnly && !mobile);
+  const showSuggestionBar = Boolean(isVisible && !readOnly && !mobile);
   const suggestions = usePromptSuggestions({
-    eligible: suggestible,
+    eligible: showSuggestionBar && isActivePane,
     onInsert: pasteSuggestion,
     onRefused: () => showToast({
       type: 'warning', message: 'The suggestion was not inserted because the terminal changed. Nothing was typed.',
@@ -1335,7 +1335,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
           </button>
         )}
       </div>
-      {suggestible && (
+      {showSuggestionBar && (
         <div
           ref={suggestionBarRef}
           // The bar itself is the item of this column: its greatest height is a share of the terminal's.

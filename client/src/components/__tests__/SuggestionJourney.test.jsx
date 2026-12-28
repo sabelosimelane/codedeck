@@ -184,7 +184,14 @@ describe('suggestion client journey', () => {
 
     receive(ws, { ...state('withheld'), reason: 'missing_objective' });
     expect(bar()?.textContent).toContain('Suggestion unavailable · Original request missing');
-    expect(within(bar()).queryByRole('button')).toBeNull();
+    const dismissReason = within(bar()).getByRole('button', { name: 'Dismiss' });
+    expect(within(bar()).queryByRole('button', { name: /^Insert/ })).toBeNull();
+    act(() => dismissReason.focus());
+    fireEvent.keyDown(dismissReason, { code: 'Enter', key: 'Enter' });
+    fireEvent.click(dismissReason);
+    expect(bar()).toBeNull();
+    expect(actions(ws)).toHaveLength(1);
+    expect(inputs(ws)).toEqual([]);
     expect(document.activeElement).toBe(term.textarea);
   });
 

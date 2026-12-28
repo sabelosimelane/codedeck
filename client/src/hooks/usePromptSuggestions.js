@@ -4,6 +4,7 @@ import {
 } from '../../../shared/suggestion-protocol.mjs';
 
 const isAdvice = state => state !== null && ['pending', 'visible'].includes(state.state);
+const isReason = state => state?.state === 'withheld' || state?.state === 'failed';
 
 function requireField(field, valid, expected) {
   if (!valid) throw new TypeError(`prompt suggestions: ${field} must be ${expected}`);
@@ -20,6 +21,7 @@ function createReporter(show) {
   let inputGeneration = 0;
   let typing = false;
   let state = null;
+  let dismissedReason = null;
   let accepted = null;
   let onInsert;
   let onRefused;
@@ -55,9 +57,13 @@ function createReporter(show) {
   }
   function update(windowFocused = document.hasFocus()) {
     const next = isForeground(windowFocused);
+    // Focus pauses the scheduler. Keep a delivered bar on its pane, but never
+    // carry a pending request or an insertion across a focus change.
+    if (!controller || !supported) dismissedReason = null;
+    if (!next && state !== null && (!controller || !supported || accepted !== null
+      || (state.state !== 'visible' && !isReason(state)))) clearForTerminalChange();
     if (next === active) return;
     active = next;
-    if (!active) clearForTerminalChange();
     report();
   }
   function forget(socket) {
@@ -65,12 +71,20 @@ function createReporter(show) {
     supported = false;
     controller = false;
     active = false;
+    dismissedReason = null;
     clearForTerminalChange();
     outdated = false;
   }
 
   function sendAction(action) {
-    if (!canUseTerminal() || state?.state !== 'visible' || accepted !== null) return false;
+    // Unavailable messages have no suggestion ID or server-side action.
+    if (action === 'dismiss' && isReason(state)) {
+      dismissedReason = state.reason;
+      clear();
+      return true;
+    }
+    if (state?.state !== 'visible' || accepted !== null || ws?.readyState !== WebSocket.OPEN) return false;
+    if (action === 'insert' && !canUseTerminal()) return false;
     const message = requireActionMessage({ type: 'suggestion_action', id: state.id, action });
     if (action === 'insert') accepted = { id: state.id, text: state.text, inputGeneration };
     try {
@@ -140,6 +154,7 @@ function createReporter(show) {
     userInput(data) {
       requireField('data', typeof data === 'string' && data !== '', 'nonempty text');
       if (isPassiveTerminalReport(data)) return;
+      dismissedReason = null;
       clear();
       if (typing) return;
       typing = true;
@@ -152,7 +167,16 @@ function createReporter(show) {
         return;
       }
       const next = requireStateMessage(message);
-      if (!active) return;
+      if (!active) {
+        // The server can invalidate a retained offer while the pane is unfocused.
+        if (['inactive', 'finished', 'waiting'].includes(next.state)) {
+          dismissedReason = null;
+          if (state !== null) clearForTerminalChange();
+        }
+        return;
+      }
+      if (isReason(next) && next.reason === dismissedReason) return;
+      dismissedReason = null;
       if (next.state === 'pending') outdated = false;
       if (next.state === 'visible' && outdated) return;
       const refused = accepted !== null && (

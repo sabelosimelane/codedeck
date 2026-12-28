@@ -32,6 +32,7 @@ export function createSuggestionScheduler({
   const lastConversation = new Map();
   const requests = new Set();
   let active = null;
+  let paused = null;
   let timer;
   let evaluation = null;
   let requested = false;
@@ -63,11 +64,28 @@ export function createSuggestionScheduler({
   }
 
   function deactivate() {
-    if (active === null) return;
-    const previous = active;
+    const previous = active ?? paused;
+    if (previous === null) return;
     active = null;
+    paused = null;
     stopWork(previous);
     send(previous, { state: 'inactive' });
+    clock.clearTimeout(timer);
+  }
+
+  function blur(connection, inputGeneration) {
+    if (active?.connection !== connection) return;
+    const settled = ['visible', 'withheld', 'failed'].includes(active.message?.state);
+    if (!settled || active.inputGeneration !== inputGeneration || !connection.controls()
+      || (active.work !== null && active.work.acceptedId !== null)) {
+      deactivate();
+      return;
+    }
+    // Only active is polled. A new activation object fences off a read still in
+    // flight on blur, even on immediate refocus. Recheck a retained offer's
+    // conversation on return, including when its terminal looks unchanged.
+    paused = { ...active, dirty: active.dirty || active.work !== null };
+    active = null;
     clock.clearTimeout(timer);
   }
 
@@ -424,14 +442,18 @@ export function createSuggestionScheduler({
     focus(connection, { active: focused, inputGeneration }) {
       if (closed) return;
       if (!focused) {
-        if (active?.connection === connection) deactivate();
+        blur(connection, inputGeneration);
         return;
       }
       if (!connection.controls()) {
-        connection.send(requireStateMessage({ type: 'suggestion_state', state: 'inactive' }));
+        if ((active ?? paused)?.connection === connection) deactivate();
+        else connection.send(requireStateMessage({ type: 'suggestion_state', state: 'inactive' }));
         return;
       }
-      if (active?.connection !== connection) {
+      if (paused?.connection === connection && paused.inputGeneration === inputGeneration) {
+        active = paused;
+        paused = null;
+      } else if (active?.connection !== connection) {
         deactivate();
         active = { connection, inputGeneration, generation: 0, dirty: true, work: null, lastRead: 0 };
       } else if (inputGeneration > active.inputGeneration) {
@@ -444,6 +466,10 @@ export function createSuggestionScheduler({
     },
     action(connection, { id, action }) {
       if (closed) return;
+      if (paused?.connection === connection) {
+        if (paused.message.id === id) deactivate();
+        return;
+      }
       if (active?.connection !== connection) {
         sendToConnection(connection, requireStateMessage({ type: 'suggestion_state', state: 'finished' }));
         return;
@@ -462,10 +488,11 @@ export function createSuggestionScheduler({
       }
     },
     released(connection) {
-      if (active?.connection === connection) deactivate();
+      if ((active ?? paused)?.connection === connection) deactivate();
     },
     input(sessionId, data) {
       if (isPassiveTerminalReport(data)) return;
+      if (paused?.connection.sessionId === sessionId) deactivate();
       if (active?.connection.sessionId !== sessionId) return;
       active.generation += 1;
       active.dirty = true;
@@ -474,11 +501,12 @@ export function createSuggestionScheduler({
     activity(sessionId, { executionStatus }) {
       if (!closed && executionStatus === 'running') {
         lastRunning.set(sessionId, { at: wallClock() });
+        if (paused?.connection.sessionId === sessionId) deactivate();
         if (active?.connection.sessionId === sessionId) active.dirty = true;
       }
     },
     ended(sessionId) {
-      if (active?.connection.sessionId === sessionId) deactivate();
+      if ((active ?? paused)?.connection.sessionId === sessionId) deactivate();
       lastRunning.delete(sessionId);
       lastConversation.delete(sessionId);
     },

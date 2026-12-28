@@ -136,8 +136,8 @@ describe('turns in the background', () => {
 
     other.blur();
     other.focus();
-    await other.shows('finished');
     await bench.pass();
+    expect(other.names()).toEqual(['pending', 'visible']);
     expect(tab.names()).toEqual(['pending', 'visible']);
     expect(bench.starts()).toHaveLength(2);
   });
@@ -166,15 +166,16 @@ describe('no second request for the same turn', () => {
     expect(tab.names().filter(name => name === 'pending')).toHaveLength(1);
   });
 
-  it('when the tab is left and comes back, which shows no old advice either', async () => {
+  it('keeps the same offer when the tab is left and comes back', async () => {
     const tab = await shown();
+    const offer = tab.last();
     tab.blur();
     await bench.pass(3);
-    const before = tab.states().length;
+    expect(tab.last()).toEqual(offer);
     tab.focus();
     await onlyOnce();
-    expect(tab.names().slice(before)).not.toContain('visible');
-    expect(tab.names().slice(before)).not.toContain('pending');
+    expect(tab.names()).toEqual(['pending', 'visible']);
+    expect(tab.last()).toEqual(offer);
   });
 
   it('when the browser reconnects', async () => {

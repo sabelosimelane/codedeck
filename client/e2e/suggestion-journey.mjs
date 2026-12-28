@@ -237,7 +237,7 @@ try {
     await until(() => frames.at(-1)?.state === 'withheld', `${label}'s withheld suggestion`);
     assert.equal(frames.at(-1).reason, reason);
     await barIn(name).getByText(new RegExp(REASON_TEXT[reason])).waitFor();
-    assert.equal(await barIn(name).getByRole('button').count(), 0);
+    assert.deepEqual(await barIn(name).getByRole('button').allInnerTexts(), ['Dismiss']);
     await wait(300);
     assert.equal(bench.starts().length, calls, `${label}: an advisor was asked without evidence`);
     results.push({ provider: label, suggestion: 'inserted and submitted once', starts: 1, withheld: reason });

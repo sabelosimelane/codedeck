@@ -26,7 +26,12 @@ export default function SuggestionBar({ state, inserting, onInsert, onDismiss })
   return (
     <div className="suggestion-bar" role="status" aria-label="Suggested next prompt" data-state={view} onMouseDown={keepFocus}>
       {reason !== null ? (
-        <span className="suggestion-bar-reason">{`Suggestion unavailable · ${REASON_TEXT[reason]}`}</span>
+        <>
+          <span className="suggestion-bar-reason">{`Suggestion unavailable · ${REASON_TEXT[reason]}`}</span>
+          <div className="suggestion-bar-actions">
+            <button type="button" onClick={() => onDismiss()}>Dismiss</button>
+          </div>
+        </>
       ) : (
         <>
           <div className="suggestion-bar-body">

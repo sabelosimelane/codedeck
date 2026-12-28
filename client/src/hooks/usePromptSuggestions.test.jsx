@@ -27,6 +27,7 @@ const focus = (active, inputGeneration) => ({ type: 'suggestion_focus', active, 
 const pending = { type: 'suggestion_state', state: 'pending' };
 const visible = { type: 'suggestion_state', state: 'visible', id: 'advice-1', text: 'Compare the failure on the base branch.' };
 const withheld = { type: 'suggestion_state', state: 'withheld', reason: 'missing_objective' };
+const failed = { type: 'suggestion_state', state: 'failed', reason: 'timeout' };
 const finished = { type: 'suggestion_state', state: 'finished' };
 const authorization = (id = visible.id, inputGeneration = 0) => ({ type: 'suggestion_insert', id, inputGeneration });
 const action = name => ({ type: 'suggestion_action', id: visible.id, action: name });
@@ -230,17 +231,75 @@ describe('usePromptSuggestions', () => {
   it.each([
     ['blur', () => blur(), () => refocus()],
     ['a hidden page', () => setVisibility('hidden'), () => setVisibility('visible')],
-    ['a pane, tab or read-only change', view => view.rerender({ eligible: false }), view => view.rerender({ eligible: true })],
-    ['loss of control', view => act(() => view.hook().control(false)), view => act(() => view.hook().control(true))],
-  ])('reports %s, clears the state and starts again afterwards', (_name, leave, back) => {
+    ['a pane or tab switch', view => view.rerender({ eligible: false }), view => view.rerender({ eligible: true })],
+  ])('reports %s but preserves the delivered suggestion until input', (_name, leave, back) => {
     const view = mount();
     receive(view, pending, visible);
     leave(view);
-    expect(view.state()).toBeNull();
-    receive(view, visible);
-    expect(view.state()).toBeNull();
+    expect(view.state()).toBe(visible);
+    actOnAdvice(view, 'insert', false);
+    receive(view, { ...visible, id: 'late' });
+    expect(view.state()).toBe(visible);
     back(view);
     expect(view.ws.frames()).toEqual([focus(true, 0), focus(false, 0), focus(true, 0)]);
+    expect(view.state()).toBe(visible);
+    type(view);
+    expect(view.state()).toBeNull();
+  });
+
+  it.each([withheld, failed])('retains and locally dismisses $state without an insertion or a new request', reason => {
+    const view = mount();
+    receive(view, reason);
+    blur();
+    expect(view.state()).toBe(reason);
+    refocus();
+    expect(view.state()).toBe(reason);
+    actOnAdvice(view, 'insert', false);
+    actOnAdvice(view, 'dismiss');
+    expect(view.state()).toBeNull();
+    blur();
+    refocus();
+    receive(view, reason);
+    expect(view.state()).toBeNull();
+    expect(view.ws.frames().every(frame => frame.type === 'suggestion_focus')).toBe(true);
+    type(view);
+    receive(view, reason);
+    expect(view.state()).toBe(reason);
+  });
+
+  it('dismisses a retained suggestion from its own inactive pane', () => {
+    const view = insertionView();
+    blur();
+    actOnAdvice(view, 'dismiss');
+    refocus();
+    expect(view.state()).toBeNull();
+    expect(view.ws.frames()).toEqual([focus(true, 0), focus(false, 0), action('dismiss'), focus(true, 0)]);
+  });
+
+  it.each([
+    ['control lost', view => act(() => view.hook().control(false))],
+    ['support lost', view => act(() => view.hook().session({ suggestions: false }))],
+    ['socket closed', view => act(() => view.hook().disconnected())],
+    ['server invalidation', view => receive(view, finished)],
+    ['terminal no longer active', view => receive(view, { type: 'suggestion_state', state: 'inactive' })],
+    ['new draft', view => type(view)],
+  ])('forgets retained advice on %s even while blurred', (_name, expire) => {
+    const view = insertionView();
+    blur();
+    expect(view.state()).toBe(visible);
+    expire(view);
+    expect(view.state()).toBeNull();
+    refocus();
+    actOnAdvice(view, 'insert', false);
+  });
+
+  it('still cancels pending messages on blur and ignores a late suggestion', () => {
+    const view = mount();
+    receive(view, pending);
+    blur();
+    expect(view.state()).toBeNull();
+    refocus();
+    receive(view, visible);
     expect(view.state()).toBeNull();
   });
 
@@ -294,7 +353,7 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([focus(true, 1)]);
   });
 
-  it.each([[pending], [visible], [withheld]])('clears $state on the first input', message => {
+  it.each([[pending], [visible], [withheld], [failed]])('clears $state on the first input', message => {
     const view = mount();
     receive(view, message);
     expect(view.state()).toEqual(message);

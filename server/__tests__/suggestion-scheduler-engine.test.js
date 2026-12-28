@@ -273,7 +273,8 @@ describe('scheduler engine', () => {
     f.focus(f.a, false);
     f.focus();
     await advance();
-    expect(frames(f.a)).toEqual([pending, expected, inactive, finished]);
+    expect(frames(f.a)).toEqual(expected.state === 'failed' ? [pending, expected] : [pending, expected, inactive, finished]);
+    expect(f.claim).toHaveBeenCalledTimes(expected.state === 'failed' ? 1 : 2);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.signal().aborted).toBe(false);
   });
@@ -300,6 +301,103 @@ function pauseObservation(f) {
   }));
   return () => resume();
 }
+
+describe('a completed result while the pane is unfocused', () => {
+  it('pauses polling and keeps one offer through blur and return, checking evidence again before insertion', async () => {
+    const f = await withVisibleSuggestion();
+    f.observe.mockClear();
+    f.read.mockClear();
+    f.focus(f.a, false, 7);
+    f.focus(f.a, false, 7);
+    await advance(30000);
+    expect(f.observe).not.toHaveBeenCalled();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(f.read).toHaveBeenCalledTimes(1);
+    expect(frames(f.a)).toEqual([pending, visible]);
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.claim).toHaveBeenCalledTimes(1);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a withheld reason, even when its retry comes due while blurred', async () => {
+    const f = fixture();
+    const missing = { state: 'withheld', reason: 'missing_reply' };
+    f.read.mockResolvedValue(missing);
+    f.focus();
+    await advance();
+    f.focus(f.a, false);
+    await advance(30000);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    f.focus();
+    await advance();
+    expect(f.read).toHaveBeenCalledTimes(2);
+    expect(frames(f.a)).toEqual([state('withheld', { reason: missing.reason })]);
+    expect(f.suggest).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale pane read even if focus returned before it finished', async () => {
+    const f = await withVisibleSuggestion();
+    const resume = pauseObservation(f);
+    await advance(1000);
+    f.focus(f.a, false, 7);
+    f.focus(f.a, true, 7);
+    f.screen(draft);
+    resume();
+    f.screen(empty);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['input', f => f.scheduler.input('a', 'x')],
+    ['the next turn', f => f.scheduler.activity('a', { executionStatus: 'running' })],
+    ['a disconnect', f => f.scheduler.released(f.a)],
+    ['session end', f => f.scheduler.ended('a')],
+    ['a takeover', f => f.focus(f.contender)],
+    ['a new input generation', f => f.focus(f.a, true, 8)],
+    ['dismissal', f => f.scheduler.action(f.a, { ...insertAction, action: 'dismiss' })],
+  ])('discards a paused offer after %s', async (_name, change) => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    expect(f.signal().aborted).toBe(false);
+    change(f);
+    expect(f.signal().aborted).toBe(true);
+    f.focus(f.a, true, 8);
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).not.toContainEqual(expect.objectContaining({ type: 'suggestion_insert' }));
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not queue insertion while blurred', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.scheduler.action(f.a, insertAction);
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(frames(f.a)).not.toContainEqual(authorization);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates the offer on return when the turn changed behind an identical screen', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.turns.a += 1;
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, finished, pending]);
+    f.scheduler.action(f.a, insertAction);
+    f.resolve();
+    await advance();
+    expect(frames(f.a).at(-1)).toMatchObject({ state: 'visible', id: 'next-suggestion-id' });
+    expect(frames(f.a)).not.toContainEqual(authorization);
+  });
+});
 
 function recordedTurn(number) {
   const turnId = `t${number}`;

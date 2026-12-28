@@ -52,11 +52,14 @@ describe('what is shown', () => {
     ...WITHHELD_REASONS.map(reason => ['withheld', reason]),
     ...FAILURE_REASONS.map(reason => ['failed', reason]),
   ])('%s: writes out the reason %s', (state, reason) => {
-    render(bar({ state: message(state, { reason }) }));
+    const onDismiss = vi.fn();
+    render(bar({ state: message(state, { reason }), onDismiss }));
     expect(status().dataset.state).toBe(state);
     expect(within(status()).getByText(`Suggestion unavailable · ${REASON_TEXT[reason]}`)).toBeTruthy();
     expect(status().querySelector('[title]')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+    fireEvent.click(button('Dismiss'));
+    expect(onDismiss).toHaveBeenCalledOnce();
   });
 
   it('refuses a state or reason it does not know', () => {
