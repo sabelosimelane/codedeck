@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDriverEngine } from '../terminal-driver/engine.js';
+import { createDriverEvents } from '../terminal-driver/events.js';
 import { agentScreen } from './helpers/driver-screens.js';
 import { DEPLOY_QUESTION, askOwner, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
 
@@ -855,7 +856,16 @@ describe('3.6 what changes between the typed line and Enter', () => {
   ])('leaves the line unconfirmed and never presses Enter after %s', async (name, change) => {
     const { id } = await turnWith(change);
     const by = /row|transcript|output/.test(name) ? 'above' : 'input';
-    expect(bench.logged('driver.input_doubted')).toEqual([{ driverId: id, sessionId: 'demo-1', seq: 1, by, time: expect.any(String) }]);
+    // Beside the check that failed, the line says what differed between the two readings: in numbers, never in terminal text.
+    const [{ time, ...logged }, ...more] = bench.logged('driver.input_doubted');
+    const { columnsBefore, columnsAfter, rowsBefore, rowsAfter, aboveBefore, aboveAfter, grown, differsAt, ...identity } = logged;
+    expect(more).toEqual([]);
+    expect(time).toEqual(expect.any(String));
+    expect(identity).toEqual({ driverId: id, sessionId: 'demo-1', seq: 1, by });
+    expect({ columnsBefore, columnsAfter, rowsBefore, rowsAfter }).toEqual({ columnsBefore: 80, columnsAfter: 80, rowsBefore: 24, rowsAfter: 24 });
+    for (const count of [aboveBefore, aboveAfter, grown]) expect(Number.isSafeInteger(count)).toBe(true);
+    expect(differsAt === null || Number.isSafeInteger(differsAt)).toBe(true);
+    if (name === 'a shortened row') expect({ aboveBefore, aboveAfter, grown, differsAt }).toEqual({ aboveBefore: 20, aboveAfter: 21, grown: 0, differsAt: 3 });
     expect(bench.store.history(id).turns.at(-1).reason).toBe(by === 'above'
       ? 'The text above the input changed, so the driver paused before pressing Enter.'
       : 'The driver could not verify the draft against the prompt, so it paused before pressing Enter.');
@@ -1497,5 +1507,27 @@ describe('3.6 the last turn', () => {
     expect(bench.logged('driver.blocked')).toEqual([expect.objectContaining({ driverId: asking.id, seq: 1 })]);
     expect(bench.logged('driver.stopped')).toHaveLength(1);
     expect(bench.inputs).toEqual([]);
+  });
+});
+
+describe('the log line of a doubted input', () => {
+  const lines = [];
+  const logger = { info: () => {}, warn: (name, fields) => lines.push([name, fields]), error: () => {} };
+  const driver = { id: 'd1', sessionId: 'demo-1' };
+  const differed = { columnsBefore: 80, columnsAfter: 60, rowsBefore: 24, rowsAfter: 20, aboveBefore: 21, aboveAfter: null, grown: null, differsAt: 1 };
+
+  it('carries what differed beside the check that failed, and nothing more without it', () => {
+    const events = createDriverEvents(logger);
+    events.doubted(driver, 1, 'above', differed);
+    events.doubted(driver, 2, 'reading');
+    expect(lines).toEqual([
+      ['driver.input_doubted', { driverId: 'd1', sessionId: 'demo-1', seq: 1, by: 'above', ...differed, time: expect.any(String) }],
+      ['driver.input_doubted', { driverId: 'd1', sessionId: 'demo-1', seq: 2, by: 'reading', time: expect.any(String) }],
+    ]);
+  });
+
+  it.each([['a row of the terminal', '⏺ A private line'], ['a number as text', '80'], ['a fraction', 1.5], ['nothing', undefined]])('refuses %s among the counts', (_name, value) => {
+    const events = createDriverEvents(logger);
+    expect(() => events.doubted(driver, 1, 'above', { ...differed, differsAt: value })).toThrow('terminal driver events field differsAt: must be a whole number or null');
   });
 });

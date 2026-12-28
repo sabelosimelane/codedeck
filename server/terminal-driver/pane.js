@@ -44,9 +44,11 @@ function readObservation(sessionId, raw, observedAt) {
     sessionId, incarnationId: raw.incarnationId, paneId: raw.paneId, observedAt, text: raw.capture, historyOmitted: raw.historyOmitted,
     cursorRow: raw.cursorRow, cursorColumn: raw.cursorColumn, inMode: raw.inMode, inputDisabled: raw.inputDisabled, dead: raw.dead,
     foregroundCommand: raw.foregroundCommand, agentCli, executionStatus, executionReason, needsInput, backgroundAgents, backgroundShells,
+    screenRows: raw.screenRows, screenColumns: raw.screenColumns,
   };
   for (const [field, check] of Object.entries(OBSERVED)) requireValid(entity, field, check(observation[field]));
   requireValid(entity, 'screenRows', integerError(raw.screenRows, 1));
+  requireValid(entity, 'screenColumns', integerError(raw.screenColumns, 1));
   requireValid(entity, 'styledScreen', text(raw.styledScreen));
   const captured = raw.capture.replace(/\n$/, '').split('\n');
   const screen = { rows: captured.slice(-raw.screenRows), styled: raw.styledScreen, cursorRow: raw.cursorRow, cursorColumn: raw.cursorColumn };

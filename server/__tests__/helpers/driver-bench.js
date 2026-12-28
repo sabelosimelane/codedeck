@@ -68,7 +68,7 @@ export function benchTerminals() {
     return {
       incarnationId: terminal.incarnationId, paneId: terminal.paneId, dead: terminal.dead, foregroundCommand: terminal.dead ? null : terminal.command,
       inMode: terminal.inMode, inputDisabled: false, cursorRow: screen.cursorRow, cursorColumn: screen.cursorColumn, historyOmitted: false,
-      capture: `${screen.rows.join('\n')}\n`, screenRows: screen.rows.length, styledScreen: screen.rows.join('\n'),
+      capture: `${screen.rows.join('\n')}\n`, screenRows: screen.rows.length, screenColumns: screen.width ?? 80, styledScreen: screen.rows.join('\n'),
       execution: classifyTerminalExecution({ paneCurrentCommand: terminal.command, paneDead: terminal.dead ? '1' : '0', snapshotText: screen.rows.join('\n'), subagentPanes: [], quietSeconds: terminal.quietSeconds }),
     };
   }

@@ -11,7 +11,7 @@ import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered,
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
@@ -426,10 +426,13 @@ export function createDriverEngine(dependencies) {
     if (!watch.revoked) ends(watch, seen);
   }
 
-  /** Nothing more is typed, and the log says which check failed. The next `ends` puts it to the owner. */
-  function doubt(watch, by) {
+  /**
+   * Nothing more is typed, and the log says which check failed and, where two readings were compared, what
+   * `differed` between them. The next `ends` puts it to the owner.
+   */
+  function doubt(watch, by, differed = null) {
     watch.failure = askAboutDraft(by);
-    events.doubted(watch.driver, watch.driver.lastSeq, by);
+    events.doubted(watch.driver, watch.driver.lastSeq, by, differed);
   }
 
   /** The reading that shows the line typed so far, or null when the driver is not sending any more. */
@@ -514,7 +517,8 @@ export function createDriverEngine(dependencies) {
         if (codex && !settling && reading < DRIVER_LIMITS.echoReadings && !after.failed
             && compareStop(stop, after.observation, after.context) === 'same') continue;
         const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, ...typed, context: after.context });
-        if (unlike !== null) doubt(watch, unlike);
+        // A terminal that ended leaves no second reading to count.
+        if (unlike !== null) doubt(watch, unlike, after.observation === null ? null : whatDiffered({ before: before.observation, after: after.observation }));
       }
       if (ends(watch, after)) return;
       // Codex may treat Enter as a newline just after drawing a paste. Verify it again one interval later.

@@ -59,10 +59,10 @@ const runtime = {
   async readDriverPane(sessionId) {
     const terminal = terminals.get(sessionId);
     if (terminal === undefined) return null;
-    const { rows, cursorRow, cursorColumn } = screenOf(terminal);
+    const { rows, cursorRow, cursorColumn, width = 80 } = screenOf(terminal);
     return {
       incarnationId: terminal.incarnationId, paneId: terminal.paneId, dead: false, foregroundCommand: terminal.command, inMode: false, inputDisabled: false, cursorRow, cursorColumn,
-      historyOmitted: false, capture: `${rows.join('\n')}\n`, screenRows: rows.length, styledScreen: rows.join('\n'), execution: execution(terminal),
+      historyOmitted: false, capture: `${rows.join('\n')}\n`, screenRows: rows.length, screenColumns: width, styledScreen: rows.join('\n'), execution: execution(terminal),
     };
   },
   identifyDriverPanes: async ids => new Map(ids.map(id => {

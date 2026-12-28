@@ -33,7 +33,7 @@ const allPanes = () => [...sessions].flatMap(([name, session]) => session.panes.
 
 function expand(format, { name, session, pane }) {
   const values = {
-    session_name: name, window_index: pane.window ?? 0, pane_index: pane.index, pane_id: pane.id, pane_height: pane.rows.length,
+    session_name: name, window_index: pane.window ?? 0, pane_index: pane.index, pane_id: pane.id, pane_height: pane.rows.length, pane_width: pane.width,
     alternate_on: pane.alternate ? 1 : 0, pane_dead: pane.dead ? 1 : 0, pane_in_mode: pane.mode ? 1 : 0, pane_input_off: pane.off ? 1 : 0,
     cursor_x: pane.cursorColumn, cursor_y: pane.cursorRow, window_activity: 1_000, '@codedeck_incarnation': session.incarnation ?? '', pane_current_command: pane.command,
   };
@@ -338,12 +338,22 @@ describe('3.1 pinned observations', () => {
     expect(seen).toEqual({
       sessionId: 'demo-1', incarnationId: INCARNATION, paneId: '%3', observedAt: 5_000, text: `${rows.join('\n').replace('› Ask Codex to do anything', '›')}\n`, historyOmitted: true, cursorRow, cursorColumn,
       inMode: false, inputDisabled: false, dead: false, foregroundCommand: 'codex', agentCli: 'codex', executionStatus: 'idle', executionReason: 'agent_prompt_idle',
-      needsInput: false, backgroundAgents: 0, backgroundShells: 0, input: { kind: 'empty' }, around: expect.any(Object),
+      needsInput: false, backgroundAgents: 0, backgroundShells: 0, screenRows: rows.length, screenColumns: 80, input: { kind: 'empty' }, around: expect.any(Object),
     });
     expect(tmuxCalls).toHaveLength(2);
     expect(tmuxCalls[0].slice(0, 4)).toEqual(['-u', 'list-panes', '-t', '=demo-1:0']);
     const captures = tmuxCalls[1].flatMap((arg, index) => (arg === 'capture-pane' ? [tmuxCalls[1].slice(index).slice(0, tmuxCalls[1].slice(index).indexOf(';') === -1 ? undefined : tmuxCalls[1].slice(index).indexOf(';'))] : []));
     expect(captures).toEqual([['capture-pane', '-p', '-t', '%3'], ['capture-pane', '-p', '-e', '-t', '%3'], ['capture-pane', '-p', '-t', '%9']]);
+  });
+
+  it('reads the size of the pane with its screen', async () => {
+    sessions.get('demo-1').panes = [pane('codex', { ...agentScreen('codex', { width: 132, height: 31 }) })];
+    expect(await panes().observe('demo-1')).toMatchObject({ screenRows: 31, screenColumns: 132 });
+  });
+
+  it.each([['wide'], [''], ['-1'], ['80.5']])('refuses a pane whose width tmux gives as "%s"', async width => {
+    sessions.get('demo-1').panes = [pane('codex', { width })];
+    expect((await failure(panes().observe('demo-1'))).message).toBe('terminal driver tmux reading field pane_width: must be a whole number');
   });
 
   it('asks for a session exactly, by its tmux name', async () => {
@@ -465,13 +475,13 @@ describe('3.1 pinned observations', () => {
 
   const good = {
     incarnationId: INCARNATION, paneId: '%3', dead: false, foregroundCommand: 'codex', inMode: false, inputDisabled: false, cursorRow: 1, cursorColumn: 2, historyOmitted: false,
-    capture: 'a\nb\n', screenRows: 2, styledScreen: 'a\nb\n',
+    capture: 'a\nb\n', screenRows: 2, screenColumns: 80, styledScreen: 'a\nb\n',
     execution: { executionStatus: 'idle', executionReason: 'agent_prompt_idle', agentCli: 'codex', needsInput: false, backgroundAgents: 0, backgroundShells: 0 },
   };
   const readingRaw = raw => panes({ runtime: { readDriverPane: async () => raw, identifyDriverPanes: vi.fn(), typeDriverLiteral: vi.fn(), pressDriverEnter: vi.fn() } }).observe('demo-1');
   it.each([
     ['incarnationId', 'x'], ['paneId', '3'], ['paneId', null], ['dead', 0], ['foregroundCommand', ''], ['inMode', null], ['inputDisabled', 'no'], ['cursorRow', -1], ['cursorColumn', 1.5], ['historyOmitted', undefined],
-    ['capture', null], ['screenRows', 0], ['styledScreen', null],
+    ['capture', null], ['screenRows', 0], ['screenColumns', 0], ['screenColumns', '80'], ['styledScreen', null],
     ['execution.executionStatus', 'busy'], ['execution.executionReason', ' '], ['execution.agentCli', 'invented'], ['execution.needsInput', null], ['execution.backgroundAgents', -1], ['execution.backgroundShells', '1'],
   ])('refuses a reading with a bad %s', async (field, value) => {
     expect(await readingRaw(good)).toMatchObject({ paneId: '%3' });

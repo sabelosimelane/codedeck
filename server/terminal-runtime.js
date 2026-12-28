@@ -885,7 +885,7 @@ const DRIVER_READ_ATTEMPTS = 3;
 const DRIVER_WINDOW_LINES = DRIVER_LIMITS.packetLines + 1;
 const DRIVER_MAX_BUFFER = 16 * 1024 * 1024;
 const DRIVER_PANES_FORMAT = '#{pane_index}\t#{pane_id}\t#{pane_height}\t#{alternate_on}';
-const DRIVER_STATE_FORMAT = `${DRIVER_PANES_FORMAT}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_input_off}\t#{cursor_y}\t#{cursor_x}\t#{window_activity}\t#{${INCARNATION_OPTION}}\t#{pane_current_command}`;
+const DRIVER_STATE_FORMAT = `${DRIVER_PANES_FORMAT}\t#{pane_dead}\t#{pane_in_mode}\t#{pane_input_off}\t#{cursor_y}\t#{cursor_x}\t#{window_activity}\t#{${INCARNATION_OPTION}}\t#{pane_width}\t#{pane_current_command}`;
 
 /** tmux failed or did not answer. It carries nothing of the command, which can hold a private prompt. */
 class DriverTmuxError extends Error {
@@ -944,16 +944,16 @@ async function readDriverMoment(run, window, reportedStatus) {
     ...captures.flatMap(args => [';', 'display-message', '-p', separator, ';', 'capture-pane', '-p', ...args])]);
   if (stdout === null) return null;
   const [metadata, ...screens] = stdout.split(`${separator}\n`);
-  const states = driverLines(metadata).map(line => driverFields(line, 12)).sort(byPaneIndex);
+  const states = driverLines(metadata).map(line => driverFields(line, 13)).sort(byPaneIndex);
   if (JSON.stringify(states.map(state => state.slice(0, 4))) !== JSON.stringify(panes)) return null;
   if (screens.length !== captures.length) throw new Error('terminal driver tmux reading: captures are missing');
-  const [, , , , dead, modes, inputOff, cursorRow, cursorColumn, activity, incarnation, command] = states[0];
+  const [, , , , dead, modes, inputOff, cursorRow, cursorColumn, activity, incarnation, width, command] = states[0];
   const [capture, styled, ...others] = screens;
   const screenRows = driverNumber(height, 'pane_height');
   const visible = capture.replace(/\n$/, '').split('\n').slice(-screenRows).join('\n');
   const execution = classifyTerminalExecution({
     paneCurrentCommand: command, paneDead: dead, snapshotText: visible,
-    subagentPanes: states.slice(1).map((state, index) => ({ paneCurrentCommand: state[11], paneDead: state[4], snapshotText: others[index] })),
+    subagentPanes: states.slice(1).map((state, index) => ({ paneCurrentCommand: state[12], paneDead: state[4], snapshotText: others[index] })),
     quietSeconds: Math.max(0, Math.floor(Date.now() / 1000) - driverNumber(activity, 'window_activity')),
     reportedStatus: reportedStatus(paneId),
   });
@@ -961,7 +961,7 @@ async function readDriverMoment(run, window, reportedStatus) {
     incarnationId: incarnation === '' ? null : incarnation,
     paneId, dead: dead === '1', foregroundCommand: execution.foregroundCommand, inMode: driverNumber(modes, 'pane_in_mode') > 0, inputDisabled: inputOff === '1',
     cursorRow: driverNumber(cursorRow, 'cursor_y'), cursorColumn: driverNumber(cursorColumn, 'cursor_x'), historyOmitted: alternate === '1',
-    capture, screenRows, styledScreen: styled.replace(/\n$/, ''), execution,
+    capture, screenRows, screenColumns: driverNumber(width, 'pane_width'), styledScreen: styled.replace(/\n$/, ''), execution,
   };
 }
 

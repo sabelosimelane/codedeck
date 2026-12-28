@@ -534,7 +534,10 @@ the server listen. Records that cannot be read keep driving off: the log says `d
 `driver.not_started`, a Start answers 503, and everything else runs. A table with another schema stops the backend.
 
 **Monitoring.** All log lines are `driver.*` in `./server.sh logs`, with identifiers and fixed words only. `driver.input_doubted`
-names the check (`by`) that kept a typed prompt from being sent: see `doubtAboutTyped` in `turn.js`. `driver.blocked` and `driver.resumed`
+names the check (`by`) that kept a typed prompt from being sent: see `doubtAboutTyped` in `turn.js`. Where that check compared the reading
+before the line was typed with the one after it, the line also counts what differed (`whatDiffered`): the pane's columns and rows, the
+rows above the input, the rows the input grew by, and `differsAt`, the first row of text above the input that changed, counted up from
+it. Numbers only, never a row. `driver.blocked` and `driver.resumed`
 say when a driver asked its owner and went on. Look at
 `driver.fault`, `driver.storage_fault`, `driver.not_started`, `driver.request_failed` and `driver.circuit` with
 `state: open`. The counters `driver_circuit_transitions_total` and `driver_decisions_total` are kept per process

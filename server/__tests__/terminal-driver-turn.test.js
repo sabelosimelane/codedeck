@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
 import { cellsKeptInSight, showsLine } from '../terminal-driver/input-readers.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
-import { answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
+import { answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified, whatDiffered } from '../terminal-driver/turn.js';
 import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
@@ -599,5 +599,50 @@ describe('3.4 closing words', () => {
     for (const { message, reason } of [confirmSent.late, askAboutInput(), askAboutReading(), askAboutChanges(), beforeDecision(driver({ promptsSent: 50, promptCap: 50 }))]) expect([textError('message', message), textError('reason', reason)]).toEqual([null, null]);
     expect(INPUT_LEFT_WARNING).toBe('Input may remain in the terminal. Inspect it before typing.');
     for (const { message } of [sessionEnded(), inputUnconfirmed(), stateUnverified(), confirmSent.late]) expect(textError('message', message)).toBeNull();
+  });
+});
+
+describe('what differed between the reading before a line was typed and the one after, for the log', () => {
+  const TALK = ['⏺ First answer', '', '⏺ Second answer', '', '⏺ Third answer'];
+  const claude = (screen = {}) => observationOf(agentScreen('claude', { transcript: TALK, ...screen }), { command: 'claude' });
+  const SAME_PANE = { columnsBefore: 80, columnsAfter: 80, rowsBefore: 24, rowsAfter: 24 };
+
+  it('counts the pane, the rows above the input and the rows the input grew by', () => {
+    const differed = whatDiffered({ before: claude(), after: claude({ draft: ['Check the logs', 'and the failing test'] }) });
+    expect(differed).toEqual({ ...SAME_PANE, aboveBefore: 21, aboveAfter: 20, grown: 1, differsAt: null });
+  });
+
+  it('names the first row of text that is not the one from before, counted up from the input', () => {
+    const after = claude({ transcript: ['⏺ First answer', '', '⏺ Another answer', '', '⏺ Third answer'], draft: 'Check the logs' });
+    // 1 is the rule right above the input, 2 the third answer, 3 the row that changed.
+    expect(whatDiffered({ before: claude(), after })).toEqual({ ...SAME_PANE, aboveBefore: 21, aboveAfter: 21, grown: 0, differsAt: 3 });
+  });
+
+  it('passes over blank rows and the row a CLI keeps for its notices, as the check does', () => {
+    const noticed = agentScreen('claude', { transcript: ['⏺ First answer', '', '', '⏺ Second answer', '', '⏺ Third answer'], draft: 'Check the logs' });
+    noticed.rows[noticed.rows.findIndex(row => row.startsWith('❯')) - 2] = '   Approaching the usage limit';
+    expect(whatDiffered({ before: claude(), after: observationOf(noticed, { command: 'claude' }) })).toMatchObject({ differsAt: null });
+    // The same row counts for a CLI that keeps no such row.
+    const codex = screen => observationOf(agentScreen('codex', { transcript: TALK, ...screen }));
+    const changed = agentScreen('codex', { transcript: TALK, draft: 'Check the logs' });
+    changed.rows[changed.rows.findIndex(row => row.startsWith('›')) - 2] = '   Approaching the usage limit';
+    expect(whatDiffered({ before: codex(), after: observationOf(changed) })).toMatchObject({ differsAt: 2 });
+  });
+
+  it('shows a pane that changed its size while the line was typed', () => {
+    const after = claude({ draft: 'Check the logs', width: 60, height: 20 });
+    expect(whatDiffered({ before: claude(), after })).toEqual({ columnsBefore: 80, columnsAfter: 60, rowsBefore: 24, rowsAfter: 20, aboveBefore: 21, aboveAfter: 17, grown: 0, differsAt: 1 });
+  });
+
+  it('leaves out what a reading without a readable input cannot say', () => {
+    const unreadable = { ...claude(), input: { kind: 'unreadable' }, around: null };
+    expect(whatDiffered({ before: unreadable, after: claude({ draft: 'Check the logs' }) })).toEqual({ ...SAME_PANE, aboveBefore: null, aboveAfter: 21, grown: 0, differsAt: null });
+    expect(whatDiffered({ before: claude(), after: unreadable })).toEqual({ ...SAME_PANE, aboveBefore: 21, aboveAfter: null, grown: null, differsAt: null });
+    expect(whatDiffered({ before: claude(), after: claude() })).toMatchObject({ grown: null, differsAt: null });
+  });
+
+  it('gives whole numbers only, whatever stands on the screen', () => {
+    const differed = whatDiffered({ before: claude(), after: claude({ transcript: ['⏺ A private line'], draft: 'A private prompt' }) });
+    for (const value of Object.values(differed)) expect(value === null || Number.isSafeInteger(value)).toBe(true);
   });
 });

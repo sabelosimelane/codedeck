@@ -33,7 +33,7 @@ async function look(screen, {
       readDriverPane: async () => ({
         incarnationId: INCARNATION, paneId: '%3', capture: `${[...history, ...screen.rows].join('\n')}\n`, historyOmitted: false,
         cursorRow: screen.cursorRow, cursorColumn: screen.cursorColumn, inMode: false, inputDisabled: false, dead,
-        foregroundCommand: execution.foregroundCommand, screenRows: screen.rows.length, styledScreen: styled, execution, ...raw,
+        foregroundCommand: execution.foregroundCommand, screenRows: screen.rows.length, screenColumns: 80, styledScreen: styled, execution, ...raw,
       }),
       identifyDriverPanes: async () => new Map(),
       typeDriverLiteral: async () => { throw new Error('nothing may be typed'); },

@@ -263,6 +263,28 @@ export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, c
 }
 
 /**
+ * What differed between the reading before a line was typed and the one after it, for the log: whole numbers
+ * only, never a row. The size of the pane, how many rows stand above the input, by how many rows the input
+ * grew, and `differsAt`: counted up from the input, the first row of text that is not the one from before
+ * (1 is the row right above the input), or null when every row that both readings show is the same. Blank
+ * rows and a CLI's notice row say nothing and are passed over, as in `onlyMoved`; a panel is not set apart.
+ * What a reading cannot say, because its input could not be read or holds no text, is null.
+ */
+export function whatDiffered({ before, after }) {
+  const above = ({ around }) => (around === null ? null : around.above.length);
+  const text = ({ around, agentCli }) => (around === null ? null
+    : around.above.filter((row, index) => row !== '' && !(hasNoticeRow(agentCli) && index === around.above.length - 2)).reverse());
+  const [was, now] = [text(before), text(after)];
+  const differs = was === null || now === null ? -1 : was.slice(0, now.length).findIndex((row, index) => row !== now[index]);
+  return {
+    columnsBefore: before.screenColumns, columnsAfter: after.screenColumns, rowsBefore: before.screenRows, rowsAfter: after.screenRows,
+    aboveBefore: above(before), aboveAfter: above(after),
+    grown: ['draft', 'scrolled'].includes(after.input.kind) ? after.input.text.split('\n').length - 1 : null,
+    differsAt: differs === -1 ? null : differs + 1,
+  };
+}
+
+/**
  * One reading after Enter: `{ verdict, otherProgram }`, where the verdict is `sent`, `wait`, `late`
  * or `gone`. `otherProgram` says the reading showed another program; pass it to the next call.
  */

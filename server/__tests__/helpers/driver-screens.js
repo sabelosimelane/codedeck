@@ -36,7 +36,7 @@ const SCREEN_COMMANDS = { '2.1.321': 'claude', 'cursor-agent': 'cursor', 'kiro-c
 export const LAYOUT_NAMES = Object.keys(LAYOUTS);
 
 /**
- * One screen: `{ rows, cursorRow, cursorColumn }`. `draft` is the text in the input, or a list of
+ * One screen: `{ rows, cursorRow, cursorColumn, width }`. `draft` is the text in the input, or a list of
  * its rows; null leaves the input empty. `inputRows` is how many rows of a draft its box shows: the
  * rows above them are only counted, as Claude Code does. Rows are trimmed at the end, as tmux captures them.
  */
@@ -54,6 +54,7 @@ export function agentScreen(name, { transcript = ['• The parser test fails on 
   const firstRow = rows.length - all.length + head.length;
   return {
     rows,
+    width,
     cursorRow: typed ? firstRow + input.length - 1 : firstRow,
     cursorColumn: typed ? input.at(-1).length : layout.first.length,
   };
@@ -62,7 +63,7 @@ export function agentScreen(name, { transcript = ['• The parser test fails on 
 export const INCARNATION = '22222222-2222-4222-8222-222222222222';
 
 /** What a pane showing this screen is observed as: the real classifier and input reader over invented rows. */
-export function observationOf({ rows, cursorRow, cursorColumn }, over = {}) {
+export function observationOf({ rows, cursorRow, cursorColumn, width = 80 }, over = {}) {
   const { command = 'codex', sessionId = 'demo-1', incarnationId = INCARNATION, paneId = '%3', observedAt = 0, dead = false, quietSeconds = 0, history = [], ...rest } = over;
   const { executionStatus, executionReason, agentCli, needsInput, backgroundAgents, backgroundShells, foregroundCommand } = classifyTerminalExecution({
     paneCurrentCommand: command, paneDead: dead ? '1' : '0', snapshotText: rows.join('\n'), subagentPanes: [], quietSeconds,
@@ -70,6 +71,7 @@ export function observationOf({ rows, cursorRow, cursorColumn }, over = {}) {
   return {
     sessionId, incarnationId, paneId, observedAt, text: `${[...history, ...rows].join('\n')}\n`, historyOmitted: false, cursorRow, cursorColumn, inMode: false, inputDisabled: false, dead,
     foregroundCommand, agentCli, executionStatus, executionReason, needsInput, backgroundAgents, backgroundShells,
+    screenRows: rows.length, screenColumns: width,
     ...readInput(agentCli, { rows, styled: '', cursorRow, cursorColumn }), ...rest,
   };
 }
