@@ -63,10 +63,13 @@ function displayed(screen, text) {
   const plain = value => value.replace(/[^\p{L}\p{N}]/gu, '');
   const visible = text.replace(/^ {0,3}(?:```|~~~)[^\n]*$/gm, '');
   const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-REPLY_WINDOW);
+  // Remove only complete, recognizable Codex status blocks at the prompt.
+  // Other trailing output must still prevent a match with a stale answer.
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
     .replace(/(?:\n+• Model changed to [\w.-]+ (?:minimal|low|medium|high|xhigh) for this session only)+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
     .replace(/\n +└ Tip: [^\n]+$/, '').trimEnd()
+    .replace(/\n\n• Hook failed\n  └ hook exited with code [1-9]\d*$/, '').trimEnd()
     .replace(RECAP, '');
   if (suffix.length >= 12) {
     // Codex pins the request above a scrolled answer. Never count that request as

@@ -8,6 +8,7 @@ const answer = 'The failing test isolates the problem in resolvePath.';
 const time = '2026-01-02T03:04:08.100123Z';
 const notices = '\n\n• Model changed to gpt-6.3-astra xhigh for this session only'.repeat(2);
 const recap = '\n\n  ↳ Recap: Narrowed down the failure\n           to a path conversion.\n           Next: Check the input format.';
+const hookFailure = '\n\n• Hook failed\n  └ hook exited with code 1';
 const modelChanges = ['2026-01-02T03:05:04.034Z', '2026-01-02T03:05:18.386Z'];
 const delta = text => `${time} TRACE push_delta: ${JSON.stringify(text)}\n`;
 let bench;
@@ -90,6 +91,8 @@ it.each([
   ['two model notices', { screen: answer + notices }],
   ['a wrapped terminal recap', { screen: answer + recap }],
   ['a recap with a wrapped next step and model notices', { screen: answer + recap + '\n           Then rerun the test.' + notices }],
+  ['a hook failure before the tip and timer', { screen: answer + hookFailure + '\n  └ Tip: Open the menu.\n\n  Worked for 4s • 03:04' }],
+  ['a hook failure without a tip or timer', { screen: answer + hookFailure }],
   ['settings move the thread timestamp', shifted],
   ['both model notices and a later timestamp', { ...shifted, screen: answer + notices }],
 ])('identifies the shared reply after %s', async (_, options) => {
@@ -152,6 +155,9 @@ it.each([
   ['new output below a recap', { screen: answer + recap + '\nA different reply' }],
   ['a partial recap', { screen: answer + '\n\n  ↳ Recap: The first test failed.' }],
   ['a recap without a displayed answer', { screen: recap.replace('Check the input format.', answer) }],
+  ['a different answer before a hook failure', { screen: 'Another task finished.' + hookFailure }],
+  ['a hook failure followed by other output', { screen: answer + hookFailure + '\nOther output.' }],
+  ['a hook failure with unexpected details', { screen: answer + hookFailure + ' during a new task' }],
   ['wrong screen', { screen: 'An unrelated conversation was opened.' }],
   ['wrong event time', { timestamp: '2026-01-02T03:04:05.000Z' }],
   ['ambiguous threads', { duplicate: true }],
