@@ -43,7 +43,7 @@ Suggestion text is one trimmed line of plain text, up to 500 Unicode scalar valu
 
 ## What the advisor receives
 
-The advisor receives conversation text only. CodeDeck includes the original request, up to six earlier exchanges, the latest submitted request and its final reply. It prioritizes user corrections and limits. CodeDeck does not read or attach project instruction files for suggestions. Instructions you type in the conversation remain part of that conversation. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
+The advisor receives conversation text only. CodeDeck includes the original request, up to 6 earlier exchanges, the latest submitted request and its final reply. It prioritizes user corrections and limits. CodeDeck does not read or attach project instruction files for suggestions. Instructions you type in the conversation remain part of that conversation. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
 
 The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text and advisor output are excluded from suggestion diagnostics.
 

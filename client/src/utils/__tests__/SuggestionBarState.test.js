@@ -98,11 +98,12 @@ describe('what it refuses', () => {
 });
 
 describe('the words for a reason', () => {
-  it('has different plain words for each of the 13 reasons, and no others', () => {
+  it('has different plain words for every current reason, and no others', () => {
     const reasons = [...WITHHELD_REASONS, ...FAILURE_REASONS];
-    expect(reasons).toHaveLength(13);
+    expect(reasons).toHaveLength(12);
+    expect(reasons).not.toContain('instructions_unavailable');
     expect(Object.keys(REASON_TEXT).sort()).toEqual([...reasons].sort());
-    expect(new Set(Object.values(REASON_TEXT)).size).toBe(13);
+    expect(new Set(Object.values(REASON_TEXT)).size).toBe(reasons.length);
     for (const words of Object.values(REASON_TEXT)) expect(words).toMatch(/^[A-Z][^_]{5,60}[^.]$/);
     expect(REASON_TEXT.missing_objective).toBe('Original request missing');
   });
