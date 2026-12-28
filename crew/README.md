@@ -216,6 +216,12 @@ At the repository root, tracked by Git. Its commands are trusted as the project'
 Only `version` and `checks.piece` are required.
 
 - `setup` runs once in each new member worktree. `copy` lists files Git ignores that a member needs.
+  On macOS, when the only setup command is `npm ci --no-audit --no-fund`, Crew uses
+  `/usr/bin/python3` and APFS to share disk blocks with the first builder after each fresh install.
+  Every member still needs temporary space for its own install. Crew checks the root manifest and
+  lockfile, then compares the cloned bytes and permissions before replacing any new file of at
+  least 128 KiB under `node_modules`. Each member keeps its own writable files. This applies only
+  during preparation. Existing ready worktrees are never rewritten.
 - `ports` names variables that each get a free port from 20000 to 29999. `env` values may refer to
   them as `${ports.NAME}` and to a published service port as `${services.<service>.<port>}`.
 - `services.init` runs each time services come up, so those commands must be repeatable.

@@ -1,6 +1,7 @@
 /** A member's own worktree (Spec §6.1): detached, under the crew folder, made ready to work in. */
 import { copyFileSync, existsSync, lstatSync, mkdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { runCommands } from './command.js';
 import { ProblemsError } from './errors.js';
 import { gitOutput } from './git.js';
@@ -97,7 +98,18 @@ export async function createMemberWorktree({ runWorktree, commit, home, runId, m
     copyFileSync(path.join(root, entry), destination);
   }
   const started = await services.start(target, { identity, config });
+  const modules = path.join(target, 'node_modules');
+  const freshInstall = process.platform === 'darwin' && memberId !== 'm1' && memberId !== 'reporter'
+    && config.setup.length === 1 && config.setup[0] === 'npm ci --no-audit --no-fund'
+    && !lstatSync(modules, { throwIfNoEntry: false });
   await runCommands(config.setup, 'setup', { cwd: target, env: { ...process.env, ...started.env }, signal, processes });
+  // The first builder is prepared before recruitment. Later builders may install concurrently.
+  if (freshInstall && existsSync(modules) && isReady(path.join(path.dirname(target), 'm1'))) {
+    const helper = fileURLToPath(new URL('./clone-npm.py', import.meta.url));
+    await runCommands(['/usr/bin/python3 -I -B "$CLONE_NPM_HELPER"'], 'APFS dependency cloning', {
+      cwd: target, env: { CLONE_NPM_HELPER: helper }, signal, processes,
+    });
+  }
   await services.init(target, { identity, config, signal, processes });
   rmSync(unfinished(target));
   return { path: target, env: started.env };
