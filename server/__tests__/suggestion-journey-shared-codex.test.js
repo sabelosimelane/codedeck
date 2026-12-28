@@ -10,14 +10,14 @@ const delta = text => `${time} TRACE push_delta: ${JSON.stringify(text)}\n`;
 let bench;
 afterEach(async () => { await bench?.close(); });
 
-async function shared({ reply = answer, screen = reply, timestamp = time, duplicate = false, onPaneCapture } = {}) {
+async function shared({ reply = answer, screen = reply, timestamp = time, duplicate = false, otherReply = reply, onPaneCapture } = {}) {
   bench = await createSuggestionBench({ onPaneCapture });
   bench.configure();
   const entry = bench.terminal('app-1', 'codex', 1);
   entry.turn('Locate the failing test', reply);
   entry.terminal.transcript = screen.split('\n');
   const other = bench.terminal('app-2', 'codex', 2);
-  other.turn('A different task', reply);
+  other.turn('A different task', otherReply);
   const dir = path.join(bench.home, '.codex/log/tui');
   fs.mkdirSync(dir, { recursive: true });
   const log = path.join(dir, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.1.log');
@@ -44,6 +44,15 @@ it.each(['', '\n\n  Worked for 12s • 03:04', '\n\n  └ Tip: Open the command 
   const tab = await bench.look('app-1');
   const state = await until(() => tab.states().find(s => ['pending', 'visible', 'withheld', 'failed'].includes(s.state)), 'decision');
   expect(state.state, state.reason).not.toBe('withheld');
+  await tab.shows('visible');
+  expect(bench.requests()).toEqual(['Locate the failing test']);
+});
+
+it('matches only the exact reply when two different conversations finish together', async () => {
+  await shared({ duplicate: true, otherReply: 'The FIFO queue needs a capacity limit.' });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'decision');
+  expect(state.state, state.reason).toBe('pending');
   await tab.shows('visible');
   expect(bench.requests()).toEqual(['Locate the failing test']);
 });

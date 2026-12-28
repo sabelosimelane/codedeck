@@ -88,9 +88,12 @@ describe('tabs in the same repository', () => {
 
     const left = await bench.look(MAIN);
     expect(await left.shows('visible')).toMatchObject({ text: answer(FIRST) });
+    // Switching tabs in one window reports blur. Focus alone can be a different browser.
+    left.blur();
     const right = await bench.look(PEER);
     await left.shows('inactive');
     expect(await right.shows('visible')).toMatchObject({ text: answer(PEER_TURN) });
+    right.blur();
     left.focus();
     await right.shows('inactive');
     await left.shows('finished');

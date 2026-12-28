@@ -72,7 +72,7 @@ Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible an
 ## Current limits
 
 - Remote terminals have no conversation readers. An agent that tmux reports as `node` may be inactive without a message.
-- With the shared Codex app server (tested on 0.180), CodeDeck matches the terminal's own rendering log against a single local thread, its final reply and the text above the prompt. It withholds suggestions when the log or thread index is unavailable, the visible reply cannot be matched, or multiple threads in the same folder updated within a second of the reply.
+- With the shared Codex app server (tested on 0.180), CodeDeck matches the terminal's own rendering log against a single local thread, its final reply and the text above the prompt. It withholds suggestions when the log or thread index is unavailable, the visible reply cannot be matched, or the match is ambiguous. If two threads in the same folder update within a second of the reply, both must have readable completed answers and exactly one must match. Three or more candidates are withheld.
 - Cursor, Antigravity (`agy`), OpenCode and Kiro require command-line evidence that identifies the conversation.
 - Kiro's format is based on available log readers and has fixture coverage. Live Kiro behavior, including `/rewind` and cancellation records, still needs verification.
 - Extra retention for earlier scope limits uses English cue words. An instruction in another language can age out like any older exchange. Restate important limits in your current request.

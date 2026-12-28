@@ -138,18 +138,18 @@ function readRollout(fs, file, conversationId, cwd, onFinal) {
   return previous === undefined ? null : { conversationId, cwd, fromStart, events };
 }
 
-// A shared terminal must have rendered this exact completed answer as it was recorded.
-export function matchCodexReply({ fs, home, conversationId, cwd, reply, windowMs }) {
+// A shared terminal can only be matched against a completed answer recorded at render time.
+export function completedCodexReply({ fs, home, conversationId, cwd, at, windowMs }) {
   const file = findRollout(fs, path.join(home, '.codex/sessions'), conversationId);
   if (!file) return null;
   let matched = null;
   const record = readRollout(fs, file, conversationId, cwd, (turnId, timestamp) => {
-    matched = typeof timestamp === 'string' && Math.abs(Date.parse(timestamp) - reply.at) <= windowMs ? turnId : null;
+    matched = typeof timestamp === 'string' && Math.abs(Date.parse(timestamp) - at) <= windowMs ? turnId : null;
   });
   const last = record?.events.at(-1);
   const answer = record?.events.at(-2);
   return last?.kind === 'completed' && last.turnId === matched && answer?.kind === 'reply'
-    && answer.turnId === matched && answer.text === reply.text ? matched : null;
+    && answer.turnId === matched ? { turnId: matched, text: answer.text } : null;
 }
 
 export function createCodexReader({ home, fs, Database }) {

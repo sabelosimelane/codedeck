@@ -3,7 +3,7 @@
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import { UUID } from '../agent-history/index.js';
-import { matchCodexReply } from '../agent-history/codex.js';
+import { completedCodexReply } from '../agent-history/codex.js';
 
 const WINDOW_MS = 1000;
 const MAX_BYTES = 1024 * 1024;
@@ -68,14 +68,27 @@ function displayed(screen, text) {
   return suffix.length > 0 && line === visible.replaceAll('`', '').trim();
 }
 
-function indexedThread(fs, home, cwd, at) {
+function indexedThread(fs, home, cwd, reply) {
   const file = path.join(home, '.codex/state_5.sqlite');
   if (!fs.existsSync(file) || fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) return null;
   const db = new Database(file, { readonly: true, fileMustExist: true, timeout: 100 });
   try {
+    const { at } = reply;
     const rows = db.prepare(`SELECT id FROM threads WHERE archived = 0 AND source IN ('cli','vscode')
-      AND cwd = ? AND updated_at_ms BETWEEN ? AND ? LIMIT 2`).all(cwd, at - WINDOW_MS, at + WINDOW_MS);
-    return rows.length === 1 && typeof rows[0].id === 'string' && UUID.test(rows[0].id) ? rows[0].id : null;
+      AND cwd = ? AND updated_at_ms BETWEEN ? AND ? LIMIT 3`).all(cwd, at - WINDOW_MS, at + WINDOW_MS);
+    // Two terminals can finish in the same second. Require complete evidence for both
+    // and exactly one text match. A third candidate exceeds the bounded comparison.
+    if (rows.length > 2) return null;
+    let match = null;
+    for (const { id } of rows) {
+      if (typeof id !== 'string' || !UUID.test(id)) return null;
+      const answer = completedCodexReply({ fs, home, conversationId: id, cwd, at, windowMs: WINDOW_MS });
+      if (!answer) return null;
+      if (answer.text !== reply.text) continue;
+      if (match) return null;
+      match = { conversationId: id, turnId: answer.turnId };
+    }
+    return match;
   } finally { db.close(); }
 }
 
@@ -83,17 +96,17 @@ export function sharedCodex({ fs, home, cwd, screen, file }) {
   if (typeof screen !== 'string') return null;
   const reply = renderedReply(fs, file);
   if (!reply || !displayed(screen, reply.text)) return null;
-  const conversationId = indexedThread(fs, home, cwd, reply.at);
-  if (!conversationId) return null;
-  const turnId = matchCodexReply({ fs, home, conversationId, cwd, reply, windowMs: WINDOW_MS });
-  if (!turnId) return null;
+  const match = indexedThread(fs, home, cwd, reply);
+  if (!match) return null;
+  const { conversationId, turnId } = match;
   return {
     conversationId, origin: 'start',
     confirm(candidate) {
       const latest = renderedReply(fs, file);
-      return latest?.at === reply.at && latest.text === reply.text
-        && candidate.identity.turnId === turnId && candidate.packet.latestReply === reply.text
-        && indexedThread(fs, home, cwd, reply.at) === conversationId;
+      if (latest?.at !== reply.at || latest.text !== reply.text
+        || candidate.identity.turnId !== turnId || candidate.packet.latestReply !== reply.text) return false;
+      const current = indexedThread(fs, home, cwd, reply);
+      return current?.conversationId === conversationId && current.turnId === turnId;
     },
   };
 }
