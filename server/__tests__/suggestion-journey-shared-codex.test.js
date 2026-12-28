@@ -107,3 +107,25 @@ it('identifies a short formatted answer when the full line matches', async () =>
   const state = await until(() => tab.states().find(s => s.state === 'pending' || s.state === 'withheld'), 'decision');
   expect(state.state, state.reason).toBe('pending');
 });
+
+it.each([
+  ['an exact visible tail', '', 'pending'],
+  ['a mismatched line above the same ending', 'wrong screen', 'withheld'],
+])('checks a clipped Codex code block with a pinned request and %s', async (_, prefix, expected) => {
+  const tail = '  return day <= daysInMonth[month - 1];\n}\nfunction isLeapYear(year) {\n  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);\n}';
+  const reply = 'function validDate(year, month, day) {\n  const daysInMonth = [31,28,31,30,31,30,31,31,30,31,30,31];\n' + tail;
+  await shared({ reply, screen: '› Locate the failing test\n' + prefix + tail + '\n\n  Worked for 5s • 02:55' });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'decision');
+  expect(state.state, state.reason).toBe(expected);
+});
+
+it.each([
+  [47, true, 'withheld'], [48, true, 'pending'], [49, true, 'pending'], [48, false, 'withheld'],
+])('checks %i clipped characters with pinned request %s', async (length, pinned, expected) => {
+  const reply = answer.repeat(4);
+  await shared({ reply, screen: (pinned ? '› Locate the failing test\n' : '') + reply.replace(/[^a-z]/gi, '').slice(-length) });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'decision');
+  expect(state.state, state.reason).toBe(expected);
+});

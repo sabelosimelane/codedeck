@@ -6,6 +6,7 @@ import { UUID } from '../agent-history/index.js';
 import { completedCodexReply } from '../agent-history/codex.js';
 
 const WINDOW_MS = 1000;
+const REPLY_WINDOW = 96;
 const MAX_BYTES = 1024 * 1024;
 
 export function isCodexLog(home, file) {
@@ -58,11 +59,22 @@ function displayed(screen, text) {
   // Ignore terminal wrapping and the hidden destinations of Markdown links.
   const plain = value => value.replace(/[^\p{L}\p{N}]/gu, '');
   const visible = text.replace(/^ {0,3}(?:```|~~~)[^\n]*$/gm, '');
-  const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-96);
+  const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-REPLY_WINDOW);
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
     .replace(/\n +└ Tip: [^\n]+$/, '');
-  if (suffix.length >= 12) return plain(before).endsWith(suffix);
+  if (suffix.length >= 12) {
+    // Codex pins the request above a scrolled answer. Never count that request as
+    // part of the reply. For a clipped block require all visible text and at least
+    // half the normal comparison window. The full log and rollout must still agree.
+    const request = prompts.at(-2);
+    const body = plain(request ? before.slice(request.index).replace(/^›[^\n]*/, '') : before);
+    if (body.length < suffix.length) {
+      return request !== undefined && suffix.length === REPLY_WINDOW
+        && body.length >= REPLY_WINDOW / 2 && suffix.endsWith(body);
+    }
+    return body.endsWith(suffix);
+  }
   // For short answers compare the whole rendered line, including punctuation.
   const line = before.trimEnd().split('\n').at(-1).trim().replace(/^• +/, '');
   return suffix.length > 0 && line === visible.replaceAll('`', '').trim();
