@@ -660,7 +660,8 @@ describeLive('pipeline run live — an agent that needs input', () => {
  */
 function writeLoopAgent(dir, mode) {
   const script = path.join(dir, `stub-agent-loop-${mode}`);
-  const verifier = fileURLToPath(new URL('./helpers/correction-verifier.cjs', import.meta.url));
+  const helper = mode.startsWith('redesign-') ? './helpers/redesign-agent.cjs' : './helpers/correction-verifier.cjs';
+  const verifier = fileURLToPath(new URL(helper, import.meta.url));
   writeFileSync(script, `#!/usr/bin/env node
 const mode = ${JSON.stringify(mode)};
 let buf = '';
@@ -701,8 +702,8 @@ process.stdin.on('data', chunk => {
     say('\\ncontext cleared\\n› \\n');
     return;
   }
-  if (mode.startsWith('correct-')) {
-    const reply = require(${JSON.stringify(verifier)})(buf, mode.slice('correct-'.length));
+  if (mode.startsWith('correct-') || mode.startsWith('redesign-')) {
+    const reply = require(${JSON.stringify(verifier)})(buf, mode.split('-')[1]);
     if (reply) {
       buf = '';
       say('\\n' + reply + '\\n› \\n');
@@ -771,6 +772,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     ['keeps going while tasks are ticked', 'tick', 'tick'],
     ['automatically retries a test correction after COMPLETE', 'correct-direct', 'correction'],
     ['automatically retries a test correction after CONTINUE from the validator', 'correct-guided', 'correction'],
+    ['automatically dispatches redesign after a prior Crew repair', 'redesign-verify', 'redesign'],
   ])('%s', async (_name, testMode, progressMode) => {
     const base = mkdtempSync(path.join(os.tmpdir(), 'cd-pipeline-loop-'));
     temps.push(base);
@@ -778,13 +780,19 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     temps.push(tmuxDir);
     const home = path.join(base, 'codedeck');
     initRepo(home);
-    const developStub = writeLoopAgent(base, 'continue');
+    const redesign = progressMode === 'redesign';
+    const developStub = writeLoopAgent(base, redesign ? 'redesign-develop' : 'continue');
     const testStub = writeLoopAgent(base, testMode);
-    const correction = progressMode === 'correction';
-    if (progressMode !== null && !correction) writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [ ] task 0\n- [ ] task 1\n- [ ] task 2');
-    if (correction) {
+    const delivery = progressMode === 'correction' || redesign;
+    if (progressMode !== null && !delivery) writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [ ] task 0\n- [ ] task 1\n- [ ] task 2');
+    if (delivery) {
       writeFileSync(path.join(home, '.git/info/exclude'), '.codedeck/runs/\n');
       writeFileSync(path.join(home, 'todo.md'), '## Phase 1\n- [x] document fixture\n');
+    }
+    if (redesign) {
+      writeFileSync(path.join(home, 'count.cjs'), 'module.exports = names => new Set(names).size;\n');
+    }
+    if (progressMode === 'correction') {
       writeFileSync(path.join(home, 'readme.test.cjs'), [
         "const assert = require('node:assert/strict');",
         "const text = require('node:fs').readFileSync('README.md', 'utf8');",
@@ -843,17 +851,17 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
         workflowRevision: 1,
         agentsDecide: true,
         progressFile: progressMode === null ? null : 'todo.md',
-        notesDir: correction || progressMode === 'tick' ? `.codedeck/runs/${runId.slice(0, 8)}` : null,
-        ...(correction && { closureCapability: 'delivery-v1' }),
+        notesDir: delivery || progressMode === 'tick' ? `.codedeck/runs/${runId.slice(0, 8)}` : null,
+        ...(delivery && { closureCapability: 'delivery-v1' }),
         steps: [
           { kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Develop', prompt: 'build the next phase', repeat: { mode: 'once' }, agent: stubAgent('0d9e4b1a-8888-4888-8888-888888888888', 'develop-stub', developStub) },
           { kind: 'node', role: '', askOwner: false, readOnly: false, approval: false, name: 'Test', prompt: 'test the phase', repeat: { mode: 'loop_back', toStepIndex: 0, max: 5 }, agent: stubAgent('0d9e4b1a-9999-4999-8999-999999999999', 'test-stub', testStub),
-            ...(correction && { name: 'Verify', testCapability: 'test-v1', reviewCapability: 'combined' }) },
+            ...(delivery && { name: 'Verify', testCapability: 'test-v1', reviewCapability: 'combined' }) },
         ],
       },
       steps: [pending(), pending()],
-      ...(correction && { qualitySnapshot: { digest: 'c'.repeat(64), body: {
-        version: 1, sources: [], requirements: [{ id: 'AC-1', excerpt: 'The heading is # pipeline live' }],
+      ...(delivery && { qualitySnapshot: { digest: 'c'.repeat(64), body: {
+        version: 1, sources: [], requirements: [{ id: 'AC-1', excerpt: redesign ? 'Count names once, ignoring case' : 'The heading is # pipeline live' }],
         dependencies: [], decisions: [],
       } } }),
       homePath: homeRepoPath,
@@ -878,7 +886,13 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       readAgentPluginsOff: () => [],
       readTimeouts: () => TIMEOUTS,
       runStore: runs,
-      ...(correction && { resolveHostTools: () => ({ fs, execFile }) }),
+      ...(delivery && { resolveHostTools: () => ({ fs, execFile }) }),
+      ...(redesign && { verificationDeliveries: run => [{
+        id: 'b2d0b1c2-3456-4789-8abc-def012345678/P67', workflowRunId: run.id, paths: ['count.cjs'],
+        commit: checkout.baseCommit, changes: [], mergedAt: '2025-01-10T00:00:00.000Z',
+        proof: { ruleId: 'names.unique', testMs: 3, cases: ['duplicate', 'distinct', 'single'].map((name, i) =>
+          ({ name, before: i ? 'pass' : 'fail', after: 'pass', durationMs: 1 })) },
+      }] }),
       restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
       typeIntoTerminal: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
       terminalInFolder: createTerminalInFolder(sessionId => runtime.inspectPaneAsync(sessionId)),
@@ -942,7 +956,21 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
       const finished = runs.get(runId);
       if (['complete', 'stopped'].includes(finished.status)) await done;
 
-      if (correction) {
+      if (redesign) {
+        const audit = db.prepare('SELECT kind,stepIndex,attempt FROM pipeline_run_audit WHERE runId=? ORDER BY id').all(runId);
+        expect(finished.status, finished.error || finished.steps[0].detail).toBe('complete');
+        expect(audit.filter(e => ['resume', 'stop', 'error'].includes(e.kind))).toEqual([]);
+        expect(audit.filter(e => e.kind === 'start').map(e => [e.stepIndex, e.attempt])).toEqual([[0,1],[1,1],[0,2],[1,2]]);
+        expect(audit.filter(e => e.kind === 'loop_back')).toHaveLength(1);
+        expect(noteStore.lastContent(runId, 0)).toContain('REDESIGN 2 names.unique');
+        const proofs = noteStore.premiseProofs(runId);
+        expect(proofs).toMatchObject([{ ruleId: 'names.unique', attempt: 2, verifierAttempt: 1 }]);
+        expect(proofs[0].cases.map(c => c.name).sort()).toEqual(['distinct','duplicate','empty','mixed','single','upper']);
+        expect(proofs[0].cases.every(c => c.after === 'pass')).toBe(true);
+        expect(runs.quality.listEvents(runId).findLast(e => e.kind === 'closure').body.status).toBe('verified');
+        return;
+      }
+      if (progressMode === 'correction') {
         const audit = db.prepare('SELECT kind,attempt,stepIndex FROM pipeline_run_audit WHERE runId=? ORDER BY id').all(runId);
         const verify = audit.filter(e => e.stepIndex === 1);
         const attempts = kind => audit.filter(e => e.kind === kind).map(e => e.attempt);

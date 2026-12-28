@@ -1,4 +1,4 @@
-import { checkProof, priorRepairs, repairHistory, proofBrief, proofMarker, proofTask } from './proof-dispatch.js';
+import { checkProof, repairHistory, proofBrief, proofMarker, proofTask } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
@@ -1566,10 +1566,9 @@ export function createRunEngine({
 
   // The audit identifies accepted rounds. Notes alone also include interrupted
   // attempts, and several snapshots can belong to the same attempt.
-  function repeatedFailures(run, stepIndex, closing = false) {
+  function repeatedFailures(run, stepIndex) {
     const attempts = runStore.acceptedVerificationAttempts(run.id, stepIndex);
     const latest = run.steps[stepIndex].attempt;
-    if (closing) attempts.push(latest);
     if (attempts.length < 2 || attempts.at(-1) !== latest) return premiseReview([]);
     const wanted = new Set(attempts);
     const notes = new Map();
@@ -1615,27 +1614,12 @@ export function createRunEngine({
       // A clean phase can legitimately request development of the next phase.
       if (!repairRecords(content, run.steps[index].attempt).findings.length) return null;
     }
-    const reasons = [];
+    // Recurring rules add mandatory design and proof instructions to the next
+    // Develop dispatch. Only an exhausted repair budget needs owner action here.
     const budget = runStore.repairBudget(run.id, index, now());
-    if (budget.exceeded) reasons.push(REPAIR_BUDGET_STOP + '. ' + Math.floor(budget.spentMs / 60000)
-      + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.');
-    if (run.definition.notesDir && (!blocked || blocked.route === 'repair')) {
-      const {families, summary} = repeatedFailures(run, index, true);
-      const attempt = run.steps[index].attempt;
-      const active = noteStore.lastContent(run.id,index);
-      if (active?.includes('PROBES '+attempt+' ')) {
-        const previous = priorRepairs(noteStore,run,index,attempt);
-        const matches = repairPlan(active,attempt).filter(p=>previous.some(old=>old.ruleId===p.key)
-          && !families.some(f=>f.task===p.key));
-        if (matches.length) reasons.push('Design review required. Earlier repairs of '+matches.map(p=>p.key).join(', ')+
-          ' failed again. Explain the prior assumption, structural change and callers. Prove earlier and new cases together.');
-      }
-      if (families.length) {
-        reasons.push('Design review required. Review the repeated failures before Resume. '
-          + 'Require a root cause, design change and targeted regression tests for each affected rule. ' + summary);
-      }
-    }
-    return reasons.length ? reasons.join(' ').slice(0,2000) : null;
+    if (!budget.exceeded) return null;
+    return REPAIR_BUDGET_STOP + '. ' + Math.floor(budget.spentMs / 60000)
+      + ' active minutes spent. Resume grants another ' + budget.budgetMs / 60000 + ' active minutes.';
   }
 
   function verificationStep(run,stepIndex,attempt) {

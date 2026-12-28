@@ -853,7 +853,7 @@
   {
     "id": "recurring-premise",
     "owner": "Verification",
-    "rule": "Two accepted product failures of one rule require design review. Keep the history across unambiguous task and file changes supported by a stable name or corroborating evidence. Count each round once.",
+    "rule": "After two accepted product failures of one rule, automatically require design evidence from Develop. Keep the history across unambiguous task and file changes supported by a stable name or corroborating evidence. Count each round once.",
     "risk": "critical",
     "sources": [
       "server/pipelines/repair-premises.js",
@@ -880,7 +880,7 @@
       ],
       [
         "server/__tests__/pipeline-run-engine.test.js",
-        "pauses for design review before the third repair dispatch"
+        "automatically dispatches redesign even when failing check IDs change"
       ],
       [
         "server/__tests__/cross-task-premises.test.js",
@@ -908,7 +908,7 @@
       ],
       [
         "server/__tests__/pipeline-run-engine.test.js",
-        "pauses across tasks 4.4 and 4.5"
+        "automatically dispatches redesign across tasks 4.4 and 4.5"
       ]
     ]
   },
@@ -982,7 +982,7 @@
   {
     "id": "first-repair-proof",
     "owner": "Run engine",
-    "rule": "Before the first product repair, require a stable rule, adjacent input and control. Accept only independently executed test results for this assignment and revision. Carry prior cases across tasks and return full verification to the verifier.",
+    "rule": "Before the first product repair, require a stable rule, adjacent input and control. Accept only independently executed test results for this assignment and revision. Send repeated rules directly to Develop for redesign, carry prior cases across tasks and return full verification to the verifier.",
     "risk": "critical",
     "sources": [
       "server/pipelines/run-engine.js",
@@ -1071,7 +1071,7 @@
       ],
       [
         "server/__tests__/review-engine.test.js",
-        "stops a first verifier disclosure after an internal repair"
+        "automatically sends a first verifier disclosure after an internal repair"
       ],
       [
         "server/__tests__/review-engine.test.js",

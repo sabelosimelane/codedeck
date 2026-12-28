@@ -3941,9 +3941,10 @@ describe('createRunEngine — a loop of steps', () => {
   function scriptedWorkflow(outcomes) {
     const starts = [];
     const createWorkflow = vi.fn(({ notify }) => ({
-      start(args) {
+      start(args, options) {
         starts.push(args);
         const outcome = outcomes.shift();
+        if (typeof outcome === 'function') return outcome(args, options);
         if (outcome === undefined) throw new Error('scripted workflow: no outcome left');
         queueMicrotask(() => notify({
           status: outcome === 'complete' ? 'complete' : 'stopped',
@@ -4505,59 +4506,43 @@ describe('createRunEngine — a loop of steps', () => {
     expect(plain[2].command).not.toContain('Fix the rule where it is decided');
   });
 
-  it('pauses across tasks 4.4 and 4.5 and sends both sides of the rule on Resume', async () => {
+  // Keep the third Develop session open to check its real evidence gate.
+  async function autoRedesign(notes, developerNote) {
     let verify = 0;
+    let args;
+    const inspect = (params, options) => { args = {...params, confirmSignal:options.confirmSignal}; };
+    const script = scriptedWorkflow(['continue','continue','continue','continue',inspect]);
+    const ctx = setupEngine({createWorkflow:script.createWorkflow,engineExtras:{
+      prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
+      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? notes[verify++] : developerNote()}),
+    }});
+    const run = ctx.runStore.create(validRun({definition:{...looping(8),notesDir:'.codedeck/runs/abcdef12'}}));
+    const done = ctx.engine.start(run.id);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(ctx.runStore.get(run.id)).toMatchObject({status:'running',currentStepIndex:0});
+    expect(script.starts).toHaveLength(5);
+    expect(script.starts[1].command).toContain('PREMISE <attempt>');
+    expect(script.starts[2].command).not.toContain('DESIGN 2');
+    return {args,script,finish:async()=>{ await ctx.engine.stop(run.id); await done; }};
+  }
+
+  it('automatically dispatches redesign across tasks 4.4 and 4.5 with both sides of the rule', async () => {
     const notes = crossTaskRounds.slice(-2).map(({content},i) =>
       content.replace(/^(REPAIR|REPAIR_ALIAS|CASES|IMPACT) [56] /gm,'$1 '+(i+1)+' '));
-    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
-    const {run,script,ctx} = await runLoop(Array(4).fill('continue'),{definition:def,overrides:{engineExtras:{
-      prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
-      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? notes[verify++] : '# Changed'}),
-    }}});
-    expect(run.steps[0].detail).toMatch(/^Design review required/);
-    expect(run.steps[0].detail).toContain('4.4@src/context.js');
-    expect(run.steps[0].detail).toContain('4.5@src/scheduler.js');
-    expect(script.starts).toHaveLength(4);
+    const {args,script,finish} = await autoRedesign(notes, ()=>'# Changed');
     expect(script.starts[1].command).toContain('even when the task or file changes');
-    let args;
-    script.createWorkflow.mockImplementation(() => ({
-      start(params, options) { args = {...params,confirmSignal:options.confirmSignal}; }, stop() {},
-      snapshot: () => ({status:'running',active:true,iteration:1,requestId:args?.requestId}),
-    }));
-    const resumed = ctx.engine.resume(run.id);
-    await vi.advanceTimersByTimeAsync(2500);
-    await resumed;
     expect(args.command).toContain('Verify 1 failed 4.4@src/context.js on capture.instructions');
     expect(args.command).toContain('DESIGN 3 4.5@src/scheduler.js');
     expect(args.command).toContain('Recorded case "revised delivery"');
     expect(args.command).toContain('Recorded case "automatic revised"');
     expect(args.command).toContain('REGRESSION 3 4.5@src/scheduler.js | control');
     await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:false,action:'correct',correction:expect.stringContaining('DESIGN')});
+    await finish();
   });
 
-  it('pauses for design review before the third repair dispatch even when failing check IDs change', async () => {
-    let verify = 0;
+  it('automatically dispatches redesign even when failing check IDs change', async () => {
     let handoff = '# Changed';
-    const def = {...looping(8),notesDir:'.codedeck/runs/abcdef12'};
-    const {run,script,ctx} = await runLoop(Array(8).fill('continue'),{definition:def,overrides:{engineExtras:{
-      prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
-      readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ?
-        repairPremiseRounds[verify++].content : handoff}),
-    }}});
-    expect(run).toMatchObject({status:'stopped',stopReason:'no_progress',currentStepIndex:0});
-    expect(script.starts).toHaveLength(4);
-    expect(script.starts[1].command).toContain('PREMISE <attempt>');
-    expect(script.starts[2].command).not.toContain('DESIGN 2');
-    expect(run.steps[0].detail).toMatch(/^Design review required/);
-    for (const key of ['4.4@src/scheduler.js','1.5@src/packet.js']) expect(run.steps[0].detail).toContain(key);
-    let args;
-    script.createWorkflow.mockImplementation(() => ({
-      start(params, options) { args = {...params,confirmSignal:options.confirmSignal}; }, stop() {},
-      snapshot: () => ({status:'running',active:true,iteration:1,requestId:args?.requestId}),
-    }));
-    const resumed = ctx.engine.resume(run.id);
-    await vi.advanceTimersByTimeAsync(2500);
-    await resumed;
+    const {args,finish} = await autoRedesign(repairPremiseRounds.map(row=>row.content), ()=>handoff);
     expect(args.command).toContain('Verify 1 failed 4.4@src/scheduler.js on advice.current, review-1-1-1');
     expect(args.command).toContain('packet.correction');
     expect(args.command).not.toContain('binding.folder');
@@ -4569,6 +4554,7 @@ describe('createRunEngine — a loop of steps', () => {
       ...[1,2,'control'].map(id=>'REGRESSION 3 '+key+' | '+id+' | probe '+key+' variant '+id+' | passed'),
     ]).join('\n');
     await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:true});
+    await finish();
   });
 
   it('requires owner approval at the first failed verification boundary over the active repair budget', async () => {

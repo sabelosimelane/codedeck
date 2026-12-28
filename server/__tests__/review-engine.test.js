@@ -558,7 +558,7 @@ describe('Phase 4 through the engine', () => {
       write(proof,'HOLDOUT 1 saved.unique | concurrent write | pass');
       expect(await confirm('COMPLETE')).toMatchObject({ok:true});
     });
-    it('stops a first verifier disclosure after an internal repair of the same rule and carries all cases on resume',async()=>{
+    it('automatically sends a first verifier disclosure after an internal repair to Develop with redesign and all cases',async()=>{
       const prior={ruleId:'saved.unique',testMs:3,cases:['prior duplicate','tap again','single tap'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
       const {ctx,run,write,confirm,request}=await launch(false,{fingerprint:true,
         verificationDeliveries:r=>[{id:followUpId,workflowRunId:r.id,paths:['app.js'],commit:'a'.repeat(40),changes:[],mergedAt:'2025-01-10T00:00:00.000Z',proof:prior}]});
@@ -566,10 +566,8 @@ describe('Phase 4 through the engine', () => {
         'REPAIR_ORIGIN 1 AC-1 '+followUpId].join('\n'));
       expect(await confirm('CONTINUE')).toMatchObject({ok:true});
       ctx.started().notify({status:'stopped',iteration:1,limitReached:true});
-      await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('stopped'));
-      expect(ctx.runStore.get(run.id).steps[0].detail).toContain('Design review required');
-      await ctx.engine.resume(run.id);
-      await vi.waitFor(()=>expect(ctx.started().request).not.toBe(request));
+      await vi.waitFor(()=>expect(ctx.started().request!==request || ctx.runStore.get(run.id).status==='stopped').toBe(true));
+      expect(ctx.runStore.get(run.id)).toMatchObject({status:'running',currentStepIndex:0});
       const next=ctx.started();
       expect(next.request.command).toContain('REDESIGN 2 saved.unique');
       expect(next.request.command).toContain('prior duplicate');
