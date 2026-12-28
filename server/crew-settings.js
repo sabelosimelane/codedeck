@@ -3,11 +3,13 @@
  * its package owns the SQLite store and validation rules. CodeDeck selects the saved launcher.
  */
 import { execFile as nodeExecFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isOwnerAnswer } from '../shared/objective-records.mjs';
 import { isUuid } from '../shared/pipeline-definitions.mjs';
 import { validateQualitySource } from '../shared/crew-quality.mjs';
-import { crewStatuses, isCrewRunId, validateCrewEffortSource, validateCrewPerformancePage } from '../shared/crew-performance.mjs';
+import { crewStatuses, isCrewRunId, validateCrewActivityPage, validateCrewEffortSource, validateCrewPerformancePage, validateCrewRecoveryPage, validateCrewRecoveryReply, validateCrewReusePage, validateCrewStaffingPage } from '../shared/crew-performance.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../crew/bin/codedeck-crew.mjs', import.meta.url));
 const TIMEOUT_MS = 15_000;
@@ -17,6 +19,12 @@ const REVISION = /^[0-9a-f]{64}$/;
 const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
 // Only the interactive form accepts a step's prompt. A --brief command runs a file and exits.
 const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
+
+const ADAPTIVE_POLICY = 'adaptive-v1';
+const INTENTS = ['deliver', 'diagnose'];
+// The crew program's own ranges; a saved profile is checked again where it is pinned to a run.
+const LIMIT_RANGES = { active: [1, 8], total: [1, 32], minutes: [10, 1440], turnMinutes: [5, 180], turnsPerPiece: [1, 30] };
+const NO_PROFILE = 'End the crew agent command with run --profile <name> using a saved profile in Settings → Agents.';
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -47,6 +55,53 @@ export class CrewSettingsError extends Error {
     this.name = 'CrewSettingsError';
     this.status = status;
     this.problems = problems;
+  }
+}
+
+/** The saved agents that start a crew. The store already checks every other saved field. */
+function launchersOf(agents) {
+  return agents.filter((agent, index) => {
+    if (!isObject(agent) || typeof agent.launchCommand !== 'string' || !agent.launchCommand.trim()) {
+      throw new Error(`crew settings: agents[${index}].launchCommand must be non-empty text`);
+    }
+    return LAUNCHES.test(agent.launchCommand);
+  });
+}
+
+/** The saved profile a launcher's command names, or a refusal the owner can act on. */
+function profileNameOf(command, profiles) {
+  const launch = LAUNCHES.exec(command);
+  const args = command.slice(launch.index + launch[0].length).trim();
+  const name = INTERACTIVE.exec(args)?.[2];
+  if (!name || !Object.hasOwn(profiles, name)) throw new CrewSettingsError(NO_PROFILE, 409);
+  return name;
+}
+
+/** Refuses a profile an adaptive run cannot pin, naming every field that is wrong. */
+function checkAdaptiveProfile(name, profile) {
+  const wrong = [];
+  const check = (condition, field) => { if (!condition) wrong.push(field); };
+  check(isObject(profile), 'profile');
+  if (isObject(profile)) {
+    check(['fixed', 'self'].includes(profile.staffing), 'staffing');
+    check(Array.isArray(profile.members) && profile.members.length > 0 && profile.members.every(isObject), 'members');
+    check(typeof profile.reporter === 'string' && profile.reporter !== '', 'reporter');
+    check(profile.skipPermissions === true, 'skipPermissions');
+    check(isObject(profile.limits), 'limits');
+    if (isObject(profile.limits)) {
+      const { limits } = profile;
+      for (const [field, [least, most]] of Object.entries(LIMIT_RANGES)) {
+        check(Number.isInteger(limits[field]) && limits[field] >= least && limits[field] <= most, `limits.${field}`);
+      }
+      check(!Number.isInteger(limits.active) || !Number.isInteger(limits.total) || limits.total >= limits.active, 'limits.total');
+      check(limits.tokens === null || (Number.isSafeInteger(limits.tokens) && limits.tokens >= 100_000), 'limits.tokens');
+    }
+  }
+  if (wrong.length > 0) {
+    throw new CrewSettingsError(`Profile ${name} is incomplete or invalid: ${wrong.join(', ')}. Correct it in Settings → Agents.`, 409);
+  }
+  if (profile.staffing !== 'self') {
+    throw new CrewSettingsError(`Adaptive runs need staffing set to self. Change profile ${name} in Settings → Agents.`, 409);
   }
 }
 
@@ -158,10 +213,46 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     });
   }
 
+  /** One page of a journal of the program that is read on from `afterSeq`. */
+  async function journalPage(command, query, validate) {
+    const invalid = field => new Error(`crew ${command}: invalid ${field}`);
+    if (!isObject(query)) throw new Error(`crew ${command}: expected a query`);
+    const { workflowRunId, afterSeq, size } = query;
+    if (!isUuid(workflowRunId)) throw invalid('workflowRunId');
+    if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw invalid('afterSeq');
+    if (!Number.isInteger(size) || size < 1 || size > 100) throw invalid('size');
+    const request = { workflowRunId, afterSeq, size };
+    return ask([command, JSON.stringify(request)], null, reply => validate(reply, request));
+  }
+
+  /** Hands one answer of the owner to the members that wait for it. The same operation is applied once. */
+  async function recoveryAnswer(input) {
+    const invalid = field => new Error(`crew recovery-answer: invalid ${field}`);
+    if (!isObject(input)) throw invalid('input');
+    const { workflowRunId, boardId, questionId, generation, operationId, answer } = input;
+    if (!isUuid(workflowRunId)) throw invalid('workflowRunId');
+    if (!isCrewRunId(boardId)) throw invalid('boardId');
+    if (typeof questionId !== 'string' || !/^Q[1-9]\d*$/.test(questionId)) throw invalid('questionId');
+    if (!Number.isSafeInteger(generation) || generation < 1) throw invalid('generation');
+    if (!isUuid(operationId)) throw invalid('operationId');
+    if (!isOwnerAnswer(answer)) throw invalid('answer');
+    const request = { workflowRunId, crewRunId: boardId, questionId, generation, operationId, answer };
+    return ask(['recovery-answer', JSON.stringify(request)], null, validateCrewRecoveryReply);
+  }
+
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
     quality,
+    /** Ordered member turns of one workflow run, one page at a time. */
+    activity: query => journalPage('activity', query, validateCrewActivityPage),
+    /** Ordered staffing decisions of one workflow run and what came of them, one page at a time. */
+    staffing: query => journalPage('staffing', query, validateCrewStaffingPage),
+    /** Ordered investigation, stop and check records of one workflow run. */
+    reuse: query => journalPage('reuse', query, validateCrewReusePage),
+    /** Ordered records of the rules the members repair, of the questions about them and the owner's answers. */
+    recovery: query => journalPage('recovery', query, validateCrewRecoveryPage),
+    recoveryAnswer,
     isCrewLaunch,
     /** The same discovery that runs in a member's checkout, without executing any commands. */
     async checkDevelopRoot(root) {
@@ -181,13 +272,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       const { host, agents } = selection;
       if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
       if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
-      // The store already checks every saved field. Only the command determines membership here.
-      const launchers = agents.filter((agent, index) => {
-        if (!isObject(agent) || typeof agent.launchCommand !== 'string' || !agent.launchCommand.trim()) {
-          throw new Error(`crew settings: agents[${index}].launchCommand must be non-empty text`);
-        }
-        return LAUNCHES.test(agent.launchCommand);
-      });
+      const launchers = launchersOf(agents);
       if (host !== 'local') return null;
       const { enabled, revision, profiles } = await read();
       if (!enabled || revision === null) return null;
@@ -196,13 +281,37 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       }
       const [agent] = launchers;
       const command = agent.launchCommand;
-      const launch = LAUNCHES.exec(command);
-      const args = command.slice(launch.index + launch[0].length).trim();
-      const profile = INTERACTIVE.exec(args)?.[2];
-      if (!profile || !Object.hasOwn(profiles, profile)) {
-        throw new CrewSettingsError('End the crew agent command with run --profile <name> using a saved profile in Settings → Agents.', 409);
-      }
+      profileNameOf(command, profiles);
       return { ...agent, launchCommand: command + ' --auto-checks' };
+    },
+    /** The one saved agent an adaptive Develop step runs, with the profile to pin. Nothing is converted or enabled. */
+    async adaptiveAgent(selection) {
+      if (!isObject(selection)) throw new Error('crew settings: selection must be an object');
+      const { host, agents, intent } = selection;
+      if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
+      if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
+      if (!INTENTS.includes(intent)) throw new Error('crew settings: intent must be deliver or diagnose');
+      const launchers = launchersOf(agents);
+      if (host !== 'local') throw new CrewSettingsError(`Adaptive runs work on this machine only, not on ${host}.`, 409);
+      const { enabled, revision, profiles } = await read();
+      if (revision === null) throw new CrewSettingsError('Save a crew profile with self staffing in Settings → Agents first.', 409);
+      if (!enabled) throw new CrewSettingsError('Crews are switched off. Switch them on in Settings → Agents to use the adaptive workflow.', 409);
+      if (launchers.length !== 1) {
+        throw new CrewSettingsError('Adaptive runs need exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
+      }
+      const [agent] = launchers;
+      const name = profileNameOf(agent.launchCommand, profiles);
+      const profile = profiles[name];
+      checkAdaptiveProfile(name, profile);
+      const { active, total, minutes, turnMinutes, turnsPerPiece, tokens } = profile.limits;
+      return {
+        agent: { ...agent, launchCommand: `${agent.launchCommand} --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}` },
+        profile: {
+          name,
+          revision: createHash('sha256').update(JSON.stringify(profile)).digest('hex'),
+          limits: { active, total, minutes, turnMinutes, turnsPerPiece, tokens },
+        },
+      };
     },
     /** Why a run must not start with this agent on this host, or null. Another host has settings of its own. */
     async refusalToStart({ launchCommand, host }) {

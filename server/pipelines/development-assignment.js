@@ -9,10 +9,19 @@ export async function remainingDeveloper(run, policy, optOut = run.definition.de
   if (!policy || optOut || run.host !== 'local' || run.purpose !== 'work') return null;
   const first = firstReassignableStep(run.definition.steps, run.currentStepIndex);
   if (!run.definition.steps.slice(first).some(developmentNode)) return null;
-  const agent = await policy.select({ host: run.host });
+  const agent = run.definition.adaptive ? await singleMember(run, policy) : await policy.select({ host: run.host });
   if (agent === null) return null;
   await policy.checkRoot(run.worktreeState === 'not_created' ? run.homePath : run.worktreePath);
   return attributedAgent(agent, 'override', null);
+}
+
+/** An adaptive run keeps the intent it was started with and is never handed to the paired builders. */
+async function singleMember(run, policy) {
+  if (typeof policy.selectAdaptive !== 'function') throw new TypeError('developmentPolicy.selectAdaptive must be a function for an adaptive run');
+  // Throws with status 409 when the saved profile no longer fits one member.
+  const chosen = await policy.selectAdaptive({ host: run.host, intent: run.definition.adaptive.intent });
+  if (!chosen?.agent) throw new TypeError('developmentPolicy.selectAdaptive must return an agent');
+  return chosen.agent;
 }
 
 /** A completed pass keeps its recorded agent. A different command needs its own terminal. */

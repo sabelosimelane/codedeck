@@ -22,7 +22,7 @@ const COMMANDS = {
   'plan add': { file: true },
   'piece add': { flags: { ...pieceFlags, '--issue-ids': ['issueIds', list], '--activity': ['activity', String],
     '--premise': ['premise', readPremise], '--repairs': ['repairs', list], '--findings': ['findings', readFindings], '--classification': ['classification', String],
-    '--reason': ['reason', String], '--check-id': ['checkId', String] } },
+    '--reason': ['reason', String], '--check-id': ['checkId', String], '--assumes': ['assumes', String] } },
   'piece amend': { values: ['id'], flags: pieceFlags },
   'piece drop': { values: ['id'] },
   'piece list': { flags: paging },
@@ -38,7 +38,14 @@ const COMMANDS = {
   say: { values: ['to', 'text'] },
   inbox: { flags: paging },
   wait: {},
-  recruit: { flags: { '--config': ['config', String], '--reason': ['reason', String], '--piece': ['piece', String], '--handoff': ['handoff', String] } },
+  investigate: { file: true },
+  evidence: { file: true },
+  conclude: { flags: { '--result': ['result', String], '--reason': ['reason', String] } },
+  test: { file: true },
+  diagnose: { file: true },
+  unable: { file: true },
+  reconcile: { file: true },
+  recruit: { flags: { '--config': ['config', String], '--reason': ['reason', String], '--piece': ['piece', String], '--handoff': ['handoff', String], '--estimate': ['estimate', readEstimate] } },
   wake: { values: ['id', 'text'] },
   retire: { optional: 'id', flags: { '--reason': ['reason', String] } },
   update: {},
@@ -55,6 +62,14 @@ class Failure extends Error {
   }
 }
 const usage = message => new Failure(2, `${message}\nCommands: ${Object.keys(COMMANDS).join(', ')}`);
+
+function readEstimate(value) {
+  try {
+    return JSON.parse(value);
+  } catch {
+    throw usage('--estimate needs a JSON object');
+  }
+}
 
 function readPremise(value) {
   try {

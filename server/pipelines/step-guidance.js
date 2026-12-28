@@ -41,6 +41,15 @@ function fileMapGuidance(progressFile) {
   return `Each pass of this step starts in a fresh session that has to read earlier work again. Keep one file map in the session notes of ${progressFile}: each file later passes build on, with the exports or commands they need and a line on what it does. Correct that map each pass instead of adding another. Start from it: read the files it names and the parts you change, and read further only where it does not answer.`;
 }
 
+/** What a step of an adaptive run is told about the obligations pinned when the run started. */
+function adaptiveGuidance({ adaptive, notesDir }, step) {
+  if (notesDir === null) throw new TypeError('step guidance: definition.notesDir is required for an adaptive run');
+  const parts = [`OBLIGATIONS ${notesDir}/obligations.json sha256=${adaptive.obligationsDigest}`];
+  if (step.role === 'Tester') parts.push('Judge each original obligation in that file yourself, from your own checks, whatever an earlier note says about it.');
+  if (adaptive.intent === 'diagnose') parts.push('This run only diagnoses: no product or test file may change. Report what you found in your note.');
+  return parts;
+}
+
 /** The record of how a run's worktree is tested and run: Setup writes it, later steps read and correct it. */
 export function environmentPath(notesDir) {
   if (typeof notesDir !== 'string' || !NOTES_DIR.test(notesDir)) throw new TypeError('step guidance: notesDir must be a run notes path to hold the test environment record');
@@ -166,6 +175,7 @@ export function buildStepGuidance(definition, stepIndex, options) {
       parts.push(`Pass ${options.attempt} of ${step.name} in this loop: read your previous note in ${definition.notesDir} and focus on what changed since that pass instead of re-auditing already-verified work.`);
     }
   }
+  if (step.kind === 'node' && definition.adaptive) parts.push(...adaptiveGuidance(definition, step));
   // A step that may change the worktree sets up what its checks need; a read-only step only reads what is recorded.
   const alone = !inEvalRepo && checksAlone(definition, step);
   if (step.kind === 'node' && step.readOnly !== true) parts.push(OWN_ENVIRONMENT, ...(alone ? [] : [ASK_LAST]));

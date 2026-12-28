@@ -128,6 +128,24 @@ export function writeOwnerFile({ socketPath, worktree }) {
 
 export const removeOwnerFile = socketPath => rmSync(ownerFile(socketPath), { force: true });
 
+/** What a service wrote for its owner, or null when no service left the file. */
+export function readOwnerFile(socketPath) {
+  const file = ownerFile(socketPath);
+  let value;
+  try {
+    value = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    if (!(error instanceof SyntaxError)) throw error;
+    // The parser's message would quote the token.
+    throw new Error(`${file} is not JSON`);
+  }
+  demand(isObject(value), `${file} must be an object`);
+  absolute(value.worktree, `${file}: worktree`);
+  demand(typeof value.token === 'string' && /^[0-9a-f]{64}$/.test(value.token), `${file}: token must be 64 hex digits`);
+  return value;
+}
+
 function servedAt(home, worktree) {
   const folder = path.join(home, 's');
   let names;
@@ -138,23 +156,14 @@ function servedAt(home, worktree) {
     throw error;
   }
   return names.filter(name => name.endsWith('.json')).flatMap(name => {
-    const file = path.join(folder, name);
-    let value;
-    try {
-      value = JSON.parse(readFileSync(file, 'utf8'));
-    } catch (error) {
-      if (!(error instanceof SyntaxError)) throw error;
-      // The parser's message would quote the token.
-      throw new Error(`${file} is not JSON`);
-    }
-    demand(isObject(value), `${file} must be an object`);
-    absolute(value.worktree, `${file}: worktree`);
-    demand(/^[0-9a-f]{64}$/.test(value.token), `${file}: token must be 64 hex digits`);
-    return value.worktree === worktree ? [{ token: value.token, socketPath: file.replace(/\.json$/, '.sock') }] : [];
+    const socketPath = path.join(folder, name.replace(/\.json$/, '.sock'));
+    const value = readOwnerFile(socketPath);
+    // Null: the crew left while the folder was read.
+    return value?.worktree === worktree ? [{ token: value.token, socketPath }] : [];
   });
 }
 
-const ask = (socketPath, request) => new Promise((resolve, reject) => {
+export const ask = (socketPath, request) => new Promise((resolve, reject) => {
   const chunks = [];
   const socket = net.connect(socketPath, () => socket.end(`${JSON.stringify(request)}\n`));
   socket.on('data', chunk => chunks.push(chunk));

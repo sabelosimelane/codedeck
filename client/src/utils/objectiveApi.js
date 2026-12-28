@@ -1,0 +1,143 @@
+import { isUuid } from '../../../shared/pipeline-definitions.mjs';
+import { PipelineApiError, pipelinesRequest } from './pipelinesApi';
+
+export const ROLE_NAMES = ['implementation', 'verification', 'diagnosis', 'coordination', 'setup'];
+export const REASON_MAX = 1000;
+const DECISIONS = ['accepted', 'withdrawn'];
+export const ANSWER_MAX = 1000;
+const HOLD_REASONS = ['specialist_failed', 'no_specialist', 'owner_attempt_failed'];
+const HOLD_STATES = ['open', 'answered', 'applied', 'superseded'];
+const STAGES = ['repair', 'redesign', 'specialist', 'owner'];
+const RESULTS = ['merged', 'failed', 'unable', 'verified'];
+
+const nonBlank = value => typeof value === 'string' && value.trim() !== '';
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const positive = value => Number.isSafeInteger(value) && value > 0;
+const amount = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+const stamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+const orNull = test => value => value === null || test(value);
+const oneOf = (...values) => value => values.includes(value);
+
+function check(ok, field) {
+  if (!ok) throw new PipelineApiError(`Invalid objective response: ${field}`);
+}
+function fields(value, rules, prefix = '') {
+  for (const [name, test] of Object.entries(rules)) check(test(value?.[name]), `${prefix}${name}`);
+}
+function list(value, field) {
+  check(Array.isArray(value), field);
+  return value;
+}
+function runPath(runId) {
+  if (!nonBlank(runId)) throw new PipelineApiError('Objective request: runId is required');
+  return `/runs/${encodeURIComponent(runId)}/adaptive`;
+}
+
+const OBJECTIVE = {
+  objectiveId: nonBlank, runId: nonBlank, project: nonBlank, purpose: oneOf('work', 'eval'), revision: positive,
+  registeredAt: stamp, asOf: stamp, scope: oneOf('phase', 'whole_change', null), scopeRevision: orNull(count),
+  state: oneOf('open', 'complete', 'failed', 'stopped', 'refused'),
+  required: count, verified: count, missed: count, unverified: count, ready: orNull(count), held: orNull(count),
+  activeMs: amount, agentMs: amount, wallMs: orNull(amount), ownerWaitMs: amount,
+  totalTokens: orNull(count), complete: value => typeof value === 'boolean',
+};
+
+function texts(value, field) {
+  list(value, field).forEach((item, i) => check(nonBlank(item), `${field}[${i}]`));
+}
+
+const HOLD = {
+  questionId: nonBlank, boardId: nonBlank, boardQuestionId: nonBlank, ruleId: nonBlank, key: nonBlank, risk: orNull(nonBlank),
+  generation: positive, revision: positive, reason: oneOf(...HOLD_REASONS), question: nonBlank,
+  state: oneOf(...HOLD_STATES), answer: orNull(nonBlank), seq: positive, createdAt: stamp,
+};
+const ATTEMPT = {
+  n: positive, stage: oneOf(...STAGES), assignee: orNull(nonBlank), approach: orNull(nonBlank),
+  result: orNull(oneOf(...RESULTS)), evidence: orNull(nonBlank),
+};
+
+/** An older server sends no `holds`: that reads as none. */
+function parseHolds(value) {
+  if (value === undefined) return [];
+  list(value, 'holds').forEach((hold, i) => {
+    const at = `holds[${i}].`;
+    fields(hold, HOLD, at);
+    texts(hold.options, `${at}options`);
+    texts(hold.remaining, `${at}remaining`);
+    list(hold.attempts, `${at}attempts`).forEach((item, j) => fields(item, ATTEMPT, `${at}attempts[${j}].`));
+    check(hold.scope === null || typeof hold.scope === 'object', `${at}scope`);
+    if (hold.scope !== null) for (const name of ['pieces', 'dependants', 'free']) texts(hold.scope[name], `${at}scope.${name}`);
+  });
+  return value;
+}
+
+function parseObjective(body) {
+  fields(body, OBJECTIVE);
+  check(list(body.runIds, 'runIds').length > 0 && body.runIds.every(nonBlank), 'runIds');
+  fields(body.roles, Object.fromEntries(ROLE_NAMES.map(role => [role, amount])), 'roles.');
+  for (const name of ['timingCoverage', 'tokenCoverage', 'costCoverage']) {
+    check(body[name] !== null && typeof body[name] === 'object', name);
+    fields(body[name], { eligible: count }, `${name}.`);
+    check(count(body[name].observed) && body[name].observed <= body[name].eligible, `${name}.observed`);
+  }
+  list(body.costs, 'costs').forEach((item, i) => fields(item, { currency: nonBlank, amount }, `costs[${i}].`));
+  list(body.gaps, 'gaps').forEach((item, i) => fields(item, { sourceId: nonBlank, field: nonBlank, reason: nonBlank }, `gaps[${i}].`));
+  fields(body.outcome?.verification, {
+    id: orNull(nonBlank), status: oneOf('verified', 'deferred', 'blocked', 'none'), at: orNull(stamp), candidateDigest: orNull(nonBlank),
+  }, 'outcome.verification.');
+  fields(body.outcome?.owner, { decision: oneOf('accepted', 'withdrawn', 'unknown'), at: orNull(stamp), reason: orNull(nonBlank) }, 'outcome.owner.');
+  list(body.outcome.reopenings, 'outcome.reopenings')
+    .forEach((item, i) => fields(item, { id: nonBlank, sourceRun: nonBlank, at: stamp, severity: nonBlank }, `outcome.reopenings[${i}].`));
+  parseHolds(body.holds);
+  return body;
+}
+
+export async function getRunObjective(runId, { signal } = {}) {
+  return parseObjective(await pipelinesRequest(runPath(runId), { signal }));
+}
+
+export async function getRunHolds(runId, { signal } = {}) {
+  const { ready, held, holds } = await getRunObjective(runId, { signal });
+  return { ready, held, holds: holds ?? [] };
+}
+
+/** Answers one open question of one generation; a repeat with the same operationId answers the same. */
+export async function answerHold(runId, { operationId, questionId, generation, revision, answer }) {
+  const path = `${runPath(runId)}/answers`;
+  const require = (ok, field) => { if (!ok) throw new PipelineApiError(`Objective answer: ${field} is invalid`); };
+  require(isUuid(operationId), 'operationId');
+  require(nonBlank(questionId), 'questionId');
+  require(positive(generation), 'generation');
+  require(positive(revision), 'revision');
+  require(nonBlank(answer) && answer.length <= ANSWER_MAX, 'answer');
+  const body = await pipelinesRequest(path, { method: 'POST', body: { operationId, questionId, generation, revision, answer } });
+  fields(body, { questionId: value => value === questionId, revision: positive, state: value => value === 'answered' });
+  return body;
+}
+
+export async function listObjectiveRecords(runId, { page = 0, size = 20, sort = 'seq,asc', kind, throughSeq, signal } = {}) {
+  const query = new URLSearchParams({ page: String(page), size: String(size), sort });
+  if (kind !== undefined) query.set('kind', kind);
+  if (throughSeq !== undefined) query.set('throughSeq', String(throughSeq));
+  const body = await pipelinesRequest(`${runPath(runId)}/records?${query}`, { signal });
+  list(body?.data, 'data').forEach((item, i) => fields(item, { id: nonBlank, seq: positive, kind: nonBlank, createdAt: stamp }, `data[${i}].`));
+  fields(body.page, { currentPage: count, size: positive, totalElements: count, totalPages: count, hasNextPage: value => typeof value === 'boolean' }, 'page.');
+  fields(body, { throughSeq: count });
+  return body;
+}
+
+/** Records the owner's decision on one verified result; a repeat with the same operationId answers the same. */
+export async function recordAcceptance(runId, { operationId, verificationId, revision, decision, reason }) {
+  const path = `${runPath(runId)}/acceptance`;
+  const require = (ok, field) => { if (!ok) throw new PipelineApiError(`Objective acceptance: ${field} is invalid`); };
+  require(isUuid(operationId), 'operationId');
+  require(nonBlank(verificationId), 'verificationId');
+  require(positive(revision), 'revision');
+  require(DECISIONS.includes(decision), 'decision');
+  require(reason === undefined ? decision !== 'withdrawn' : nonBlank(reason) && reason.length <= REASON_MAX, 'reason');
+  const body = await pipelinesRequest(path, {
+    method: 'POST', body: { operationId, verificationId, revision, decision, ...(reason === undefined ? {} : { reason }) },
+  });
+  fields(body, { verificationId: value => value === verificationId, revision: positive, decision: value => value === decision });
+  return body;
+}

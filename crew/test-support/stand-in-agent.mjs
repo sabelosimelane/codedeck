@@ -10,6 +10,14 @@ const argv = process.argv.slice(2);
 const prompt = readFileSync(0, 'utf8');
 const session = argv[argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
 const mode = process.env.STANDIN_MODE || 'build';
+// `staffing` asks for a peer for the second piece; `staffing-no-gain` asks where a peer would save nothing.
+const staffing = mode === 'staffing' || mode === 'staffing-no-gain';
+const investigating = mode === 'investigate';
+// `recovery` works through an adaptive round of repairs as test-support/recovery.js scripts it in the file
+// STANDIN_RECOVERY: {plan, issue, priorApproach, succeed: [attempt], lose, split}. One action a turn. A piece
+// whose paths begin `src/a` is the failing one; each turn on it that acts is added to STANDIN_LOG.attempts.
+const recovering = mode === 'recovery';
+const adaptive = recovering || investigating || staffing || mode === 'adaptive' || mode === 'adaptive-interrupted';
 const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
 
 const done = () => process.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01, usage: { input_tokens: Number(process.env.STANDIN_TOKENS || 10), output_tokens: 5 } })}\n`);
@@ -51,6 +59,7 @@ const entry = {
   member: status?.you ?? null, round: status?.round ?? null, cwd: process.cwd(), head: null,
 };
 if (status && !reporter) entry.files = ['owner.txt', 'verify.test.txt', 'started.txt'].filter(name => existsSync(name));
+if (adaptive && status && !reporter) entry.holds = status.holds?.kind ?? null;
 appendFileSync(process.env.STANDIN_LOG, `${JSON.stringify(entry)}\n`);
 const note = found => appendFileSync(`${process.env.STANDIN_LOG}.refusals`, `${JSON.stringify(found)}\n`);
 
@@ -81,8 +90,16 @@ function report() {
     return;
   }
   const reopenAlways = reporting.includes('reopen-always');
-  const titles = reopenAlways || reporting.includes('reopen')
+  const titles = reopenAlways || reporting.includes('reopen') || reporting.includes('recovery')
     ? crew('piece', 'list', '--size', '100').items.map(piece => piece.title) : [];
+  // An internal repair of the rule Verify found, once, after its repair merged.
+  if (reporting.includes('recovery') && !titles.includes('Internal repair')) {
+    const { issueId } = status.repairIssues[0];
+    note(refusal('piece', 'add', '--premise', JSON.stringify({ ...premise, key: 'session.fresh' }), '--classification', 'missing',
+      '--reason', 'The final read still shows the stale session', '--title', 'Internal repair', '--goal', 'Repair the same publish',
+      '--covers', status.units[0].id, '--paths', 'src/a-again/', '--issue-ids', issueId, '--activity', 'implementation'));
+    return;
+  }
   if (reopenAlways || (reporting.includes('reopen') && !titles.includes('Missing part'))) {
     const count = titles.filter(title => title === 'Missing part').length;
     const links = reporting.includes('linked') ? ['--repairs', 'P1', '--premise',JSON.stringify(premise)]
@@ -121,8 +138,114 @@ const until = async (what, holds, attempts = 600) => {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
 };
+/** Every member that has a piece is at work before one of them finishes. One that could not start is not waited for. */
+async function meet(you, round) {
+  const mark = id => `${process.env.STANDIN_LOG}.met-${round}-${id}`;
+  writeFileSync(mark(you), '');
+  await until('the peer is at work', () => crew('status').members.every(member => member.id === you || member.id === 'reporter'
+    || member.piece === null || ['failed', 'retired'].includes(member.status) || existsSync(mark(member.id))));
+}
+const MINUTE = 60_000;
+/** Asks for a peer for the first piece nobody holds, and keeps the reply for the test. */
+function askForPeer(pieceId) {
+  const unfinished = crew('status').pieces.items.filter(piece => piece.kind !== 'split' && !['merged', 'dropped'].includes(piece.status));
+  const free = unfinished.find(piece => piece.status === 'open' && (!pieceId || piece.id === pieceId));
+  if (!free) return;
+  const second = mode === 'staffing' || investigating ? 6 : 1;
+  const estimate = {
+    basis: { kind: 'judgement', evidence: 'Two folders of about the same size.' },
+    work: unfinished.map((piece, index) => ({ piece: piece.id, ms: (index === 0 ? 8 : second) * MINUTE })),
+    startupMs: MINUTE, briefingMs: MINUTE, integrationMs: MINUTE, verificationMs: 0, exclusive: [],
+    output: 'The committed folder of this piece.', stop: 'When the piece is merged.',
+  };
+  const reply = crew('recruit', '--config', 'builder', '--piece', free.id, '--reason', 'It can be built apart from mine.',
+    '--handoff', 'Build only the second part.', '--estimate', JSON.stringify(estimate));
+  appendFileSync(`${process.env.STANDIN_LOG}.staffing`, `${JSON.stringify(reply)}\n`);
+}
 const statusOf = id => crew('status').members.find(member => member.id === id)?.status;
 const recruit = () => refusal('recruit', '--config', 'builder', '--reason', 'pieces can be built apart', '--handoff', 'Take any open piece.');
+
+const investigationProbe = { file: 'investigation.test.cjs', name: 'stale export hides rows' };
+const investigationControl = { file: 'investigation.test.cjs', name: 'fresh export includes rows' };
+function commandFile(command, body) {
+  const file = `${process.env.STANDIN_LOG}.${status.you}.${command}.json`;
+  writeFileSync(file, JSON.stringify(body));
+  return [command, '--file', file];
+}
+function hypothesis(key, symptom, probe = investigationProbe) {
+  return {
+    cause: { key, claim: `Check whether ${key} explains ${symptom}` },
+    symptoms: [symptom], prediction: 'Only the predicted mechanism hides rows',
+    probe, control: investigationControl, falsifier: 'The rows are visible in the probe',
+    stop: 'One controlled result', purpose: 'cause', paths: [investigationProbe.file], separate: null,
+  };
+}
+const stopLog = text => appendFileSync(`${process.env.STANDIN_LOG}.stops`, `${text}\n`);
+const observedStop = text => {
+  const file = `${process.env.STANDIN_LOG}.stops`;
+  return existsSync(file) && readFileSync(file, 'utf8').includes(text);
+};
+
+async function runInvestigation() {
+  const first = crew(...commandFile('investigate', hypothesis('stale-export', 'T1')));
+  const second = crew(...commandFile('investigate', hypothesis('changed-schema', 'T1',
+    { ...investigationProbe, name: 'changed schema hides rows' })));
+  crew(...commandFile('investigate', hypothesis('other-filter', 'T2',
+    { ...investigationProbe, name: 'a filter hides rows' })));
+  askForPeer(second.piece);
+  await until('investigation peer starts', () => observedStop('started'));
+  if (process.env.STANDIN_HANG_CHECK === '1') {
+    await until('peer starts its focused check', () => existsSync(`${process.env.STANDIN_LOG}.check-started`));
+  }
+  const check = ({ file, name }) => crew(...commandFile('test', {
+    runner: 'node', cwd: './', file, name, risk: 'wrong-export', purpose: 'focused', reason: null, reads: [],
+  }));
+  const probe = check(investigationProbe);
+  const control = check(investigationControl);
+  const reused = check(investigationControl);
+  if (reused.how !== 'reused' || reused.check !== control.check) throw new Error('The identical control must reuse its receipt');
+  const result = crew(...commandFile('evidence', {
+    hypothesis: first.hypothesis, relation: 'supports', explains: ['T1'],
+    basis: { kind: 'contrast', failing: probe.check, control: control.check },
+    observation: 'Only the stale export hid rows', paths: [investigationProbe.file],
+  }));
+  if (!result.accepted || !result.stopped.includes('m2')) throw new Error('Confirmation did not request a stop of m2');
+  const delay = Number(process.env.STANDIN_STOP_DELAY ?? 0);
+  if (delay === 0) {
+    await until('the other turn ends', () => observedStop('evidence refused'));
+    stopLog('stopped before confirmer returned');
+  }
+}
+
+async function hangInvestigation(piece) {
+  writeFileSync('investigation-note.txt', 'partial finding\n');
+  process.once('SIGTERM', async () => {
+    stopLog('signal received');
+    for (const [command, ...args] of [
+      ['finish', '--summary', 'late'],
+      ['release', '--reason', 'late'],
+      commandFile('evidence', {
+        hypothesis: piece.investigation, relation: 'inconclusive', explains: [],
+        basis: { kind: 'assertion' }, observation: 'late observation', paths: [],
+      }),
+    ]) {
+      const why = refusal(command, ...args);
+      if (why && /token|revok|stop/i.test(why)) stopLog(`${command} refused`);
+    }
+    done();
+    await new Promise(resolve => setTimeout(resolve, Number(process.env.STANDIN_STOP_DELAY ?? 0)));
+    process.exit(0);
+  });
+  if (process.env.STANDIN_HANG_CHECK === '1') {
+    spawn('crew', commandFile('test', {
+      runner: 'node', cwd: './', file: investigationProbe.file, name: 'peer check waits',
+      risk: 'wrong-export', purpose: 'focused', reason: null, reads: [],
+    }), { stdio: 'ignore' });
+  }
+  stopLog('started');
+  await new Promise(resolve => setTimeout(resolve, 30_000));
+  throw new Error('The redundant investigation did not stop');
+}
 
 /** The lead recruits to the limits; each newcomer is gone again before the lead builds the rest. */
 async function grow() {
@@ -201,7 +324,76 @@ test('extra',()=>assert.equal(fs.existsSync(output+'.extra'),false));`);
   return () => check('green');
 }
 
+/** Builds the held piece with a focused test, commits it and finishes. */
+function deliver(held) {
+  const [folder] = held.paths;
+  mkdirSync(folder, { recursive: true });
+  const internal = held.created_by === 'reporter';
+  if (internal) crew('update');
+  const test = focusedTest(folder, held.id);
+  const output = path.join(folder, `${held.id}.txt`);
+  const verify = internal ? repairTest(folder, held.id, output, false) : null;
+  writeFileSync(output, `${held.id}\n`);
+  verify?.();
+  git('add', '-A');
+  git('commit', '-q', '--no-verify', '-m', held.id);
+  crew('finish', '--summary', `built ${held.id}`, ...test());
+}
+
+function recover() {
+  const script = JSON.parse(readFileSync(process.env.STANDIN_RECOVERY, 'utf8'));
+  let now = crew('status');
+  const split = now.pieces.items.find(piece => piece.kind === 'split' && piece.status !== 'merged');
+  if (split) {
+    const [, ...file] = commandFile('plan', script.plan);
+    crew('plan', 'add', ...file);
+    now = crew('status');
+  }
+  if (!now.holds) {
+    now.pieces.items.some(piece => piece.status === 'open' && refusal('claim', piece.id) === null);
+    now = crew('status');
+  }
+  if (!now.holds) return;
+  const held = crew('piece', 'show', now.holds.id);
+  if (!held.paths[0].startsWith('src/a')) {
+    deliver(held);
+    return;
+  }
+  if (script.lose && once('lost')) process.exit(1);
+  if (script.split && once('split')) {
+    note(refusal('piece', 'add', '--title', 'Piece a, second part', '--goal', 'Its notice', '--covers', 'B1', '--paths', 'src/a-split/',
+      '--issue-ids', script.issue, '--activity', 'test'));
+  }
+  const log = `${process.env.STANDIN_LOG}.attempts`;
+  const attempt = 1 + (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').length : 0);
+  const seen = { member: now.you, piece: held.id, attempt };
+  if (attempt > 1) {
+    const diagnosis = approach => ({
+      // The ledger refuses a diagnosis that says again what an earlier one said.
+      rule: 'R1', missed: `The write after the last wait, attempt ${attempt}`, approach, why: `Attempt ${attempt} read the session before the wait`,
+      callers: 'publish and save', regressions: [
+        { case: 'changed while awaiting read', test: 'refuses a session changed in the read' },
+        { case: 'changed during last write wait', test: 'refuses a session changed in the write' },
+        { case: 'unchanged session', test: 'publishes a current session' },
+      ],
+    });
+    seen.sameApproach = refusal(...commandFile('diagnose', diagnosis(script.priorApproach)));
+    seen.diagnosis = refusal(...commandFile('diagnose', diagnosis(`Read the session again, way ${attempt}`)));
+  }
+  if (script.succeed.includes(attempt)) {
+    appendFileSync(log, `${JSON.stringify(seen)}\n`);
+    deliver(held);
+    return;
+  }
+  const failed = commandFile('unable', { reason: 'The publish cannot be made current this way', evidence: `attempt ${attempt} of the test fails` });
+  crew(...failed);
+  seen.again = refusal(...failed);
+  seen.lateFinish = refusal('finish', '--summary', 'late', '--tested', 'node --test late.test.cjs | 1 passed');
+  appendFileSync(log, `${JSON.stringify(seen)}\n`);
+}
+
 async function build() {
+  if (recovering) return recover();
   if (mode === 'grow' && crew('status').you === 'm2') {
     const open = crew('piece', 'list').items.find(piece => piece.status === 'open');
     crew('claim', open.id);
@@ -220,6 +412,7 @@ async function build() {
     const pieces = now.pieces.items;
     if (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) {
       const split = pieces.find(piece => piece.kind === 'split');
+      if (adaptive && now.holds?.id !== split.id) throw new Error('The first adaptive turn must already hold the split');
       if (!now.holds) crew('claim', split.id);
       if (mode === 'ask-seven' && !answered()) {
         for (let n = 1; n <= 7; n += 1) crew('ask-owner', '--question', `Question ${n}?`, '--recommended', 'yes');
@@ -269,7 +462,13 @@ async function build() {
         plan.pieces.push({ key: 'second', title: 'Build the client', goal: 'Implement the form', covers: ['T1'], paths: ['src/second/'], depends_on: [] });
         writeFileSync(file, JSON.stringify(plan));
       }
-      crew('plan', 'add', '--file', file);
+      const submitted = crew('plan', 'add', '--file', file);
+      if (adaptive) {
+        if (crew('status').holds?.id !== Object.values(submitted.pieces)[0]) throw new Error('Planning must also claim the first piece');
+        if (mode === 'adaptive-interrupted' && once('adaptive-claimed')) await new Promise(resolve => setTimeout(resolve, 30_000));
+      }
+      if (staffing) askForPeer();
+      if (investigating) await runInvestigation();
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.
       if (mode === 'two-turns' || mode === 'stepwise' || mode === 'paired-build' || mode === 'dispatch' || telling) return;
@@ -293,6 +492,19 @@ async function build() {
     }
     // The other member may have taken it meanwhile.
     if (!now.holds && refusal('claim', next.id)) continue;
+    if (investigating && next.investigation) {
+      if (now.you === 'm2' && !observedStop('signal received')) await hangInvestigation(next);
+      crew(...commandFile('evidence', {
+        hypothesis: next.investigation, relation: 'inconclusive', explains: [],
+        basis: { kind: 'assertion' }, observation: 'Independent symptom was still investigated', paths: [],
+      }));
+      crew('conclude', '--result', 'inconclusive', '--reason', 'Need more observations for this symptom');
+      continue;
+    }
+    if (adaptive && prompt.includes('cause, evidence and scope')) {
+      crew('finish', '--summary', 'Cause: missing handler. Evidence: inspected call sites. Scope: form only.');
+      continue;
+    }
     if (mode === 'paired-build') {
       if (pieces.filter(item => item.kind === 'work').length === 1) {
         note(refusal('finish', '--summary', 'No partner'));
@@ -313,6 +525,7 @@ async function build() {
         }
       }
     }
+    if (staffing) await meet(now.you, now.round);
     if (mode === 'hold') return;
     if (mode === 'break-first' && now.you === 'm1') {
       process.stdout.write('something went wrong\n');

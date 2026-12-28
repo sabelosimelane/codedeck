@@ -68,7 +68,7 @@ async function browserDecision(page, intent) {
     .getByPlaceholder('Equivalent check and expected result')
     .fill('Replay fixture and compare report');
   await page.getByRole('button', { name: 'Rescan dependencies' }).click();
-  await page.getByText('Dependency decisions reviewed').waitFor();
+  await page.getByRole('region', { name: 'Dependency checks' }).getByText('Ready to start', { exact: true }).waitFor();
   return page.evaluate(() => window.decision);
 }
 async function browserCorrection(page, id) {

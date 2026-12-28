@@ -48,5 +48,13 @@
   "command:update": "crew-verification",
   "command:check": "crew-verification",
   "command:ask-owner": "crew-questions",
-  "command:premise": "internal-repair-proof"
+  "command:premise": "internal-repair-proof",
+  "command:investigate": "adaptive-reuse-investigate",
+  "command:evidence": "adaptive-reuse-confirm",
+  "command:conclude": "adaptive-reuse-conclude",
+  "command:test": "adaptive-reuse-request",
+  "command:diagnose": "adaptive-recovery-diagnosis",
+  "command:unable": "adaptive-recovery-unable",
+  "command:reconcile": "adaptive-recovery-chain",
+  "command:recovery.answer": "adaptive-recovery-answer"
 }

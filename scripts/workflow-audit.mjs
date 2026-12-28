@@ -3,7 +3,7 @@ import { parse } from '@babel/parser';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { lstatSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { relative, resolve } from 'node:path';
+import { posix, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { faults } from './workflow-faults.mjs';
 
@@ -151,12 +151,37 @@ const directories = ['repair-proof','server/pipelines','server/terminal-driver',
 function scripts(dir) {
   return readdirSync(dir, { recursive: true }).filter(file => /\.[cm]?js$/.test(file)).map(file => dir + '/' + file);
 }
+// The shared modules that the given files import, directly or through another shared module.
+export function sharedImports(files, readSource) {
+  const found = new Set(), queue = [...files], visited = new Set();
+  for (let next = 0; next < queue.length; next++) {
+    const file = queue[next];
+    if (visited.has(file)) continue;
+    visited.add(file);
+    walk(program(readSource(file)), node => {
+      let source;
+      if (['ImportDeclaration','ExportNamedDeclaration','ExportAllDeclaration'].includes(node.type)) source = node.source;
+      else if (node.type === 'CallExpression' && node.callee.type === 'Import') {
+        source = node.arguments[0];
+        check(source?.type === 'StringLiteral', file + ' has a dynamic import whose target cannot be read');
+      }
+      if (!source?.value.startsWith('.')) return;
+      const target = posix.join(posix.dirname(file), source.value);
+      if (!target.startsWith('shared/')) return;
+      found.add(target);
+      queue.push(target);
+    });
+  }
+  return [...found];
+}
+// The named places list the workflow's own sources. A shared module is also scanned when one of them imports it.
 export function discover() {
-  return [...directories.flatMap(scripts),
-    ...scripts('server/routes').filter(file => /\/(pipelines|tasks|team-|agent-reliability|crew-|evals|workflow-|improvements|resume-causes|terminal-drivers)/.test(file)),
-    ...scripts('shared').filter(file => /^shared\/(repair-|workflow-|component-|pipeline-|quality-|round-|resume-|terminal-driver|team-|eval-|agent-|crew-|closure-|todo-)/.test(file)),
+  const listed = [...directories.flatMap(scripts),
+    ...scripts('server/routes').filter(file => /\/(pipelines|tasks|team-|agent-reliability|crew-|evals|workflow-|improvements|resume-causes|terminal-drivers|objectives)/.test(file)),
+    ...scripts('shared').filter(file => /^shared\/(repair-|workflow-|component-|pipeline-|quality-|round-|resume-|terminal-driver|team-|eval-|agent-|crew-|closure-|todo-|objective-|adaptive-)/.test(file)),
     ...readdirSync('server').filter(file => /^(terminal-|crew-|workflow-|pipeline-|team-|worker-terminal).*\.js$/.test(file)).map(file => 'server/' + file),
     'server/ws-handler.js','server/index.js'];
+  return [...new Set([...listed, ...sharedImports(listed, read)])];
 }
 
 const escape = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

@@ -1,7 +1,16 @@
 import React from 'react';
 import { afterEach, it, expect, vi } from 'vitest';
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { render as renderPlain, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
+import { ToastProvider } from '../../../ToastContext';
 import Improvements from '../Improvements';
+
+// The real provider draws the toasts, so a wrong showToast shape shows up as an empty or green one.
+const render = (ui) => renderPlain(ui, { wrapper: ToastProvider });
+const toasts = () =>
+  [...document.querySelectorAll('.toast-stack > div')].map((toast) => [
+    toast.querySelector('span').textContent,
+    toast.style.color.match(/toast-(\w+)-text/)[1],
+  ]);
 
 afterEach(() => {
   cleanup();
@@ -81,6 +90,7 @@ function show({
   edit = (x) => x,
   rows = [experiment],
   answer = { approved: true },
+  adaptive = false,
 } = {}) {
   const fetch = vi.fn(async (url, opts) => {
     const list = url.includes('/agents?')
@@ -148,6 +158,7 @@ function show({
           id: workflowId,
           name: 'Build',
           revision,
+          ...(adaptive && { source: { kind: 'builtin', id: 'adaptive-workflow' } }),
           nodes: [
             ...(benchmark ? [{name:'Build',role:'Developer',approval:false}] : []),
             { name: 'Verify', role: 'Tester', approval: false },
@@ -302,4 +313,31 @@ it('requires fresh authorization for a developer comparison and shows separate e
   fireEvent.click(auth);
   fireEvent.click(screen.getByText('Save plan'));
   await waitFor(()=>expect(JSON.parse(fetch.mock.calls.find(([,opt])=>opt?.method==='PUT')[1].body)).toEqual({...plan,challengerId:id(70)}));
+});
+
+it('names a distinct Developer and verifier for an Adaptive plan and toasts the saved plan', async () => {
+  const fetch = show({ saved: null, rows: [], benchmark: true, adaptive: true });
+  const verifier = await screen.findByLabelText('Independent verifier');
+  expect(screen.queryByLabelText('Compare Developer with')).toBeNull();
+  fireEvent.change(verifier, { target: { value: agentId } });
+  fireEvent.change(screen.getByLabelText('Runs per day'), { target: { value: '10' } });
+  categories.forEach((category, i) =>
+    fireEvent.change(screen.getByLabelText('Suite ' + i), { target: { value: category } }),
+  );
+  fireEvent.click(screen.getByLabelText(/I authorize/));
+  expect(screen.getByText('Save plan').disabled).toBe(true);
+  const developer = screen.getByLabelText('Developer');
+  expect([...developer.options].map((option) => option.value)).toEqual(['', id(70)]);
+  fireEvent.change(developer, { target: { value: id(70) } });
+  fireEvent.click(screen.getByLabelText(/I authorize/));
+  fireEvent.click(screen.getByText('Save plan'));
+  await waitFor(() => expect(toasts()).toEqual([['Test plan saved.', 'success']]));
+  const body = JSON.parse(fetch.mock.calls.find(([, opt]) => opt?.method === 'PUT')[1].body);
+  expect(body).toEqual({ ...plan, version: 0, developerId: id(70) });
+});
+
+it('toasts a failed experiment action', async () => {
+  show({ rows: [{ ...experiment, verdict: 'inconclusive' }], answer: { queued: false } });
+  fireEvent.click(await screen.findByText('Request more evidence'));
+  await waitFor(() => expect(toasts()).toEqual([[expect.stringMatching(/queued/), 'error']]));
 });

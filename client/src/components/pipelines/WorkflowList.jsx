@@ -5,6 +5,7 @@ import { Copy, Pencil, Plus, Trash2, Upload } from 'lucide-react';
 import { previewBuiltinUpdate, applyBuiltinUpdate, addBuiltinWorkflow, createWorkflow, deleteStepPreset, deleteTemplate, deleteWorkflow, dismissBuiltinWorkflow, importWorkflow, listBuiltinWorkflows, previewImport } from '../../utils/pipelinesApi';
 import { parseWorkflow } from '../../utils/pipelineRecords';
 import { requiredWorkflowRoles, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
+import { ADAPTIVE_TEMPLATE } from '../../../../shared/adaptive-workflow.mjs';
 import { WORKFLOW_TEMPLATES, buildTemplateDraft } from '../../../../shared/workflow-templates.mjs';
 import { useToast } from '../ToastContext';
 import WorkflowEditor from './WorkflowEditor';
@@ -204,6 +205,10 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
   }, [showToast]);
   useEffect(() => { void refreshBuiltIns(); }, [refreshBuiltIns]);
   const newBuiltIns = builtIns.filter(item => item.status === 'new');
+  // The backend decides whether the Adaptive workflow is offered. Once it is saved there is nothing
+  // to add: an unlinked copy would be an ordinary workflow without its safeguards.
+  const adaptiveOffered = builtIns.some(item => item.id === ADAPTIVE_TEMPLATE.id && item.status !== 'linked');
+  const startingPoints = adaptiveOffered ? [...WORKFLOW_TEMPLATES, ADAPTIVE_TEMPLATE] : WORKFLOW_TEMPLATES;
 
   // A built-in template is added linked (§5.1): the first one links, a second one
   // is an unlinked local copy with its toast (the unique source index refuses two).
@@ -211,7 +216,7 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
     setBusy(true);
     try {
       const linked = workflows.find(item => item.source?.kind === 'builtin' && item.source?.id === template.id);
-      if (linked) {
+      if (linked && template.id !== ADAPTIVE_TEMPLATE.id) {
         const draft = buildTemplateDraft(template.id);
         const name = uniqueName(template.name, workflows);
         parseWorkflow(await createWorkflow({
@@ -367,7 +372,7 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
                 </div>
                 <div className="pipeline-item-actions ui-item-actions">
                   <Button disabled={busy} aria-label={`Add built-in workflow ${item.name}`} onClick={() => {
-                    const template = WORKFLOW_TEMPLATES.find(candidate => candidate.id === item.id);
+                    const template = startingPoints.find(candidate => candidate.id === item.id);
                     if (!template) showToast({ type: 'error', message: `Built-in "${item.name}" is not shipped in this CodeDeck.` });
                     else void addBuiltin(template);
                   }}>Add</Button>
@@ -416,7 +421,7 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
           <input ref={fileRef} type="file" accept=".json,application/json" aria-label="Package file" hidden onChange={readPackageFile} />
           {choosing && <div className="pipeline-template-chooser" aria-label="Workflow starting point">
             <Button onClick={() => open(null)}>Blank</Button>
-            {WORKFLOW_TEMPLATES.map(template => <Button key={template.id} onClick={() => chooseTemplate(template)}>
+            {startingPoints.map(template => <Button key={template.id} onClick={() => chooseTemplate(template)}>
               <strong>{template.name}</strong><span>{template.description}</span>
             </Button>)}
             {templates.map(template => <span key={template.id} className="pipeline-saved-template">

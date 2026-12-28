@@ -6,6 +6,7 @@ import { categoryLabel, performanceLevels as levels } from '../performanceLevels
 import { duration } from './ImprovementProposal';
 import CrewPerformance, { CrewEffortDetails, QualityButton, QualityDetails } from './CrewPerformance';
 import ComponentPerformance from './ComponentPerformance';
+import ObjectivePerformance from './ObjectivePerformance';
 import './improvements.css';
 import './workflow-performance.css';
 
@@ -405,6 +406,7 @@ export default function WorkflowPerformance({ workflows }) {
             </select>
           </label>
         </div>
+        <ObjectivePerformance Results={Results} workflowId={workflowId} purpose={purpose} />
         <Results key={[workflowId, purpose, level, scope].join('/')} load={load} label="workflows">
           {(cards) =>
             cards.map((card) => (

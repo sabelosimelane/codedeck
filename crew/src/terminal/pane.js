@@ -5,13 +5,13 @@ import { mkdtempSync, rmdirSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { signalGroup } from '../processes.js';
+import { signalGroup, waitForGroupExit } from '../processes.js';
 import { launchPacket, parentSession, panePid, readFrame, requirePane } from './pane-wire.js';
 
 const runner = fileURLToPath(new URL('./member-pane.js', import.meta.url));
 
 /** One independently attachable session per turn. No prompt or environment in tmux arguments, pane history or temporary files. */
-export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, output }) {
+export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, output, notice, noticeMs }) {
   const target = requirePane(packet.env.TMUX_PANE);
   const payload = JSON.stringify(launchPacket(packet));
   const folder = mkdtempSync('/tmp/cd-member-');
@@ -61,6 +61,7 @@ export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, outp
     if (server.listening) server.close();
     if (pid) {
       signalGroup(pid, 'SIGKILL');
+      if (ended || signal?.aborted) await waitForGroupExit(pid, { notice, noticeMs });
       processes?.untrack(pid);
     }
     rmdirSync(folder);

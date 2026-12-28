@@ -1119,7 +1119,8 @@ describe('PipelineSettings workflows', () => {
     await waitFor(() => toast('error', 'workflows record not found'));
     await waitFor(() => expect(screen.queryByLabelText('Workflow name')).toBeNull());
     expect(workflows().getByText('No workflows yet.')).toBeTruthy();
-    expect(lastDirty()).toBe(false);
+    // The flag travels WorkflowList effect -> PipelineSettings effect: it can land a render after the editor closes.
+    await waitFor(() => expect(lastDirty()).toBe(false));
   });
 
   it('closes the editor of a workflow that is deleted while being edited', async () => {
@@ -1129,7 +1130,7 @@ describe('PipelineSettings workflows', () => {
     click('Delete workflow Feature');
 
     await waitFor(() => expect(screen.queryByLabelText('Workflow name')).toBeNull());
-    expect(lastDirty()).toBe(false);
+    await waitFor(() => expect(lastDirty()).toBe(false));
   });
 
   it('starts each opening of the editor from the saved workflow', async () => {

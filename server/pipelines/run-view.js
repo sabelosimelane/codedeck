@@ -217,6 +217,8 @@ export function createRunViewBuilder({ runStore, taskStore, workflowStore, decis
     });
     const progress = inspected === null ? null : { file: inspected.file, status: inspected.status, phaseCount: inspected.phaseCount, phase: inspected.phase, tasksDone: inspected.tasksDone, tasksTotal: inspected.tasksTotal, phases };
     const view = buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
+    const objectiveId = runStore.quality?.objectives?.idOf(run.id) ?? null;
+    if (objectiveId !== null) view.objectiveId = objectiveId;
     const warning = runStore.testTiming?.guidance(run.id);
     if (warning) view.testWarning = warning;
     if (run.status === 'complete' && runStore.quality) {

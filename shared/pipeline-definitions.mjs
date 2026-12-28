@@ -645,13 +645,27 @@ export function validateTeamChange(body) {
     : { ...error, field: 'body' });
 }
 
+/** The start field that has a run measured as one objective, or as more work on that of an earlier run. */
+export function objectiveStartErrors(value) {
+  const errors = [];
+  if (!isPlainObject(value)) {
+    add(errors, 'objective', 'Use an object with version and continuesRunId');
+    return errors;
+  }
+  for (const key of Object.keys(value)) if (!['version', 'continuesRunId'].includes(key)) add(errors, `objective.${key}`, 'Unknown field');
+  if (value.version !== 'objective-v1') add(errors, 'objective.version', 'Use objective-v1');
+  if (value.continuesRunId !== null && !isUuid(value.continuesRunId)) add(errors, 'objective.continuesRunId', 'Use the UUID of an earlier run, or null');
+  return errors;
+}
+
 /**
  * `requireTeam` is for new starts only: reservations saved before teams were required are read
  * back through this validator and must stay readable.
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges', 'objective'])) return errors;
+  if (body.objective !== undefined) errors.push(...objectiveStartErrors(body.objective));
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');
   }

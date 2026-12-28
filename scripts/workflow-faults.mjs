@@ -102,4 +102,11 @@ export const faults = [
   { id: 'unconfirmed-release', source: 'server/pipelines/run-engine.js',
     before: 'if (exists) return run;', after: 'if (exists) return { ...run, worktreeState: "removed" };',
     test: 'server/__tests__/cleanup-premises.test.js', title: 'never removes or resumes a replacement checkout' },
+  { id: 'shared-verifier-terminal', source: 'server/pipelines/run-engine.js',
+    before: 'if (!adaptiveWork(run) || !isVerifierStep(', after: 'if (!adaptiveDelivery(run) || !isVerifierStep(',
+    test: 'server/__tests__/adaptive-verifier-session.test.js', title: 'stops before Verify when it is handed the terminal of Develop' },
+  { id: 'promoted-after-refusal', source: 'server/pipelines/test-protocol.js',
+    before: 'return declineFinal([error.message,...problems],error.action);',
+    after: 'await takeOver(); return declineFinal([error.message,...problems],error.action);',
+    test: 'server/__tests__/adaptive-verification-engine.test.js', title: 'leaves the checkout byte for byte after' },
 ];

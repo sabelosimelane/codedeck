@@ -1,0 +1,7 @@
+.task-objective { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; }
+.task-objective[data-stale="true"] { border-style: dashed; }
+.task-objective-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.task-objective-rows, .task-objective-figures { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.task-objective ul { margin: 0; padding-left: 18px; }
+.task-objective-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 8px; }
+.task-objective-actions textarea { flex: 1; min-width: 180px; }

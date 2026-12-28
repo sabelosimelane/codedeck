@@ -8,14 +8,29 @@ import { pathProblem } from './paths.js';
 import { digestOf } from './units.js';
 
 // Reporter additions use normal work pieces. Service-created final-check repairs use kind repair.
-export const internalRepair = piece => piece.status !== 'dropped'
-  && (piece.kind === 'repair' || (piece.kind === 'work' && piece.created_by === 'reporter'));
+const repairs = piece => piece.kind === 'repair' || (piece.kind === 'work' && piece.created_by === 'reporter');
+export const internalRepair = piece => piece.status !== 'dropped' && repairs(piece);
+
+/** What a turn is spent on. */
+export const WORK = ['piece', 'repair', 'split', 'reporter'];
+export const workOf = piece => (piece.kind === 'split' ? 'split' : repairs(piece) ? 'repair' : 'piece');
 
 export const PIECE_KINDS = ['split', 'work', 'repair'];
 export const PIECE_STATUS = ['open', 'claimed', 'merging', 'merged', 'stuck', 'dropped'];
 export const NOTE_KINDS = ['fact', 'failure', 'decision', 'interface', 'owner'];
 export const MEMBER_STATUS = ['preparing', 'idle', 'working', 'waiting', 'retired', 'failed'];
 export const RUN_STATUS = ['preparing', 'working', 'asking', 'reporting', 'reported', 'paused', 'failed', 'finished'];
+/** The longest detail of a staffing event: a decision keeps its whole estimate. */
+export const STAFFING_DETAIL = 6500;
+export const REUSE_KINDS = Object.freeze([
+  'hypothesis', 'hypothesis_state', 'evidence', 'stop_requested', 'stop_unconfirmed', 'stop_confirmed',
+  'piece_cancelled', 'assumption', 'check_run', 'check_result', 'check_use',
+]);
+export const RECOVERY_KINDS = Object.freeze([
+  'repair_chain', 'repair_link', 'repair_example', 'repair_attempt', 'repair_diagnosis', 'repair_outcome', 'repair_uncertain',
+  'repair_reconciled', 'repair_pending', 'repair_hold', 'repair_answer', 'recovery_scope',
+]);
+const LONG_DETAILS = new Set(['piece_add', 'repair', 'piece_units', 'repair_rule', 'staffing_decision', 'staffing_outcome', ...REUSE_KINDS, ...RECOVERY_KINDS]);
 const OUTCOMES = ['ok', 'failed', 'timed_out', 'stopped', 'usage_limit'];
 
 export const PATTERNS = {
@@ -147,7 +162,7 @@ const TABLES = {
   events: {
     fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, 6500) },
     // JSON escaping can expand a 1000-character reason to six times its original length.
-    rules: row => [row.detail.length > 2000 && !['piece_add', 'repair', 'piece_units', 'repair_rule'].includes(row.kind)
+    rules: row => [row.detail.length > 2000 && !LONG_DETAILS.has(row.kind)
       && ['detail', 'must not exceed 2000 characters']],
   },
   counters: { fields: { run_id: matches('uuid'), name: string(1, 32, true), next: whole(1) } },

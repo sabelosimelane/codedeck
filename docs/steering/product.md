@@ -46,6 +46,35 @@ Developers who juggle multiple codebases daily. The core pain points are:
 - The owner chooses the Project Assistant's agent (a saved agent) and effort in Settings → General, as for session naming; each new ACP connection holds the agent in its ask-before-acting mode (OpenCode, which has none, in its read-only `plan` mode), applies the agent's model and the effort, or fails visibly when one is unavailable. An opt-in **full permissions** setting holds the agent in its most permissive ACP mode instead (Claude Code `bypassPermissions`, Codex `agent-full-access`, Muse `allowAll`, OpenCode `build`, Antigravity `auto`); landing actions still go through proposals.
 - Crew — a custom-command agent (`crew/`) that has several agents build one phase together, each in its own worktree with its own services, merging through a checked queue into the step's worktree, uncommitted. CodeDeck sees one agent. Settings → Agents → Crew controls local Develop and Developer-role steps across projects at launch and Resume. Clear **Use Crew** in Run workflow or Change team to opt out for one run. Crew discovers test and build commands in the repository and keeps its global profiles in SQLite. For staffing limits, see `crew/README.md`
 
+## Objective accounting
+
+A run can be started as a measured **objective**. CodeDeck then keeps the time, tokens and cost of every attempt and repair made for it, shows what could not be measured as missing, and lists the period's objectives with the agent time per successful one. The task view lets the owner accept a verified result or withdraw that acceptance with a reason. Acceptance is optional; neither decision changes the run or its verification.
+
+## Adaptive workflow
+
+One member develops a request, with a peer only where that finishes the work earlier, and an independent agent verifies it. It takes a small change, a list of defects, a diagnosis or a todo with phases through the same two steps.
+
+CodeDeck offers it only while every safeguard has a local proof; local regression results and subsequent corrections are recorded in [the release report](../reports/2026-12-28-adaptive-workflow-release.md). To use it:
+
+1. In **Settings → Agents → Crew**, switch on automatic development with a saved profile that staffs itself. The team needs a Tester that is another agent than its Developer.
+2. In the workflow list, choose **Add** under **New built-in workflow: Adaptive Workflow**. It is never added, preselected or made a default by itself. **Dismiss** hides the offer; **Add workflow** still lists it.
+3. In **Run workflow**, describe the work or name a todo. The preview shows the intent, the items that will be verified, the profile and the verifier. A request it cannot do is refused there, before anything is made.
+
+A diagnosis needs a different verifier from the developer and runs in a separate terminal. A request for a diagnosis alone authorizes investigation only, however it is worded. During delivery, Verify corrects and runs tests in a disposable copy of the candidate and its installed dependencies. A correction must keep every assertion that ran, and changed dependencies are refused. An accepted correction is applied to the candidate and checked in a fresh attempt. A refused correction leaves the candidate as it was.
+
+The items reviewed at the start stay pinned: a run is complete only when each one has current proof from the independent agent. A check that no agent could do is listed for you as deferred, never as passed. To stop using the workflow, delete it from the list; its history and a run at work are not affected. **Duplicate** makes an ordinary workflow with the same prompts and without these safeguards.
+
+What it costs, how proposed changes to it are reviewed and tried, and how to undo one are in [workflow performance](../workflow-performance.md#adaptive-workflow).
+
+## Blocked repairs
+
+This belongs to the [Adaptive workflow](#adaptive-workflow). When the same product rule still fails after a repair, a changed design and one fresh specialist, the members stop repairing it and ask the owner. The task view then shows **Blocked work**: the rule and its risk, each attempt, the cases that still fail, what is blocked, what waits on it and what goes on, and the question with suggested answers.
+
+- Only the blocked rule and what depends on it wait. The rest is built and merged, and the run is not complete until the rule is settled.
+- An answer allows one more attempt. If that fails, CodeDeck asks again with a new question. No attempt starts without an answer.
+- CodeDeck never answers this question itself, also not with "let agents decide". An answer in the terminal counts too, but a bare "yes" does not.
+- Stop is stronger than an answer: an answer sent to a stopped run waits until **Resume**.
+
 ## Remote hosts
 
 A **host** identifies where a checkout lives and where its terminal commands run. The built-in `local` host is permanent. Settings stores each remote host by `name` with an `sshTarget` and optional `defaultRoot`. The display name can differ from the SSH alias.

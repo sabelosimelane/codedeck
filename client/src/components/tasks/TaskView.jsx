@@ -16,6 +16,9 @@ import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
 import RunQualityPanel from './RunQualityPanel.jsx';
+import RunObjectivePanel from './RunObjectivePanel.jsx';
+import RunHoldsPanel from './RunHoldsPanel.jsx';
+import RunAdaptiveRecordsPanel from './RunAdaptiveRecordsPanel.jsx';
 import '../pipelines/pipeline-runs.css';
 import './task-view.css';
 import { formatPhasePosition } from '../../utils/phaseLabel';
@@ -330,6 +333,9 @@ export default function TaskView({
         <PhaseTrack progress={run.progress} tone={status.tone} />
         <RunPerformance key={`performance:${run.id}`} run={run} />
         <RunQualityPanel key={`quality:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
+        {run.objectiveId && <RunObjectivePanel key={`objective:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
+        {run.objectiveId && <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />}
+        {run.objectiveId && <RunAdaptiveRecordsPanel key={`records:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">
             <span className="pipeline-run-limit-words">{pause.words}</span>

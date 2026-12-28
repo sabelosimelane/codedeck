@@ -58,6 +58,18 @@ const ALLOWED_WORD = new Set([
   'server/routes/crew-settings.js',
   'server/index.js',
   'server/__tests__/crew-settings.test.js',
+  'server/__tests__/adaptive-intake-profile.test.js',
+  'server/__tests__/adaptive-staffing-adapter.test.js',
+  'server/__tests__/adaptive-reuse-page.test.js',
+  'server/__tests__/adaptive-reuse-journey.test.js',
+  'server/__tests__/adaptive-recovery-adapter.test.js',
+  'server/__tests__/adaptive-recovery-journey.test.js',
+  'server/__tests__/helpers/adaptive-recovery-journey.js',
+  // Names the path of one of its tests as release proof; it calls nothing there.
+  'server/pipelines/adaptive-definition.js',
+  'server/__tests__/adaptive-journeys.test.js',
+  'server/__tests__/helpers/adaptive-journeys.js',
+  'server/__tests__/adaptive-staffing-journey.test.js',
   'server/__tests__/crew-settings-quality-live.test.js',
   'client/src/utils/crewSettings.js',
   'client/src/components/pipelines/CrewSettings.jsx',
@@ -70,6 +82,9 @@ const ALLOWED_WORD = new Set([
   'client/src/components/pipelines/__tests__/SuggestionSettings.test.jsx',
   'client/src/components/pipelines/__tests__/SuggestionSettingsFlow.test.jsx',
   'client/e2e/helpers/suggestion-stage.mjs',
+  // The dialog asks for the crew settings, which these journeys answer as switched off.
+  'client/e2e/adaptive-intake.mjs',
+  'client/src/components/pipelines/__tests__/AdaptiveIntakeFlow.test.jsx',
 ]);
 const SOURCE_FILE = /\.(js|jsx|mjs|cjs)$/;
 const DOCUMENT = /\.md$/i;

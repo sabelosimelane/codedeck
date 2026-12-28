@@ -3,6 +3,7 @@ import express from 'express';
 import supertest from 'supertest';
 import { createCrewSettings } from '../crew-settings.js';
 import { createCrewSettingsRouter } from '../routes/crew-settings.js';
+import { validateCrewActivityPage } from '../../shared/crew-performance.mjs';
 
 const url = '/api/crew-performance';
 const asOf = '2026-01-03T00:00:00.000Z';
@@ -325,5 +326,67 @@ describe('enriched effort page contract', () => {
   it('accepts boundary step indexes, labels and model lengths', async () => {
     const fields = { stepIndex: 32, agentName: 'x'.repeat(64), teamName: 'x'.repeat(64), model: 'x'.repeat(128) };
     expect(await check(fields)).toEqual(snapshot([{ ...member, ...assigned, ...fields }]));
+  });
+});
+
+describe('member activity (adaptive-accounting)', () => {
+  const workflowRunId = '771de605-479e-4f8c-a836-392495423401';
+  const request = { workflowRunId, afterSeq: 4, size: 2 };
+  const opened = {
+    seq: 5, phase: 'opened', crewRunId: run.id, workflowRunId, stepIndex: 1, attempt: 1, round: 1, memberId: 'm1', turn: 1,
+    provider: 'claude', model: 'opus', effort: null, work: 'piece', sessionKey: 'a'.repeat(64), startedAt: asOf,
+    endedAt: null, outcome: null, inputTokens: null, outputTokens: null, costUsd: null, shared: 'none',
+  };
+  const closed = { ...opened, seq: 7, phase: 'closed', endedAt: asOf, outcome: 'ok', inputTokens: 10, outputTokens: 5, costUsd: 0.5 };
+  const page = (data = [opened, closed], extra = {}) => ({ asOf, afterSeq: 4, throughSeq: 9, hasMore: false, data, ...extra });
+
+  it('asks the program for one page and returns only the public fields', async () => {
+    const execFile = vi.fn((_file, _args, _options, callback) => {
+      callback(null, JSON.stringify(page([{ ...opened, secret: 'x' }, closed], { extra: 1 })), '');
+      return { stdin: { on() {}, end() {} } };
+    });
+    const read = await createCrewSettings({ execFile }).activity(request);
+    const { crewRunId: firstId, ...first } = opened;
+    const { crewRunId: secondId, ...second } = closed;
+    expect(read).toEqual(page([{ ...first, boardId: firstId }, { ...second, boardId: secondId }]));
+    expect(execFile.mock.calls[0][1].slice(1)).toEqual(['activity', JSON.stringify(request)]);
+  });
+
+  it.each([
+    [{ ...request, workflowRunId: 'x' }], [{ ...request, afterSeq: -1 }], [{ ...request, afterSeq: 1.5 }],
+    [{ ...request, size: 0 }], [{ ...request, size: 101 }], [null],
+  ])('refuses the query %j before starting a program', async query => {
+    const execFile = vi.fn();
+    await expect(createCrewSettings({ execFile }).activity(query)).rejects.toThrow(/activity/);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['asOf', { asOf: 'now' }], ['afterSeq', { afterSeq: 3 }], ['throughSeq', { throughSeq: 3 }],
+    ['hasMore', { hasMore: 'no' }], ['data', { data: null }], ['data', { data: [], hasMore: true }],
+    ['data', { data: [opened, closed, closed] }],
+  ])('rejects a page with a bad %s', (field, extra) => {
+    expect(() => validateCrewActivityPage(page(undefined, extra), request)).toThrow(field);
+  });
+
+  it.each([
+    ['seq', { seq: 4 }], ['seq', { seq: 10 }], ['phase', { phase: 'x' }], ['crewRunId', { crewRunId: 'x' }],
+    ['workflowRunId', { workflowRunId: run.id.replace(/1$/, '9') }], ['stepIndex', { stepIndex: null }],
+    ['attempt', { attempt: 0 }], ['round', { round: 0 }], ['memberId', { memberId: 'x' }], ['turn', { turn: 0 }],
+    ['provider', { provider: 'other' }], ['model', { model: null }], ['effort', { effort: 'huge' }], ['work', { work: 'x' }],
+    ['sessionKey', { sessionKey: 'abc' }], ['startedAt', { startedAt: null }], ['endedAt', { endedAt: null }],
+    ['endedAt', { endedAt: '2020-01-01T00:00:00.000Z' }], ['outcome', { outcome: 'x' }], ['inputTokens', { inputTokens: -1 }],
+    ['outputTokens', { outputTokens: 1.5 }], ['costUsd', { costUsd: -1 }], ['shared', { shared: null }],
+  ])('rejects a closed row with a bad %s', (field, change) => {
+    expect(() => validateCrewActivityPage(page([{ ...closed, ...change }]), request)).toThrow(field);
+  });
+
+  it.each(['endedAt', 'outcome', 'inputTokens', 'outputTokens', 'costUsd'])('rejects an opened row with %s', field => {
+    const value = { endedAt: asOf, outcome: 'ok', inputTokens: 1, outputTokens: 1, costUsd: 1 }[field];
+    expect(() => validateCrewActivityPage(page([{ ...opened, [field]: value }]), request)).toThrow(field);
+  });
+
+  it('requires ascending sequence numbers', () => {
+    expect(() => validateCrewActivityPage(page([closed, opened]), request)).toThrow('seq');
   });
 });

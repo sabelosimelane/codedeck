@@ -34,6 +34,20 @@
     ]
   },
   {
+    "id": "driver-attention",
+    "owner": "Terminal driver",
+    "rule": "Distinguish delivery failures and operational pauses from questions. Preserve earlier questions without inventing a recommendation.",
+    "risk": "standard",
+    "sources": [
+      "shared/driver-attention.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-attention.test.js", "distinguishes both delivery failures from operational pauses and questions"],
+      ["server/__tests__/terminal-driver-attention.test.js", "keeps earlier questions readable without manufacturing advice"],
+      ["server/__tests__/terminal-driver-attention.test.js", "keeps the question and advice readable in history and distinct in the alert"]
+    ]
+  },
+  {
     "id": "driver-observation",
     "owner": "Driver scheduler",
     "rule": "A single terminal has at most one observation in progress even when the next poll is due.",
@@ -491,6 +505,689 @@
       [
         "server/__tests__/verifier-trace-premises.test.js",
         "does not discard a historical decision"
+      ]
+    ]
+  },
+  {
+    "id": "accounting-objective-intake",
+    "owner": "Objective journal",
+    "rule": "A run that asks for accounting opens one objective at intake and a continuation keeps it; a run that does not ask records nothing.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "shared/objective-records.mjs",
+      "server/pipelines/request-store.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-accounting-premises.test.js",
+        "opens the objective of a run once and refuses to open it as another"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-premises.test.js",
+        "records nothing for a run that did not ask for accounting"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-intake.test.js",
+        "continues the objective of an earlier run"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-intake.test.js",
+        "lists the intake that never became a run"
+      ]
+    ]
+  },
+  {
+    "id": "accounting-receipt-once",
+    "owner": "Objective journal and collector",
+    "rule": "A measurement receipt is stored and charged once: a replay adds nothing, other facts under its identity are refused and a correction supersedes it.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/objective-collector.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-accounting-premises.test.js",
+        "charges one receipt once and refuses other facts under its identity"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-journal.test.js",
+        "corrects a receipt once, and only one that is there"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-collector.test.js",
+        "continues from the last member sequence after a crash between pages"
+      ]
+    ]
+  },
+  {
+    "id": "accounting-effort",
+    "owner": "Objective accounting and projection",
+    "rule": "All effort of an objective stays with it, overlaps count once per member, and a missing figure is a gap rather than zero; an evaluation run is never a product success.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/objective-accounting.js",
+      "server/pipelines/objective-projection.js",
+      "server/routes/objectives.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-accounting-premises.test.js",
+        "counts an evaluation run as no product success"
+      ],
+      [
+        "server/__tests__/adaptive-accounting.test.js",
+        "counts overlapping intervals once per member"
+      ],
+      [
+        "server/__tests__/adaptive-accounting.test.js",
+        "retains failed attempts, failed objectives and every role"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-journey.test.js",
+        "gives no ratio for an interval that never ended"
+      ]
+    ]
+  },
+  {
+    "id": "accounting-owner-decision",
+    "owner": "Objective journal and routes",
+    "rule": "An owner decision applies to the verified candidate only and never changes a run or a verdict. Acceptance is optional; a withdrawal removes the success.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/routes/objectives.js",
+      "server/pipelines/objective-projection.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-accounting-premises.test.js",
+        "records an acceptance without changing the run or its verdict"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-api.test.js",
+        "refuses a request that is not from the owner browser"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-journal.test.js",
+        "records an acceptance of the verified candidate only"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-verification-policy",
+    "owner": "Adaptive verification policy",
+    "rule": "Independent verification denies authors, reporters, specialists and reused sessions, isolates original scope before locking initial judgement, rejects mixed/weakened/symlinked test patches atomically, classifies failures before routing product repairs, retains pinned risks and requires atomic acceptance on the current candidate. A skip may not move between checks, an uncompared path may not change, and restart requires the original path identities. A correction keeps every test that ran before active, and each of its assertions under the same conditions.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-verification.js",
+      "server/pipelines/test-inventory.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses to exchange one switched-off check for another"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "allows a fresh independent verifier outside the implementation chain"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "gets the original scope without the conclusion of Develop"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "discloses nothing while the first judgement holds no probe of its own"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "compares with what Develop left uncommitted"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "refuses a changed gitlink whose directory was never compared"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "reattaches only with an unchanged uncompared pin"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "leaves the same correction of a saved workflow as it was"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "keeps the risk a check first failed under"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "does not accept a verdict on files that changed after it"
+      ],
+      [
+        "server/__tests__/adaptive-verification-journey.test.js",
+        "A11: enforces verifier independence, a first judgement and the last-page obligation"
+      ],
+      [
+        "server/__tests__/adaptive-verification-journey.test.js",
+        "A12: rejects product edits, weakening and links atomically while accepting a regression test"
+      ],
+      [
+        "server/__tests__/adaptive-verification-journey.test.js",
+        "A13: classifies mock disagreement, genuine lost delivery, missing env and baseline failure separately"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses a skip in the body through"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses assertions put under"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses a test that is"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "accepts a correction of"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "names the test it refuses"
+      ],
+      [
+        "server/__tests__/adaptive-retained-checks.test.js",
+        "judges the correction"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses a second assertion"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "rejects a hidden failure through"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "keeps a propagating assertion through"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "keeps a promise rejection visible through"
+      ],
+      [
+        "server/__tests__/adaptive-verification.test.js",
+        "refuses an assertion method replacement"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-verify-workspace",
+    "owner": "Adaptive verification policy",
+    "rule": "An adaptive Verify corrects tests in a private copy of each repository and its installed dependencies. A changed dependency refuses the signal. A refused correction leaves the checkouts as they were. An accepted one is promoted on the real signal only, into every repository or none, and never over what another writer changed.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/verify-workspace.js",
+      "server/pipelines/test-protocol.js",
+      "server/pipelines/candidate-manifest.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "isolates dirty bytes, deletions, permission bits and links in two repositories"
+      ],
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "checks all participating repositories before promoting"
+      ],
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "refuses escaping links and never publishes a partial workspace"
+      ],
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "keeps a checkout change made while staging the second repository"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "leaves the checkout byte for byte after"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "takes a correction over on the real signal only"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "keeps what another writer changed in the checkout meanwhile"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "keeps the edits of the workspace over a restart of the server"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "promotes both corrections together"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "promotes neither when the second one was changed by another writer"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "gets no workspace and works in the checkout as before"
+      ],
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "reports every kind of dependency change"
+      ],
+      [
+        "server/__tests__/verify-workspace.test.js",
+        "leads no dependency link to a checkout"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "refuses each signal after a"
+      ],
+      [
+        "server/__tests__/adaptive-verify-isolation.test.js",
+        "accepts an unchanged dependency that was read"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-visibility-projection",
+    "owner": "Adaptive visibility projection and routes",
+    "rule": "Adaptive records validate identity, pin snapshot paging to throughSeq, sort deterministically with id tiebreakers, filter by kind/state/criterion/member/round, and project staffing benefit estimates, hypotheses and stop acknowledgement lag without mutating run state or existing summary shapes.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/adaptive-visibility.js",
+      "server/pipelines/objective-projection.js",
+      "server/routes/objectives.js",
+      "server/pipelines/board-records.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-visibility.test.js",
+        "orders deterministically by seq ascending with id tiebreaker and pins throughSeq"
+      ],
+      [
+        "server/__tests__/adaptive-visibility.test.js",
+        "excludes records above throughSeq even when new records arrive during paging"
+      ],
+      [
+        "server/__tests__/adaptive-visibility.test.js",
+        "projects decided and observed staffing rows with benefit estimates and codes"
+      ],
+      [
+        "server/__tests__/adaptive-visibility.test.js",
+        "projects hypotheses, stop lag, and check reuse outcomes"
+      ],
+      [
+        "server/__tests__/adaptive-board-records.test.js",
+        "publishes paged staffing, a hypothesis and stop records without changing a pinned page"
+      ],
+      [
+        "server/__tests__/adaptive-board-records.test.js",
+        "exposes only a sanitized gap when it fails"
+      ],
+      [
+        "server/__tests__/adaptive-board-records.test.js",
+        "leaves a saved ordinary objective alone"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-trusted-corroboration",
+    "owner": "Improvement Loop trusted review",
+    "rule": "Only a current independent saved profile from the ordered owner pool can review a pinned Adaptive proposal. Prefer model diversity, retain the opposing assessment and its evidence, and prevent another solicitation for disputed evidence even if the pool changes.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-learning.js",
+      "server/pipelines/improvements.js",
+      "server/routes/improvements.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-learning-policy.test.js",
+        "prefers a distinct model over earlier matching-model aliases"
+      ],
+      [
+        "server/__tests__/adaptive-learning-policy.test.js",
+        "retains opposing evidence, refuses adoption and allows only material rebinding"
+      ],
+      [
+        "server/__tests__/adaptive-learning-policy.test.js",
+        "retains unavailable reviews without trying another trusted profile"
+      ],
+      [
+        "server/__tests__/adaptive-learning-policy.test.js",
+        "invalidates a result when trust is revoked during assessment"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "adaptive-learning serves bounded trusted settings, scoped corroboration and owner rollback"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-controlled-adoption",
+    "owner": "Adaptive Workflow experiments and owner decisions",
+    "rule": "An Adaptive proposal can start a paired trial only at the owner's request against current corroboration and independent controls. Harmful, inconclusive, expired or stale evidence cannot change saved defaults. Adoption and rollback are atomic, replay-safe, and leave pinned run definitions intact. Both trial arms pin the saved Developer and a separate verifier. An invalid trial team starts no arm and incurs no evaluation debit.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/workflow-experiments.js",
+      "server/pipelines/improvements.js",
+      "server/pipelines/team-trials.js",
+      "server/evals/workflow-executor.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "spends no evaluation until an explicitly started, corroborated trial"
+      ],
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "stops spending after the first paired loss"
+      ],
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "withholds a full inconclusive comparison"
+      ],
+      [
+        "server/__tests__/workflow-experiments.test.js",
+        "does not launch another arm after the plan review window expires"
+      ],
+      [
+        "server/__tests__/workflow-improvements.test.js",
+        "preserves delivery and retries with real HTTP and both SQLite ledgers"
+      ],
+      [
+        "server/__tests__/team-trials.test.js",
+        "adaptive-learning keeps the legacy team path"
+      ],
+      [
+        "server/__tests__/adaptive-release-readiness.test.js",
+        "pins the owner-chosen independent Developer in both arms"
+      ],
+      [
+        "server/__tests__/adaptive-release-readiness.test.js",
+        "keeps refusing a trial without a Developer, so no unverified arm is billed"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-import",
+    "owner": "Objective journal and recovery relay",
+    "rule": "Each repair record is stored once. Another content under the same number, a row out of order or a row of another run is refused. A failed read is warned about, tried again and never reaches the run.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/recovery-relay.js",
+      "server/crew-settings.js",
+      "shared/crew-performance.mjs",
+      "shared/objective-records.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "stores each row once and refuses the same number with other content"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "refuses a row that is older than what was read, of another run, step or shape"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "leaves the records out of the figures and of the older readers"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "refuses a stored record that was changed, naming the row"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "imports every page in order once and goes on from the last row"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "warns about a page that conflicts, is out of order or fails, keeps what was read and tries again"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-adapter.test.js",
+        "refuses rows out of order, twice, or beyond the end of the page"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-owner-answer",
+    "owner": "Objective journal and routes",
+    "rule": "One owner answer is stored per question, bound to its generation and revision. A repeated request gets the first reply; a stale or second answer is refused. It must come from the owner browser.",
+    "risk": "critical",
+    "sources": [
+      "server/routes/objectives.js",
+      "server/pipelines/objective-journal.js",
+      "shared/objective-records.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "records an answer once and gives the same revision to a lost reply, whatever changed since"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "takes one of two answers that race for the question"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "refuses a reused operation, an old revision or generation, an unknown question and a bad answer"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "stores a concurrent duplicate once while stopped and uses the specific question revision"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "refuses a cross-site malformed request before parsing and traces the refusal"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "reports every bad answer field and rejects blank, control and oversized text"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-delivery",
+    "owner": "Recovery relay",
+    "rule": "A stored answer is handed over under its own operation until the board confirms it, also after a restart, and the terminal that shows its question is continued once. An answer to an earlier generation, or one that lost to the terminal, is given up with a warning.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/recovery-relay.js",
+      "server/crew-settings.js",
+      "server/index.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "keeps an answer while nobody is there and hands it over later"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "hands over an answer that was stored before a restart"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "continues the run when the answer was applied and its reply was lost"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "does not take the same words of a later generation for the answered question"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "gives up an answer to an earlier generation"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "gives up an answer that lost to one typed into the terminal, with one warning"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journey.test.js",
+        "holds A and B while C is merged, keeps the hold over a restart and uses one answer once"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-view",
+    "owner": "Objective projection",
+    "rule": "A run with an open hold is never shown as verified. Its view names the ready and held work and each hold, and its records list every state of a hold.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/objective-projection.js",
+      "server/pipelines/objective-journal.js",
+      "server/routes/objectives.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "shows the scope, suppresses stale verification, and pages stable hold events"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "accepts scoped record filters and refuses states outside the selected kind"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-api.test.js",
+        "returns a traced 404 for a run without an objective"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journal.test.js",
+        "lists the attempts of a hold with the approach and the last result of each"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-legacy-compatibility",
+    "owner": "Workflow run and workflow stores",
+    "risk": "critical",
+    "rule": "A pre-Adaptive saved definition and interrupted launch survive an in-place upgrade. Resume and completion preserve the original workflow, and a coexisting evaluation run retains its separate purpose.",
+    "sources": [
+      "server/pipelines/run-store.js",
+      "server/pipelines/run-view.js",
+      "server/pipelines/workflow-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-legacy.test.js",
+        "upgrades a saved workflow and an interrupted legacy launch in place and reads the resumed completion"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-release-journeys",
+    "owner": "Adaptive workflow runtime",
+    "risk": "critical",
+    "rule": "A small change uses one developer. A diagnosis stops only the redundant peer. Grouped delivery settles every defect through shared fixes. Phased delivery requires its whole-feature verdict before completion.",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/adaptive-verification.js",
+      "crew/src/staffing.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-journeys.test.js",
+        "lets one member make a small change, once, across a crash of everything"
+      ],
+      [
+        "server/__tests__/adaptive-journeys.test.js",
+        "explains a symptom without a change: one of two causes is proven and the peer on the other is stopped"
+      ],
+      [
+        "server/__tests__/adaptive-journeys.test.js",
+        "settles each of twelve reports with three shared fixes, though a member dies at work"
+      ],
+      [
+        "server/__tests__/adaptive-journeys.test.js",
+        "builds a todo phase by phase and closes it on a verdict about the whole"
+      ]
+    ]
+  },
+  {
+    "id": "staffing-estimate-checked",
+    "owner": "Crew staffing",
+    "rule": "A staffing estimate is accepted only when every field is complete and bounded, and nothing unchecked is passed on.",
+    "risk": "critical",
+    "sources": [
+      "shared/staffing-estimate.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/staffing-estimate.test.js",
+        "accepts a complete estimate and returns only the fields it checked"
+      ],
+      [
+        "server/__tests__/staffing-estimate.test.js",
+        "refuses work that fails at"
+      ]
+    ]
+  },
+  {
+    "id": "decision-provider-boundary",
+    "owner": "Terminal driver",
+    "rule": "A decision runs only with a fixed headless profile: another command or a loosened provider boundary is refused.",
+    "risk": "critical",
+    "sources": [
+      "shared/naming-providers.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/suggestion-inference-isolation.test.js",
+        "profile with a named or default model"
+      ],
+      [
+        "server/__tests__/suggestion-inference-isolation.test.js",
+        "provider boundary"
+      ]
+    ]
+  },
+  {
+    "id": "suggestion-frame-fields",
+    "owner": "Prompt suggestions",
+    "rule": "A suggestion socket frame is taken only with its exact fields, and a refusal never repeats what was sent.",
+    "risk": "standard",
+    "sources": [
+      "shared/suggestion-protocol.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/suggestion-insert-protocol.test.js",
+        "accepts exact insert and dismiss actions and an insertion authorization"
+      ],
+      [
+        "server/__tests__/suggestion-insert-protocol.test.js",
+        "rejects non-records and extra fields without exposing unknown names or values"
+      ]
+    ]
+  },
+  {
+    "id": "suggestion-stored-fields",
+    "owner": "Prompt suggestions",
+    "rule": "Suggestion settings, commands and claim markers are stored and read only when every field is valid.",
+    "risk": "standard",
+    "sources": [
+      "shared/prompt-suggestions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/suggestion-context-contracts.test.js",
+        "pins storage keys, enums and limits"
+      ],
+      [
+        "server/__tests__/suggestion-context-contracts.test.js",
+        "reports independent violations without echoing command data"
       ]
     ]
   }

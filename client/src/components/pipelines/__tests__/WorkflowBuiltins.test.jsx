@@ -235,3 +235,36 @@ describe('A09 built-in update', () => {
     expect(onChanged).not.toHaveBeenCalled();
   });
 });
+
+describe('the Adaptive workflow', () => {
+  const adaptiveRow = (patch = {}) => builtinRow({ id: 'adaptive-workflow', name: 'Adaptive Workflow', kind: 'other', description: 'One member, one verifier.', ...patch });
+  const id = '55555555-5555-4555-8555-555555555555';
+  const chooser = () => {
+    fireEvent.click(screen.getByRole('button', { name: /^add workflow$/i }));
+    return screen.getByLabelText('Workflow starting point');
+  };
+
+  it('is a starting point only while the backend offers it and it is not saved yet', async () => {
+    for (const [builtIns, shown] of [[[builtinRow()], false], [[builtinRow(), adaptiveRow()], true],
+      [[builtinRow(), adaptiveRow({ status: 'dismissed' })], true], [[builtinRow(), adaptiveRow({ status: 'linked', workflowId: id })], false]]) {
+      renderList({ builtIns });
+      await screen.findByText(/new built-in workflow: bug fix/i);
+      expect(chooser().textContent.includes('Adaptive Workflow')).toBe(shown);
+      cleanup();
+    }
+  });
+
+  it('is added through the backend and never as an unlinked copy', async () => {
+    const posts = [];
+    stubFetch(async (url, options = {}) => {
+      if ((options.method ?? 'GET') === 'GET') return jsonResponse({ data: [adaptiveRow()], page: { hasNextPage: false } });
+      posts.push(url);
+      return jsonResponse({ error: 'Pipelines Error', status: 409, message: '"Adaptive Workflow" is already linked to the built-in Adaptive Workflow' }, { ok: false, status: 409 });
+    });
+    const saved = workflow({ id, name: 'Adaptive Workflow', kind: 'other', source: builtinSource({ id: 'adaptive-workflow' }) });
+    render(<WorkflowList workflows={[saved]} agents={[]} templates={[]} stepPresets={[]} variant="form" onChanged={vi.fn(async () => {})} onDirtyChange={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: /add built-in workflow adaptive workflow/i }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith({ type: 'error', message: expect.stringContaining('already linked') }));
+    expect(posts).toEqual([expect.stringContaining('/builtin-workflows/adaptive-workflow/additions')]);
+  });
+});

@@ -12,7 +12,9 @@ import { Button, Dialog, Field, Note, SegmentedControl, Select, TextArea, TextIn
 import { TASK_TITLE_MAX, TaskRepositories, TaskTitleInput } from '../tasks/NewTaskFields.jsx';
 import { useWorkflowFile, workflowFileNames } from './useWorkflowFile.js';
 import WorktreeCandidatePicker from '../tasks/WorktreeCandidatePicker.jsx';
+import { isAdaptiveWorkflow } from '../../../../shared/adaptive-workflow.mjs';
 import DependencyPreview from './DependencyPreview';
+import { useAttachmentIdentities } from './AdaptivePreview.jsx';
 import WorkflowAttachments from './WorkflowAttachments';
 import SyncConflictDialog from '../SyncConflictDialog.jsx';
 import { EffortField } from './definitionForm';
@@ -160,6 +162,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const nextRequestId = useRef(initialRequestId);
   const busy = useRef(false);
   const selectedWorkflow = workflows.find(workflow => workflow.id === workflowId);
+  // An Adaptive run takes its steps and members from the profile, and is one run.
+  const adaptiveRun = isAdaptiveWorkflow(selectedWorkflow);
+  const identities = useAttachmentIdentities(adaptiveRun ? attachments : null);
 
   const nodes = selectedWorkflow?.nodes ?? [];
   const isStepEnabled = node => (Object.hasOwn(stepEnabledOverrides, node.name) ? stepEnabledOverrides[node.name] : node.enabled !== false);
@@ -172,7 +177,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     role === 'review-v1' ? reviewer?.name === name : activeNodes.some(n => n.name === name)));
   const disabledStepNames = nodes.filter(node => !isStepEnabled(node)).map(node => node.name);
   const brokenLoop = activeNodes.find((node, index) => node.repeat.mode === 'loop_back' && loopTargetIndex(activeNodes, index) < 0) ?? null;
-  const offerChoice = development?.toggleLabel && activeNodes.some(isDevelopmentStep);
+  const offerChoice = !adaptiveRun && development?.toggleLabel && activeNodes.some(isDevelopmentStep);
   const developmentOptOut = Boolean(offerChoice && optOut);
   const managed = nodes.filter(node => development && !developmentOptOut && isDevelopmentStep(node)).map(node => node.name);
   const assignedSteps = activeNodes.filter(node => managed.includes(node.name));
@@ -240,7 +245,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         setWorktrees(nextWorktrees);
         setProjectRepositories(nextRepositories);
         setCandidates(nextCandidates);
-        if (nextWorkflows.length > 0) setWorkflowId(nextWorkflows[0].id);
+        // The owner picks the Adaptive workflow; it is never the one already selected.
+        setWorkflowId(parsedWorkflows.find(workflow => !isAdaptiveWorkflow(workflow))?.id ?? '');
       } catch (failure) {
         if (!cancelled) setError(failure.message || 'Failed to load workflows');
       } finally {
@@ -437,7 +443,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const eligible = !mismatched && preflight !== null && reasons.length === 0 && placeUsable;
   const inputRequired = pathInput || activeNodes.some(node => node.prompt.includes('{input}'));
   const locked = starting || creatingBranch || submission !== null;
-  const draftValid = !starting && !creatingBranch && !pending && !needsChoice && !checkingFiles && (submission !== null
+  const draftValid = !starting && !creatingBranch && !pending && !needsChoice && !checkingFiles && (!adaptiveRun || identities.list !== null) && (submission !== null
     || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !missingVerificationLoop && !brokenLoop && missing.length === 0
       && !(assignedSteps.length && development.problem) && !needsReplacement.length && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
 
@@ -475,7 +481,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   // The todo is only in Main's uncommitted files, in the repository the new task starts in: Start offers to move them.
   const moveOffer = where === NEW_TASK && plan?.uncommitted && (start === null ? !several : start.name === plan.uncommitted.repository) ? plan.uncommitted : null;
   // The other repositories that have a todo of their own, and the ones of them that get a run when Start is pressed.
-  const otherTodos = planned.filter(entry => entry.role === 'todo' && entry.repository !== start?.name);
+  const otherTodos = adaptiveRun ? [] : planned.filter(entry => entry.role === 'todo' && entry.repository !== start?.name);
   const extraRuns = otherTodos.filter(entry => startable(entry) && extras.has(entry.repository));
   const unlistedMinor = planned.filter(entry => entry.role === 'minor' && !entry.listed);
   const whyNot = entry => (!entry.listed ? `${entry.repository} is not one of this project's repositories.`
@@ -513,7 +519,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [generation,setGeneration] = useState(0);
   const preview = !submission && draftValid ? draftSubmission({moveMain:!!moveOffer,preview:true}) : null;
   const keys = preview ? [preview.primary,...preview.extras].map(({files,...intent},i) =>
-    JSON.stringify({...intent,project:projectName,...(i===0 && where===EXISTING_WORKTREE ? {worktreePath:candidate.path} : {})})) : [];
+    JSON.stringify({...intent,project:projectName,...(i===0 && where===EXISTING_WORKTREE ? {worktreePath:candidate.path} : {}),
+      ...(adaptiveRun && { attachments: identities.list })})) : [];
   const scopeKey = JSON.stringify(keys);
   useEffect(()=>{setChecks({});},[scopeKey]);
   const record = React.useCallback((key,result)=>setChecks(previous=>({...previous,[key]:result})),[]);
@@ -688,6 +695,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               setStepEnabledOverrides({});
               setVerificationRoles({});
             }}>
+              {workflowId === '' && <option value="">Choose a workflow</option>}
               {workflows.map(workflow => (
                 <option key={workflow.id} value={workflow.id}>{workflow.kind && workflow.kind !== 'other' ? `${workflow.name} — ${WORKFLOW_KIND_LABELS[workflow.kind]}` : workflow.name}</option>
               ))}
@@ -738,7 +746,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 const enabled = isStepEnabled(node);
                 return <Field key={node.name} label={node.role ? `${node.name} · ${node.role}` : node.name}
                   action={<label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                    <input type="checkbox" aria-label={`Run ${node.name}`} checked={enabled} onChange={event => {
+                    <input type="checkbox" aria-label={`Run ${node.name}`} checked={enabled} disabled={adaptiveRun} onChange={event => {
                       const checked = event.target.checked;
                       setStepEnabledOverrides(current => {
                         const next = { ...current, [node.name]: checked };
@@ -793,6 +801,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               : <TextArea label="Input" value={rawInput} onChange={editInput} maxLength={4096} rows={6} disabled={locked} required={inputRequired} invalid={Boolean(inputError)} placeholder="Describe what the workflow should do" />}
           </Field>
           <WorkflowAttachments entries={attachments} onChange={setAttachments} onChecking={setCheckingFiles} disabled={locked} primaryOnly={extraRuns.length > 0} />
+          {identities.error && <Note tone="danger" role="alert">{identities.error}</Note>}
 
           {listable && (
             <Field label="Where to work">

@@ -50,10 +50,14 @@ import { defaultNamingProviders } from '../../shared/naming-providers.mjs';
 import { renameRoleEverywhere } from '../pipelines/role-migration.js';
 import { buildPackage, packageFileName, validatePackage } from '../../shared/workflow-package.mjs';
 import { canonicalDefinition } from '../../shared/workflow-changes.mjs';
-import { WORKFLOW_TEMPLATES } from '../../shared/workflow-templates.mjs';
+import { ADAPTIVE_TEMPLATE } from '../../shared/adaptive-workflow.mjs';
+import { adaptiveSafeguards as releaseSafeguards, builtinOffer } from '../pipelines/adaptive-definition.js';
 import { builtinTemplateDefinition } from '../pipelines/workflow-store.js';
 import { developmentNode, remainingDeveloper, replaceRemainingAgent } from '../pipelines/development-assignment.js';
 import { computeActions, progressForAgent } from '../pipelines/run-machine.js';
+import { isAdaptiveWorkflow } from '../../shared/adaptive-workflow.mjs';
+import { capabilityProblems } from '../pipelines/adaptive-capability.js';
+import { attachmentErrors, defaultObjective, pinnedBlock, previewView, readAttachedText, readRequest } from '../pipelines/adaptive-launch.js';
 import { cleanupAttempt, parsePipelineStartMultipart } from '../pipelines/multipart-start.js';
 import { PROVISIONING_STATES, reservedAttachmentIdentities, serializeStartParams } from '../pipelines/request-store.js';
 import {
@@ -525,6 +529,8 @@ export function createPipelinesRouter(deps) {
     // Why an agent must not be started on a host, or null: the owner can switch some agents off.
     launchRefusal = async () => null,
     developmentPolicy,
+    // What this release attests about the Adaptive workflow; read on each request.
+    adaptiveSafeguards = releaseSafeguards(),
   } = deps ?? {};
 
   if (!agentStore) throw new Error('pipelines router: agentStore is required');
@@ -699,7 +705,7 @@ export function createPipelinesRouter(deps) {
     let latestVersion = null;
     let shipped = null;
     if (kind === 'builtin') {
-      const template = WORKFLOW_TEMPLATES.find(item => item.id === id);
+      const template = builtinOffer(adaptiveSafeguards).templates.find(item => item.id === id);
       shipped = template !== undefined;
       latestVersion = template?.version ?? null;
     }
@@ -959,7 +965,7 @@ export function createPipelinesRouter(deps) {
     const saved = isUuid(id) && workflowStore.get(id);
     if (!saved) throw new PipelineError('Workflow not found', 404);
     const { source, revision } = saved;
-    const template = WORKFLOW_TEMPLATES.find((t) => t.id === source.id);
+    const template = builtinOffer(adaptiveSafeguards).templates.find((t) => t.id === source.id);
     if (source.kind !== 'builtin' || !template || template.version <= source.version)
       throw new PipelineError('No newer built-in version. Refresh workflows.', 409);
     // A renamed workflow keeps its display name. Compare every other canonical field.
@@ -1022,6 +1028,16 @@ export function createPipelinesRouter(deps) {
     }),
   );
 
+  function requireOffered(id) {
+    const { templates, missing } = builtinOffer(adaptiveSafeguards);
+    const template = templates.find(item => item.id === id);
+    if (template) return template;
+    if (id === ADAPTIVE_TEMPLATE.id) {
+      throw new PipelineError(`${ADAPTIVE_TEMPLATE.name} is not offered yet. Missing safeguards: ${missing.join(', ')}`, 409);
+    }
+    throw new PipelineError('Built-in workflow not found', 404);
+  }
+
   function builtinLinkage() {
     const linkedByTemplate = new Map();
     for (const workflow of workflowStore.list()) {
@@ -1046,7 +1062,7 @@ export function createPipelinesRouter(deps) {
       }],
     });
     const { linkedByTemplate, dismissed } = builtinLinkage();
-    let rows = WORKFLOW_TEMPLATES.map(template => ({
+    let rows = builtinOffer(adaptiveSafeguards).templates.map(template => ({
       id: template.id,
       name: template.name,
       kind: template.kind,
@@ -1062,8 +1078,7 @@ export function createPipelinesRouter(deps) {
   }));
 
   router.post(`${BASE}/builtin-workflows/:id/additions`, route((req, res) => {
-    const template = WORKFLOW_TEMPLATES.find(item => item.id === req.params.id);
-    if (!template) throw new PipelineError('Built-in workflow not found', 404);
+    const template = requireOffered(req.params.id);
     const linked = workflowStore.list().find(workflow => workflow.source.kind === 'builtin' && workflow.source.id === template.id);
     if (linked) {
       throw new PipelineError(`"${linked.name}" is already linked to the built-in ${template.name}`, 409);
@@ -1094,8 +1109,7 @@ export function createPipelinesRouter(deps) {
   }));
 
   router.post(`${BASE}/builtin-workflows/:id/dismissals`, route((req, res) => {
-    const template = WORKFLOW_TEMPLATES.find(item => item.id === req.params.id);
-    if (!template) throw new PipelineError('Built-in workflow not found', 404);
+    const template = requireOffered(req.params.id);
     const linked = workflowStore.list().find(workflow => workflow.source.kind === 'builtin' && workflow.source.id === template.id);
     if (linked) {
       throw new PipelineError(`"${linked.name}" is already linked to the built-in ${template.name}`, 409);
@@ -1722,6 +1736,33 @@ export function createPipelinesRouter(deps) {
       throw new PipelineError('Choose an individual agent for ' + step.name + ' before opting out of automatic development.', 409);
     }
   }
+  /** A refusal of the request's own content becomes a field error; a conflict stays one. */
+  async function checkRequest(operation) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (error instanceof PipelineError) throw error;
+      if (error.status === 400) throw error.errors ? fieldErrors(error.errors) : fieldError(error.field ?? 'input', error.message);
+      if (error.status === 409) throw new PipelineError(error.message, 409);
+      throw error;
+    }
+  }
+  const selectAdaptive = ({ host, intent }) => {
+    if (typeof developmentPolicy?.selectAdaptive !== 'function') {
+      throw new PipelineError('The Adaptive workflow needs automatic development, which this instance does not have.', 409);
+    }
+    return checkDevelopment(() => developmentPolicy.selectAdaptive({ host, intent, agents: agentStore.list() }));
+  };
+  /** The verifier of an adaptive run stays apart from its developer, also when the team changes. */
+  function requireIndependentVerifier(run, step, agent) {
+    if (!run.definition.adaptive || developmentNode(step)) return;
+    const developers = run.definition.steps.filter(developmentNode).map(item => (item.nextAgent ?? item.agent).id);
+    if (developers.includes(agent.id) || developmentPolicy?.owns(agent.launchCommand)) {
+      throw fieldError('stepOverrides', `${step.name} needs an agent that does not develop in this run`);
+    }
+  }
+  const reviewRequired = pendingCount => new PipelineError('Review the current dependencies in Run workflow before starting.', 409, undefined,
+    { code: 'dependency_review_required', preview: BASE + '/runs/preflight', pendingCount });
   const reusedRequest = () => new PipelineError('This requestId was already used with a different body', 409);
 
   /** Checkouts and tasks held by other attached starts that have recorded a placement but not published. */
@@ -1757,8 +1798,13 @@ export function createPipelinesRouter(deps) {
     const inTask = body.taskId !== undefined;
     const forNewTask = body.newTask !== undefined;
     const useExisting = body.worktreePath !== undefined || inTask;
-    const workflow = workflowStore.get(body.workflowId);
-    if (!workflow) throw new PipelineError('Workflow not found', 404);
+    const saved = workflowStore.get(body.workflowId);
+    if (!saved) throw new PipelineError('Workflow not found', 404);
+    const request = isAdaptiveWorkflow(saved) ? await checkRequest(() => readRequest(body.input)) : null;
+    if (preview?.attachments !== undefined && !request) throw fieldError('attachments', 'Unknown preflight field');
+    if (request && !preview && !body.preflight) throw reviewRequired(0);
+    // An adaptive request may name its todo in its own words; the workflow has no template for it.
+    const workflow = request ? { ...saved, progressFile: request.progressFile } : saved;
 
     const inputMode = runInputMode(workflow.progressFile);
     const inputError = validateRunInputField(body.input, { mode: inputMode });
@@ -1767,6 +1813,12 @@ export function createPipelinesRouter(deps) {
     const rawProject = findProject(body.project);
     if (!rawProject) throw new PipelineError('Project not found', 404);
     const project = normalizeProject(rawProject);
+
+    // Refused before anything is provisioned; the run store checks it again where the run is stored.
+    if (body.objective && body.objective.continuesRunId !== null) {
+      const problem = runStore.quality.objectives.continuationProblem(body.objective.continuesRunId, { project: project.name, purpose: 'work' });
+      if (problem) throw fieldError('objective.continuesRunId', problem);
+    }
 
     const team = teamStore.get(body.teamId);
     if (!team) throw fieldError('teamId', 'Choose an existing team');
@@ -1800,7 +1852,8 @@ export function createPipelinesRouter(deps) {
     const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
     // The saved choice governs later loop passes and is checked again on Resume.
-    const developmentAgent = developmentPolicy && !body.developmentOptOut && enabled.some(isDevelopmentStep)
+    const selected = request ? await selectAdaptive({ host: runHost, intent: request.intent }) : null;
+    const developmentAgent = selected ? selected.agent : developmentPolicy && !body.developmentOptOut && enabled.some(isDevelopmentStep)
       ? await checkDevelopment(() => developmentPolicy.select({ host: runHost, agents: agentStore.list() }))
       : null;
     const effectiveOverrides = { ...body.stepOverrides };
@@ -1811,7 +1864,8 @@ export function createPipelinesRouter(deps) {
       const id = assignedAgentId(node, team, effectiveOverrides);
       const agent = id && agentStore.get(id);
       // A step without an agent is reported with the rest of the definition, below.
-      requireSoloDeveloper(body.developmentOptOut, node, agent);
+      // An adaptive start refuses the opt-out itself, with everything else it cannot do.
+      if (!request) requireSoloDeveloper(body.developmentOptOut, node, agent);
       const refusal = agent && await launchRefusal({ launchCommand: agent.launchCommand, host: runHost });
       if (refusal) throw fieldError('stepOverrides', `${node.name}: ${refusal}`);
     }
@@ -1825,6 +1879,32 @@ export function createPipelinesRouter(deps) {
     const checkouts = [{ repository: ownName, path: location.path }, ...otherRepositories.map(entry => ({ repository: entry.name, path: entry.path }))];
     const several = otherRepositories.length > 0;
 
+    let adaptive = null;
+    if (request) {
+      const verify = enabled.findLast(node => node.repeat.mode === 'loop_back');
+      const verifierId = verify && assignedAgentId(verify, team, effectiveOverrides);
+      const verifier = verifierId ? agentStore.get(verifierId) ?? null : null;
+      const repositories = task ? task.worktrees.filter(entry => OPEN_TASK.has(entry.state)).map(entry => entry.repository)
+        : forNewTask ? [...new Set([body.startIn, ...(body.newTask.repositories ?? [])].filter(Boolean))] : [ownName];
+      const existing = inTask ? task.worktrees.find(entry => OPEN_TASK.has(entry.state))?.worktreePath : body.worktreePath;
+      // Main's changes that move into a new task are in it before the run starts.
+      const dirty = body.moveMainChanges === true
+        || (existing !== undefined && (await readWorktreeChanges({ worktreePath: existing, execFile: runExecFile })).dirty === true);
+      const problems = capabilityProblems({
+        host: runHost, repositories: repositories.length ? repositories : [ownName], nodes: workflow.nodes.map(node => ({ ...node, kind: 'node' })),
+        disabledSteps: workflow.nodes.filter(node => !enabled.includes(node)).map(node => node.name),
+        developmentOptOut: body.developmentOptOut === true, developer: selected.agent, verifier, owns: developmentPolicy.owns, intent: request.intent, dirty,
+      });
+      if (problems.length) throw fieldErrors(problems);
+      adaptive = {
+        request,
+        attachments: preview ? preview.attachments ?? [] : publication?.files ?? [],
+        attachedText: await checkRequest(() => readAttachedText(publication?.files ?? [])),
+        profile: selected.profile,
+        verifier: { agentId: verifier.id, name: verifier.name, revision: verifier.revision },
+      };
+    }
+
     /**
      * The repository of the project that Git lists this path for, with that listing: the own checkout
      * of one of them, or a worktree of one. The project's own repository is asked first.
@@ -1836,6 +1916,17 @@ export function createPipelinesRouter(deps) {
         if (entries.some(entry => entry.path === worktreePath)) return { checkout, entries };
       }
       return null;
+    }
+
+    /** The checkouts a new task is made from. */
+    function askedRoots() {
+      const selected = new Set([body.startIn, ...(body.newTask.repositories ?? [])].filter(Boolean));
+      if (!selected.size) return [location.path];
+      return [...selected].map(name => {
+        const checkout = checkouts.find(c => c.repository === name);
+        if (!checkout) throw fieldError('newTask.repositories','Choose a repository in this project');
+        return checkout.path;
+      });
     }
 
     async function inspectLaunch(resolved, originalIdentity) {
@@ -1854,12 +1945,7 @@ export function createPipelinesRouter(deps) {
       } else if (resolved && taskPlan) {
         roots = taskPlan.worktrees.map(entry => entry.checkoutPath);
       } else if (forNewTask) {
-        const selected = new Set([body.startIn, ...(body.newTask.repositories ?? [])].filter(Boolean));
-        if (selected.size) roots = [...selected].map(name => {
-          const checkout = checkouts.find(c => c.repository === name);
-          if (!checkout) throw fieldError('newTask.repositories','Choose a repository in this project');
-          return checkout.path;
-        });
+        roots = askedRoots();
       }
       if (developmentAgent) await checkDevelopment(() => developmentPolicy.checkRoot(roots[0]));
       const choices = preview ?? body.preflight ?? {decisions:[], additions:[]};
@@ -1867,19 +1953,21 @@ export function createPipelinesRouter(deps) {
       const progressFile = resolved ? resolved.progressFile : template !== null
         ? (inputFromProgressFilePath(template,body.input) !== null ? body.input : composePrompt(template,body.input))
         : null;
+      // A retry of an adaptive start whose task already exists was reviewed in the checkouts the task came from.
+      const reviewedRoots = request && forNewTask && task ? askedRoots() : roots;
       const identity = originalIdentity ?? {
         workflowId:workflow.id, revision:workflow.revision, project:project.name, host:runHost,
-        teamId: team.id, roots,
+        teamId: team.id, roots: reviewedRoots,
         stepOverrides: effectiveOverrides,
         ...(body.developmentOptOut !== undefined && { developmentOptOut: body.developmentOptOut }),
         disabledSteps: body.disabledSteps ?? [],
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
         baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
-        startIn:roots.length > 1 ? body.startIn ?? null : null, moveMain:body.moveMainChanges === true,
+        startIn:reviewedRoots.length > 1 ? body.startIn ?? null : null, moveMain:body.moveMainChanges === true,
         head:check.head, dirty:check.dirty,
       };
       try {
-        if (!originalIdentity) identity.revisions = await Promise.all(roots.map(root =>
+        if (!originalIdentity) identity.revisions = await Promise.all(reviewedRoots.map(root =>
           (deps.sourceIdentity ?? sourceIdentity)(root, runExecFile, runFs)));
       } catch {
         throw new PipelineError('Cannot inspect the selected checkout. Refresh the dependency preview.', 503);
@@ -1917,26 +2005,27 @@ export function createPipelinesRouter(deps) {
       }
       let result;
       try {
-        result = await reviewLaunch({input:body.input, progressFile, host:runHost, fs:deps.dependencyFs ?? runFs, roots, choices, identity, lineage});
+        result = await reviewLaunch({input:body.input, progressFile, host:runHost, fs:deps.dependencyFs ?? runFs, roots, choices, identity, lineage, ...(adaptive && {adaptive})});
       } catch (error) {
-        if (error.status === 400) throw fieldError('preflight',error.message);
+        if (error.status === 400) throw error.errors ? fieldErrors(error.errors) : fieldError(error.field ?? 'preflight',error.message);
         if ([409,503].includes(error.status)) throw new PipelineError(error.message,error.status);
         throw error;
       }
       if (!preview && (result.pendingCount || (body.preflight && body.preflight.digest !== result.digest))) {
-        throw new PipelineError('Review the current dependencies in Run workflow before starting.',409,undefined,
-          {code:'dependency_review_required',preview:BASE+'/runs/preflight',pendingCount:result.pendingCount});
+        throw reviewRequired(result.pendingCount);
       }
       return result;
     }
     if (preview) return inspectLaunch();
-    let inspected;
+    // What an adaptive run pins is needed for its definition, so a stale preview is refused before anything is planned.
+    let inspected = adaptive ? await inspectLaunch() : undefined;
+    const pinned = adaptive ? pinnedBlock({ adaptive: inspected.body.adaptive, obligations: inspected.obligations }) : null;
 
     // Automatic `git pull --ff-only` before starting a workflow run (unless skipped or targeting an existing task).
     // Moving Main's uncommitted changes needs the task cut from the commit they were made on, so nothing is pulled.
     const moveMain = body.moveMainChanges === true;
     if (tools && project.autoSync !== false && !body.skipSync && !moveMain && !inTask) {
-      inspected = await inspectLaunch();
+      inspected ??= await inspectLaunch();
       let targetRepoPaths = [{ repository: ownName, repoPath: location.path }];
       if (forNewTask) {
         const askedRepos = body.newTask.repositories;
@@ -2106,6 +2195,7 @@ export function createPipelinesRouter(deps) {
         withSetup: !useExisting,
       });
       if (body.developmentOptOut !== undefined) built.developmentOptOut = body.developmentOptOut;
+      if (pinned) built.adaptive = pinned;
       built.notesDir = `.codedeck/runs/${runId.slice(0, 8)}`;
       for (let index = 0; index < built.steps.length; index++) {
         const guidance = buildStepGuidance(built, index, {
@@ -2324,6 +2414,7 @@ export function createPipelinesRouter(deps) {
     try {
       run = runStore.create({
         qualitySnapshot: {digest:reviewed.digest,body:reviewed.body},
+        ...(body.objective && { objective: body.objective }),
         id: runId,
         requestId: body.requestId,
         workflowId: workflow.id,
@@ -2374,9 +2465,10 @@ export function createPipelinesRouter(deps) {
 
   router.post(`${BASE}/runs/preflight`, route(async (req,res) => {
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) throw fieldError('body','Expected a launch preview');
-    const {intent,...choices} = req.body;
+    const {intent,attachments,...choices} = req.body;
     if (typeof intent?.input === 'string') intent.input = normalizeRunInput(intent.input);
-    const errors = [...validateRunStartBody(intent), ...choiceErrors(choices,false)];
+    const errors = [...validateRunStartBody(intent), ...choiceErrors(choices,false),
+      ...(attachments === undefined ? [] : attachmentErrors(attachments))];
     if (errors.length) throw fieldErrors(errors);
     const query = queryFor(req,{
       sortFields:['id'], defaultSort:'id,asc',
@@ -2385,9 +2477,11 @@ export function createPipelinesRouter(deps) {
         return value === 'true';
       }})),
     });
-    const {digest,pendingCount,body} = await provisionRun(intent,{taskId:null},null,choices);
+    const {digest,pendingCount,body} = await provisionRun(intent,{taskId:null},null,
+      attachments === undefined ? choices : {...choices,attachments});
     const visible = body.dependencies.filter(d => Object.entries(query.filters).every(([k,v]) => d[k] === v));
-    res.json({digest,ready:pendingCount === 0,pendingCount,...paginate(visible,query)});
+    res.json({digest,ready:pendingCount === 0,pendingCount,...paginate(visible,query),
+      ...(body.adaptive && {adaptive:previewView(body.adaptive)})});
   }));
 
   router.post(`${BASE}/runs`, route(async (req, res) => {
@@ -2432,9 +2526,10 @@ export function createPipelinesRouter(deps) {
    * What a failed start leaves behind. A definitive rejection before anything was provisioned
    * releases the reservation, so the same ID and body can be sent again. An attached start that
    * had recorded its checkout or created its task is kept as `failed`, and its problem names the
-   * reservation, so the owner can retry it with the same ID or close it.
+   * reservation, so the owner can retry it with the same ID or close it. An adaptive start is kept
+   * the same way: its request is measured, also when it never became a run.
    */
-  function settleFailedStart(requestId, error, attached) {
+  function settleFailedStart(requestId, error, { attached, adaptive }) {
     const current = requestStore.get(requestId);
     if (!current || runStore.getByRequestId(requestId)) return error;
     const taskExists = current.taskId !== null && Boolean(taskStore.get(current.taskId));
@@ -2442,7 +2537,7 @@ export function createPipelinesRouter(deps) {
       requestStore.release(requestId);
       return error;
     }
-    if (!attached) return error;
+    if (!attached && !adaptive) return error;
     const failed = requestStore.transition(requestId, { from: PROVISIONING_STATES.RESERVED, to: PROVISIONING_STATES.FAILED }) ?? current;
     const reservation = { requestId, runId: failed.runId, taskId: failed.taskId, provisioningState: failed.provisioningState };
     if (error instanceof PipelineError) {
@@ -2450,12 +2545,12 @@ export function createPipelinesRouter(deps) {
       return error;
     }
     if (error instanceof AttachmentPublishError) return new PipelineError(error.message, error.status, error.errors, { reservation });
-    return Object.assign(new PipelineError('The attached start could not be provisioned. Retry it to resume.', 500, undefined, { reservation }), { cause: error });
+    return Object.assign(new PipelineError(`The ${attached ? 'attached ' : ''}start could not be provisioned. Retry it to resume.`, 500, undefined, { reservation }), { cause: error });
   }
 
   /** @returns {Promise<{ run: object, status: 200 | 201, view: object }>} */
   async function startRun(req, staged) {
-    const body = req.body;
+    let body = req.body;
     if (typeof body?.input === 'string') body.input = normalizeRunInput(body.input);
     const fields = body && typeof body === 'object' && !Array.isArray(body) ? {...body} : body;
     const errors = [];
@@ -2473,13 +2568,16 @@ export function createPipelinesRouter(deps) {
       throw new PipelineError('Use the owner browser to confirm dependency decisions.', 403);
     }
     const { requestId } = body;
+    const existing = runStore.getByRequestId(requestId);
+    // Every adaptive run is measured. A replay asks the recorded run, whose workflow may be gone by now.
+    const adaptive = existing ? existing.definition.adaptive !== undefined : isAdaptiveWorkflow(workflowStore.get(body.workflowId));
+    if (adaptive && body.objective === undefined) body = { ...body, objective: defaultObjective() };
     const attachmentIdentities = staged?.files?.length
       ? staged.files.map(file => ({ name: file.name, sizeBytes: file.sizeBytes, digest: file.digest }))
       : undefined;
     const reviewHash = body.preflight && createHash('sha256').update(JSON.stringify(body.preflight)).digest('hex');
     const params = serializeStartParams({ ...body, reviewHash, attachments: attachmentIdentities });
     let reservation = requestStore.get(requestId);
-    const existing = runStore.getByRequestId(requestId);
     if (!reservation && existing) throw reusedRequest();
     if (!reservation) reservation = requestStore.reserve(requestId, params);
     else {
@@ -2518,7 +2616,7 @@ export function createPipelinesRouter(deps) {
         const { run, status } = await provisionRun(body, reservation, publication);
         return { run, status, view: await asRunView(run) };
       } catch (error) {
-        throw settleFailedStart(requestId, error, publication !== null);
+        throw settleFailedStart(requestId, error, { attached: publication !== null, adaptive });
       } finally {
         startsInFlight.delete(requestId);
       }
@@ -2588,9 +2686,13 @@ export function createPipelinesRouter(deps) {
     if (!stopped && body.developmentOptOut !== undefined) {
       throw new PipelineError('Stop the run to change its automatic development setting.', 409);
     }
+    if (run.definition.adaptive && developmentOptOut) {
+      throw new PipelineError('An Adaptive run cannot opt out of automatic development.', 409);
+    }
     const developer = stopped && developmentPolicy
       ? await checkDevelopment(() => remainingDeveloper(run, {
         select: ({ host }) => developmentPolicy.select({ host, agents: agentStore.list() }),
+        selectAdaptive,
         checkRoot: developmentPolicy.checkRoot,
       }, developmentOptOut)) : null;
     const managed = step => developmentNode(step) && (stopped ? developer !== null
@@ -2614,6 +2716,7 @@ export function createPipelinesRouter(deps) {
       const agent = agentStore.get(typeof override === 'string' ? override : override.agentId);
       if (!agent) throw fieldError('stepOverrides', 'Choose an existing agent for the step');
       requireSoloDeveloper(developmentOptOut, run.definition.steps[index], agent);
+      requireIndependentVerifier(run, run.definition.steps[index], agent);
       const replacement = attributedAgent(agentAtOverrideEffort(agent, override), 'override', null);
       const { nextAgent, ...step } = run.definition.steps[index];
       if (agent.id === (nextAgent ?? step.agent).id && replacement.launchCommand === (nextAgent ?? step.agent).launchCommand) return run;
@@ -2663,6 +2766,7 @@ export function createPipelinesRouter(deps) {
       const source = Object.hasOwn(stepOverrides, step.name) ? 'override' : 'team';
       const replacement = snapshotNodeAgent(agent, source, team, step.role, agentStore, stepOverrides[step.name]);
       requireSoloDeveloper(developmentOptOut, step, replacement);
+      requireIndependentVerifier(run, step, replacement);
       return replaceRemainingAgent(run, index, progress, replacement);
     });
     const selected = team && steps.some((step, index) => step !== run.definition.steps[index]
@@ -3050,7 +3154,7 @@ export function createPipelinesRouter(deps) {
       message,
       timestamp: new Date().toISOString(),
       path: req.originalUrl.split('?')[0],
-      ...(req.path.endsWith('/builtin-update') || req.path === BASE+'/runs' || req.path === BASE+'/runs/preflight' || /^\/api\/pipelines\/runs\/[^/]+\/quality(?:\/records|\/dispositions)?$/.test(req.path) || req.path.startsWith(BASE+'/improvements/quality') || req.path.startsWith(BASE+'/improvements/proposals/') ? {instance:req.path} : {}),
+      ...(req.path.endsWith('/builtin-update') || req.path === BASE+'/runs' || req.path === BASE+'/runs/preflight' || /^\/api\/pipelines\/runs\/[^/]+\/quality(?:\/records|\/dispositions)?$/.test(req.path) || req.path.startsWith(BASE+'/improvements/quality') || req.path.startsWith(BASE+'/improvements/proposals/') || req.path === BASE+'/improvements/trusted-agents' || req.path === BASE+'/improvements/experiments/start' ? {instance:req.path} : {}),
       traceId,
       ...(fieldErrorsList ? { errors: fieldErrorsList } : {}),
       ...(error instanceof PipelineError && error.extra ? error.extra : {}),

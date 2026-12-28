@@ -138,6 +138,21 @@ function fixture({ effort = 'high', model = 'm1', alternate = false, teamEffort,
   };
 }
 
+it('adaptive-learning keeps the legacy team path from modifying defaults using Adaptive evidence', () => {
+  const f = fixture();
+  try {
+    const proposal = f.propose();
+    f.workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+    expect(() => f.trials.decide(proposal.id, { action: 'start', revision: proposal.revision }))
+      .toThrow(/independent corroboration/);
+    f.trials.refresh();
+    expect(f.trials.list().every(item => item.status === 'superseded')).toBe(true);
+    expect(f.teams.get(f.team.id).revision).toBe(1);
+  } finally {
+    f.db.close();
+  }
+});
+
 describe('bounded team role trials', () => {
   it('pins three matching runs across projects, explains a single role change, and deduplicates across restart', () => {
     const f = fixture();

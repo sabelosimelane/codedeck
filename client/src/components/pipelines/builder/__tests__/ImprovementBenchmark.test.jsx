@@ -4,6 +4,8 @@ import { render, screen, cleanup, fireEvent } from '@testing-library/react';
 import ImprovementProposal from '../ImprovementProposal';
 import { validateBenchmark, validateBenchmarkPage } from '../../../../utils/benchmarkResponse';
 
+vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast() {} }) }));
+
 const metrics = {
   total: 2,
   correct: 2,

@@ -43,6 +43,23 @@ The workflow verifier owns full verification. Keep an adjacent case out of the d
 
 When a repaired rule fails again, review the earlier assumption, the new counterexample and every caller. The development assignment requires a `REDESIGN` line with the earlier assumption, structural change and affected callers. Follow any additional `DESIGN` and `REGRESSION` instructions in the prompt. Internal Crew uses the review fields `assumption`, `change` and `callers`. Earlier cases return as controls unless explicitly reproduced as failures. Prove the combined set before returning the repair.
 
+## In an adaptive run
+
+The [Adaptive workflow](steering/product.md#adaptive-workflow) keeps the evidence above and replaces the pause. In every other workflow nothing changes.
+
+| | Existing workflows | Adaptive delivery |
+|---|---|---|
+| A rule fails again | The run pauses for **Design review** until the owner chooses Resume | The original developer must record a diagnosis with a changed approach and a regression for every case (`crew diagnose`) before finishing. The run goes on |
+| It fails after that | It pauses again | One fresh specialist gets one attempt, then the rule is held for the owner |
+| What waits | The whole run | The rule and what depends on it |
+| What the owner gives | Resume | An answer in words, which allows one attempt |
+
+The diagnoses are the source of the `REDESIGN` lines. `DESIGN`, `REGRESSION`, the red and green receipts and the `HOLDOUT` of the verifier stay required. An internal repair and a Verify finding of the same failure use one attempt together. After a Resume the red proofs are asked again for every rule of the repair, also for a piece that was merged already.
+
+The crew's rules are in [its README](../crew/README.md#repairs-that-fail-again). A case found after the diagnosis is new: the repair cannot be finished until `crew diagnose` gives it a regression too, and the approach may stay the same for that. CodeDeck checks that the approach is worded differently and that each case has a named test. Whether the diagnosis is right is for Verify to find out.
+
+Verify sends a product rule back only with a failing `PROOF` of the same ID on the current candidate. A fault of a test or its evidence is its own work. See [independent verification](steering/api-standards.md#independent-verification).
+
 ## Evaluate the change
 
 Compare [workflow performance](workflow-performance.md) within the same workflow type and revision, with the verified, failed and stopped counts visible. Attribute a reopening to the first fixer and the later effort to the agent who performed it. A second report already open when the first fix closed cannot establish a reopening. The dashboard counts a reopening only after another accepted fix. An unresolved recurrence can therefore precede its appearance in this metric.

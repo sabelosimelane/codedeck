@@ -16,6 +16,14 @@ const RUNNER_OUTPUT_RE = /(?:^|\/)test-results\/(?:.*\/)?[^/]*\.(?:json|md|png|j
 const TEST_FILE_RE = /(?:^|\/)(?:__tests__\/.*|.*\.(?:test|spec)\.[cm]?[jt]sx?|.*Test\.(?:java|kt|py)|test_.*\.py)$/i;
 const CONTRACT_FILE_RE = /(?:^|\/)(?:contracts?\/.*|schemas?\/.*|.*\.proto|.*\.graphql|openapi\.(?:ya?ml|json))$/i;
 
+/** Whether the manifest records a changed path without its content, by its path alone. */
+export const isUncomparedPath = (path) => SECRET_FILE_RE.test(path);
+/** Whether the manifest leaves out a file Git does not track: output of a test runner, and logs. */
+export const isRunnerOutput = (path) => LOG_EXCLUDE_RE.test(path) || RUNNER_OUTPUT_RE.test(path);
+
+/** Which of the manifest's digests a changed file counts in, by its path alone. */
+export const inputDimension = (path) => (TEST_FILE_RE.test(path) ? 'test' : CONTRACT_FILE_RE.test(path) ? 'contract' : 'source');
+
 function normalizeRel(filePath) {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -294,9 +302,10 @@ export async function buildCandidateManifest({
     const sourceItems = [];
     const testItems = [];
     for (const [p, d] of sortedAll) {
-      if (TEST_FILE_RE.test(p)) {
+      const dimension = inputDimension(p);
+      if (dimension === 'test') {
         testItems.push([p, d]);
-      } else if (CONTRACT_FILE_RE.test(p)) {
+      } else if (dimension === 'contract') {
         contractItems.push({ path: p, digest: d });
       } else {
         if (!generated || (p !== generated && p !== CHANGELOG)) sourceItems.push([p, d]);

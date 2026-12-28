@@ -7,6 +7,7 @@ import { scoreTeam, deliveryVerdict } from '../../shared/scoring/index.mjs';
 import { assessmentPacket, validateChunk, reconcileChunks, requirementIndex } from './assessment-packet.js';
 import { createAssessmentProgress } from './assessment-progress.js';
 import { TEAM_POLICY_VERSION } from '../../shared/scoring/team.mjs';
+import { NOT_OBJECTIVE } from './objective-journal.js';
 import { findTaskLineageRuns } from './quality-service.js';
 import { createDecisionStore } from './decision-store.js';
 import { createDeliveryEvidence } from './team-delivery-evidence.js';
@@ -111,6 +112,10 @@ export function createTeamObservations({
       })),
     );
   }
+  // What a run cost and what its owner said of the result are not evidence of the delivery: recorded
+  // after its assessment, they must not have it assessed, and paid for, again.
+  const latestEvidence = (runId) =>
+    db.prepare(`SELECT MAX(e.seq) AS seq FROM quality_events e WHERE e.run_id=? AND ${NOT_OBJECTIVE}`).get(runId).seq;
   function identity(run, allRuns) {
     const deliverySignature = deliveryFor(run);
     const revisions = lineage(run, allRuns).map((r) => {
@@ -120,7 +125,7 @@ export function createTeamObservations({
           throw new Error('Invalid ' + kind + ' evidence identity for ' + r.id);
       const latest = runs.quality?.latestSnapshot(r.id);
       const seq = latest
-        ? db.prepare('SELECT MAX(seq) AS seq FROM quality_events WHERE run_id=?').get(r.id).seq
+        ? latestEvidence(r.id)
         : null;
       return [r.id, r.input, revision, latest?.id, seq];
     });

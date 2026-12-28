@@ -17,6 +17,16 @@ export function resolveRunProgressFile({ definitionProgressFile, workflowProgres
   return isProgressFilePath(composed, 512) ? { file: composed, optional: false } : null;
 }
 
+/**
+ * Where a run's phases are read. An adaptive run is held to the file pinned at its launch: the
+ * plan.md in its notes is its member's own working plan, and a later change of the workflow is not its.
+ */
+function progressSourceOf(run, workflowProgressFile) {
+  const { adaptive, progressFile = null, notesDir = null } = run.definition ?? {};
+  if (adaptive && progressFile === null) return null;
+  return resolveRunProgressFile({ definitionProgressFile: progressFile, workflowProgressFile, input: run.input, notesDir });
+}
+
 export function parsePhaseBreakdown(markdown) {
   if (typeof markdown !== 'string') throw new TypeError('markdown must be a string');
   const phases = [];
@@ -297,8 +307,7 @@ export async function readRunProgress({ run, workflowProgressFile, progressReade
   if (workflowProgressFile !== null && typeof workflowProgressFile !== 'string') throw new TypeError('workflowProgressFile must be null or a string');
   if (!progressReader || typeof progressReader.read !== 'function') throw new TypeError('progressReader.read must be a function');
   if (typeof progressReader.worktreeExists !== 'function') throw new TypeError('progressReader.worktreeExists must be a function');
-  const source = resolveRunProgressFile({ definitionProgressFile: run.definition.progressFile,
-    workflowProgressFile, input: run.input, notesDir: run.definition.notesDir });
+  const source = progressSourceOf(run, workflowProgressFile);
   if (source === null || !['present', 'external', 'removal_blocked'].includes(run.worktreeState)) return null;
   const exists = await progressReader.worktreeExists(run.worktreePath);
   if (typeof exists !== 'boolean') throw new TypeError('progressReader.worktreeExists must return a boolean');
@@ -330,13 +339,13 @@ export async function readRunProgress({ run, workflowProgressFile, progressReade
 
 /**
  * Every phase of a run's plan, for review scope (Spec §5.1): its required progress file, or the
- * optional plan.md in its notes. `absent` is a plan that does not exist, told apart from one that
+ * optional plan.md in its notes, which an adaptive run has not. `absent` is a plan that does not exist, told apart from one that
  * cannot be read, which names why in `detail`; a required plan's absence is reported, not taken
  * for unphased work.
  */
 export async function readRunPlanBreakdown({ run, fs = defaultFs } = {}) {
   if (typeof run?.worktreePath !== 'string' || !path.isAbsolute(run.worktreePath)) throw new TypeError('readRunPlanBreakdown: run.worktreePath must be an absolute path');
-  const source = resolveRunProgressFile({ definitionProgressFile: run.definition?.progressFile ?? null, workflowProgressFile: null, input: run.input, notesDir: run.definition?.notesDir ?? null });
+  const source = progressSourceOf(run, null);
   const required = source !== null && !source.optional;
   const answer = (status, phases = []) => ({ status, required, phases });
   const unreadable = detail => ({ ...answer('unreadable'), detail: String(detail).slice(0, 200) });

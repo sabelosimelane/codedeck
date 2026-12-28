@@ -292,6 +292,36 @@ export function mountImprovements({
         throw err;
       }
     });
+  if (service.trustedAgents) {
+    const trusted = base + '/trusted-agents';
+    const proposal = base + '/proposals/:id';
+    const requireOwner = req => {
+      if (!ownerBrowser(req)) throw new PipelineError('Use the owner browser for this decision.', 403);
+    };
+    router.get(trusted, endpoint(() => service.trustedAgents()));
+    router.put(trusted, endpoint(req => {
+      requireOwner(req);
+      return service.saveTrustedAgents(req.body);
+    }));
+    router.get(proposal + '/corroboration', endpoint(req => service.corroboration(req.params.id)));
+    router.post(proposal + '/rollback', endpoint(req => {
+      requireOwner(req);
+      const body = req.body;
+      if (!body || typeof body !== 'object' || Array.isArray(body))
+        throw fieldError('body', 'Send a workflow revision and operation UUID');
+      const errors = [];
+      if (!Number.isSafeInteger(body.revision) || body.revision < 1)
+        errors.push({ field: 'revision', message: 'Use a positive revision number' });
+      if (!isUuid(body.operationId))
+        errors.push({ field: 'operationId', message: 'Use an operation UUID' });
+      for (const field of Object.keys(body)) {
+        if (!['revision', 'operationId'].includes(field))
+          errors.push({ field, message: 'Unexpected field' });
+      }
+      if (errors.length) throw new PipelineError('One or more fields failed validation.', 400, errors);
+      return service.rollback(req.params.id, body, true);
+    }));
+  }
   if (service.experiments) {
     mountExperiments({ router, service, route, endpoint, ownerBrowser, fieldError, queryFor, PipelineError });
   }

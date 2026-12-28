@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
+import { activityPage } from '../src/activity-page.js';
 import { openDatabase } from '../src/board/db.js';
 import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
 import { openCrew } from '../src/crew.js';
@@ -21,6 +22,10 @@ import { EXIT, runBrief } from '../src/run.js';
 import { settingsReply } from '../src/settings.js';
 import { createServices } from '../src/services/stack.js';
 import { exportLines } from '../src/services/templates.js';
+import { recoveryAnswer } from '../src/recovery-answer.js';
+import { recoveryPage } from '../src/recovery-page.js';
+import { reusePage } from '../src/reuse-page.js';
+import { staffingPage } from '../src/staffing-page.js';
 import { checkNativeModule } from '../src/start-check.js';
 import { requirePane } from '../src/terminal/pane-wire.js';
 import { runTerminal } from '../src/terminal/program.js';
@@ -180,10 +185,17 @@ async function pruneCommand(services) {
  * With `--brief <file>` it is one round for a person at the terminal (§10.1).
  */
 async function runCommand(args) {
-  const found = runOptions(args, ['--auto-checks'], ['--brief', '--profile']);
+  const found = runOptions(args, ['--auto-checks'], ['--brief', '--profile', '--policy', '--intent']);
   const autoChecks = found['auto-checks'] === true;
   if (!found.profile) throw new Error('run needs --profile <name>');
-  if (!found.brief) return terminalCommand(found.profile, autoChecks);
+  let adaptive = null;
+  if (found.policy !== undefined || found.intent !== undefined) {
+    if (found.policy !== 'adaptive-v1') throw new Error('Adaptive development needs --policy adaptive-v1');
+    if (found.intent !== 'deliver' && found.intent !== 'diagnose') throw new Error('Adaptive development needs --intent deliver or --intent diagnose');
+    if (!autoChecks) throw new Error('Adaptive development needs --auto-checks');
+    adaptive = { intent: found.intent };
+  }
+  if (!found.brief) return terminalCommand(found.profile, autoChecks, adaptive);
   let brief;
   try {
     brief = readFileSync(path.resolve(found.brief), 'utf8');
@@ -194,11 +206,11 @@ async function runCommand(args) {
 
   const stop = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => stop.abort());
-  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, autoChecks, brief, print, signal: stop.signal });
+  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, autoChecks, adaptive, brief, print, signal: stop.signal });
   process.exitCode = code;
 }
 
-async function terminalCommand(profileName, autoChecks) {
+async function terminalCommand(profileName, autoChecks, adaptive) {
   // Before anything is read or made: without a terminal there is nobody to run for.
   if (!process.stdin.isTTY) throw new Error('the crew needs a terminal for its input; without one, give it a brief with `run --brief <file>`');
   if (autoChecks) requirePane(process.env.TMUX_PANE);
@@ -207,7 +219,7 @@ async function terminalCommand(profileName, autoChecks) {
   // A terminal that closed takes its output with it; the crew still has to clear up.
   process.stdout.on('error', error => { if (!['EIO', 'EPIPE'].includes(error.code)) throw error; });
   const crew = await openCrew({
-    worktree: process.cwd(), home: crewHome(), profileName, autoChecks,
+    worktree: process.cwd(), home: crewHome(), profileName, autoChecks, adaptive,
     print: line => (session ? String(line).split('\n').forEach(one => session.event(one)) : print(line)),
     onCounts: counts => session?.counts(counts),
   });
@@ -292,7 +304,7 @@ async function main(args) {
     return;
   }
   if (args[0] === 'clean') return cleanCommand(args.slice(1));
-  if (['performance', 'effort', 'quality'].includes(args[0])) {
+  if (['performance', 'effort', 'quality', 'activity', 'staffing', 'reuse', 'recovery'].includes(args[0])) {
     if (args.length !== 2) throw new Error(`${args[0]} takes one query`);
     let query;
     try {
@@ -300,8 +312,19 @@ async function main(args) {
     } catch {
       throw new Error(`${args[0]} query must be JSON`);
     }
-    const page = { performance: performancePage, effort: effortPage, quality }[args[0]];
+    const page = { performance: performancePage, effort: effortPage, quality, activity: activityPage, staffing: staffingPage, reuse: reusePage, recovery: recoveryPage }[args[0]];
     print(JSON.stringify(page(crewHome(), query)));
+    return;
+  }
+  if (args[0] === 'recovery-answer') {
+    if (args.length !== 2) throw new Error('recovery-answer takes one answer');
+    let input;
+    try {
+      input = JSON.parse(args[1]);
+    } catch {
+      throw new Error('recovery-answer must be JSON');
+    }
+    print(JSON.stringify(await recoveryAnswer(crewHome(), input)));
     return;
   }
   if (args[0] === 'stats') return statsCommand(args.slice(1));
@@ -316,7 +339,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, activity, staffing, reuse, recovery, recovery-answer, clean, services, prune`);
 }
 
 try {

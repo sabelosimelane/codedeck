@@ -9,7 +9,38 @@ const page = { page: 2, size: 5 };
 const premise = {key:'session.fresh',rule:'Keep the session current',cases:[
   {name:'deleted',outcome:'fail'}, {name:'renamed',outcome:'pass'}, {name:'unchanged',outcome:'pass'},
 ]};
+// Every optional or nullable field is given, so that a null in its place is refused.
+const hypothesis = {
+  cause: { key: 'cache-stale', claim: 'The cache is stale' }, symptoms: ['T1'], prediction: 'The total doubles',
+  probe: { file: 'test/total.test.js', name: 'fails' }, control: { file: 'test/total.test.js', name: 'control' },
+  falsifier: 'The total stays right', stop: 'One contrast', purpose: 'cause', paths: ['src/total.js'],
+  separate: { from: 'H1', prerequisite: 'a second request' },
+};
+const evidence = {
+  hypothesis: 'H1', relation: 'inconclusive', explains: [], basis: { kind: 'assertion' }, observation: 'Could not tell', paths: [],
+};
+const focused = {
+  runner: 'node', cwd: './', file: 'test/total.test.js', name: 'adds', risk: 'totals', purpose: 'repeat', reason: 'after a rebase', reads: [],
+};
+const diagnosis = {
+  rule: 'R1', missed: 'The late write', approach: 'Check before each write', why: 'The first check ran too early',
+  callers: 'save and publish', regressions: [{ case: 'changed during the last wait', test: 'refuses a stale session' }],
+};
+const unable = { reason: 'No safe test target', evidence: 'the suite needs a live server' };
+const reconcile = { rule: 'R2', sameAs: 'R1', reason: 'The same rule under another name' };
+const recoveryAnswer = {
+  workflowRunId: '00000000-0000-4000-8000-000000000072',
+  crewRunId: '00000000-0000-4000-8000-000000000070',
+  questionId: 'Q1', generation: 2,
+  operationId: '00000000-0000-4000-8000-000000000073',
+  answer: 'Use the other store',
+};
 const commands = [
+  ['investigate', 'investigate', hypothesis, false, ['separate']], ['evidence', 'evidence', evidence],
+  ['conclude', 'conclude', { result: 'refuted', reason: 'the contrast passed' }], ['test', 'test', focused, true],
+  ['diagnose', 'diagnose', diagnosis], ['unable', 'unable', unable],
+  ['reconcile', 'reconcile', reconcile, false, ['sameAs']],
+  ['recovery.answer', 'recoveryAnswer', recoveryAnswer],
   ['premise', 'premise', {premise}],
   ['board', 'board', {}], ['status', 'status', {}], ['brief', 'brief', {}],
   ['plan.add', 'planAdd', plan], ['piece.add', 'pieceAdd', piece],
@@ -36,10 +67,17 @@ describe('Crew request boundary', () => {
     expect(result).toMatchObject({ run, args, long });
     expect(request).toEqual(args);
   });
-  it.each(commands)('refuses extraneous and null fields for %s', (command, _, args) => {
-    for (const field of ['unexpected', ...Object.keys(args)]) {
+  it.each(commands)('refuses extraneous and null fields for %s', (command, _, args, _long, nullable = []) => {
+    for (const field of ['unexpected', ...Object.keys(args).filter(name => !nullable.includes(name))]) {
       expect(() => readCommand(command, { ...structuredClone(args), [field]: null })).toThrow(ProblemsError);
     }
+  });
+  it('takes null for a hypothesis that is separate from none', () => {
+    expect(readCommand('investigate', { ...hypothesis, separate: null }).args.separate).toBeNull();
+  });
+  it('accepts an explicit distinct rule in reconciliation', () => {
+    const args = { ...reconcile, sameAs: null };
+    expect(readCommand('reconcile', args)).toMatchObject({ run: 'reconcile', args });
   });
   it('keeps a rejected plan invalid on every replay', () => {
     const request = structuredClone(plan);

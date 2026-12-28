@@ -23,6 +23,7 @@ import {
   validateOutcome,
 } from '../../../../../shared/workflow-improvements.mjs';
 import ImprovementProposal, { duration } from './ImprovementProposal';
+import TrustedAgents from './TrustedAgents';
 import ImprovementsLinks from './ImprovementsLinks';
 import WorkflowExperiments from './WorkflowExperiments';
 import TeamImprovements from './TeamImprovements';
@@ -428,6 +429,7 @@ function WorkflowImprovements({ openExperiments, workflows, projects = [], onCha
     [error, setError] = useState(''),
     [actionError, setActionError] = useState(null),
     [busy, setBusy] = useState(false);
+  const [trustedPoolVersion, setTrustedPoolVersion] = useState(0);
   const [drill, setDrill] = useState(null),
     [source, setSource] = useState(null),
     [implementation, setImplementation] = useState(null);
@@ -552,6 +554,11 @@ function WorkflowImprovements({ openExperiments, workflows, projects = [], onCha
       workflow={workflows.find((w) => w.id === p.workflowId)}
       projects={projects}
       busy={busy}
+      corroborationRefreshKey={version + ':' + trustedPoolVersion}
+      onRollback={() => {
+        setVersion((v) => v + 1);
+        onChanged?.();
+      }}
       implement={(proposal, project) => setImplementation({ proposal, project })}
     />
   );
@@ -569,6 +576,7 @@ function WorkflowImprovements({ openExperiments, workflows, projects = [], onCha
           </button>
         </header>
         {switcher}
+        <TrustedAgents onSaved={() => setTrustedPoolVersion((v) => v + 1)} />
         <div className="imp-filters">
           <label>
             Workflow

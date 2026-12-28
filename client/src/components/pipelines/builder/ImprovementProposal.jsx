@@ -1,4 +1,5 @@
 import ImprovementBenchmark from './ImprovementBenchmark';
+import ProposalCorroboration from './ProposalCorroboration';
 import React, { useState } from 'react';
 import { metricNames } from '../../../../../shared/workflow-improvements.mjs';
 
@@ -13,7 +14,10 @@ const layers = {
 };
 const metricValue = (key, v) =>
   v === null ? 'Unavailable' : key === 'activeMs' ? duration(v) : Number(v.toFixed(2));
-export default function ImprovementProposal({ openExperiments, proposal: p, workflow, action, actionError, openRun, projects, implement, busy }) {
+export default function ImprovementProposal({
+  openExperiments, proposal: p, workflow, action, actionError, openRun, projects, implement, busy,
+  corroborationRefreshKey, onRollback,
+}) {
   const [reason, setReason] = useState(''),
     [destination, setDestination] = useState('');
   const d = p.draft,
@@ -35,7 +39,7 @@ export default function ImprovementProposal({ openExperiments, proposal: p, work
         {d.kind} · Revision {p.revision} · {p.status}
       </div>
       <h4>{d.title}</h4>
-      <p>{d.reason}</p>
+      <p><strong>Proposer assessment</strong> · {d.reason}</p>
       {references(d.citations, 'Source runs')}
       <details open={p.status === 'pending'}>
         <summary>Proposed change and test</summary>
@@ -61,6 +65,14 @@ export default function ImprovementProposal({ openExperiments, proposal: p, work
         ? <p>Dismissal reason · {p.reason}</p>
         : <p><strong>{p.reason}</strong></p>)}
       {p.evaluation && <ImprovementBenchmark key={p.evaluation.id} value={p.evaluation} />}
+      <ProposalCorroboration
+        proposalId={p.id}
+        refreshKey={corroborationRefreshKey}
+        workflowRevision={workflow?.revision}
+        canStartTrial={d.kind === 'workflow' && p.status === 'pending' && workflow?.revision === p.revision}
+        openTrials={d.kind === 'workflow' ? () => openExperiments(p.workflowId) : undefined}
+        onRollback={onRollback}
+      />
       {actionError && <p role="alert">{actionError}</p>}
       {p.status === 'pending' && stale && (
         <p>

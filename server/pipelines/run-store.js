@@ -6,11 +6,12 @@ import { repairBudget } from './repair-budget.js';
 import { createQualityStore } from './quality-store.js';
 import { checkedAssignment, createTeamAttribution } from './team-attribution.js';
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
+import { obligationsFile, validateAdaptiveBlock } from '../../shared/adaptive-workflow.mjs';
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const SINGLE_LINE = /[\x00-\x1f\x7f]/;
@@ -257,10 +258,22 @@ function validateTeamLabel(id, team) {
   return { name: requireString(id, 'definition.team.name', team.name, { max: 64 }).trim(), changed: team.changed };
 }
 
+/** The pinned block of an adaptive run, and the notes folder its obligations are written to. */
+function validateAdaptive(id, { adaptive, notesDir, progressFile }) {
+  const [problem] = validateAdaptiveBlock(adaptive);
+  if (problem) fieldError(id, `definition.adaptive.${problem.field}`, problem.message);
+  if (notesDir === null) fieldError(id, 'definition.notesDir', 'is required for an adaptive run');
+  const { intent, obligations, obligationsDigest } = adaptive;
+  const text = obligationsFile({ intent, progressFile, obligations });
+  if (createHash('sha256').update(text).digest('hex') !== obligationsDigest) {
+    fieldError(id, 'definition.adaptive.obligationsDigest', 'does not match the obligations');
+  }
+}
+
 function validateDefinition(id, definition) {
   if (!isPlainObject(definition)) fieldError(id, 'definition', 'must be an object');
   for (const key of Object.keys(definition)) {
-    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability'].includes(key)) {
+    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability', 'adaptive'].includes(key)) {
       fieldError(id, `definition.${key}`, 'unknown field');
     }
   }
@@ -296,6 +309,7 @@ function validateDefinition(id, definition) {
       fieldError(id, 'definition.closureCapability', 'expected a supported closure protocol matching the pinned steps');
     }
   }
+  if (Object.hasOwn(definition, 'adaptive')) validateAdaptive(id, definition);
   return {
     workflowId: definition.workflowId,
     workflowName: definition.workflowName.trim(),
@@ -308,6 +322,8 @@ function validateDefinition(id, definition) {
     inputMode,
     // A run stored before runs were labelled has no `team`; it reads as a run with no team.
     ...(Object.hasOwn(definition, 'team') && { team: validateTeamLabel(id, definition.team) }),
+    // Pinned at launch for an adaptive run only; a run without it behaves as it always did.
+    ...(Object.hasOwn(definition, 'adaptive') && { adaptive: definition.adaptive }),
     steps,
   };
 }
@@ -940,6 +956,8 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
       const body = snapshotBody(id, snapshot);
       saveSnapshot.run(randomUUID(), id, snapshot.digest, body, stamp);
     }
+    // In the same transaction: a run that is measured is never stored without its objective.
+    if (input.objective !== undefined) quality.objectives.open(id, input.objective);
     return get(id);
   });
   return {

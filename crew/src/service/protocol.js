@@ -10,6 +10,10 @@ import { activities, issueProblem, validIssueIds } from '../board/repair-issues.
 import { validatePremise } from '../board/repair-proof.js';
 import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
+import { validateEstimate } from '../admission.js';
+import { validateCheck } from '../check-identity.js';
+import { isAnswer, MOST_ANSWER, validateDiagnosis, validateReconcile, validateUnable } from '../board/recovery-records.js';
+import { validateEvidence, validateHypothesis } from '../investigation.js';
 
 const KEY = /^[a-z0-9-]{1,32}$/;
 const DEFAULT_SIZE = 20;
@@ -103,6 +107,14 @@ const paging = {
 };
 const byPiece = { id: required(pieceId) };
 const byNote = { id: required(noteId) };
+const uuid = matching(PATTERNS.uuid, 'must be a UUID');
+// What the owner answers a blocked repair: the socket's command and `codedeck-crew recovery-answer` take the same.
+const answerFields = {
+  workflowRunId: required(uuid), crewRunId: required(uuid),
+  questionId: required(matching(PATTERNS.question, 'must be a question, such as Q1')),
+  generation: required(test('must be a whole number of at least 1', value => Number.isSafeInteger(value) && value >= 1)),
+  operationId: required(uuid), answer: required(test(`must be text of 1 to ${MOST_ANSWER} characters, with no control character but a line break or tab`, isAnswer)),
+};
 const changes = fields => Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, optional(field.check)]));
 const memberId = matching(MEMBER, 'must be a member, such as m2');
 const noteFields = { kind: required(kind), body: required(textOf(2000)), paths: optional(list(0, 10, path), []) };
@@ -111,10 +123,12 @@ const noteFields = { kind: required(kind), body: required(textOf(2000)), paths: 
 const COMMANDS = {
   // The owner's alone: the service takes it only with the owner's token.
   board: { run: 'board', fields: {} },
+  'recovery.answer': { run: 'recoveryAnswer', fields: answerFields },
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
   'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
   'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), ...issueFields, repairs: optional(list(1, 30, pieceId)),
+    assumes: optional(matching(/^H[1-9]\d*$/, 'must be a hypothesis, such as H1')),
     premise: optional(structured(validatePremise)), findings: optional(structured(validateFindings)), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
   'piece.amend': { run: 'pieceAmend', fields: { ...byPiece, ...changes(pieceFields(pieceId)) }, change: true },
   'piece.drop': { run: 'pieceDrop', fields: byPiece },
@@ -131,11 +145,19 @@ const COMMANDS = {
   say: { run: 'say', fields: { to: required(matching(/^(all|reporter|m[1-9]\d*)$/, 'must be a member, such as m2, or all')), text: required(textOf(2000)) } },
   inbox: { run: 'inbox', fields: paging },
   wait: { run: 'wait', fields: {} },
+  // `whole`: the arguments are one record, checked by the module that owns it.
+  investigate: { run: 'investigate', whole: validateHypothesis },
+  evidence: { run: 'evidence', whole: validateEvidence },
+  conclude: { run: 'conclude', fields: { result: required(oneOf(['refuted', 'inconclusive'])), reason: required(textOf(500)) } },
+  test: { run: 'test', whole: validateCheck, long: true },
+  diagnose: { run: 'diagnose', whole: validateDiagnosis },
+  unable: { run: 'unable', whole: validateUnable },
+  reconcile: { run: 'reconcile', whole: validateReconcile },
   recruit: {
     run: 'recruit',
     fields: {
       config: required(matching(NAME, 'must be the name of a configuration of the profile')), reason: required(textOf(500)),
-      piece: optional(pieceId), handoff: required(textOf(4000)),
+      piece: optional(pieceId), handoff: required(textOf(4000)), estimate: optional(structured(validateEstimate)),
     },
   },
   wake: { run: 'wake', fields: { id: required(memberId), text: required(textOf(2000)) } },
@@ -179,7 +201,11 @@ export function readEnvelope(line) {
 export function readCommand(command, args) {
   if (typeof command !== 'string' || !Object.hasOwn(COMMANDS, command)) refuse([['command', 'must name a supported command']]);
   if (!isObject(args)) refuse([['args', 'must be an object']]);
-  const { run, fields, change, long = false } = COMMANDS[command];
+  const { run, fields, whole, change, long = false } = COMMANDS[command];
+  if (whole) {
+    refuse(structured(whole)(args, command));
+    return { run, args, long };
+  }
   const problems = [];
   // The pieces validator fills in defaults. Never replace the caller's entries,
   // even on failure, or a retry could silently shed the rejected fields.

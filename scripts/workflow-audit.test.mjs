@@ -1,7 +1,9 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { inventory, validate, reconcile, detected } from './workflow-audit.mjs';
+import * as audit from './workflow-audit.mjs';
+import { discover, inventory, validate, reconcile, detected } from './workflow-audit.mjs';
 
 const path = 'server/pipelines/run-machine.js';
 const evidence = 'server/__tests__/sample.test.js';
@@ -208,4 +210,116 @@ test('full suite reports must contain successful, identified assertions from the
     ].map(change => ({ ...report, testResults: [{ ...file, ...change }] }))]) {
     assert.throws(() => suiteHits('server', invalid), /server regression/);
   }
+});
+
+const recorded = () => JSON.parse(readFileSync('docs/workflow-audit/operations.json', 'utf8'));
+const operationsOf = files => inventory(Object.fromEntries(files.map(file => [file, readFileSync(file, 'utf8')])));
+
+test('the recorded inventory names every operation of the merged sources', () => {
+  const actual = operationsOf(discover()), approved = recorded();
+  const stale = [...new Set([...Object.keys(actual), ...Object.keys(approved)])]
+    .filter(file => JSON.stringify(actual[file]) !== JSON.stringify(approved[file]));
+  assert.deepEqual(stale, []);
+  assert.ok(approved['server/pipelines/run-progress.js'].includes('progressSourceOf'));
+});
+
+test('the pinned block of an adaptive run is part of the scanned inventory', () => {
+  const file = 'shared/adaptive-workflow.mjs';
+  assert.ok(discover().includes(file), file);
+  assert.deepEqual(recorded()[file], operationsOf([file])[file]);
+  assert.ok(recorded()[file].includes('validateAdaptiveBlock'));
+});
+
+test('files left alone since the inventory was taken are accepted as recorded', () => {
+  const files = ['repair-proof/index.mjs', 'server/pipelines/run-machine.js', 'crew/src/service/protocol.js'];
+  const actual = operationsOf(files);
+  for (const file of files) assert.deepEqual(actual[file], recorded()[file], file);
+});
+
+const registerRows = () => ['engine', 'support', 'crew'].flatMap(name =>
+  JSON.parse(readFileSync(new URL('../docs/workflow-audit/' + name + '.json', import.meta.url), 'utf8')));
+
+for (const [id, file, titles] of [
+  ['adaptive-not-offered', 'server/__tests__/adaptive-publish.test.js', [
+    'refuses to add or dismiss it while safeguards are missing',
+    'adds it after the ordinary templates once every safeguard is proved',
+  ]],
+  ['adaptive-recovery-advance', 'crew/__tests__/adaptive-recovery-progress.test.js', [
+    'is refused until its diagnosis has a regression for a case that was found since',
+    'gets nothing from a repeated failure or from other work that passed',
+    'goes on under the same approach once the new case has its regression',
+  ]],
+]) {
+  test(id + ' registers both refusal and permitted behavior', () => {
+    const row = registerRows().find(entry => entry.id === id);
+    assert.ok(row, id);
+    for (const title of titles) {
+      assert.ok(row.proof.some(([path, match]) => path === file && match === title), title);
+    }
+  });
+}
+
+test('the Adaptive release register traces all four local journeys to named proofs', () => {
+  const proof = registerRows().find(entry => entry.id === 'adaptive-release-journeys')?.proof ?? [];
+  assert.equal(proof.length, 4);
+  assert.equal(new Set(proof.map(([, title]) => title)).size, 4);
+  assert.ok(proof.every(([file]) => file === 'server/__tests__/adaptive-journeys.test.js'));
+});
+
+// The inventory follows what the scanned sources import, so a shared module needs no list entry.
+const inventoried = (file, operation) => {
+  assert.ok(discover().includes(file), file);
+  assert.deepEqual(recorded()[file], operationsOf([file])[file]);
+  if (operation) assert.ok(recorded()[file].includes(operation), operation);
+  const sources = Object.fromEntries([[file, readFileSync(file, 'utf8') + '\nfunction unlistedDecision() {}']]);
+  assert.notDeepEqual(inventory(sources)[file], recorded()[file]);
+};
+
+test('shared staffing estimate', () => inventoried('shared/staffing-estimate.mjs', 'checkedEstimate'));
+test('shared objective records', () => inventoried('shared/objective-records.mjs'));
+test('server board records', () => inventoried('server/pipelines/board-records.js'));
+test('shared/adaptive-workflow.mjs is part of the inventory',
+  () => inventoried('shared/adaptive-workflow.mjs', 'validateAdaptiveBlock'));
+
+test('--check after the progress source change was merged', () => {
+  const out = execFileSync(process.execPath, ['scripts/workflow-audit.mjs', '--check'], { encoding: 'utf8' });
+  assert.match(out, /files, .* premises/);
+  assert.ok(recorded()['server/pipelines/run-progress.js'].includes('progressSourceOf'));
+});
+
+test('files that did not change after the inventory was taken are accepted', () => {
+  const files = ['server/pipelines/run-machine.js', 'server/pipelines/verification-progress.js', 'crew/src/admission.js'];
+  for (const file of files) assert.ok(discover().includes(file), file);
+  const actual = operationsOf(files);
+  for (const file of files) assert.deepEqual(actual[file], recorded()[file], file);
+});
+
+test('every shared module a scanned source imports is discovered without editing a list', () => {
+  const sources = {
+    'server/pipelines/new.js': "import { a } from '../../shared/invented-static.mjs';\n"
+      + "export * from '../../shared/invented-all.mjs';\n"
+      + "export { b } from '../../shared/invented-named.mjs';\n"
+      + "const late = () => import('../../shared/invented-dynamic.mjs');\n"
+      + "import other from '../store.js';\nimport { readFileSync } from 'node:fs';",
+    'shared/invented-static.mjs': "import './nested/invented-deeper.mjs';",
+    'shared/nested/invented-deeper.mjs': "import '../invented-static.mjs';",
+    'shared/invented-all.mjs': '', 'shared/invented-named.mjs': '', 'shared/invented-dynamic.mjs': '',
+  };
+  const readSource = file => {
+    assert.ok(Object.hasOwn(sources, file), 'read ' + file);
+    return sources[file];
+  };
+  assert.deepEqual(audit.sharedImports(['server/pipelines/new.js'], readSource).sort(),
+    Object.keys(sources).filter(file => file.startsWith('shared/')).sort());
+});
+
+test('an import whose target cannot be read fails the scan', () => {
+  assert.throws(() => audit.sharedImports(['server/a.js'], () => 'const load = name => import(name);'), /server\/a\.js.*dynamic import/);
+});
+
+test('today\'s shared modules are followed from their importers', () => {
+  const files = discover();
+  for (const file of ['shared/naming-providers.mjs', 'shared/suggestion-protocol.mjs', 'shared/prompt-suggestions.mjs',
+    'shared/staffing-estimate.mjs', 'shared/todo-repositories.mjs']) assert.ok(files.includes(file), file);
+  assert.equal(new Set(files).size, files.length);
 });

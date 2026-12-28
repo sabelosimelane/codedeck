@@ -5,6 +5,7 @@ import { constants } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile as defaultExecFile } from 'node:child_process';
 import { runGit } from './run-worktree.js';
+import { obligationsFile } from '../../shared/adaptive-workflow.mjs';
 
 export const NOTES_DIR = /^\.codedeck\/runs\/[0-9a-f]{8}$/;
 const LIMIT = 262_144;
@@ -231,7 +232,10 @@ export function buildReadme(definition, input, places, attachments) {
       lines.push(`- ${entry.repository} — ${entry.baseCommit}`);
     }
   }
-  lines.push('', '## How notes work', '', `Before starting, read this file, ${definition.notesDir}/brief.md (the owner's request and every question answered so far) and every earlier step note that exists.`, 'Before your final signal, write or replace your own note.', 'Start your note with one line `# <one-line summary>`. Then record what was done, what was decided and why, what is left, and where things are (paths).', `If the work has phases, keep ${definition.notesDir}/plan.md with ## Phase N: <title> sections and - [ ] or - [x] tasks. CodeDeck shows the current phase from it.`, 'This folder is ignored by git, belongs to this run, and is safe to delete once the run is over.', '');
+  lines.push('', '## How notes work', '', `Before starting, read this file, ${definition.notesDir}/brief.md (the owner's request and every question answered so far) and every earlier step note that exists.`, 'Before your final signal, write or replace your own note.', 'Start your note with one line `# <one-line summary>`. Then record what was done, what was decided and why, what is left, and where things are (paths).');
+  // The phases of an adaptive run come from its pinned progress file alone (progressSourceOf in run-progress.js).
+  if (!definition.adaptive) lines.push(`If the work has phases, keep ${definition.notesDir}/plan.md with ## Phase N: <title> sections and - [ ] or - [x] tasks. CodeDeck shows the current phase from it.`);
+  lines.push('This folder is ignored by git, belongs to this run, and is safe to delete once the run is over.', '');
   return lines.join('\n');
 }
 
@@ -338,6 +342,11 @@ export async function prepare({ worktreePath, definition, input, places, attachm
   if (tracked.stdout.trim()) throw unignored();
   const folder = await ensureRunNotesFolder({ worktreePath, notesDir: definition.notesDir, fs });
   await replaceFile(fs, folder, 'README.md', readme);
+  // Written again for every step, so that a copy an agent edited is put right.
+  if (definition.adaptive) {
+    const { intent, obligations } = definition.adaptive;
+    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, obligations }));
+  }
   if (definition.steps.some(step => ['Test','Review & Test'].includes(step.name))) {
     const verifier = await defaultFs.readFile(new URL('./gradle-proof.mjs', import.meta.url), 'utf8');
     await replaceFile(fs,folder,'gradle-proof.mjs',verifier);

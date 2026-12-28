@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { evidenceReader, closingNoteProblem } from './test-protocol.js';
 import { parseTestProofs } from './test-proof.js';
-import { assessClosure, openCheckReason } from './closure-decision.js';
+import { assessClosure, openCheckReason, requiredCheckIds } from './closure-decision.js';
+import { evaluateAdaptiveAcceptance } from './adaptive-verification.js';
 
 export function isDelivery(run) {
   return run.purpose !== 'eval' && run.definition.closureCapability === 'delivery-v1';
@@ -78,8 +79,9 @@ function blockerIdentity(body) {
 // Take the history after the filesystem reads, so negative results arriving during
 // inspection are included. Never reuse an old transition verdict as evidence.
 // With record false the decision is only read: nothing is stored, so a later real decision is
-// not taken for a repeat of this one.
-export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs, record = true }) {
+// not taken for a repeat of this one. `acceptance` is what an adaptive run is also judged by
+// (whether its verifier is independent, how many questions to the owner are open); null for any other run.
+export async function inspectClosure({ run, store, noteStore, buildManifest, readPlan, stage, fs, record = true, acceptance = null }) {
   if (typeof record !== 'boolean') throw new TypeError('inspectClosure: record must be true or false');
   const stepIndex = run.currentStepIndex;
   const attempt = run.steps[stepIndex].attempt;
@@ -126,6 +128,14 @@ export async function inspectClosure({ run, store, noteStore, buildManifest, rea
   }
   // A note or evidence in doubt is the tester's to put right.
   if (problem) block(problem, decision.route ?? 'test');
+  if (acceptance && decision.status !== 'blocked') {
+    const blockers = evaluateAdaptiveAcceptance({...acceptance,
+      obligationIds: run.definition.adaptive.obligations.map(item => item.id),
+      settledIds: [...requiredCheckIds(snapshot,events), ...decision.deferrals],
+      judgedFirst: events.some(e => e.kind === 'initial_test' && e.body.stepIndex === testIndex &&
+        e.body.attempt === run.steps[testIndex].attempt)});
+    for (const {route,reason} of blockers) block(reason, decision.route ?? route);
+  }
   if (stage === 'limit') block(LIMIT_REASON);
   const body = {version:1,stepIndex,attempt,stage,candidateDigest,...decision};
   if(stage==='completion' && decision.status!=='blocked'){

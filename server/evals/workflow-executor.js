@@ -1,6 +1,13 @@
+import { createHash } from 'node:crypto';
 import { experimentScope } from '../../shared/workflow-experiments.mjs';
+import {
+  ADAPTIVE_POLICY,
+  isAdaptiveWorkflow,
+  obligationsFile,
+  validateAdaptiveBlock,
+} from '../../shared/adaptive-workflow.mjs';
 import { expectedCaseFiles } from '../../shared/eval-cases.mjs';
-import { appendFileSync, lstatSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import {
@@ -20,6 +27,7 @@ import {
   roundsPerPhaseOf,
   validateWorkflowBody,
 } from '../../shared/pipeline-definitions.mjs';
+import { readObligations, requestIntent } from '../pipelines/adaptive-intake.js';
 import { classifyEvidence } from '../pipelines/evidence-classifier.js';
 import { notePath, readNote } from '../pipelines/run-notes.js';
 import { assertCaseReadable, readCaseFile } from './case-files.js';
@@ -32,7 +40,40 @@ const line = (value) => typeof value === 'string' && value.trim() && !/[\x00-\x1
 const restriction =
   'Work only inside this isolated eval repository. Never commit, push, deploy, approve requests, bypass permissions or access other workspaces.';
 
-function frozenDefinition(workflow, manifest, agent, runId, developer) {
+function adaptiveBlock(manifest, progressText) {
+  const { intent } = requestIntent(manifest.prompt);
+  const effectiveProgressText =
+    manifest.progressFile === null
+      ? null
+      : typeof progressText === 'string'
+        ? progressText
+        : manifest.ticks.map((tick) => `- [ ] ${tick.task}`).join('\n');
+  const obligations = readObligations({
+    input: manifest.prompt,
+    progressFile: manifest.progressFile,
+    progressText: effectiveProgressText,
+    attachments: [],
+  });
+  const text = obligationsFile({ intent, progressFile: manifest.progressFile, obligations });
+  const obligationsDigest = createHash('sha256').update(text).digest('hex');
+  const minutes = Math.min(1440, Math.max(10, Math.ceil(manifest.timeLimitSec / 60)));
+  const turnMinutes = Math.min(180, Math.max(5, minutes));
+  const limits = { active: 1, total: 1, minutes, turnMinutes, turnsPerPiece: 5, tokens: null };
+  const revision = createHash('sha256').update(JSON.stringify(limits)).digest('hex');
+  const block = {
+    policy: ADAPTIVE_POLICY,
+    intent,
+    obligations,
+    obligationsDigest,
+    profile: { name: 'eval-adaptive', revision, limits },
+  };
+  const [problem] = validateAdaptiveBlock(block);
+  if (problem) throw new Error(`Invalid adaptive block: ${problem.field} ${problem.message}`);
+  return { block, text };
+}
+
+function frozenDefinition(workflow, manifest, agent, runId, developer, progressText) {
+  const adaptive = isAdaptiveWorkflow(workflow);
   const nodes = workflow.nodes
     .filter((node) => node.enabled !== false)
     .slice(0, experimentScope(workflow.nodes).tested.length);
@@ -54,8 +95,9 @@ function frozenDefinition(workflow, manifest, agent, runId, developer) {
     workflowRevision: workflow.revision,
     workflowName: workflow.name,
     progressFile,
-    agentsDecide: false,
+    agentsDecide: adaptive ? Boolean(workflow.agentsDecide) : false,
     notesDir: '.codedeck/runs/' + runId.slice(0, 8),
+    ...(adaptive && { adaptive: adaptiveBlock(manifest, progressText).block }),
     steps: nodes.map((node, index) => {
       const { repeat } = node;
       const { id, name, launchCommand, resetCommand } =
@@ -87,16 +129,32 @@ function frozenDefinition(workflow, manifest, agent, runId, developer) {
   return definition;
 }
 
-export function incompatibility(workflow, caseRow, agent) {
-  if (
-    !isUuid(agent?.id) ||
-    !positive(agent.revision) ||
-    !line(agent.name) ||
-    !['/new', '/clear', '/reset'].includes(agent.resetCommand) ||
-    typeof agent.launchCommand !== 'string' ||
-    parseLaunchCommand(agent.launchCommand)?.skipPermissions !== false
-  ) {
+function validPreset(preset) {
+  return (
+    isUuid(preset?.id) &&
+    positive(preset.revision) &&
+    line(preset.name) &&
+    ['/new', '/clear', '/reset'].includes(preset.resetCommand) &&
+    typeof preset.launchCommand === 'string' &&
+    parseLaunchCommand(preset.launchCommand)?.skipPermissions === false
+  );
+}
+
+export function incompatibility(workflow, caseRow, agent, developer) {
+  const adaptive = isAdaptiveWorkflow(workflow);
+  // Adaptive arms need original obligations and an independently pinned verifier in both arms.
+  if (adaptive && developer === undefined)
+    return 'Adaptive evaluation requires pinned obligations and an independent verifier in both arms.';
+  if (!validPreset(agent)) {
     return 'Choose a saved agent preset without permission bypass and with a standard reset command.';
+  }
+  if (adaptive) {
+    if (!validPreset(developer)) {
+      return 'Choose a saved agent preset without permission bypass and with a standard reset command.';
+    }
+    if (developer.id === agent.id || developer.launchCommand === agent.launchCommand) {
+      return 'Choose a different Developer preset.';
+    }
   }
   if (
     !isUuid(caseRow?.id) ||
@@ -143,11 +201,22 @@ export function incompatibility(workflow, caseRow, agent) {
   }
   const scope = experimentScope(nodes);
   if (!scope.tested.length) return 'No executable steps before approval or delivery.';
-  if (manifest.readOnly && nodes.some((node) => scope.tested.includes(node.name) && !node.readOnly))
-    return 'A read-only case requires read-only steps.';
-  try {
-    const definition = frozenDefinition(workflow, manifest, agent, workflow.id);
+  if (adaptive) {
+    const testedNodes = nodes.filter((node) => node.enabled !== false && scope.tested.includes(node.name));
     if (
+      !testedNodes.some((node) => node.role === 'Developer') ||
+      !testedNodes.some((node) => node.role !== 'Developer')
+    )
+      return 'Adaptive evaluation requires a Developer step and an independent verifier step.';
+    if (manifest.readOnly && requestIntent(manifest.prompt).intent !== 'diagnose')
+      return 'A read-only case requires read-only steps.';
+  } else if (manifest.readOnly && nodes.some((node) => scope.tested.includes(node.name) && !node.readOnly)) {
+    return 'A read-only case requires read-only steps.';
+  }
+  try {
+    const definition = frozenDefinition(workflow, manifest, agent, workflow.id, developer);
+    if (
+      (adaptive && manifest.notes.some((note) => note.name === 'obligations.json')) ||
       definition.steps.some((_, i) =>
         manifest.notes.some((note) => path.basename(notePath(definition, i)) === note.name),
       )
@@ -239,10 +308,10 @@ export function createWorkflowExecutor({ pipeline, runStore, casesRoot, workRoot
       missingFinalNotes: 0,
       checks: [],
     });
-    const issue = incompatibility(workflow, caseRow, agent);
+    const issue = incompatibility(workflow, caseRow, agent, developer);
     if (issue) return error(issue);
     const { id: caseId, manifest, project } = caseRow;
-    if (developer !== undefined) {
+    if (developer !== undefined && !isAdaptiveWorkflow(workflow)) {
       const issue = incompatibility(workflow, caseRow, developer);
       if (issue) return error(issue);
       if (developer.id === agent.id || developer.launchCommand === agent.launchCommand)
@@ -265,6 +334,21 @@ export function createWorkflowExecutor({ pipeline, runStore, casesRoot, workRoot
         writeFileSync(
           path.join(repoPath, definition.notesDir, note.name),
           readCaseFile(casesRoot, caseId, 'notes/' + note.name),
+          { flag: 'wx' },
+        );
+      }
+      if (definition.adaptive) {
+        let progressText;
+        if (manifest.progressFile !== null) {
+          checkPath(repoPath, manifest.progressFile);
+          const full = path.join(repoPath, manifest.progressFile);
+          if (existsSync(full)) progressText = readFileSync(full, 'utf8');
+        }
+        const pinned = adaptiveBlock(manifest, progressText);
+        definition.adaptive = pinned.block;
+        writeFileSync(
+          path.join(repoPath, definition.notesDir, 'obligations.json'),
+          pinned.text,
           { flag: 'wx' },
         );
       }

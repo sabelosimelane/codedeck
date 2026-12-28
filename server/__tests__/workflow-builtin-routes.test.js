@@ -16,6 +16,7 @@ import { createDecisionStore } from '../pipelines/decision-store.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createPipelinesRouter } from '../routes/pipelines.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
+import { builtinOffer } from '../pipelines/adaptive-definition.js';
 import { WORKFLOW_TEMPLATES } from '../../shared/workflow-templates.mjs';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
 
@@ -108,8 +109,11 @@ describe('GET /builtin-workflows', () => {
     ctx.workflowStore.dismissBuiltinTemplate('quick-change');
     const page1 = await request(ctx.app).get(`${base}/builtin-workflows`).query({ size: 3 });
     expect(page1.status).toBe(200);
-    expect(page1.body.data.map(row => row.id)).toEqual(['brainstorm-to-spec', 'bug-fix', 'feature-build']);
-    expect(page1.body.page).toMatchObject({ size: 3, totalElements: WORKFLOW_TEMPLATES.length, hasNextPage: true });
+    // What this release offers: the ordinary templates, and the Adaptive one while its safeguards are proved.
+    const offered = builtinOffer().templates;
+    const byName = [...offered].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    expect(page1.body.data.map(row => row.id)).toEqual(byName.slice(0, 3).map(({ id }) => id));
+    expect(page1.body.page).toMatchObject({ size: 3, totalElements: offered.length, hasNextPage: true });
     const bugFix = page1.body.data.find(row => row.id === 'bug-fix');
     expect(bugFix).toMatchObject({ name: 'Bug fix', kind: 'bugfix', version: template.version, status: 'linked' });
     expect(bugFix.workflowId).toEqual(expect.any(String));

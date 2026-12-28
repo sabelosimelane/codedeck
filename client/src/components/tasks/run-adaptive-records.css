@@ -1,0 +1,9 @@
+.task-adaptive-records { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; }
+.task-adaptive-records[data-stale="true"] { border-style: dashed; }
+.task-adaptive-records-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.task-adaptive-records-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.task-adaptive-records-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.task-adaptive-record { display: flex; flex-direction: column; gap: 2px; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; min-width: 0; }
+.task-adaptive-record-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
+.task-adaptive-record-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.9em; opacity: 0.85; }
+.task-adaptive-records-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }

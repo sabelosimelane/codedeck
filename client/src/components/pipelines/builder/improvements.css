@@ -259,6 +259,35 @@
   border-top: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+.imp-learning {
+  margin-block: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.imp-learning > form,
+.imp-learning > [id] {
+  margin-block-start: 8px;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border);
+}
+.imp-learning pre {
+  white-space: pre-wrap;
+}
+.imp-learning select {
+  max-width: 100%;
+}
+.imp-trusted-order {
+  padding-inline-start: 24px;
+}
+.imp-trusted-order li {
+  margin-block: 8px;
+}
+.imp-trusted-order li > span {
+  display: block;
+}
+.imp-trusted-order [aria-disabled='true'] {
+  opacity: .55;
+}
 .imp-meta,
 .imp-refs,
 .imp-actions,

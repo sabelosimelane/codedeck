@@ -600,6 +600,125 @@ Launching with owner decisions requires the private same-origin browser. Program
 
 GET `/api/pipelines/workflows/:id/builtin-update` returns a single review document with saved revision, target version, digest, nullable conflict and field differences (field, before, after). A renamed copy keeps its display name. Only an unchanged definition with a recorded baseline may be updated. POST the same path with just the reviewed digest from the owner browser to apply it. Success returns the new revision and version. Neither operation accepts query parameters. Invalid input returns 400, denied writes 403, a missing workflow 404 and stale, conflicting or unavailable updates 409. See the A09 explicit built-in update cases in `server/__tests__/pipelines-api.test.js`.
 
+## Objective accounting
+
+Measures the effort and the result of one objective over its retries and repairs. It is opt-in per run. The routes are served by `server/routes/objectives.js`, mounted in front of the pipelines router. Errors are traced Problem Details with `X-Trace-Id`; unknown query and body fields are 400 with every bad field listed, and other methods are 405.
+
+**Start field.** `POST /api/pipelines/runs` accepts `objective: { "version": "objective-v1", "continuesRunId": <run UUID or null> }`. Without it nothing is recorded and the start behaves as before. With it, the run and its objective are written in one transaction; the objective ID is the reserved run ID of the first run. `continuesRunId` keeps the predecessor's objective and must name a run of the same project and purpose that has one, otherwise 400 on `objective.continuesRunId` before anything is kept.
+
+| Route | Answer |
+|---|---|
+| GET `/api/pipelines/runs/:id/adaptive` | 200, the objective of that run: identity and run IDs, `revision`, `asOf`, scope and criteria counts, times in milliseconds, roles, coverage, tokens, costs, `complete`, `gaps` and `outcome` (verification, owner decision, reopenings). `ready` and `held` are null, except in an adaptive run whose board has reported: see [blocked repairs](#blocked-repairs). 404 for an unknown run or one without an objective. |
+| GET `/api/pipelines/runs/:id/adaptive/records` | 200, a page of the objective's records. `kind` is `decision`, `work`, `hold`, `hypothesis`, `measurement`, `proof` or `progress` (`work` is empty for now; see [board records](#board-records)). Optional filters: `state` (a state of the given `kind`), `criterionId`, `memberId` and `round`. `page` 0 to 100000, `size` 1 to 100 (default 20), `sort=seq,asc` (default) or `seq,desc`. The answer repeats `throughSeq`; send it back to page one snapshot. |
+| POST `/api/pipelines/runs/:id/adaptive/acceptance` | The owner's decision `{ operationId, verificationId, revision, decision: "accepted"\|"withdrawn", reason? }`. `reason` (up to 1,000 characters) is required to withdraw. 201, or 200 for a replay of the same operation, with `{ verificationId, revision, decision }`. 403 unless the request comes from the owner's browser. 409 for an operation ID reused with other values, a stale revision, a superseded or unverified result, or withdrawing what is not accepted. It never changes the run or the verification. |
+| POST `/api/pipelines/runs/:id/adaptive/answers` | The owner's answer to a blocked repair: see [blocked repairs](#blocked-repairs). |
+| GET `/api/pipelines/improvements/objectives` | 200, `{ asOf, windowDays, summary, data, page }`. Filters `project`, `workflowId`, `purpose` (`work` by default, or `eval`), `from` (included) and `to` (excluded) on the intake time, and `windowDays` 0 to 365 (default 30). `sort=registeredAt,desc` (default) or `registeredAt,asc`. `summary` covers the whole filtered cohort, not the page. |
+
+**Owner check.** The acceptance and answers routes check only that `Origin` is present and `Sec-Fetch-Site` is `same-origin`. It keeps ordinary agent and script requests out. A local process can send both headers, so it is no authentication: CodeDeck has no owner sign-in.
+
+## Adaptive workflow
+
+A workflow saved from the built-in source `adaptive-workflow` is started under the policy `adaptive-v1`: one member develops and an independent agent verifies. Whether the owner can pick it is decided by [its release proof](#offering-the-workflow); it is offered. Every other workflow keeps the behaviour described above. Paths use the `/api/pipelines` prefix.
+
+| Route | For an adaptive workflow |
+|---|---|
+| POST `/runs/preflight` | Also accepts `attachments: [{ name, sizeBytes, digest }]`, up to 20, with the SHA-256 of each file. For another workflow the field is 400. The answer adds `adaptive: { policy, intent, progressFile, phase, obligationCount, obligations, attachments, profile, verifier }`. `intent` is `deliver` or `diagnose`; `progressFile` and `phase` (`{ number, heading }`) can be null; `obligations` holds the first 50 as `{ id, text, phase }`; `profile` is `{ name, limits }` and `verifier` is `{ name }`. |
+| POST `/runs` | `preflight` is required. Without it, or when its digest is not the current one, the answer is 409 with the code `dependency_review_required` and the preview path. The digest also covers the intent, the obligations, the profile revision, the verifier and the attachments, whatever their order. |
+
+**Refusals.** The preview and the start refuse the same things, before a task, worktree, run or terminal exists:
+
+- 400 on `input`: a contradictory request, a todo that is missing or has no open task, more than one todo, or the internal plan of another run.
+- 400 on `host`, `repositories`, `disabledSteps`, `verifier`, `developmentOptOut` or `workspace`: what one member and an independent verifier cannot do, all problems in one answer. `workspace` is a diagnosis of a checkout with uncommitted changes.
+- 400 on `files`, at the start only: an attached `.md` or `.txt` file that is over 1 MiB or is not UTF-8.
+- 409: automatic development is off, has no saved profile, or its profile does not use self staffing.
+
+**What a start keeps.** The run's definition pins the reviewed obligations, their digest, the intent and the profile. Items found in attached `.md` and `.txt` files are added at the start; the digest covers those files by their bytes. The start is always measured: without an `objective` field it gets `{ "version": "objective-v1", "continuesRunId": null }`. The same `requestId` and body return the same run, also after the workflow was edited or deleted. A start that fails after its task was made answers with its `reservation` and can be sent again with the same ID and body.
+
+**Team changes.** PUT `/runs/:id/team` keeps the one-member developer of the pinned intent on a stopped run. It answers 409 to `developmentOptOut: true` and 400 on `stepOverrides` for a verifier that also develops.
+
+### Offering the workflow
+
+`ADAPTIVE_RELEASE_PROOF` in `server/pipelines/adaptive-definition.js` names a local proof for each required safeguard, or null. While one is null the workflow is withheld. Every one is named now; `localReleaseEvidence` is `docs/reports/2026-12-28-adaptive-workflow-release.md`. To withdraw the workflow, set the entry that no longer holds back to null.
+
+| Route | Withheld | Offered |
+|---|---|---|
+| GET `/builtin-workflows` | Not in the list | A row like any other built-in, `new` until the owner adds or dismisses it |
+| POST `/builtin-workflows/adaptive-workflow/additions` and `/dismissals` | 409, naming the missing safeguards | 201 and 204; an addition is 409 when it is already saved |
+
+It is not in `WORKFLOW_TEMPLATES`, so startup never saves it and never links a workflow to it by name. Withholding it later changes no saved workflow and no run: a saved copy shows `source.shipped: false` and can still be started until its owner deletes it.
+
+### Board records
+
+For a run with the pinned adaptive block, CodeDeck reads the staffing and investigation records of its members every 10 seconds into the journal of the run. GET `/runs/:id/adaptive/records` then lists:
+
+| `kind` | From the board |
+|---|---|
+| `decision` | A staffing decision with its estimate, the projected times with and without the peer, and later its result; a stop that was requested, confirmed (with `stopLagMs`) or not confirmed |
+| `hypothesis` | A proposed cause, its evidence and its state |
+| `proof` | A focused check: its result, and whether it was reused |
+
+A feed that cannot be read adds one `proof` record with the state `blocked` and `missing: [{ field: "staffing" \| "reuse" }]`, without the cause of the failure. Reading goes on where it stopped. The task view shows these records under **Adaptive activity**, with a filter by kind.
+
+### Independent verification
+
+These rules are for an adaptive run that delivers; the rules of every workflow still apply.
+
+- Verify needs an agent and a terminal that did not develop in the run. This is checked at the start, at each dispatch and again at closing.
+- Verify judges the candidate before it is shown the earlier conclusions. Without that first judgement on record the run does not close.
+- Verify may change tests only. Its change is refused as a whole when it touches product code, deletes or switches off a test, or changes a link or another path whose content CodeDeck does not compare.
+- A fault of a test or its evidence stays with Verify and is no round of Develop. Two such rounds in a row pause the run. A product `REPAIR` goes to Develop only with a failing `PROOF` of the same ID on this candidate.
+- The run closes only when each pinned item has current proof, or is recorded as deferred, and no question to the owner is open.
+
+### Trusted reviewers, trials and rollback
+
+A proposed change to a saved Adaptive workflow needs an independent review, a trial the owner starts and the owner's approval. Paths use the `/api/pipelines/improvements` prefix. The PUT and POST routes take a request from the owner's browser only, otherwise 403.
+
+| Route | Contract |
+|---|---|
+| GET `/trusted-agents` | `{ revision, agents: [{ agentId, agentRevision }] }`, in order. `revision` is 0 and the list empty until it is saved |
+| PUT `/trusted-agents` | The same shape, up to 32 different saved agents. 409 for an old `revision`, or for an agent that is missing or was changed since |
+| GET `/proposals/:id/corroboration` | `status` (`pending`, `corroborated`, `disputed`, `insufficient`, `stale` or `withdrawn`), `reviewer`, `selection` (`different_model` or `same_model`), `judgement`, `reason`, the `assessment` and the evidence for and against; after an adoption also `adoption`. 404 for an unknown proposal or one of another workflow |
+| PUT `/experiments/plan/:id` | The plan of an Adaptive workflow also takes `developerId`, a saved agent. `agentId` is then the independent verifier. They must be different agents with different launch commands, and `challengerId` is refused beside it |
+| POST `/experiments/start` | `{ proposalId, operationId }`, both UUIDs; answers `{ experiment }`. The same operation returns the same trial. 409 without a current corroboration, for a second trial of the same reviewed proposal, or when a holdout case was used before in this workflow |
+| POST `/experiments/:id/approve` | `{ proposalId }`. Applies the change once, as a new revision, after a completed trial that recommends it. 409 when the workflow or the corroboration changed since |
+| POST `/proposals/:id/rollback` | `{ revision, operationId }`, with the adopted revision. Restores the earlier instruction as another new revision: `{ operationId, revision }`. A replay gives the same answer. 409 when the workflow was changed after the adoption or it was rolled back already |
+
+An experiment of an Adaptive workflow carries `team: { developer, verifier }`, each `{ id, name, revision }`. Both arms use this pair; a change of either agent voids the trial. `/experiments/:id/retry` is 409 for such a trial.
+
+### Blocked repairs
+
+When the members cannot repair a product rule, they hold it and ask the owner. The routes are those of [objective accounting](#objective-accounting).
+
+**Reading.** GET `/runs/:id/adaptive` adds three fields once the board has reported: `ready` and `held` (how much unfinished work can go on and how much waits, or null when not reported) and `holds`. A run without any repair record has null counts and no `holds` field. While a hold is `open` or `answered`, the verification reads `blocked` and the run is not shown as complete. Each hold has:
+
+| Field | Meaning |
+|---|---|
+| `questionId`, `boardId`, `boardQuestionId` | The question. `questionId` is `<boardId>:<boardQuestionId>` |
+| `ruleId`, `key`, `risk` | The rule; `risk` can be null |
+| `generation`, `revision` | What an answer has to name. The generation goes up each time the rule is held again |
+| `reason` | `specialist_failed`, `no_specialist` or `owner_attempt_failed` |
+| `question`, `options`, `remaining` | The text, suggested answers and the cases that still fail |
+| `attempts` | `{ n, stage, assignee, approach, result, evidence }`; unknown values are null |
+| `scope` | `{ pieces, dependants, free }`: blocked, waiting on it, going on. Null when not reported |
+| `state`, `answer` | `open`, `answered` (stored, not yet taken by the board), `applied` or `superseded`; the answer or null |
+| `seq`, `createdAt` | Its record in the journal |
+
+**Records.** GET `/runs/:id/adaptive/records` lists `hold` records (`blocked`, `answered`, `applied`, `superseded`), the attempts and their results as `decision`, and the ready and held counts as `progress`.
+
+**Answering.** POST `/runs/:id/adaptive/answers` takes `{ operationId, questionId, generation, revision, answer }`, all required. `answer` has 1 to 1,000 characters; line breaks are allowed.
+
+| Status | When |
+|---|---|
+| 201 | Stored: `{ questionId, revision, state: "answered" }` |
+| 200 | The same operation and values again, with the first reply |
+| 400 | Bad or unknown fields, all listed |
+| 403 | Not from the owner's browser, checked before the body is read |
+| 404 | An unknown run, one without an objective, or an unknown question |
+| 409 | An old generation or revision, a question that is not open, or an operation ID used for another answer |
+| 413 | A body over 16 KB |
+
+The answer is stored first and the reply does not wait until the members have it, so 201 does not say that it was applied: read the hold's `state`. One answer allows one attempt. A stopped, failed or complete run is handed nothing; the answer waits for Resume.
+
 ## Workflow performance
 
 The pipelines router serves read-only snapshots at `GET /api/pipelines/improvements/performance` and `GET /api/pipelines/improvements/performance/runs`. Both use the standard page envelope with an additional ISO timestamp `asOf`, zero-based `page` and `size` from 1 to 100 (default 20). The group filters `workflowId` (UUID), `revision` (positive integer) and `purpose` (work or eval) are optional for cards and required for run evidence.

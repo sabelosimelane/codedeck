@@ -1,4 +1,5 @@
 import { createNoteStore } from './note-store.js';
+import { createObjectiveJournal, NOT_OBJECTIVE } from './objective-journal.js';
 import { validateClosure } from '../../shared/closure-evidence.mjs';
 import { validateTestProof } from './test-proof.js';
 import { randomUUID } from 'node:crypto';
@@ -210,7 +211,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
   `);
 
   const eventQuery = `SELECT e.*, s.digest AS snapshot_digest FROM quality_events e
-    LEFT JOIN quality_snapshots s ON s.id = e.snapshot_id AND s.run_id = e.run_id WHERE e.run_id = ?`;
+    LEFT JOIN quality_snapshots s ON s.id = e.snapshot_id AND s.run_id = e.run_id WHERE e.run_id = ? AND ${NOT_OBJECTIVE}`;
   const selectEvents = db.prepare(eventQuery + ' ORDER BY e.seq ASC');
   const selectLatestClosure = db.prepare(eventQuery + " AND e.kind = 'closure' ORDER BY e.seq DESC LIMIT 1");
   const selectEventByDedupe = db.prepare(eventQuery + ' AND e.dedupe_key = ?');
@@ -219,6 +220,8 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
     INSERT INTO quality_events (id, run_id, snapshot_id, seq, kind, actor, dedupe_key, body, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
+
+  const objectives = createObjectiveJournal(db, { now });
 
   const appendSnapshotTx = db.transaction((runId, { digest, body }) => {
     if (!isUuid(runId)) throw makeError('runId must be a UUID', 400, { field: 'runId' });
@@ -233,6 +236,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
     const nextOrdinal = (maxOrdinalStmt.get(runId)?.max_ordinal ?? 0) + 1;
     const id = randomUUID();
     insertSnapshotStmt.run(id, runId, nextOrdinal, digest, encodedBody, stamp);
+    objectives.recordScope(runId);
     return { id, runId, ordinal: nextOrdinal, digest, body: JSON.parse(encodedBody), createdAt: stamp };
   });
 
@@ -337,6 +341,7 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
   }
 
   return {
+    objectives,
     appendSnapshot: appendSnapshotTx.immediate,
     appendEvent: appendEventTx.immediate,
     appendChecks: db.transaction(entries => {

@@ -29,6 +29,11 @@ async function readBody(response) {
   }
 }
 
+/** One call to a path under /api/pipelines; a refusal throws with its status. Also used by objectiveApi.js. */
+export async function pipelinesRequest(path, options) {
+  return request(path, options);
+}
+
 async function request(path, { expectedStatus, ...options } = {}) {
   const response = await fetch(`${BASE}${path}`, {
     ...options,
@@ -656,7 +661,67 @@ export function decideTeamTrial(id, body) {
 }
 
 /** A launch decision covers all dependency pages of a single preview. */
+const SHA256 = /^[a-f0-9]{64}$/;
+const isText = value => typeof value === 'string' && value.trim() !== '';
+const atLeast = (value, least) => Number.isSafeInteger(value) && value >= least;
+
+function previewField(condition, field) {
+  if (!condition) throw new PipelineApiError(`Invalid dependency preview field ${field}`);
+}
+
+/** The identities of the chosen files, as sent and as the preview answers them. */
+function checkAttachments(list, at) {
+  previewField(Array.isArray(list), at);
+  list.forEach((item, i) => {
+    previewField(item !== null && typeof item === 'object', `${at}[${i}]`);
+    previewField(isText(item.name), `${at}[${i}].name`);
+    previewField(atLeast(item.sizeBytes, 0), `${at}[${i}].sizeBytes`);
+    previewField(typeof item.digest === 'string' && SHA256.test(item.digest), `${at}[${i}].digest`);
+  });
+}
+
+/** The Adaptive block of a preview, every field checked before the owner is shown it. */
+function checkAdaptive(block, sent) {
+  const object = (value, field) => previewField(value !== null && typeof value === 'object', field);
+  const phaseNumber = value => value === null || atLeast(value, 0);
+  object(block, 'adaptive');
+  previewField(block.policy === 'adaptive-v1', 'adaptive.policy');
+  previewField(['deliver', 'diagnose'].includes(block.intent), 'adaptive.intent');
+  previewField(block.progressFile === null || isText(block.progressFile), 'adaptive.progressFile');
+  if (block.phase !== null) {
+    object(block.phase, 'adaptive.phase');
+    previewField(atLeast(block.phase.number, 0), 'adaptive.phase.number');
+    previewField(isText(block.phase.heading), 'adaptive.phase.heading');
+  }
+  previewField(atLeast(block.obligationCount, 0), 'adaptive.obligationCount');
+  previewField(Array.isArray(block.obligations) && block.obligations.length === Math.min(50, block.obligationCount), 'adaptive.obligations');
+  block.obligations.forEach((item, i) => {
+    object(item, `adaptive.obligations[${i}]`);
+    previewField(isText(item.id), `adaptive.obligations[${i}].id`);
+    previewField(isText(item.text), `adaptive.obligations[${i}].text`);
+    previewField(phaseNumber(item.phase), `adaptive.obligations[${i}].phase`);
+  });
+  checkAttachments(block.attachments, 'adaptive.attachments');
+  const identity = list => JSON.stringify(list.map(item => [item.name, item.sizeBytes, item.digest]));
+  previewField(identity(block.attachments) === identity(sent), 'adaptive.attachments');
+  object(block.profile, 'adaptive.profile');
+  previewField(isText(block.profile.name), 'adaptive.profile.name');
+  object(block.profile.limits, 'adaptive.profile.limits');
+  const { limits } = block.profile;
+  for (const field of ['active', 'total', 'minutes', 'turnMinutes', 'turnsPerPiece']) {
+    previewField(atLeast(limits[field], 1), `adaptive.profile.limits.${field}`);
+  }
+  previewField(limits.tokens === null || atLeast(limits.tokens, 1), 'adaptive.profile.limits.tokens');
+  object(block.verifier, 'adaptive.verifier');
+  previewField(isText(block.verifier.name), 'adaptive.verifier.name');
+  return block;
+}
+
 export async function previewDependencies(body, signal) {
+  // Only an Adaptive workflow sends attachment identities, and only it is answered with its block.
+  const adaptivePreview = body?.attachments !== undefined;
+  if (adaptivePreview) checkAttachments(body.attachments, 'attachments');
+  let adaptive;
   const data = [];
   const ids = new Set();
   let first;
@@ -672,6 +737,7 @@ export async function previewDependencies(body, signal) {
       !Array.isArray(result.data) || result.data.length !== Math.min(20,page.totalElements-i*20)) {
       throw new PipelineApiError('Invalid dependency preview page');
     }
+    if (adaptivePreview && !first) adaptive = checkAdaptive(result.adaptive, body.attachments);
     first ??= result;
     if (result.digest !== first.digest || page.totalElements !== first.page.totalElements || result.pendingCount !== first.pendingCount)
       throw new PipelineApiError('Dependencies changed. Rescan before starting.');
@@ -682,7 +748,8 @@ export async function previewDependencies(body, signal) {
       ids.add(row.id);
       data.push(row);
     }
-    if (!page.hasNextPage) return {digest:first.digest, ready:first.ready, pendingCount:first.pendingCount,data};
+    if (!page.hasNextPage) return {digest:first.digest, ready:first.ready, pendingCount:first.pendingCount,data,
+      ...(adaptivePreview && { adaptive })};
   }
 }
 

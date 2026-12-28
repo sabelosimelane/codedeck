@@ -146,6 +146,51 @@ Standalone Crew runs retain comprehensive checks on each piece and the combined 
 when using `--auto-checks`. To run a standalone round, use `codedeck-crew run --profile standard --auto-checks --brief brief.md`.
 It exits 0 when work is complete, 3 when work remains, 4 when a question needs an answer and 1 on failure.
 
+### One member first: `--policy` and `--intent`
+
+`codedeck-crew run --profile standard --auto-checks --policy adaptive-v1 --intent deliver` starts one member, who builds the whole brief unless a peer pays off. CodeDeck adds these options for its [Adaptive workflow](../docs/steering/product.md#adaptive-workflow).
+
+- Both options are needed together, with `--auto-checks`. The policy is `adaptive-v1` and the intent `deliver` or `diagnose`. Any other value is refused before a member starts.
+- The profile must use self staffing. Later rounds keep the profile of the first one.
+- The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. A file that does not match its digest is refused.
+- The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
+- `crew recruit --config <name> --reason <text> --piece <id> --handoff <text> --estimate '<json>'` asks for a peer for one open piece. Crew decides: it wakes a free peer, starts a new one, or keeps the assignment and says why. The piece is reserved for the peer at once, and its first message names the output and the stop condition of the estimate. Sending the same request again gives the same decision and starts nothing. When the reservation has ended since, `next` says so and how the piece stands.
+- A peer is added only when the piece waits for nothing, shares no path with work in hand, fits the limits of the profile, and the estimate shows an earlier finish. A profile with `active` 1 never gets one. Each later round begins with one member again.
+- `crew piece add` for work that shares a unit and a path with an open or claimed piece adds it to that piece, with its units and paths named. The piece keeps its own paths: `crew piece amend` adds others.
+- With `diagnose`, a piece is finished without a change. A changed file is refused by name.
+
+Without these options, automatic development still needs two members.
+
+### Investigations, stops and shared checks
+
+These commands exist in adaptive rounds only.
+
+- `crew investigate --file <hypothesis.json>` proposes a cause as read-only work: `cause` (`key`, `claim`), `symptoms` (`T1` or `T1.slug`), `prediction`, `probe` and `control` (each `file` and test `name`), `falsifier`, `stop`, `purpose` (`cause` or `control`), `paths` and `separate` (`null`, or the hypothesis it differs from and the prerequisite that makes it distinct). It locks no file and merges nothing. A second proposal of the same explanation gets the first one and adds nothing. It is refused in a round with declared repair issues.
+- `crew test --file <check.json>` runs one focused test: `runner` (`node`, `vitest` or `pytest`), `cwd`, `file`, `name`, `risk`, `purpose` (`focused` or `repeat`), `reason` (for a repeat) and `reads`. An equal check already running is shared, and a passing receipt is used again only while its inputs still match; the reply says `executed`, `reused`, `attached` or `stale`, and what changed. Only a reply with `"credited": true` counts. Output of a check that did not pass is kept in `~/.codedeck-crew/runs/<run>/checks/`. A check is ended after 5 minutes. Final, independent and held-out checks belong to the workflow verifier.
+- `crew evidence --file <evidence.json>` publishes what was found: `hypothesis`, `relation`, `explains`, `basis`, `observation` and `paths`. Only a contrast of the failing probe and the passing control on the same inputs, or a conclusive trace, settles a cause. A correlation or an assertion is kept and settles nothing.
+- A confirmed cause cancels at once, in one transaction, the work that has nothing left to explain and what is built on it. A control and a hypothesis with another open symptom go on. A member at work on cancelled work has its turn ended; it gets no other until the end is confirmed, and its unmerged work is kept. A turn that has not ended after 15 seconds is reported as unconfirmed and blocks only that member; the others go on. A later contradiction reopens only what has an open symptom again.
+- `crew conclude --result refuted|inconclusive --reason <text>` closes the investigation you hold, after you published evidence for it.
+- `crew piece add ... --assumes H2` marks a fix that only makes sense if `H2` is true, so that it is cancelled with it.
+
+### Repairs that fail again
+
+An adaptive round that builds (`--intent deliver`) keeps a ledger with one chain per broken product rule. The rule keeps its number (`R1`), cases and used attempts when the work gets another name, file, check or member. Rounds without `--policy adaptive-v1` have no ledger and keep their own rules.
+
+| Stage | Who | What is needed |
+|---|---|---|
+| `repair` | The member that merged the work, or one replacement when that member is gone | The recorded cases, a neighbouring case and a passing control |
+| `redesign` | The same member, or its replacement | `crew diagnose`, with a changed approach |
+| `specialist` | One member with no earlier work on the rule and a new conversation. Crew picks it; no member can recruit or wake it | `crew diagnose` of its own |
+| hold | The owner | One question. An answer allows one more attempt (stage `owner`); if that fails, the question comes back |
+
+An attempt counts as used when Verify's retest fails, the member gives it up, its piece is taken back after all its turns, or the rule breaks again inside the round after the merge. The same evidence counts once. A failed member, a restart, a repeated brief and a refused place use nothing.
+
+- `crew diagnose --file <diagnosis.json>` records `rule`, `missed`, `approach`, `why`, `callers` and `regressions` (`case` and `test`, one for every recorded case). An approach that was tried before is refused, and a later attempt cannot be finished without a diagnosis. When another case turns up after it, `crew finish` names that case and is refused until the diagnosis is recorded again with a regression for it. The approach may stay the same, and no attempt is used.
+- `crew unable --file <unable.json>` gives an attempt up with a `reason` and `evidence`. `crew release` is refused for it.
+- `crew reconcile --file <reconcile.json>` settles a rule that shares only some failing cases with a known one: `rule`, `sameAs` (the known rule, or `null`) and `reason`. Its piece cannot be finished before that.
+
+A hold stops the pieces of its rule and everything that depends on them. The other pieces are built and merged. Only when nothing else can go on does the crew ask at its prompt, with a text that starts with `Repair blocked`. An answer that only accepts, such as "yes", is asked again. When the specialist needs a place above `limits.total`, the crew asks for one more place first; a yes adds one place and changes nothing else.
+
 ### Standalone runs with custom services
 
 For a standalone run without `--auto-checks`, the CLI reads `crew.json`. This is the explicit mode
@@ -252,6 +297,50 @@ round more.
   If the turn ends first, Crew parks that developer until the queue accepts or refuses the piece.
   Other developers can continue independent work.
 - A process that leaves its process group is not ended by the crew.
+
+## Turn activity
+
+`codedeck-crew activity '{"workflowRunId":"<uuid>","afterSeq":0,"size":100}'` prints one page (`size` 1 to 100) of the member turns of a workflow run, across its boards, without writing anything. `afterSeq` is the `throughSeq` of the page before. A turn appears when it opens and again when it closes (the `turn_closed` board event), with hashed session keys. A turn ended by a build without this event has no closing row, and CodeDeck reports it as a gap.
+
+## Staffing decisions
+
+`codedeck-crew staffing '{"workflowRunId":"<uuid>","afterSeq":0,"size":100}'` prints one page (`size` 1 to 100) of the staffing decisions of a workflow run's adaptive rounds, across its boards, without writing anything. `afterSeq` is the `throughSeq` of the page before. A decision appears as `decided`, with the estimate and the projected times. One that recruited or woke a peer appears again as `observed`, with the result `merged`, `released` or `start_failed`. Requests outside a workflow run are not listed.
+
+The estimate is one JSON object, with times in milliseconds:
+
+| Field | Meaning |
+|---|---|
+| `basis` | `{kind, evidence}`: `comparable` or `judgement` with one line of evidence, or `unknown` with `null`, which never adds a peer |
+| `work` | `{piece, ms}` for every unfinished piece |
+| `startupMs`, `briefingMs`, `integrationMs`, `verificationMs` | What the peer costs beside its work |
+| `exclusive` | `{resource, pieces}` for pieces that cannot run at the same time, or an empty list |
+| `output`, `stop` | What the peer delivers, and when it stops |
+
+## Investigation and check records
+
+`codedeck-crew reuse '{"workflowRunId":"<uuid>","afterSeq":0,"size":100}'` prints one page (`size` 1 to 100) of the hypotheses, evidence, stops, cancelled pieces and focused checks of a workflow run's adaptive rounds, in the order they happened, without writing anything. `afterSeq` is the `throughSeq` of the page before. Records made outside a workflow run are not listed. A stop that is not yet confirmed has no tokens to show, and `null` means unknown, never zero.
+
+## Repair records and the owner's answer
+
+`codedeck-crew recovery '{"workflowRunId":"<uuid>","afterSeq":0,"size":100}'` prints one page (`size` 1 to 100) of the repair ledger of a workflow run, in order and without writing anything. `afterSeq` is the `throughSeq` of the page before. Each row has a `kind`:
+
+| Kind | Meaning |
+|---|---|
+| `repair_chain`, `repair_link`, `repair_example` | A rule, its other names, checks, issues and pieces, and its cases |
+| `repair_attempt`, `repair_diagnosis`, `repair_outcome` | An attempt with its stage and member, the diagnosis before it, and its result: `merged`, `failed`, `unable` or `verified` |
+| `repair_uncertain`, `repair_reconciled` | A rule that may be a known one, and how that was settled |
+| `repair_pending` | The specialist waits for a place |
+| `repair_hold`, `repair_answer` | The question to the owner with its generation, and the answer |
+| `recovery_scope` | How much work is ready and held, and what each hold stops |
+
+`codedeck-crew recovery-answer '{"workflowRunId":"<uuid>","crewRunId":"<uuid>","questionId":"Q1","generation":1,"operationId":"<uuid>","answer":"<text>"}'` hands the owner's answer to the running crew. It prints `{"state","reason"}`: `applied`, `replayed` (the same operation again), `conflict` (another answer or an old generation) or `offline` (no crew is running, nothing was written). CodeDeck calls it; an answer has up to 2,000 characters.
+
+Limits:
+
+- The answer goes over the crew's socket with the owner's token, and a member's token is refused. The token is a file of the same user, so an agent that looks for it could answer its own question.
+- The crew checks that a diagnosis is complete and that its approach is worded differently, not that it is right.
+- The crew does not judge the progress of a handoff by itself. The board keeps no record per rule of criteria met or hypotheses settled. It refuses an approach that was tried before and a diagnosis that leaves a known case out.
+- The question names the minutes of each attempt, not its tokens or cost.
 
 ## Tests
 

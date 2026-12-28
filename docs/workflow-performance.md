@@ -176,6 +176,16 @@ Each verifier loop also has a **90-minute active budget**. The clock includes ve
 
 A full suite that fails only on tests that already failed before the change does not start another round. Verify runs the same suite on the base commit and records the result as proof, and the run pauses for you. Defer the check with a reason and choose **Resume** to close the run as deferred. The deferral covers the failure you saw: if a later pass reports a different one, the run asks you again. Without that proof, or with any failure that the base does not have, the suite goes back for repair as before. CodeDeck checks that the proof names the same command, base and failure text. It does not compare the lists of failing tests itself.
 
+### Repeated failures in an adaptive run
+
+An adaptive delivery has no Design review pause. Its members keep one chain of attempts per rule instead: the first repair, a changed design, one specialist, then a question to the owner. See [the differences](executable-repairs.md#in-an-adaptive-run).
+
+- The two stops for a whole run without progress stand down only while every finding is a product rule of that ledger. One maintenance finding among them brings them back.
+- The 90-minute active budget, the round and phase limits and Stop stay as they are, and come before the next repair.
+- Repair records and answers are no part of the times, tokens and costs of an objective. The members' turns for a repair are counted like any other turn.
+
+Not covered: the figures do not say what one rule or one attempt cost. The question in Blocked work names the minutes of each attempt, not its tokens or cost.
+
 ## Continuous improvement for one workflow
 
 - **Task → Performance** shows the revision pinned when that task began. The panel remains available without a speed warning. Open it to see the objective, likely bottleneck, proposed experiment and measurable target. **Show runs** opens the supporting evidence. A new task may await its first 10-second sample.
@@ -205,6 +215,71 @@ The period is not remembered: the window opens on **Latest 10 runs** again. The 
 The goal is dependable completion with evidence, within a reasonable amount of execution and owner time. Completion is an operational outcome. Verification means the run reached a recorded final decision against the latest quality snapshot. Neither establishes deployment, customer satisfaction or business value. Evaluation runs describe execution of the evaluation workflow. The evaluation's own rubric determines whether the agent succeeded.
 
 The server computes the scorecards at startup and every 10 seconds, even with no browser open or reviewer model configured. It reads existing records, keeps the current analysis in memory and rebuilds it after restart. The dashboard polls every 10 seconds and timestamps each response. A failed collection makes the report unavailable until a successful refresh. A browser that still has an earlier result labels it as stale on a failed read.
+
+## Objective accounting
+
+A run started with the `objective` field is counted under one objective together with the runs that continue it and the fix runs linked to it. Runs without the field are not counted. A run of the Adaptive workflow needs no field: CodeDeck starts it as a new objective when the start names none. See `api-standards.md` for the routes; the rules are in `server/pipelines/objective-accounting.js`.
+
+| Figure | Rule |
+|---|---|
+| Agent time | The sum of each member's measured intervals. One member's own overlaps count once. |
+| Active time | The union of all intervals. Wall time runs from intake to verification. Owner wait is no agent time. |
+| Container agents | A step run by an agent that launches others adds no time or tokens of its own. Missing member receipts are a gap. |
+| Tokens | Input plus output. Cache reads are inside input and reasoning inside output. Cumulative session counters are differenced; a decrease is a gap. Shared usage counts once. |
+| Missing figures | An open turn, a null time or a missing count is a gap and the figure is marked incomplete. A null cost stays null. Nothing missing counts as zero. |
+| Corrections | A superseded receipt leaves the totals; both stay recorded. A replayed receipt adds nothing. |
+
+| Outcome | Rule |
+|---|---|
+| Accepted objective (success) | Every original criterion met, verification `verified`, no confirmed reopening within `windowDays` after verification, and the owner has not withdrawn it. |
+| Cohort | Objectives registered in `[from, to)` UTC. Evaluation runs never mix with work. Failed, refused, stopped and abandoned objectives stay in it with their effort. |
+| Maturity | Failed and stopped objectives count at once; verified ones once the reopening window has passed. |
+| Ratio | Agent time of the cohort per successful objective, with status `complete`, `incomplete`, `immature` or `undefined` (nothing succeeded). |
+
+### Recorded decisions
+
+- **Owner acceptance is optional.** An objective without a decision is not removed from the successes or the denominator. A withdrawal does remove the success. Requiring acceptance would make every unreviewed result read as a failure.
+- **The cohort endpoint was added.** `GET /api/pipelines/improvements/objectives` was not in the specification's endpoint list. The ratio is defined over a cohort, so it is computed by the server rather than assembled by a client from single objectives.
+
+### Rollback limit
+
+Accounting adds no tables: it appends the kinds `objective`, `measurement` and `acceptance` to the quality journal, and `reuse`, `recovery`, `answer` and `board_visibility` for adaptive runs. An older build does not know these kinds and reports the quality records of runs that opted in as corrupt. Runs that did not opt in are unaffected. Keep the database and go forward again to read them.
+
+## Adaptive workflow
+
+The [product overview](steering/product.md#adaptive-workflow) says how to start it, and [the API standards](steering/api-standards.md#adaptive-workflow) hold the contracts.
+
+### Reading what a run cost
+
+Open the task. **Objective result** has the agent time, wall time, active time, your waiting time, tokens and cost of the whole objective, with its retries and repairs.
+
+- Agent time is effort, wall time is how long you waited. A peer can shorten the wall time and raise the agent time.
+- "Incomplete" or "Not recorded" means that turns are missing from the figure, never that they cost nothing. The count of turns says how many. Do not compare an incomplete cost.
+- Compare over a period under **Objectives**: agent time for each successful objective, with the failed and stopped ones left in. One run proves nothing.
+
+Why a peer joined, what a member investigated and which checks were reused is under **Adaptive activity** in the task view, with a filter by kind. The same records are served by `GET /api/pipelines/runs/:id/adaptive/records`.
+
+### Verification attempts
+
+In Adaptive delivery, Verify runs a test correction in its disposable workspace, which has its own copy of the installed dependencies. An accepted correction produces a new candidate digest, which a fresh Verify attempt must check. Use the attempt and candidate digest when reading evidence for a correction. A test-only issue cannot supply the second product failure that triggers a design review.
+
+### Reviewing a proposed change
+
+1. **Trust reviewers.** In **Improvements → Trusted agents**, add saved Claude Code or Codex agents whose command names a model, and put them in order. A reviewer is pinned at its revision: after a change of the agent, choose **Refresh revision** and save. An empty list switches the review off and leaves everything else working.
+2. **Independent review.** CodeDeck asks one trusted agent that is not the proposer, one on a different model first. The reviewer gets the problem, the change and the evidence, not the proposer's reasoning. The result is under **Independent corroboration** on the proposal.
+3. **Trial.** In **Experiments**, save a plan with the independent verifier, a different Developer, 5 to 20 cases and a daily cap. Then choose **Start controlled trial** on the corroborated proposal. Nothing is spent on a trial before that. Both arms use the same two agents.
+4. **Adopt.** **Approve workflow edit** appears only after a completed trial that recommends the change. It makes one new revision. A run at work keeps the revision it started with.
+5. **Undo.** **Roll back adoption** restores the earlier instruction as a new revision. It is refused when the workflow was edited after the adoption: edit the step by hand then.
+
+A disputed or insufficient review withholds the proposal. An unchanged proposal is not reviewed again to get another answer, and a reviewer that failed is not asked again for it until the list of trusted agents changes. Reviews share the limit of six workflow review calls a day.
+
+### What is not covered
+
+- The four journeys run with scripted members and a scripted verifier, not with real agent CLIs. They show that the rules hold, not that the workflow is faster or better.
+- A failed approach that is only worded differently is not recognised as the same approach.
+- The review judges the evidence it is given. A trusted agent on the same model can share the blind spots of the proposer.
+- The owner check of these routes looks at browser headers. It is no sign-in: a local process can send them.
+- When Verify gives COMPLETE while a later phase is open, the run ends in an error that names the open task. **Resume** goes on.
 
 ## Signals and decision rules
 

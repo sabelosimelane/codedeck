@@ -1,8 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import express from 'express';
+import request from 'supertest';
 import { buildLaunchCommand } from '../../shared/agent-presets.mjs';
 import { randomUUID } from 'node:crypto';
 import { createImprovements } from '../pipelines/improvements.js';
+import { createWorkflowExperiments } from '../pipelines/workflow-experiments.js';
+import { mountImprovements } from '../routes/improvements.js';
 import { compareOutcomes, classifyEvidence } from '../../shared/workflow-improvements.mjs';
 const workflowId = randomUUID();
 const stamp = '2026-11-19T12:00:00.000Z';
@@ -93,6 +97,177 @@ function setup(runs, generate) {
   };
   return { db, deps, workflow, service: createImprovements(deps) };
 }
+describe('adaptive-learning adoption', () => {
+  it('preserves delivery and retries with real HTTP and both SQLite ledgers', async () => {
+    const records = [run()];
+    const generate = vi.fn(async () => ({ proposal: proposed([records[0].id]), cost: null }));
+    const { db, deps, workflow } = setup(records, generate);
+    const reviewerId = randomUUID();
+    const proposerId = deps.settings().agentId;
+    const developerId = randomUUID();
+    const profile = (id, model) => ({
+      id, name: model, revision: 1,
+      launchCommand: buildLaunchCommand({ provider: 'codex', model, effort: '', skipPermissions: false }).command,
+    });
+    deps.agentStore.get = id => {
+      if (id === proposerId) return profile(id, 'proposer-model');
+      if (id === reviewerId) return profile(id, 'reviewer-model');
+      if (id === developerId) return profile(id, 'developer-model');
+      return null;
+    };
+    workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+    const review = vi.fn(async () => ({
+      judgement: 'supported', reason: 'Paired evaluation is warranted.',
+      evidence: [records[0].id], cost: null,
+      assessment: Object.fromEntries(['baseline','alternatives','effectiveness','qualityRisk','controls','cost','reversibility']
+        .map(key => [key, 'Considered linked evidence.'])),
+    }));
+    deps.reviewIndependent = review;
+    const service = createImprovements(deps);
+    const cases = ['regression', 'holdout', 'adversarial', 'control', 'control'].map((category, index) => ({
+      category, caseId: randomUUID(), index,
+    }));
+    const execute = vi.fn(async ({ workflow: candidate }) => ({
+      status: 'passed', reason: 'Independent checks passed.',
+      activeMs: 100, loops: candidate.nodes[0].prompt === 'Check it' ? 2 : 1, launches: 1,
+      proofGaps: 0, missingFinalNotes: 0, checks: [{ id: 'build', passed: true }],
+    }));
+    const experiments = createWorkflowExperiments({
+      db, workflows: deps.workflows, agents: deps.agentStore,
+      cases: { get: id => ({
+        id, name: 'Independent case', state: 'ready',
+        manifest: { sourceCommit: String(cases.find(c => c.caseId === id).index).repeat(40), checks: [{ id: 'build' }] },
+      }) },
+      proposals: service.proposals, requiresCorroboration: service.requiresCorroboration,
+      requireCorroboration: service.requireCorroboration, execute, incompatibility: () => null,
+      busy: () => false, interrupt: vi.fn(), now: deps.now,
+    });
+    deps.requireWorkflowExperiment = experiments.requirePassed;
+    const app = express();
+    app.use(express.json());
+    class RouteError extends Error {
+      constructor(message, status, errors) { super(message); this.status = status; this.errors = errors; }
+    }
+    mountImprovements({
+      router: app, service: { ...service, experiments },
+      route: fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next),
+      fieldError: field => new RouteError('Invalid field', 400, [{ field }]), PipelineError: RouteError,
+    });
+    app.use((error, _req, res, _next) => res.status(error.status ?? 500).json({ message: error.message }));
+    const api = '/api/pipelines/improvements';
+    const owner = req => req.set('Origin', 'http://localhost').set('Sec-Fetch-Site', 'same-origin');
+    const pool = (revision, agents) => owner(request(app).put(api + '/trusted-agents')).send({ revision, agents });
+    try {
+      await service.tick();
+      await service.tickCorroboration();
+      expect(generate).not.toHaveBeenCalled();
+      expect(review).not.toHaveBeenCalled();
+      for (let i = 0; i < 4; i++) {
+        const completed = run();
+        records.push(completed);
+        db.prepare("INSERT INTO pipeline_runs(id,status,updated_at,current_step_index) VALUES(?,?,?,0)")
+          .run(completed.id, completed.status, completed.updatedAt);
+      }
+      await service.tick();
+      const [p] = service.proposals();
+      const params = { proposalId: p.id, operationId: randomUUID() };
+      const start = body => owner(request(app).post(api + '/experiments/start')).send(body);
+      experiments.configure({
+        workflowId, revision: 2, agentId: proposerId, developerId, version: 0, dailyLimit: 10,
+        cases: cases.map(({ category, caseId }) => ({ category, caseId })),
+      });
+      await start(params).expect(409);
+      await pool(0, [{ agentId: reviewerId, agentRevision: 1 }]).expect(200);
+      await service.tickCorroboration();
+      expect(review).toHaveBeenCalledTimes(1);
+      await experiments.tick();
+      expect(execute).not.toHaveBeenCalled();
+      const first = await start(params).expect(200);
+      expect((await start(params).expect(200)).body).toEqual(first.body);
+      for (let i = 0; i < 10; i++) await experiments.tick();
+      expect(experiments.list()[0].verdict).toBe('recommend');
+      const approve = () => owner(request(app).post(api + '/experiments/' + params.operationId + '/approve'))
+        .send({ proposalId: p.id });
+      const approvals = await Promise.all([approve(), approve()]);
+      expect(approvals.map(r => r.status)).toEqual([200, 200]);
+      expect(workflow.revision).toBe(3);
+      expect(records.every(record => record.definition.workflowRevision === 2)).toBe(true);
+      await pool(1, []).expect(200);
+      const rollback = { operationId: randomUUID(), revision: 3 };
+      const undo = () => owner(request(app).post(api + '/proposals/' + p.id + '/rollback')).send(rollback);
+      expect((await undo().expect(200)).body).toEqual({ ...rollback, revision: 4 });
+      expect((await undo().expect(200)).body).toEqual({ ...rollback, revision: 4 });
+      expect(workflow.nodes[0].prompt).toBe('Check it');
+      expect(review).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('requires a current independent binding and saves one adopt and rollback across retries', async () => {
+    const records = Array.from({ length: 5 }, () => run());
+    const generate = vi.fn(async () => ({ proposal: proposed([records[0].id]), cost: null }));
+    const { db, deps, workflow } = setup(records, generate);
+    workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+    const resolve = deps.agentStore.get;
+    const reviewerId = randomUUID();
+    deps.agentStore.get = id => {
+      const agent = resolve(id);
+      return agent ? { ...agent, revision: 1 } : id === reviewerId ? {
+        id, revision: 1,
+        launchCommand: buildLaunchCommand({ provider: 'codex', model: 'other', effort: '', skipPermissions: false }).command,
+      } : null;
+    };
+    const review = vi.fn(async () => ({
+      judgement: 'supported',
+      reason: 'The linked measurement supports the proposed check.',
+      evidence: [records[0].id],
+      assessment: Object.fromEntries(['baseline','alternatives','effectiveness','qualityRisk','controls','cost','reversibility']
+        .map(key => [key, 'Considered the linked work.'])),
+      cost: null,
+    }));
+    deps.reviewIndependent = review;
+    deps.requireWorkflowExperiment = vi.fn();
+    try {
+      const service = createImprovements(deps);
+      await service.tick();
+      const [proposal] = service.proposals();
+      const experiment = randomUUID();
+      const approve = () => service.decide(proposal.id, { action: 'approve' }, true, experiment);
+      expect(approve).toThrow(expect.objectContaining({ status: 409 }));
+      expect(workflow.revision).toBe(2);
+      expect(review).not.toHaveBeenCalled();
+      expect(deps.requireWorkflowExperiment).not.toHaveBeenCalled();
+
+      service.saveTrustedAgents({ revision: 0, agents: [{ agentId: reviewerId, agentRevision: 1 }] });
+      await service.tickCorroboration();
+      const view = service.corroboration(proposal.id);
+      expect(view).toMatchObject({ status: 'corroborated', evidence: [records[0].id] });
+      expect(review).toHaveBeenCalledTimes(1);
+      expect(review.mock.calls[0][0]).not.toHaveProperty('rationale');
+      expect(approve()).toMatchObject({ effectiveRevision: 3 });
+      expect(approve()).toMatchObject({ effectiveRevision: 3 });
+      expect(deps.requireWorkflowExperiment).toHaveBeenCalledTimes(1);
+      expect(workflow.nodes[0].prompt).toBe('Ask for phone evidence');
+      expect(records[0].definition.steps[0].prompt).toBe('Check it');
+
+      const operationId = randomUUID();
+      expect(() => service.rollback(proposal.id, { revision: 3, operationId }, false))
+        .toThrow(expect.objectContaining({ status: 403 }));
+      const result = service.rollback(proposal.id, { revision: 3, operationId }, true);
+      expect(result).toEqual({ revision: 4, operationId });
+      const restarted = createImprovements(deps);
+      expect(restarted.rollback(proposal.id, { revision: 3, operationId }, true)).toEqual(result);
+      expect(() => restarted.rollback(proposal.id, { revision: 4, operationId }, true))
+        .toThrow(expect.objectContaining({ status: 409 }));
+      expect(workflow.nodes[0].prompt).toBe('Check it');
+      expect(restarted.corroboration(proposal.id).adoption).toMatchObject({ previousRevision: 2, rolledBackRevision: 4 });
+    } finally {
+      db.close();
+    }
+  });
+});
+
 it('configures a dedicated reviewer with a defined Claude or Codex agent', () => {
   const { service, deps } = setup([], vi.fn());
   const agentId = '11111111-1111-4111-8111-111111111111';

@@ -1,3 +1,5 @@
+import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
+import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
@@ -23,7 +25,7 @@ import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, describeRepairDispatch } from './re
 import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { inspectCommitWorktree as inspectGitWorktree } from './run-worktree.js';
+import { inspectCommitWorktree as inspectGitWorktree, runGit } from './run-worktree.js';
 import { VERIFICATION_NOTE_PROMPTS, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICATION_PROMPTS } from '../../shared/workflow-templates.mjs';
 /**
  * Per-run promise-chain executor (Spec §8.3–§8.9).
@@ -213,6 +215,7 @@ function setupDirtyMessage(paths, repository) {
 export function createRunEngine({
   runStore,
   developmentPolicy,
+  recoveryHolds,
   verificationDeliveries,
   createWorktree,
   startSession,
@@ -306,13 +309,26 @@ export function createRunEngine({
     if (remote && (!tools?.fs || typeof tools.execFile !== 'function'))
       throw new Error('Cannot inspect Test evidence on the selected host');
     const options = remote ? { ...candidateOptions, fs: tools.fs, execFile: tools.execFile } : candidateOptions;
-    return { buildManifest: createLocalManifest(options), fs: options.fs,
+    return { buildManifest: createLocalManifest(options), fs: options.fs, ...(remote ? { execFile: options.execFile } : {}),
       readPlan: remote ? run => readRunPlanBreakdown({ run, fs: tools.fs }) : readPlan };
+  }
+
+  /** What an adaptive run is also judged by when it closes (adaptive-verification.js); null for any other run. */
+  async function acceptanceInputs(run) {
+    if (!adaptiveWork(run)) return null;
+    // Read again: the run handed to the closing step may be older than what Develop has had since.
+    const current = runStore.get(run.id);
+    const verifierEligible = current.definition.steps.every((step, index) => !step.testCapability
+      || verifierEligibility(current, index, current.steps[index].sessionId)?.eligible !== false);
+    // A diagnosis holds no repair: only an ineligible verifier is judged beyond the ordinary close.
+    if (!adaptiveDelivery(run)) return verifierEligible ? null : { verifierEligible, openQuestions: 0 };
+    if (!recoveryHolds) throw new Error('Cannot close an adaptive run: the recovery hold reader is not configured');
+    return { verifierEligible, openQuestions: (await recoveryHolds(run.id)).length };
   }
 
   async function checkExit(run, stage) {
     if (!isDelivery(run)) return null;
-    const result = await inspectClosure({run, store:runStore.quality, noteStore, stage, ...verificationInputs(run)});
+    const result = await inspectClosure({run, store:runStore.quality, noteStore, stage, acceptance:await acceptanceInputs(run), ...verificationInputs(run)});
     if (getHandle(run.id).stopRequested) throw new Error('Workflow stopped during verification');
     return result.status === 'blocked' ? result : null;
   }
@@ -331,7 +347,7 @@ export function createRunEngine({
     if (note.status !== 'present') return null;
     // The note is stored only once the signal is accepted, so the decision reads the one just written.
     const written = { lastContent: () => note.content };
-    const result = await inspectClosure({run, store:runStore.quality, noteStore:written, stage:exitStage(run), record:false, ...verificationInputs(run)});
+    const result = await inspectClosure({run, store:runStore.quality, noteStore:written, stage:exitStage(run), record:false, acceptance:await acceptanceInputs(run), ...verificationInputs(run)});
     if (result.status === 'blocked') return null;
     const unverified = result.unverified ?? [];
     const handle = getHandle(run.id);
@@ -516,6 +532,9 @@ export function createRunEngine({
       && (index < run.steps.length - 1 || step.repeat.mode === 'loop_back');
   }
 
+  // A diagnosis is checked at the signal of every agent step, also one that needs no note there.
+  const gatesDiagnosis = run => run.definition.adaptive?.intent === 'diagnose' && run.definition.steps[run.currentStepIndex].kind === 'node';
+
   // Previews and submissions use identical gates. Only the real submission may
   // journal a judgement, open reconciliation or request recovery.
   async function bindHandoff(run, stepIndex, attempt, testPass, workflow) {
@@ -535,6 +554,10 @@ export function createRunEngine({
           current.steps[stepIndex].attempt !== attempt || !['running','needs_input'].includes(current.status))
         throw new Error('Handoff no longer belongs to the current attempt');
       await channel?.verifyBrief();
+      if (gatesDiagnosis(current)) {
+        const changed = await changedSinceBase(current);
+        if (changed.length) return changedDiagnosis(changed);
+      }
       const answer = await confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
       // The initial judgement must be durable before exposing earlier work,
       // including the existence or names of files in the delivery manifest.
@@ -592,7 +615,7 @@ export function createRunEngine({
       async submit(pass,signal) {
         let answer = await check(pass,signal,false);
         if (!answer.ok && channel) answer = await channel.publish(answer);
-        const correction = answer.stage === 'test-final' && requiresClosingEvidence(run);
+        const correction = answer.stage === 'test-final' && (requiresClosingEvidence(run) || adaptiveDelivery(run));
         if (answer.action === 'restart' && (answer.stage === 'test-initial' || correction) && isDelivery(run)
             && run.definition.steps[stepIndex].testCapability === 'test-v1'
             && run.definition.steps[stepIndex].repeat.mode === 'loop_back' && handle.workflow === workflow) {
@@ -607,6 +630,32 @@ export function createRunEngine({
         return answer;
       },
     };
+  }
+
+  /**
+   * The files by which the run's worktrees differ from where it started: committed, uncommitted and
+   * untracked. Ignored files, the run notes among them, do not count. Launch refuses a dirty start.
+   */
+  async function changedSinceBase(run) {
+    const runExec = run.host !== 'local' ? resolveHostTools(run.host).execFile : execFile;
+    const places = await listRunPlaces(run);
+    const trees = places?.worktrees ?? [{ path: run.worktreePath }];
+    const changed = [];
+    for (const tree of trees) {
+      const base = tree.path === run.worktreePath ? run.baseCommit : tree.baseCommit;
+      if (typeof base !== 'string' || !/^[0-9a-f]{40}$/.test(base)) throw new Error(`pipeline run ${run.id}: no base commit for ${tree.path}`);
+      const list = async args => (await runGit(runExec, ['-C', tree.path, ...args])).stdout.split('\0').filter(Boolean);
+      const files = [...await list(['diff', '--name-only', '--no-renames', '-z', base, '--']), ...await list(['ls-files', '--others', '--exclude-standard', '-z'])];
+      changed.push(...files.map(file => trees.length > 1 ? `${tree.repository}/${file}` : file));
+    }
+    return changed;
+  }
+
+  function changedDiagnosis(files) {
+    const names = files.slice(0, 20).join(', ') + (files.length > 20 ? ` and ${files.length - 20} more` : '');
+    const reason = 'This run only diagnoses, and these files differ from its base: ' + names;
+    return { ok: false, action: 'correct', stage: 'diagnosis', reason,
+      correction: reason + '. Put each back as it was, keep your findings in your note, then submit again.' };
   }
 
   function noteCorrection(reason) {
@@ -1500,6 +1549,17 @@ export function createRunEngine({
     const handle = getHandle(runId);
     const { workflow, attachment } = handle;
     const identifier = workflow.signalIdentifier();
+    if (!verifies && adaptiveDelivery(run) && developmentNode(defStep)) {
+      try {
+        if (!recoveryHolds) throw new Error('the recovery hold reader is not configured');
+        if ((await recoveryHolds(runId)).length) return false;
+      } catch (error) {
+        console.warn(`[pipeline-run] recovery holds unavailable for ${runId}: ${error.message}`);
+        return false;
+      }
+      if (handle.stopped || handle.stopRequested || handle.workflow !== workflow || workflow.signalIdentifier() !== identifier
+        || runStore.get(runId)?.status !== 'running') return true;
+    }
     const pass = `${stepIndex}:${run.steps[stepIndex].attempt}:${snapshot.iteration}`;
     const answered = handle.testerAnswers?.pass === pass ? handle.testerAnswers.count : 0;
     // An agent that asks again in the same pass was not helped by the first answer.
@@ -1547,6 +1607,51 @@ export function createRunEngine({
 
   function isVerifier(run, step) {
     return isVerificationStep(run.definition, step) || verificationPrompts.has(step.prompt) || step.role === 'Tester';
+  }
+
+  function adaptiveWork(run) {
+    return run.purpose === 'work' && Boolean(run.definition.adaptive);
+  }
+
+  function adaptiveDelivery(run) {
+    return adaptiveWork(run) && run.definition.adaptive.intent === 'deliver';
+  }
+
+  // Null when the rule does not apply to the step.
+  function verifierEligibility(run, stepIndex, sessionId = null) {
+    const definition = run.definition;
+    const step = definition.steps[stepIndex];
+    if (!adaptiveWork(run) || !isVerifierStep(definition,step,stepIndex)) return null;
+    const developers = definition.steps.map((item, index) => developmentNode(item) ? index : null)
+      .filter(index => index !== null);
+    const participation = runStore.participation(run.id).attempts;
+    const authors = [
+      ...participation.filter(row => developers.includes(row.stepIndex)).map(row => row.agentId),
+      ...developers.map(index => definition.steps[index].agent.id),
+    ];
+    const developerSessionIds = developers.flatMap(index => {
+      const history = run.steps[index];
+      return [history.sessionId, ...(history.priorSessionIds ?? [])].filter(Boolean);
+    });
+    return checkVerifierEligibility({
+      verifierAgentId: step.agent.id,
+      verifierSessionId: sessionId,
+      authors,
+      developerSessionIds,
+    });
+  }
+
+  function assertIndependentVerifier(run, stepIndex, sessionId = null) {
+    if (verifierEligibility(run, stepIndex, sessionId)?.eligible === false) {
+      throw new Error('Independent verification requires an agent and terminal outside Develop.');
+    }
+  }
+
+  // Spec §8.3: what is wrong with a test or its evidence is Verify's own work, never a round of Develop.
+  function onlyForVerifier(content, attempt) {
+    const {canonical, impacts, causes} = repairRecords(content, attempt);
+    return canonical.size > 0 && [...canonical.keys()].every(id => classifyVerificationFailure({
+      impact:impacts.get(id) ?? null, cause:causes.get(id)?.classification ?? null, reproduced:true}).owner === 'verify');
   }
 
   function pinHandoffOwner(run, pass, checkIds) {
@@ -1656,11 +1761,14 @@ export function createRunEngine({
     return {content,checks:checks.length ? checks : observed};
   }
 
-  function issueMarkers(runId,checks) {
-    return groupedChecks(checks).map(([root])=>{
-      const issueId = verifierIssueId(runId,root.stepIndex,root.attempt,root.checkId);
-      return 'REPAIR_ISSUE '+issueId+' '+root.checkId;
-    });
+  function repairIssueIds(runId,checks) {
+    return new Map(groupedChecks(checks).map(([root]) => [
+      root.checkId, verifierIssueId(runId,root.stepIndex,root.attempt,root.checkId),
+    ]));
+  }
+
+  function issueMarkers(issueIds) {
+    return [...issueIds].map(([checkId,issueId]) => 'REPAIR_ISSUE '+issueId+' '+checkId);
   }
 
   function groupedDispatch(checks) {
@@ -1834,6 +1942,8 @@ export function createRunEngine({
     const index = run.currentStepIndex;
     const def = run.definition.steps[index];
     if (!stepCapturesPlan(def) || run.host !== 'local' || !runStore.quality) return;
+    // The plan an adaptive run's developer makes is its own working note, never scope to be captured.
+    if (run.definition.adaptive && developmentNode(def)) return;
     const previous = runStore.quality.latestSnapshot(run.id);
     if (!previous) return; // Runs launched without a quality snapshot keep their original protocol.
     const prior = previous.body.capturedAtStep;
@@ -1991,7 +2101,12 @@ export function createRunEngine({
         const finalChecks = managed && (phaseBudget?.position === 0 ||
           (!phased && (!counts || counts.tasksDone === counts.tasksTotal)));
         const progressDetail = repairPause(current, blocked);
-        if (!progressDetail && finalChecks && !blocked?.verificationRetry) {
+        const usesLedger = adaptiveDelivery(current) && !blocked
+          && isVerifierStep(current.definition,closer,current.currentStepIndex)
+          && developmentNode(current.definition.steps[repeat.toStepIndex]);
+        const ledgerBounds = usesLedger && bounded({adaptive:true,
+          content:noteStore.lastContent(runId,current.currentStepIndex),attempt:closing.attempt});
+        if (!ledgerBounds && !progressDetail && finalChecks && !blocked?.verificationRetry) {
           const threshold = repeat.noProgressRounds;
           const completed = closing.roundsCompleted - (phaseBudget?.startRound ?? 0);
           if (completed >= threshold - 1) {
@@ -2009,6 +2124,7 @@ export function createRunEngine({
         }
         let repairKey;
         let escalate = false;
+        let staysWithVerifier = false;
         if (!blocked?.verificationRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
           && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
           const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
@@ -2016,10 +2132,12 @@ export function createRunEngine({
           if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
           repairKey = createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex');
           const previous = runStore.lastAuditDetail(runId,current.currentStepIndex,'loop_back');
-          const maintenance = !blocked && current.purpose === 'work'
-            && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
+          staysWithVerifier = !blocked && adaptiveDelivery(current) && !!closer.testCapability
+            && onlyForVerifier(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
+          const maintenance = staysWithVerifier || (!blocked && current.purpose === 'work'
+            && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt));
           escalate = !finalChecks && maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
-          if (!progressDetail && !finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
+          if (!ledgerBounds && !progressDetail && !finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
             persistTransition(runId, {type:'stop', reason:'no_progress', at:now()});
             return {terminal:true};
           }
@@ -2052,7 +2170,8 @@ export function createRunEngine({
           }
         }
         const target = blocked?.route === 'review' ? blocked.reviewIndex
-          : blocked?.route === 'test' ? blocked.testIndex : repeat.toStepIndex;
+          : blocked?.route === 'test' ? blocked.testIndex
+          : staysWithVerifier ? current.currentStepIndex : repeat.toStepIndex;
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
           repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
         recordFinishedPhase();
@@ -2087,6 +2206,7 @@ export function createRunEngine({
         // Stop, or the terminal closing, may have ended the run while the screen was read.
         if (runStore.get(runId)?.status !== 'running') return { terminal: false };
         if (await decideForOwner(runId, current, inputRequest, snapshot)) return { terminal: false };
+        if (getHandle(runId).stopRequested || runStore.get(runId)?.status !== 'running') return { terminal: false };
         persistTransition(runId, { type: 'needs_input', inputRequest, at: now() });
       }
       persistWorkflowState(runId, getHandle(runId).workflow);
@@ -2173,6 +2293,7 @@ export function createRunEngine({
       }
 
       const defStep = run.definition.steps[stepIndex];
+      assertIndependentVerifier(run,stepIndex,step.sessionId);
       if (defStep.commitCapability) await requireExit(run,'commit');
       if (step.quotaBlocked) {
         failRun(runId, quotaError(defStep, step.quotaBlocked));
@@ -2274,6 +2395,7 @@ export function createRunEngine({
         });
         if (handle.stopped && run.purpose !== 'eval') return;
       }
+      assertIndependentVerifier(runStore.get(runId),stepIndex,sessionId);
       if (step.sessionId !== sessionId) {
         const stepsWithSession = runStore.get(runId).steps.map((s, i) => (
           i === stepIndex ? { ...s, sessionId } : s
@@ -2393,6 +2515,15 @@ export function createRunEngine({
             throw new Error('Missing verifier note for the recorded checks');
           if (latest && (pinned.length || (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence)))) {
             const {content,checks} = previousProof(current,closer,latest.attempt,dispatch);
+            const issueIds = dispatch ? repairIssueIds(runId,checks) : null;
+            if (dispatch && adaptiveDelivery(current)) {
+              const objectives = runStore.quality.objectives;
+              const objectiveId = objectives.idOf(runId);
+              const objectiveRuns = objectiveId === null ? [] : objectives.runsOf(objectiveId);
+              const earlier = objectiveRuns.slice(0,objectiveRuns.indexOf(runId)).flatMap(id => objectives.recovery(id));
+              command += recoveryLine({run:current,objectiveId,stepIndex:closer,attempt:latest.attempt,content,checks,
+                issueIds,prior:earlierRecovery(earlier)});
+            }
             const findings = checks.flatMap(row=>row.evidence.length ? row.evidence : [row.checkId+' | '+row.reason]);
             if (findings.length > 0) {
               if (stepIndex === loopTarget) command += await repairTransferDispatch(current,latest.attempt,content);
@@ -2401,8 +2532,8 @@ export function createRunEngine({
                 : 'Review only the changes for these checks.';
               const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
               if (dispatch) {
-                repairDispatch = {closer,attempt:latest.attempt,checks,first:!pinned[0]?.dispatchedAt};
-                command += '\n'+issueMarkers(runId,checks).join('\n');
+                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt};
+                command += '\n'+issueMarkers(issueIds).join('\n');
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
                 handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content);
@@ -2580,7 +2711,7 @@ export function createRunEngine({
         handle.holdouts = nextHoldouts(current,stepIndex,attempt);
         if (handle.holdouts.length) command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', ');
       }
-      const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || review !== null || testPass !== null
+      const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || gatesDiagnosis(current) || review !== null || testPass !== null
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
       if (handle.proofTask) {
@@ -2612,6 +2743,7 @@ export function createRunEngine({
         }
         command = prefix + '\n\n' + command;
       }
+      if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
       if (ready.state.profile?.workflowHeader) {
         command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
       }
@@ -2619,7 +2751,7 @@ export function createRunEngine({
       handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));
       if (developmentNode(defStep)) {
         const declared = command.split(/\r?\n/).filter(line=>/^REPAIR_ISSUE(?:\s|$)/.test(line));
-        if (!isDeepStrictEqual(declared,issueMarkers(runId,repairDispatch?.checks ?? [])))
+        if (!isDeepStrictEqual(declared,repairDispatch ? issueMarkers(repairDispatch.issueIds) : []))
           throw new Error('Developer issue markers differ from the recorded checks');
       }
       if (repairDispatch) {
@@ -3197,6 +3329,13 @@ export function createRunEngine({
         }
 
         const sessionId = step.sessionId;
+        try {
+          assertIndependentVerifier(run,stepIndex,sessionId);
+        } catch (error) {
+          failRun(run.id,error.message);
+          summary.interrupted.push(run.id);
+          continue;
+        }
         let available = false;
         try {
           available = (await terminalStillThere(sessionId)) && await terminalInFolder(sessionId, run.worktreePath, run.host);
@@ -3325,12 +3464,17 @@ export function createRunEngine({
           if (isDelivery(run) && defStep.commitCapability) await requireExit(run,'commit');
           const sent = savedState.request.command.split(/\r?\n/);
           const pinnedTest = defStep.testCapability && (run.definition.closureCapability || sent.some(line=>line.startsWith('TEST-PROOF ')));
-          if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run)
+          if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run) || gatesDiagnosis(run)
               || noteStore.verificationDeliveries?.(run.id,stepIndex,step.attempt)) {
             const testPass = pinnedTest ? await prepareTest({
               run, stepIndex, attempt:step.attempt, store:runStore.quality, timing:runStore.testTiming, readStepNote, ...verificationInputs(run),
             }) : null;
             if (pinnedTest) {
+              if (testPass?.uncomparedMarker) {
+                const markers = sent.filter(line => line.startsWith('Verify path identities: '));
+                if (markers.length !== 1 || markers[0] !== testPass.uncomparedMarker)
+                  throw new Error('Verification path identities changed during restart. Resume to inspect the current candidate.');
+              }
               if (!testPass || (testPass.capture && !sent.includes(testPass.marker)) || !sent.includes(testPass.header) || (isDelivery(run) && !sent.includes('Verification snapshot: ' + testPass.snapshotDigest)))
                 throw new Error('Verification inputs changed during restart. Resume to inspect the current candidate.');
             }

@@ -1,5 +1,6 @@
 // Persistence and decisions belong to CodeDeck; verdicts are computed by the standalone scoring policy.
 import { createHash, randomUUID } from 'node:crypto';
+import { isAdaptiveWorkflow } from '../../shared/adaptive-workflow.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
 import { AGENT_PRESETS, buildLaunchCommand, launchCommandAtEffort, parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { compareTeamTrial, scoreTeam, TEAM_POLICY_VERSION, TEAM_TRIAL_SIZE } from '../../shared/scoring/index.mjs';
@@ -291,7 +292,10 @@ export function createTeamTrials({
   function staleReason(d) {
     if (teams.get(d.teamId)?.revision !== d.teamRevision)
       return 'Team revision changed. Review fresh evidence.';
-    if (workflows.get(d.workflowId)?.revision !== d.workflowRevision)
+    const workflow = workflows.get(d.workflowId);
+    if (isAdaptiveWorkflow(workflow))
+      return 'Adaptive Workflow team changes require independent corroboration.';
+    if (workflow?.revision !== d.workflowRevision)
       return 'Workflow revision changed. Review fresh evidence.';
     for (const [id, expected] of Object.entries(d.pins)) {
       if (agents.get(id)?.revision !== expected) return 'An agent revision changed. Review fresh evidence.';
@@ -411,7 +415,8 @@ export function createTeamTrials({
       group.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
       const r = group.at(-1),
         team = teams.get(r.teamId);
-      if (team?.revision !== r.teamRevision || workflows.get(r.workflowId)?.revision !== r.workflowRevision)
+      const workflow = workflows.get(r.workflowId);
+      if (team?.revision !== r.teamRevision || workflow?.revision !== r.workflowRevision || isAdaptiveWorkflow(workflow))
         continue;
       const key = configurationKey(r.configuration);
       const previous = history

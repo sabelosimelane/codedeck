@@ -4,12 +4,12 @@ import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { absolute, demand, integer, isObject, text } from './guard.js';
 import { paneTurn } from './terminal/pane.js';
-import { signalGroup } from './processes.js';
+import { signalGroup, waitForGroupExit } from './processes.js';
 
 const GRACE_MS = 5000;
 const MOST_OUTPUT = 32 * 1024 * 1024;
 
-export async function runTurn({ adapter, model, effort, conversationId, prompt, cwd, env, logFile, timeoutMs, graceMs = GRACE_MS, signal, processes, visible = false, role }) {
+export async function runTurn({ adapter, model, effort, conversationId, prompt, cwd, env, logFile, timeoutMs, graceMs = GRACE_MS, signal, processes, visible = false, role, notice = () => {}, noticeMs }) {
   demand(typeof visible === 'boolean', 'runTurn: visible must be a boolean');
   demand(isObject(env), 'runTurn: env must be an object');
   text(model, 'runTurn: model');
@@ -17,6 +17,8 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
   absolute(cwd, 'runTurn: cwd');
   absolute(logFile, 'runTurn: logFile');
   integer(timeoutMs, 'runTurn: timeoutMs', 1, 2 ** 31 - 1);
+  demand(typeof notice === 'function', 'runTurn: notice must be a function');
+  if (noticeMs !== undefined) integer(noticeMs, 'runTurn: noticeMs', 1, 2 ** 31 - 1);
   const stopped = { conversationId, outcome: 'stopped', exitCode: null, tokens: null, costUsd: null };
   if (signal?.aborted) return stopped;
 
@@ -41,7 +43,7 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
         command: adapter.command, args, env: Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== undefined)),
         member: path.basename(path.dirname(logFile)), model, role, prompt,
       },
-      cwd, timeoutMs, signal, processes, output,
+      cwd, timeoutMs, signal, processes, output, notice, noticeMs,
     }) : await new Promise((resolve, reject) => {
       const child = spawn(adapter.command, args, { cwd, env: variables, detached: true, stdio: ['pipe', 'pipe', 'pipe'] });
       if (child.pid !== undefined) processes?.track(child.pid);
@@ -68,7 +70,17 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
       child.on('error', error => { settle(); reject(new Error(`${adapter.command} cannot be started: ${error.message}`)); });
       // What it left running holds the pipes open and would work on between turns.
       child.on('exit', code => { exit = code; signalGroup(child.pid, 'SIGKILL'); });
-      child.on('close', () => { settle(); if (child.pid !== undefined) processes?.untrack(child.pid); resolve({ code: exit, ended: how }); });
+      child.on('close', () => {
+        settle();
+        const finished = async () => {
+          if (child.pid !== undefined) {
+            if (how) await waitForGroupExit(child.pid, { notice, noticeMs });
+            processes?.untrack(child.pid);
+          }
+          return { code: exit, ended: how };
+        };
+        finished().then(resolve, reject);
+      });
       child.stdin.end(prompt);
     });
     const found = adapter.read({ stdout: Buffer.concat(out).toString('utf8') });

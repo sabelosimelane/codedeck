@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { redactReviewText } from '../cli-naming-client.js';
 import { discoverDependencies, readContract } from './dependency-discovery.js';
 import { extractRequirements } from './quality-requirements.js';
+import { bindRequest, withObligations } from './adaptive-launch.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safeText = (value, max) => typeof value === 'string' && value.trim().length > 0 &&
@@ -41,9 +42,11 @@ export function choiceErrors(choices, launching) {
 }
 
 export async function reviewLaunch(options) {
-  const {choices, identity, lineage} = options;
+  const {choices, identity, lineage, adaptive} = options;
+  const bound = adaptive ? await bindRequest({...adaptive, input:options.input, roots:options.roots, host:options.host, fs:options.fs}) : null;
   const {dependencies,sources} = await discoverDependencies(options);
-  const { requirements, coverage } = await extractRequirements(options);
+  const extracted = await extractRequirements(options);
+  const { requirements, coverage } = bound ? withObligations(extracted, bound.reviewed.obligations) : extracted;
   for (const label of choices.additions) {
     dependencies.push({id:hash(['owner',label]),label,source:'owner',critical:true,available:false,
       reason:'Owner identified a dependency',check:'Verify '+label});
@@ -70,11 +73,13 @@ export async function reviewLaunch(options) {
     coverage,
     dependencies,
     decisions,
+    ...(bound && {adaptive:bound.reviewed}),
   };
   // Lineage is provenance kept with the snapshot, not reviewed content: a new task gains it
   // between the source and destination inspections, so it stays out of the digest.
-  const body = lineage ? { ...reviewed, lineage } : reviewed;
-  return {digest:hash(reviewed),body,pendingCount};
+  // So do the items of attached files: only a start can read them, and the digest covers their bytes.
+  const body = { ...reviewed, ...(bound && withObligations(extracted, bound.pinned)), ...(lineage && { lineage }) };
+  return {digest:hash(reviewed),body,pendingCount,...(bound && {obligations:bound.pinned})};
 }
 
 function equivalentRequest(input) {

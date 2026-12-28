@@ -89,6 +89,22 @@ export function mountExperiments({
       return { plan: validatePlan(engine.configure(req.body)) };
     }),
   );
+  router.post(
+    base + '/start',
+    endpoint((req) => {
+      owner(req);
+      if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body))
+        throw fieldError('body', 'Use a start object');
+      const fields = ['proposalId', 'operationId'];
+      const errors = fields
+        .filter((field) => !isUuid(req.body[field]))
+        .map((field) => ({ field, message: 'Use a UUID' }));
+      if (Object.keys(req.body).some((field) => !fields.includes(field)))
+        errors.push({ field: 'body', message: 'Only proposalId and operationId are accepted' });
+      if (errors.length) throw new PipelineError('One or more fields failed validation.', 400, errors);
+      return { experiment: validateExperiment(engine.start(req.body.proposalId, req.body.operationId)) };
+    }),
+  );
   for (const action of ['approve', 'retry']) {
     router.post(
       base + '/:id/' + action,

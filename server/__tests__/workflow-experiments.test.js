@@ -1,7 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
+import express from 'express';
+import request from 'supertest';
 import { createWorkflowExperiments } from '../pipelines/workflow-experiments.js';
+import { createPipelinesRouter } from '../routes/pipelines.js';
+import { loopbackTestServer } from './helpers/loopback-test-server.js';
 
 function setup() {
   const db = new Database(':memory:');
@@ -277,7 +281,7 @@ it('finishes experiment recovery before scheduling autonomous reviews or testing
   const source = readFileSync(new URL('../index.js', import.meta.url), 'utf8');
   const recovered = source.indexOf('await workflowExperiments.recover()');
   expect(recovered).toBeGreaterThan(source.indexOf('workflowExperiments = createWorkflowExperiments('));
-  for (const start of ['setImmediate(reviewTick)', 'setInterval(reviewTick', 'const experimentInterval =']) {
+  for (const start of ['setImmediate(improvementTick)', 'setInterval(improvementTick', 'const experimentInterval =']) {
     expect(source.indexOf(start)).toBeGreaterThan(recovered);
   }
 });
@@ -355,4 +359,180 @@ it('rejects unavailable, equivalent or out-of-scope challengers, with no spend o
   await service.tick();
   expect(deps.execute).not.toHaveBeenCalled();
   expect(service.list()).toEqual([]);
+});
+
+function adaptiveTrial() {
+  const t = setup();
+  const corroboration = vi.fn(() => 'a'.repeat(64));
+  t.workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+  const developer = { id: randomUUID(), name: 'Builder', launchCommand: 'PRIVATE BUILDER', revision: 1 };
+  const verifierOf = t.deps.agents.get;
+  t.deps.agents = { get: (id) => (id === developer.id ? developer : verifierOf(id)) };
+  t.config.developerId = developer.id;
+  const service = createWorkflowExperiments({
+    ...t.deps,
+    requiresCorroboration: () => true,
+    requireCorroboration: corroboration,
+  });
+  service.configure(t.config);
+  const run = async (n) => {
+    for (let i = 0; i < n; i++) await service.tick();
+    return service.list()[0];
+  };
+  return { ...t, service, run, corroboration };
+}
+
+describe('adaptive learning trial', () => {
+  it('spends no evaluation until an explicitly started, corroborated trial', async () => {
+    const { service, run, deps, p, corroboration } = adaptiveTrial();
+    await run(2);
+    expect(deps.execute).not.toHaveBeenCalled();
+    expect(corroboration).not.toHaveBeenCalled();
+    expect(service.list()).toEqual([]);
+    const operation = randomUUID();
+    corroboration.mockImplementationOnce(() => {
+      throw Object.assign(new Error('Independent assessment is pending.'), { status: 409 });
+    });
+    expect(() => service.start(p.id, operation)).toThrow(/assessment is pending/);
+    expect(service.list()).toEqual([]);
+    const started = service.start(p.id, operation);
+    expect(started).toMatchObject({ id: operation, proposalId: p.id, status: 'queued' });
+    expect(() => service.start(p.id, randomUUID())).toThrow(/already started/);
+    expect(() => service.start(randomUUID(), operation)).toThrow(/operation/i);
+    await run(10);
+    expect(deps.execute).toHaveBeenCalledTimes(10);
+    expect(deps.execute.mock.calls.slice(0, 4).map(([a]) => a.workflow.nodes[0].prompt)).toEqual([
+      'original', 'candidate', 'candidate', 'original',
+    ]);
+    expect(service.list()[0]).toMatchObject({ status: 'complete', verdict: 'recommend' });
+    expect(() => service.requirePassed(p.id, operation)).not.toThrow();
+    corroboration.mockReturnValue('b'.repeat(64));
+    expect(service.start(p.id, operation)).toEqual(started);
+    expect(() => service.requirePassed(p.id, operation)).toThrow(/current passing/i);
+    expect(service.list()[0].status).toBe('stale');
+    expect(() => service.start(p.id, randomUUID())).toThrow(/fresh holdout/i);
+  });
+
+  it('stops spending after the first paired loss and keeps the proposal unapplied', async () => {
+    const { service, run, deps, p, result } = adaptiveTrial();
+    deps.execute.mockImplementation((args) => args.workflow.nodes[0].prompt === 'candidate'
+      ? { ...result(args), status: 'failed', checks: [{ id: 'proof', passed: false }] }
+      : result(args));
+    const operation = randomUUID();
+    service.start(p.id, operation);
+    await run(10);
+    expect(deps.execute).toHaveBeenCalledTimes(2);
+    expect(service.list()[0]).toMatchObject({ status: 'complete', verdict: 'reject' });
+    expect(() => service.requirePassed(p.id, operation)).toThrow();
+    expect(() => service.retry(p.id, operation)).toThrow(/explicit/i);
+  });
+
+  it('withholds a full inconclusive comparison and refuses another trial on those holdouts', async () => {
+    const { service, run, deps, p, result } = adaptiveTrial();
+    deps.execute.mockImplementation((args) => ({ ...result(args), activeMs: 10000 }));
+    const operation = randomUUID();
+    service.start(p.id, operation);
+    expect(await run(10)).toMatchObject({ status: 'complete', verdict: 'inconclusive' });
+    expect(() => service.requirePassed(p.id, operation)).toThrow();
+    expect(() => service.retry(p.id, operation)).toThrow(/explicit/i);
+    expect(() => service.start(p.id, randomUUID())).toThrow(/already started/);
+  });
+
+  it('does not launch another arm after the plan review window expires', async () => {
+    const { service, run, deps, p } = adaptiveTrial();
+    const operation = randomUUID();
+    service.start(p.id, operation);
+    await run(1);
+    deps.now.mockReturnValue('2026-12-30T00:00:00.000Z');
+    expect(await run(1)).toMatchObject({ status: 'stale' });
+    expect(deps.execute).toHaveBeenCalledTimes(1);
+    expect(() => service.requirePassed(p.id, operation)).toThrow();
+  });
+
+  it('rejects preset comparison plans that would automatically start Adaptive evaluation', async () => {
+    const { deps, workflow, config } = benchmark();
+    workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+    const service = createWorkflowExperiments(deps);
+    expect(() => service.configure(config)).toThrow(/owner-started/i);
+    expect(service.plan(workflow.id)).toBeNull();
+    await service.tick();
+    expect(deps.execute).not.toHaveBeenCalled();
+  });
+
+  async function http(service) {
+    const app = express();
+    const readable = { list() {}, get() {} };
+    app.use(createPipelinesRouter({
+      agentStore: readable, workflowStore: readable, settingsStore: readable,
+      runStore: readable, decisionStore: readable, noteStore: readable, phaseRoundStore: readable,
+      reviewStore: readable, answerStore: readable, roleStore: readable, teamStore: readable,
+      templateStore: readable, stepPresetStore: readable, taskStore: readable,
+      taskService: { plan() {}, createPlanned() {} },
+      closeRunTerminals() {},
+      findProject() {},
+      requestStore: Object.fromEntries([
+        'get', 'reserve', 'setTaskId', 'release', 'assertMatchingParams', 'assignRunId',
+        'setPlacement', 'transition', 'getByRunId', 'listUnpublished',
+      ].map((name) => [name, () => {}])),
+      improvements: { experiments: service },
+    }));
+    const server = await loopbackTestServer(app);
+    const base = '/api/pipelines/improvements/experiments/start';
+    return {
+      anonymous: () => request(server).post(base),
+      owner: () => request(server).post(base).set('Origin', 'http://localhost').set('Sec-Fetch-Site', 'same-origin'),
+    };
+  }
+
+  it('exposes the owner-only start and replays the same queued acknowledgement across requests', async () => {
+    const { service, p, run } = adaptiveTrial();
+    const { anonymous, owner } = await http(service);
+    const operationId = randomUUID();
+    const body = { proposalId: p.id, operationId };
+    await anonymous().send(body).expect(403);
+    const [original, duplicate] = await Promise.all([
+      owner().send(body).expect(200),
+      owner().send(body).expect(200),
+    ]);
+    expect(original.body.experiment).toMatchObject({ id: operationId, proposalId: p.id, status: 'queued' });
+    expect(original.body).toEqual(duplicate.body);
+    expect(service.list()).toHaveLength(1);
+    await run(2);
+    expect((await owner().send(body).expect(200)).body).toEqual(original.body);
+    await owner().send({ ...body, operationId: randomUUID() }).expect(409);
+    await owner().send({ ...body, proposalId: randomUUID() }).expect(409);
+    await owner().send({ proposalId: randomUUID(), operationId: randomUUID() }).expect(404);
+  });
+
+  it('returns safe traced validation errors for empty, malformed and injected start input', async () => {
+    const { service, p } = adaptiveTrial();
+    const { owner } = await http(service);
+    const injection = '<script> PRIVATE';
+    for (const body of [null, [], '', {}, { proposalId: injection, operationId: 3, [injection]: true }]) {
+      const invalid = await owner().type('json').send(JSON.stringify(body)).expect(400);
+      expect(invalid.headers['content-type']).toContain('application/problem+json');
+      expect(invalid.body.traceId).toBe(invalid.headers['x-trace-id']);
+      expect(invalid.body.errors.length).toBeGreaterThan(0);
+      expect(invalid.text).not.toContain(injection);
+      if (body && Object.hasOwn(body, 'proposalId'))
+        expect(invalid.body.errors.map(({ field }) => field)).toEqual(['proposalId', 'operationId', 'body']);
+    }
+    await owner().type('json').send('{broken').expect(400);
+    await owner().send({ proposalId: p.id, operationId: 'a'.repeat(37) }).expect(400);
+    await owner().send({ proposalId: p.id, operationId: 'a'.repeat(512 * 1024) }).expect(413);
+    expect(service.list()).toEqual([]);
+  });
+
+  it.each([
+    ['version', null],
+    ['binding', 'corrupt'],
+    ['reviewAt', '2026-12-18T00:00:00.000Z'],
+  ])('fails loudly when persisted trial metadata has an invalid %s', (field, invalid) => {
+    const { service, deps, p } = adaptiveTrial();
+    const id = randomUUID();
+    service.start(p.id, id);
+    deps.db.prepare('UPDATE workflow_experiments SET body=json_set(body, ?, ?) WHERE id=?')
+      .run('$.adaptiveTrial.' + field, invalid, id);
+    expect(() => service.list()).toThrow('adaptive trial ' + id + '.' + field);
+  });
 });

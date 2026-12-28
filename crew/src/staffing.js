@@ -55,12 +55,13 @@ export function reservationCheck(pieces, sharedPaths, capacity) {
   };
 }
 
-/** Open, with every development dependency merged, and on no path a held piece is on: what a claim would accept. */
+/** Open, with every development dependency merged, and on no path a held piece is on: what a claim would accept.
+ * A piece whose repair is blocked, or whose next attempt the crew assigns itself, is nobody's to claim. */
 export function claimableOf(pieces, sharedPaths) {
-  const held = pieces.filter(piece => HELD.includes(piece.status));
-  return pieces.filter(piece => piece.status === 'open'
+  const held = pieces.filter(piece => !piece.investigation && HELD.includes(piece.status));
+  return pieces.filter(piece => piece.status === 'open' && !piece.held && !piece.reserved
     && piece.depends_on.every(id => pieces.find(other => other.id === id)?.status === 'merged')
-    && !held.some(other => overlap(piece.paths, other.paths, sharedPaths)));
+    && (piece.investigation || !held.some(other => overlap(piece.paths, other.paths, sharedPaths))));
 }
 
 /** Choose the largest compatible set up to capacity, preferring earlier tasks on ties.
@@ -107,7 +108,7 @@ export function parallelWork(pieces, sharedPaths, capacity, turnsPerPiece = Infi
 /** How many of the claimable pieces can be built at the same time: the work there is for members. */
 function separate(pieces, sharedPaths) {
   const taken = [];
-  for (const piece of claimableOf(pieces, sharedPaths)) {
+  for (const piece of claimableOf(pieces, sharedPaths).filter(one => !one.takers)) {
     if (!taken.some(other => overlap(piece.paths, other.paths, sharedPaths))) taken.push(piece);
   }
   return taken.length;
@@ -156,7 +157,15 @@ export function turnsToGive({ members, pieces, sharedPaths, unread, asking, unco
     || (piece.turns_used > 0 && pendingMerges(piece, pieces).length))).map(piece => piece.claimed_by));
   const idle = active.filter(member => !running.has(member.id) && !resting.has(member.id) && !parked.has(member.id));
   const chosen = new Set(idle.filter(member => (holds(pieces, member.id) ? !asking.has(member.id) : unread.has(member.id))).map(member => member.id));
-  const taking = active.filter(member => (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
+  // The next attempt at a repair goes to those its rule names, and wakes nobody else.
+  for (const { takers } of claimableOf(pieces, sharedPaths).filter(piece => piece.takers)) {
+    const free = id => takers.includes(id) && !holds(pieces, id);
+    if ([...running.keys()].some(free) || [...chosen].some(free)) continue;
+    const taker = idle.find(member => free(member.id));
+    if (taker) chosen.add(taker.id);
+  }
+  const taking = active.filter(member => !resting.has(member.id)
+    && (running.has(member.id) || chosen.has(member.id)) && !holds(pieces, member.id)).length;
   let wanted = (ready ? ready.length : separate(pieces, sharedPaths)) - taking;
   for (const member of idle) {
     if (wanted <= 0) break;

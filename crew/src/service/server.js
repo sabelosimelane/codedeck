@@ -68,10 +68,14 @@ export function createCrewServer({ board, runId, socketPath, owner, onRequest = 
     try {
       const { token, command, args } = readEnvelope(line);
       if (isOwner(token)) {
-        if (command !== 'board') throw new Refused('the owner’s token reads the board and nothing else');
-        readCommand(command, args);
-        return reply(done(owner.board()));
+        if (command !== 'board' && command !== 'recovery.answer') throw new Refused('the owner’s token answers a blocked repair, reads the board and nothing else');
+        const { args: checked } = readCommand(command, args);
+        if (command === 'board') return reply(done(owner.board()));
+        // Two runs can share a socket's name: the one asked for does not run.
+        if (checked.crewRunId !== runId) return reply(done({ state: 'offline', reason: 'another crew runs at this socket' }));
+        return reply(done(await owner.recoveryAnswer(checked)));
       }
+      if (command === 'recovery.answer') throw new Refused('a blocked repair is the owner’s to answer');
       if (command === 'board') throw new Refused('the board is the owner’s to print: `crew status` and `crew piece list` show yours');
       const memberId = board.memberOfToken(runId, token);
       if (!memberId) throw new Refused('this token belongs to no member of the crew: a retired member’s no longer works');

@@ -107,6 +107,90 @@ function inputs() {
   return { workflow, agent, caseRow, runId: randomUUID(), signal: new AbortController().signal };
 }
 
+it('refuses an Adaptive arm when the executor cannot pin obligations and the independent verifier', async () => {
+  const args = inputs();
+  args.workflow.source = { kind: 'builtin', id: 'adaptive-workflow' };
+  const pipeline = { startRun: vi.fn(), closeTerminals: vi.fn() };
+  const execute = createWorkflowExecutor({
+    pipeline,
+    runStore: { get: vi.fn() },
+    casesRoot: os.tmpdir(),
+    workRoot: os.tmpdir(),
+  });
+  expect(incompatibility(args.workflow, args.caseRow, args.agent)).toMatch(/independent verifier/i);
+  await expect(execute(args)).resolves.toMatchObject({ status: 'error', reason: expect.stringMatching(/independent verifier/i) });
+  expect(pipeline.startRun).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['Please provide a diagnosis.', null],
+  ['Please provide a brief, written diagnosis.', null],
+  ['Please provide a diagnosis regarding Save.', null],
+  ['Please provide a written diagnosis explaining why Save failed.', null],
+  ['Please provide a diagnosis-only report.', null],
+  ['Please provide a brief written concise diagnosis only.', null],
+  ['Please provide a brief diagnosis only.', null],
+  ['Please provide a brief written diagnosis only.', null],
+  ['Move Save beside Cancel.', /read-only/i],
+])('checks read-only Adaptive trial eligibility for "%s"', (prompt, refusal) => {
+  const { workflow, caseRow, agent } = inputs();
+  workflow.source = { kind: 'builtin', id: 'adaptive-workflow', version: 1 };
+  workflow.nodes[2].role = 'Tester';
+  Object.assign(caseRow.manifest, { prompt, readOnly: true });
+  const developer = { ...agent, id: randomUUID(), name: 'Dev Agent', launchCommand: 'command codex --model dev' };
+  const eligibility = incompatibility(workflow, caseRow, agent, developer);
+  if (refusal) expect(eligibility).toMatch(refusal);
+  else expect(eligibility).toBeNull();
+});
+
+it('pins original obligations and independent verifier/developer presets for an Adaptive arm', async () => {
+  const f = fixture();
+  f.args.workflow.source = { kind: 'builtin', id: 'adaptive-workflow', version: 1 };
+  f.args.workflow.agentsDecide = true;
+  f.args.workflow.nodes[2].role = 'Tester';
+  const developer = { ...f.args.agent, id: randomUUID(), name: 'Dev Agent', launchCommand: 'command codex --model dev' };
+  // Same preset id or command must be refused.
+  expect(incompatibility(f.args.workflow, f.args.caseRow, f.args.agent, f.args.agent)).toMatch(/different Developer/i);
+  expect(incompatibility(f.args.workflow, f.args.caseRow, f.args.agent, { ...developer, launchCommand: f.args.agent.launchCommand })).toMatch(/different Developer/i);
+  expect(incompatibility(f.args.workflow, f.args.caseRow, f.args.agent, developer)).toBeNull();
+
+  // Manifest note colliding with obligations.json must be refused.
+  const colliding = structuredClone(f.args.caseRow);
+  colliding.manifest.notes.push({ name: 'obligations.json', bytes: 2 });
+  expect(incompatibility(f.args.workflow, colliding, f.args.agent, developer)).toMatch(/overlap/i);
+
+  // Read-only case with a deliver prompt must be refused; diagnose prompt is allowed.
+  const readOnlyDeliver = structuredClone(f.args.caseRow);
+  readOnlyDeliver.manifest.readOnly = true;
+  expect(incompatibility(f.args.workflow, readOnlyDeliver, f.args.agent, developer)).toMatch(/read-only/i);
+  const readOnlyDiagnose = structuredClone(readOnlyDeliver);
+  readOnlyDiagnose.manifest.prompt = 'Diagnose why value.txt is wrong without editing files.';
+  expect(incompatibility(f.args.workflow, readOnlyDiagnose, f.args.agent, developer)).toBeNull();
+
+  let capturedObligationsText = null;
+  f.pipeline.startRun.mockImplementationOnce(async ({ definition, worktreePath }) => {
+    writeFileSync(path.join(worktreePath, 'value.txt'), '2');
+    writeFileSync(path.join(worktreePath, 'plan.md'), '- [x] Set value');
+    capturedObligationsText = readFileSync(path.join(worktreePath, definition.notesDir, 'obligations.json'), 'utf8');
+    return f.handle;
+  });
+
+  const result = await f.execute({ ...f.args, developer });
+  expect(result.status).toBe('passed');
+  const { definition } = f.pipeline.startRun.mock.calls[0][0];
+  expect(definition.adaptive).toBeDefined();
+  expect(definition.adaptive.policy).toBe('adaptive-v1');
+  expect(definition.adaptive.intent).toBe('deliver');
+  expect(definition.adaptive.obligations.length).toBeGreaterThan(0);
+  expect(definition.adaptive.profile.limits.active).toBe(1);
+  expect(definition.adaptive.profile.limits.total).toBe(1);
+  expect(definition.steps[0].agent.id).toBe(developer.id);
+  expect(definition.steps[1].agent.id).toBe(f.args.agent.id);
+  expect(capturedObligationsText).toBeTruthy();
+  const { createHash } = await import('node:crypto');
+  expect(createHash('sha256').update(capturedObligationsText).digest('hex')).toBe(definition.adaptive.obligationsDigest);
+});
+
 function fixture() {
   const args = inputs();
   const casesRoot = mkdtempSync(path.join(os.tmpdir(), 'workflow-arm-'));

@@ -11,13 +11,21 @@ import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, ro
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
-import { insert, PATTERNS, readRows, update } from './rows.js';
+import { insert, PATTERNS, readRows, update, workOf } from './rows.js';
+import { INTENTS } from './units.js';
 import { changedRange, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
-import { configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
+import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
 import { recordHandoff } from '../ancestry.js';
 import { turnOrigin } from '../turn-origin.js';
 import { checkRepairLinks, reporterEvidence } from '../repair-findings.js';
 import { isReady } from '../worktrees.js';
+import { admit, relatedPiece, validateEstimate } from '../admission.js';
+import { forScheduling } from '../investigation.js';
+import { createInvestigations } from './investigations.js';
+import { createRecovery } from './recovery.js';
+import { roundBudget } from '../budget.js';
+import { canonicalPaths } from './path-aliases.js';
+import { DECISION, OUTCOME, checkedDecision, checkedOutcome, decisionDetail, outcomeDetail } from './staffing-records.js';
 
 const RELEASES_BEFORE_STUCK = 3;
 const STATUS_PIECES = 100;
@@ -28,21 +36,37 @@ const SUPERSEDED = 'Closed without an answer: a new brief replaced this question
 const cut = (value, most) => (value.length <= most ? value : `${value.slice(0, most - 6)} (cut)`);
 
 const sha = value => createHash('sha256').update(value).digest('hex');
+const digest = value => sha(JSON.stringify(value, (_key, entry) => isObject(entry)
+  ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry));
 const number = id => Number(id.slice(1));
 const paged = (all, { page, size }, show) => ({ total: all.length, page, size, items: all.slice((page - 1) * size, page * size).map(show) });
-const summary = ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after }) => ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after });
+const summary = ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after, investigation }) => ({
+  id, kind, title, status, claimed_by, covers, depends_on, merge_after, ...(investigation !== undefined && { investigation }),
+});
 const shown = ({ run_id, ...row }) => row;
 
 /** Where the worktree of a run's member is (§7.1). */
 export const memberFolder = (home, runId, memberId) => path.join(home, 'worktrees', runId.slice(0, 8), memberId);
 
-export function createBoard({ db, home, now = () => new Date(), paired = false, currentLink = () => null } = {}) {
+/**
+ * Adaptive starts with one member and reserves independent work through admission.
+ * Null selects the existing standalone or paired staffing policy.
+ */
+export function createBoard({ db, home, now = () => new Date(), paired = false, adaptive: policy = null, currentLink = () => null, resting = () => new Set(), onStops = () => {} } = {}) {
   demand(isObject(db) && typeof db.prepare === 'function', 'createBoard: db must be an open database');
   demand(typeof paired === 'boolean', 'createBoard: paired must be a boolean');
+  demand(policy === null || (isObject(policy) && Object.keys(policy).length === 1 && INTENTS.includes(policy.intent)),
+    `createBoard: adaptive must be null or { intent } with ${INTENTS.join(' or ')}`);
+  demand(policy === null || !paired, 'createBoard: adaptive cannot be combined with paired');
+  const adaptive = policy && Object.freeze({ intent: policy.intent });
   demand(typeof currentLink === 'function', 'createBoard: currentLink must supply the workflow at assignment');
+  demand(typeof resting === 'function', 'createBoard: resting must supply member ids at a usage limit');
   absolute(home, 'createBoard: home');
   const time = () => now().toISOString();
-  const transaction = work => db.transaction(work)();
+  const transaction = work => {
+    const execute = db.transaction(work);
+    return adaptive ? execute.immediate() : execute();
+  };
 
   const briefFile = (runId, round) => path.join(home, 'runs', runId, 'briefs', `${round}.md`);
   const runOf = runId => {
@@ -50,7 +74,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     demand(run, 'no such crew run');
     return run;
   };
-  const piecesOf = run => readRows(db, 'pieces', { run_id: run.id, round: run.round }).sort((a, b) => number(a.id) - number(b.id));
+  /** In an adaptive round each piece says which hypothesis it investigates and which repair rule stops it, if any. */
+  const piecesOf = run => (adaptive ? recovery.marked(run, rawPieces(run)) : rawPieces(run));
+  const rawPieces = run => {
+    const pieces = readRows(db, 'pieces', { run_id: run.id, round: run.round }).sort((a, b) => number(a.id) - number(b.id));
+    if (!adaptive) return pieces;
+    const investigated = investigations.investigationsOf(run);
+    return pieces.map(piece => ({ ...piece, investigation: investigated.get(piece.id) ?? null }));
+  };
   const unitsOf = run => readRows(db, 'units', { run_id: run.id, round: run.round });
   // The reporter has no number: it comes after the members.
   const membersOf = runId => readRows(db, 'members', { run_id: runId })
@@ -77,6 +108,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const run = runOf(runId);
     const member = found(membersOf(runId), 'member', memberId, 'crew status');
     demand(!GONE.includes(member.status), `${memberId} is no longer a member`);
+    if (adaptive && investigations.stopping(runId).has(memberId)) throw new Refused(`${memberId} is being stopped: its work was cancelled`);
     return { run, member };
   };
 
@@ -90,6 +122,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   };
   const setPiece = (run, id, changes) => update(db, 'pieces', { run_id: run.id, id }, changes);
   const pieceNow = (run, id) => shown(found(piecesOf(run), 'piece', id, 'crew piece list'));
+  const comparable = (run, paths) => adaptive ? canonicalPaths(run.run_worktree, paths) : paths;
+  const comparablePieces = (run, pieces) => adaptive
+    ? forScheduling(pieces).map(piece => ({ ...piece, paths: comparable(run, piece.paths) })) : pieces;
 
   function createRun({ runWorktree, gitDir, profile, projectConfig, tree, commit }) {
     absolute(runWorktree, 'createRun: runWorktree');
@@ -110,6 +145,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   const demandPlan = (brief, plan, what) => {
     text(brief, `${what}: brief`);
     demand(isObject(plan) && Array.isArray(plan.units) && plan.units.length > 0, `${what}: found must hold units`);
+    demand(adaptive === null || plan.intent === adaptive.intent, `${what}: the obligations have another intent than the round was started for`);
   };
   const keepBrief = (runId, round, brief) => {
     mkdirSync(path.dirname(briefFile(runId, round)), { recursive: true, mode: 0o700 });
@@ -119,6 +155,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   function begin(run, plan, brief, link) {
     pinIssues(db, run, brief, link, event);
     pinHistory(db, run, brief, link, event);
+    if (adaptive) recovery.takeBrief(run, brief, link);
     const { id: runId, round } = run;
     keepBrief(runId, round, brief);
     for (const unit of plan.units) insert(db, 'units', { run_id: runId, round, ...unit, done: 0 });
@@ -159,12 +196,15 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       for (const member of membersOf(runId)) {
         setMember(runId, member.id, { config: configFor(member, profile, places.indexOf(member.id)), conversation_id: null, failed_turns: 0 });
         // Those it starts with count towards the round's limit, as the recruited ones do.
-        if (member.id !== REPORTER && member.status !== 'retired' && isReady(member.worktree) && room > 0) {
+        const starts = adaptive ? member.id === places[0]
+          : member.id !== REPORTER && member.status !== 'retired' && isReady(member.worktree) && room > 0;
+        if (starts) {
           room -= 1;
           joined(runId, member.id, round);
         }
       }
       begin({ ...run, round, scope: null }, plan, brief, link);
+      if (adaptive) recovery.renewHolds({ ...run, round });
       record(runId, 'round', String(round));
     });
   }
@@ -180,6 +220,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const run = runOf(runId);
       pinIssues(db, run, brief, link, event);
       pinHistory(db, run, brief, link, event);
+      if (adaptive) recovery.takeBrief(run, brief, link);
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -198,7 +239,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         }
         update(db, 'crew_runs', { id: runId }, { phase_source: plan.source, phase_heading: plan.heading });
       }
-      for (const question of openQuestions(run)) update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
+      // The owner still has to answer for a blocked repair, whatever the brief says now.
+      const kept = adaptive ? recovery.asking(runId) : new Map();
+      for (const question of openQuestions(run).filter(one => !kept.has(one.id))) update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
       for (const member of membersOf(runId).filter(one => !GONE.includes(one.status))) {
         post(runId, 'service', member.id, 'The brief changed: read it again with `crew brief`, and check the units with `crew status`.');
       }
@@ -265,7 +308,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       found(membersOf(runId), 'member', memberId, 'crew status');
       update(db, 'members', { run_id: runId, id: memberId }, { status, updated_at: time() });
       // One in the merge queue stays there: the queue merges it, or gives it back (refuseFinish).
-      for (const piece of piecesOf(run).filter(one => one.claimed_by === memberId && one.status === 'claimed')) setPiece(run, piece.id, { status: 'open', claimed_by: null });
+      for (const piece of piecesOf(run).filter(one => one.claimed_by === memberId && one.status === 'claimed')) {
+        observeStaffing(run, piece, 'released');
+        setPiece(run, piece.id, { status: 'open', claimed_by: null });
+      }
       event(runId, 'service', status, memberId);
     });
   }
@@ -283,12 +329,127 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   };
   const other = (runId, id) => found(membersOf(runId).filter(isActive), 'member', id, 'crew status');
 
-  function recruit(who, { config: name, reason, piece, handoff }) {
+  const projections = Object.freeze({ withoutMs: null, withMs: null, gainMs: null, addedAgentMs: null });
+  const nextStaffing = {
+    recruit: 'Continue your piece while the service prepares the new owner.',
+    wake: 'Continue your piece while the reserved owner takes its next turn.',
+    keep: 'Continue with the existing assignment and reconsider when the board changes.',
+    attach: 'Continue with the existing piece as the owner of this work.',
+  };
+  function staffingReply({ id, detail }, replayed, next = nextStaffing[detail.action]) {
+    const { action, code, pieceId, memberId, withoutMs, withMs, gainMs, addedAgentMs } = detail;
+    const projection = action === 'attach' ? {} : { withoutMs, withMs, gainMs, addedAgentMs };
+    return { decision: id, action, code, pieceId, memberId, ...projection, replayed, next };
+  }
+
+  /** The stored answer again. A reservation that has an outcome is over, so nobody is on the way for it. */
+  function replayReply(run, decision) {
+    const [ended] = readRows(db, 'events', { run_id: run.id, kind: OUTCOME, subject: decision.id });
+    if (!ended) return staffingReply(decision, true);
+    const { result } = checkedOutcome(ended);
+    const piece = pieceNow(run, decision.detail.pieceId);
+    const holder = piece.claimed_by ? ` by ${piece.claimed_by}` : '';
+    return staffingReply(decision, true, `This reservation has ended (${result}) and nobody is started for it. ${piece.id} is ${piece.status}${holder}. Only a changed request is decided anew.`);
+  }
+
+  function staffingDecisions(run, actor) {
+    const conditions = { run_id: run.id, kind: DECISION };
+    if (actor !== undefined) conditions.actor = actor;
+    return readRows(db, 'events', conditions).map(row => ({ id: row.subject, actor: row.actor, at: row.at, detail: checkedDecision(row) }))
+      .filter(row => row.detail.round === run.round);
+  }
+
+  function staffingFacts(run) {
+    const all = comparablePieces(run, piecesOf(run));
+    // Blocked work is no part of what can be finished now, and neither is a unit only it covers.
+    const pieces = all.filter(piece => !piece.held);
+    const blocked = new Set(all.filter(piece => piece.held).flatMap(piece => piece.covers));
+    const going = new Set(pieces.flatMap(piece => (piece.status === 'dropped' ? [] : piece.covers)));
+    const rested = resting();
+    demand(rested instanceof Set, 'resting must return a Set of member ids');
+    const asking = new Set(openQuestions(run).map(question => question.asked_by));
+    const stops = adaptive ? investigations.stopping(run.id) : new Set();
+    const members = membersOf(run.id).filter(isActive).map(({ id, status }) => ({
+      id, status, resting: rested.has(id) || asking.has(id) || stops.has(id),
+    }));
+    const { limits } = run.profile;
+    const started = startedIn(run.id);
+    const units = unitsOf(run).filter(unit => !unit.done && (going.has(unit.id) || !blocked.has(unit.id))).map(unit => unit.id);
+    const sharedPaths = comparable(run, run.project_config.sharedPaths);
+    const budget = roundBudget({ db, runId: run.id, round: run.round, limits, answered: answeredQuestions(run.id), now: now() });
+    const { minutes, tokens } = budget;
+    const ceilings = {
+      minutes: [minutes.limit, minutes.used >= minutes.limit],
+      tokens: [tokens.limit, tokens.limit !== null && tokens.unknownTurns > 0, tokens.limit !== null && tokens.used >= tokens.limit],
+    };
+    const boardDigest = digest({ pieces, members, limits, started, units, sharedPaths, ceilings });
+    return { pieces, members, limits, started, units, sharedPaths, budget, boardDigest };
+  }
+
+  function replayStaffing(run, actor, requestDigest, boardDigest) {
+    return staffingDecisions(run, actor).reverse().find(({ detail }) => detail.requestDigest === requestDigest
+      && (detail.action !== 'keep' || detail.boardDigest === boardDigest));
+  }
+
+  function recordStaffing(run, actor, fields) {
+    const id = `D${nextNumber(run.id, 'decision', 1)}`;
+    const detail = { version: 1, link: currentLink(), round: run.round, ...fields };
+    event(run.id, actor, DECISION, id, decisionDetail(detail));
+    return staffingReply({ id, detail }, false);
+  }
+
+  function observeStaffing(run, piece, result) {
+    if (!adaptive) return null;
+    const observed = new Set(readRows(db, 'events', { run_id: run.id, kind: OUTCOME }).map(row => row.subject));
+    const decision = staffingDecisions(run).reverse().find(({ id, detail }) => !observed.has(id)
+      && ['recruit', 'wake'].includes(detail.action) && detail.pieceId === piece.id && detail.memberId === piece.claimed_by);
+    if (!decision) return null;
+    const elapsedMs = Math.max(0, now().getTime() - Date.parse(decision.at));
+    event(run.id, 'service', OUTCOME, decision.id, outcomeDetail({ version: 1, result, elapsedMs }));
+    return decision;
+  }
+
+  function sendHandoff(run, sender, memberId, body, wakes) {
+    for (let from = 0; from < body.length; from += MESSAGE) {
+      post(run.id, sender, memberId, body.slice(from, from + MESSAGE), { wakes });
+    }
+  }
+
+  function recruitAdaptive(run, member, config, { reason, piece, handoff, estimate }) {
+    if (piece === undefined || estimate === undefined) throw new Refused('Adaptive recruitment requires a piece and estimate');
+    validateEstimate(estimate);
+    if (recovery.isRepair(run, piece)) throw new Refused(`${piece} repairs a rule that failed before: the crew decides who takes it`);
+    const wanted = piecesOf(run).find(one => one.id === piece);
+    if (wanted?.held) throw new Refused(`${piece} waits for ${wanted.held}, which is blocked until the owner answers`);
+    const { boardDigest, ...facts } = staffingFacts(run);
+    const requestDigest = digest({ command: 'recruit', config: config.name, reason, piece, handoff, estimate });
+    const replay = replayStaffing(run, member.id, requestDigest, boardDigest);
+    if (replay) return replayReply(run, replay);
+    found(facts.pieces, 'piece', piece, 'crew piece list');
+    const result = admit({ ...facts, request: { requester: member.id, pieceId: piece }, estimate });
+    let memberId = result.memberId;
+    if (result.action === 'recruit') {
+      memberId = `m${nextNumber(run.id, 'member', 1)}`;
+      newMember(run.id, memberId, config, memberFolder(home, run.id, memberId), { by: member.id, reason });
+      setMember(run.id, memberId, { status: 'preparing' });
+      event(run.id, member.id, 'recruit', memberId, reason);
+    }
+    if (result.action !== 'keep') {
+      reservePiece(run, piece, memberId, result.action === 'recruit' ? config : other(run.id, memberId).config);
+      sendHandoff(run, member.id, memberId, `Reserved piece: ${piece}\nOutput: ${estimate.output}\nStop: ${estimate.stop}\n${handoff}`, result.action === 'wake');
+    }
+    return recordStaffing(run, member.id, { ...result, config: config.name, pieceId: piece, memberId, requestDigest, boardDigest, estimate });
+  }
+
+  function recruit(who, { config: name, reason, piece, handoff, estimate }) {
     return transaction(() => {
       const { run, member } = selfStaffed(who);
+      if (adaptive && run.status !== 'working') throw new Refused('Adaptive recruitment requires a working round');
+      if (!adaptive && estimate !== undefined) throw new Refused('An estimate is only accepted in an Adaptive round');
       const { members: configs, limits } = run.profile;
       const config = configs.find(one => one.name === name);
       if (!config) throw new Refused(`there is no configuration ${name}: the profile has ${configs.map(one => one.name).join(', ')}`);
+      if (adaptive) return recruitAdaptive(run, member, config, { reason, piece, handoff, estimate });
       const active = membersOf(run.id).filter(isActive).length;
       if (active >= limits.active) throw new Refused(`${active} members are active, the most at once: wait until one retires`);
       const started = startedIn(run.id);
@@ -310,6 +471,30 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     });
   }
 
+  const resumeStarts = runId => {
+    if (!adaptive) return [];
+    const run = runOf(runId);
+    const holders = new Set(piecesOf(run).filter(piece => piece.status === 'claimed').map(piece => piece.claimed_by));
+    return membersOf(runId).filter(member => member.status === 'preparing' && holders.has(member.id)).map(member => member.id);
+  };
+
+  function startFailed(runId, memberId, reason) {
+    text(reason, 'startFailed: reason');
+    transaction(() => {
+      const run = runOf(runId);
+      const member = found(membersOf(runId), 'member', memberId, 'crew status');
+      if (member.status !== 'preparing') return;
+      const piece = piecesOf(run).find(one => one.claimed_by === memberId && one.status === 'claimed');
+      const decision = piece && observeStaffing(run, piece, 'start_failed');
+      // The service itself reserves a specialist. Its place is due again and no attempt is used.
+      demand(decision || (piece && adaptive && recovery.isRepair(run, piece.id)), 'startFailed: preparing member must hold a staffing reservation');
+      setMember(runId, memberId, { status: 'failed' });
+      setPiece(run, piece.id, { status: 'open', claimed_by: null });
+      event(runId, 'service', 'failed', memberId);
+      if (decision) post(runId, 'service', decision.actor, `${memberId} could not start ${piece.id}: ${reason}`);
+    });
+  }
+
   function wake(who, { id, text: body }) {
     return transaction(() => {
       // Under automatic staffing the scheduler starts and ends members, but any of them may wake another.
@@ -317,14 +502,23 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandBuilder(member);
       if (id === member.id) throw new Refused('you cannot wake yourself');
       const target = other(run.id, id);
-      if (target.status !== 'waiting') throw new Refused(`${id} is ${target.status}, not waiting: \`crew say\` sends a message to any member`);
       const pieces = piecesOf(run);
       const held = pieces.find(piece => piece.claimed_by === id);
+      if (adaptive && !held) throw new Refused(`${id} holds no piece: use crew recruit to propose a reservation`);
+      if (adaptive && investigations.stopping(run.id).has(id)) throw new Refused(`${id} is being stopped: wake it once that is confirmed`);
+      if (target.status !== 'waiting') throw new Refused(`${id} is ${target.status}, not waiting: \`crew say\` sends a message to any member`);
       const pending = held ? pendingMerges(held, pieces) : [];
       if (pending.length > 0) throw new Refused(`${id} waits for ${pending.join(', ')} to merge and goes on by itself then: \`crew say\` leaves it a message`);
       post(run.id, member.id, id, body, { wakes: true });
       return { woken: id };
     });
+  }
+
+  function retireMember(run, actor, id, reason, held = id) {
+    setMember(run.id, id, { status: 'retired' });
+    event(run.id, actor, 'retired', id, reason);
+    // The name its work is kept under (§14.1).
+    event(run.id, 'service', 'kept_as', id, held);
   }
 
   function retire(who, { id, reason }) {
@@ -338,11 +532,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       if (!membersOf(run.id).some(one => one.id !== target.id && isActive(one) && one.status !== 'preparing')) {
         throw new Refused(`${target.id} is the last active member, and the round is open until its final check has passed`);
       }
+      if (held && adaptive) recovery.demandReleasable(run, held);
       if (held) giveBack(run, held, target.id, reason);
-      setMember(run.id, target.id, { status: 'retired' });
-      event(run.id, member.id, 'retired', target.id, reason);
-      // The name its work is kept under (§14.1).
-      event(run.id, 'service', 'kept_as', target.id, held?.id ?? target.id);
+      retireMember(run, member.id, target.id, reason, held?.id);
       return { retired: target.id, released: held?.id ?? null };
     });
   }
@@ -377,6 +569,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       limits: run.profile.limits ?? null,
       holds: held ? shown(held) : null,
       ...(held && (held.kind === 'repair' || held.created_by === REPORTER) && repairGuidance(db,held)),
+      ...(adaptive && held && { recovery: recovery.guidance(run, held.id) }),
+      ...(adaptive && { blocked: recovery.openHolds(run) }),
       unread: readRows(db, 'messages', { run_id: run.id, to_member: member.id }).filter(message => message.delivered_at === null).length,
     };
   }
@@ -386,7 +580,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     return { round: run.round, brief: readFileSync(briefFile(run.id, run.round), 'utf8') };
   }
 
-  const capacity = ({ profile }) => profile.staffing === 'fixed'
+  // One member that held a piece it cannot merge yet would wait for itself.
+  const capacity = ({ profile }) => adaptive ? 1 : profile.staffing === 'fixed'
     ? Math.min(profile.limits.active, slotsOf(profile).length) : profile.limits.active;
 
   function checkReservations(run, pieces, extra = []) {
@@ -394,7 +589,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       piece.status === 'claimed' && pendingMerges(piece, pieces).length))) {
       throw new Refused('Early development requires a second turn to update and finish. Wait for the prerequisite to merge.');
     }
-    if (!reservationCheck(pieces, run.project_config.sharedPaths, capacity(run))(extra)) {
+    if (!reservationCheck(comparablePieces(run, pieces), comparable(run, run.project_config.sharedPaths), capacity(run))(comparablePieces(run, extra))) {
       throw new Refused('Leave a developer and the files needed for each merge prerequisite available. Narrow the paths or use a development dependency.');
     }
   }
@@ -402,8 +597,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** The rules of the whole plan, over every piece that still counts. */
   function demandSound(run, pieces, before = null) {
     const units = unitsOf(run).map(unit => unit.id);
-    const covered = list => new Set(list.filter(piece => piece.status !== 'dropped').flatMap(piece => piece.covers));
-    const counted = pieces.filter(piece => piece.kind !== 'split' && piece.status !== 'dropped').map(piece => {
+    const covered = list => new Set(list.filter(piece => piece.status !== 'dropped' && !piece.investigation).flatMap(piece => piece.covers));
+    const counted = pieces.filter(piece => piece.kind !== 'split' && piece.status !== 'dropped' && !piece.investigation).map(piece => {
       const covers = piece.covers.filter(unit => units.includes(unit));
       const orphaned = covers.length === 0 && piece.covers.length > 0;
       return { ref: piece.id, kind: orphaned ? 'repair' : piece.kind, covers, depends_on: piece.depends_on, merge_after: piece.merge_after };
@@ -465,6 +660,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         insertWork(newPiece(run, member, ids[piece.key], {
           ...piece, depends_on: piece.depends_on.map(key => ids[key]), merge_after: merge_after.map(key => ids[key]),
         }), piece);
+        if (adaptive) recovery.joinIssues(run, member.id, ids[piece.key], piece.issueIds);
       }
       setPiece(run, split.id, { status: 'merged', claimed_by: null, summary: reason });
       if (paired && given.some(piece => piece.merge_after?.length) &&
@@ -479,7 +675,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         .filter(turn => turn.ended_at === null);
       demand(active.length <= 1, 'plan: a member cannot have multiple active turns');
       event(run.id, member.id, 'plan', split.id, JSON.stringify({ count: given.length, turn: active[0]?.number ?? null }));
-      return { scope, pieces: ids };
+      if (!adaptive) return { scope, pieces: ids };
+      const next = nextInOrder(run, piecesOf(run), member.id);
+      const waits = piecesOf(run).some(piece => piece.held || piece.reserved || piece.takers);
+      demand(next || waits, 'plan add: a plan without a cycle has a piece to begin with');
+      return { scope, pieces: ids, claimed: next ? claim(who, { id: next.id }) : null };
     });
   }
 
@@ -499,10 +699,20 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
           throw new Refused(`The second developer would be blocked by ${conflict}. Run \`crew piece amend ${held.id} --paths <specific files you own>\` before retrying \`crew piece add\`. Keep all your edits.`);
         }
       }
-      const id = `P${nextNumber(run.id, 'piece', 0)}`;
       checkIssues(roundIssues(db, run), given);
-      const added = newPiece(run, member, id, given);
       if (member.id !== REPORTER && hasAttribution(given)) throw new Refused('Only the reporter can add repair evidence.');
+      const assumed = given.assumes;
+      if (assumed !== undefined) {
+        demandAdaptive();
+        investigations.assumable(run, assumed);
+      }
+      // Work that stands on a hypothesis is its own piece, so that it can be cancelled with it.
+      if (adaptive && assumed === undefined && member.id !== REPORTER && !Object.hasOwn(given, 'issueIds') && !Object.hasOwn(given, 'activity')) {
+        const attached = attachStaffing(run, member, given);
+        if (attached) return attached;
+      }
+      const id = `P${nextNumber(run.id, 'piece', 0)}`;
+      const added = newPiece(run, member, id, given);
       if (Object.hasOwn(given, 'findings')) checkRepairLinks(db, run, given);
       const attribution = member.id === REPORTER ? reporterAttribution(given) : null;
       if (Object.hasOwn(given, 'repairs')) checkRepairLinks(db, run, given);
@@ -512,8 +722,37 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       event(run.id, member.id, 'piece_add', id, detail === null ? '' : JSON.stringify(detail));
       for (const item of given.findings ?? []) event(run.id, member.id, 'repair_finding', id, JSON.stringify(item));
       for (const ref of given.repairs ?? []) event(run.id, member.id, 'repair_of', id, ref);
-      if (given.premise !== undefined) recordRule(db,added,member.id,given.premise,currentLink(),event);
+      if (given.premise !== undefined) {
+        recordRule(db,added,member.id,given.premise,currentLink(),event);
+        if (adaptive) recovery.joinRule(run, member.id, added, given.premise, given);
+      } else if (adaptive) recovery.joinIssues(run, member.id, id, given.issueIds);
+      if (assumed !== undefined) investigations.assume(run, member.id, id, assumed);
       return pieceNow(run, id);
+    });
+  }
+
+  function attachStaffing(run, member, given) {
+    const requestDigest = digest({ command: 'piece.add', given });
+    const replay = replayStaffing(run, member.id, requestDigest);
+    if (replay) return staffingReply(replay, true);
+    const facts = staffingFacts(run);
+    const related = relatedPiece({
+      given: { ...given, paths: comparable(run, given.paths) }, pieces: facts.pieces, sharedPaths: facts.sharedPaths,
+    });
+    if (!related) return null;
+    // The piece keeps its own units and paths, so what this work asked for is named with it.
+    const addition = `${given.title}: ${given.goal}\nUnits: ${given.covers.join(', ')}\nPaths: ${given.paths.join(', ')}\n`
+      + `Paths outside ${related.id} need \`crew piece amend\` before they are changed.`;
+    if (related.status === 'open') {
+      const goal = `${related.goal}\n\n${addition}`;
+      if (goal.length > 4000) throw new Refused(`${related.id} cannot hold another discovery within its 4000-character goal. Amend its goal first.`);
+      setPiece(run, related.id, { goal });
+    } else {
+      sendHandoff(run, member.id, related.claimed_by, `Related work for ${related.id}: ${addition}`, true);
+    }
+    return recordStaffing(run, member.id, {
+      action: 'attach', code: 'related_piece', config: null, pieceId: related.id, memberId: related.claimed_by,
+      requestDigest, boardDigest: facts.boardDigest, estimate: null, ...projections,
     });
   }
 
@@ -527,16 +766,24 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       if (held?.kind !== 'repair') throw new Refused('Claim a final-check repair first.');
       if (repairPlan(db,held)) throw new Refused('The premise is already recorded. See crew status.');
       recordRule(db,held,member.id,input.premise,currentLink(),event);
+      if (adaptive) {
+        recovery.joinRule(run, member.id, held, input.premise);
+        if (!recovery.seat(run, member, held)) {
+          return { released: held.id, next: 'This rule failed before, and its next attempt is not yours. End your turn; crew status shows who goes on.' };
+        }
+      }
       return repairGuidance(db,held);
     });
   }
 
   /** The claimed piece whose paths these overlap, described for the refusal. */
   function inTheWay(run, pieces, id, paths) {
+    const comparablePaths = comparable(run, paths);
+    const sharedPaths = comparable(run, run.project_config.sharedPaths);
     for (const other of pieces) {
-      if (other.id === id || !['claimed', 'merging'].includes(other.status)) continue;
-      const at = overlap(paths, other.paths, run.project_config.sharedPaths);
-      if (at) return `its paths overlap those of ${other.id} (claimed by ${other.claimed_by}) at ${at}`;
+      if (other.id === id || other.investigation || !['claimed', 'merging'].includes(other.status)) continue;
+      const at = overlap(comparablePaths, comparable(run, other.paths), sharedPaths);
+      if (at) return `its paths overlap those of ${other.id} (claimed by ${other.claimed_by}) at ${paths[comparablePaths.indexOf(at)] ?? at}`;
     }
     return null;
   }
@@ -549,6 +796,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandSplit(run, pieces);
       const piece = found(pieces, 'piece', id, 'crew piece list');
       if (piece.kind === 'split') throw new Refused('the split piece cannot be changed');
+      if (piece.investigation) throw new Refused(`${id} investigates ${piece.investigation} and cannot be changed: claim it and conclude it`);
       if (Object.hasOwn(changes, 'issueIds') || Object.hasOwn(changes, 'activity')) {
         throw new Refused('The issueIds and activity are pinned. Add a replacement before dropping an open piece.');
       }
@@ -559,6 +807,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         const unmerged = (changes.depends_on ?? []).find(other => pieces.find(one => one.id === other)?.status !== 'merged');
         if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
       }
+      if (adaptive) recovery.demandKept(run, piece, changes);
       if (paired && reviewOnly({ ...piece, ...changes })) throw new Refused('Assign implementation work. Leave reviews to Verify.');
       demandSound(run, pieces.map(other => other === piece ? { ...piece, ...changes } : other), pieces);
       setPiece(run, id, changes);
@@ -574,10 +823,12 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const pieces = piecesOf(run);
       const piece = found(pieces, 'piece', id, 'crew piece list');
       if (piece.kind === 'split') throw new Refused('the split piece cannot be dropped');
+      if (piece.investigation) throw new Refused(`${id} investigates ${piece.investigation}: claim it and conclude it`);
       demandSplit(run, pieces);
       if (piece.status !== 'open') throw new Refused(`${id} is ${piece.status}: only an open piece can be dropped`);
       const dependent = pieces.find(other => other.status !== 'dropped' && (other.depends_on.includes(id) || other.merge_after.includes(id)));
       if (dependent) throw new Refused(`${dependent.id} depends on ${id}: amend or drop ${dependent.id} first`);
+      if (adaptive) recovery.demandKept(run, piece);
       const pin = roundIssues(db, run);
       if (pin) {
         const all = new Map(readRows(db, 'pieces', { run_id: run.id }).map(p => [p.id, p]));
@@ -594,6 +845,15 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   const pieceList = (who, page) => paged(piecesOf(context(who).run), page, summary);
   const pieceShow = (who, { id }) => pieceNow(context(who).run, id);
 
+  /** The first piece of the plan its one member can build and merge. Investigations are not bound to the order. */
+  const nextInOrder = (run, pieces, memberId) => claimableOf(comparablePieces(run, pieces), comparable(run, run.project_config.sharedPaths))
+    .find(piece => !piece.investigation && pendingMerges(piece, pieces).length === 0 && (!piece.takers || piece.takers.includes(memberId)));
+
+  function reservePiece(run, id, holder, config) {
+    setPiece(run, id, { status: 'claimed', claimed_by: holder });
+    event(run.id, holder, 'claim', id, JSON.stringify(turnOrigin(currentLink(), config)));
+  }
+
   function claim(who, { id }) {
     return transaction(() => {
       const { run, member } = context(who);
@@ -608,8 +868,16 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         const needed = pieces.find(one => one.id === other);
         if (needed?.status !== 'merged') against.push(`${id} waits for ${other} (${needed?.status ?? 'unknown'}), which must be merged`);
       }
-      const blocker = inTheWay(run, pieces, id, piece.paths);
+      const blocker = !piece.investigation && inTheWay(run, pieces, id, piece.paths);
       if (blocker) against.push(blocker);
+      const repair = adaptive ? recovery.claiming(run, member, piece) : null;
+      if (repair?.problem) against.push(repair.problem);
+      if (adaptive) {
+        const pending = pendingMerges(piece, pieces);
+        if (pending.length > 0) against.push(`it merges after ${pending.join(', ')}: build that first`);
+        const next = !piece.investigation && nextInOrder(run, pieces, member.id);
+        if (next && number(next.id) < number(id)) against.push(`${next.id} comes before it in the plan: claim ${next.id} first`);
+      }
       if (against.length > 0) throw new Refused(`${id} cannot be claimed: ${against.join('; ')}`);
       if (pendingMerges(piece, pieces).length) checkReservations(run, pieces, [piece]);
       // A planner can claim a piece before the scheduler gets a turn. Protect that first pair.
@@ -621,8 +889,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
           throw new Refused(`${id} blocks parallel development. Claim ${pair[0].id} or ${pair[1].id} first.`);
         }
       }
-      setPiece(run, id, { status: 'claimed', claimed_by: member.id });
-      event(run.id, member.id, 'claim', id, JSON.stringify(turnOrigin(currentLink(), member.config)));
+      reservePiece(run, id, member.id, member.config);
+      repair?.begins();
       return pieceNow(run, id);
     });
   }
@@ -633,6 +901,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandBuilder(member);
       const piece = piecesOf(run).find(one => one.claimed_by === member.id && one.status === 'claimed');
       if (!piece) throw new Refused('you hold no piece to release');
+      if (adaptive) recovery.demandReleasable(run, piece);
       giveBack(run, piece, member.id, reason);
       return pieceNow(run, piece.id);
     });
@@ -641,6 +910,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** The turns are counted anew for whoever takes it next; the third time it is given back it is stuck. */
   function giveBack(run, piece, actor, reason) {
     const releases = piece.releases + 1;
+    observeStaffing(run, piece, 'released');
     setPiece(run, piece.id, { status: releases >= RELEASES_BEFORE_STUCK ? 'stuck' : 'open', claimed_by: null, releases, turns_used: 0 });
     event(run.id, actor, 'release', piece.id, reason);
   }
@@ -650,6 +920,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const run = runOf(runId);
     const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
     demand(piece.status === 'claimed', 'releaseByService: the piece must be claimed');
+    // An attempt that used all its turns has failed; it is not a piece to try again as it is.
+    if (adaptive && recovery.outOfTurns(run, piece, reason)) return;
     giveBack(run, piece, 'service', reason);
   });
 
@@ -700,11 +972,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const piece = found(pieces, 'piece', id, 'crew piece list');
       demand(['claimed', 'merging'].includes(piece.status), 'merged: the piece must be claimed');
       demandMergeReady(piece, pieces);
+      observeStaffing(run, piece, 'merged');
       setPiece(run, id, { status: 'merged', claimed_by: null, summary: told, merged_commit: commit });
       setRun(runId, { integration_commit: commit });
       for (const unit of done) update(db, 'units', { run_id: runId, round: run.round, id: unit }, { done: 1 });
       const marked = notesOf(runId).filter(note => note.paths.some(entry => changedFiles.some(file => touches(entry, file))));
       for (const note of marked) update(db, 'notes', { run_id: runId, id: note.id }, { possibly_outdated_by: id });
+      if (adaptive) recovery.merged(run, id);
       // Persist attribution before the transaction makes the cleared claim visible.
       event(runId, piece.claimed_by, 'merged_by', id, String(changedFiles.length));
       for (const file of changedFiles) event(runId, piece.claimed_by, 'merged_path', id, file);
@@ -814,7 +1088,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** Everything of a run the service process decides on. */
   function read(runId) {
     const run = runOf(runId);
-    return { run, units: unitsOf(run), pieces: piecesOf(run), members: membersOf(runId), questions: openQuestions(run) };
+    const found_ = { run, units: unitsOf(run), pieces: piecesOf(run), members: membersOf(runId), questions: openQuestions(run) };
+    if (!adaptive) return found_;
+    const asking = recovery.asking(runId);
+    return {
+      ...found_, pieces: recovery.withChains(run, found_.pieces), holds: recovery.openHolds(run),
+      questions: found_.questions.map(one => (asking.has(one.id) ? { ...one, generation: asking.get(one.id) } : one)),
+    };
   }
 
   function askOwner(who, { question, recommended, options = [] }) {
@@ -843,6 +1123,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     text(note, 'answer: note');
     transaction(() => {
       const run = runOf(runId);
+      demand(!adaptive || !ids.some(id => recovery.asking(runId).has(id)), 'answer: a blocked repair is answered with recoveryAnswer');
       const asked = openQuestions(run).filter(question => ids.includes(question.id));
       for (const question of asked) {
         update(db, 'questions', { run_id: runId, id: question.id }, { answer: cut(given, 4000), answered_at: time() });
@@ -898,8 +1179,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const piece = pieces.find(one => one.claimed_by === member.id);
       if (!piece) throw new Refused('you hold no piece to finish: claim one first');
       if (piece.kind === 'split') throw new Refused('the split piece is finished by `crew plan add`');
+      if (piece.investigation) throw new Refused(`${piece.id} is an investigation and merges nothing: publish \`crew evidence\`, then \`crew conclude\``);
       if (piece.status === 'merging') throw new Refused(`${piece.id} is already being merged`);
       demandMergeReady(piece, pieces);
+      if (adaptive) recovery.demandFinishable(run, member, piece);
       if (paired && piece.kind === 'work') {
         const others = pieces.filter(other => other.id !== piece.id && other.kind === 'work');
         if (!others.some(other => ['claimed', 'merging', 'merged'].includes(other.status))) {
@@ -907,7 +1190,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         }
       }
       setPiece(run, piece.id, { status: 'merging' });
-      return { run, member, piece: pieceNow(run, piece.id), paired,
+      return { run, member, piece: pieceNow(run, piece.id), paired, generation: investigations.generationOf(run.id, piece.id),
         plan: piece.kind === 'repair' || piece.created_by === REPORTER ? repairPlan(db,piece) : null };
     });
   }
@@ -919,6 +1202,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const piece = found(piecesOf(run), 'piece', id, 'crew piece list');
       if (piece.status !== 'merging') return;
       const gone = GONE.includes(membersOf(runId).find(member => member.id === piece.claimed_by)?.status);
+      if (gone) observeStaffing(run, piece, 'released');
       setPiece(run, id, gone ? { status: 'open', claimed_by: null } : { status: 'claimed' });
       record(runId, 'finish_refused', id, reason);
     });
@@ -958,6 +1242,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demand(!GONE.includes(now_), `startTurn: ${memberId} is ${now_}, and a turn would bring it back`);
       const turns = readRows(db, 'turns', { run_id: runId, round: run.round, member_id: memberId });
       demand(!turns.some(turn => turn.ended_at === null), `startTurn: ${memberId} already has an open turn`);
+      demand(!adaptive || !investigations.stopping(runId).has(memberId), `startTurn: ${memberId} has a stop that is not confirmed`);
       const held = piecesOf(run).find(piece => piece.claimed_by === memberId);
       demand(held?.status !== 'merging', `startTurn: ${memberId} is merging ${held?.id}`);
       const number_ = turns.length + 1;
@@ -967,6 +1252,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       });
       // The turn and its attribution must survive a crash together, including open turns.
       record(runId, 'turn_origin', [run.round, memberId, number_].join(':'), JSON.stringify(turnOrigin(link, config)));
+      const work = memberId === REPORTER ? REPORTER : held && workOf(held);
+      if (work) record(runId, 'turn_work', [run.round, memberId, number_].join(':'), work);
       if (held) setPiece(run, held.id, { turns_used: held.turns_used + 1 });
       setMember(runId, memberId, { status: 'working' });
       return number_;
@@ -991,6 +1278,27 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   }
 
   const turnKey = row => [row.round, row.member_id, row.number].join(':');
+
+  /**
+   * Ends a turn and records that it did, in the caller's transaction: the one place that does, so
+   * that a turn is never closed twice or without its event. The conversation is kept as a digest.
+   * A turn from before turns were linked has no opening either, and gets no closing.
+   */
+  function closeTurn(turn, conversationId, changes) {
+    const { run_id, round, member_id, number: number_ } = turn;
+    demand(turn.ended_at === null, 'closeTurn: the turn has ended');
+    update(db, 'turns', { run_id, round, member_id, number: number_ }, { ended_at: time(), ...changes });
+    const of = kind => readRows(db, 'events', { run_id, kind, subject: turnKey(turn) })[0];
+    const origin = of('turn_origin');
+    if (!origin) return;
+    // One that began with nothing in hand worked on what it claimed first. A lone member splits and
+    // builds in one turn: that turn is counted as the building it was for.
+    const claims = readRows(db, 'events', { run_id, kind: 'claim' }).filter(one => one.actor === member_id && one.id > origin.id)
+      .map(one => workOf(readRows(db, 'pieces', { run_id, id: one.subject })[0]));
+    const begun = of('turn_work')?.detail ?? claims[0] ?? null;
+    const work = adaptive && begun === 'split' ? claims.find(one => one !== 'split') ?? begun : begun;
+    record(run_id, 'turn_closed', turnKey(turn), JSON.stringify({ sessionKey: conversationId === null ? null : sha(conversationId), work }));
+  }
 
   // A cumulative reading after a gap still belongs in the run total. Only
   // credit it to one attempt if every intervening turn has the same origin.
@@ -1027,8 +1335,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       if (figures.tokens != null && tokens === null) record(runId, 'tokens_reset', turnKey(turn));
       if (figures.costUsd != null && costUsd === null) record(runId, 'cost_reset', turnKey(turn));
       if (conversationId !== null && member.conversation_id === conversationId) markSharedUsage(turn, totals, { tokens, costUsd });
-      update(db, 'turns', key, {
-        ended_at: time(), outcome, exit_code: exitCode, input_tokens: tokens?.input ?? null, output_tokens: tokens?.output ?? null, cost_usd: costUsd,
+      closeTurn(turn, conversationId, {
+        outcome, exit_code: exitCode, input_tokens: tokens?.input ?? null, output_tokens: tokens?.output ?? null, cost_usd: costUsd,
       });
       // An interrupted turn and one that met a usage limit are nobody's failure.
       const failed = ['failed', 'timed_out'].includes(outcome) ? member.failed_turns + 1 : member.failed_turns;
@@ -1041,18 +1349,63 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** Turns a killed crew never saw end. */
   function endUnfinishedTurns(runId) {
     transaction(() => {
+      const members = membersOf(runId);
       for (const turn of readRows(db, 'turns', { run_id: runId }).filter(one => one.ended_at === null)) {
-        update(db, 'turns', { run_id: runId, round: turn.round, member_id: turn.member_id, number: turn.number }, { ended_at: time(), outcome: 'stopped' });
+        // The conversation it resumed. One it began is unknown: its CLI never got to name it.
+        closeTurn(turn, found(members, 'member', turn.member_id, 'crew status').conversation_id, { outcome: 'stopped' });
       }
-      for (const member of membersOf(runId).filter(one => one.status === 'working')) setMember(runId, member.id, { status: 'idle' });
+      for (const member of members.filter(one => one.status === 'working')) setMember(runId, member.id, { status: 'idle' });
     });
   }
 
+  const demandAdaptive = () => {
+    if (!adaptive) throw new Refused('investigations are part of an Adaptive round only');
+  };
+  const investigations = createInvestigations({
+    db, now, transaction, currentLink, onStops, context, piecesOf, unitsOfRun: unitsOf, membersOf, comparable, demandBuilder,
+    hasRepairIssues: run => Boolean(roundIssues(db, run)), demandSplit,
+    insertWork, newPiece, setPiece, setMember, observeStaffing, post, nextNumber,
+  });
+  const recovery = createRecovery({
+    db, now, transaction, currentLink, resting, context, runOf, rawPieces, piecesOf, comparable, unitsOf, membersOf, demandBuilder,
+    roundIssueIds: run => { const pin = roundIssues(db, run); return pin ? [...pin.issues.keys()] : null; },
+    addQuestion, setPiece, setMember, post, newMember, reservePiece, nextNumber, event, startedIn, answeredQuestions, observeStaffing, addNote,
+    retireMember: (run, id, reason) => retireMember(run, 'service', id, reason), folderOf: (runId, id) => memberFolder(home, runId, id),
+  });
+  const ofRecovery = name => (...given) => {
+    if (!adaptive) throw new Refused('the repair ledger is part of an Adaptive round only');
+    return recovery[name](...given);
+  };
+  const inAdaptive = name => (who, given) => {
+    demandAdaptive();
+    return investigations[name](who, given);
+  };
+
+  /** What a member must still hold to run a check: a claim, and no stop. */
+  function authoriseCheck(who) {
+    const { run, member } = context(who);
+    demandBuilder(member);
+    const piece = piecesOf(run).find(one => one.claimed_by === member.id && one.status === 'claimed');
+    if (!piece) throw new Refused('you hold no claim: claim a piece before running a check for it');
+    return { run, member, piece: shown(piece) };
+  }
+
+  /** Whether this claim of the piece may still reach the integration branch. */
+  function landable(runId, pieceId, generation) {
+    const piece = found(piecesOf(runOf(runId)), 'piece', pieceId, 'crew piece list');
+    return ['claimed', 'merging'].includes(piece.status) && investigations.generationOf(runId, pieceId) === generation;
+  }
+
   return {
-    read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
+    investigate: inAdaptive('investigate'), evidence: inAdaptive('evidence'), conclude: inAdaptive('conclude'),
+    pendingStops: investigations.pendingStops, stopConfirmed: investigations.stopConfirmed, stopUnconfirmed: investigations.stopUnconfirmed,
+    authoriseCheck, landable,
+    diagnose: ofRecovery('diagnose'), unable: ofRecovery('unable'), reconcile: ofRecovery('reconcile'),
+    reserveSpecialist: ofRecovery('reserveSpecialist'), recoveryAnswer: ofRecovery('recoveryAnswer'), observeScope: ofRecovery('observeScope'),
+    adaptive, read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
-    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn,
+    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn, startFailed, resumeStarts,
   };
 }

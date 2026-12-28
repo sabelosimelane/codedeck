@@ -3,6 +3,8 @@ import React from 'react';
 import { afterEach, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent, cleanup } from '@testing-library/react';
 import Improvements from '../Improvements';
+
+vi.mock('../../../ToastContext', () => ({ useToast: () => ({ showToast() {} }) }));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

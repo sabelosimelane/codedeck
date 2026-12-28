@@ -35,6 +35,9 @@ export function project({ plan = PHASE_1, checks = { piece: ['true'] }, mode = '
     ...process.env, HOME: path.join(folder.root, 'u'), PATH: `${path.join(folder.root, 'bin')}:${process.env.PATH}`,
     STANDIN_LOG: path.join(folder.root, 'turns.jsonl'), STANDIN_MODE: mode, STANDIN_REPORTER: reporter, STANDIN_RUN_WORKTREE: worktree,
   };
+  // Tests started inside tmux must not open splits there, nor depend on that pane still being open.
+  delete env.TMUX;
+  delete env.TMUX_PANE;
   const lines = file => (existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
   const printed = [];
   const opened = [];

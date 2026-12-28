@@ -1,0 +1,10 @@
+.task-holds { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; max-height: 40vh; overflow-y: auto; }
+.task-holds[data-stale="true"] { border-style: dashed; }
+.task-holds-head, .task-hold-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.task-holds ul { margin: 0; padding-left: 18px; }
+.task-holds ul.task-holds-list { list-style: none; padding-left: 0; display: flex; flex-direction: column; gap: 10px; }
+.task-hold { display: flex; flex-direction: column; gap: 4px; }
+.task-hold-scope, .task-hold-options { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.task-hold-question { font-weight: 600; }
+.task-hold-form { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.task-hold-form textarea { width: 100%; box-sizing: border-box; }

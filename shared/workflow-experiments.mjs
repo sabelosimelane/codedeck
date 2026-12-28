@@ -45,12 +45,18 @@ const challengerFields = (value) =>
   value && Object.hasOwn(value, 'challengerId')
     ? { challengerId: (id) => isUuid(id) && id !== value.agentId }
     : {};
-export const validatePlan = (value) => validator({ ...planFields, ...challengerFields(value) })(value);
+// An Adaptive plan also names the Developer; agentId is then the independent verifier.
+const developerFields = (value) =>
+  value && Object.hasOwn(value, 'developerId')
+    ? { developerId: (id) => isUuid(id) && id !== value.agentId && !Object.hasOwn(value, 'challengerId') }
+    : {};
+const fieldsOfPlan = (value) => ({ ...planFields, ...challengerFields(value), ...developerFields(value) });
+export const validatePlan = (value) => validator(fieldsOfPlan(value))(value);
 export function planErrors(body) {
   if (!body || Array.isArray(body) || typeof body !== 'object')
     return [{ field: 'body', message: 'Use a plan object' }];
   const errors = [];
-  const fields = { ...planFields, ...challengerFields(body) };
+  const fields = fieldsOfPlan(body);
   for (const [field, test] of Object.entries(fields)) {
     try {
       if (test(body[field])) continue;
@@ -62,7 +68,9 @@ export function planErrors(body) {
       message:
         field === 'cases'
           ? 'Choose 5–20 distinct cases covering all four categories'
-          : 'Invalid plan field ' + field,
+          : field === 'developerId'
+            ? 'Choose a saved Developer other than the verifier, without a comparison preset'
+            : 'Invalid plan field ' + field,
     });
   }
   if (Object.keys(body).some((k) => !Object.hasOwn(fields, k)))
@@ -105,18 +113,22 @@ const experimentFields = {
     }),
   ),
 };
+const pinned = record({ id: isUuid, name: text, revision: positive });
 export function validateExperiment(value) {
   const extra = challengerFields(value);
-  return validator(
-    extra.challengerId
-      ? {
-          ...experimentFields,
-          ...extra,
-          proposalId: (v) => v === null,
-          step: (v) => v === 'Developer',
-        }
-      : experimentFields,
-  )(value);
+  if (extra.challengerId)
+    return validator({
+      ...experimentFields,
+      ...extra,
+      proposalId: (v) => v === null,
+      step: (v) => v === 'Developer',
+    })(value);
+  if (!value || !Object.hasOwn(value, 'team')) return validator(experimentFields)(value);
+  const team = record({ developer: pinned, verifier: pinned });
+  return validator({
+    ...experimentFields,
+    team: (v) => team(v) && v.verifier.id === value.agentId && v.developer.id !== value.agentId,
+  })(value);
 }
 
 // Never run the gate itself or jump over it to downstream steps.

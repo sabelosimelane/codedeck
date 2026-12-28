@@ -1,4 +1,6 @@
 import { experimentScope } from '../../../../../shared/workflow-experiments.mjs';
+import { isAdaptiveWorkflow } from '../../../../../shared/adaptive-workflow.mjs';
+import { useToast } from '../../ToastContext';
 import React, { useEffect, useState } from 'react';
 import { median, metricNames } from '../../../../../shared/workflow-improvements.mjs';
 import { loadExperiments, savePlan, decideExperiment } from '../../../utils/workflowExperiments';
@@ -13,6 +15,7 @@ function Plan({ workflow, data, busy, act }) {
   const { plan, agents, cases } = data;
   const [agentId, setAgent] = useState(plan?.agentId ?? '');
   const [challengerId, setChallenger] = useState(plan?.challengerId ?? '');
+  const [developerId, setDeveloper] = useState(plan?.developerId ?? '');
   const [limit, setLimit] = useState(String(plan?.dailyLimit ?? 0));
   const [authorized, authorize] = useState(false);
   const [chosen, setChosen] = useState(() => new Map(plan?.cases.map((c) => [c.caseId, c.category])));
@@ -20,10 +23,13 @@ function Plan({ workflow, data, busy, act }) {
     .filter((c) => chosen.has(c.id))
     .map((c) => ({ caseId: c.id, category: chosen.get(c.id) }));
   const scope = experimentScope(workflow.nodes);
-  const canCompare = workflow.nodes.some((n) => n.role === 'Developer' && scope.tested.includes(n.name));
+  const adaptive = isAdaptiveWorkflow(workflow);
+  const saved = (id) => agents.some((a) => a.id === id);
+  const canCompare = !adaptive && workflow.nodes.some((n) => n.role === 'Developer' && scope.tested.includes(n.name));
   const valid =
     scope.tested.length > 0 &&
-    agents.some((a) => a.id === agentId) &&
+    saved(agentId) &&
+    (!adaptive || (developerId !== agentId && saved(developerId))) &&
     (!challengerId || (canCompare && challengerId !== agentId && agents.some((a) => a.id === challengerId))) &&
     selected.length >= 5 &&
     selected.length <= 20 &&
@@ -38,7 +44,7 @@ function Plan({ workflow, data, busy, act }) {
           Automatic tests · {plan?.dailyLimit ? plan.dailyLimit + ' runs/day · r' + plan.revision : 'Off'}
         </h3>
         {plan?.dailyLimit > 0 && (
-          <button disabled={busy} onClick={() => act(() => savePlan({ ...plan, dailyLimit: 0 }))}>
+          <button disabled={busy} onClick={() => act(() => savePlan({ ...plan, dailyLimit: 0 }), 'Tests paused.')}>
             Pause tests
           </button>
         )}
@@ -57,12 +63,13 @@ function Plan({ workflow, data, busy, act }) {
         </p>
         <div className="imp-filters">
           <label>
-            Saved agent
+            {adaptive ? 'Independent verifier' : 'Saved agent'}
             <select
               value={agentId}
               onChange={(e) => {
                 setAgent(e.target.value);
                 if (e.target.value === challengerId) setChallenger('');
+                if (e.target.value === developerId) setDeveloper('');
                 authorize(false);
               }}
             >
@@ -74,6 +81,20 @@ function Plan({ workflow, data, busy, act }) {
               ))}
             </select>
           </label>
+          {adaptive && (
+            <label>
+              Developer
+              <select value={developerId} onChange={(e) => {
+                setDeveloper(e.target.value);
+                authorize(false);
+              }}>
+                <option value="">Choose a Developer</option>
+                {agents.filter((a) => a.id !== agentId).map((a) => (
+                  <option key={a.id} value={a.id}>{a.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
           {canCompare && (
             <label>
               Compare Developer with
@@ -158,9 +179,11 @@ function Plan({ workflow, data, busy, act }) {
                   version: plan?.version ?? 0,
                   dailyLimit: Number(limit),
                   agentId,
-                  ...(challengerId ? { challengerId } : {}),
+                  ...(challengerId && !adaptive ? { challengerId } : {}),
+                  ...(adaptive ? { developerId } : {}),
                   cases: selected,
                 }),
+                'Test plan saved.',
               )
             }
           >
@@ -333,7 +356,7 @@ function Proposal({ p, history, plan, workflow, busy, act }) {
               <button
                 className="imp-primary"
                 disabled={busy}
-                onClick={() => act(() => decideExperiment(row, 'approve'), true)}
+                onClick={() => act(() => decideExperiment(row, 'approve'), 'Workflow edit approved.', true)}
               >
                 Approve workflow edit
               </button>
@@ -344,7 +367,7 @@ function Proposal({ p, history, plan, workflow, busy, act }) {
               plan.revision === p.revision &&
               row.verdict === 'inconclusive' &&
               ['complete', 'error', 'blocked', 'stale'].includes(row.status) && (
-                <button disabled={busy} onClick={() => act(() => decideExperiment(row, 'retry'))}>
+                <button disabled={busy} onClick={() => act(() => decideExperiment(row, 'retry'), 'More evidence requested.')}>
                   Request more evidence
                 </button>
               )}
@@ -358,11 +381,13 @@ function Proposal({ p, history, plan, workflow, busy, act }) {
             <button
               disabled={busy || !reason.trim()}
               onClick={() =>
-                act(() =>
-                  improvementAction('proposals/' + p.id + '/decision', {
-                    action: 'dismiss',
-                    reason: reason.trim(),
-                  }),
+                act(
+                  () =>
+                    improvementAction('proposals/' + p.id + '/decision', {
+                      action: 'dismiss',
+                      reason: reason.trim(),
+                    }),
+                  'Proposal rejected.',
                 )
               }
             >
@@ -407,6 +432,7 @@ function Workspace({ workflow: saved, onChanged }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [failed, setFailed] = useState(false);
+  const { showToast } = useToast();
   useEffect(() => {
     const c = new AbortController();
     async function load() {
@@ -430,16 +456,18 @@ function Workspace({ workflow: saved, onChanged }) {
       c.abort();
     };
   }, [workflow.id, version]);
-  async function act(fn, approved = false) {
+  async function act(fn, done, approved = false) {
     setBusy(true);
     setError('');
     try {
       await fn();
+      showToast({ type: 'success', message: done });
       if (approved) onChanged?.();
       setData(null);
       refresh((v) => v + 1);
     } catch (e) {
       setError(e.message);
+      showToast({ type: 'error', message: e.message });
     } finally {
       setBusy(false);
     }

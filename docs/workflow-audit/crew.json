@@ -976,5 +976,1586 @@
         "counts only the current explicit owner assessment"
       ]
     ]
+  },
+  {
+    "id": "accounting-member-activity",
+    "owner": "Crew board",
+    "rule": "Each member turn closes once with a turn_closed event, and the read-only activity command pages the turns of one workflow run without loss or repetition.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/activity-page.js",
+      "crew/src/board/board.js",
+      "crew/src/board/rows.js",
+      "crew/bin/codedeck-crew.mjs",
+      "server/crew-settings.js",
+      "shared/crew-performance.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-accounting.test.js",
+        "closes a turn once, and leaves no closing behind"
+      ],
+      [
+        "crew/__tests__/adaptive-accounting.test.js",
+        "a restart closes each turn left open exactly once"
+      ],
+      [
+        "crew/__tests__/adaptive-accounting.test.js",
+        "lose and repeat nothing while turns are added between them"
+      ],
+      [
+        "crew/__tests__/adaptive-accounting.test.js",
+        "serves the command, without creating a missing store"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-launch-options",
+    "owner": "Crew service",
+    "rule": "`--policy adaptive-v1` and `--intent deliver` or `diagnose` go together and need `--auto-checks` and a self staffing profile. Anything else is refused before dispatch, and without a policy the automatic pair is unchanged.",
+    "risk": "critical",
+    "sources": [
+      "crew/bin/codedeck-crew.mjs",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "with one builder session and no separate split turn"
+      ],
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "refuses invalid adaptive CLI values"
+      ],
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "requires automatic check discovery when the policy and intent are supplied"
+      ],
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "refuses an adaptive launch with a fixed profile before dispatch"
+      ],
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "keeps the automatic pair when no policy is selected"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-one-member",
+    "owner": "Crew board",
+    "rule": "An adaptive round begins with one member, who splits and builds in the same turn. A later round begins with one again, and the profile of the first round is kept.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "takes a plan of one piece, and its planner goes on with it at once"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "keeps the plan and the claim together: a refused plan leaves nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "one piece is refused, and nothing is claimed for the planner"
+      ],
+      [
+        "crew/__tests__/adaptive-intake.test.js",
+        "adopts the interrupted round with its first profile"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "keeps a trivial task with its one member"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "keeps a small request with one member, and stores no decision"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "begins the next round with one member, keeps what the other left, and has room for a peer again"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "keeps the small case solo without a staffing decision"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-plan-order",
+    "owner": "Crew board",
+    "rule": "In an adaptive round a member claims in the order of the plan and holds no piece that cannot be merged yet. Only an admitted reservation passes an earlier open piece. Other rounds may claim in any order.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "goes on in the order of the plan"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "never lets its one member hold a piece that cannot be merged yet"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "claims the first piece that can be built"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "the planner claims by itself, and in any order"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "reserves a preparing member and its piece, then replays the request without writes"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-pinned-units",
+    "owner": "Crew planning",
+    "rule": "An adaptive round takes its scope only from the obligations file whose SHA-256 the brief pins: the first open phase of its progress file, or one unit per item. A changed, linked or malformed file is refused.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/units.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "gives one unit per obligation in order"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "takes the first open phase of the progress file alone"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "refuses a file that is a link out of the run notes"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "names a required field that is absent"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "refuses obligations of another intent"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "leaves every other brief as it was"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-diagnosis-finish",
+    "owner": "Integration queue",
+    "rule": "A piece of a diagnosis is finished without a change or a test, and is refused by file name when it holds a committed or uncommitted change.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/merge.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "is accepted without a change, and asks for no tests"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "is refused with a committed or an uncommitted file, by name"
+      ],
+      [
+        "crew/__tests__/adaptive-intake-board.test.js",
+        "merges a change, and still names its tests"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-admission",
+    "owner": "Crew staffing",
+    "rule": "An adaptive round adds a peer only for an open, covered piece that waits for nothing and shares no path with held work, within every limit of the round, and only when a complete estimate shows an earlier finish after all overhead. A free peer comes before a new one. Anything else keeps the assignment, with its reason.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/admission.js",
+      "crew/src/budget.js",
+      "crew/src/board/board.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing.test.js",
+        "projects 14 to 9 minutes, gains 5 minutes and records added effort separately"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "wakes an idle peer before it starts another"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing.test.js",
+        "rejects a tie when separate work already fits beneath the limiting path"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing.test.js",
+        "at limit minus one, at limit and at limit plus one"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing.test.js",
+        "refuses a missing basis and an exclusive claim on work outside the estimate"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "stays with one member when a peer would finish no earlier"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "with room for one member recruits nobody, however much a peer would gain"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-usage",
+    "owner": "Crew staffing",
+    "rule": "Overlapping turns are counted once towards the time of a round. A grant of the owner raises only the limit that was asked about; a refusal or a member's own question raises none.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/budget.js",
+      "crew/src/crew.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "counts overlapping turns once and an open turn up to now"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "raises by a grant only the limit that was asked about"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "gives no grant for a refusal or for a member’s question worded the same"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-reservation",
+    "owner": "Crew board",
+    "rule": "The decision, the peer, its piece and its handoff are stored in one transaction. Two requests for the last slot admit one, and a failed write leaves nothing. The peer is told the output and the stop condition it was admitted on.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/board/staffing-records.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "reserves a preparing member and its piece, then replays the request without writes"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "admits only one request for the last slot"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "rolls back the decision, claim, handoff and capacity together if the write fails"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "gives the last slot to exactly one of two recruits at once"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "tells the reserved peer its output and stop condition"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "its output and stop condition"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-replay",
+    "owner": "Crew board",
+    "rule": "The same request gets the stored answer again and starts nothing twice. A refusal is decided anew only when the board has changed, and gives nobody a turn. Once its reservation has ended, the answer says so and how the piece stands.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "starts nothing twice when a request is sent again after a lost reply"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "records no gain once and re-evaluates a refusal when the board changes"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "gives nobody a turn for a refusal, however often it is asked"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "says after a failed start and after a release that the reservation has ended, and starts nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "control: says while the peer is prepared that it is"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-start",
+    "owner": "Crew scheduling",
+    "rule": "A reserved peer that was not started yet is taken up again after a restart, once. One that cannot be prepared is given up: its piece opens again without a turn or a release, and its requester is told without being woken.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/crew.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "goes on with the peer it had reserved after it was killed, without a second start"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "has the reservation, as one member, after the crew dies between reserving and starting"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "gives up a peer that cannot be prepared, once, and its piece is built by the one there is"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "gives the reserved peer up after a kill when its unfinished folder cannot be removed"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "opens the piece again when the peer’s process does not start, without a turn or a release"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "records one failed preparation and reassigns its work without starting the peer"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "resumes a reserved peer after a kill without duplicating a decision, receipt or start"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-attach",
+    "owner": "Crew board",
+    "rule": "In an adaptive round, a discovered piece that shares a unit and a path with an open or claimed piece is added to that piece and its owner. No second piece is made for it. Its units and paths are named to the owner, and the paths of the piece are not widened.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/admission.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing.test.js",
+        "attaches to the first open or claimed work piece sharing both a unit and a path"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "to its existing owner"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "attaches a report that belongs to an open or a claimed piece, and adds no second one"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "and widens nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "refuses attached work whose units and paths no longer fit the goal, and changes nothing"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-paths",
+    "owner": "Crew board",
+    "rule": "An adaptive round compares paths by what they touch, so a link or another spelling of a name lets no second writer in. A link that leaves the root is refused.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/path-aliases.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "names a symlinked folder and file by what they touch"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "gives case and Unicode variants one name"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "canonicalizes paths when comparing claim, amend and admission"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-facts.test.js",
+        "refuses a link that leaves the root, at the end, above it, or with nothing behind it yet"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "lets no second writer in through "
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-integration",
+    "owner": "Crew merge queue",
+    "rule": "The pieces of two members land one after the other, and stale work of a member that lost its piece does not land.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/merge.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "builds two independent pieces side by side with a recruited peer, and lands both"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "lands two commits that do not overlap, one after the other, when both finish at once"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-integration.test.js",
+        "does not land the stale work of a member whose piece was taken back and given to another"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "admits useful work, reads overlapping live turns and accounts for both merged changes once"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-outcome",
+    "owner": "Crew board",
+    "rule": "A decision to recruit or wake gets one outcome: merged, released or start_failed. A decision or outcome that does not fit its record is refused when it is written and when it is read.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/staffing-records.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "writes exactly the agreed keys and reads them back"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "refuses a decision that recruits or wakes its own requester"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-page",
+    "owner": "Crew staffing",
+    "rule": "The read-only staffing command pages the decisions and outcomes of one workflow run in one order and never changes a row it gave. Damaged records and queries are refused by row, without their content.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/staffing-page.js",
+      "crew/src/board/staffing-records.js",
+      "crew/bin/codedeck-crew.mjs",
+      "server/crew-settings.js",
+      "shared/crew-performance.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "gives a decision and later its outcome, and never changes a row it gave"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "leaves out a decision without a link and those of another run, and joins two boards in one order"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "refuses records that do not fit together, by row and without their content"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-page.test.js",
+        "serves the command, without creating a missing store, and refuses malformed queries"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-adapter.test.js",
+        "asks the program for one page and returns only the public fields"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-adapter.test.js",
+        "requires ascending numbers, and each phase of a decision once"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-adapter.test.js",
+        "fails clearly with an older program, whose other commands keep working"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-request",
+    "owner": "Crew protocol",
+    "rule": "A member of an adaptive round is told when and how to ask for a peer, and a peer is told which piece it holds. The estimate is checked whole at the command and the socket.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/prompts.js",
+      "crew/bin/crew.cjs",
+      "crew/src/service/protocol.js",
+      "crew/src/admission.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-prompts.test.js",
+        "gives one example estimate the policy accepts"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-prompts.test.js",
+        "tells a newcomer to build the piece reserved for it, with the handoff"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-prompts.test.js",
+        "keeps the sole builder with "
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "accepts a valid estimate and rejects invalid estimates over the protocol and CLI"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-staffing-elsewhere",
+    "owner": "Crew board",
+    "rule": "Rounds without a policy recruit, wake and retire as before, store no staffing decision and refuse an estimate. A board made before there were decisions opens and goes on.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "self staffing recruits, wakes and retires without an estimate, and stores no decision"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "self staffing refuses an estimate and changes nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "fixed staffing still leaves its members to the service, with or without an estimate"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "the automatic pair still leaves its members to the scheduler, and may wake one"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-premises.test.js",
+        "goes on with a board that holds no decision yet, and keeps every row it had"
+      ],
+      [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "keeps standalone settings and a run without a policy compatible with the existing activity reader"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-hypothesis",
+    "owner": "Crew investigation policy",
+    "rule": "A hypothesis names its symptoms, prediction, probe, a control that differs from it, falsifier and stop condition. Two proposals of one explanation share one owner whatever their wording; a distinct prerequisite is admitted once. Work on the same paths under another unit attaches to the piece that has them.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/investigation.js",
+      "crew/src/admission.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "joins a renamed operation using cause, probe or equivalent claim"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "keeps distinct hypotheses on the same symptom and file separate"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "permits a distinct prerequisite once"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "attaches the same write paths in reverse order under a different unit"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "leaves partially overlapping work under a different unit to serialise"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-evidence",
+    "owner": "Crew investigation policy",
+    "rule": "Only a stable contrast of the named probe and control on the same inputs, or a conclusive trace that rules out every competing cause, settles a hypothesis. A correlation or an assertion settles nothing.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/investigation.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "accepts a stable failing probe and passing matched control"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "rejects contrast proof with"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "does not settle a cause by"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "requires a passing trace to rule out every live competing cause"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "accepts a contrast run on the same inputs, whichever they are"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "refuses a contrast when"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-investigate",
+    "owner": "Crew board",
+    "rule": "An investigation is read-only work: it locks no path, finishes no unit and merges nothing. A duplicate writes nothing and reserves nobody. It is refused outside an adaptive round and in a round with declared repair issues.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/investigations.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "adds read-only work that is claimable while its paths are held, and cannot be finished"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "gives a duplicate the existing investigation and writes nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "refuses every command outside an adaptive round"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "refuses to investigate in a round with declared repair issues"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-confirm",
+    "owner": "Crew board",
+    "rule": "Accepted evidence confirms its cause, cancels the work that has nothing left to explain and what is built on it, revokes claims and records stop requests in one transaction. A control, a symptom nothing explains and the actor stay. Late evidence is kept and undoes nothing.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/investigations.js",
+      "crew/src/investigation.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "cancels redundant work, revokes the claim and asks for a stop on confirmation"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "leaves nothing when a later write of the confirmation fails"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "cancels nothing for a correlation"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "never stops the actor"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "leaves no piece depending on a cancelled one"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "replays the same evidence without writing"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "settles the symptom once with"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "leaves a symptom nothing has explained live"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "keeps necessary controls and partially explained causes live"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-reopen",
+    "owner": "Crew board",
+    "rule": "A contradiction of a confirmed cause reopens only what has an open symptom again, with a higher generation and its history.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/investigations.js",
+      "crew/src/investigation.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "reopens what a contradicted cause had made redundant, with a higher generation and its history"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse.test.js",
+        "withdraws the resolution when confirmed evidence is contradicted"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-fence",
+    "owner": "Crew board",
+    "rule": "A member being stopped can do nothing and gets no turn until the stop is confirmed, then starts a new conversation. A cancelled claim can neither run a check nor land. A pending stop survives a restart and is confirmed once.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/investigations.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "keeps a member being stopped out of work until the stop is confirmed"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "lands only the claim generation that is still live"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "revokes a holder without an open turn and asks for no stop"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "keeps the pending stop, the refusal of the stopped member and the settled cause, and writes nothing twice"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-premises.test.js",
+        "confirms a stop that was pending before it, once"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-conclude",
+    "owner": "Crew board",
+    "rule": "A member concludes only the investigation it holds, after publishing evidence for it. Concluding cancels no other work.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/investigations.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "closes a held investigation only after its evidence was published"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "serves the commands over the protocol and the command line"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-request",
+    "owner": "Crew protocol",
+    "rule": "The investigation and check commands take one record each and refuse an unknown or wrong field. A developing member cannot ask for a final, independent or held-out check.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/service/protocol.js",
+      "crew/bin/crew.cjs",
+      "crew/src/check-identity.js",
+      "crew/src/investigation.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "refuses a wrong"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "refuses the purpose"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "is keyed by runner, folder, file and name only"
+      ],
+      [
+        "crew/__tests__/protocol-premises.test.js",
+        "takes null for a hypothesis that is separate from none"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-board.test.js",
+        "serves the commands over the protocol and the command line"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-identity",
+    "owner": "Crew check identity",
+    "rule": "A result holds for other inputs only when test, fixtures, dependencies, configuration, toolchain, environment, risk, coverage and base are the same, and other bytes are outside a complete dependency map. No value of the environment leaves the identity.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/check-identity.js",
+      "crew/src/dependency-map.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "an unrelated file under a complete map, with the comparison returned"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "a tick in the plan file"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "another worktree at the same content"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "coverage: a meaningful edit of the plan, even when the map is complete"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "missing map: the same unrelated edit refuses reuse"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "no environment value appears in the identity"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-map",
+    "owner": "Crew check identity",
+    "rule": "A dependency map is null whenever it is not proven complete.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/dependency-map.js",
+      "crew/src/check-identity.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "follows static, re-exported, literal dynamic and required files, not comments or strings"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "is null for a runner that is not JavaScript"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "is null when a configuration renames modules"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-inputs.test.js",
+        "is null for a file of a kind it cannot read"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-journal",
+    "owner": "Crew journal",
+    "rule": "Every investigation, stop and check record is checked field by field when written and read, refers only to what precedes it, and is listed only when linked to a workflow run.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/reuse-records.js",
+      "crew/src/reuse-page.js",
+      "crew/bin/codedeck-crew.mjs",
+      "server/crew-settings.js",
+      "shared/crew-performance.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-page.test.js",
+        "and rejects every missing or malformed field at both edges"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-page.test.js",
+        "pages by sequence and withholds unlinked rows, including in the actual CLI"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-page.test.js",
+        "accepts check and stop continuations in order and refuses a repeated stop confirmation"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-page.test.js",
+        "asks the program for an ordered page and names its board"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-page.test.js",
+        "refuses an impossible cursor, serial order, actor, and subject"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-host",
+    "owner": "Workflow quality journal",
+    "rule": "CodeDeck records which of Verify's proofs count again for a candidate and what invalidated the others. It never credits more than the closing decision, and never takes a developing member's receipt as Verify's proof.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/proof-reuse.js",
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/test-protocol.js",
+      "server/pipelines/candidate-manifest.js",
+      "shared/objective-records.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-reuse-host.test.js",
+        "reuses the passing check of an identical candidate"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-host.test.js",
+        "as what invalidated a pass"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-host.test.js",
+        "never credits more than the closing decision does"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-host.test.js",
+        "does not count a passing receipt of the developing members as the proof of Verify"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-host.test.js",
+        "refuses a record that names another objective, scope, step or check"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-check-shared",
+    "owner": "Crew focused checks",
+    "rule": "Identical requests in flight start one process. A waiter is credited only while its own claim and inputs still hold when the result arrives.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/checks.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "starts one process for identical requests from two worktrees and credits both"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "gives no credit to a waiter whose own inputs moved meanwhile"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "refuses a waiter that claimed the same piece again meanwhile"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is not shared with other inputs: both run"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "lets its waiters go when the execution breaks"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "does not take a check that still runs for a leftover"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-check-receipt",
+    "owner": "Crew focused checks",
+    "rule": "A passing receipt is used again only for the same workflow run and unchanged inputs, each use on record. A failure, skip, error, interrupted or unstable run, or a conflict on the same inputs, gives no credit. A deliberate repetition runs.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/checks.js",
+      "crew/src/check-identity.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is reused by each consumer with a record of its own and without a run"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is reused over an unrelated change, with the comparison that shows it"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is not reused over any change when what the test reads is not known in full"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "of another workflow run gives nothing"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "that a failure on the same inputs contradicts counts for nobody"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is passed over by a deliberate repetition"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "runs nothing without a claim"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "marks a check a killed crew left as interrupted, once, and runs it again"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-runner",
+    "owner": "Crew focused checks",
+    "rule": "One named test runs without a shell, with one worker, its name taken literally and no access to the board. Only that test passing is a pass; a run that takes too long ends with all it started.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/focused-test.js",
+      "crew/src/checks.js",
+      "crew/src/processes.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "keeps a hostile name and path as arguments, without a shell"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "runs the file that was asked for, not one its name matches as a pattern"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "gives the test no access to the board"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "is built per runner, with one worker and the name as a literal"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "ends a run that takes too long, with all it started"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-checks.test.js",
+        "takes no result from a run that was ended"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-reuse-live-stop",
+    "owner": "Crew program",
+    "rule": "A revoked turn is ended at once while the others go on, its work kept. A claim revoked around a merge leaves nothing applied. A slow stop blocks its slot only, survives a restart and never signals another process.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/crew.js",
+      "crew/src/merge.js",
+      "crew/src/processes.js",
+      "crew/src/turns.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "stops a live redundant peer while the confirming turn runs and preserves its work and usage"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "fences a claim revoked"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "blocks a slow stopping slot while the other member builds the unrelated unit"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "confirms an outstanding stop after restarting without stopping the next turn"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "does not signal a replacement process with the same PID and a different start"
+      ]
+    ]
+  },
+  {
+    "id": "crew-process-record",
+    "owner": "Process manager",
+    "rule": "A started process group is on record before anything is waited for, also when ps is slow or cannot run, and only the recorded process is ever signalled. A killed group that does not end is named instead of waited for in silence.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/processes.js",
+      "crew/src/turns.js",
+      "crew/src/terminal/pane.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/repairs.test.js",
+        "when the program is killed just after it started"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "writes the record although ps cannot be run, and keeps it"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "puts the exact start in it when ps has answered"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "off the start ps gives, ends it"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "does not touch a record that was"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "fails the start with its number, and keeps only its record for the next"
+      ],
+      [
+        "crew/__tests__/processes.test.js",
+        "is said by a turn that ran out of time"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-rounds.test.js",
+        "does not signal a replacement process with the same PID and a different start"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-chain",
+    "owner": "Repair ledger",
+    "rule": "An adaptive round keeps one chain per product rule, through other names, checks, moved files and agents. A match that is not certain waits for a member to settle it. A rule opens another episode only after a verified closure.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js",
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "opens one chain per rule, with the member that merged the work as original owner"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "refuses a piece whose issues belong to two rules"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "is not repaired twice: its piece waits until a member settles it"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "becomes part of the known rule, with its cases and pieces"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "becomes a rule of its own"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "closes a verified rule, and opens another episode when it fails after that"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "reads no ledger in a round that is not adaptive"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "keeps aliases and case identity across renamed work, moved files and new checks"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "keeps a case as failing once it failed"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-advance",
+    "owner": "Repair ledger",
+    "rule": "A chain advances once per piece of evidence: a failed retest, an attempt given up, a piece taken back after all its turns, or an internal repair after the merge. A repeated brief, a failed member, a restart or a refused place uses no attempt. After a failed retest, dispatch needs a recorded regression for a newly discovered case. A repeat of the same failure or success elsewhere earns no further repair.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "counts one failed retest once when two connections bring it, and an attempt given up once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "counts several names and cases of one rule in one attempt once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "changes nothing when the same Verify attempt is briefed again, also after the repair merged"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "takes a piece back after all its turns as an attempt that failed, once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "uses no attempt for a member that failed, and hands the stage to one replacement"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "joins the attempt that is still open"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "ends the merged attempt, and Verify finding the same failure later uses no other"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-integration.test.js",
+        "charges one attempt for an internal repair and a Verify finding of the same failure"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "declines a late specialist outcome after its hold and applies independent closure only from the journal"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-progress.test.js",
+        "is refused until its diagnosis has a regression for a case that was found since"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-progress.test.js",
+        "gets nothing from a repeated failure or from other work that passed"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-progress.test.js",
+        "goes on under the same approach once the new case has its regression"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-progress.test.js",
+        "goes on for every further case that is found during it"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-order",
+    "owner": "Repair ledger",
+    "rule": "The stages are the original owner, the same owner with a changed approach, one fresh specialist, then a hold. No fourth attempt starts by itself.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js",
+      "crew/src/crew.js",
+      "crew/src/prompts.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "gives the first repair to the original owner alone"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "takes over the used attempts of an earlier run, and holds at once when all are used"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "advances each failed callback once and holds after the specialist"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "does not reopen a held rule from unrelated success, and authorises only one owner attempt per answer"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-integration.test.js",
+        "goes to its owner, the owner again, one fresh specialist and then the owner’s question"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-prompts.test.js",
+        "tells the original owner to repair against every example, a neighbour and a control"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-prompts.test.js",
+        "leaves a non-adaptive prompt byte for byte the same"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-diagnosis",
+    "owner": "Repair ledger",
+    "rule": "Every attempt after the first needs a new diagnosis with a changed approach and a regression for every recorded case, before it can be finished.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js",
+      "crew/src/board/recovery-records.js",
+      "crew/src/prompts.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "asks the same owner for a changed diagnosis before the second attempt can be finished"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "refuses a diagnosis before anything failed, of another rule, or by somebody else"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "takes a reviewed premise as the diagnosis"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "requires a changed diagnosis and a regression for every recorded case including the control"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-prompts.test.js",
+        "asks for a diagnosis before editing at redesign, with a regression for every case"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "refuses a missing, malformed or unknown field of "
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-unable",
+    "owner": "Repair ledger",
+    "rule": "A repair attempt is given up only with a reason and evidence, never by a bare release.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/recovery.js",
+      "crew/src/board/recovery-records.js",
+      "crew/src/service/protocol.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "refuses to give an attempt back without saying why it cannot be done"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "counts one failed retest once when two connections bring it, and an attempt given up once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "refuses a missing, malformed or unknown field of "
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        " sends the file to the board as the member"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-specialist",
+    "owner": "Repair ledger",
+    "rule": "A failed redesign goes to exactly one member with no earlier work on the rule and a new conversation. A failed start or a missing place uses no attempt, and no member can recruit or wake it.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js",
+      "crew/src/staffing.js",
+      "crew/src/budget.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "is another member with a new conversation, given the history"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "goes to one member when two connections ask at once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "is recruited when nobody else is there, and a failed start uses no attempt"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "waits for one more place without using the attempt, and takes it once granted"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "turns a refused place into a question about the rule"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "cannot be recruited or woken by a member"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-integration.test.js",
+        "waits for a place before the specialist, and a grant adds the place only"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-rounds.test.js",
+        "asks for one more place before anything else when the members ceiling is in the way, and a yes grants it"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "holds specialist capacity before spending the attempt and admits only a fresh member after a grant"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-hold",
+    "owner": "Repair ledger",
+    "rule": "A hold stops the pieces of its rule and what depends on them, and asks one question. All other work is built and merged, and the round is not reported while a rule is held.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/recovery.js",
+      "crew/src/board/recovery.js",
+      "crew/src/board/board.js",
+      "crew/src/staffing.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "stops the rule and what depends on it, asks once, and leaves the rest free"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "gives no turn for held work, and one to the owner of what is free"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "refuses to finish, drop or depend around it"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "keeps its question through a new brief and a restart"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "writes nothing of a hold when a later write fails"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "is recorded only when it changed"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery.test.js",
+        "holds a dependency diamond through both edge types and keeps independent work free"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-integration.test.js",
+        "merges C while A waits, starts B after A and reports only then"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-rounds.test.js",
+        "goes on with free work while a rule is held, and asks only when nothing else can run"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-answer",
+    "owner": "Repair ledger and owner socket",
+    "rule": "An answer is applied once, to the question and generation it names, and allows one attempt. If that fails, the question comes back under the next generation. A member is refused, and accepting the recommendation is no answer.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/recovery.js",
+      "crew/src/recovery-answer.js",
+      "crew/src/service/protocol.js",
+      "crew/src/report.js",
+      "crew/src/service-questions.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "applies the answer once, for one attempt, whichever connection brings it"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "asks again under the next generation when the attempt the owner allowed fails"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "is answered by its own command only"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "reaches the running crew with the owner’s token, and again after a lost reply"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "refuses a member, who never reaches the board"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "reads the owner’s answer and refuses hostile values"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-protocol.test.js",
+        "is offline when no crew ran, when it left, and when it was killed and left its files"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-rounds.test.js",
+        "does not take a bare acceptance as an answer, and applies a real one once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-rounds.test.js",
+        "refuses a host answer meant for another crew run"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-records",
+    "owner": "Board journal and recovery page",
+    "rule": "Every repair record and every field of it is checked where it is written and where it is read. A page holds the asked workflow only, in order, and a corrupt row is an error.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/recovery-records.js",
+      "crew/src/recovery-page.js",
+      "crew/src/board/recovery.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-page.test.js",
+        " and rejects every missing, malformed or unknown field on write and read"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-page.test.js",
+        "pages the asked workflow only, in order, also through the program"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-page.test.js",
+        "refuses a corrupt row of the asked workflow, and one whose workflow cannot be told"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-page.test.js",
+        "refuses every missing, malformed or unknown field at every level"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "stays linked to its workflow when it is answered after a restart"
+      ]
+    ]
   }
 ]

@@ -5084,6 +5084,50 @@ it('uses structured errors, validates decision edges and forwards valid owner ac
  expect((await request(app).put(api+'/model').send({model:'m',provider:'codex',revision:-1,effort:null})).status).toBe(400);
 });
 
+it('adaptive-learning serves bounded trusted settings, scoped corroboration and owner rollback', async () => {
+  const id = randomUUID();
+  const operationId = randomUUID();
+  const agentId = randomUUID();
+  const pool = { revision: 0, agents: [] };
+  const trustedAgents = vi.fn(() => pool);
+  const saveTrustedAgents = vi.fn(body => {
+    if (body.revision !== 0) throw Object.assign(new Error('Pool revision changed'), { status: 409 });
+    return { ...body, revision: 1 };
+  });
+  const corroboration = vi.fn(key => {
+    if (key !== id) throw Object.assign(new Error('Proposal not found'), { status: 404 });
+    return { proposalId: key, status: 'pending' };
+  });
+  const rollback = vi.fn((key, body, owner) => ({ revision: body.revision + 1, operationId: body.operationId }));
+  const { app } = await setup({ routerDeps: { improvements: {
+    trustedAgents, saveTrustedAgents, corroboration, rollback,
+  } } });
+  const api = base + '/improvements';
+  const settings = api + '/trusted-agents';
+  const decision = api + '/proposals/' + id + '/rollback';
+  const asOwner = req => req.set('Origin', 'http://localhost').set('Sec-Fetch-Site', 'same-origin');
+  expect((await request(app).get(settings)).body).toEqual(pool);
+  const denied = await request(app).put(settings).send(pool);
+  expect(denied.status).toBe(403);
+  expect(denied.body.instance).toBe(settings);
+  const selection = { revision: 0, agents: [{ agentId, agentRevision: 2 }] };
+  expect((await asOwner(request(app).put(settings)).send(selection)).body).toEqual({ ...selection, revision: 1 });
+  expect((await asOwner(request(app).put(settings)).send({ ...selection, revision: 2 })).status).toBe(409);
+  const view = await request(app).get(api + '/proposals/' + id + '/corroboration');
+  expect(view.body).toEqual({ proposalId: id, status: 'pending' });
+  expect((await request(app).get(api + '/proposals/' + randomUUID() + '/corroboration')).status).toBe(404);
+  expect((await request(app).get(settings + '?sort=revision,desc')).status).toBe(400);
+  expect((await request(app).post(decision).send({ operationId, revision: 3 })).status).toBe(403);
+  const bad = await asOwner(request(app).post(decision)).send({ revision: null, operationId: 'foo', extra: 1 });
+  expect(bad.status).toBe(400);
+  expect(bad.type).toBe('application/problem+json');
+  expect(bad.body.traceId).toBeTruthy();
+  expect(bad.body.errors.map(error => error.field)).toEqual(['revision', 'operationId', 'extra']);
+  expect((await asOwner(request(app).post(decision)).send({ operationId, revision: 3 })).body)
+    .toEqual({ operationId, revision: 4 });
+  expect(rollback).toHaveBeenCalledExactlyOnceWith(id, { operationId, revision: 3 }, true);
+});
+
 describe('workflow teams', () => {
   it('pins team efforts and role fallback snapshots on start and stopped team reassignment', async () => {
     let team;

@@ -772,7 +772,7 @@ describeLive('pipeline run live — a loop of steps whose agents decide', () => 
     ['keeps going while tasks are ticked', 'tick', 'tick'],
     ['automatically retries a test correction after COMPLETE', 'correct-direct', 'correction'],
     ['automatically retries a test correction after CONTINUE from the validator', 'correct-guided', 'correction'],
-    ['automatically dispatches redesign after a prior Crew repair', 'redesign-verify', 'redesign'],
+    ['automatically dispatches redesign when a prior repair recurs', 'redesign-verify', 'redesign'],
   ])('%s', async (_name, testMode, progressMode) => {
     const base = mkdtempSync(path.join(os.tmpdir(), 'cd-pipeline-loop-'));
     temps.push(base);

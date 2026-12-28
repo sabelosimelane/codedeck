@@ -12,6 +12,7 @@ import { changedFile, touches } from './board/paths.js';
 import { tickTasks } from './board/units.js';
 import { runCommand } from './command.js';
 import { failingTests } from './failures.js';
+import { forScheduling } from './investigation.js';
 import { gitOutput } from './git.js';
 import { absolute, demand, isObject, text } from './guard.js';
 import { commitSnapshot, commitTree, snapshotTree, withTemporaryIndex } from './snapshot.js';
@@ -230,10 +231,20 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     return { updated: true, conflicts: [] };
   }
 
+  /** A diagnosis explains; whoever asked for it did not ask for a change. */
+  const demandUnchanged = (piece, changed) => {
+    if (changed.length === 0) return;
+    throw new Refused(`${piece.id} is a diagnosis, which changes no file: undo ${changed.join(', ')}, and put the cause and its evidence in the summary`);
+  };
+
   /** Spec §11.1, in its order. */
-  async function merge({ member, piece, paired, plan }, summary, tested, linked) {
+  async function merge({ member, piece, paired, plan, generation }, summary, tested, linked) {
     const worktree = member.worktree;
-    if ((await uncommitted(worktree)).length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
+    const left = await uncommitted(worktree);
+    const diagnosis = board.adaptive?.intent === 'diagnose';
+    // A status entry is two letters, a space and the path.
+    if (diagnosis) demandUnchanged(piece, left.map(entry => entry.slice(3)));
+    if (left.length > 0) throw new Refused('your worktree has uncommitted changes: commit them, or remove what does not belong, and finish again');
     const { run } = state();
     const integration = run.integration_commit;
     // Others were merged while this one was built or waited: only a conflict needs its member.
@@ -247,6 +258,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     if (!changed.every(changedFile) || new Set(changed).size !== changed.length) {
       throw new Refused('Each changed file must be a distinct repository path without control characters');
     }
+    if (diagnosis) demandUnchanged(piece, changed);
     if (paired && piece.kind === 'work' && changed.length === 0) {
       throw new Refused(`${piece.id}: no files changed. Implement and commit your assignment before finishing.`);
     }
@@ -258,7 +270,8 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     if (outside.length > 0) problems.push(`you changed files outside the piece's paths: ${outside.join(', ')}. Undo them, or widen the paths with \`crew piece amend\``);
     if (problems.length > 0) throw new Refused(problems.join('; '));
 
-    const told = linked ? withTestReport(summary, tested, run.project_config.checks) : summary;
+    // A diagnosis has no change to test: its summary holds the evidence.
+    const told = linked && !(diagnosis && tested === undefined) ? withTestReport(summary, tested, run.project_config.checks) : summary;
     // No developer-supplied text or paths enter the shell. The hook compares
     // HEAD to the exact integration parent we just brought into the checkout.
     const proof = testRepair(piece,plan,worktree);
@@ -279,15 +292,28 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     const { units, pieces } = state();
     const merged = id => id === piece.id || pieces.find(one => one.id === id)?.status === 'merged';
     const done = units.filter(unit => {
-      const covering = pieces.filter(one => one.kind !== 'split' && one.status !== 'dropped' && one.covers.includes(unit.id));
+      const covering = forScheduling(pieces).filter(one => one.kind !== 'split' && one.status !== 'dropped' && one.covers.includes(unit.id));
       return covering.length > 0 && covering.every(one => merged(one.id));
     });
     const changes = await changedLines(worktree, integration, head, changed);
     const { tree, tracked } = await mergedTree(worktree, head, run, done);
     const commit = await commitTree(worktree, tree, [integration, head], `${piece.id}: ${piece.title}`);
+    const checkClaim = () => {
+      if (generation !== undefined && !board.landable(runId, piece.id, generation)) {
+        throw new Refused(`${piece.id}: the claim was revoked before the merge could land`);
+      }
+    };
+    checkClaim();
     await moveRef(commit, integration);
-    const outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, submitted: head, changes,
-      commit, proof, summary: told, done: done.map(unit => unit.id) });
+    let outdated;
+    try {
+      checkClaim();
+      outdated = board.merged(runId, { piece: piece.id, changedFiles: changed, submitted: head, changes,
+        commit, proof, generation, summary: told, done: done.map(unit => unit.id) });
+    } catch (error) {
+      await moveRef(integration, commit);
+      throw error;
+    }
     onEvent(`${piece.id} merged: ${piece.title}`);
     await applyIntegration();
     if (!tracked) tickIgnoredPlan();

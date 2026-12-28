@@ -1078,5 +1078,620 @@
         "requires an independent case for a newly delivered internal repair"
       ]
     ]
+  },
+  {
+    "id": "adaptive-current-preview",
+    "owner": "Launch review",
+    "rule": "An adaptive start is dispatched only with the digest of a current preview, which covers the intent, the items, the todo, the profile revision, the verifier and the attachment bytes. A missing or stale one leaves no task, worktree, run or terminal.",
+    "risk": "critical",
+    "sources": [
+      "server/routes/pipelines.js",
+      "server/pipelines/launch-review.js",
+      "server/pipelines/adaptive-launch.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "dispatches only what the current preview showed"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "pins what was reviewed, is measured, and is dispatched once"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "has changed since"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "than the preview was given"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "refuses files the preview did not know of"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-capability",
+    "owner": "Launch coordinator",
+    "rule": "An adaptive run starts only on this machine, in one repository, with Develop, an independent Verify that loops back to it, a self staffing profile and no opt-out. Every problem is refused before anything is dispatched.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-capability.js",
+      "server/crew-settings.js",
+      "server/index.js",
+      "server/routes/pipelines.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "dispatches nothing for a run one member and an independent verifier cannot do"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "in the preview and at Start, leaving nothing behind"
+      ],
+      [
+        "server/__tests__/adaptive-intake-capability.test.js",
+        "passes a local run of one repository"
+      ],
+      [
+        "server/__tests__/adaptive-intake-capability.test.js",
+        "refuses the developer as its own verifier"
+      ],
+      [
+        "server/__tests__/adaptive-intake-capability.test.js",
+        "refuses a launcher as verifier"
+      ],
+      [
+        "server/__tests__/adaptive-intake-capability.test.js",
+        "reports every problem at once"
+      ],
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "gives the adaptive command and the pinned profile"
+      ],
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "refuses switched off and never switches it on"
+      ],
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "refuses fixed staffing and leaves it fixed"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-request-items",
+    "owner": "Launch coordinator",
+    "rule": "The items of the request, its todo and its attached documents are kept in order with their source, digest and line. What a request asks for outside its list is an item too; a line that only introduces the list and text under Background or References are not. Text longer than one obligation holds goes on in the next, whatever its source, and secrets are redacted before it is cut. A finished todo or the internal plan of another run is refused.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/adaptive-intake.js",
+      "server/pipelines/adaptive-launch.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "anchors open tasks to the exact todo digest"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "preserves attached report order"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "requires clarification when a completed todo is the only request"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "refuses ambiguous or out-of-scope path"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "pins the items of an attached document beside those of the request"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a requirement in the sentence before the list is pinned"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a requirement in a paragraph after the list is pinned"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a line that only introduces the list adds no obligation"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "leaves context, examples and rules between sections out of the obligations"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a request without a list, one paragraph of 2000 characters"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a list item longer than 1000 characters"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "an open todo task longer than 1000 characters"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a short request without a list stays whole as R1"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "redacts before it splits, wherever a secret falls"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "pins the whole of a long request and of a long attached item"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-request-intent",
+    "owner": "Launch coordinator",
+    "rule": "The intent is read from every sentence of the request. A change asked for anywhere makes it a delivery, a question or a general ban on changes alone makes it a diagnosis, and a request that asks for a change and bans every change is refused. Words that keep the work to a diagnosis are never outvoted by a verb of change, and wording alone never widens what a run may edit. A request for nothing but a diagnosis or a report is a diagnosis, however it is worded, in preview, Start, the pinned run and a read-only trial.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-intake.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a fix asked for after an investigation"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a question about a cause"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "an investigation without edits"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "a fix with a limited scope"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "refuses the contradiction in"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "preserves diagnosis authority in"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "refuses diagnosis-only authority mixed with an edit in"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "keeps wording and authority boundaries in"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "keeps a qualified report read-only"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "retains independent delivery authority"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "refuses an edit alongside a qualified diagnosis-only request"
+      ],
+      [
+        "server/__tests__/adaptive-intake-journey.test.js",
+        "after a proposed product edit"
+      ],
+      [
+        "server/__tests__/adaptive-intake-journey.test.js",
+        "repair proof for"
+      ],
+      [
+        "server/__tests__/workflow-executor.test.js",
+        "read-only Adaptive trial eligibility"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-one-developer",
+    "owner": "Run engine",
+    "rule": "Develop of an adaptive run launches the one-member command of the pinned intent at Start, on Resume and after a team change, never the paired one. An ordinary run keeps its usual choice.",
+    "risk": "critical",
+    "sources": [
+      "server/routes/pipelines.js",
+      "server/pipelines/development-assignment.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "hands Develop to the one-member command of its intent"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "uses the pinned intent and never the pairing command"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "refuses a policy that cannot choose a single member"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "keeps the pairing choice for a run without the block"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "refuses the opt-out and a verifier that develops, live and stopped"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-pinned-obligations",
+    "owner": "Run engine",
+    "rule": "The reviewed items are stored with the run under their digest and written to the run notes again before every step. A damaged block is refused on write and on read, and a run without the block is unchanged.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-store.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/step-guidance.js",
+      "shared/adaptive-workflow.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "writes and reads the block unchanged"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "refuses obligations that no longer match their digest"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "is written from the definition at every step, over an edited copy"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "gives Develop and Verify the obligations line"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "leaves a run without the block as it was"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "serializes the exact pinned obligation file and accepts a valid block"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "rejects invalid and missing"
+      ],
+      [
+        "server/__tests__/adaptive-intake.test.js",
+        "rejects duplicate obligation IDs"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-pinned-phases",
+    "owner": "Run progress",
+    "rule": "An adaptive run takes its phases only from the progress file pinned at its launch, never from the plan in its own notes or a file its workflow is given later. Without a pinned file it has no phases, and a pinned file that is gone is reported missing. An ordinary run still reads its notes plan.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-progress.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "takes the phases of an adaptive run from its pinned progress file"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "has no progress, although its notes hold a plan"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "has no plan to review by phases"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "does not take the file its workflow was given after the launch"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "reads that file in both readers, not its notes plan"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "reports it missing instead of reading the notes plan"
+      ],
+      [
+        "server/__tests__/adaptive-intake-progress.test.js",
+        "still reads the plan in its notes"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-diagnosis-writes-nothing",
+    "owner": "Run engine",
+    "rule": "A step of a diagnosis is accepted only while no committed, uncommitted or untracked file differs from the base of the run, also after a restart. A delivery may change files.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/step-guidance.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "accepts a diagnosis only while no file differs"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "names each changed file"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "accepts a diagnosis that left only ignored run notes"
+      ],
+      [
+        "server/__tests__/adaptive-intake-run.test.js",
+        "refuses it too after the backend restarted"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "a diagnosis of uncommitted changes"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-measured-start",
+    "owner": "Launch coordinator",
+    "rule": "Every adaptive start is measured without being asked, and one that fails after its task was made stays among the measured requests. One request ID gives one run, also after its workflow was edited or deleted.",
+    "risk": "standard",
+    "sources": [
+      "server/routes/pipelines.js",
+      "server/pipelines/request-store.js",
+      "server/pipelines/adaptive-launch.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-intake-premises.test.js",
+        "measures every adaptive run without being asked"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "keeps a start that failed after its task was made among the measured requests"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "answers a duplicate and concurrent starts with the one run"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "refuses another body under the same ID"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "answers a replay with its run after the workflow was"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-not-offered",
+    "owner": "Workflow library",
+    "rule": "The Adaptive workflow stays out of the picker until every release safeguard has explicit evidence. Its Add and Dismiss actions refuse missing safeguards without writing. Startup never seeds it, links it by name, or updates an existing copy. Publication leaves saved defaults and pinned runs intact.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/adaptive-definition.js",
+      "shared/adaptive-workflow.mjs",
+      "server/pipelines/adaptive-readiness.js",
+      "server/routes/pipelines.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-publish.test.js",
+        "refuses to add or dismiss it while safeguards are missing"
+      ],
+      [
+        "server/__tests__/adaptive-publish.test.js",
+        "adds it after the ordinary templates once every safeguard is proved"
+      ],
+      [
+        "server/__tests__/adaptive-publish.test.js",
+        "withholds the workflow and names"
+      ],
+      [
+        "server/__tests__/adaptive-publish.test.js",
+        "is never seeded, linked by name or updated at startup"
+      ],
+      [
+        "server/__tests__/adaptive-publish.test.js",
+        "keeps the saved workflow, and a run already working finishes under the block it pinned"
+      ],
+      [
+        "server/__tests__/adaptive-readiness.test.js",
+        "requires each named capability to be explicitly true"
+      ],
+      [
+        "server/__tests__/adaptive-readiness.test.js",
+        "allows the unchanged release policy with all safeguards proved"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-dispatch",
+    "owner": "Workflow engine",
+    "rule": "A repair brief of an adaptive delivery names each failing product rule with its checks, risk, cases and earlier attempts, and the rules an independent case passed. A run that is not adaptive gets no such line.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-recovery.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "links aliased checks, root issue, original risk, current probes and earlier attempt history"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "only forwards current passing, unfenced holdouts of rules no longer failing"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "omits the line for maintenance alone and for a saved non-adaptive run"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "reads separate board namespaces and opens a new episode after verified closure"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "keeps the diagnosis and one charge when a replacement takes over the same attempt"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "rebuilds the accepted repair brief after restarting the engine"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-design-pause",
+    "owner": "Workflow engine",
+    "rule": "Only an Adaptive delivery with every finding bound to a product rule defers the run-wide repeat stops to its ledger. The active-time budget still pauses. Ordinary workflows dispatch recurring repairs with mandatory redesign and regression evidence.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/adaptive-recovery.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "keeps unclassified legacy repairs outside the adaptive ledger"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "automatically dispatches redesign even when failing check IDs change"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "requires owner approval at the first failed verification boundary over the active repair budget"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "defers run-wide progress stops only for findings all bounded by product rules"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        " report through the correct stop guard"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "keeps the 90-minute active budget ahead of ledger dispatch"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-no-automatic-answer",
+    "owner": "Workflow engine",
+    "rule": "CodeDeck never answers Develop for the owner while a rule is held, or while that cannot be read.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/recovery-relay.js",
+      "server/index.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "leaves Develop input with the owner on "
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "leaves the recovery question with the owner when no hold reader is wired"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "continues the existing answer flow for "
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "gives the engine the holds that still wait, read anew, and throws when it cannot know"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-stop",
+    "owner": "Workflow engine and recovery relay",
+    "rule": "Stop comes before delivery: a stopped, failed or complete run is handed no answer, and a stored answer waits for Resume.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/recovery-relay.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        ", and goes on after its Resume"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "obeys a Stop that comes while the board is read"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-relay.test.js",
+        "hands over the stored operation, question and generation, then continues the waiting terminal once"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "keeps explicit Stop authoritative while the hold lookup is pending"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-journey.test.js",
+        "keeps the answer of an owner who stopped the run until they resume it"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-recovery-independent-verify",
+    "owner": "Workflow engine",
+    "rule": "Verify of an adaptive run, a delivery or a diagnosis, runs with an agent and a terminal that never developed in the run: at the prompt, on Resume and when the run closes. Other workflows may share a terminal as before.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        " before sending its prompt"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "allows the saved non-adaptive workflow to Verify in its original shared terminal"
+      ],
+      [
+        "server/__tests__/adaptive-verifier-session.test.js",
+        "stops before Verify when it is handed the terminal of Develop"
+      ],
+      [
+        "server/__tests__/adaptive-verifier-session.test.js",
+        "completes in a terminal of its own"
+      ],
+      [
+        "server/__tests__/adaptive-verifier-session.test.js",
+        "is refused on Resume once Develop has had its terminal"
+      ],
+      [
+        "server/__tests__/adaptive-verifier-session.test.js",
+        "cannot close the run once Develop has had its terminal"
+      ]
+    ]
   }
 ]

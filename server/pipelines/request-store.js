@@ -72,7 +72,7 @@ export function reservedAttachmentIdentities(params) {
  * Ordered attachment identities are included only when the start carries files.
  */
 export function serializeStartParams({
-  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, developmentOptOut, disabledSteps, verificationRoles, attachments, reviewHash,
+  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, developmentOptOut, disabledSteps, verificationRoles, attachments, reviewHash, objective,
 }) {
   let place = { kind: 'new' };
   if (newTask !== undefined) place = { kind: 'newTask', title: newTask.title === undefined ? null : newTask.title.trim(), repositories: newTask.repositories, baseBranch: newTask.baseBranch };
@@ -84,6 +84,7 @@ export function serializeStartParams({
     ...(verificationRoles !== undefined && {verificationRoles:Object.fromEntries(Object.entries(verificationRoles).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0))}),
     ...(disabledSteps !== undefined ? { disabledSteps: [...disabledSteps].map(name => name.trim()).sort() } : {}),
   };
+  if (objective !== undefined) body.objective = { version: objective.version, continuesRunId: objective.continuesRunId };
   if (reviewHash !== undefined) body.reviewHash = reviewHash;
   const identities = serializeAttachmentIdentities(attachments);
   if (identities !== undefined) body.attachments = identities;
@@ -127,7 +128,7 @@ function validateParams(requestId, params) {
 
   const body = { requestId, workflowId, project, input };
   const fields = { 'newTask.title': 'place.title', 'newTask.repositories': 'place.repositories', 'newTask.baseBranch': 'place.baseBranch', taskId: 'place.taskId', worktreePath: 'place.worktreePath' };
-  for (const key of ['startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles']) {
+  for (const key of ['startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles', 'objective']) {
     if (Object.hasOwn(parsed, key)) body[key] = parsed[key];
   }
   switch (place.kind) {
@@ -244,6 +245,10 @@ export function createRequestStore(db, { now = () => new Date().toISOString() } 
   `);
   const remove = db.prepare('DELETE FROM pipeline_run_requests WHERE request_id = ?');
   const selectByRunId = db.prepare('SELECT request_id FROM pipeline_run_requests WHERE run_id = ?');
+  const selectObjectiveIntake = db.prepare(`
+    SELECT request_id FROM pipeline_run_requests
+    WHERE provisioning_state IN (?, ?) AND json_type(params, '$.objective') IS NOT NULL ORDER BY created_at, request_id
+  `);
   const selectUnpublished = db.prepare(`
     SELECT request_id FROM pipeline_run_requests WHERE provisioning_state IN (?, ?) ORDER BY request_id
   `);
@@ -299,6 +304,14 @@ export function createRequestStore(db, { now = () => new Date().toISOString() } 
     listUnpublished() {
       return selectUnpublished.all(PROVISIONING_STATES.RESERVED, PROVISIONING_STATES.FAILED)
         .map(row => read(row.request_id).record);
+    },
+    /** Measured requests that never became a run: their start failed, or the owner closed it. */
+    listObjectiveIntake() {
+      return selectObjectiveIntake.all(PROVISIONING_STATES.FAILED, PROVISIONING_STATES.CLOSED).map(row => {
+        const { requestId, runId, params, provisioningState, createdAt } = read(row.request_id).record;
+        const { project, workflowId } = JSON.parse(params);
+        return { requestId, runId, project, workflowId, state: provisioningState, createdAt };
+      });
     },
     reserve(requestId, params) {
       requireRequestId(requestId);

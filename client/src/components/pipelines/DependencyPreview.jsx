@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {previewDependencies} from '../../utils/pipelinesApi';
 import {LEFT_TO_A_PERSON} from '../../../../shared/workflow-capabilities.mjs';
 import {Button, Note, TextInput, Select} from '../ui/index.jsx';
+import AdaptivePreview from './AdaptivePreview.jsx';
 
 const choices = {
   provide: 'Local file path for the authorised contract or fixture',
@@ -18,14 +19,18 @@ export default function DependencyPreview({intentKey,onResult}) {
   const [status,setStatus] = useState('Checking dependencies…');
   const [error,setError] = useState('');
   const [scanning,setScanning] = useState(true);
+  const [adaptive,setAdaptive] = useState(null);
   useEffect(()=>{
     if (!scanning) return;
     const controller = new AbortController();
     const {signal} = controller;
     const timer=setTimeout(async()=>{
       try {
-        const result=await previewDependencies({intent:JSON.parse(intentKey),decisions,additions:[]},signal);
+        // The key holds the attachment identities of an Adaptive run, so a changed file is a new preview.
+        const {attachments,...intent}=JSON.parse(intentKey);
+        const result=await previewDependencies({intent,decisions,additions:[],...(attachments && {attachments})},signal);
         if (signal.aborted) return;
+        setAdaptive(result.adaptive ?? null);
         const decided = new Set(decisions.map(d=>d.id));
         setBlockers(result.data.filter(item=>item.critical && !item.available && !decided.has(item.id)));
         setNotNeeded(result.data.filter(item=>!item.critical));
@@ -51,6 +56,7 @@ export default function DependencyPreview({intentKey,onResult}) {
   function invalidate(message) {
     onResult(intentKey,null);
     setScanning(false);
+    setAdaptive(null);
     setStatus(message);
     setError('');
   }
@@ -69,6 +75,7 @@ export default function DependencyPreview({intentKey,onResult}) {
   return <section className="run-dependencies" aria-label="Dependency checks">
     <strong aria-live="polite">{status}</strong>
     {error && <Note role="alert" tone="danger">{error}</Note>}
+    {adaptive && <AdaptivePreview adaptive={adaptive}/>}
     {blockers.map(item=>{
       const d=decisions.find(entry=>entry.id===item.id);
       return <div key={item.id}>

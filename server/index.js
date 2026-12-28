@@ -72,6 +72,11 @@ import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
 import { createAgentReliability } from './pipelines/agent-reliability.js';
 import { createResumeCausesRouter } from './routes/resume-causes.js';
 import { createResumeCauses } from './pipelines/resume-causes.js';
+import { createObjectiveCollector } from './pipelines/objective-collector.js';
+import { createBoardRecords } from './pipelines/board-records.js';
+import { createObjectiveProjection } from './pipelines/objective-projection.js';
+import { createRecoveryRelay } from './pipelines/recovery-relay.js';
+import { createObjectivesRouter } from './routes/objectives.js';
 import { createAgentPluginsRouter } from './routes/agent-plugins.js';
 import { createCrewSettings, verificationDeliveries } from './crew-settings.js';
 import { createCrewSettingsRouter } from './routes/crew-settings.js';
@@ -945,12 +950,15 @@ async function readPipelineProgress(run) {
 const crewSettings = createCrewSettings();
 const developmentPolicy = {
   select: ({ host, agents = pipelineAgentStore.list() }) => crewSettings.developAgent({ host, agents }),
+  selectAdaptive: ({ host, agents = pipelineAgentStore.list(), intent }) => crewSettings.adaptiveAgent({ host, agents, intent }),
   checkRoot: crewSettings.checkDevelopRoot,
   owns: crewSettings.isCrewLaunch,
 };
 const pipelineRunEngine = createRunEngine({
   developmentPolicy,
   verificationDeliveries: run => verificationDeliveries(run, pipelineNoteStore, crewSettings),
+  // What waits for the owner's own word, so that the engine does not answer it for them.
+  recoveryHolds: runId => recoveryRelay.openHolds(runId),
   resolveHostTools,
   runStore: pipelineRunStore,
   onNoteWritten: note => {
@@ -1125,6 +1133,15 @@ try {
 // Attached starts a stop interrupted are settled before any start is served.
 // One staging root per database, so starting another instance never clears this one's uploads.
 const pipelineAttachmentStagingRoot = attachmentStagingRootFor(db.name);
+// Reads the holds of an adaptive run and hands the owner's answers over. Made before the reconciliation,
+// where the engine may already ask for them, and started after it.
+const recoveryRelay = createRecoveryRelay({
+  runStore: pipelineRunStore,
+  board: crewSettings,
+  resume: (runId, answer) => pipelineRunEngine.answer(runId, answer),
+  now: () => new Date().toISOString(),
+  warn: message => console.warn(message),
+});
 const reconciledStarts = await reconcileAttachmentStarts({
   requestStore: pipelineRequestStore, runStore: pipelineRunStore, stagingRoot: pipelineAttachmentStagingRoot,
 });
@@ -1146,6 +1163,8 @@ workflowExperiments = createWorkflowExperiments({
   db, workflows: pipelineWorkflowStore, agents: pipelineAgentStore,
   cases: { get: id => experimentCase(EVAL_CASES_ROOT, evalCaseStore.get(id)) },
   proposals: improvements.proposals,
+  requiresCorroboration: improvements.requiresCorroboration,
+  requireCorroboration: improvements.requireCorroboration,
   execute: createWorkflowExecutor({
     pipeline: evalPipeline, runStore: pipelineRunStore, casesRoot: EVAL_CASES_ROOT, workRoot: EVAL_WORK_ROOT,
   }),
@@ -1174,9 +1193,31 @@ const reconciledRuns = await pipelineRunEngine.reconcileOnStartup();
 if (reconciledRuns.reattached.length || reconciledRuns.interrupted.length) {
   console.log(`[pipelines] reconciled startup runs reattached=${reconciledRuns.reattached.length} interrupted=${reconciledRuns.interrupted.length}`);
 }
-const reviewInterval = setInterval(reviewTick, 30000);
+const readRunClock = createRunClock(db);
+// Measures the runs that asked for it, and only observes them. After the reconciliation, which ends the
+// intervals the last stop left open.
+const objectiveCollector = createObjectiveCollector({
+  runStore: pipelineRunStore, readRunClock,
+  memberActivity: query => crewSettings.activity(query),
+  isContainerAgent: crewSettings.isCrewLaunch,
+  now: () => new Date().toISOString(),
+  warn: message => console.warn(message),
+});
+const boardRecords = createBoardRecords({
+  db, runStore: pipelineRunStore,
+  staffing: query => crewSettings.staffing(query),
+  reuse: query => crewSettings.reuse(query),
+});
+boardRecords.start();
+objectiveCollector.start();
+recoveryRelay.start();
+const improvementTick = () => {
+  reviewTick();
+  improvements.tickCorroboration().catch(() => console.error('[improvements] Could not process corroboration.'));
+};
+const reviewInterval = setInterval(improvementTick, 30000);
 reviewInterval.unref();
-setImmediate(reviewTick);
+setImmediate(improvementTick);
 process.once('exit', () => { clearInterval(reviewInterval); reviewModel.shutdown(); });
 const experimentInterval = setInterval(() => {
   workflowExperiments.tick().catch(() => console.error('[experiments] Could not evaluate workflow proposal.'));
@@ -1188,7 +1229,7 @@ evalInterval.unref();
 setImmediate(kickEvalQueue);
 app.use(createEvalsRouter({
   caseStore: evalCaseStore, runStore: evalRunStore, batches: evalBatches, loadProjects,
-  pipelineRunStore, noteStore: pipelineNoteStore, readRunClock: createRunClock(db),
+  pipelineRunStore, noteStore: pipelineNoteStore, readRunClock,
   findRole: (name) => pipelineRoleStore.findByName(name),
 }));
 app.use(createCrewSettingsRouter({
@@ -1243,6 +1284,11 @@ const pipelinesRouter = createPipelinesRouter({
 // mounted in front of it: the pipelines router answers 404 for any path of its own it does not know.
 app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
 app.use(createResumeCausesRouter({ service: createResumeCauses(db) }));
+app.use(createObjectivesRouter({
+  runStore: pipelineRunStore,
+  projection: createObjectiveProjection({ runStore: pipelineRunStore, requestStore: pipelineRequestStore, links: qualityLinks, readRunClock, boardRecords }),
+  onAnswer: runId => recoveryRelay.deliver(runId),
+}));
 // The Claude Code plugins installed on this machine, for the list of plugins switched off for run agents.
 app.use(createAgentPluginsRouter({ service: createClaudePlugins({
   installedPath: path.join(os.homedir(), '.claude', 'plugins', 'installed_plugins.json'),
@@ -1402,6 +1448,9 @@ const shutdown = createShutdown({
   // Drivers type and ask nothing from the signal on. The ones that wait go on after the next start.
   // A running request for a suggestion is ended with its process.
   stopWork: async () => {
+    recoveryRelay.stop();
+    objectiveCollector.stop();
+    boardRecords.stop();
     const stops = await Promise.allSettled([terminalDrivers, promptSuggestions].map(async service => service.close()));
     const failure = stops.find(({ status }) => status === 'rejected');
     if (failure) throw failure.reason;
