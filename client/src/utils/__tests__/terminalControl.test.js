@@ -1,12 +1,30 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createTerminalControl, describeControlStatus } from '../terminalControl';
-function setup() {
+function setup(onError=vi.fn()) {
  const sent=[]; const ws={readyState:1,send: v=>sent.push(JSON.parse(v))};
- const c=createTerminalControl({dimensions:()=>({cols:80,rows:24}),onState:vi.fn(),onError:vi.fn()});
+ const c=createTerminalControl({dimensions:()=>({cols:80,rows:24}),onState:vi.fn(),onError});
  c.connect(ws); c.session({attachmentId:'a',controllerId:null,controlRevision:0,cols:120,rows:30});
  return {c,ws,sent};
 }
 describe('terminal control fencing',()=>{
+ it('does not report discarded input to an idle observer on suggestion resize or disconnect',()=>{
+  const error=vi.fn();
+  const {c,sent}=setup(error);
+  c.ready();
+  c.state({controllerId:'b',controlRevision:1,cols:80,rows:22,requestId:null});
+  c.state({controllerId:null,controlRevision:2,cols:80,rows:24,requestId:null});
+  expect(error).not.toHaveBeenCalled();
+  expect(sent).toEqual([]);
+ });
+ it('still warns when a real input claim goes to a different controller',()=>{
+  const error=vi.fn();
+  const {c,sent}=setup(error);
+  c.ready();
+  c.input('draft');
+  c.state({controllerId:'b',controlRevision:1,cols:80,rows:22,requestId:sent[0].requestId});
+  expect(error).toHaveBeenCalledWith('Control changed before input was sent. Input was discarded.');
+  expect(sent).toHaveLength(1);
+ });
  it('does not claim on attachment or background recovery',()=>{ const {c,sent}=setup(); c.ready(); expect(sent).toEqual([]); });
  it('claims only after hydration and sends the first intentional input exactly once after acknowledgement',()=>{
   const {c,sent}=setup(); c.input('x'); expect(sent).toEqual([]); c.ready(); expect(sent[0].type).toBe('claim_control');

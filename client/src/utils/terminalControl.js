@@ -39,7 +39,7 @@ export function createTerminalControl({dimensions,onState,onError}) {
   state(value){
    validateState(value);if(!state || value.controlRevision<state.controlRevision)return;
    state=value;onState({...state,isController:controller()});
-   if(value.requestId===claimId){claimId=null;wantsClaim=false;const batch=pending;pending=[];
+   if(claimId!==null && value.requestId===claimId){claimId=null;wantsClaim=false;const batch=pending;pending=[];
     if(controller())for(const {data,onSent} of batch){if(!send({type:'input',data,controlRevision:state.controlRevision}))break;onSent();}
     else onError('Control changed before input was sent. Input was discarded.');
    }else if(!controller() && pending.length && !claimId){pending=[];onError('Terminal input was discarded after control changed.');}
