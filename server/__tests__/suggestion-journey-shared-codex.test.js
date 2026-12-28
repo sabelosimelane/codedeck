@@ -39,7 +39,7 @@ async function shared({ reply = answer, screen = reply, timestamp = time, duplic
   return log;
 }
 
-it.each(['', '\n\n  Worked for 12s • 03:04'])('offers the correct shared reply with a newer thread in the same folder and footer %j', async footer => {
+it.each(['', '\n\n  Worked for 12s • 03:04', '\n\n  └ Tip: Open the command menu.\n\n  Worked for 3s • 03:04'])('offers the correct shared reply with a newer thread in the same folder and footer %j', async footer => {
   await shared({ screen: answer + footer });
   const tab = await bench.look('app-1');
   const state = await until(() => tab.states().find(s => ['pending', 'visible', 'withheld', 'failed'].includes(s.state)), 'decision');

@@ -60,7 +60,8 @@ function displayed(screen, text) {
   const visible = text.replace(/^ {0,3}(?:```|~~~)[^\n]*$/gm, '');
   const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-96);
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
-    .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '');
+    .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
+    .replace(/\n +└ Tip: [^\n]+$/, '');
   return suffix.length >= 12 && plain(before).endsWith(suffix);
 }
 
