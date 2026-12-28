@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
-import { requireInsertMessage, requireStateMessage } from '../../shared/suggestion-protocol.mjs';
+import { isPassiveTerminalReport, requireInsertMessage, requireStateMessage } from '../../shared/suggestion-protocol.mjs';
 import { LOCAL_HOST } from '../project-config.js';
 import { TerminalUnavailableError } from '../terminal-driver/targets.js';
 import { sameConfiguration } from './configuration.js';
@@ -464,7 +464,8 @@ export function createSuggestionScheduler({
     released(connection) {
       if (active?.connection === connection) deactivate();
     },
-    input(sessionId) {
+    input(sessionId, data) {
+      if (isPassiveTerminalReport(data)) return;
       if (active?.connection.sessionId !== sessionId) return;
       active.generation += 1;
       active.dirty = true;

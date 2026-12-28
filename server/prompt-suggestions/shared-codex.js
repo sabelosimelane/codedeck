@@ -62,7 +62,10 @@ function displayed(screen, text) {
   const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
     .replace(/\n +└ Tip: [^\n]+$/, '');
-  return suffix.length >= 12 && plain(before).endsWith(suffix);
+  if (suffix.length >= 12) return plain(before).endsWith(suffix);
+  // For short answers compare the whole rendered line, including punctuation.
+  const line = before.trimEnd().split('\n').at(-1).trim().replace(/^• +/, '');
+  return suffix.length > 0 && line === visible.replaceAll('`', '').trim();
 }
 
 function indexedThread(fs, home, cwd, at) {

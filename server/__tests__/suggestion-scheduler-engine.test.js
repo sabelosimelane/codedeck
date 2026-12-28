@@ -827,6 +827,15 @@ it('does not reread transcripts on idle ticks for pending or visible offers', as
 });
 
 describe('single-use suggestion insertion', () => {
+  it('keeps Insert available through pointer movement and terminal colour reports', async () => {
+    const f = await withVisibleSuggestion();
+    f.scheduler.input('a', '\x1b[<35;55;8M');
+    f.scheduler.input('a', '\x1b]11;rgb:ffff/eeee/aaaa\x1b\\');
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+  });
+
   it('ignores unknown IDs and authorizes concurrent and repeated actions only once after a new check', async () => {
     const f = await withVisibleSuggestion();
     f.scheduler.action(f.a, { ...insertAction, id: 'stale-or-unknown' });

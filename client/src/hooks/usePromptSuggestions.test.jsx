@@ -273,6 +273,20 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([0, 1, 2, 3].map(generation => focus(true, generation)));
   });
 
+  it('keeps advice during pointer movement and terminal colour reports but clears it for real input', () => {
+    const view = mount();
+    receive(view, pending);
+    type(view, '\x1b]10;rgb:1111/2222/3333\x1b\\');
+    expect(view.state()).toEqual(pending);
+    receive(view, visible);
+    type(view, '\x1b[<35;55;8M');
+    expect(view.state()).toEqual(visible);
+    expect(view.ws.frames()).toEqual([focus(true, 0)]);
+    type(view, '\x1b[<35;55;8Mx');
+    expect(view.state()).toBeNull();
+    expect(view.ws.frames()).toEqual([focus(true, 0), focus(true, 1)]);
+  });
+
   it('carries typing done without focus in the next report', () => {
     const view = mount({ controller: false });
     type(view);

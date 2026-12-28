@@ -91,3 +91,10 @@ it('matches a fenced code answer when the TUI hides the language tag', async () 
   expect(state.state, state.reason).toBe('pending');
   await tab.shows('visible');
 });
+
+it('identifies a short formatted answer when the full line matches', async () => {
+  await shared({ reply: '`"Happy Day"` → `2`', screen: '• "Happy Day" → 2' });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => s.state === 'pending' || s.state === 'withheld'), 'decision');
+  expect(state.state, state.reason).toBe('pending');
+});

@@ -2,6 +2,15 @@ import {
   adviceIssues, FAILURE_REASONS, SUGGESTION_STATES, WITHHELD_REASONS,
 } from './prompt-suggestions.mjs';
 
+// xterm reports hover motion and answers colour queries on the same channel
+// as keystrokes. Keep forwarding them to the PTY. Only whole reports are passive.
+export function isPassiveTerminalReport(data) {
+  return typeof data === 'string' && (
+    /^\x1b\[<35;\d+;\d+M$/.test(data)
+    || /^\x1b\]1[01];rgb:[a-f\d]{4}\/[a-f\d]{4}\/[a-f\d]{4}\x1b\\$/i.test(data)
+  );
+}
+
 const focusFields = ['type', 'active', 'inputGeneration'];
 const stateFields = ['type', 'state'];
 const visibleFields = [...stateFields, 'id', 'text'];

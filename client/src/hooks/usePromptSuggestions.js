@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import {
-  requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
+  isPassiveTerminalReport, requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
 } from '../../../shared/suggestion-protocol.mjs';
 
 const isAdvice = state => state !== null && ['pending', 'visible'].includes(state.state);
@@ -139,6 +139,7 @@ function createReporter(show) {
     /** Call it after the input was sent: a report never goes before a key. */
     userInput(data) {
       requireField('data', typeof data === 'string' && data !== '', 'nonempty text');
+      if (isPassiveTerminalReport(data)) return;
       clear();
       if (typing) return;
       typing = true;
