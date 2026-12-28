@@ -45,6 +45,9 @@ function launchProfile(agent) {
   return INTERACTIVE.exec(agent.launchCommand.slice(match.index + match[0].length).trim())?.[2];
 }
 
+/** An agent as its model, without the plan or provider some models are written with. */
+const agentName = ({ model, count }) => `${model.split('/').at(-1)}${count > 1 ? ` ×${count}` : ''}`;
+
 /**
  * Preview only. The server resolves the saved agent again when starting the run. `chosen` is the
  * profile picked for one run; `profile` is the saved one the Crew agent names, or null.
@@ -61,7 +64,7 @@ function developmentAssignment(settings, agents, chosen) {
   choice.label = `Crew · ${agent.name}${chosen === undefined ? '' : ` · ${chosen}`}`;
   choice.profile = Object.hasOwn(settings.profiles, named) ? named : null;
   choice.profiles = Object.entries(settings.profiles).map(([name, profile]) => (
-    { name, staffing: profile.staffing, problem: capacity(profile).most < 2 ? PAIR_REQUIRED : null }));
+    { name, staffing: profile.staffing, agents: profile.members.map(agentName), problem: capacity(profile).most < 2 ? PAIR_REQUIRED : null }));
   const used = choice.profiles.find(item => item.name === (chosen ?? named));
   if (!used) return { ...choice, problem: chosen === undefined ? badCommand : `Crew profile ${chosen} is no longer saved in Settings → Agents.` };
   return used.problem ? { ...choice, problem: used.problem } : choice;

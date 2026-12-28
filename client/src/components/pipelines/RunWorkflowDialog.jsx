@@ -195,12 +195,19 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const requiredRoles = requiredWorkflowRoles(teamSteps);
   const teamMissing = new Map(teams.map(item => [item.id, missingTeamRoles(teamSteps, item)]));
   const compatibleTeams = teams.filter(item => (teamMissing.get(item.id)?.length ?? 0) === 0);
-  const selectedTeam = teams.find(item => item.id === teamId) ?? null;
+  // An Adaptive run needs one agent of a team, its tester, so the owner is asked for that agent. The team
+  // the run is filed under is then the one that builds this way, or else the first that has a tester.
+  const checkedNode = adaptiveRun ? teamSteps.find(node => !isDevelopmentStep(node)) : undefined;
+  const buildsThisWay = item => development?.launcherIds?.includes(teamMemberForRole(item, 'Developer')?.agentId);
+  const selectedTeam = (adaptiveRun ? compatibleTeams.find(buildsThisWay) ?? compatibleTeams[0]
+    : teams.find(item => item.id === teamId)) ?? null;
   const team = selectedTeam && isTeamCompatible(teamSteps, selectedTeam) ? selectedTeam : null;
   const agentById = new Map(agents.map(agent => [agent.id, agent]));
   const missing = team ? teamSteps.filter(node => !agentById.has(assignedAgentId(node, team, overrides))) : teamSteps;
   const excluded = (node, id) => developmentOptOut && isDevelopmentStep(node) && development.launcherIds.includes(id);
   const needsReplacement = teamSteps.filter(node => excluded(node, assignedAgentId(node, team, overrides)));
+  const checkedMember = checkedNode && teamMemberForRole(team, checkedNode.role);
+  const defaultChecker = agentById.get(checkedMember?.agentId);
   const stepOverrides = Object.fromEntries(Object.entries(overrides).filter(([name]) => !managed.includes(name)));
   const assignment = {
     ...(team && { teamId: team.id }),
@@ -210,6 +217,19 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     ...(Object.keys(mapped).length > 0 && {verificationRoles:mapped}),
     ...(Object.keys(stepEnabledOverrides).length > 0 && { disabledSteps: disabledStepNames }),
   };
+
+  const assignAgent = (node, value) => setOverrides(current => {
+    // An effort the newly chosen agent's CLI does not offer is dropped, not carried over.
+    const previousEffort = current[node.name]?.effort;
+    const agent = agentById.get(value);
+    const effort = agent && launchCommandEfforts(agent.launchCommand).includes(previousEffort) ? previousEffort : null;
+    const next = { ...current, [node.name]: { agentId: value, effort } };
+    if (!value) delete next[node.name];
+    return next;
+  });
+  const effortOf = node => Object.hasOwn(stepOverrides, node.name) && <EffortField label={`${node.name} effort`} caption="Effort" value={overrides[node.name].effort}
+    agent={agentById.get(overrides[node.name].agentId)} disabled={!isStepEnabled(node) || !team}
+    onChange={effort => setOverrides(current => ({ ...current, [node.name]: { ...current[node.name], effort: effort || null } }))} />;
 
   // Auto-select the first compatible team when loading, switching workflows, or toggling steps
   // makes the previous choice incompatible.
@@ -661,6 +681,13 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
       : ''}.`
     : null;
 
+  const noTeam = compatibleTeams.length === 0 && activeNodes.length > 0 && (
+    <Note tone="warning">
+      {teams.length === 0
+        ? requiredRoles.length ? `Create a team in Settings → Workflows covering: ${requiredRoles.join(', ')}.` : 'Create a team in Settings → Workflows.'
+        : `No team covers all required roles (${requiredRoles.join(', ')}). Update a team in Settings → Workflows${adaptiveRun ? '' : ', or disable steps you do not need'}.`}
+    </Note>
+  );
   return (
     <Dialog title="Run workflow" subtitle={continuationSubtitle} closeLabel="Close run workflow" onClose={onClose} busy={starting || creatingBranch || Boolean(submission?.primary)}
       footer={ready && <>
@@ -714,7 +741,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             </Select>
           </Field>
 
-          {selectedWorkflow && <Field label="Team"
+          {selectedWorkflow && !adaptiveRun && <Field label="Team"
             hint={requiredRoles.length > 0 ? `Required roles: ${requiredRoles.join(', ')}` : null}>
             <Select label="Team" value={team?.id ?? ''} onChange={id => { setTeamId(id); setOverrides({}); }} disabled={compatibleTeams.length === 0}>
               {compatibleTeams.length === 0 && <option value="">No compatible team</option>}
@@ -726,32 +753,37 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 </option>;
               })}
             </Select>
-            {compatibleTeams.length === 0 && activeNodes.length > 0 && (
-              <Note tone="warning">
-                {teams.length === 0
-                  ? requiredRoles.length ? `Create a team in Settings → Workflows covering: ${requiredRoles.join(', ')}.` : 'Create a team in Settings → Workflows.'
-                  : `No team covers all required roles (${requiredRoles.join(', ')}). Update a team in Settings → Workflows, or disable steps you do not need.`}
-              </Note>
-            )}
+            {noTeam}
+          </Field>}
+          {selectedWorkflow && <div className="ui-field">
             {offerChoice && <label className="pipeline-hint">
               <input type="checkbox" checked={!optOut} disabled={locked} onChange={event => setOptOut(!event.target.checked)} />
               {' '}{development.toggleLabel}
             </label>}
-            {offerProfiles && <Field label={development.profileLabel} hint="For this run only. It keeps this profile when it is resumed.">
-              <Select label={development.profileLabel} value={profileChoice ?? savedDevelopment.profile ?? ''}
+            {offerProfiles && <Field label="Who builds it?"
+              hint={`${development.profileLabel} for ${assignedSteps.map(node => node.name).join(', ')}, for this run only, also when it is resumed.`}>
+              <Select label="Who builds it?" value={profileChoice ?? savedDevelopment.profile ?? ''}
                 onChange={name => setProfileChoice(name === savedDevelopment.profile ? null : name)}>
                 {savedDevelopment.profile === null && <option value="" disabled>Choose a profile</option>}
                 {developmentProfiles.map(item => <option key={item.name} value={item.name} disabled={item.problem !== null}>
-                  {item.name}{item.name === savedDevelopment.profile ? ' (default)' : ''}{item.problem === null ? ''
-                    : adaptiveRun && item.staffing !== 'self' ? ' — you choose its line-up' : ' — fewer than two agents'}
+                  {`${item.name}${item.name === savedDevelopment.profile ? ' (default)' : ''}${item.problem === null ? `: ${item.agents.join(', ')}`
+                    : adaptiveRun && item.staffing !== 'self' ? ' — you choose its line-up' : ' — fewer than two agents'}`}
                 </option>)}
               </Select>
             </Field>}
+            {checkedNode && <Field label="Who checks it?" hint={`One agent that did not build it reviews and tests the work in ${checkedNode.name}.`}>
+              <Select label="Who checks it?" value={overrides[checkedNode.name]?.agentId ?? ''} disabled={!team} onChange={value => assignAgent(checkedNode, value)}>
+                <option value="">{defaultChecker ? `${[defaultChecker.name, checkedMember.effort].filter(Boolean).join(' · ')} (default)` : 'No tester'}</option>
+                {agents.map(agent => <option key={agent.id} value={agent.id} disabled={Boolean(development?.launcherIds?.includes(agent.id))}>{agent.name}</option>)}
+              </Select>
+              {effortOf(checkedNode)}
+              {noTeam}
+            </Field>}
             {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(node => node.name).join(', ')}.</Note>}
-            {assignedSteps.length > 0 && <Note tone={development.problem ? 'warning' : undefined}>
+            {assignedSteps.length > 0 && (!offerProfiles || development.problem) && <Note tone={development.problem ? 'warning' : undefined}>
               {`${assignedSteps.map(node => node.name).join(', ')} — ${development.problem ?? development.label}`}
             </Note>}
-            {capabilities.closureCapability === 'delivery-v1' && capabilities.steps.map((step, index) => {
+            {!adaptiveRun && capabilities.closureCapability === 'delivery-v1' && capabilities.steps.map((step, index) => {
               const checks = step.reviewCapability === 'combined' ? 'independent review and adverse tests'
                 : step.reviewCapability ? 'independent review' : step.testCapability ? 'adverse tests'
                 : step.commitCapability ? 'recheck evidence before commit' : null;
@@ -760,7 +792,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
             {activeNodes.length > 0 && <div role="note" aria-label="When this run needs you" className="run-owner-stops">{ownerStopsText(ownerStops(activeNodes, capabilities, selectedWorkflow.agentsDecide))}</div>}
             {capabilities.closureCapability === 'report-v1' && <Note>Read-only review and report. No product verdict.</Note>}
             {capabilities.closureCapability === 'planning-v1' && <Note>Documentation only. No product verdict.</Note>}
-            <details key={workflowId + (team?.id ?? '')}>
+            {!adaptiveRun && <details key={workflowId + (team?.id ?? '')}>
               <summary>Step assignments</summary>
               {nodes.map(node => {
                 const member = teamMemberForRole(team, node.role);
@@ -790,32 +822,20 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                     <option value="commit-v1">Commit</option>
                   </Select>}
                   {managed.includes(node.name) ? <span className="pipeline-hint">{development.label ?? 'Check development settings'}</span> :
-                  <Select label={`${node.name} agent`} disabled={!enabled || !team} value={overrides[node.name]?.agentId ?? ''} onChange={value => {
-                    setOverrides(current => {
-                      // An effort the newly chosen agent's CLI does not offer is dropped, not carried over.
-                      const previousEffort = current[node.name]?.effort;
-                      const agent = agentById.get(value);
-                      const effort = agent && launchCommandEfforts(agent.launchCommand).includes(previousEffort) ? previousEffort : null;
-                      const next = { ...current, [node.name]: { agentId: value, effort } };
-                      if (!value) delete next[node.name];
-                      return next;
-                    });
-                  }}>
+                  <Select label={`${node.name} agent`} disabled={!enabled || !team} value={overrides[node.name]?.agentId ?? ''} onChange={value => assignAgent(node, value)}>
                     <option value="">{inherited ? `Use ${[inherited.name, member.effort].filter(Boolean).join(' · ')}` : 'Select a compatible team first'}</option>
                     {agents.map(agent => <option key={agent.id} value={agent.id} disabled={excluded(node, agent.id)}>{agent.name}</option>)}
                   </Select>}
                   {/* A step left to its team runs at the team's effort, named in the agent option, so it has no picker of its own. */}
-                  {Object.hasOwn(stepOverrides, node.name) && <EffortField label={`${node.name} effort`} caption="Effort" value={overrides[node.name].effort}
-                    agent={agentById.get(overrides[node.name].agentId)} disabled={!enabled || !team}
-                    onChange={effort => setOverrides(current => ({ ...current, [node.name]: { ...current[node.name], effort: effort || null } }))} />}
+                  {effortOf(node)}
                 </Field>;
               })}
-            </details>
+            </details>}
             {missingVerificationLoop && <Note tone="warning">Keep a verification loop enabled for this workflow.</Note>}
             {activeNodes.length === 0 && <Note tone="warning">Keep at least one step enabled for this run.</Note>}
             {brokenLoop && <Note tone="warning">{`${brokenLoop.name} loops back to ${brokenLoop.repeat.to}, which is disabled.`}</Note>}
             {team && missing.length > 0 && <Note tone="warning">Choose an agent for {missing.map(node => node.name).join(', ')}.</Note>}
-          </Field>}
+          </div>}
 
           <Field label={inputRequired ? 'What is this run about? (required)' : 'What is this run about?'} hint={inputHint} error={inputError}>
             {pathInput && !/[\r\n]/.test(rawInput)

@@ -87,7 +87,7 @@ describe('Settings → Agents → Crew', () => {
     const { profile: current, profiles } = await readDevelopmentAssignment(AGENTS);
     expect(current).toBe('small');
     expect(profiles).toEqual([
-      { name: 'small', staffing: 'fixed', problem: null }, { name: 'solo', staffing: 'fixed', problem: expect.stringMatching(/at least two agents/) },
+      { name: 'small', staffing: 'fixed', agents: ['opus', 'gpt-6 ×2'], problem: null }, { name: 'solo', staffing: 'fixed', agents: ['opus', 'gpt-6 ×2'], problem: expect.stringMatching(/at least two agents/) },
     ]);
     expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toMatch(/at least two agents/);
     expect((await readDevelopmentAssignment(AGENTS, 'gone')).problem).toMatch(/gone/);
@@ -95,6 +95,15 @@ describe('Settings → Agents → Crew', () => {
     stored.profiles.solo.limits.active = 2;
     expect(await readDevelopmentAssignment(AGENTS)).toMatchObject({ profile: null, problem: expect.stringMatching(/profile/), profiles: [{ name: 'solo' }] });
     expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toBeUndefined();
+  });
+
+  it('names the agents of a profile by their model, without the plan it comes from', async () => {
+    stored.profiles.small.members = [
+      { name: 'a', provider: 'opencode', model: 'some-plan/model-one', effort: null, count: 1 },
+      { name: 'b', provider: 'codex', model: 'model-two', effort: null, count: 2 },
+    ];
+    const { profiles } = await readDevelopmentAssignment(AGENTS);
+    expect(profiles.find(item => item.name === 'small').agents).toEqual(['model-one', 'model-two ×2']);
   });
 
   it('reports a missing, ambiguous or unknown launch profile, and unavailable settings', async () => {

@@ -118,9 +118,9 @@ describe('RunWorkflowDialog', () => {
 
   describe('the development profile of one run', () => {
     const automatic = { label: 'Parallel team', toggleLabel: 'Automatic development', profileLabel: 'Team profile', launcherIds: [agents[2].id], profile: 'trial', profiles: [
-      { name: 'trial', staffing: 'self', problem: null }, { name: 'fast', staffing: 'fixed', problem: null }, { name: 'solo', staffing: 'fixed', problem: 'Needs two agents.' },
+      { name: 'trial', staffing: 'self', agents: ['one', 'two'], problem: null }, { name: 'fast', staffing: 'fixed', agents: ['three'], problem: null }, { name: 'solo', staffing: 'fixed', agents: ['four'], problem: 'Needs two agents.' },
     ] };
-    const picker = () => screen.queryByLabelText('Team profile');
+    const picker = () => screen.queryByLabelText('Who builds it?');
     const pick = value => fireEvent.change(picker(), { target: { value } });
     const intents = () => global.fetch.mock.calls.filter(([url]) => url.includes('/runs/preflight')).map(([, options]) => JSON.parse(options.body).intent);
 
@@ -129,6 +129,11 @@ describe('RunWorkflowDialog', () => {
       readDevelopmentAssignment.mockResolvedValueOnce(automatic);
       const { onStart } = await renderDialog();
       expect(picker().value).toBe('trial');
+      expect(screen.getByLabelText('Team')).toBeTruthy();
+      expect(picker().options[0].textContent).toBe('trial (default): one, two');
+      expect(picker().options[1].textContent).toBe('fast: three');
+      expect(screen.getByText(/^Team profile for Develop.*, for this run only/)).toBeTruthy();
+      expect(screen.queryByText(/^Develop.* — Parallel team$/)).toBeNull();
       expect([...picker().options].map(item => [item.value, item.disabled])).toEqual([['trial', false], ['fast', false], ['solo', true]]);
       fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
       await waitForPreview();
@@ -169,6 +174,7 @@ describe('RunWorkflowDialog', () => {
       readDevelopmentAssignment.mockResolvedValueOnce({ ...automatic, profiles: automatic.profiles.slice(0, 1) });
       await renderDialog();
       expect(picker()).toBeNull();
+      expect(screen.getByText(/^Develop.* — Parallel team$/)).toBeTruthy();
     });
   });
 

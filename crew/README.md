@@ -103,9 +103,11 @@ in **Change team**. If Crew was already assigned, select another agent or team. 
 run, choose **Apply to run** to save the change. The choice stays with the run across retries
 and repeat rounds. Recheck **Use Crew** and apply to opt back in.
 
-With more than one saved profile, **Run workflow** shows **Crew profile** under the team. It starts on
-the one the Crew agent's command names. Another choice counts for that run only, and the run keeps it on
-Resume. The Adaptive Workflow takes only profiles in which the agents decide.
+With more than one saved profile, **Run workflow** asks **Who builds it?** and lists each profile with its
+agents. It starts on the one the Crew agent's command names. Another choice counts for that run only, and the
+run keeps it on Resume. The Adaptive Workflow takes only profiles in which the agents decide. In place of a
+team it asks **Who checks it?**: the one agent that verifies the work. It starts on the Tester of the team
+whose Developer is the Crew agent, or else of the first team that has a Tester.
 
 ### 3. Check repository readiness
 
