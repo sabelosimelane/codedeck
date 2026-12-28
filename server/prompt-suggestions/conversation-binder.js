@@ -6,6 +6,7 @@ import { SuggestionBindingError } from './session-registry.js';
 const PROVIDERS = ['claude', 'codex', 'cursor', 'agy', 'opencode', 'muse', 'kiro', 'aider'];
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNBOUND = Object.freeze({ status: 'unbound' });
+const UNCHANGED = Object.freeze({ status: 'unchanged' });
 // Arguments that open an earlier conversation, also when they do not say which.
 const REOPENS = /^(?:resume|fork|-c|-r|-s|--(?:continue|resume|resume-id|session|conversation|fork-session|fork|from-pr)(?:=.*)?)$/;
 // How conversation-binding.js reports a record that is not what its CLI writes: file, line, field.
@@ -60,6 +61,9 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
   requireField('findRoot', typeof findRoot === 'function');
   requireField('logger', typeof logger?.info === 'function');
 
+  // Per rendering log of a shared Codex terminal, the last reply a request was confirmed for.
+  const asked = new Map();
+
   async function openFiles(pid) {
     const files = await processes.openFiles(pid);
     if (files === null) throw new AgentEndedError();
@@ -81,13 +85,13 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
     }
     let found;
     try {
-      found = await findConversation(input, { home, fs, openFiles, screen });
+      found = await findConversation(input, { home, fs, openFiles, screen, asked });
     } catch (error) {
       if (error instanceof AgentEndedError) return null;
       if (error.code === undefined && MALFORMED.test(error.message)) throw new SuggestionConversationError(error.message);
       throw error;
     }
-    if (found === null) return null;
+    if (found === null || found.unchanged) return found;
     // Taken for reopened in doubt: its last turn then needs a sign of work before anyone is asked about it.
     const reopened = found.origin === 'resume' || agents.some(({ argv, partial }) => partial || argv.some(arg => REOPENS.test(arg)));
     return { ...found, origin: reopened ? 'resume' : 'start', cwd, agentStartedAt: Math.max(...agents.map(({ startedAt }) => startedAt)) };
@@ -95,8 +99,9 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
 
   return {
     /**
-     * `{ status: 'bound', binding, agentStartedAt }` or `{ status: 'unbound' }`. While the conversation
-     * and its folder stay the same, so does the binding object. A malformed record throws SuggestionConversationError;
+     * `{ status: 'bound', binding, agentStartedAt }`, `{ status: 'unbound' }` or `{ status: 'unchanged' }`:
+     * the terminal shows nothing after the reply it was last asked about, and keeps the binding it had.
+     * While the conversation and its folder stay the same, so does the binding object. A malformed record throws SuggestionConversationError;
      * a terminal that could not be looked at throws too, and keeps the binding it had.
      */
     async bind(target) {
@@ -107,6 +112,7 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
         sessions.reset({ hostId, sessionId });
         return UNBOUND;
       }
+      if (found.unchanged) return UNCHANGED;
       const { conversationId, origin, cwd, agentStartedAt } = found;
       const evidence = found.confirm ? { confirm: found.confirm } : {};
       const current = await sessions.current(sessionId, hostId);

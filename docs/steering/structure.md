@@ -336,6 +336,7 @@ shows it, and the owner inserts or dismisses it. Contract: `docs/specifications/
 - `eligibility.js` decides from the live screen, `configuration.js` reads the settings, advisor and background command as one
   value, and `terminal-processes.js` looks at the pane's processes and their open files. From these `conversation-binder.js`
   binds the terminal to the one conversation it runs, or to none: then, and on a remote host, the suggestion is withheld.
+  A shared Codex terminal that rendered no reply after the one it was asked about is `unchanged`: nothing is asked or said.
 - `claim-store.js` stores the last claimed turn of a terminal before the advisor is asked, so a reconnect or restart never asks
   twice. The claim is removed when the terminal really ends, not when a browser disconnects.
 - `shared/suggestion-protocol.mjs` checks the socket messages on both sides (see `/ws/terminal` in `api-standards.md`).

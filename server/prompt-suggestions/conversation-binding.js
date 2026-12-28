@@ -55,6 +55,7 @@ function requireInput(input, deps) {
   requireField(source, 'home', absolute(deps?.home));
   requireField(source, 'fs', typeof deps.fs?.readFileSync === 'function');
   requireField(source, 'openFiles', typeof deps.openFiles === 'function');
+  requireField(source, 'asked', deps.asked === undefined || deps.asked instanceof Map);
 }
 
 /** The arguments of the agent CLI, or null when this process is another program. */
@@ -155,7 +156,7 @@ function firstLine(fs, file) {
   throw new Error(`${file}:1: record is too long`);
 }
 
-async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen }) {
+async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen, asked }) {
   const logs = new Set();
   const root = path.join(home, '.codex/sessions');
   const inside = `${fs.existsSync(root) ? fs.realpathSync(root) : root}/`;
@@ -182,7 +183,7 @@ async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen }) {
     if (typeof row.payload.source === 'string' && row.payload.source !== 'exec') threads.push(row.payload);
   }
   if (threads.length === 0 && logs.size && screen !== undefined) {
-    return logs.size === 1 ? sharedCodex({ fs, home, cwd, screen, file: [...logs][0] }) : null;
+    return logs.size === 1 ? sharedCodex({ fs, home, cwd, screen, file: [...logs][0], asked }) : null;
   }
   if (threads.length === 0) return fromCommandLines(spec, agents);
   return threads.every(thread => thread.cwd === cwd) ? recorded(spec, agents, threads.map(thread => thread.id)) : null;
@@ -271,7 +272,7 @@ const FINDERS = { claude, codex, muse, aider };
 
 /**
  * `{ conversationId, origin: 'start'|'resume' }`, or null when nothing ties one conversation to this
- * pane. `processes` are the pane's own, as `{ pid, argv }`; `openFiles(pid)` answers the paths a process
+ * pane, or `{ unchanged: true }` when a shared Codex terminal rendered no reply after the one in `asked`. `processes` are the pane's own, as `{ pid, argv }`; `openFiles(pid)` answers the paths a process
  * holds open. For Aider `sharedHistory` says whether another live Aider writes the same history file.
  * A record that is not what its CLI writes throws, naming the file and the field.
  */

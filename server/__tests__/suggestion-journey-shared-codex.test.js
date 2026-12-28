@@ -168,6 +168,34 @@ it.each([
   expect(bench.starts()).toHaveLength(0);
 });
 
+// What `/compact` and `/subagents` leave between the last reply and the prompt.
+const ownCommands = '\n\n• Context compacted · 1m 13s\n\n  Worked for 1m 13s • 03:06\n\n/subagents\nSub-agents running\n\n  • No sub-agents running.';
+
+it('stays quiet when only the owner\'s own commands follow a reply it already asked about', async () => {
+  await shared();
+  const tab = await bench.look('app-1');
+  tab.dismiss((await tab.shows('visible')).id);
+  await tab.shows('finished');
+  const from = tab.states().length;
+  bench.terminals.get('app-1').transcript = (answer + ownCommands).split('\n');
+  await bench.pass();
+  expect(tab.names().slice(from).filter(name => name !== 'finished')).toEqual([]);
+  expect(bench.starts()).toHaveLength(1);
+});
+
+it('still withholds when the terminal rendered another reply after the one it asked about', async () => {
+  const log = await shared();
+  const tab = await bench.look('app-1');
+  tab.dismiss((await tab.shows('visible')).id);
+  await tab.shows('finished');
+  const later = '2026-01-02T03:09:00.000000Z';
+  fs.appendFileSync(log, `${later} TRACE push_delta: ${JSON.stringify('Another answer entirely.')}\n`
+    + `${later} DEBUG ConsolidateAgentMessage: replacing cells [5..6] with AgentMarkdownCell\n`);
+  bench.terminals.get('app-1').transcript = (answer + ownCommands).split('\n');
+  expect((await tab.shows('withheld')).reason).toBe('unbound_session');
+  expect(bench.starts()).toHaveLength(1);
+});
+
 it('rechecks the terminal stream after the last pane capture before claiming', async () => {
   let captures = 0;
   const log = await shared({ onPaneCapture() {

@@ -1124,6 +1124,48 @@ describe('an advisor that declined', () => {
   });
 });
 
+describe('a terminal with nothing new since the reply that was asked about', () => {
+  const unchanged = { status: 'unchanged' };
+
+  it('keeps what the request ended with, and asks nobody', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'the output of a command of the owner' });
+    await advance(12000);
+    expect(frames(f.a)).toEqual([pending, declined]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('shows nothing where nothing was shown, and never that the conversation is not identified', async () => {
+    const f = fixture();
+    f.bind.mockResolvedValue(unchanged);
+    f.focus();
+    await advance(12000);
+    expect(frames(f.a)).toEqual([finished]);
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.claim).not.toHaveBeenCalled();
+    await f.scheduler.close();
+  });
+
+  it('withdraws a suggestion that is on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'the output of a command of the owner' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, visible, finished]);
+    await f.scheduler.close();
+  });
+});
+
 describe('the outcome of a request', () => {
   const outcomes = f => f.logger.info.mock.calls;
   const outcome = fields => ['suggestion.outcome', { sessionId: 'a', provider: 'codex', ...fields }];

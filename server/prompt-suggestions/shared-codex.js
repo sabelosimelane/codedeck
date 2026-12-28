@@ -122,12 +122,24 @@ function indexedThread(fs, home, cwd, reply) {
   } finally { db.close(); }
 }
 
-export function sharedCodex({ fs, home, cwd, screen, file }) {
+/** The terminal rendered no reply after the one that was asked about: there is no turn to tie to a conversation. */
+export const UNCHANGED = Object.freeze({ unchanged: true });
+
+/**
+ * `{ conversationId, origin, confirm }`, `UNCHANGED` or null. `asked` holds, per rendering log, the
+ * last reply whose turn was confirmed for a request. While that is still the last reply the log
+ * holds, whatever stands between it and the prompt is not an answer: a command of the owner such
+ * as `/compact` or `/subagents`, or its output.
+ */
+export function sharedCodex({ fs, home, cwd, screen, file, asked }) {
   if (typeof screen !== 'string') return null;
   const reply = renderedReply(fs, file);
-  if (!reply || !displayed(screen, reply.text)) return null;
+  if (!reply) return null;
+  const before = asked?.get(file);
+  const unproven = before?.at === reply.at && before.text === reply.text ? UNCHANGED : null;
+  if (!displayed(screen, reply.text)) return unproven;
   const match = indexedThread(fs, home, cwd, reply);
-  if (!match) return null;
+  if (!match) return unproven;
   const { conversationId, turnId } = match;
   return {
     conversationId, origin: 'start',
@@ -136,7 +148,9 @@ export function sharedCodex({ fs, home, cwd, screen, file }) {
       if (latest?.at !== reply.at || latest.text !== reply.text
         || candidate.identity.turnId !== turnId || candidate.packet.latestReply !== reply.text) return false;
       const current = indexedThread(fs, home, cwd, reply);
-      return current?.conversationId === conversationId && current.turnId === turnId;
+      if (current?.conversationId !== conversationId || current.turnId !== turnId) return false;
+      asked?.set(file, { at: reply.at, text: reply.text });
+      return true;
     },
   };
 }

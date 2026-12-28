@@ -275,6 +275,13 @@ export function createSuggestionScheduler({
 
     const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId, screen });
     if (!stillCurrent()) return;
+    if (found.status === 'unchanged') {
+      // Only the owner's own commands stand after the reply that was already asked about. There is
+      // no turn to advise on and nothing to report: what that request ended with stays.
+      if (work !== null) invalidate(activation);
+      else if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
+      return;
+    }
     if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
       if (work !== null) invalidate(activation);
       else send(activation, { state: 'withheld', reason: 'unbound_session' });
