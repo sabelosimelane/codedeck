@@ -22,24 +22,28 @@ const DriverSettings = forwardRef(function DriverSettings({ onStateChange, activ
   const [saved, setSaved] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [agents, setAgents] = useState(null);
-  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const busy = loading || submitting;
   const [loadError, setLoadError] = useState(null);
   const [errors, setErrors] = useState([]);
   const [attempt, setAttempt] = useState(0);
-  const loadedRef = useRef(false);
+  const saving = useRef(false);
+  const dirty = saved !== null && JSON.stringify(form) !== JSON.stringify(toForm(saved));
+  const preserveForm = useRef(false);
+  useEffect(() => { preserveForm.current = dirty; }, [dirty]);
 
   // Agents are edited in another tab of the same dialog, so they are read each time this one is shown.
   useEffect(() => {
     if (!active) return undefined;
     const controller = new AbortController();
     const { signal } = controller;
-    setBusy(true);
+    setLoading(true);
     (async () => {
       try {
-        const [settings, records] = await Promise.all([loadedRef.current ? null : getDriverSettings({ signal }), readAgents({ signal })]);
+        const [settings, records] = await Promise.all([preserveForm.current || saving.current ? null : getDriverSettings({ signal }), readAgents({ signal })]);
         if (signal.aborted) return;
-        if (settings !== null) {
-          loadedRef.current = true;
+        if (settings !== null && !preserveForm.current) {
           setSaved(settings);
           setForm(toForm(settings));
         }
@@ -50,7 +54,7 @@ const DriverSettings = forwardRef(function DriverSettings({ onStateChange, activ
         setLoadError(error.message);
         showToast({ type: 'error', message: error.message });
       } finally {
-        if (!signal.aborted) setBusy(false);
+        if (!signal.aborted) setLoading(false);
       }
     })();
     return () => controller.abort();
@@ -59,13 +63,14 @@ const DriverSettings = forwardRef(function DriverSettings({ onStateChange, activ
   const loaded = saved !== null && agents !== null;
   const fault = loaded ? choiceFault(agents, form) : null;
   const capError = saved === null ? null : integerError(readCap(form.promptCap), DRIVER_LIMITS.promptCapMin, DRIVER_LIMITS.promptCapMax);
-  const dirty = saved !== null && JSON.stringify(form) !== JSON.stringify(toForm(saved));
   const valid = loaded && fault === null && capError === null;
   useEffect(() => { onStateChange?.({ dirty, busy, valid }); }, [dirty, busy, valid, onStateChange]);
 
   const edit = next => { setForm(current => ({ ...current, ...next })); setErrors([]); };
   const save = async () => {
-    setBusy(true);
+    if (saving.current) return false;
+    saving.current = true;
+    setSubmitting(true);
     setErrors([]);
     try {
       const confirmed = await saveDriverSettings({ ...form, promptCap: readCap(form.promptCap) });
@@ -78,7 +83,8 @@ const DriverSettings = forwardRef(function DriverSettings({ onStateChange, activ
       showToast({ type: 'error', message: error.message });
       return false;
     } finally {
-      setBusy(false);
+      saving.current = false;
+      setSubmitting(false);
     }
   };
   useImperativeHandle(ref, () => ({
@@ -95,12 +101,12 @@ const DriverSettings = forwardRef(function DriverSettings({ onStateChange, activ
           <span><Button size="small" onClick={() => setAttempt(count => count + 1)} disabled={busy}>Try again</Button></span>
         </Note>
       )}
-      <AgentChoice agents={agents ?? []} value={form} unavailable={fault !== null} onChange={edit} disabled={!loaded}
+      <AgentChoice agents={agents ?? []} value={form} unavailable={fault !== null} onChange={edit} disabled={!loaded || busy}
         names={{ agent: 'Default driver agent', effort: 'Default driver effort' }} emptyLabel="No default agent"
         agentError={fault === null ? errorOf('agentId') : faultMessage(fault, form.effort)} effortError={errorOf('effort')} />
       <Field label="Prompt limit" hint="A driver stops after this many prompts." error={capError ?? errorOf('promptCap')}>
         <TextInput label="Prompt limit" type="number" min={DRIVER_LIMITS.promptCapMin} max={DRIVER_LIMITS.promptCapMax} step="1" value={form.promptCap}
-          onChange={promptCap => edit({ promptCap })} invalid={capError !== null} disabled={!loaded} />
+          onChange={promptCap => edit({ promptCap })} invalid={capError !== null} disabled={!loaded || busy} />
       </Field>
       <span className="ui-field-hint">For drivers you start from now on. One that is on keeps the limit it was started with.</span>
     </div>

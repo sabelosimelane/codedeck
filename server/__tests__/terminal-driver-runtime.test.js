@@ -436,6 +436,14 @@ describe('3.1 pinned observations', () => {
     expect(await failure(panes().observe('demo-1'))).toBeInstanceOf(TerminalUnavailableError);
   });
 
+  it('retries empty pane lists and reports persistent absence of readings as unavailable', async () => {
+    const empty = (_file, _args, _options, callback) => callback(null, { stdout: '', stderr: '' });
+    execFile.mockImplementationOnce(empty);
+    expect(await panes().observe('demo-1')).toMatchObject({ paneId: '%3' });
+    execFile.mockImplementation(empty);
+    expect(await failure(panes().observe('demo-1'))).toBeInstanceOf(TerminalUnavailableError);
+  });
+
   it('looks again when the panes change between its two commands, and gives up on the third change', async () => {
     let count = 0;
     let changes = 1;

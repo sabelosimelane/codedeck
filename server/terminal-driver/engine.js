@@ -1,6 +1,8 @@
+import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 // Drives the terminals: watches each one, asks its agent at a settled stop and types the answer.
 // One backend process owns this. The store decides who wins a race; what is kept here is only
 // what may be lost in a restart: samples, the queue and which steps are under way.
+import { readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DRIVER_BREAKER, DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { createDriverEvents } from './events.js';
 import { cellsKeptInSight, scrollsDraft, showsLine } from './input-readers.js';
@@ -9,14 +11,14 @@ import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision,
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
 const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
 
 const DEPENDENCIES = {
-  store: ['active', 'history', 'discard', 'reserve', 'accept', 'ask', 'resume', 'stop'],
+  store: ['get', 'recoverPending', 'history', 'discard', 'reserve', 'accept', 'ask', 'resume', 'reply', 'replyFor', 'stop'],
   panes: ['observe', 'typeLiteral', 'pressEnter'],
   model: ['decide', 'close'],
   agentStore: ['get'],
@@ -214,7 +216,7 @@ export function createDriverEngine(dependencies) {
   function obstacleAt(watch, { observation, failed, agentFits, context }) {
     if (context.closing) return 'held';
     if (context.workflowOwned || (observation !== undefined && whoHasPane(observation, context) === 'gone')) return sessionEnded();
-    if (watch.driver.pending) return watch.failure !== null || failed ? askAboutInput() : null;
+    if (watch.driver.pending) return watch.failure ?? (failed ? askAboutInput() : null);
     if (!agentFits) return agentChanged(watch.driver);
     return watch.failure ?? (failed ? askAboutReading() : null);
   }
@@ -330,9 +332,22 @@ export function createDriverEngine(dependencies) {
     const seen = await look(watch);
     if (watch.revoked || watch.stop !== stop || ends(watch, seen)) return null;
     if (compareStop(stop, seen.observation, seen.context) !== 'same') { rest(watch); return null; }
-    let history;
+    let turns;
     try {
-      history = store.history(watch.driver.id);
+      const history = store.history(watch.driver.id);
+      // Keep replies private to this driver's decision packet. Earlier answers supply
+      // context but cannot count as fresh owner input for repeated-prompt checks.
+      turns = history.turns.map(({ seq, action, prompt, message, reason }, index) => {
+        if (action === 'prompt') return { seq, action, prompt, reason };
+        const question = { seq, action, message, reason };
+        if (!readDriverQuestion(message)) return question;
+        const reply = store.replyFor(watch.driver.id, seq);
+        if (reply !== null) {
+          const field = index === history.turns.length - 1 ? 'ownerReply' : 'priorOwnerReply';
+          question[field] = reply;
+        }
+        return question;
+      });
     } catch (error) {
       events.fault(watch.driver, 'history', error);
       close(watch, stateUnverified());
@@ -340,7 +355,6 @@ export function createDriverEngine(dependencies) {
     }
     const { objective, promptCap, agentId, agentName, agentRevision, effort } = watch.driver;
     const { text, historyOmitted } = stop.observation;
-    const turns = history.turns.map(({ seq, action, prompt, message, reason }) => (action === 'prompt' ? { seq, action, prompt, reason } : { seq, action, message, reason }));
     watch.phase = 'deciding';
     try {
       const decision = await model.decide({ agentId, agentName, agentRevision, effort, packet: { objective, promptCap, turns, capture: { text, historyOmitted } } });
@@ -367,8 +381,8 @@ export function createDriverEngine(dependencies) {
     // Whatever was decided was decided for the stop, so the terminal is read once more before any use of it.
     const seen = await look(watch);
     if (watch.revoked || watch.stop !== stop || ends(watch, seen)) return;
-    const outcome = resolveDecision({ driver: watch.driver, turns: asked.turns, decision: asked.decision, ownerActed: watch.ownerActed, stop: watch.stale ? 'changed' : compareStop(stop, seen.observation, seen.context) });
-    if (outcome.effect === 'reserve') await send(watch, outcome);
+    const outcome = resolveDecision({ driver: watch.driver, turns: asked.turns, decision: asked.decision, ownerActed: watch.ownerActed || asked.turns.at(-1)?.ownerReply !== undefined, stop: watch.stale ? 'changed' : compareStop(stop, seen.observation, seen.context) });
+    if (outcome.effect === 'reserve') await send(watch, outcome, seen.observation);
     else if (outcome.effect !== 'discard') conclude(watch, outcome);
     else if (watch.driver.discardCount + 1 >= DRIVER_LIMITS.discards) block(watch, askAboutChanges());
     else {
@@ -407,14 +421,14 @@ export function createDriverEngine(dependencies) {
 
   /** The input is in doubt: nothing more is typed. The terminal is read once, because its loss comes first. */
   async function giveUp(watch) {
-    watch.failure = askAboutInput();
+    watch.failure ??= askAboutInput();
     const seen = await look(watch);
     if (!watch.revoked) ends(watch, seen);
   }
 
   /** Nothing more is typed, and the log says which check failed. The next `ends` puts it to the owner. */
   function doubt(watch, by) {
-    watch.failure = askAboutInput();
+    watch.failure = askAboutDraft(by);
     events.doubted(watch.driver, watch.driver.lastSeq, by);
   }
 
@@ -435,7 +449,7 @@ export function createDriverEngine(dependencies) {
   }
 
   /**
-   * Types the line and returns how much of it was read back on the way, or null when the driver is not
+   * Types the line and returns its last echo and how much was read back, or null when the driver is not
    * sending any more. An input that scrolls shows only the end of a long draft, so there every piece is
    * read back while it is in sight.
    */
@@ -447,6 +461,8 @@ export function createDriverEngine(dependencies) {
       if (typed > 0 && !scrolls) await pause(watch, DRIVER_TIMING.pieceMs);
       if (watch.revoked) return null;
       const piece = nextPiece(prompt, typed, scrolls ? cellsKeptInSight(latest) : DRIVER_LIMITS.typedPiece);
+      // The pane can shrink after the initial check.
+      if (piece === null) { await giveUp(watch); return null; }
       const written = await write(watch, 'literal', () => panes.typeLiteral(paneId, piece));
       if (watch.revoked) return null;
       if (!written) { await giveUp(watch); return null; }
@@ -455,10 +471,17 @@ export function createDriverEngine(dependencies) {
       if (scrolls) latest = await readBack(watch, prompt.slice(0, typed), shown);
       if (latest === null) return null;
     }
-    return scrolls ? prompt.length : 0;
+    return scrolls ? { shown: prompt.length, echo: latest } : { shown: 0, echo: null };
   }
 
-  async function send(watch, { lastSeq, prompt, reason }) {
+  async function send(watch, { lastSeq, prompt, reason }, observation) {
+    // Check the whole line before reserving a prompt or leaving a partial draft.
+    const cells = scrollsDraft(observation.agentCli) ? cellsKeptInSight(observation) : DRIVER_LIMITS.typedPiece;
+    for (let from = 0; from < prompt.length;) {
+      const piece = nextPiece(prompt, from, cells);
+      if (piece === null) return conclude(watch, askAboutDecision(DRIVER_PAUSES.invalid(watch.driver.agentName)));
+      from += piece.length;
+    }
     const { stop } = watch;
     clock.clearTimeout(watch.timer);
     Object.assign(watch, { phase: 'sending', timer: null, ownerTyped: false });
@@ -474,8 +497,8 @@ export function createDriverEngine(dependencies) {
     if (ends(watch, before)) return;
 
     const { paneId } = reserved;
-    const shown = await type(watch, { paneId, prompt, before: before.observation });
-    if (shown === null) return;
+    const typed = await type(watch, { paneId, prompt, before: before.observation });
+    if (typed === null) return;
     const codex = reserved.agentCli === 'codex';
     let settling = false;
     for (let reading = 1; ; reading += 1) {
@@ -490,7 +513,7 @@ export function createDriverEngine(dependencies) {
         // Until the first echo, only the original empty Codex prompt permits another read.
         if (codex && !settling && reading < DRIVER_LIMITS.echoReadings && !after.failed
             && compareStop(stop, after.observation, after.context) === 'same') continue;
-        const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, shown, context: after.context });
+        const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, ...typed, context: after.context });
         if (unlike !== null) doubt(watch, unlike);
       }
       if (ends(watch, after)) return;
@@ -557,6 +580,18 @@ export function createDriverEngine(dependencies) {
 
   return {
     isRunning: () => state === 'running',
+    /** Resume sampling from scratch. Only the next decision sees this answer, never the pane. */
+    reply(id, seq, answer) {
+      const watch = watches.get(id);
+      if (state !== 'running' || watch?.phase !== 'blocked' || watch.revoked || watch.ownerActed
+          || watch.driver.question.seq !== seq || isClosing(watch.driver.sessionId)) return false;
+      const result = store.reply(id, seq, answer);
+      if (!result.applied) return false;
+      watch.driver = result.driver;
+      rest(watch);
+      events.resumed(result.driver, seq, 'reply');
+      return true;
+    },
     /** The driver at work in a terminal, or null, also while it waits for its owner. One that waits for the next start still counts. */
     driving(sessionId) {
       const driver = watchOf(sessionId)?.driver ?? null;
@@ -581,25 +616,19 @@ export function createDriverEngine(dependencies) {
     start() {
       if (state !== 'new') throw new Error('terminal driver engine: it was already started');
       let active;
-      // The drivers whose prompt was under way.
-      const interrupted = new Set();
+      const { message, reason, input } = askAboutInput();
       try {
-        active = store.active().map(driver => {
-          if (!driver.pending) return driver;
-          const { message, reason, input } = askAboutInput();
-          const asked = store.ask(driver.id, { lastSeq: driver.lastSeq, message, reason, input });
-          if (!asked.applied) throw new Error('terminal driver engine: the owner could not be asked');
-          logQuestion(asked.driver, input);
-          interrupted.add(driver.id);
-          return asked.driver;
-        });
+        active = store.recoverPending({ message, reason, input });
       } catch (error) {
         events.storageFault({ driverId: error.driverId ?? null, field: error.field ?? 'recovery' }, null);
         throw error;
       }
       state = 'running';
       // Nobody knows any more what was sent or doubted before, so only the owner settles a question from then.
-      for (const driver of active) watch(driver, interrupted.has(driver.id));
+      for (const { driver, interrupted } of active) {
+        if (interrupted) logQuestion(driver, input);
+        watch(driver, interrupted);
+      }
     },
 
     /** Takes up a driver that was just stored. */
@@ -607,18 +636,23 @@ export function createDriverEngine(dependencies) {
 
     /** Switches a driver off and answers `{ applied, driver }` once that is stored. */
     async stopByOwner(id, { traceId = null } = {}) {
-      const stop = { reason: 'owner', message: null };
       const watched = watches.get(id);
-      if (watched === undefined) return store.stop(id, stop);
-      revoke(watched);
-      await watched.writing;
-      // Another request can have stored the stop, or failed to, while this one waited.
-      if (!watches.has(id)) return store.stop(id, stop);
-      release(watched);
+      if (watched !== undefined) {
+        revoke(watched);
+        await watched.writing;
+        if (watches.has(id)) release(watched);
+      }
+      // Another stop may have failed while this request waited for the same write.
+      const fault = faults.get(id);
+      const driver = fault?.driver ?? watched?.driver ?? store.get(id);
+      if (driver === null) return { applied: false, driver: null };
+      const stop = fault?.stop ?? { reason: 'owner', message: null };
       try {
-        return commitStop(watched.driver, stop, traceId);
+        const result = commitStop(driver, stop, traceId);
+        faults.delete(id);
+        return result;
       } catch (error) {
-        fence(watched.driver, stop, error);
+        fence(driver, stop, error);
         throw error;
       }
     },

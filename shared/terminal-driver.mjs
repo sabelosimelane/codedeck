@@ -208,6 +208,12 @@ export const startErrors = body => fieldErrors(body, START_CHECKS);
 
 export const stopErrors = body => fieldErrors(body, { state: value => (value === 'stopped' ? null : 'Use stopped') });
 
+/** Replies use the same multiline text limits as a reason. The server separately checks for secrets. */
+export const replyErrors = body => fieldErrors(body, {
+  seq: value => integerError(value, 1),
+  answer: value => textError('reason', value),
+});
+
 /** The shape of saved defaults. Their agent may have been deleted or changed since. */
 export function settingsErrors(value) {
   const errors = fieldErrors(value, {

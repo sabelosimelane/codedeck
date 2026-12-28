@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createDriverPanes } from '../terminal-driver/pane.js';
@@ -109,7 +112,7 @@ describe('3.8 an investigation through the API', () => {
   });
 
   it('logs what happened with identifiers and fixed words only', async () => {
-    answers.push(prompt(FIRST, 'Private reason'), askOwner('Private message', 'Private reason'));
+    answers.push(prompt(FIRST, 'Private reason'), { ...askOwner('Private message', 'Private reason'), recommendation: 'Private recommendation' });
     const created = await start();
     const { id } = created.body;
     const { logger } = app;
@@ -129,13 +132,104 @@ describe('3.8 an investigation through the API', () => {
     for (const text of ['Private', FIRST, OBJECTIVE]) expect(JSON.stringify(logs())).not.toContain(text);
   });
 
+  const reply = (id, seq = 1, answer = 'Continue locally') => app.send('post', `${LIST}/${id}/replies`, { seq, answer });
+
+  it('keeps a real question answerable after unsupported media and an exclusive SQLite lock', async () => {
+    await app.engine.close();
+    app.db.close();
+    const directory = mkdtempSync(join(tmpdir(), 'driver-reply-'));
+    const file = join(directory, 'test.db');
+    await boot(new Database(file, { timeout: 0 }));
+    const other = new Database(file, { timeout: 0 });
+    try {
+      answers.push(askOwner(), done());
+      const { id } = (await start()).body;
+      await clock.advance(5_000);
+      const question = app.store.get(id).question;
+      expect(question.seq).toBe(1);
+      for (const headers of [{ 'Content-Type': 'text/plain' }, { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' }]) {
+        const request = app.send('post', `${LIST}/${id}/replies`, JSON.stringify({ seq: 1, answer: 'Wait' }), headers);
+        expect((await request).status).toBe(415);
+      }
+      other.exec('BEGIN EXCLUSIVE');
+      expect((await reply(id)).status).toBe(503);
+      other.exec('ROLLBACK');
+      expect(app.store.get(id).question).toEqual(question);
+      expect(logs().filter(([event]) => event === 'driver.resumed')).toHaveLength(0);
+      expect((await reply(id)).status).toBe(200);
+      expect((await reply(id)).status).toBe(409);
+      expect(logs().filter(([event]) => event === 'driver.resumed')).toHaveLength(1);
+    } finally {
+      other.close();
+      await app.engine.close();
+      app.db.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps label-ending questions answerable through storage and the next decision packet', async () => {
+    const decision = askOwner('Rotate the secret:', 'Expiring Bearer', 'Wait for confirmation.');
+    answers.push(decision, done());
+    const { id } = (await start()).body;
+    await clock.advance(5_000);
+    const message = 'Rotate the secret:\n\nWhy it matters\nExpiring Bearer\n\nRecommendation\nWait for confirmation.';
+    expect((await read(id)).message).toBe(message);
+    expect((await reply(id)).status).toBe(200);
+    await clock.advance(10_000);
+    expect(packets[1].turns[0]).toMatchObject({ message, ownerReply: 'Continue locally' });
+  });
+
+  it('claims a direct answer once and resumes the real engine without typing the reply', async () => {
+    answers.push(askOwner(), done());
+    const { id } = (await start()).body;
+    await clock.advance(5_000);
+    expect((await read(id)).activity).toBe('blocked');
+    expect((await reply(id, 1, 'password=invented')).status).toBe(400);
+    expect((await reply(id, 2)).status).toBe(409);
+    app.closing.add('demo-1');
+    expect((await reply(id)).status).toBe(409);
+    expect(app.store.get(id).question.seq).toBe(1);
+    app.closing.delete('demo-1');
+    const results = await Promise.all([reply(id), reply(id)]);
+    expect(results.map(result => result.status).sort()).toEqual([200, 409]);
+    expect(results.find(result => result.status === 200).body).toEqual({ driverId: id, seq: 1 });
+    expect((await read(id)).activity).toBe('waiting_for_agent');
+    expect(logs().filter(([event]) => event === 'driver.resumed')).toEqual([
+      ['driver.resumed', expect.objectContaining({ driverId: id, seq: 1, by: 'reply' })],
+    ]);
+    await clock.advance(10_000);
+    expect(packets[1].turns[0].ownerReply).toBe('Continue locally');
+    expect((await read(id)).state).toBe('stopped');
+    expect((await reply(id)).status).toBe(409);
+    expect(terminals.inputs).toEqual([]);
+  });
+
+  it('will not supersede a terminal answer before the next sample', async () => {
+    answers.push(askOwner());
+    const { id } = (await start()).body;
+    await clock.advance(5_000);
+    app.engine.ownerInput('demo-1', '\r');
+    expect((await reply(id)).status).toBe(409);
+    expect(app.store.get(id).question.seq).toBe(1);
+  });
+
+  it('keeps a legacy question open for the terminal', async () => {
+    const { id } = app.seed('demo-1', { incarnationId: INCARNATION });
+    app.store.ask(id, { lastSeq: 0, message: 'Approve?', reason: 'Legacy question' });
+    app.engine.watch(app.store.get(id));
+    expect((await reply(id)).status).toBe(409);
+    expect(app.store.get(id).question.seq).toBe(1);
+  });
+
   it('hands back to the owner, types nothing meanwhile, and goes on after the answer', async () => {
-    answers.push(askOwner('Approve the invented deploy?', 'Only the owner can'));
+    const decision = { ...askOwner('Approve the invented deploy?', 'It changes production.'), recommendation: 'Wait until checks pass.' };
+    const message = 'Approve the invented deploy?\n\nWhy it matters\nIt changes production.\n\nRecommendation\nWait until checks pass.';
+    answers.push(decision);
     const { id } = (await start()).body;
     await clock.advance(60_000);
-    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', stopReason: null, stoppedAt: null, message: 'Approve the invented deploy?', promptsSent: 0 });
+    expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', stopReason: null, stoppedAt: null, message, promptsSent: 0 });
     expect((await app.send('get', `${LIST}?state=driving`)).body.data.map(driver => [driver.id, driver.activity])).toEqual([[id, 'blocked']]);
-    expect(await turns(id)).toEqual([[1, 'ask_owner', 'Approve the invented deploy?', 'Only the owner can', 'applied']]);
+    expect(await turns(id)).toEqual([[1, 'ask_owner', message, decision.reason, 'applied']]);
     expect(terminals.inputs).toEqual([]);
     expect(packets).toHaveLength(1);
 
@@ -146,9 +240,9 @@ describe('3.8 an investigation through the API', () => {
     answers.push(done('It is deployed.', 'The version shows it'));
     terminals.answer('demo-1', 'Deployed');
     await clock.advance(10_000);
-    expect(packets[1]).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message: 'Approve the invented deploy?', reason: 'Only the owner can' }] });
+    expect(packets[1]).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message, reason: decision.reason }] });
     expect(await read(id)).toMatchObject({ state: 'stopped', activity: null, stopReason: 'end_state_reached', message: 'It is deployed.' });
-    expect((await turns(id)).map(row => row.slice(0, 3))).toEqual([[1, 'ask_owner', 'Approve the invented deploy?'], [2, 'done', null]]);
+    expect((await turns(id)).map(row => row.slice(0, 3))).toEqual([[1, 'ask_owner', message], [2, 'done', null]]);
   });
 
   it.each([
@@ -171,6 +265,8 @@ describe('3.8 an investigation through the API', () => {
     const { id } = (await start()).body;
     await clock.advance(60_000);
     expect(await read(id)).toMatchObject({ state: 'driving', activity: 'blocked', message: 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.' });
+    expect((await reply(id, 2)).status).toBe(409);
+    expect(app.store.get(id).question.seq).toBe(2);
     expect((await turns(id)).map(row => row.at(-1))).toEqual(['not_accepted', 'applied']);
     expect(terminals.inputs).toEqual([['literal', 'demo-1', FIRST], ['enter', 'demo-1']]);
   });
@@ -220,7 +316,7 @@ describe('3.8 an investigation through the API', () => {
     const { id } = (await start()).body;
     app.db.exec("CREATE TRIGGER full_disk BEFORE UPDATE ON terminal_drivers BEGIN SELECT RAISE(ABORT, 'invented fault'); END");
     await clock.advance(5_000);
-    for (const [method, url, body] of [['get', LIST], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['put', `${LIST}/${id}`, { state: 'stopped' }]]) {
+    for (const [method, url, body] of [['post', `${LIST}/${id}/replies`, { seq: 1, answer: 'Wait' }], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['put', `${LIST}/${id}`, { state: 'stopped' }]]) {
       expect((await app.send(method, url, body)).status).toBe(500);
     }
     expect((await app.send('get', '/api/terminal-driver-settings')).status).toBe(200);

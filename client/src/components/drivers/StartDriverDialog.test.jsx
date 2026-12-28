@@ -1,7 +1,7 @@
 import React from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { latestDriver } from '../../utils/terminalDriversApi.js';
+import { useTerminalDrivers } from '../../hooks/useTerminalDrivers.js';
 import { AGENT_ID, DRIVER_ID, TARGET, agentRow, driverBackend, driverRow, problem, stoppedRow, uuid } from '../../utils/__tests__/driverFixture.js';
 
 const { showToast } = vi.hoisted(() => ({ showToast: vi.fn() }));
@@ -21,9 +21,10 @@ const starts = () => backend.sent('POST');
 
 async function open(props = {}) {
   const on = { onStarted: vi.fn(), onFound: vi.fn(), onClose: vi.fn() };
-  const view = render(<StartDriverDialog sessionId="demo-1" title="Parser fix" target={TARGET} latestId={null} lookup={latestDriver} {...on} {...props} />);
+  const { result } = renderHook(() => useTerminalDrivers(showToast));
+  const view = render(<StartDriverDialog sessionId="demo-1" title="Parser fix" target={TARGET} latestId={null} lookup={result.current.lookup} {...on} {...props} />);
   await waitFor(() => expect(screen.queryByText('Reading the saved agents…')).toBeNull());
-  return { ...on, ...view };
+  return { ...on, ...view, result };
 }
 async function submit() { await act(async () => { fireEvent.click(startButton()); }); }
 
@@ -45,7 +46,7 @@ describe('5.4 a first Start', () => {
     expect(effort().options[0].textContent).toBe('CLI default');
     expect(screen.getByText('Stops after 12 prompts.')).toBeTruthy();
     expect(screen.getByText(DISCLOSURE)).toBeTruthy();
-    expect(screen.getByText('What you name here is approved. If that includes a merge or a deployment, the driver tells the agent to go ahead once it is verified. It asks you about everything else.')).toBeTruthy();
+    expect(screen.getByText(/ask before high-stakes actions.*deployments.*payments.*model can miss a risk/i)).toBeTruthy();
     expect(startButton().disabled).toBe(true);
   });
 
@@ -126,7 +127,8 @@ describe('5.4 a first Start', () => {
     let answer;
     backend.before = () => new Promise(resolve => { answer = () => resolve(problem(503, 'Driver records are busy. Try again', { path: '/api/terminal-driver-settings' })); });
     const on = { onStarted: vi.fn(), onFound: vi.fn(), onClose: vi.fn() };
-    render(<StartDriverDialog sessionId="demo-1" title="Parser fix" target={TARGET} latestId={null} lookup={latestDriver} {...on} />);
+    const { result } = renderHook(() => useTerminalDrivers(showToast));
+    render(<StartDriverDialog sessionId="demo-1" title="Parser fix" target={TARGET} latestId={null} lookup={result.current.lookup} {...on} />);
     expect(screen.getByText('Reading the saved agents…')).toBeTruthy();
     change(objective(), 'Find the cause');
     expect(startButton().disabled).toBe(true);
@@ -171,6 +173,22 @@ describe('5.4 Drive again', () => {
 
 describe('5.4 refusals', () => {
   const refuse = answer => { backend.before = call => (call.method === 'POST' ? answer() : undefined); };
+
+  it.each(['deleted', 'ineligible', 'changed provider'])('refreshes saved agents after Start refusal (%s) without resending', async reason => {
+    if (reason === 'changed provider') backend.settings = { ...backend.settings, agentId: CLAUDE, effort: 'max' };
+    const { onStarted } = await open();
+    change(objective(), 'Find the cause');
+    if (reason === 'deleted') backend.agents.shift();
+    else if (reason === 'ineligible') backend.agents[0].launchCommand = './my-agent';
+    else backend.agents[1].launchCommand = 'command codex';
+    await submit();
+    expect(onStarted).not.toHaveBeenCalled();
+    expect(starts()).toHaveLength(1);
+    expect(agent().value).toBe('');
+    expect(startButton().disabled).toBe(true);
+    expect(objective().value).toBe('Find the cause');
+    expect(backend.calls.filter(call => call.url.startsWith('/api/pipelines/agents'))).toHaveLength(2);
+  });
 
   it('shows a 400 by its fields and keeps everything', async () => {
     await open();
@@ -281,6 +299,26 @@ describe('5.4 the dialog', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     expect(onClose).toHaveBeenCalledTimes(2);
   });
+  it('aborts the real observer lookup on dialog close while the page remains mounted', async () => {
+    const { unmount, result } = await open();
+    change(objective(), 'Find the cause');
+    const fetch = vi.fn(backend.fetch);
+    vi.stubGlobal('fetch', fetch);
+    let finish;
+    backend.before = call => {
+      if (call.method === 'POST') return problem(409, 'Already driven');
+      if (call.url.startsWith('/api/terminal-drivers?')) return new Promise(resolve => { finish = resolve; });
+    };
+    await submit();
+    const [, { signal }] = fetch.mock.calls.find(([url]) => url.startsWith('/api/terminal-drivers?'));
+    expect(signal.aborted).toBe(false);
+    unmount();
+    expect(signal.aborted).toBe(true);
+    backend.drivers = [driverRow()];
+    await act(async () => finish());
+    expect(result.current.activeBySession.size).toBe(0);
+  });
+
   it('reads nothing more after it was closed', async () => {
     const { unmount, onStarted } = await open();
     change(objective(), 'Find the cause');

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
 import { cellsKeptInSight, showsLine } from '../terminal-driver/input-readers.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
-import { answeredBy, askAboutChanges, askAboutDecision, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
+import { answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified } from '../terminal-driver/turn.js';
 import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
@@ -375,6 +375,43 @@ describe('3.4 the typed line before Enter', () => {
     });
   });
 
+  describe('Claude redraws between the empty prompt and the final two draft readings', () => {
+    const claude = (transcript, draft = null) => observationOf(agentScreen('claude', { transcript, draft }), { command: 'claude' });
+    const check = (before, after, echo) => doubtAboutTyped({ before, after, echo, line: LINE, context: context({ driver: driver({ agentCli: 'claude' }) }) });
+    const original = claude(['⏺ Old output', '', '  Should I check the logs?']);
+    const shifted = claude(['  Should I check the logs?'], LINE);
+
+    it('accepts extra scrolling only with two identical full draft readings', () => {
+      expect(check(original, shifted, shifted)).toBeNull();
+      for (const echo of [null, { ...shifted, inMode: true }, { ...shifted, needsInput: true },
+        { ...shifted, inputDisabled: true }, { ...shifted, paneId: '%10' },
+        { ...shifted, input: { ...shifted.input, cursorAtEnd: false } }]) {
+        expect(check(original, shifted, echo)).toBe('above');
+      }
+    });
+
+    it('rejects a changed question even if it is a suffix of the original row', () => {
+      const changed = claude(['  check the logs?'], LINE);
+      expect(check(original, changed, changed)).toBe('above');
+    });
+
+    it('requires two settled full draft readings to allow a Claude footer redraw alone', () => {
+      const before = claude(['⏺ Ready']);
+      const after = claude(['⏺ Ready'], LINE);
+      before.around.below = before.around.below.map(row => row.replace(' (shift+tab to cycle)', ''));
+      expect(check(before, after, after)).toBeNull();
+      for (const echo of [null, { ...after, text: 'different' }, { ...after, input: { ...after.input, cursorAtEnd: false } },
+        { ...after, input: { ...after.input, kind: 'scrolled' } }, { ...after, needsInput: true }]) {
+        expect(check(before, after, echo)).toBe('below');
+      }
+    });
+
+    it('still checks the footer when both draft readings show the new mode', () => {
+      const mode = { ...shifted, around: { ...shifted.around, below: [...shifted.around.below, 'plan mode'] } };
+      expect(check(original, mode, mode)).toBe('below');
+    });
+  });
+
   it('proves a line that scrolled in its box only when all of it was read back while it was typed', () => {
     const long = `${LINE} ${LINE} ${LINE}`;
     const claude = screen => observationOf(agentScreen('claude', { width: 48, inputRows: 3, ...screen }), { command: 'claude' });
@@ -384,6 +421,22 @@ describe('3.4 the typed line before Enter', () => {
     expect(doubt(long)).toBe('input');
     expect(doubt(`${long} now`, { shown: 2_000 })).toBe('input');
     expect(doubt(long, { shown: long.length, after: claude({ draft: long, transcript: ['• Something else happened.'] }) })).toBe('above');
+  });
+
+  it('accepts a Claude footer redraw with a scrolled draft only after a complete readback and two stable final views', () => {
+    const line = [LINE, LINE, LINE].join(' ');
+    const claude = draft => observationOf(agentScreen('claude', { width: 48, inputRows: 3, draft }), { command: 'claude' });
+    const before = claude(null);
+    before.around.below.push('  ⏺ main', '  ◯ review  Checking the diff');
+    const after = claude(line);
+    expect(after.input.kind).toBe('scrolled');
+    const doubt = over => doubtAboutTyped({ before, after, line, shown: line.length, echo: after, context: context({ driver: driver({ agentCli: 'claude' }) }), ...over });
+    expect(doubt({})).toBeNull();
+    for (const change of [{ shown: 0 }, { shown: line.length - 1 }, { echo: null }, { echo: { ...after, text: 'new output' } },
+      { echo: { ...after, input: { ...after.input, text: 'changed' } } }, { echo: { ...after, inMode: true } },
+      { echo: { ...after, paneId: '%99' } }, { echo: { ...after, input: { ...after.input, cursorAtEnd: false } } }]) {
+      expect(doubt(change)).not.toBeNull();
+    }
   });
 
   it('takes work for no answer while the end of a long line still stands in the input', () => {
@@ -440,7 +493,7 @@ const piecesOf = (line, cells) => {
 describe('3.4 typing a long line in pieces', () => {
   const SHORT = 'Which log line shows it?';
   const WORDS = 'show each test failing before the fix and passing after ';
-  it.each([['a short line', SHORT], ['a long line', WORDS.repeat(35).trim()], ['one long word', 'x'.repeat(2000)], ['a wide gap', `a${' '.repeat(900)}b`], ['characters of two units', '😀'.repeat(900)], ['paths and marks', 'Read server/terminal-driver/turn.js! Then /srv/demo !important '.repeat(30).trim()]])('keeps %s whole', (_name, line) => {
+  it.each([['a short line', SHORT], ['a long line', WORDS.repeat(35).trim()], ['one long word', 'x'.repeat(2000)], ['characters of two units', '😀'.repeat(900)], ['paths and marks', 'Read server/terminal-driver/turn.js! Then /srv/demo !important '.repeat(30).trim()]])('keeps %s whole', (_name, line) => {
     for (const cells of [7, 60, 400]) expect(piecesOf(line, cells).every(piece => textError('prompt', piece) === null)).toBe(true);
     const pieces = piecesOf(line, 400);
     expect(pieces.join('')).toBe(line);
@@ -448,9 +501,14 @@ describe('3.4 typing a long line in pieces', () => {
       // The terminal runtime refuses anything else, such as a piece that begins like a command.
       expect(textError('prompt', piece)).toBeNull();
       expect(piece.isWellFormed()).toBe(true);
-      if (!line.includes('  ')) expect(piece.length).toBeLessThanOrEqual(400);
+      expect(piece.length).toBeLessThanOrEqual(400);
     }
     if (line === SHORT) expect(pieces).toHaveLength(1);
+  });
+
+  it.each(['/', '!', ' '])('rejects an unsplittable run of %s before typing', char => {
+    expect(nextPiece('a' + char.repeat(850) + 'b', 0, 400)).toBeNull();
+    expect(nextPiece('a' + char.repeat(12) + 'b', 0, 8)).toBeNull();
   });
 
   it('counts the cells of a piece, not its characters', () => {
@@ -514,6 +572,17 @@ describe('3.4 closing words', () => {
       prompt_not_accepted: 'Prompt not accepted', terminal_changing: 'Terminal kept changing', session_ended: 'Terminal no longer eligible', driver_failed: 'Driver failed',
     });
     expect(Object.keys(DRIVER_STOP_LABELS)).toEqual(DRIVER_STOP_REASONS);
+  });
+
+  it.each([
+    ['pane', 'The driver could no longer verify the active agent, so it paused before pressing Enter.'],
+    ['state', 'The terminal was no longer ready for input, so the driver paused before pressing Enter.'],
+  ])('explains the failed %s check before Enter', (by, reason) => {
+    expect(askAboutDraft(by)).toEqual({ ...askAboutInput(), reason });
+  });
+
+  it.each([undefined, null, 'terminal text', 'toString', ['input']])('rejects an unknown draft check at index %#', by => {
+    expect(() => askAboutDraft(by)).toThrow(/^terminal driver draft check: expected a known check$/);
   });
 
   it('has the fixed messages', () => {

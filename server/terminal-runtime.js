@@ -929,6 +929,7 @@ async function readDriverMoment(run, window, reportedStatus) {
   const listed = await run([TABS, 'list-panes', '-t', window, '-F', DRIVER_PANES_FORMAT]);
   if (listed === null) return { gone: true };
   const panes = driverLines(listed).map(line => driverFields(line, 4)).sort(byPaneIndex);
+  if (panes.length === 0) return null;
   const [, paneId, height, alternate] = panes[0];
   // In the alternate screen the scrollback belongs to the shell behind it, so it is not read.
   const history = alternate === '1' ? 0 : Math.max(0, DRIVER_WINDOW_LINES - driverNumber(height, 'pane_height'));

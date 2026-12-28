@@ -12,8 +12,16 @@
 .driver-state { color: var(--text-primary); font-size: 14px; font-weight: 600; }
 .driver-state[data-state="driving"] { color: var(--accent); }
 .driver-state[data-state="blocked"] { color: var(--warning); }
+.driver-button[data-attention="delivery"], .driver-tab-icon[data-attention="delivery"], .driver-state[data-attention="delivery"] { color: var(--danger); }
+.driver-button[data-attention="paused"], .driver-tab-icon[data-attention="paused"], .driver-state[data-attention="paused"] { color: var(--text-muted); }
 .driver-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .driver-message { padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--bg-elevated); font-size: 13px; line-height: 1.5; }
+.driver-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; font-size: 13px; line-height: 1.5; }
+.driver-review h3 { margin: 0 0 5px; font-size: 12px; color: var(--text-secondary); }
+.driver-review > p:last-child { color: var(--text-secondary); }
+.driver-decision > p:first-child { font-size: 16px; line-height: 1.4; font-weight: 600; }
+.driver-decision .driver-message { border-left: 3px solid var(--accent); }
+.driver-history-toggle { align-self: flex-start; }
 .driver-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; font-size: 13px; }
 .driver-facts dt { color: var(--text-muted); }
 .driver-turns { display: flex; flex-direction: column; gap: 8px; padding: 0; list-style: none; }

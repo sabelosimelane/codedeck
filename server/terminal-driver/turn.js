@@ -1,12 +1,13 @@
 // What one turn does, decided without touching a terminal, a store or a clock.
+import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import { DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { cellsOf, draftReadsWorking, draftShows, hasNoticeRow, showsLine } from './input-readers.js';
-import { isIdleAtPrompt, isUndisturbed, whoHasPane } from './stop-detector.js';
+import { isReadyForInput, sameScreen, stableRows, whoHasPane } from './stop-detector.js';
 
 // How a driver closes for good: `{ reason, message }`, as the store's `stop` takes it.
 export const sessionEnded = () => ({ reason: 'session_ended', message: "The terminal ended, changed or left the driver's control." });
-export const inputUnconfirmed = () => ({ reason: 'driver_failed', message: 'Input could not be confirmed. Inspect the terminal before continuing.' });
-export const stateUnverified = () => ({ reason: 'driver_failed', message: 'The driver could not verify terminal or stored state.' });
+export const inputUnconfirmed = () => ({ reason: 'driver_failed', message: DRIVER_PAUSES.unconfirmed });
+export const stateUnverified = () => ({ reason: 'driver_failed', message: DRIVER_PAUSES.unreadable });
 
 // What keeps a driver from going on until its owner has looked: `{ effect: 'ask', message, reason, input, provenByWork }`,
 // the first four as the store's `ask` takes them. The driver stays on. `input` is what becomes of a prompt still
@@ -14,14 +15,33 @@ export const stateUnverified = () => ({ reason: 'driver_failed', message: 'The d
 const asking = (message, reason, input = null) => ({ effect: 'ask', message, reason, input, provenByWork: false });
 const doubting = (...question) => ({ ...asking(...question), provenByWork: true });
 export const askAboutInput = () => doubting(inputUnconfirmed().message, 'The prompt may still stand in the terminal', 'unconfirmed');
+
+// Only these checks precede Enter. A failed write, restart or lost confirmation
+// leaves delivery uncertain and must keep the general question above.
+const DRAFT_REASONS = new Map([
+  ['stop', 'The terminal changed before the driver could type this prompt. The driver left the input untouched.'],
+  ['reading', 'The driver could not read the terminal, so it paused before pressing Enter.'],
+  ['pane', 'The driver could no longer verify the active agent, so it paused before pressing Enter.'],
+  ['state', 'The terminal was no longer ready for input, so the driver paused before pressing Enter.'],
+  ['input', 'The driver could not verify the draft against the prompt, so it paused before pressing Enter.'],
+  ['owner', 'The owner used the terminal while the driver was typing, so it paused before pressing Enter.'],
+  ['above', 'The text above the input changed, so the driver paused before pressing Enter.'],
+  ['below', 'The text below the input changed, so the driver paused before pressing Enter.'],
+]);
+
+export function askAboutDraft(by) {
+  if (!DRAFT_REASONS.has(by)) throw new Error('terminal driver draft check: expected a known check');
+  return { ...askAboutInput(), reason: DRAFT_REASONS.get(by) };
+}
+
 export const askAboutReading = () => doubting(stateUnverified().message, 'The terminal could not be read');
 export const askAboutDecision = message => asking(message, 'There is no decision to go on with');
-export const askAboutChanges = () => asking('The terminal changed during three consecutive decisions.', 'No decision fitted the terminal any more');
+export const askAboutChanges = () => asking(DRIVER_PAUSES.changing, 'No decision fitted the terminal any more');
 
 /** The question that takes the place of a decision, or null when the agent may be asked. */
 export function beforeDecision({ promptsSent, promptCap }) {
   return promptsSent < promptCap ? null
-    : asking(`The limit of ${promptCap} ${promptCap === 1 ? 'prompt' : 'prompts'} is used up. Switch off and drive again to go on.`, 'The prompt limit is reached');
+    : asking(DRIVER_PAUSES.limit(promptCap), 'The prompt limit is reached');
 }
 
 const comparable = prompt => prompt.trim().replace(/\s+/gu, ' ').toLowerCase();
@@ -44,7 +64,7 @@ export function resolveDecision({ driver, turns, decision, stop, ownerActed }) {
   if (action !== 'prompt') throw new Error('terminal driver turn field action: must be a known action');
   // Once the owner spoke after a question, the same prompt can make sense again.
   const last = ownerActed && turns.at(-1)?.action === 'ask_owner' ? undefined : turns.findLast(turn => turn.action === 'prompt');
-  if (last !== undefined && comparable(last.prompt) === comparable(decision.prompt)) return asking('The next prompt repeated the last one.', reason);
+  if (last !== undefined && comparable(last.prompt) === comparable(decision.prompt)) return asking(DRIVER_PAUSES.repeated, reason);
   return { effect: 'reserve', lastSeq, prompt: decision.prompt, reason };
 }
 
@@ -110,30 +130,66 @@ const HINT = /(?:^| · )(?:← (?:for|\d+) agents?|\? for shortcuts)(?= · | {2,
 const withoutHints = row => row.trim().replace(HINT, '').replace(/^ · /u, '').trim();
 
 /** Whether the rows below the input are the ones from before, except for known hints that went. */
-function onlyHintsWent(before, after) {
+function onlyHintsWent(before, after, agentCli) {
   let next = 0;
   for (const row of before) {
     const rest = withoutHints(row);
-    if (next < after.length && (after[next] === row || (rest !== '' && after[next].trim() === rest))) next += 1;
+    const mode = agentCli === 'claude' && rest.startsWith('⏵⏵ ') ? rest.replace(/ · ↓ to manage$/u, '') : rest;
+    if (next < after.length && (after[next] === row || (rest !== '' && [rest, mode].includes(after[next].trim())))) next += 1;
     else if (rest !== '') return false;
   }
   return next === after.length;
 }
 
+// A wrapped draft can push the tail of Claude's idle teammate list off a short screen.
+// Only the clock, context gauge and shortcut text are cosmetic. Preserve the mode,
+// project, task counts, visible teammates and any other output below the box.
+function claudeFooter(rows) {
+  return rows.map(row => row.startsWith('  ⏵⏵ ')
+    ? row.replace(/ \(shift\+tab to cycle\)(?= · |$)/u, '')
+    : row.replace(/ \| ctx: (?:100|[1-9]?\d)% used$/u, ' | ctx: <usage>'));
+}
+
+function sameFooter(before, after, line, echo, context, grown, shown) {
+  const was = stableRows(before, before.around.below);
+  const now = stableRows(after, after.around.below);
+  if (onlyHintsWent(was, now, before.agentCli)) return true;
+  // Only the live typing loop can prove the hidden prefix. Never infer it from
+  // a matching suffix alone, or use this exception for a changed conversation.
+  if (!echo || !settledClaudeDraft(echo, after, line, context, shown)) return false;
+  const original = claudeFooter(was);
+  const current = claudeFooter(now);
+  // Measure from the original list. Even its heading can be off screen when
+  // the draft reaches the last row available above the permission mode.
+  const main = original.lastIndexOf('  ⏺ main');
+  if (main > 0 && grown > 0 && original[main - 1].startsWith('  ⏵⏵ ')
+      && original.slice(main + 1).every(row => row.startsWith('  ◯ '))) {
+    const visibleMain = current.lastIndexOf('  ⏺ main');
+    // The input reader omits blank rows. When main just slid off screen,
+    // the separator already above it can occupy the very last row.
+    const separator = visibleMain === -1 && after.around.free === 1
+      && before.text.includes(`${was[main - 1]}\n\n  ⏺ main\n`);
+    const visible = visibleMain === -1 ? 0 : current.length - visibleMain;
+    const clipped = original.length - main - visible;
+    if ((after.around.free === 0 || separator) && clipped > 0 && clipped <= grown) original.length -= clipped;
+  }
+  return onlyHintsWent(original, current, 'claude');
+}
+
 // A piece neither starts nor ends with a space, does not begin like a command, which the runtime
 // refuses to type, and never parts the two units of one character.
-const partsWell = (line, at) => !/\s/.test(line[at - 1]) && !/[\s/!\uDC00-\uDFFF]/.test(line[at]);
+const partsWell = (line, at) => at === line.length || !/\s/.test(line[at - 1]) && !/[\s/!\uDC00-\uDFFF]/.test(line[at]);
 /**
  * The part of the line that is typed next, of at most this many cells. A line is typed in pieces so
  * that a CLI does not take it for pasted text, and so that each one can be read back where it scrolls.
  */
 export function nextPiece(line, from, cells) {
   const most = Math.min(cells, DRIVER_LIMITS.typedPiece);
-  let to = Math.min(from + most, line.length);
-  while (to > from + 1 && !(partsWell(line, to) && cellsOf(line.slice(from, to)) <= most)) to -= 1;
-  // Nothing but spaces: the piece goes on to where the next one can start.
-  while (to < line.length && !partsWell(line, to)) to += 1;
-  return line.slice(from, to);
+  for (let to = Math.min(from + most, line.length); to > from; to -= 1) {
+    if (partsWell(line, to) && cellsOf(line.slice(from, to)) <= most) return line.slice(from, to);
+  }
+  // There is no safe way to start the next piece within this limit.
+  return null;
 }
 
 const WORK = ['agent_working', 'agent_delegated'];
@@ -160,18 +216,50 @@ export function answeredBy(observation, { ownerActed, provenByWork, context }) {
 /** Whether this reading's working status is only the driver's own line standing in the input. */
 const isOwnDraft = (observation, line) => draftReadsWorking(observation.agentCli) && observation.input.kind === 'draft' && draftShows(observation.input.text, line);
 
+// A conversation redraw requires the full visible draft. For the footer alone,
+// the caller can supply how much of a scrolling draft was already read back.
+export function settledClaudeDraft(echo, after, line, context, shown = 0) {
+  const scrolled = shown === line.length && after.input.kind === 'scrolled';
+  const kind = scrolled ? 'scrolled' : 'draft';
+  return [echo, after].every(view => view.agentCli === 'claude' && whoHasPane(view, context) === 'agent'
+    && isReadyForInput(view) && view.input.kind === kind && showsLine(view.input, line, scrolled ? shown : 0))
+    && sameScreen(echo, after);
+}
+
+// Claude can rewrap the conversation or scroll more than the draft grew. Verify the
+// visible text against the original conversation, keeping the most recent output.
+function redrawnConversation(before, after) {
+  if (panelColumn(before) !== -1 || panelColumn(after) !== -1 || before.at(-1) !== after.at(-1)) return false;
+  // Exclude Claude's notice slot and the rule above the input, just as in onlyMoved.
+  const conversation = rows => rows.slice(0, -2).map(row => row.trim()).filter(Boolean);
+  const was = conversation(before);
+  const now = conversation(after).join(' ');
+  // Scrolling can remove whole rows from the top, never part of a sentence on one row.
+  let start = was.length;
+  let length = 0;
+  while (start > 0 && length < now.length) {
+    start -= 1;
+    length += was[start].length + (length === 0 ? 0 : 1);
+  }
+  return now !== '' && was.slice(start).join(' ') === now;
+}
+
 /**
  * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
  * Enter may be pressed: the first of `pane`, `state`, `input`, `above` and `below` that differs, for the log.
  * `before` is the last reading before the line was typed, and `shown` how much of the line was read
  * back while it was typed: only that may be out of sight now.
  */
-export function doubtAboutTyped({ before, after, line, shown = 0, context }) {
+export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, context }) {
   if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
-  if (!isUndisturbed(after) || !(isIdleAtPrompt(after) || isOwnDraft(after, line))) return 'state';
+  if (!isReadyForInput(after, isOwnDraft(after, line))) return 'state';
   if (!showsLine(after.input, line, shown)) return 'input';
-  if (before.around === null || !onlyMoved(before.around, after.around, after.input.text.split('\n').length - 1, hasNoticeRow(after.agentCli))) return 'above';
-  return onlyHintsWent(before.around.below, after.around.below) ? null : 'below';
+  if (before.around === null) return 'above';
+  const grown = after.input.text.split('\n').length - 1;
+  const moved = onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli));
+  if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
+    && redrawnConversation(before.around.above, after.around.above))) return 'above';
+  return sameFooter(before, after, line, echo, context, grown, shown) ? null : 'below';
 }
 
 /**
@@ -189,4 +277,4 @@ export function confirmSent({ observation, elapsedMs, line, otherProgram, contex
   // While the terminal is being closed the outcome of that comes first, not the deadline.
   return { verdict: who !== 'held' && elapsedMs >= DRIVER_TIMING.acceptMs ? 'late' : 'wait', otherProgram: other };
 }
-confirmSent.late = Object.freeze(doubting('No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'The agent did not take up the prompt', 'not_accepted'));
+confirmSent.late = Object.freeze(doubting(DRIVER_PAUSES.notAccepted, 'The agent did not take up the prompt', 'not_accepted'));

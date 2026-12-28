@@ -12,7 +12,8 @@ import ProjectLocationsDialog from './ProjectLocationsDialog.jsx';
 import ChangesDialog from './tasks/ChangesDialog.jsx';
 import { useToast } from './ToastContext';
 import BrandMark from './BrandMark';
-import SidebarSessionRows from './SidebarSessionRows';
+import SidebarSessionRows, { driverColor } from './SidebarSessionRows';
+import { driverSummary } from './drivers/DriverButton.jsx';
 import WorktreeGroupHeader from './WorktreeGroupHeader';
 import { sidebarSessionsForGroup } from '../utils/worktreeGroups';
 import { countWaitingSessionsForProject, getQuietStatusSessionIds } from '../utils/terminalWaiting';
@@ -187,11 +188,9 @@ function renderDriving(projectName, projSessions, drivenSessions) {
   const driven = projSessions.filter(session => drivenSessions.has(session.sessionId)).map(session => drivenSessions.get(session.sessionId));
   const count = driven.length;
   if (count === 0) return null;
-  const blocked = driven.filter(driver => driver.activity === 'blocked').length;
-  const color = blocked > 0 ? 'var(--warning)' : 'var(--accent)';
-  const label = blocked === 0 ? `Driver on in ${count} ${count === 1 ? 'terminal' : 'terminals'}`
-    : count === 1 ? 'Driver needs you in its terminal' : `Driver needs you in ${blocked} of ${count} terminals`;
-  return <span data-testid={`project-driving-${projectName}`} title={label} aria-label={label} style={{
+  const { attention, label } = driverSummary(driven);
+  const color = driverColor(attention);
+  return <span data-testid={`project-driving-${projectName}`} data-attention={attention} title={label} aria-label={label} style={{
     flexShrink: 0, display: 'inline-flex', alignItems: 'center', gap: 3,
     fontFamily: 'var(--font-mono)', fontSize: 10, lineHeight: 1,
     padding: '1px 4px', borderRadius: 999,

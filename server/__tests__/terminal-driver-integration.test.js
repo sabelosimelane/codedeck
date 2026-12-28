@@ -22,6 +22,7 @@ const LIST = '/api/terminal-drivers';
 const SETTINGS = '/api/terminal-driver-settings';
 const OBJECTIVE = 'Private objective about the parser';
 const FIRST = 'Private question one?';
+const askDecision = (...args) => ({ ...askOwner(...args), recommendation: 'Wait for the checks to pass.' });
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 describe('4.6 the load of the trial, through the same composition', () => {
@@ -125,7 +126,7 @@ describe('4.6 the load of the trial, through the same composition', () => {
     for (let answered = 0; answered < 20; answered += 1) {
       open = calls.length - answered;
       expect(open).toBe(Math.min(2, 20 - answered));
-      calls[answered].resolve(JSON.stringify(askOwner(`Approve ${answered}?`)));
+      calls[answered].resolve(JSON.stringify(askDecision(`Approve ${answered}?`)));
       await settle();
     }
     expect(calls).toHaveLength(20);
@@ -266,7 +267,7 @@ describe('in the real server/index.js', () => {
       terminal.transcript.push(`• password="${SCREEN[0]}"`, `• Authorization: Bearer ${SCREEN[1]}`, '-----BEGIN RSA PRIVATE KEY-----', SCREEN[2], '-----END RSA PRIVATE KEY-----', '• Unmasked screen text');
       deck.terminals.add('demo-2', { transcript: [...terminal.transcript] });
       await deck.boot();
-      deck.answers.push(prompt(`Why is password=${AGENT[0]} refused?`, `It said Bearer ${AGENT[1]}`), askOwner(`Replace secret: ${AGENT[2]}`));
+      deck.answers.push(prompt(`Why is password=${AGENT[0]} refused?`, `It said Bearer ${AGENT[1]}`), askDecision(`Replace secret: ${AGENT[2]}`));
       const { id } = (await start()).body;
       await deck.advance(6_200);
       deck.terminals.answer('demo-1', 'It was refused');
@@ -306,7 +307,7 @@ describe('in the real server/index.js', () => {
         captureSessionSnapshot: () => ({ data: '', lineCount: 0, windowLines: 10_000, historyGuaranteed: true, historyWarningReason: null, historyWarningMessage: null }),
       });
       await deck.boot();
-      deck.answers.push(askOwner());
+      deck.answers.push(askDecision());
       const { id } = (await start()).body;
       const activity = async () => (await deck.send('get', `${LIST}/${id}`)).body.activity;
       await deck.advance(6_000);
@@ -457,7 +458,7 @@ describe('in the real server/index.js', () => {
       await deck.boot();
       const before = others();
       // One in the middle of a line, one that asks its owner, and the rest waiting.
-      deck.answers.push(prompt(FIRST), askOwner());
+      deck.answers.push(prompt(FIRST), askDecision());
       for (let number = 1; number <= 25; number += 1) expect((await start(`demo-${number}`)).status).toBe(201);
       const gate = deferred();
       deck.terminals.hooks.before = async name => { if (name === 'enter') await gate.promise; };

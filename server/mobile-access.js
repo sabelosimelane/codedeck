@@ -66,7 +66,8 @@ export function createPrivateAccess({ owner = null, serveOrigin = null, localOri
         res.set('Access-Control-Allow-Origin', req.headers.origin);
         res.set('Vary', 'Origin');
         res.set('Access-Control-Allow-Methods', 'GET, PUT, POST, DELETE, OPTIONS');
-        res.set('Access-Control-Allow-Headers', 'Content-Type');
+        const driver = /^\/api\/terminal-drivers(?:\/|$)/i.test(req.path);
+        res.set('Access-Control-Allow-Headers', driver ? 'Content-Type, X-Driver-Question-Seq' : 'Content-Type');
       }
       if (req.method === 'OPTIONS') return res.sendStatus(204);
       next();

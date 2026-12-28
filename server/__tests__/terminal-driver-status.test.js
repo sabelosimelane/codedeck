@@ -307,6 +307,22 @@ describe('4.2 the phone and the shared attention state', () => {
     expect((await refresh)[0].executionStatus).toBe('running');
   });
 
+  it('restores desktop and phone projection immediately after a direct reply, without another idle push', async () => {
+    deck = openDeck({ decide: () => askOwner() });
+    const { id } = deck.bench.drive('demo-1');
+    await deck.pass(20);
+    expect(deck.desktop()).toMatchObject({ executionStatus: 'idle', finished: true });
+    expect(deck.events()).toEqual(['idle']);
+    expect((await deck.discovery.listSessions())[0]).toMatchObject({ status: 'idle', finished: true });
+    expect(deck.bench.engine.reply(id, 1, 'Continue locally')).toBe(true);
+    expect(deck.projection.reading('demo-1')(INCARNATION, IDLE)).toMatchObject(DRIVEN);
+    expect(deck.desktop()).toMatchObject({ ...DRIVEN, finished: false });
+    expect((await deck.discovery.listSessions())[0]).toMatchObject({ status: 'running', finished: false });
+    await deck.notifications.tick();
+    expect(deck.events()).toEqual(['idle']);
+    expect(deck.provider.send).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['a muted terminal keeps its events and its mute', {}, true, 1],
     ['an active desktop holds the push back', { desktopActive: true }, false, 0],

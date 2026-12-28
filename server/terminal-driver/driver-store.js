@@ -1,6 +1,7 @@
 // The drivers and their turns in SQLite. Every read is guarded and every change is one short
 // transaction that re-reads what it wrote: a change that would not read back is rolled back.
 import { randomUUID } from 'node:crypto';
+import { readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DRIVER_LIMITS, integerError, requireValid, textError, uuidError } from '../../shared/terminal-driver.mjs';
 import { ensureDriverSchema, requireDatabase } from './driver-schema.js';
 import { DriverRecordError, hydrateDriver, hydrateTurn, orderedTurns, withTurns } from './driver-records.js';
@@ -87,6 +88,12 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
   const settleTurn = db.prepare("UPDATE terminal_driver_turns SET status = ? WHERE driver_id = ? AND seq = ? AND status = 'pending'");
   const insertQuestion = db.prepare('INSERT INTO terminal_driver_questions (driver_id, seq, message, answered_at) VALUES (?, ?, ?, NULL)');
   const answerQuestion = db.prepare('UPDATE terminal_driver_questions SET answered_at = ? WHERE driver_id = ? AND seq = ? AND answered_at IS NULL');
+  const insertReply = db.prepare('INSERT INTO terminal_driver_replies (driver_id, seq, answer) VALUES (?, ?, ?)');
+  const readReply = db.prepare(`SELECT r.*, t.action, t.prompt, t.reason, t.status, t.created_at, q.message, q.answered_at
+    FROM terminal_driver_replies r
+    LEFT JOIN terminal_driver_questions q USING (driver_id, seq)
+    LEFT JOIN terminal_driver_turns t USING (driver_id, seq)
+    WHERE r.driver_id = ? AND r.seq = ?`);
   const setDiscards = db.prepare('UPDATE terminal_drivers SET discard_count = ? WHERE id = ?');
   const setStopped = db.prepare("UPDATE terminal_drivers SET state = 'stopped', stop_reason = ?, message = ?, discard_count = ?, stopped_at = ? WHERE id = ? AND state = 'driving'");
   const allActive = db.prepare("SELECT * FROM terminal_drivers WHERE state = 'driving' ORDER BY created_at, id");
@@ -104,6 +111,24 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
     return { driver, latestAt: totals?.last_at ?? driver.createdAt };
   }
   const get = id => read(id)?.driver ?? null;
+
+  function requireReplyTarget(id, seq) {
+    requireValid('terminal driver', 'id', uuidError(id));
+    requireValid('terminal driver', 'seq', integerError(seq, 1));
+  }
+
+  /** Only direct replies have words on record. Validate the associated question on every read. */
+  function replyFor(id, seq) {
+    requireReplyTarget(id, seq);
+    const row = readReply.get(id, seq);
+    if (row === undefined) return null;
+    const turn = hydrateTurn(row);
+    if (row.answered_at === null || !readDriverQuestion(turn.message)) {
+      throw new DriverRecordError('terminal_driver_replies', id, 'seq', 'Must belong to an answered decision');
+    }
+    requireSafeText('terminal_driver_replies', id, 'answer', 'reason', row.answer);
+    return row.answer;
+  }
 
   /** Runs `change` on a driver that is still driving. `applied` says whether it took effect; the driver is what is stored now. */
   const update = db.transaction((id, change) => {
@@ -192,6 +217,38 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
     return rows.map(row => withTurns(hydrateDriver(row), totals.get(row.id)));
   });
 
+  /**
+   * The driver cannot go on without its owner. It stays on, and nothing else is recorded for it
+   * before `resume` or `reply`. A prompt still pending is settled in the same commit, as `input` says.
+   */
+  function ask(id, { lastSeq, message, reason, input = null }) {
+    requireSeq(lastSeq);
+    if (input !== null && !IN_DOUBT.includes(input)) throw new Error(`terminal driver store: input must be null, ${IN_DOUBT.join(' or ')}`);
+    requireSafeText('terminal_driver_questions', id, 'message', 'message', message);
+    requireSafeText('terminal_driver_turns', id, 'reason', 'reason', reason);
+    return update(id, (driver, stamp) => {
+      if (driver.lastSeq !== lastSeq || driver.question !== null || driver.pending !== (input !== null)) return false;
+      if (input !== null) settleTurn.run(input, id, lastSeq);
+      insertTurn.run(id, lastSeq + 1, 'ask_owner', null, reason, 'applied', stamp);
+      insertQuestion.run(id, lastSeq + 1, message);
+      setDiscards.run(0, id);
+      return true;
+    });
+  }
+
+  // The caller may log and watch recovered drivers only after the whole batch commits.
+  const recoverPending = db.transaction(({ message, reason, input }) => {
+    requireSafeText('terminal_driver_questions', null, 'message', 'message', message);
+    requireSafeText('terminal_driver_turns', null, 'reason', 'reason', reason);
+    if (input !== 'unconfirmed') throw new Error('terminal driver store: recovery input must be unconfirmed');
+    return readActive().map(driver => {
+      if (!driver.pending) return { driver, interrupted: false };
+      const asked = ask(driver.id, { lastSeq: driver.lastSeq, message, reason, input });
+      if (!asked.applied) throw new Error(`terminal driver store: failed to recover driver ${driver.id}`);
+      return { driver: asked.driver, interrupted: true };
+    });
+  }).immediate;
+
   const readTurns = db.transaction((id, query) => {
     if (get(id) === null) return null;
     const where = ['t.driver_id = @id', ...['action', 'status'].filter(name => query.filters[name] !== undefined).map(name => `t.${name} = @${name}`)].join(' AND ');
@@ -203,10 +260,12 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
 
   return {
     get,
+    replyFor,
     /** `{ driver, turns }` with the whole history checked in order, or null. */
     history: id => readHistory(id),
     /** Every driver that is still driving, oldest first. One bad row fails them all. */
     active: () => readActive(),
+    recoverPending,
     sessions,
     /**
      * One page from one snapshot: `{ total, drivers, missing: [] }`. `live` maps a session ID to its
@@ -229,29 +288,27 @@ export function createDriverStore(db, { now = () => new Date().toISOString() } =
       });
     },
 
-    /**
-     * The driver cannot go on without its owner. It stays on, and nothing else is recorded for it
-     * before `resume`. A prompt still pending is settled in the same commit, as `input` says.
-     */
-    ask(id, { lastSeq, message, reason, input = null }) {
-      requireSeq(lastSeq);
-      if (input !== null && !IN_DOUBT.includes(input)) throw new Error(`terminal driver store: input must be null, ${IN_DOUBT.join(' or ')}`);
-      requireSafeText('terminal_driver_questions', id, 'message', 'message', message);
-      requireSafeText('terminal_driver_turns', id, 'reason', 'reason', reason);
-      return update(id, (driver, stamp) => {
-        if (driver.lastSeq !== lastSeq || driver.question !== null || driver.pending !== (input !== null)) return false;
-        if (input !== null) settleTurn.run(input, id, lastSeq);
-        insertTurn.run(id, lastSeq + 1, 'ask_owner', null, reason, 'applied', stamp);
-        insertQuestion.run(id, lastSeq + 1, message);
-        setDiscards.run(0, id);
-        return true;
-      });
-    },
+    ask,
 
     /** The terminal went on from the question with this number: the driver may, too. */
     resume(id, seq) {
       requireValid('terminal driver', 'seq', integerError(seq, 1));
       return update(id, (_driver, stamp) => answerQuestion.run(stamp, id, seq).changes === 1);
+    },
+
+    /** Answer this exact open decision once, without spending a driver prompt. */
+    reply(id, seq, answer) {
+      requireReplyTarget(id, seq);
+      requireSafeText('terminal_driver_replies', id, 'answer', 'reason', answer);
+      return update(id, (driver, stamp) => {
+        if (driver.question?.seq !== seq || !readDriverQuestion(driver.question.message)) return false;
+        if (answerQuestion.run(stamp, id, seq).changes !== 1) return false;
+        insertReply.run(id, seq, answer);
+        if (replyFor(id, seq) !== answer) {
+          throw new DriverRecordError('terminal_driver_replies', id, 'answer', 'Must match the submitted reply');
+        }
+        return true;
+      });
     },
 
     /** Records a prompt before any of it is typed. */

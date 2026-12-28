@@ -2,6 +2,7 @@
 // The real App against the real driver service (routes, rules, engine and SQLite in memory). The
 // terminals, the deciding agent and every other route are invented here, no program is started for
 // them, and the browser reaches nothing but this file. DRIVER_SCREENSHOT=<prefix> saves pictures.
+import { firstUseSettings } from '../../shared/prompt-suggestions.mjs';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -72,6 +73,7 @@ const runtime = {
     const terminal = byPane(paneId);
     typed.push(['literal', terminal.sessionId, line]);
     terminal.draft = (terminal.draft ?? '') + line;
+    terminal.afterType?.();
   },
   async pressDriverEnter(paneId) {
     const terminal = byPane(paneId);
@@ -115,7 +117,7 @@ const openedAt = new Date(started).toISOString();
 const fixed = {
   '/api/projects': () => ['demo', 'other'].map(name => ({ name, path: `/srv/${name}`, repositories: [] })),
   '/api/sessions': () => [...terminals.values()].map(terminal => ({
-    sessionId: terminal.sessionId, project: terminal.project, cwd: `/srv/${terminal.project}`, alive: true, host: 'local', worktreePath: null, startedAt: openedAt, lastOutputAt: openedAt,
+    sessionId: terminal.sessionId, cwd: `/srv/${terminal.project}`, alive: true, host: 'local', worktreePath: null, startedAt: openedAt, lastOutputAt: openedAt,
     finished: false, statusMuted: false, ...service.projectStatus(terminal.sessionId)(terminal.incarnationId, execution(terminal)),
   })),
   '/api/pipelines/agents': () => rows(agentStore.list()),
@@ -124,6 +126,7 @@ const fixed = {
   '/api/system/resources': () => ({ cpu: { usage_percent: 9 }, memory: { usage_percent: 20 }, disk: { usage_percent: 30 } }),
   '/api/hosts': () => [],
   '/api/session-naming/titles': () => rows([{ sessionId: 'demo-2', title: 'Release notes' }]),
+  '/api/prompt-suggestions/settings': firstUseSettings,
   '/api/session-naming/settings': () => ({ agentId: '', effort: null }),
   '/api/assistant/settings': () => ({ agentId: '', effort: null, fullPermissions: false }),
   '/api/pipelines/settings': () => ({
@@ -209,6 +212,8 @@ try {
       requests.push([method, url.pathname + url.search]);
       if (failDriverList && url.searchParams.get('state') === 'driving') return route.abort('connectionrefused');
       const pending = request(app)[method.toLowerCase()](url.pathname + url.search).set('Host', 'localhost:43001');
+      const preference = route.request().headers()['x-driver-question-seq'];
+      if (preference !== undefined) pending.set('X-Driver-Question-Seq', preference);
       const answer = await (route.request().postData() === null ? pending : pending.set('Content-Type', 'application/json').send(route.request().postData()));
       const { 'content-length': _length, 'transfer-encoding': _encoding, connection: _connection, ...headers } = answer.headers;
       return route.fulfill({ status: answer.status, headers, body: answer.text });
@@ -395,13 +400,22 @@ try {
   assert.equal(await driver('demo-2').textContent(), '0/3');
   failDriverList = false;
   await page.getByText(/^Driver status may be out of date/).waitFor({ state: 'detached' });
-  third.answer({ action: 'ask_owner', message: 'Approve the deploy?', reason: 'A deploy is protected' });
+  third.answer({ action: 'ask_owner', message: 'Approve the deploy?', reason: 'Version 4 will replace the live release.', recommendation: 'Wait for the final health check before deploying.' });
   await toast('Driver needs you: Release notes').waitFor();
+  const alert = page.getByRole('alert').filter({ hasText: 'Driver needs you: Release notes' });
+  assert.match(await alert.textContent(), /Approve the deploy\?[\s\S]*Why it matters[\s\S]*replace the live release[\s\S]*Recommendation[\s\S]*Wait for the final health check/);
+  await picture('decision-alert');
+  const beforeOpening = keys.length;
+  await alert.getByRole('button', { name: 'Open terminal' }).click();
+  await alert.waitFor({ state: 'detached' });
+  assert.equal(await toast('This terminal is no longer available in the workspace.').count(), 0);
+  assert.equal(keys.length, beforeOpening, 'opening a question sent input');
   await until('the pane to say so', async () => await driver('demo-2').textContent() === 'Needs you');
   assert.equal(await driver('demo-2').getAttribute('aria-label'), 'Driver for demo-2: needs you, 0 of 3 prompts');
   await driver('demo-2').click();
-  await panel.getByText('Answer in the terminal. The driver goes on when the agent works again.').waitFor();
-  assert.equal(await state.textContent(), 'Blocked: needs you');
+  await panel.getByRole('button', { name: 'Answer in terminal' }).waitFor();
+  assert.equal(await state.textContent(), 'Needs you');
+  assert.ok(await panel.getByText('Wait for the final health check before deploying.').isVisible());
   assert.equal(await panel.getByTestId('driver-message').textContent(), 'Approve the deploy?');
   assert.equal(await panel.getByRole('button', { name: 'Switch off' }).count(), 1);
   // Above the maximized pane, not only somewhere in the page.
@@ -410,8 +424,9 @@ try {
     return element.contains(document.elementFromPoint(left + width / 2, top + height / 2)) && element.getAnimations({ subtree: true }).every(({ playState }) => playState !== 'running');
   }));
   await picture('blocked-panel');
-  await page.keyboard.press('Escape');
+  await panel.getByRole('button', { name: 'Answer in terminal' }).click();
   await panel.waitFor({ state: 'hidden' });
+  assert.equal(keys.length, beforeOpening, 'reviewing an approval sent input');
   await page.getByRole('button', { name: 'Restore terminal demo-2' }).click();
 
   // It stays on and amber everywhere, long after the toast, so that its terminal can be found.
@@ -423,11 +438,11 @@ try {
   assert.equal(await sidebarMark('demo-2').textContent(), '!');
   const projectMark = page.getByTestId('project-driving-demo');
   for (const mark of [driver('demo-2'), tab('demo-1').getByTestId('terminal-tab-driver'), sidebarMark('demo-2'), projectMark]) assert.equal(await colour(mark), amber);
-  assert.equal(await projectMark.getAttribute('title'), 'Driver needs you in its terminal');
+  assert.equal(await projectMark.getAttribute('title'), 'Driver needs your decision');
   await picture('blocked');
   await openProject('other');
   await driver('other-1').waitFor();
-  assert.deepEqual([await projectMark.getAttribute('title'), await colour(projectMark)], ['Driver needs you in its terminal', amber]);
+  assert.deepEqual([await projectMark.getAttribute('title'), await colour(projectMark)], ['Driver needs your decision', amber]);
   await picture('blocked-from-another-project');
   await openProject('demo');
   assert.equal(questions.length, 0, 'a blocked driver asked its agent');
@@ -454,12 +469,69 @@ try {
   assert.ok(fourth.text.includes('Approve the deploy?') && fourth.text.includes('Deployed version 4.'));
   await driver('demo-2').click();
   await panel.getByText('Asked you').waitFor();
-  fourth.answer({ action: 'done', message: 'Version 4 is deployed.', reason: 'The terminal shows it' });
+  await page.keyboard.press('Escape');
+  await openProject('other');
+  await driver('other-1').waitFor();
+  fourth.answer({ action: 'ask_owner', message: 'Publish the release notes?', reason: 'Customers will receive them.', recommendation: 'Keep them local until reviewed.' });
+  const composer = alert.getByRole('textbox', { name: 'Your reply' });
+  await composer.waitFor();
+  const beforeReply = keys.length;
+  await composer.fill('No, keep them local.');
+  await picture('reply');
+  await alert.getByRole('button', { name: 'Send reply' }).click();
+  await toast('Reply sent to driver').waitFor();
+  await alert.waitFor({ state: 'detached' });
+  const fifth = await nextQuestion();
+  const packet = JSON.parse(fifth.text.split('\n').at(-1));
+  assert.equal(packet.turns[0].ownerReply, undefined);
+  assert.equal(packet.turns[1].ownerReply, 'No, keep them local.');
+  assert.equal(packet.promptsLeft, 3);
+  assert.equal(keys.length, beforeReply, 'a reply to the driver leaked to a terminal');
+  assert.ok(await driver('other-1').isVisible());
+  await openProject('demo');
+  await driver('demo-2').click();
+  fifth.answer({ action: 'done', message: 'Version 4 is deployed. Notes stayed local.', reason: 'The terminal shows it' });
   await until('the end', async () => await state.textContent() === 'Stopped: End state reached');
-  assert.equal(await panel.getByRole('listitem').count(), 2);
+  assert.equal(await panel.getByRole('listitem').count(), 3);
   await picture('answered');
   await page.keyboard.press('Escape');
-  step('answered in the terminal, went on and finished');
+  step('answered in the terminal and then from another project’s notification, went on and finished');
+
+  // A change above the new draft stops Enter. Reviewing it must only return focus.
+  await driver('demo-2').click();
+  await panel.getByRole('button', { name: 'Drive again' }).click();
+  await startDialog.getByText('Stops after 3 prompts.').waitFor();
+  await startDialog.getByRole('textbox', { name: 'Objective' }).fill('Check the release notes.');
+  await startDialog.getByRole('button', { name: 'Start driver' }).click();
+  const review = await nextQuestion();
+  const proposed = 'Compare the release notes with the latest build.';
+  terminals.get('demo-2').afterType = () => agentAnswers('demo-2', 'A new build is available.');
+  review.answer({ action: 'prompt', prompt: proposed, reason: 'The release notes need checking' });
+  await until('a draft that needs review', async () => await driver('demo-2').textContent() === 'Delivery issue');
+  await toast('Driver delivery issue: Release notes').waitFor();
+  assert.equal(await toast('Driver needs you: Release notes').count(), 0);
+  const keysBeforeReview = keys.length;
+  await openProject('other');
+  await driver('other-1').waitFor();
+  const issue = page.getByRole('alert').filter({ hasText: 'Driver delivery issue: Release notes' });
+  await issue.getByRole('button', { name: 'Open terminal' }).click();
+  await driver('demo-2').waitFor({ state: 'visible' });
+  assert.equal(await driver('demo-2').textContent(), 'Delivery issue');
+  await driver('demo-2').click();
+  await panel.waitFor();
+  const draft = panel.getByRole('region', { name: 'Prompt from turn 1' });
+  assert.ok(await draft.getByText(proposed, { exact: true }).isVisible(), 'Missing the prompt to review');
+  assert.ok(await panel.getByText(/press Enter once/i).isVisible(), 'Missing guidance for the unsent prompt');
+  assert.match(await panel.getByTestId('driver-message').textContent(), /text above the input changed/);
+  await until('the review panel to settle', () => panel.evaluate(element => element.closest('.ui-overlay').getAnimations({ subtree: true }).every(animation => animation.playState !== 'running')));
+  await picture('review-prompt');
+  await panel.getByRole('button', { name: 'Review in terminal' }).click();
+  await panel.waitFor({ state: 'hidden' });
+  await until('review to focus the right pane', async () => await focusedPane() === 'demo-2');
+  assert.equal(keys.length, keysBeforeReview, 'review sent terminal input');
+  assert.equal(terminals.get('demo-2').draft, proposed);
+  assert.equal(await driver('demo-2').textContent(), 'Delivery issue');
+  step('reviewed a draft in its own terminal without sending it');
 
   // A shell is refused, and what was written stays.
   await tab('demo-3').click();
@@ -477,8 +549,8 @@ try {
 
   // For good measure, over everything that happened.
   const { data: drivers } = await stored('/api/terminal-drivers?size=100');
-  assert.deepEqual(drivers.map(row => [row.sessionId, row.stopReason, row.promptsSent]), [['demo-2', 'end_state_reached', 0], ['demo-1', 'end_state_reached', 0], ['demo-1', 'owner', 1]]);
-  assert.deepEqual(typed, [['literal', 'demo-1', 'What does line 12 expect?'], ['enter', 'demo-1']]);
+  assert.deepEqual(drivers.map(row => [row.sessionId, row.stopReason, row.promptsSent]), [['demo-2', null, 1], ['demo-2', 'end_state_reached', 0], ['demo-1', 'end_state_reached', 0], ['demo-1', 'owner', 1]]);
+  assert.deepEqual(typed, [['literal', 'demo-1', 'What does line 12 expect?'], ['enter', 'demo-1'], ['literal', 'demo-2', proposed]]);
   assert.deepEqual({ errors, outside, unknown, spawned, faults, unanswered: questions.length }, { errors: [], outside: [], unknown: [], spawned: [], faults: [], unanswered: 0 });
   console.log(`Terminal driver journey passed in Chrome in ${((Date.now() - started) / 1000).toFixed(1)}s`);
 } finally {

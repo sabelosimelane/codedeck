@@ -1,4 +1,5 @@
 // Builds what one decision is sent: the fixed brief and one JSON object of evidence.
+import { readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DRIVER_LIMITS, integerError, requireValid, textError } from '../../shared/terminal-driver.mjs';
 import { DRIVER_BRIEF } from './brief.js';
 import { redactDriverText, secretError } from './redaction.js';
@@ -17,16 +18,22 @@ function requireText(name, field, value) {
   check(field, secretError(value));
 }
 
-function readTurn(turn, index) {
+function readTurn(turn, index, turns) {
   const at = `turns[${index}]`;
   // A driver that still decides has only prompts and answered questions behind it.
   const said = turn?.action === 'ask_owner' ? 'message' : 'prompt';
-  requireExactKeys(at, turn, ['seq', 'action', said, 'reason']);
+  const keys = ['seq', 'action', said, 'reason'];
+  const reply = index === turns.length - 1 ? 'ownerReply' : 'priorOwnerReply';
+  const answered = said === 'message' && typeof turn.message === 'string'
+    && readDriverQuestion(turn.message) && Object.hasOwn(turn, reply);
+  if (answered) keys.push(reply);
+  requireExactKeys(at, turn, keys);
   check(`${at}.seq`, turn.seq === index + 1 ? null : 'Must follow the previous turn without a gap, starting at 1');
   check(`${at}.action`, ['prompt', 'ask_owner'].includes(turn.action) ? null : 'Must be a prompt or a question to the owner');
   requireText(said, `${at}.${said}`, turn[said]);
   requireText('reason', `${at}.reason`, turn.reason);
-  return { seq: turn.seq, action: turn.action, [said]: turn[said], reason: turn.reason };
+  if (answered) requireText('reason', `${at}.${reply}`, turn[reply]);
+  return { seq: turn.seq, action: turn.action, [said]: turn[said], reason: turn.reason, ...(answered && { [reply]: turn[reply] }) };
 }
 
 /** The end of the redacted capture that fits, and whether anything before it is missing. */

@@ -104,7 +104,7 @@ Coverage: `server/__tests__/terminal-waiting-store.test.js`,
 ## Terminal drivers
 
 A driver asks the next question in one plain local terminal for the owner. These routes switch one
-on and off, read its record and keep the defaults of future drivers. The routes themselves never ask a model
+on and off, read its record, answer a decision and keep the defaults of future drivers. The routes themselves never ask a model
 or type; the engine in `server/terminal-driver/engine.js` does, once a Start is stored.
 The spec is `docs/specifications/2026-12-24-115139-agent-driver-spec.md`.
 
@@ -119,6 +119,7 @@ While the driver is blocked, both see the terminal as it is.
 | POST `/api/terminal-drivers` | 201, the new driver. Body `{sessionId, objective, agentId, effort, agentRevision, promptCap, target}`, all required; `effort` may be null |
 | GET `/api/terminal-drivers/:id` | 200, the driver; 404 when unknown |
 | PUT `/api/terminal-drivers/:id` | Body `{state: "stopped"}` and nothing else. 200, the stopped driver. The first stop wins: a repeated one returns the same record |
+| POST `/api/terminal-drivers/:id/replies` | Body `{seq, answer}` only. Use the open decision’s positive safe integer turn number and 1–1000 UTF-16 code units of text. LF line breaks are allowed. Surrounding whitespace, other controls and detected secrets are refused. 200 `{driverId, seq}` acknowledges acceptance by the driver. The driver reads the terminal again before choosing its next step. The reply itself is never pasted into the terminal. |
 | GET `/api/terminal-drivers/:id/turns` | 200, a page of turns. Exact filters `action` (`prompt`, `ask_owner`, `done`) and `status` (`pending`, `sent`, `unconfirmed`, `not_accepted`, `applied`). Sort `seq,asc` (default) or `seq,desc`, by number |
 | GET `/api/terminal-driver-settings` | 200, `{agentId, effort, promptCap}`; `{"", null, 15}` until something is saved. A default agent that was deleted or changed is returned as saved |
 | PUT `/api/terminal-driver-settings` | The same three fields, all required. 200, what was committed. `agentId` is a saved Claude Code or Codex preset, or empty with a null `effort`; `promptCap` is 1–50. Active drivers keep theirs |
@@ -133,6 +134,11 @@ whether the terminal it was started in still exists; a session ID that was reuse
 the question of an `ask_owner` turn. An `ask_owner` turn with a null `message` is the last one of an older driver that
 ended with it; the stop reasons `needs_owner`, `prompt_cap`, `no_progress`, `prompt_not_accepted` and
 `terminal_changing` are found only in such records.
+
+Clients that send `X-Driver-Question-Seq: 1` also receive `questionSeq` on each driver.
+It is the positive turn number of the open question while blocked and null otherwise.
+Use it to distinguish consecutive questions even when their wording and prompt count match.
+Omitting the header preserves the original response shape. Other header values produce HTTP 400.
 
 **Start is bound to what was shown.** GET the list with both `sessionId` and `currentTerminal=true`: for a
 live local terminal the response carries `X-Driver-Target`, 64 lowercase hexadecimal characters, even when
@@ -154,11 +160,12 @@ to `message`, `status`, `timestamp`, `path` and `traceId`. Every response, denia
 | 400 | Malformed JSON or a wrong shape, field, ID or query. `errors` has one `{field, message}` per bad field; `body` stands for the whole body |
 | 403 | Refused by private access, before anything is parsed |
 | 404 | Unknown driver, terminal or endpoint. The drivers of a closed terminal stay readable |
+| 409 | A reply requires the original terminal and pane and an open decision. A duplicate, stale or unavailable decision cannot accept a reply. A technical delivery failure has no decision to answer. |
 | 409 | The first of: "This terminal is already driven", "Remote terminals cannot be driven", "A workflow owns this terminal", "This terminal is closing", "No verified agent prompt is available", "The terminal changed. Reopen Driver", "The saved agent changed. Choose it again", "The prompt limit changed. Review it again" |
 | 413 | A body over 16,384 bytes |
 | 415 | A body that is compressed or not UTF-8 `application/json` |
 | 500 | A corrupt record or an unexpected fault. Also every `/api/terminal-drivers` request while a stop could not be stored: each one tries to store it first |
-| 503 | The terminals could not be read within 2 seconds, the database is held by another process, or (Start only) "The terminal driver is not running" |
+| 503 | The terminals could not be read within 2 seconds, the database is held by another process, or (Start or reply) "The terminal driver is not running" |
 
 A Stop commits before its response is built, so read the driver again after a 500 or 503. Never repeat a
 Start on a lost response: read the list first.

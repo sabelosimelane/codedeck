@@ -175,20 +175,23 @@ Choose a shared advisor for your local terminal agents and insert follow-ups whe
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.
 
+Claude Code can accept a prompt while its background tasks or shells keep running. The driver waits for an empty, stable prompt and ignores the elapsed time beside idle teammates. It still waits when Claude is working, explicitly waiting for background agents, showing a dialog, or holding a draft.
+
+If Claude rewraps or scrolls the conversation while the driver types, the driver checks the full draft and cursor twice, 100 ms apart. When both readings agree and the conversation still matches, it presses Enter once. If you type in CodeDeck during delivery, the driver stops sending keys.
+
 **Start.** Click the robot beside a pane's maximize button. Write the objective with its end state, choose the agent that decides and its effort, and choose **Start driver**. Only saved agents (Settings → Agents) that run Claude Code or Codex from an exact preset without an effort can decide. The terminal must be local, belong to no workflow run, and show a coding agent at an empty prompt; otherwise Start is refused with the reason. Settings → General → **Terminal driver** holds the default agent, effort and prompt limit (1–50, 15 at first) for drivers you start later.
 
 **While it drives.** The button shows how many prompts were sent of how many (`3/15`) and the tab shows a robot. Between two prompts the terminal counts as **Running**, so neither the desktop nor the phone calls you. Click the button for the objective, each prompt with its reason, and what the driver is doing: waiting for the agent, deciding, sending a prompt, or blocked. The server goes on without a browser, and after a restart of the backend.
 
-**When it needs you.** The driver stays on and is **blocked**. The robot turns amber on the pane (**Needs you**), on its tab, on the terminal's row in the sidebar and on its project, and stays amber until you act. **Driver needs you** is announced once for each question, and the terminal no longer counts as running, so the phone can call you. Click the robot to read the question, then answer the agent in the terminal, on the desktop or the phone. Once you pressed Enter there and the agent works, the driver goes on by itself. An agent that starts working on its own, for example when a background task ends, does not count as your answer. Only a doubt about whether a prompt arrived, or a terminal that could not be read, ends when the agent is seen at work. CodeDeck does not see what you type in a tmux client of your own: switch the driver off and drive again after that. It is blocked when:
+**Needs you** means the driver has a decision for you. The amber alert names the terminal, asks the question, explains the stakes and gives a recommendation. Type your answer in **Your reply** and choose **Send reply** from any project. Enter adds a line. The alert stays open while you write. If you dismiss it, the driver panel also accepts replies to open decisions.
 
-- it has a question, or a step needs an approval that your objective does not give;
-- its next prompt would repeat the last one;
-- it has sent as many prompts as you allowed: switch off and drive again to go on;
-- the terminal showed no work within 30 seconds of a prompt, or a prompt could not be confirmed;
-- the screen changed during three decisions in a row;
-- the deciding agent gave no valid answer, or the terminal could not be read.
+CodeDeck accepts one reply per question. The driver reads the terminal again and keeps your answer with its question for the rest of this run. Your words go to the driver and its AI provider. Sending the reply uses no prompt allowance. If the driver sends a subsequent prompt to the agent, that counts as usual. Keep secrets out of replies.
 
-A blocked driver types nothing. Other terminals keep their own drivers: one that is blocked or stops changes nothing for them.
+**Open terminal** takes you to the session, even in another project. **Answer in terminal** in the panel returns focus there. If you answer through the terminal, the driver resumes when the agent starts working on your input. Background work alone cannot answer a decision. CodeDeck cannot observe a reply typed through a separate tmux client.
+
+**Delivery issue** means the driver could not confirm a prompt or saw no response after pressing Enter. **Paused** covers a prompt limit, a repeated prompt, a changing or unreadable terminal, or an unavailable or invalid decision. The panel explains the cause. While blocked the driver sends nothing. Other drivers keep working.
+
+**Reviewing a prompt.** If the driver cannot confirm delivery, the panel shows the prompt it tried to send and the reason it paused. **Review in terminal** puts the cursor back in the terminal without sending anything. Compare the draft with the prompt. If it matches and you want to send it, press Enter once. If the driver already pressed Enter, check the latest output before retrying. Expand **Turn history** to see earlier attempts.
 
 **Switch off** before you take over a terminal for good: typing does not end the driver. It works at any moment and stops everything that has not been sent. Input that was already sent stays sent.
 
@@ -205,11 +208,11 @@ Older records can also say **Needs you**, **Prompt limit reached**, **Repeated p
 
 A prompt marked **Unconfirmed** may still stand in the terminal's input: look before you type. **Drive again** opens a new Start with the same objective.
 
-**What your objective approves.** What you name in the objective, you approve, with the ordinary steps that lead there. “Fix it, verify it, then deploy” covers the commit, the push, the merge and that deployment: the driver has the agent verify the work and show the exact command, then tells it to go ahead. To keep a step for yourself, leave it out or say so: “stop before the merge”. The driver is told to ask you about everything the objective does not name that deletes data, uses credentials, moves money, contacts people, changes a live system or cannot be undone, and before anyone, also another agent, gets more access, such as the right to merge or deploy, even for a few minutes. It is told never to let a change go out after a failed check. It never answers a permission dialog. That is an instruction to a model, not a lock: the agent in the terminal keeps the permissions you gave it, and it takes the driver's go-ahead for yours.
+**What the driver can decide.** The driver can approve routine, reversible steps within your objective. You can delegate decisions and set limits in a reply, for example “Choose the local tests yourself. Keep all changes local.” Those instructions carry through this run, including after a restart. A one-time approval applies only to the step you approved. It is instructed to ask you before external releases, changes to live systems, grants of access, deletion, credential use, payments, contacting people, irreversible actions or serious risks. It should finish safe work that can proceed independently. The model can miss a risk. The terminal agent keeps its existing permissions and can act on the driver's prompts. The driver never answers permission dialogs.
 
-**What leaves your machine.** The provider of the deciding agent receives the objective, the earlier prompts and reasons, and up to 400 lines of the terminal. Bearer tokens, labelled secrets and private keys are masked first, but patterns cannot recognise everything private. Do not drive a terminal whose contents may not go to that provider.
+**What leaves your machine.** The provider of the deciding agent receives the objective, the earlier prompts, questions and reasons, direct replies from this run on each subsequent decision, and up to 400 lines of the terminal. Bearer tokens, labelled secrets and private keys are masked first, but patterns cannot recognise everything private. Do not drive a terminal whose contents may not go to that provider.
 
-**What is kept.** Objectives, prompts, questions, reasons and closing messages stay in `~/.codedeck.db`, also after the tab is closed; there is no automatic clean-up. Terminal text and the agent's raw answers are not stored. The desktop shows only the records of the terminal that is there now, not those of an earlier one with the same name.
+**What is kept.** Objectives, prompts, questions, direct replies, reasons and closing messages stay in `~/.codedeck.db`, also after the tab is closed; there is no automatic clean-up. Terminal text and the agent's raw answers are not stored. The desktop shows only the records of the terminal that is there now, not those of an earlier one with the same name.
 
 **Trying the agent on a recorded stop (optional).** One test asks a real, signed-in agent about a transcript you saved outside this repository. It types nowhere and stores nothing, but it sends that text to the provider. It is skipped unless you ask for it:
 

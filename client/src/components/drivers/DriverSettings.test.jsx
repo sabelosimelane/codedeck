@@ -157,3 +157,69 @@ describe('5.3 driver settings', () => {
     expect(backend.calls).toEqual([]);
   });
 });
+
+it('permits only one save in the same render', async () => {
+  const { ref } = await show();
+  change(cap(), '20');
+  await act(async () => {
+    const results = await Promise.all([ref.current.save(), ref.current.save()]);
+    expect(backend.sent('PUT')).toHaveLength(1);
+    expect(results).toEqual([true, false]);
+  });
+});
+
+it('refreshes clean settings on reopening and preserves unsaved edits', async () => {
+  const { again, state } = await show();
+  again(false);
+  backend.settings = { ...backend.settings, promptCap: 21 };
+  again(true);
+  await waitFor(() => expect(state().busy).toBe(false));
+  expect(cap().value).toBe('21');
+  change(cap(), '22');
+  again(false);
+  backend.settings = { ...backend.settings, promptCap: 23 };
+  again(true);
+  await waitFor(() => expect(state().busy).toBe(false));
+  expect(cap().value).toBe('22');
+  expect(state().dirty).toBe(true);
+});
+
+it.each(['GET', 'PUT'])('locks edits during a pending settings %s', async method => {
+  const { ref, again, state } = await show();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  backend.before = call => call.method === method && call.url === SETTINGS ? pending : undefined;
+  let saving;
+  if (method === 'GET') {
+    again(false);
+    backend.settings = { ...backend.settings, promptCap: 23 };
+    again(true);
+  } else {
+    change(cap(), '23');
+    act(() => { saving = ref.current.save(); });
+  }
+  expect(state().busy).toBe(true);
+  const disabled = [agent(), effort(), cap()].map(field => field.disabled);
+  await act(async () => { release(); await saving; });
+  await waitFor(() => expect(state().busy).toBe(false));
+  expect(disabled).toEqual([true, true, true]);
+  expect(cap().value).toBe('23');
+  expect(cap().disabled).toBe(false);
+});
+
+it('keeps the form locked when reopening finishes before a pending save', async () => {
+  const { ref, again, state } = await show();
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  backend.before = call => call.method === 'PUT' ? pending : undefined;
+  change(cap(), '23');
+  let saving;
+  act(() => { saving = ref.current.save(); });
+  again(false);
+  await act(async () => { again(true); });
+  const locked = [state().busy, cap().disabled];
+  await act(async () => { release(); await saving; });
+  expect(locked).toEqual([true, true]);
+  expect(state().busy).toBe(false);
+  expect(cap().value).toBe('23');
+});

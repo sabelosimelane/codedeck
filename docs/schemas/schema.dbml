@@ -936,7 +936,19 @@ Table terminal_driver_questions {
     (driver_id, seq) [pk]
   }
 
-  Note: 'What a driver that stays on asks its owner, one row per ask_owner turn. While answered_at is null the driver is blocked. It is set once, when the agent in the terminal is seen at work again. An ask_owner turn without a row is from before 2026-12-24, when a question stopped the driver.'
+  Note: 'What a driver that stays on asks its owner, one row per ask_owner turn. While answered_at is null the driver is blocked. It is set once, when the owner replies directly or the terminal agent resumes work. An ask_owner turn without a row is from before 2026-12-24, when a question stopped the driver.'
+}
+
+Table terminal_driver_replies {
+  driver_id text [not null]
+  seq integer [not null]
+  answer text [not null]
+
+  indexes {
+    (driver_id, seq) [pk]
+  }
+
+  Note: 'The direct owner answer to a structured driver question. Recorded once in the same transaction as answered_at.'
 }
 
 Table terminal_driver_settings {
@@ -952,3 +964,4 @@ Table terminal_driver_settings {
 
 Ref: terminal_driver_turns.driver_id > terminal_drivers.id [delete: cascade]
 Ref: terminal_driver_questions.(driver_id, seq) > terminal_driver_turns.(driver_id, seq) [delete: cascade]
+Ref: terminal_driver_replies.(driver_id, seq) > terminal_driver_questions.(driver_id, seq) [delete: cascade]

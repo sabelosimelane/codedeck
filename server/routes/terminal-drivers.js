@@ -2,10 +2,11 @@
 // It owns its body parser and its problem documents, for access denials as well.
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { DRIVER_ACTIONS, DRIVER_STATES, DRIVER_TURN_STATUSES, stopErrors, textError, uuidError } from '../../shared/terminal-driver.mjs';
+import { DRIVER_ACTIONS, DRIVER_STATES, DRIVER_TURN_STATUSES, replyErrors, stopErrors, textError, uuidError } from '../../shared/terminal-driver.mjs';
 import { DriverRecordError } from '../terminal-driver/driver-records.js';
 import { DriverAlreadyActiveError } from '../terminal-driver/driver-store.js';
 import { createDriverEvents } from '../terminal-driver/events.js';
+import { secretError } from '../terminal-driver/redaction.js';
 import { DriverSettingsError } from '../terminal-driver/settings-store.js';
 import { DriverConflictError, DriverRequestError } from '../terminal-driver/start-rules.js';
 import { driverTarget, TerminalUnavailableError } from '../terminal-driver/targets.js';
@@ -30,6 +31,7 @@ const ROUTE_TEMPLATES = [
   [/^\/api\/terminal-drivers\/?$/i, DRIVERS],
   [/^\/api\/terminal-drivers\/[^/]+\/?$/i, `${DRIVERS}/:id`],
   [/^\/api\/terminal-drivers\/[^/]+\/turns\/?$/i, `${DRIVERS}/:id/turns`],
+  [/^\/api\/terminal-drivers\/[^/]+\/replies\/?$/i, `${DRIVERS}/:id/replies`],
   [/^\/api\/terminal-drivers\//i, `${DRIVERS}/*`],
   [/^\/api\/terminal-driver-settings\/?$/i, SETTINGS],
   [/^\/api\/terminal-driver-settings\//i, `${SETTINGS}/*`],
@@ -38,7 +40,7 @@ const ROUTE_TEMPLATES = [
 // Field names a log line may repeat. Any other name was made up by the caller.
 const KNOWN_FIELDS = new Set([
   'id', 'body', 'page', 'size', 'sort', 'sessionId', 'state', 'currentTerminal', 'action', 'status',
-  'objective', 'agentId', 'effort', 'agentRevision', 'promptCap', 'target',
+  'objective', 'agentId', 'effort', 'agentRevision', 'promptCap', 'target', 'seq', 'answer', 'X-Driver-Question-Seq',
 ]);
 
 const TITLES = {
@@ -217,7 +219,7 @@ const turnView = ({ seq, action, prompt, message, reason, status, createdAt }) =
 export function createTerminalDriversRouter({ store, settingsStore, rules, targets, http, logger, engine }) {
   const required = {
     store: store?.page, settingsStore: settingsStore?.check, rules: rules?.parse, targets: targets?.identify,
-    http: http?.sendProblem, logger: logger?.info, engine: engine?.watch,
+    http: http?.sendProblem, logger: logger?.info, engine: engine?.watch, 'engine.reply': engine?.reply,
   };
   for (const [name, method] of Object.entries(required)) {
     if (typeof method !== 'function') throw new Error(`terminal driver routes: ${name} is required`);
@@ -233,10 +235,12 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
     return engine.isDeciding(driver.id) ? 'deciding' : 'waiting_for_agent';
   }
   // The incarnation, the pane and the discards stay inside.
-  const driverView = (driver, identity) => ({
+  const driverView = (req, driver, identity) => ({
     id: driver.id, sessionId: driver.sessionId, objective: driver.objective, agentId: driver.agentId, agentName: driver.agentName,
     agentRevision: driver.agentRevision, effort: driver.effort, promptCap: driver.promptCap, promptsSent: driver.promptsSent,
     state: driver.state, activity: activityOf(driver), stopReason: driver.stopReason, message: driver.question?.message ?? driver.message,
+    // Released clients reject unknown fields. Only opt-in readers get the open turn identity.
+    ...(req.get('X-Driver-Question-Seq') === '1' ? { questionSeq: driver.question === null ? null : driver.question.seq } : {}),
     currentTerminal: isCurrent(driver, identity), createdAt: driver.createdAt, stoppedAt: driver.stoppedAt,
   });
   const identityOf = async sessionId => (await targets.identify([sessionId])).get(sessionId);
@@ -247,7 +251,9 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
 
   router.use([DRIVERS, SETTINGS], http.requireTrace, rawBody, readJson);
   // A stop that could not be stored makes every answer about drivers wrong until it is.
-  router.use(DRIVERS, (_req, _res, next) => {
+  router.use(DRIVERS, (req, _res, next) => {
+    const preference = req.get('X-Driver-Question-Seq');
+    if (preference !== undefined && preference !== '1') throw invalid([{ field: 'X-Driver-Question-Seq', message: 'Expected 1' }]);
     engine.reconcile();
     next();
   });
@@ -265,7 +271,7 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
       if (page.missing.length === 0) {
         const identity = shown === null ? null : live.get(shown);
         if (identity !== null && identity.paneId !== null) res.set('X-Driver-Target', driverTarget({ sessionId: shown, ...identity }));
-        return res.json(envelope(page.drivers.map(driver => driverView(driver, live.get(driver.sessionId))), query, page.total));
+        return res.json(envelope(page.drivers.map(driver => driverView(req, driver, live.get(driver.sessionId))), query, page.total));
       }
       wanted = page.missing;
     }
@@ -291,14 +297,14 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
     });
     events.started(driver, req.driverTraceId);
     engine.watch(driver);
-    res.status(201).json(driverView(driver, facts));
+    res.status(201).json(driverView(req, driver, facts));
   }));
 
   router.get(`${DRIVERS}/:id`, route(async (req, res) => {
     refuseAny(idErrors(req), queryErrors(req), bodyErrors(req));
     const identity = await identityOf(found(store.get(req.params.id)).sessionId);
     // Read again: it may have stopped during the lookup.
-    res.json(driverView(found(store.get(req.params.id)), identity));
+    res.json(driverView(req, found(store.get(req.params.id)), identity));
   }));
 
   router.put(`${DRIVERS}/:id`, route(async (req, res) => {
@@ -307,7 +313,26 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
     const { applied, driver } = await engine.stopByOwner(req.params.id, { traceId: req.driverTraceId });
     if (found(driver).state !== 'stopped') throw new Error('terminal driver routes: the driver did not stop');
     if (applied) events.stopped(driver, req.driverTraceId);
-    res.json(driverView(driver, await identityOf(driver.sessionId)));
+    res.json(driverView(req, driver, await identityOf(driver.sessionId)));
+  }));
+
+  router.post(`${DRIVERS}/:id/replies`, route(async (req, res) => {
+    const errors = replyErrors(req.body);
+    if (!errors.some(({ field }) => field === 'body' || field === 'answer')) {
+      const message = secretError(req.body.answer);
+      if (message !== null) errors.push({ field: 'answer', message });
+    }
+    refuseAny(idErrors(req), queryErrors(req), errors);
+    const driver = found(store.get(req.params.id));
+    const { seq, answer } = req.body;
+    const identity = await identityOf(driver.sessionId);
+    if (!engine.isRunning()) throw new DriverHttpError(503, 'The terminal driver is not running');
+    if (!isCurrent(driver, identity) || identity.paneId !== driver.paneId) {
+      throw new DriverHttpError(409, 'The terminal changed. Reopen Driver');
+    }
+    // The engine checks the open question and claims this reply together, after the lookup.
+    if (!engine.reply(driver.id, seq, answer)) throw new DriverHttpError(409, 'This question is no longer open for replies. Reopen Driver');
+    res.json({ driverId: driver.id, seq });
   }));
 
   router.get(`${DRIVERS}/:id/turns`, route((req, res) => {

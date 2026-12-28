@@ -1,4 +1,9 @@
 // Answers of the terminal driver routes as docs/steering/api-standards.md describes them.
+import { readDriverQuestion } from '../../../../shared/driver-attention.mjs';
+import { normalizeText, replyErrors, startErrors } from '../../../../shared/terminal-driver.mjs';
+import { decisionAgentErrors } from '../../../../server/terminal-driver/decision-agent.js';
+import { secretError } from '../../../../server/terminal-driver/redaction.js';
+
 export const uuid = number => `${String(number).padStart(8, '0')}-0000-4000-8000-000000000000`;
 export const DRIVER_ID = uuid(1);
 export const AGENT_ID = uuid(2);
@@ -9,12 +14,12 @@ const at = second => `2026-12-24T10:00:${String(second).padStart(2, '0')}.000Z`;
 
 export const driverRow = (over = {}) => ({
   id: DRIVER_ID, sessionId: 'demo-1', objective: 'Find the cause', agentId: AGENT_ID, agentName: 'Reviewer', agentRevision: 3, effort: 'high',
-  promptCap: 15, promptsSent: 2, state: 'driving', activity: 'waiting_for_agent', stopReason: null, message: null, currentTerminal: true,
+  promptCap: 15, promptsSent: 2, state: 'driving', activity: 'waiting_for_agent', questionSeq: null, stopReason: null, message: null, currentTerminal: true,
   createdAt: at(0), stoppedAt: null, ...over,
 });
 export const stoppedRow = (over = {}) => driverRow({ state: 'stopped', activity: null, stopReason: 'owner', stoppedAt: '2026-12-24T10:05:00.000Z', ...over });
 
-export const blockedRow = (over = {}) => driverRow({ activity: 'blocked', message: 'Approve the deploy?', ...over });
+export const blockedRow = (over = {}) => driverRow({ activity: 'blocked', questionSeq: (over.promptsSent ?? 2) + 1, message: 'Approve the deploy?', ...over });
 
 export const promptTurn = (seq, over = {}) => ({ seq, action: 'prompt', prompt: `Question ${seq}`, message: null, reason: `Why ${seq}`, status: 'sent', createdAt: at(seq), ...over });
 export const closingTurn = (seq, action, over = {}) => ({ seq, action, prompt: null, message: null, reason: 'The test passes', status: 'applied', createdAt: at(seq), ...over });
@@ -59,14 +64,27 @@ export function driverBackend() {
     find: id => backend.drivers.find(row => row.id === id),
     change(id, over) { backend.drivers = backend.drivers.map(row => (row.id === id ? { ...row, ...over } : row)); },
     stop(id, stopReason = 'owner', message = stopReason === 'owner' ? null : 'It is over') {
-      backend.change(id, { state: 'stopped', activity: null, stopReason, message, stoppedAt: '2026-12-24T10:05:00.000Z' });
+      backend.change(id, { state: 'stopped', questionSeq: null, activity: null, stopReason, message, stoppedAt: '2026-12-24T10:05:00.000Z' });
     },
     /** The driver asks its owner and waits; `goOn` is what it does once the agent was seen at work again. */
-    block(id, message = 'Approve the deploy?') { backend.change(id, { activity: 'blocked', message }); },
-    goOn(id) { backend.change(id, { activity: 'waiting_for_agent', message: null }); },
+    block(id, message = 'Approve the deploy?', seq) {
+      const history = turnsFor(backend.find(id));
+      const questionSeq = seq ?? history.length + 1;
+      backend.turns.set(id, [...history, askTurn(questionSeq, { message })]);
+      backend.change(id, { activity: 'blocked', questionSeq, message });
+    },
+    goOn(id) {
+      backend.turns.set(id, turnsFor(backend.find(id)));
+      backend.change(id, { activity: 'waiting_for_agent', questionSeq: null, message: null });
+    },
     /** `[method, path and query]` of every request so far, the body third when there was one. */
     sent: (method = null) => backend.calls.filter(call => method === null || call.method === method).map(call => [call.method, call.url, ...(call.body === undefined ? [] : [call.body])]),
   };
+  const turnsFor = driver => backend.turns.get(driver.id) ?? [
+    ...Array.from({ length: driver.promptsSent }, (_, index) => promptTurn(index + 1)),
+    ...(driver.activity === 'blocked' ? [askTurn(driver.questionSeq, { message: driver.message })] : []),
+  ];
+  const agents = { get: id => backend.agents.find(row => row.id === id) ?? null };
   const page = (rows, url) => {
     const currentPage = Number(url.searchParams.get('page') ?? 0);
     const size = Number(url.searchParams.get('size') ?? 20);
@@ -75,6 +93,7 @@ export function driverBackend() {
   function answer({ method, url: address, body }) {
     const url = new URL(address, 'http://codedeck.test');
     const refuse = (status, message, over) => problem(status, message, { path: url.pathname, ...over });
+    const invalid = errors => refuse(400, 'One or more fields failed validation.', { errors });
     const [, , family, id, part] = url.pathname.split('/');
     if (url.pathname === '/api/pipelines/agents') return reply(page(backend.agents, url));
     if (family === 'terminal-driver-settings') {
@@ -83,11 +102,23 @@ export function driverBackend() {
     }
     if (family !== 'terminal-drivers') return null;
     if (id === undefined && method === 'POST') {
+      const errors = startErrors(body);
+      const failed = new Set(errors.map(error => error.field));
+      if (failed.has('body')) return invalid(errors);
+      const objective = failed.has('objective') ? null : normalizeText('objective', body.objective).value;
+      if (objective !== null) {
+        const message = secretError(objective);
+        if (message !== null) errors.push({ field: 'objective', message });
+      }
+      if (!failed.has('agentId')) errors.push(...decisionAgentErrors(agents, { agentId: body.agentId, effort: failed.has('effort') ? null : body.effort }));
+      if (errors.length) return invalid(errors);
       if (backend.drivers.some(row => row.sessionId === body.sessionId && row.state === 'driving')) return refuse(409, 'This terminal is already driven');
       if (backend.targets.get(body.sessionId) !== body.target) return refuse(409, 'The terminal changed. Reopen Driver');
       const { target: _target, ...fields } = body;
-      const agent = backend.agents.find(row => row.id === body.agentId);
-      const row = driverRow({ ...fields, objective: body.objective.trim(), id: uuid(500 + backend.drivers.length), agentName: agent.name, promptsSent: 0 });
+      const agent = agents.get(body.agentId);
+      if (agent.revision !== body.agentRevision) return refuse(409, 'The saved agent changed. Choose it again');
+      if (backend.settings.promptCap !== body.promptCap) return refuse(409, 'The prompt limit changed. Review it again');
+      const row = driverRow({ ...fields, objective, id: uuid(500 + backend.drivers.length), agentName: agent.name, promptsSent: 0 });
       backend.drivers = [row, ...backend.drivers];
       return reply(row, { status: 201 });
     }
@@ -99,10 +130,21 @@ export function driverBackend() {
     }
     const driver = backend.find(id);
     if (driver === undefined) return refuse(404, 'Driver not found');
-    if (part === 'turns') return reply(page(backend.turns.get(id) ?? [
-      ...Array.from({ length: driver.promptsSent }, (_, index) => promptTurn(index + 1)),
-      ...(driver.activity === 'blocked' ? [askTurn(driver.promptsSent + 1, { message: driver.message })] : []),
-    ], url));
+    if (part === 'turns') return reply(page(turnsFor(driver), url));
+    if (part === 'replies' && method === 'POST') {
+      const errors = replyErrors(body);
+      if (!errors.some(({ field }) => field === 'body' || field === 'answer')) {
+        const message = secretError(body.answer);
+        if (message !== null) errors.push({ field: 'answer', message });
+      }
+      if (errors.length) return invalid(errors);
+      if (!driver.currentTerminal) return refuse(409, 'The terminal changed. Reopen Driver');
+      if (driver.state !== 'driving' || driver.activity !== 'blocked' || driver.questionSeq !== body.seq || !readDriverQuestion(driver.message)) {
+        return refuse(409, 'This question is no longer open for replies. Reopen Driver');
+      }
+      backend.goOn(id);
+      return reply({ driverId: id, seq: body.seq });
+    }
     if (method === 'PUT' && driver.state === 'driving') backend.stop(id);
     return reply(backend.find(id));
   }

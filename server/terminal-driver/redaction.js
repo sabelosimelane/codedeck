@@ -1,6 +1,7 @@
 // Masks secrets in everything the driver sends to a provider, types, stores or shows.
 // `redactReviewText` covers bearer tokens, labeled values and complete key blocks. A terminal
 // capture also has quoted labels and key blocks cut off at its edges, which are handled here.
+import { formatDriverQuestion, readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { redactReviewText } from '../cli-naming-client.js';
 
 const KEY_LABEL = String.raw`(?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?`;
@@ -21,7 +22,7 @@ const OPENING_START = '-----BEGIN ';
 
 const BEARER = /(Bearer\s+)[\w.=+/-]+/gi;
 // "password": "…", 'api_key': '…', \"secret\":\"…\" and the unquoted forms, spaces in the quotes included.
-const LABELED_VALUE = /((?:password|api[_-]?key|access[_-]?token|secret)(?:\\?["'])?\s*[:=]\s*)(?:\[redacted\](?!\w)|\\"[^\n]*?\\"|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s,;]+)/gi;
+const LABELED_VALUE = /((?:password|api[_-]?key|access[_-]?token|secret)(?:\\?["'])?\s*[:=]\s*)(?:\[redacted\](?!\w)|\\"[^\n]*?(?:\\"|(?=\n|$))|\\'[^\n]*?(?:\\'|(?=\n|$))|"(?:[^"\\\n]|\\.)*(?:"|\\?(?=\n|$))|'(?:[^'\\\n]|\\.)*(?:'|\\?(?=\n|$))|[^\s,;]+)/gi;
 
 export class DriverRedactionError extends Error {
   constructor() {
@@ -31,6 +32,11 @@ export class DriverRedactionError extends Error {
   }
 }
 
+// Dashes alone are common dividers. With no marker letters, look for a full
+// base64 line or PEM metadata before withholding the capture.
+const besideKey = (edge, body, adjacent) => KEY_BODY_LINE.test(body)
+  && (/[A-Z]/.test(edge) || body.length >= 48 || body.includes(':') || body.endsWith('=') || (adjacent && KEY_BODY_LINE.test(adjacent)));
+
 /** True when the first or last line is a piece of a key marker, so where the key starts or ends is unknown. */
 function hasCutMarker(text) {
   const lines = text.split('\n').map(line => line.trim()).filter(line => line !== '');
@@ -38,8 +44,8 @@ function hasCutMarker(text) {
   const first = lines[0];
   const last = lines.at(-1);
   if (lines.length > 1) {
-    if (KEY_BODY_LINE.test(lines[1]) && OPENING_MARKERS.some(marker => marker.endsWith(first))) return true;
-    if (KEY_BODY_LINE.test(lines.at(-2)) && CLOSING_MARKERS.some(marker => marker.startsWith(last))) return true;
+    if (besideKey(first, lines[1], lines[2]) && OPENING_MARKERS.some(marker => marker.endsWith(first))) return true;
+    if (besideKey(last, lines.at(-2), lines.at(-3)) && CLOSING_MARKERS.some(marker => marker.startsWith(last))) return true;
   }
   return last.length > OPENING_START.length && OPENING_MARKERS.some(marker => marker.startsWith(last));
 }
@@ -64,6 +70,14 @@ export function redactDriverText(text) {
     .replace(THROUGH_LAST_CLOSING, MASKED_KEY)
     .replace(FROM_FIRST_OPENING, MASKED_KEY);
   if (LEFTOVER_MARKER.test(masked.replace(/\s+/g, '')) || hasCutMarker(masked)) throw new DriverRedactionError();
+  // Section headings are structural. Keep label matching across ordinary
+  // terminal line breaks, but never consume a heading as a field value.
+  const question = readDriverQuestion(masked);
+  if (question) return formatDriverQuestion({
+    message: maskValues(question.message),
+    reason: maskValues(question.reason),
+    recommendation: maskValues(question.recommendation),
+  });
   return maskValues(masked);
 }
 

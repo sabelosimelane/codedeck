@@ -7,6 +7,13 @@ const mocks = vi.hoisted(() => ({
   startRun: vi.fn(),
 }));
 
+vi.mock('./hooks/useTerminalDrivers', () => ({
+  useTerminalDrivers: (_toast, _titles, controls) => {
+    mocks.notice = controls;
+    return { activeBySession: new Map(), stale: null, stopping: new Set() };
+  },
+}));
+
 vi.mock('./components/Sidebar', () => ({
   default: ({ activeProjects = [], waitingProjects = [], onSelect, onActivateWaiting, onRemove, worktreeGroupsByProject, isTaskDismissed, onReopenTask }) => (
     <div>
@@ -29,8 +36,10 @@ vi.mock('./components/Sidebar', () => ({
 }));
 
 vi.mock('./components/TerminalArea', () => ({
-  default: ({ project, selectedWorktree, onOpenRunWorkflow, worktreeGroups, isTaskDismissed, onDismissTask, onTaskCreated }) => (
+  default: ({ project, adoptSessions, onSessionsAdopted, selectedWorktree, onOpenRunWorkflow, worktreeGroups, isTaskDismissed, onDismissTask, onTaskCreated }) => (
     <div>
+      <output data-testid="adoption">{JSON.stringify([project.name, adoptSessions])}</output>
+      <button onClick={() => onSessionsAdopted(adoptSessions.map(item => item.sessionId))}>Adopt</button>
       <button onClick={onOpenRunWorkflow}>Open run workflow</button>
       <button onClick={() => onOpenRunWorkflow('local', '/srv/worktrees/example/docs')}>Open run workflow from worktree</button>
       {worktreeGroups?.filter(group => group.task && !isTaskDismissed?.(group.task)).map(({ task }) => (
@@ -262,6 +271,39 @@ describe('App polling', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
     fireEvent.click(screen.getByRole('button', { name: 'Reopen Gamma Local task' }));
     expect(screen.getByTestId('selected-worktree').textContent).toBe('/tmp/worktrees/nav-9');
+  });
+
+  it.each([['Gamma-1', '/gamma'], ['named-session', '/gamma'], ['Gamma-1', '/delta']])('opens the live terminal %s in %s from the dashboard and can reactivate it', async (sessionId, cwd) => {
+    const projects = [{ name: 'Delta', path: '/delta', repositories: [] }, { name: 'Gamma', path: '/gamma', repositories: [] }];
+    const sessions = [{ sessionId, alive: true, cwd, worktreePath: null }, { sessionId: 'Delta-2', alive: false, cwd: '/delta', worktreePath: null }];
+    global.fetch = vi.fn(url => {
+      if (url === '/api/projects') return okJson(projects);
+      if (url === '/api/sessions') return okJson(sessions);
+      return okJson([]);
+    });
+    await act(async () => { render(<App />); });
+    fireEvent.click(screen.getByText('Delta'));
+    await act(async () => {
+      window.location.hash = 'improvements';
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    for (const id of ['Delta-2', 'Gamma-9']) {
+      expect.soft(mocks.notice.open(id)).toBe(false);
+      expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'This terminal is no longer available in the workspace.' });
+      expect(window.location.hash).toBe('#improvements');
+    }
+    const adoption = () => JSON.parse(screen.getByTestId('adoption').textContent);
+    await act(async () => {
+      mocks.notice.open(sessionId);
+      window.dispatchEvent(new Event('hashchange'));
+    });
+    expect(window.location.hash).toBe('');
+    expect(adoption()).toEqual(['Gamma', [{ sessionId, activate: true }]]);
+    fireEvent.click(screen.getByText('Adopt'));
+    expect(adoption()).toEqual(['Gamma', []]);
+    act(() => { mocks.notice.open(sessionId); });
+    expect(adoption()).toEqual(['Gamma', [{ sessionId, activate: true }]]);
+    expect(global.fetch.mock.calls.some(([url]) => String(url).includes('/input'))).toBe(false);
   });
 
   it('opens the dashboard directly from the main navigation and returns to the workspace', async () => {

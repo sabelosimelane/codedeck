@@ -29,7 +29,7 @@ import { useSessionTitles } from './hooks/useSessionTitles';
 import { useWaitingSessions } from './hooks/useWaitingSessions';
 import { buildRunAdoptionSessions, planTerminalAdoption } from './utils/terminalAdoption';
 import { buildWorktreeGroups, parseSessionWorktree, resolveSessionWorktrees, selectStoredWorktrees } from './utils/worktreeGroups';
-import { doesSessionBelongToProject } from './utils/terminalProjectMatch';
+import { doesSessionBelongToProject, isProjectSessionId } from './utils/terminalProjectMatch';
 import {
   DEFAULT_APP_TITLE,
   SYSTEM_RESOURCES_URL,
@@ -127,7 +127,7 @@ function AppContent() {
     const saved = localStorage.getItem('codedeck-filetree-width');
     return saved ? parseInt(saved, 10) : 260;
   });
-  const { showToast } = useToast();
+  const { showToast, dismissToast } = useToast();
   const [dashboardOpen, setDashboardOpen] = useState(() => window.location.hash === '#improvements');
   const [dashboardWorkflows, setDashboardWorkflows] = useState([]);
   useEffect(() => {
@@ -168,7 +168,28 @@ function AppContent() {
   const openRunCounts = usePipelineRunCounts(showToast);
   const assistantActivity = useAssistantActivity(showToast);
   // Above the project switch, so a driver that ends in another project is noticed too.
-  const drivers = useTerminalDrivers(showToast, sessionTitles);
+  const drivers = useTerminalDrivers(showToast, sessionTitles, {
+    dismiss: dismissToast,
+    open(sessionId) {
+      const session = sessionStatus.find(item => item.sessionId === sessionId && item.alive);
+      // A named terminal still belongs to its project when its shell changes directory.
+      const matches = projects.filter(item => doesSessionBelongToProject(session, item));
+      const project = matches.find(item => isProjectSessionId(sessionId, item.name)) ?? matches[0];
+      if (!session || !project) {
+        showToast({ type: 'error', message: 'This terminal is no longer available in the workspace.' });
+        return false;
+      }
+      if (dashboardOpen) window.location.hash = '';
+      setActiveProject(project);
+      setAdoptedSessionIds(previous => {
+        const next = new Set(previous);
+        next.delete(sessionId);
+        return next;
+      });
+      setResumedSession({ project: project.name, sessionId });
+      return true;
+    },
+  });
   const { tasks: authoritativeTasks, refresh: refreshTasks } = useTasks(showToast);
   const { tasks: openTasks, isTaskDismissed, dismiss, reopen, taskCreated, taskFinished } = useTaskTabs(authoritativeTasks, showToast);
   const worktreeGroupsByProject = useMemo(() => new Map(projects.map(project => [project.name, buildWorktreeGroups({

@@ -3,7 +3,7 @@ import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ensureDriverSchema } from '../terminal-driver/driver-schema.js';
 import { createDriverProjection } from '../terminal-driver/projection.js';
-import { askOwner, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
+import { DEPLOY_QUESTION, askOwner, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
 
 const QUESTION = 'Which log line shows it?';
 const UNCONFIRMED = 'Input could not be confirmed. Inspect the terminal before continuing.';
@@ -28,7 +28,7 @@ async function blocked(sessionId = 'demo-1', over) {
   const driver = bench.drive(sessionId, over);
   await bench.advance(5_000);
   await answerCall(bench.calls.length, askOwner());
-  expect(standing(driver.id)).toEqual(['driving', 'Approve the deploy?']);
+  expect(standing(driver.id)).toEqual(['driving', DEPLOY_QUESTION]);
   return driver;
 }
 /** The owner sends an answer through CodeDeck and the agent takes it up. */
@@ -40,10 +40,125 @@ async function ownerAnswers(sessionId = 'demo-1') {
 }
 
 describe('a driver that needs its owner', () => {
+  it('accepts a direct answer once for this question, then rechecks the screen without typing the answer', async () => {
+    const { id } = await blocked();
+    expect(bench.engine.reply(id, 2, 'Not yet.')).toBe(false);
+    expect(bench.engine.reply(id, 1, 'No. Keep this local.')).toBe(true);
+    expect(bench.engine.reply(id, 1, 'Yes.')).toBe(false);
+    expect(standing(id)).toEqual(['driving', null]);
+    await bench.advance(10_000);
+    expect(bench.inputs).toEqual([]);
+    expect(bench.calls[1].packet).toMatchObject({ promptsLeft: 15, turns: [
+      { seq: 1, action: 'ask_owner', message: DEPLOY_QUESTION, ownerReply: 'No. Keep this local.' },
+    ] });
+    await answerCall(2, prompt(QUESTION));
+    await bench.advance(2_000);
+    bench.terminals.answer('demo-1', 'Checked.');
+    await bench.advance(10_000);
+    expect(bench.calls[2].packet.turns[0]).not.toHaveProperty('ownerReply');
+    expect(bench.calls[2].packet.turns[0].priorOwnerReply).toBe('No. Keep this local.');
+    await answerCall(3, askOwner());
+    expect(bench.engine.reply(id, 1, 'Yes.')).toBe(false);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
+  });
+
+  it('remembers delegated decisions across prompts, another answer and a restart without renewing approval', async () => {
+    const { id } = await blocked();
+    const delegation = 'Approve low-stakes steps for this drill. Keep it local.';
+    expect(bench.engine.reply(id, 1, delegation)).toBe(true);
+    await bench.advance(10_000);
+    await answerCall(2, prompt('Run the local checks.'));
+    await bench.advance(2_000);
+    bench.terminals.answer('demo-1', 'Checks passed.');
+    await bench.advance(10_000);
+    await answerCall(3, askOwner('Include the optional report?'));
+    expect(bench.engine.reply(id, 3, 'Yes, once.')).toBe(true);
+    const { db, terminals, clock } = bench;
+    await bench.engine.close();
+    bench = driverBench({ db, terminals, clock });
+    bench.engine.start();
+    await bench.advance(10_000);
+    expect(bench.calls[0].packet.turns).toMatchObject([
+      { seq: 1, message: DEPLOY_QUESTION, priorOwnerReply: delegation },
+      { seq: 2, action: 'prompt' },
+      { seq: 3, ownerReply: 'Yes, once.' },
+    ]);
+    await answerCall(1, prompt('Include the report.'));
+    await bench.advance(2_000);
+    terminals.answer('demo-1', 'Report ready.');
+    await bench.advance(10_000);
+    const { turns } = bench.calls[1].packet;
+    expect(turns.map(turn => turn.priorOwnerReply)).toEqual([delegation, undefined, 'Yes, once.', undefined]);
+    expect(turns.every(turn => !Object.hasOwn(turn, 'ownerReply'))).toBe(true);
+    expect(JSON.stringify(bench.store.history(id))).not.toContain(delegation);
+    await answerCall(2, done());
+    bench.drive('demo-1');
+    await bench.advance(10_000);
+    expect(bench.calls[2].packet.turns).toEqual([]);
+  });
+
+  it.each([false, true])('allows one repeat after a direct reply (restart %s)', async restart => {
+    const { id } = bench.drive('demo-1');
+    await bench.advance(5_000);
+    await answerCall(1, prompt(QUESTION));
+    await bench.advance(1_200);
+    bench.terminals.answer('demo-1', 'I cannot tell.');
+    await bench.advance(10_000);
+    await answerCall(2, askOwner());
+    const answer = 'Yes, check again.';
+    expect(bench.engine.reply(id, 2, answer)).toBe(true);
+    expect(bench.logged('driver.resumed')).toEqual([expect.objectContaining({ driverId: id, seq: 2, by: 'reply' })]);
+    if (restart) {
+      await bench.engine.close();
+      const { db, terminals, clock } = bench;
+      bench = driverBench({ db, terminals, clock });
+      bench.engine.start();
+    }
+    await bench.advance(10_000);
+    expect(bench.calls.at(-1).packet.turns[1].ownerReply).toBe(answer);
+    await answerCall(restart ? 1 : 3, prompt(QUESTION));
+    await bench.advance(1_200);
+    expect(bench.record(id)[2][2]).toEqual([3, 'prompt', QUESTION, 'sent']);
+    bench.terminals.answer('demo-1', 'Still unclear.');
+    await bench.advance(10_000);
+    expect(bench.calls.at(-1).packet.turns[1].priorOwnerReply).toBe(answer);
+    await answerCall(restart ? 2 : 4, prompt(QUESTION));
+    expect(standing(id)).toEqual(['driving', 'The next prompt repeated the last one.']);
+    expect(bench.inputs.filter(([kind]) => kind === 'enter')).toHaveLength(2);
+  });
+
+  it('keeps a pending answer through restart and waits for the agent to settle', async () => {
+    const { id } = await blocked();
+    const { db, terminals, clock } = bench;
+    terminals.get('demo-1').working = true;
+    expect(bench.engine.reply(id, 1, 'Please wait.')).toBe(true);
+    await bench.engine.close();
+    bench = driverBench({ db, terminals, clock });
+    bench.engine.start();
+    await bench.advance(10_000);
+    expect(bench.calls).toEqual([]);
+    terminals.answer('demo-1', 'Checked.');
+    await bench.advance(10_000);
+    expect(bench.calls[0].packet.turns[0].ownerReply).toBe('Please wait.');
+    await answerCall(1, done());
+  });
+
+  it('rejects a reply while closing, after a terminal answer or after switching off', async () => {
+    const { id } = await blocked();
+    bench.closing.add('demo-1');
+    expect(bench.engine.reply(id, 1, 'Yes.')).toBe(false);
+    bench.closing.delete('demo-1');
+    bench.engine.ownerInput('demo-1', '\r');
+    expect(bench.engine.reply(id, 1, 'Yes.')).toBe(false);
+    await bench.engine.stopByOwner(id);
+    expect(bench.engine.reply(id, 1, 'Yes.')).toBe(false);
+    expect(bench.store.replyFor(id, 1)).toBeNull();
+  });
+
   it('stays on with its question, and asks and types nothing while nobody answers', async () => {
     const { id } = await blocked();
     await bench.advance(3_600_000);
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     expect(bench.calls).toHaveLength(1);
     expect(bench.inputs).toEqual([]);
     expect(bench.record(id)).toEqual(['driving', null, [[1, 'ask_owner', null, 'applied']]]);
@@ -59,12 +174,14 @@ describe('a driver that needs its owner', () => {
     bench.terminals.answer('demo-1', 'Deployed.');
     await bench.advance(10_000);
     expect(bench.calls).toHaveLength(2);
-    expect(bench.calls[1].packet).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message: 'Approve the deploy?', reason: 'It needs the owner' }] });
+    expect(bench.calls[1].packet).toMatchObject({ promptsLeft: 15, turns: [{ seq: 1, action: 'ask_owner', message: DEPLOY_QUESTION, reason: 'It needs the owner' }] });
+    expect(bench.calls[1].packet.turns[0]).not.toHaveProperty('ownerReply');
     await answerCall(2, prompt(QUESTION));
     await bench.advance(1_200);
     expect(bench.record(id)).toEqual(['driving', null, [[1, 'ask_owner', null, 'applied'], [2, 'prompt', QUESTION, 'sent']]]);
     bench.terminals.answer('demo-1', 'Line 12.');
     await bench.advance(10_000);
+    expect(bench.calls[2].packet.turns[0]).not.toHaveProperty('priorOwnerReply');
     await answerCall(3, done());
     expect(bench.record(id).slice(0, 2)).toEqual(['stopped', 'end_state_reached']);
   });
@@ -77,7 +194,7 @@ describe('a driver that needs its owner', () => {
     terminal.draft = null;
     terminal.transcript = ['• The parser test', '  fails on line 12.'];
     await bench.advance(20_000);
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     expect(bench.calls).toHaveLength(1);
   });
 
@@ -97,7 +214,7 @@ describe('a driver that needs its owner', () => {
     const third = bench.drive('demo-3');
     await bench.advance(5_000);
     await ownerAnswers('demo-2');
-    expect([first, second, third].map(({ id }) => standing(id))).toEqual([['driving', 'Approve the deploy?'], ['driving', null], ['driving', null]]);
+    expect([first, second, third].map(({ id }) => standing(id))).toEqual([['driving', DEPLOY_QUESTION], ['driving', null], ['driving', null]]);
     expect(bench.calls).toHaveLength(3);
   });
 
@@ -138,7 +255,7 @@ describe('a driver that needs its owner', () => {
     bench = driverBench({ db, terminals, clock });
     bench.engine.start();
     await bench.advance(20_000);
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     expect(bench.calls).toHaveLength(0);
     await ownerAnswers();
     expect(standing(id)).toEqual(['driving', null]);
@@ -148,7 +265,7 @@ describe('a driver that needs its owner', () => {
     const { id } = await blocked();
     hooks().before = unanswered;
     await bench.advance(120_000);
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     expect(bench.logged('driver.fault')).toHaveLength(1);
     hooks().before = async () => {};
     await ownerAnswers();
@@ -161,7 +278,7 @@ describe('a driver that needs its owner', () => {
     bench.engine.ownerInput('demo-1', '\r');
     bench.terminals.get('demo-1').working = true;
     await bench.advance(10_000);
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     bench.closing.delete('demo-1');
     bench.engine.sessionKept('demo-1');
     await bench.advance(5_000);
@@ -285,7 +402,7 @@ describe('an agent that works without its owner', () => {
   it('does not answer a question to the owner', async () => {
     const { id } = await blocked();
     await worksAlone();
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
     expect(bench.calls).toHaveLength(1);
     expect(bench.logged('driver.resumed')).toEqual([]);
     await ownerAnswers();
@@ -322,7 +439,7 @@ describe('an agent that works without its owner', () => {
     const { id } = await blocked();
     bench.engine.ownerInput('demo-1', data);
     await worksAlone();
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
   });
 
   it('is taken for one after pasted lines that were sent', async () => {
@@ -340,7 +457,7 @@ describe('an agent that works without its owner', () => {
     await answerCall(1, askOwner());
     bench.engine.ownerInput('demo-2', 'Yes\r');
     await worksAlone();
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
   });
 
   it('needs the owner again after a restart', async () => {
@@ -352,7 +469,7 @@ describe('an agent that works without its owner', () => {
     bench = driverBench({ db, terminals, clock });
     bench.engine.start();
     await worksAlone();
-    expect(standing(id)).toEqual(['driving', 'Approve the deploy?']);
+    expect(standing(id)).toEqual(['driving', DEPLOY_QUESTION]);
   });
 
   it('shows by itself that a late prompt was taken up, but not while text stands in the input', async () => {
@@ -478,7 +595,7 @@ describe('the record of a question', () => {
     const old = driverBench({ db });
     const { id } = old.seed('demo-1');
     old.store.stop(id, { reason: 'needs_owner', message: 'Approve?', closing: { lastSeq: 0, reason: 'why' } });
-    db.exec('DROP TABLE terminal_driver_questions');
+    db.exec('DROP TABLE terminal_driver_replies; DROP TABLE terminal_driver_questions');
     ensureDriverSchema(db);
     expect(old.store.get(id)).toMatchObject({ state: 'stopped', stopReason: 'needs_owner', message: 'Approve?', question: null });
     expect(db.prepare('SELECT count(*) AS n FROM terminal_driver_questions').get().n).toBe(0);

@@ -1290,7 +1290,7 @@ export default function TerminalArea({
     const handleKeyDown = (e) => {
       const isCmdOrCtrl = e.metaKey || e.ctrlKey;
       // The driver dialog covers the terminals: a shortcut must not act on one behind it.
-      if (!isCmdOrCtrl || driverControls.isOpen || showingWorker) return;
+      if (!isCmdOrCtrl || driverControls.isOpen || showingWorker || e.target?.closest?.('[data-driver-reply]')) return;
 
       const key = e.key.toLowerCase();
 
@@ -1553,7 +1553,7 @@ export default function TerminalArea({
                     style={{ fontSize: '10px', padding: '0 4px', borderRadius: 3, background: 'var(--bg-hover)', color: 'var(--text-secondary)', flexShrink: 0 }}
                   >{tabRepository}</span>
                 )}
-                {tabDrivers.length > 0 && <DriverTabIcon blocked={tabDrivers.some(driver => driver.activity === 'blocked')} />}
+                {tabDrivers.length > 0 && <DriverTabIcon drivers={tabDrivers} />}
                 <span
                   data-testid="terminal-tab-label"
                   style={{

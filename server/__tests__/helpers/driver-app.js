@@ -47,6 +47,7 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
   const rules = createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader: () => true });
   const engine = createEngine?.({ store, agentStore, runStore, isClosing, logger }) ?? {
     isRunning: vi.fn(() => true), isDeciding: id => deciding.has(id), watch: vi.fn(), reconcile: vi.fn(),
+    reply: vi.fn((id, seq, answer) => store.reply(id, seq, answer).applied),
     stopByOwner: vi.fn(async id => store.stop(id, { reason: 'owner', message: null })),
   };
 

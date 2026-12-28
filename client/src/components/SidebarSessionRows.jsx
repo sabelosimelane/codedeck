@@ -1,5 +1,6 @@
 import React from 'react';
 import { Bot } from 'lucide-react';
+import { driverBadge } from './drivers/DriverButton.jsx';
 import { getDisplayTerminalStatus, getVisualTerminalStatus } from '../utils/terminalActivity';
 
 function formatTimeSince(isoString) {
@@ -12,13 +13,17 @@ function formatTimeSince(isoString) {
   return `${Math.floor(mins / 60)}h ago`;
 }
 
+const MARKS = { decision: '!', delivery: '×', paused: 'Ⅱ' };
+const COLORS = { decision: 'var(--warning)', delivery: 'var(--danger)', paused: 'var(--text-muted)' };
+export const driverColor = attention => attention === null ? 'var(--accent)' : COLORS[attention];
+
 /** The mark of a driver that is on in a terminal, with its prompts sent of its limit, as on the terminal's own button. */
 function DrivingMark({ sessionId, driver }) {
-  const blocked = driver.activity === 'blocked';
-  const label = `Driver ${blocked ? 'needs you' : 'on'}: ${driver.promptsSent} of ${driver.promptCap} prompts`;
+  const { attention, status, count } = driverBadge(driver);
+  const label = `Driver ${status}: ${count}`;
   return (
-    <span data-testid={`sidebar-session-driver-${sessionId}`} title={label} aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, color: blocked ? 'var(--warning)' : 'var(--accent)', fontFamily: 'var(--font-mono)', fontSize: '10px', lineHeight: 1 }}>
-      <Bot size={11} />{/* Short, because the title beside it says which terminal it is. */ blocked ? '!' : `${driver.promptsSent}/${driver.promptCap}`}
+    <span data-testid={`sidebar-session-driver-${sessionId}`} data-attention={attention} title={label} aria-label={label} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0, color: driverColor(attention), fontFamily: 'var(--font-mono)', fontSize: '10px', lineHeight: 1 }}>
+      <Bot size={11} />{attention === null ? `${driver.promptsSent}/${driver.promptCap}` : MARKS[attention]}
     </span>
   );
 }

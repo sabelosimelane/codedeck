@@ -5,7 +5,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createProjectDeletionService } from '../project-deletion-service.js';
 import { createTerminalSessionDeleter } from '../routes/terminal-delete.js';
-import { askOwner, benchClock, benchTerminals, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
+import { DEPLOY_QUESTION, askOwner, benchClock, benchTerminals, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
 
 const QUESTION = 'Which log line shows it?';
 const UNCONFIRMED = 'Input could not be confirmed. Inspect the terminal before continuing.';
@@ -109,7 +109,7 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     second.calls[0].answer(askOwner());
     await settle();
     expect(second.record(id)).toEqual(['driving', null, [[1, 'ask_owner', null, 'applied']]]);
-    expect(questionOf(second, id)).toBe(askOwner().message);
+    expect(questionOf(second, id)).toBe(DEPLOY_QUESTION);
     expect(second.inputs).toEqual([]);
   });
 
@@ -172,20 +172,47 @@ describe('3.7 a process that dies in the middle of a turn', () => {
     expect(second.logged('driver.storage_fault')).toEqual([{ driverId: expect.any(String), field: expect.stringContaining(field), time: expect.any(String), traceId: null }]);
   });
 
-  it('does not start driving when the owner cannot be asked about an interrupted prompt', async () => {
+  it('rolls back every interrupted prompt when the second question fails, then recovers both from work', async () => {
     const first = newProcess();
-    const { id } = first.seed('demo-1');
-    first.seed('demo-2');
-    first.store.reserve(id, { lastSeq: 0, prompt: QUESTION, reason: 'r' });
+    const ids = ['demo-1', 'demo-2'].map(session => {
+      const { id } = first.seed(session);
+      first.store.reserve(id, { lastSeq: 0, prompt: QUESTION, reason: 'r' });
+      first.terminals.get(session).working = true;
+      return id;
+    });
     kill(first);
     const second = newProcess(first);
-    second.faulty.ask = () => { throw Object.assign(new Error('disk full'), { code: 'SQLITE_FULL' }); };
+    second.db.exec(`CREATE TEMP TRIGGER fail_second BEFORE INSERT ON terminal_driver_questions
+      WHEN (SELECT count(*) FROM terminal_driver_questions) = 1
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
     expect(() => second.engine.start()).toThrow('disk full');
+    expect(second.engine.isRunning()).toBe(false);
     await second.advance(60_000);
     expect(second.calls).toHaveLength(0);
     expect(second.logged('driver.storage_fault')).toHaveLength(1);
-    // The owner can still switch off what was left.
-    expect((await second.engine.stopByOwner(id)).driver).toMatchObject({ state: 'stopped', stopReason: 'owner' });
+    for (const id of ids) {
+      expect(second.store.get(id).pending).toBe(true);
+      expect(second.record(id)[2]).toEqual([[1, 'prompt', QUESTION, 'pending']]);
+    }
+    expect(second.logged('driver.turn')).toEqual([]);
+    expect(second.logged('driver.blocked')).toEqual([]);
+    kill(second);
+    const third = newProcess(second);
+    third.engine.start();
+    for (const id of ids) expect(third.record(id)).toEqual(IN_DOUBT);
+    await third.advance(5_000);
+    expect(third.logged('driver.resumed').map(event => event.by)).toEqual(['work', 'work']);
+  });
+
+  it('logs the interrupted prompt when the owner switches off after a failed start', async () => {
+    const bench = newProcess();
+    const { id } = bench.seed('demo-1');
+    bench.store.reserve(id, { lastSeq: 0, prompt: QUESTION, reason: 'r' });
+    bench.db.exec(`CREATE TEMP TRIGGER fail_question BEFORE INSERT ON terminal_driver_questions
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+    expect(() => bench.engine.start()).toThrow('disk full');
+    expect((await bench.engine.stopByOwner(id)).driver).toMatchObject({ state: 'stopped', stopReason: 'owner' });
+    expect(bench.logged('driver.turn')).toEqual([expect.objectContaining({ driverId: id, seq: 1, status: 'unconfirmed' })]);
   });
 
   it('lists the active drivers oldest first, each with its turns', () => {

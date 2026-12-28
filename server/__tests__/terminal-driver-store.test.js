@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { DRIVER_PAUSES, formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import {
   DRIVER_ACTIONS,
   DRIVER_ACTIVITIES,
@@ -24,9 +25,8 @@ import { createDriverSettingsStore, DriverSettingsError } from '../terminal-driv
 
 const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const INCARNATION = '22222222-2222-4222-8222-222222222222';
-const TABLES = ['terminal_driver_questions', 'terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
-// The one that came later: a database without it is an earlier one, not a damaged one.
-const ADDED = 'terminal_driver_questions';
+const TABLES = ['terminal_driver_questions', 'terminal_driver_replies', 'terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
+const QUESTION = formatDriverQuestion({ message: 'Publish?', reason: 'Public release', recommendation: 'Wait' });
 const INDEXES = ['terminal_drivers_created', 'terminal_drivers_driving', 'terminal_drivers_session'];
 const T0 = Date.parse('2026-12-24T10:00:00.000Z');
 
@@ -79,7 +79,7 @@ describe('2.1 schema', () => {
     for (const list of [DRIVER_STATES, DRIVER_ACTIVITIES, DRIVER_ACTIONS, DRIVER_TURN_STATUSES, DRIVER_STOP_REASONS]) expect(Object.isFrozen(list)).toBe(true);
   });
 
-  it('creates the four tables and their indexes in an empty database', () => {
+  it('creates the driver tables and their indexes in an empty database', () => {
     store();
     expect(names('table')).toEqual(TABLES);
     expect(names('index')).toEqual(INDEXES);
@@ -96,6 +96,9 @@ describe('2.1 schema', () => {
     expect(db.prepare('PRAGMA table_info(terminal_driver_questions)').all().map(column => [column.name, column.type, column.notnull, column.pk])).toEqual([
       ['driver_id', 'TEXT', 1, 1], ['seq', 'INTEGER', 1, 2], ['message', 'TEXT', 1, 0], ['answered_at', 'TEXT', 0, 0],
     ]);
+    expect(db.prepare('PRAGMA table_info(terminal_driver_replies)').all().map(column => [column.name, column.type, column.notnull, column.pk])).toEqual([
+      ['driver_id', 'TEXT', 1, 1], ['seq', 'INTEGER', 1, 2], ['answer', 'TEXT', 1, 0],
+    ]);
   });
 
   it('adds them to a workspace that already holds other data, and leaves that data alone', () => {
@@ -111,12 +114,16 @@ describe('2.1 schema', () => {
     const open = () => { const handle = new Database(file); handle.pragma('foreign_keys = ON'); return handle; };
     let handle = open();
     try {
-      const created = createDriverStore(handle, { now }).start(() => snapshot());
-      createDriverStore(handle, { now });
+      const s = createDriverStore(handle, { now });
+      const { id } = begin(s);
+      s.ask(id, { lastSeq: 0, message: QUESTION, reason: 'Public release' });
+      const { driver } = s.reply(id, 1, 'Wait until Friday.');
       createDriverSettingsStore(handle, { agentStore: { get: () => null } });
       handle.close();
       handle = open();
-      expect(createDriverStore(handle, { now }).get(created.id)).toEqual(created);
+      const reopened = createDriverStore(handle, { now });
+      expect(reopened.get(id)).toEqual(driver);
+      expect(reopened.replyFor(id, 1)).toBe('Wait until Friday.');
     } finally {
       handle.close();
       fs.rmSync(folder, { recursive: true, force: true });
@@ -133,7 +140,7 @@ describe('2.1 schema', () => {
     expect(db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all()).toEqual(before);
   });
 
-  it.each([...TABLES.filter(name => name !== ADDED).map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
+  it.each([...TABLES.filter(name => name !== 'terminal_driver_replies').map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
     store();
     db.pragma('foreign_keys = OFF');
     db.exec(`DROP ${type} ${name}`);
@@ -141,10 +148,22 @@ describe('2.1 schema', () => {
     expect(() => store()).toThrow(new RegExp(`terminal driver schema: ${name} does not match`));
   });
 
-  it('refuses a table of questions that is not this one, and creates no other', () => {
+  it.each(['terminal_driver_questions', 'terminal_driver_replies'])('refuses a malformed %s', name => {
     store();
-    db.exec(`DROP TABLE ${ADDED}; CREATE TABLE ${ADDED} (driver_id TEXT NOT NULL, seq INTEGER NOT NULL, message TEXT)`);
-    expect(() => store()).toThrow(new RegExp(`${ADDED} does not match`));
+    db.exec(`DROP TABLE ${name}; CREATE TABLE ${name} (driver_id TEXT NOT NULL, seq INTEGER NOT NULL, message TEXT)`);
+    expect(() => store()).toThrow(new RegExp(`${name} does not match`));
+  });
+
+  it('adds replies without changing an existing open question', () => {
+    const s = store();
+    const { id } = begin(s);
+    s.ask(id, { lastSeq: 0, message: QUESTION, reason: 'Public release' });
+    const before = s.history(id);
+    db.exec('DROP TABLE terminal_driver_replies');
+    const upgraded = store();
+    expect(upgraded.history(id)).toEqual(before);
+    expect(upgraded.replyFor(id, 1)).toBeNull();
+    expect(upgraded.reply(id, 1, 'Wait').applied).toBe(true);
   });
 
   it('SQLite refuses a question without its turn, a second one and one without words, and removes it with its driver', () => {
@@ -259,6 +278,87 @@ describe('2.1 schema', () => {
       expect(documented, table).toEqual(db.prepare(`PRAGMA table_info(${table})`).all().map(column => column.name));
     }
     for (const index of INDEXES) expect(document).toContain(index);
+  });
+});
+
+describe('owner replies', () => {
+  const ask = (s, message = QUESTION) => {
+    const { id } = begin(s);
+    s.ask(id, { lastSeq: 0, message, reason: 'Public release' });
+    return id;
+  };
+
+  it('accepts only the exact open question once, without changing history or using a prompt', () => {
+    const s = store();
+    const id = ask(s);
+    const { turns } = s.history(id);
+    const answer = 'Wait.\nCheck the tests first.';
+    clock += 1000;
+    expect(s.reply(id, 2, answer).applied).toBe(false);
+    expect(s.reply(id, 1, answer)).toMatchObject({ applied: true, driver: { lastSeq: 1, promptsSent: 0, question: null } });
+    expect(s.reply(id, 1, 'Publish').applied).toBe(false);
+    expect(s.resume(id, 1).applied).toBe(false);
+    expect(s.replyFor(id, 1)).toBe(answer);
+    expect(s.replyFor(id, 2)).toBeNull();
+    expect(questionRows(id)[0].answered_at).toBe(now());
+    expect(s.history(id).turns).toEqual(turns);
+    expect(() => db.prepare('INSERT INTO terminal_driver_replies VALUES (?,?,?)').run(id, 1, answer)).toThrow(/UNIQUE constraint/);
+    expect(() => db.prepare('INSERT INTO terminal_driver_replies VALUES (?,?,?)').run(id, 2, answer)).toThrow(/FOREIGN KEY constraint/);
+  });
+
+  it.each([DRIVER_PAUSES.unconfirmed, DRIVER_PAUSES.notAccepted, DRIVER_PAUSES.changing, 'Legacy question?'])('refuses a reply to %s', message => {
+    const s = store();
+    const id = ask(s, message);
+    expect(s.reply(id, 1, 'Wait').applied).toBe(false);
+    expect(s.replyFor(id, 1)).toBeNull();
+    expect(s.get(id).question).toEqual({ seq: 1, message });
+  });
+
+  it.each(['stop', 'resume'])('rejects a reply after %s', action => {
+    const s = store();
+    const id = ask(s);
+    if (action === 'stop') s.stop(id, { reason: 'owner', message: null });
+    else s.resume(id, 1);
+    expect(s.reply(id, 1, 'Wait').applied).toBe(false);
+    expect(s.replyFor(id, 1)).toBeNull();
+  });
+
+  it('guards identity on read and write and rejects noncanonical or sensitive replies', () => {
+    const s = store();
+    const id = ask(s);
+    for (const method of [s.reply, s.replyFor]) {
+      expect(() => method('bad', 1, 'Wait')).toThrow(/id/);
+      expect(() => method(id, 0, 'Wait')).toThrow(/seq/);
+    }
+    for (const answer of [null, '', ' Wait', 'Wait\r\nplease', 'a'.repeat(1001), 'secret: abcdefgh']) {
+      expect(() => s.reply(id, 1, answer)).toThrow(expect.objectContaining({ entity: 'terminal_driver_replies', field: 'answer' }));
+    }
+    expect(s.get(id).question.seq).toBe(1);
+    expect(s.reply(id, 1, 'a'.repeat(1000)).applied).toBe(true);
+  });
+
+  it('rolls back both the answer and the timestamp when a write cannot be read back exactly', () => {
+    const s = store();
+    const id = ask(s);
+    db.exec("CREATE TRIGGER changed AFTER INSERT ON terminal_driver_replies BEGIN UPDATE terminal_driver_replies SET answer='Changed'; END");
+    expect(() => s.reply(id, 1, 'Wait')).toThrow(DriverRecordError);
+    expect(questionRows(id)[0].answered_at).toBeNull();
+    expect(s.replyFor(id, 1)).toBeNull();
+  });
+
+  it.each([
+    "UPDATE terminal_driver_replies SET answer=' secret'",
+    "UPDATE terminal_driver_replies SET answer='secret: abcdefgh'",
+    "UPDATE terminal_driver_questions SET message='Legacy'",
+    'UPDATE terminal_driver_questions SET answered_at=NULL',
+    "UPDATE terminal_driver_questions SET answered_at='bad'",
+    'UPDATE terminal_driver_questions SET seq=2',
+  ])('rejects corrupt stored replies after %s', sql => {
+    const s = store();
+    const id = ask(s);
+    s.reply(id, 1, 'Wait');
+    corrupt(sql);
+    expect(() => s.replyFor(id, 1)).toThrow(DriverRecordError);
   });
 });
 
@@ -419,6 +519,11 @@ describe('2.2 guarded reads', () => {
 });
 
 describe('2.2 atomic commits', () => {
+  it.each(['message', 'reason', 'input'])('rejects an invalid recovery %s even before any driver is active', field => {
+    const s = store();
+    expect(() => s.recoverPending({ message: DRIVER_PAUSES.unconfirmed, reason: 'Interrupted', input: 'unconfirmed', [field]: null })).toThrow(field);
+  });
+
   it('starts one driver from the snapshot prepared inside the transaction', () => {
     const s = store();
     const created = s.start(({ isDriven }) => {

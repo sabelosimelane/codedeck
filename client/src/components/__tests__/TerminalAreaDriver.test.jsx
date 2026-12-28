@@ -61,6 +61,14 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 describe('5.6 the button and the tab', () => {
+  it('does not take over a shortcut while typing a driver reply', async () => {
+    await show();
+    render(<div data-driver-reply=""><textarea aria-label="Your reply" /></div>);
+    const input = screen.getByRole('textbox', { name: 'Your reply' });
+    expect(fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(card('demo-1').dataset.maximized).not.toBe('true');
+  });
+
   it('stands beside Maximize in every pane and names its terminal', async () => {
     split();
     await show(1);
@@ -87,7 +95,37 @@ describe('5.6 the button and the tab', () => {
     expect([driverButton('demo-1').textContent, driverButton('demo-1').dataset.driving, driverButton('demo-2').dataset.driving]).toEqual(['', 'false', 'true']);
     expect([within(tab('demo-1')).queryByTestId('terminal-tab-driver'), within(tab('demo-2')).queryByTestId('terminal-tab-driver') !== null]).toEqual([null, true]);
   });
-  it('turns amber and says that it needs the owner while the driver is blocked, on the pane and its tab only', async () => {
+  it.each([
+    ['delivery', 'Input could not be confirmed. Inspect the terminal before continuing.', 'Delivery issue'],
+    ['paused', 'The terminal changed during three consecutive decisions.', 'Paused'],
+  ])('distinguishes a %s interruption from an owner decision on the pane and tab', async (attention, message, label) => {
+    backend.drivers = [blockedRow({ message })];
+    await show();
+    const icon = await within(tab('demo-1')).findByTestId('terminal-tab-driver');
+    const button = driverButton('demo-1');
+    expect(button.textContent).toBe(label);
+    expect(button.dataset.attention).toBe(attention);
+    expect(button.title).toBe(`Driver for demo-1: ${label.toLowerCase()}, 2 of 15 prompts`);
+    expect(button.getAttribute('aria-label')).toBe(button.title);
+    expect(icon.dataset.attention).toBe(attention);
+    expect(icon.getAttribute('aria-label')).toBe(`Driver ${label.toLowerCase()}:`);
+    expect(icon.title).toBe(`Driver ${label.toLowerCase()}`);
+  });
+  it('keeps the decision visible alongside a delivery issue in a split tab', async () => {
+    split();
+    backend.drivers = [
+      blockedRow({ message: 'Input could not be confirmed. Inspect the terminal before continuing.' }),
+      blockedRow({ id: uuid(3), sessionId: 'demo-2' }),
+    ];
+    await show(1);
+    const icon = await screen.findByTestId('terminal-tab-driver');
+    expect(icon.dataset.attention).toBe('decision');
+    expect(icon.title).toBe('Driver needs you in 1 of 2 terminals · Delivery issue in 1 of 2 terminals');
+    expect(icon.getAttribute('aria-label')).toBe(icon.title);
+    expect(driverButton('demo-1').textContent).toBe('Delivery issue');
+    expect(driverButton('demo-2').textContent).toBe('Needs you');
+  });
+  it('turns amber and says that it needs the owner while the driver asks a question, on the pane and its tab only', async () => {
     backend.drivers = [driverRow({ sessionId: 'demo-2', promptsSent: 3 }), driverRow({ id: uuid(3), sessionId: 'demo-1' })];
     await show();
     await waitFor(() => expect(driverButton('demo-2').textContent).toBe('3/15'));
@@ -225,6 +263,29 @@ describe('5.6 Drive again', () => {
     await dialog('Driver — Parser fix');
   };
   const again = () => click(screen.getByRole('button', { name: 'Drive again' }));
+
+  it('shows the record failure without offering Start for a running driver', async () => {
+    backend.drivers = [driverRow()];
+    await show();
+    backend.before = call => call.url.endsWith(DRIVER_ID)
+      ? problem(503, 'Record unavailable', { path: call.url }) : undefined;
+    await click(driverButton('demo-1'));
+    expect(toasts()).toEqual(['Record unavailable']);
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('discards a pending Drive again lookup when the record disappears', async () => {
+    await openStopped();
+    let release;
+    backend.before = call => call.url.includes('size=1&') || call.url.endsWith('size=1')
+      ? new Promise(resolve => { release = resolve; }) : undefined;
+    await again();
+    backend.change(DRIVER_ID, { currentTerminal: false });
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull(), { timeout: 3500 });
+    backend.drivers = [];
+    await act(async () => release());
+    expect(toasts()).toEqual(['The terminal changed. Open Driver again']);
+  });
 
   it('opens a Start with what the record had', async () => {
     await openStopped();

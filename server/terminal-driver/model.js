@@ -1,13 +1,14 @@
 // Asks the driver's saved agent for one decision, behind a circuit breaker of its own.
 // Nothing here retries, picks another agent or touches a terminal.
+import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import CircuitBreaker from 'opossum';
 import { DRIVER_BREAKER, effortError, integerError, parseDriverPreset, requireValid, storedEffortError, textError, uuidError } from '../../shared/terminal-driver.mjs';
 import { parseDecision } from './decision.js';
 import { buildDecisionPacket } from './packet.js';
 
 const MESSAGES = {
-  agent_unavailable: name => `Agent ${name} is unavailable or changed.`,
-  no_decision: name => `Agent ${name} did not return a valid decision.`,
+  agent_unavailable: DRIVER_PAUSES.unavailable,
+  no_decision: DRIVER_PAUSES.invalid,
 };
 
 /** No decision was made. `message` is what the driver's closing record shows; `reason` is a safe word for logs. */

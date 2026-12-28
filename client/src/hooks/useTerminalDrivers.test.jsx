@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useTerminalDrivers } from './useTerminalDrivers.js';
-import { DRIVER_ID, TARGET, blockedRow, closingTurn, driverBackend, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from '../utils/__tests__/driverFixture.js';
+import { DRIVER_ID, TARGET, askTurn, blockedRow, closingTurn, driverBackend, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from '../utils/__tests__/driverFixture.js';
 
 const LIST = '/api/terminal-drivers?state=driving&page=0&size=100';
 const OTHER = uuid(3);
@@ -179,6 +179,278 @@ describe('5.2 the toast at the end', () => {
 describe('a driver that asks its owner', () => {
   const title = { 'demo-1': { title: 'Parser fix' } };
   const NEEDS_YOU = { type: 'warning', message: 'Driver needs you: Parser fix' };
+
+  const decision = 'Ship release 4?\n\nWhy it matters\nChanges production.\n\nRecommendation\nWait for tests.';
+  async function asking() {
+    backend.drivers = [driverRow({ promptsSent: 0 })];
+    const controls = { open: vi.fn(), dismiss: vi.fn() };
+    showToast.mockReturnValue(42);
+    const view = renderHook(() => useTerminalDrivers(showToast, title, controls));
+    await wait(0);
+    backend.block(DRIVER_ID, decision);
+    await wait(2_000);
+    return { ...view, ...controls, notice: toasts()[0] };
+  }
+
+  it.each(['lookup', 'panel', 'list'])('ignores a late waiting snapshot from a %s but accepts a later resume', async source => {
+    const { result, dismiss } = await asking();
+    backend.goOn(DRIVER_ID);
+    await wait(2_000);
+    dismiss.mockClear();
+    const held = gate();
+    const old = backend.find(DRIVER_ID);
+    let reading;
+    if (source === 'lookup') {
+      backend.before = call => call.url.includes('sessionId=') ? held.promise : undefined;
+      reading = result.current.lookup('demo-1');
+    } else if (source === 'panel') {
+      backend.before = call => call.url.endsWith(DRIVER_ID) ? held.promise : undefined;
+      reading = result.current.openRecord(DRIVER_ID);
+    } else {
+      backend.before = call => call.url === LIST ? held.promise : undefined;
+      await wait(2_000);
+    }
+    backend.block(DRIVER_ID, decision);
+    if (source === 'lookup') await wait(2_000);
+    else await act(async () => result.current.lookup('demo-1'));
+    expect(result.current.activeBySession.get('demo-1').questionSeq).toBe(2);
+    backend.before = () => undefined;
+    held.open(source === 'panel' ? reply(old) : reply(envelope([old], { size: source === 'list' ? 100 : 1 }), { target: TARGET }));
+    await act(async () => {
+      const found = await reading;
+      if (source === 'lookup') expect(found.driver.questionSeq).toBe(2);
+    });
+    if (source === 'panel') expect(result.current.record.driver.questionSeq).toBe(2);
+    expect(result.current.activeBySession.get('demo-1').questionSeq).toBe(2);
+    await wait(4_000);
+    expect(dismiss).not.toHaveBeenCalled();
+    expect(toasts()).toHaveLength(2);
+    backend.goOn(DRIVER_ID);
+    await wait(2_000);
+    expect(result.current.activeBySession.get('demo-1').activity).toBe('waiting_for_agent');
+    expect(dismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the second notice when a lookup for the first question arrives late', async () => {
+    const { result, dismiss } = await asking();
+    const held = gate();
+    const old = reply(envelope(backend.drivers), { target: TARGET });
+    backend.before = call => call.url.includes('sessionId=') ? held.promise : undefined;
+    const lookup = result.current.lookup('demo-1');
+    backend.block(DRIVER_ID, decision);
+    await wait(2_000);
+    expect(toasts()).toHaveLength(2);
+    dismiss.mockClear();
+    held.open(old);
+    await act(async () => {
+      expect((await lookup).driver.questionSeq).toBe(2);
+    });
+    expect(result.current.activeBySession.get('demo-1').questionSeq).toBe(2);
+    expect(dismiss).not.toHaveBeenCalled();
+    await act(async () => toasts()[1].reply('New'));
+    expect(backend.sent('POST')[0][2].seq).toBe(2);
+  });
+
+  it('keeps the later question when a panel read returns after a lookup', async () => {
+    const { result } = await asking();
+    const held = gate();
+    const old = reply(backend.find(DRIVER_ID));
+    backend.before = call => call.url.endsWith(DRIVER_ID) ? held.promise : undefined;
+    const opening = result.current.openRecord(DRIVER_ID);
+    backend.block(DRIVER_ID, decision);
+    await act(async () => result.current.lookup('demo-1'));
+    held.open(old);
+    await act(async () => opening);
+    expect(result.current.record.driver.questionSeq).toBe(2);
+    expect(result.current.activeBySession.get('demo-1').questionSeq).toBe(2);
+  });
+
+  it('keeps a newer decision pending while its record still shows an earlier question', async () => {
+    const { result } = await asking();
+    const old = reply(backend.find(DRIVER_ID));
+    backend.block(DRIVER_ID, decision);
+    backend.before = call => call.url.endsWith(DRIVER_ID) ? old : undefined;
+    await wait(2_000);
+    expect(result.current.activeBySession.get('demo-1').questionSeq).toBe(2);
+    backend.before = () => undefined;
+    await wait(2_000);
+    expect(toasts()).toHaveLength(2);
+    expect(toasts()[1].reply).toBeTypeOf('function');
+  });
+
+  it('replaces an identical question and sends only the new sequence', async () => {
+    const { notice, dismiss, open } = await asking();
+    backend.block(DRIVER_ID, decision, 2);
+    backend.turns.set(DRIVER_ID, [askTurn(1, { message: decision }), askTurn(2, { message: decision })]);
+    await wait(2_000);
+    expect(dismiss).toHaveBeenCalledWith(42);
+    expect(toasts()).toHaveLength(2);
+    notice.action.onClick();
+    expect(open).not.toHaveBeenCalled();
+    await expect(notice.reply('Old')).rejects.toThrow(/no longer open/);
+    await act(async () => toasts()[1].reply('New'));
+    expect(backend.sent('POST')).toEqual([['POST', `/api/terminal-drivers/${DRIVER_ID}/replies`, { seq: 2, answer: 'New' }]]);
+  });
+
+  it('ignores a list begun before reply and never re-fetches the answered question', async () => {
+    const { result, notice } = await asking();
+    const old = reply(envelope(backend.drivers, { size: 100 }));
+    const held = gate();
+    backend.before = call => {
+      if (call.url === LIST) return held.promise;
+      if (call.method === 'POST') return reply({ driverId: DRIVER_ID, seq: 1 });
+    };
+    await wait(2_000);
+    await act(async () => notice.reply('Yes'));
+    backend.before = () => undefined;
+    held.open(old);
+    await wait(0);
+    expect(result.current.activeBySession.get('demo-1').activity).toBe('waiting_for_agent');
+    backend.goOn(DRIVER_ID);
+    await wait(4_000);
+    expect(backend.calls.filter(isTurns)).toHaveLength(1);
+  });
+
+  it('adopts a later driver record while checking a pending decision', async () => {
+    backend.drivers = [driverRow()];
+    const view = await mount();
+    backend.block(DRIVER_ID, decision);
+    backend.before = call => {
+      if (call.url.endsWith(DRIVER_ID)) backend.goOn(DRIVER_ID);
+    };
+    await wait(2_000);
+    expect(view.result.current.activeBySession.get('demo-1').activity).toBe('waiting_for_agent');
+    expect(toasts()).toEqual([]);
+  });
+
+  it('refuses opening and replying while stale, recovers, and guards a stop in flight', async () => {
+    const { notice, open, result } = await asking();
+    backend.before = () => problem(503, 'Busy');
+    await wait(2_000);
+    await expect(notice.reply('Wait')).rejects.toThrow(/refresh before replying/);
+    expect(notice.action.onClick()).toBe(false);
+    expect(toasts().at(-1).message).toMatch(/until driver status refreshes/);
+    backend.before = () => undefined;
+    await wait(2_000);
+    const held = gate();
+    backend.before = () => held.promise;
+    let stopping;
+    act(() => { stopping = result.current.stop(DRIVER_ID); });
+    await expect(notice.reply('Wait')).rejects.toThrow(/no longer open/);
+    expect(notice.action.onClick()).toBe(false);
+    expect(open).not.toHaveBeenCalled();
+    held.open();
+    await act(async () => stopping);
+  });
+
+  it.each(['unmount', 'replaced'])('disables both actions after %s', async reason => {
+    const { notice, open, unmount } = await asking();
+    if (reason === 'unmount') unmount();
+    else {
+      backend.change(DRIVER_ID, { currentTerminal: false });
+      await wait(2_000);
+    }
+    await expect(notice.reply('Wait')).rejects.toThrow(/no longer open/);
+    notice.action.onClick();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it.each([400, 409])('preserves the %i refusal when replying', async status => {
+    const { notice } = await asking();
+    const errors = status === 400 ? [{ field: 'answer', message: 'Please revise' }] : [];
+    backend.before = call => problem(status, 'Refused', { path: call.url, errors });
+    await expect(notice.reply('Wait')).rejects.toMatchObject({ name: 'DriverApiError', status, errors, message: 'Refused' });
+  });
+
+  it('never replies against the next turn when history advanced but the wording did not', async () => {
+    backend.drivers = [driverRow({ promptsSent: 0 })];
+    await mount();
+    backend.block(DRIVER_ID, decision);
+    backend.turns.set(DRIVER_ID, [askTurn(1, { message: decision }), askTurn(2, { message: decision })]);
+    await wait(2_000);
+    expect(toasts()).toEqual([]);
+    backend.change(DRIVER_ID, { questionSeq: 2 });
+    await wait(2_000);
+    expect(toasts()[0].reply).toBeTypeOf('function');
+  });
+
+  it('binds a reply to the last question even after earlier questions and skips duplicate sends', async () => {
+    backend.drivers = [driverRow({ promptsSent: 0 })];
+    const open = vi.fn();
+    const dismiss = vi.fn();
+    showToast.mockReturnValue(42);
+    renderHook(() => useTerminalDrivers(showToast, title, { open, dismiss }));
+    await wait(0);
+    backend.block(DRIVER_ID, decision, 2);
+    backend.turns.set(DRIVER_ID, [askTurn(1), askTurn(2, { message: decision })]);
+    await wait(2_000);
+    const send = toasts()[0].reply;
+    const pending = gate();
+    backend.before = call => call.method === 'POST' ? pending.promise : undefined;
+    const sending = send('No.');
+    await expect(send('Yes.')).rejects.toThrow(/already/);
+    backend.goOn(DRIVER_ID);
+    pending.open(reply({ driverId: DRIVER_ID, seq: 2 }));
+    await act(async () => sending);
+    expect(dismiss).toHaveBeenCalledWith(42);
+    expect(open).not.toHaveBeenCalled();
+    expect(toasts().at(-1)).toMatchObject({ type: 'success', message: 'Reply sent to driver' });
+    await wait(2_000);
+    await expect(send('Yes.')).rejects.toThrow(/no longer/);
+    expect(backend.sent('POST')).toEqual([['POST', `/api/terminal-drivers/${DRIVER_ID}/replies`, { seq: 2, answer: 'No.' }]]);
+  });
+
+  it('only offers a verified decision and never replays a failed reply on poll', async () => {
+    backend.drivers = [driverRow()];
+    await mount(title);
+    backend.block(DRIVER_ID, decision);
+    backend.turns.set(DRIVER_ID, [promptTurn(1), promptTurn(2), askTurn(3, { message: decision }), askTurn(4)]);
+    await wait(2_000);
+    expect(toasts().some(item => item.reply)).toBe(false);
+    // The history advanced between the driver and history reads. Wait for a new sequence.
+    await wait(4_000);
+    expect(backend.calls.filter(isTurns)).toHaveLength(1);
+    backend.block(DRIVER_ID, decision);
+    await wait(2_000);
+    const send = toasts().at(-1).reply;
+    backend.before = call => call.method === 'POST' ? Promise.reject(new Error('network')) : undefined;
+    await expect(send('No.')).rejects.toThrow(/confirm/);
+    await wait(4_000);
+    expect(backend.sent('POST')).toHaveLength(1);
+  });
+
+  it('announces a decision with its stakes and recommendation, and opens only its current terminal', async () => {
+    backend.drivers = [driverRow()];
+    const open = vi.fn();
+    const dismiss = vi.fn();
+    showToast.mockReturnValue(42);
+    renderHook(() => useTerminalDrivers(showToast, title, { open, dismiss }));
+    await wait(0);
+    const message = 'Deploy release 4?\n\nWhy it matters\nLive users will see the change.\n\nRecommendation\nWait for the final checks.';
+    backend.block(DRIVER_ID, message);
+    await wait(6_000);
+    expect(toasts()).toEqual([{ ...NEEDS_YOU, detail: message, reply: expect.any(Function), action: { label: 'Open terminal', onClick: expect.any(Function) } }]);
+    const click = toasts()[0].action.onClick;
+    click();
+    expect(open).toHaveBeenCalledWith('demo-1');
+    backend.goOn(DRIVER_ID);
+    await wait(2_000);
+    expect(dismiss).toHaveBeenCalledWith(42);
+    click();
+    expect(open).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['Input could not be confirmed. Inspect the terminal before continuing.', 'Driver delivery issue', 'error'],
+    ['No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'Driver delivery issue', 'error'],
+    ['Agent Reviewer did not return a valid decision.', 'Driver paused', 'warning'],
+  ])('announces a technical issue once without asking for approval (%s)', async (message, heading, type) => {
+    backend.drivers = [driverRow()];
+    await mount(title);
+    backend.block(DRIVER_ID, message);
+    await wait(6_000);
+    expect(toasts()).toEqual([{ type, message: `${heading}: Parser fix`, detail: message }]);
+  });
 
   it('stays shown as blocked, and says so once for each question', async () => {
     backend.drivers = [driverRow()];

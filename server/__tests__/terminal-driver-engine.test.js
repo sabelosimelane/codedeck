@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDriverEngine } from '../terminal-driver/engine.js';
 import { agentScreen } from './helpers/driver-screens.js';
-import { askOwner, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
+import { DEPLOY_QUESTION, askOwner, deferred, done, driverBench, prompt, settle } from './helpers/driver-bench.js';
 
 const QUESTION = 'Which log line shows it?';
 const SHELL = { command: 'zsh', screen: { rows: ['user@host ~/work/demo %'], cursorRow: 0, cursorColumn: 24 } };
@@ -185,6 +185,11 @@ describe('3.5 scheduling', () => {
     expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'sent'], [2, 'prompt', 'What does it expect?', 'sent']));
     expect(stored(id)).toEqual(blockedWith('The limit of 2 prompts is used up. Switch off and drive again to go on.'));
     expect(bench.inputs.filter(([kind]) => kind === 'enter')).toHaveLength(2);
+  });
+
+  it.each(['get', 'recoverPending', 'reply', 'replyFor'])('requires support from store.%s', name => {
+    const { dependencies } = bench;
+    expect(() => createDriverEngine({ ...dependencies, store: { ...dependencies.store, [name]: null } })).toThrow(`store.${name}`);
   });
 
   it('needs every collaborator, and runs only between start and close', async () => {
@@ -539,6 +544,16 @@ describe('3.6 one turn', () => {
     const typed = () => bench.inputs.filter(([name]) => name === 'literal').map(([, , text]) => text);
     const answered = async () => { bench.terminals.add('demo-1'); const { id } = await deciding(); bench.calls[0].answer(prompt(LONG)); await settle(); return id; };
 
+    it('asks before reserving or typing even a prefix of an unsplittable line', async () => {
+      bench.terminals.add('demo-1');
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt('x'.repeat(550) + '/'.repeat(850) + 'b'));
+      await settle();
+      expect(bench.inputs).toEqual([]);
+      expect(stored(id)).toEqual(blockedWith(NO_DECISION));
+      expect(bench.store.get(id).promptsSent).toBe(0);
+    });
+
     it('is typed in pieces and sent once', async () => {
       const id = await answered();
       expect(typed()).toHaveLength(1);
@@ -753,6 +768,7 @@ describe('3.6 one turn', () => {
     expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
     expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     expect(bench.terminals.get('demo-1').draft).toBe('my own words');
+    expect(bench.store.history(id).turns.at(-1).reason).toBe('The terminal changed before the driver could type this prompt. The driver left the input untouched.');
   });
 
   it.each([['literal', [LITERAL]], ['enter', [LITERAL, ENTER]]])('leaves a failed %s unconfirmed and types no more', async (name, inputs) => {
@@ -764,6 +780,7 @@ describe('3.6 one turn', () => {
     expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', QUESTION, 'unconfirmed']));
     // The Enter arrived although tmux said otherwise, and the agent at work answers the question.
     expect(stored(id)).toEqual(blockedWith(name === 'enter' ? null : UNCONFIRMED));
+    expect(bench.store.history(id).turns.at(-1).reason).toBe('The prompt may still stand in the terminal');
   });
 
   it.each([['the check after typing', 100, [LITERAL]], ['the confirmation', 1_200, [LITERAL, ENTER]]])('leaves the prompt unconfirmed when %s cannot be read, or the terminal ended by then', async (_name, ms, inputs) => {
@@ -774,6 +791,9 @@ describe('3.6 one turn', () => {
     await bench.advance(1);
     expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     expect(bench.inputs).toEqual(inputs);
+    expect(bench.store.history(id).turns.at(-1).reason).toBe(ms === 100
+      ? 'The driver could not read the terminal, so it paused before pressing Enter.'
+      : 'The prompt may still stand in the terminal');
     reads().before = async () => {};
     const second = bench.drive('demo-2');
     await bench.advance(5_000);
@@ -836,6 +856,9 @@ describe('3.6 what changes between the typed line and Enter', () => {
     const { id } = await turnWith(change);
     const by = /row|transcript|output/.test(name) ? 'above' : 'input';
     expect(bench.logged('driver.input_doubted')).toEqual([{ driverId: id, sessionId: 'demo-1', seq: 1, by, time: expect.any(String) }]);
+    expect(bench.store.history(id).turns.at(-1).reason).toBe(by === 'above'
+      ? 'The text above the input changed, so the driver paused before pressing Enter.'
+      : 'The driver could not verify the draft against the prompt, so it paused before pressing Enter.');
     expect(bench.inputs).toEqual([['literal', 'demo-1', LINE]]);
     expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', LINE, 'unconfirmed']));
     expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
@@ -893,7 +916,7 @@ describe('3.3 Claude at its prompt with work in the background', () => {
 
   it.each([
     ['one agent', 'Waiting for 1 background agent', ''], ['two agents', 'Waiting for 2 background agents', ''], ['one agent, as the CLI ends its turn', '✻ Waiting for 1 background agent to finish', ''],
-    ['one task', '', ' · 1 background task'], ['two tasks', '', ' · 2 background tasks'], ['both', '✻ Waiting for 2 background agents to finish', ' · 3 background tasks'], ['one shell', '', ' · 1 shell'], ['two shells', '', ' · 2 shells'],
+    ['both', '✻ Waiting for 2 background agents to finish', ' · 3 background tasks'],
   ])('neither asks nor types while there is %s, and asks once it is gone', async (_name, above, footer) => {
     const { id } = await drive(above, footer);
     expect(bench.calls).toHaveLength(0);
@@ -902,6 +925,246 @@ describe('3.3 Claude at its prompt with work in the background', () => {
     bench.terminals.get('demo-1').screen = screenWith('', '');
     await bench.advance(10_000);
     expect(bench.calls).toHaveLength(1);
+  });
+
+  // Claude keeps the task count while typing, but hides its shortcuts.
+  const atQuestion = (tasks, over = {}) => {
+    const terminal = bench.terminals.add('demo-1', { command: 'claude', transcript: ['⏺ Should I check the logs?'], tasks, ...over });
+    reads().before = async name => {
+      if (name !== 'read') return;
+      const { transcript, draft, working } = terminal;
+      terminal.screen = agentScreen('claude', { transcript, draft, working });
+      const shortcuts = draft === null ? ' · ← 2 agents · ↓ to manage' : '';
+      terminal.screen.rows[terminal.screen.rows.length - 1] = `  ⏵⏵ auto mode on · ${terminal.tasks}${shortcuts}`;
+      if (terminal.agentRow) terminal.screen.rows.push('', '  ⏺ main', terminal.agentRow);
+    };
+    return terminal;
+  };
+
+  const reviewer = seconds => `  ◯ review  Checking the diff${(`22h 32m ${seconds}s`).padStart(40)}`;
+  it('ignores only the elapsed time of an idle Claude teammate after a day', async () => {
+    const teammate = minutes => `  ◯ review  Checking the diff                  1d 0h ${minutes}m`;
+    const terminal = atQuestion('2 background tasks', { agentRow: teammate(4) });
+    await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    terminal.agentRow = teammate(5);
+    await bench.advance(200);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION], ['enter', 'demo-1']]);
+  });
+
+  it('ignores the ticking Claude agent-list clock through sampling, decision and Enter', async () => {
+    const terminal = atQuestion('2 background tasks', { agentRow: reviewer(8) });
+    bench.drive('demo-1', { agentCli: 'claude' });
+    await settle();
+    terminal.agentRow = reviewer(13);
+    await bench.advance(5_000);
+    expect(bench.calls).toHaveLength(1);
+    terminal.agentRow = reviewer(14);
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    terminal.agentRow = reviewer(15);
+    await bench.advance(200);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION], ['enter', 'demo-1']]);
+  });
+
+  it.each([
+    ['agent name', reviewer(14).replace('review', 'build')],
+    ['agent status', reviewer(14).replace('◯', '⏺')],
+    ['agent description', reviewer(14).replace('diff', 'logs')],
+    ['agent row removed', null],
+  ])('discards the decision when the Claude agent list changes: %s', async (_name, row) => {
+    const terminal = atQuestion('2 background tasks', { agentRow: reviewer(8) });
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    terminal.agentRow = row;
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    expect(bench.inputs).toEqual([]);
+    expect(stored(id).discardCount).toBe(1);
+  });
+
+  it('still compares elapsed times in the conversation above the Claude input', async () => {
+    const terminal = atQuestion('2 background tasks', { transcript: ['  ⏺ main', reviewer(8)], agentRow: reviewer(8) });
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    terminal.transcript = ['  ⏺ main', reviewer(13)];
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    expect(stored(id).discardCount).toBe(1);
+  });
+
+  it.each(['1 background task', '2 background tasks', '1 shell', '2 shells'])('drives at the empty prompt with %s and confirms only fresh work', async tasks => {
+    const terminal = atQuestion(tasks, { onEnter: () => {} });
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(1_100);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION], ['enter', 'demo-1']]);
+    expect(bench.store.get(id).pending).toBe(true);
+    terminal.working = true;
+    await bench.advance(1_000);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', QUESTION, 'sent']]]);
+  });
+
+  const wrapped = 'Check the failing job on the local branch and report which test failed. '.repeat(4).trim();
+  describe('Claude footer on a short terminal', () => {
+    const cycle = ' (shift+tab to cycle)';
+    const status = '  dev ~/work/demo Opus 5.6 | ctx: 73% used';
+    const mode = '  ⏵⏵ auto mode on';
+    const idle = [status, mode + ' · ← 1 agent', '', '  ⏺ main', reviewer(8)];
+    const typed = [status, mode + cycle, '', '  ⏺ main'];
+    async function sendWithFooter(emptyRows, draftRows, line = wrapped, inputRows = Infinity) {
+      const terminal = bench.terminals.add('demo-1', { command: 'claude' });
+      reads().before = async name => {
+        if (name !== 'read') return;
+        const { transcript, draft, working } = terminal;
+        const footer = draft === null ? emptyRows : draftRows;
+        terminal.screen = agentScreen('claude', { transcript, draft, working, height: 24 - footer.length, inputRows });
+        terminal.screen.rows.pop();
+        terminal.screen.rows.push(...footer);
+      };
+      const { id } = await deciding('demo-1', { agentCli: 'claude' });
+      bench.calls[0].answer(prompt(line));
+      await bench.advance(5_000);
+      return { record: bench.record(id), enters: bench.inputs.filter(([name]) => name === 'enter') };
+    }
+
+    const sixLines = Array(6).fill('Check each requirement locally and show the test that proves it works.').join(' ');
+    const team = [status, mode + cycle + ' · ← 2 agents · ↓ to manage', '', '  ⏺ main', '  ◯ review  Checking the diff                  1d 0h 9m'];
+    const bottom = [status, mode + cycle];
+
+    it('presses Enter once after reading all seven lines piecewise when Claude shows only six and clips the list', async () => {
+      const line = sixLines + ' Show the full test result and commands for review before any release.';
+      const { record, enters } = await sendWithFooter(team, bottom, line, 6);
+      expect(enters).toEqual([['enter', 'demo-1']]);
+      expect(record).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it('presses Enter once when a six-line draft clips the entire idle list including main', async () => {
+      const { record, enters } = await sendWithFooter(team, bottom, sixLines);
+      expect(enters).toEqual([['enter', 'demo-1']]);
+      expect(record).toEqual(['driving', null, [[1, 'prompt', sixLines, 'sent']]]);
+    });
+
+    it('presses Enter once when a five-line draft leaves just the separator above the idle list', async () => {
+      const line = Array(5).fill('Check each requirement locally and show the test that proves it works.').join(' ');
+      const { record, enters } = await sendWithFooter(team, [...bottom, ''], line);
+      expect(enters).toEqual([['enter', 'demo-1']]);
+      expect(record).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it.each([
+      ['a running teammate', [...team.slice(0, -1), '  ⏺ review  Working'], bottom],
+      ['an unrelated message', [...team, '  Confirm this change?'], bottom],
+      ['a hidden permission mode', team, [status]],
+      ['space beyond the separator', team, [...bottom, '', '']],
+      ['a blank row without a prior separator', team.filter(Boolean), [...bottom, '']],
+      ['a mode change', team, [status, '  ⏵⏵ bypass permissions on' + cycle]],
+      ['more team rows than the draft displaced', [...team, ...Array(5).fill(reviewer(8))], bottom],
+    ])('does not treat %s as clipping the idle list', async (_name, before, after) => {
+      expect((await sendWithFooter(before, after, sixLines)).enters).toEqual([]);
+    });
+
+    it.each([
+      ['mode shortcut replaced', idle.slice(0, -1), typed],
+      ['idle teammate clipped at the bottom', [status, mode + cycle, '', '  ⏺ main', reviewer(8)], typed],
+      ['context gauge refreshed', [status.replace('73%', '72%'), mode + cycle, '', '  ⏺ main'], typed],
+      ['context gauge refreshed with space below an intact list', [status.replace('73%', '72%'), ...team.slice(1)], [...bottom, ...team.slice(2), '']],
+      ['a 23-row screen with the day-old idle teammate pushed below main',
+        [status, mode + cycle + ' · ← 2 agents · ↓ to manage', '', '  ⏺ main', '  ◯ review  Checking the diff                  1d 0h 4m'], typed],
+      ['all three redraws', [status.replace('73%', '72%'), ...idle.slice(1)], typed],
+    ])('submits the matching wrapped draft once with %s', async (_name, before, after) => {
+      const { record, enters } = await sendWithFooter(before, after);
+      expect(enters).toEqual([['enter', 'demo-1']]);
+      expect(record).toEqual(['driving', null, [[1, 'prompt', wrapped, 'sent']]]);
+    });
+
+    it.each([
+      ['permissions changed', [status, '  ⏵⏵ bypass permissions on' + cycle, '', '  ⏺ main']],
+      ['project changed', [status.replace('demo', 'different'), ...typed.slice(1)]],
+      ['new instruction', [...typed, '  Confirm permission?']],
+      ['teammate replaced', [...typed, reviewer(9).replace('review', 'other')]],
+      ['room below the teammate list', [...typed, '']],
+    ])('withholds Enter with a matching draft but %s', async (_name, after) => {
+      expect((await sendWithFooter(idle, after)).enters).toEqual([]);
+    });
+  });
+
+  const redraw = async () => {
+    const terminal = atQuestion('2 background tasks', {
+      transcript: ['⏺ The build took 12 seconds.', '', '  Should I check the logs?'], agentRow: reviewer(8),
+    });
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(wrapped));
+    await settle();
+    terminal.transcript = ['⏺ The build took', '  12 seconds.', '', '  Should I check the logs?'];
+    for (let piece = 0; piece < 20 && terminal.draft !== wrapped; piece += 1) await bench.advance(100);
+    expect(terminal.draft).toBe(wrapped);
+    await bench.advance(100); // last piece read back
+    terminal.agentRow = reviewer(9);
+    return { id, terminal };
+  };
+
+  it('presses Enter once for an exact, settled wrapped Claude draft after a transcript redraw', async () => {
+    const { id } = await redraw();
+    await bench.advance(5_000);
+    expect(bench.inputs.filter(([name]) => name === 'literal').map(([, , piece]) => piece).join('')).toBe(wrapped);
+    expect(bench.inputs.filter(([name]) => name === 'enter')).toEqual([['enter', 'demo-1']]);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', wrapped, 'sent']]]);
+  });
+
+  it.each([
+    ['draft edited', terminal => { terminal.draft += 'x'; }],
+    ['screen still changing', terminal => { terminal.transcript[0] = '⏺ A different build took'; }],
+    ['tasks changed', terminal => { terminal.tasks = '1 background task'; }],
+    ['agent working', terminal => { terminal.working = true; }],
+    ['owner intervened', () => { bench.engine.ownerInput('demo-1', 'x'); }],
+  ])('does not submit a redrawn Claude draft when the %s between reads', async (_name, change) => {
+    const { terminal } = await redraw();
+    change(terminal);
+    await bench.advance(1_100);
+    expect(bench.inputs.every(([name]) => name === 'literal')).toBe(true);
+  });
+
+  it('does not answer a new Claude question even if the draft matches twice', async () => {
+    const terminal = atQuestion('2 background tasks');
+    await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    terminal.transcript.push('⏺ Should I deploy?');
+    await bench.advance(1_100);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION]]);
+  });
+
+  it('does not press Enter when the owner intervenes even if the screen stays identical', async () => {
+    atQuestion('2 background tasks');
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(100);
+    bench.engine.ownerInput('demo-1', 'x');
+    await bench.advance(100);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION]]);
+    expect(bench.store.history(id).turns.at(-1).reason).toMatch(/owner/i);
+  });
+
+  it('withholds Enter if the task count changes while typing', async () => {
+    const terminal = atQuestion('2 background tasks');
+    const { id } = await deciding('demo-1', { agentCli: 'claude' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    terminal.tasks = '1 background task';
+    await bench.advance(200); // Claude reads back each piece, then checks the whole draft before Enter.
+    expect(bench.inputs).toEqual([['literal', 'demo-1', QUESTION]]);
+    expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    expect(bench.store.history(id).turns.at(-1).reason).toBe('The text below the input changed, so the driver paused before pressing Enter.');
+  });
+
+  it.each([
+    ['working', { working: true }], ['a stale spinner', { working: true, quietSeconds: 600 }], ['a draft', { draft: 'Wait' }],
+  ])('keeps waiting with background tasks and %s', async (_name, over) => {
+    atQuestion('2 background tasks', over);
+    bench.drive('demo-1', { agentCli: 'claude' });
+    await bench.advance(10_000);
+    expect(bench.calls).toHaveLength(0);
+    expect(bench.inputs).toEqual([]);
   });
 
   it.each([
@@ -916,8 +1179,8 @@ describe('3.3 Claude at its prompt with work in the background', () => {
     await bench.advance(5_000);
     bench.calls[0]?.answer(prompt('Check this'));
     await settle();
-    expect([bench.calls.length, bench.inputs]).toEqual(name === 'idle' ? [1, [['literal', 'demo-1', 'Check this']]] : [0, []]);
-    if (name !== 'idle') expect(bench.record(id)).toEqual(['driving', null, []]);
+    expect([bench.calls.length, bench.inputs]).toEqual(above.length === 0 ? [1, [['literal', 'demo-1', 'Check this']]] : [0, []]);
+    if (above.length > 0) expect(bench.record(id)).toEqual(['driving', null, []]);
   });
 
   // The same line in more and more rows: no number of them may hide it.
@@ -1056,6 +1319,24 @@ describe('3.6 switching off at every point of a turn', () => {
     expect(bench.inputs).toEqual(inputs);
     expect(bench.record(driver.id)).toEqual(['stopped', 'owner', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
     expect(bench.logged('driver.turn').at(-1)).toEqual({ driverId: driver.id, sessionId: 'demo-1', seq: 1, action: 'prompt', status: 'unconfirmed', time: expect.any(String), traceId: 'trace-1' });
+  });
+
+  it('the second stop after a write retries a failed stop, logs it once and clears the fault', async () => {
+    const driver = await deciding();
+    const held = hold('before', 'literal');
+    bench.calls[0].answer(prompt(QUESTION));
+    await held.reached;
+    const stop = vi.fn(bench.store.stop).mockImplementationOnce(() => { throw new Error('busy'); });
+    bench.faulty.stop = stop;
+    const both = Promise.allSettled([off(driver), off(driver)]);
+    held.release();
+    expect(await both).toMatchObject([{ status: 'rejected', reason: new Error('busy') }, { status: 'fulfilled', value: { applied: true } }]);
+    expect(bench.record(driver.id)).toEqual(['stopped', 'owner', [[1, 'prompt', QUESTION, 'unconfirmed']]]);
+    bench.engine.reconcile();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(bench.logged('driver.turn').filter(event => event.status === 'unconfirmed')).toEqual([
+      expect.objectContaining({ driverId: driver.id, seq: 1, traceId: 'trace-1' }),
+    ]);
   });
 
   it('stops between the two writes', async () => {
@@ -1211,7 +1492,7 @@ describe('3.6 the last turn', () => {
     bench.calls[1].answer(askOwner());
     await settle();
     expect(bench.record(asking.id)).toEqual(askedAfter());
-    expect(stored(asking.id)).toEqual(blockedWith(askOwner().message));
+    expect(stored(asking.id)).toEqual(blockedWith(DEPLOY_QUESTION));
     expect(bench.logged('driver.turn').at(-1)).toMatchObject({ driverId: asking.id, seq: 1, action: 'ask_owner', status: 'applied' });
     expect(bench.logged('driver.blocked')).toEqual([expect.objectContaining({ driverId: asking.id, seq: 1 })]);
     expect(bench.logged('driver.stopped')).toHaveLength(1);

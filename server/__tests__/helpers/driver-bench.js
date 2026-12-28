@@ -120,7 +120,8 @@ export function benchTerminals() {
 }
 
 export const prompt = (text, reason = 'Evidence is missing') => ({ action: 'prompt', prompt: text, reason });
-export const askOwner = (message = 'Approve the deploy?', reason = 'It needs the owner') => ({ action: 'ask_owner', message, reason });
+export const askOwner = (message = 'Approve the deploy?', reason = 'It needs the owner', recommendation = 'Wait for the checks to pass.') => ({ action: 'ask_owner', message, reason, recommendation });
+export const DEPLOY_QUESTION = 'Approve the deploy?\n\nWhy it matters\nIt needs the owner\n\nRecommendation\nWait for the checks to pass.';
 export const done = (message = 'The cause is a stale index.', reason = 'The failing test passes') => ({ action: 'done', message, reason });
 
 /**

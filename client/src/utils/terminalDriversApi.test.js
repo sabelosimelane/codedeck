@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  DriverApiError, getDriver, getDriverRecord, getDriverSettings, latestDriver, listDriving, saveDriverSettings, startDriver, stopDriver,
+  DriverApiError, getDriver, getDriverRecord, getDriverSettings, latestDriver, listDriving, replyToDriver, saveDriverSettings, startDriver, stopDriver,
 } from './terminalDriversApi.js';
 import { DRIVER_ID, TARGET, TRACE_ID, askTurn, blockedRow, closingTurn, driverRow, envelope, problem, promptTurn, reply, stoppedRow, uuid } from './__tests__/driverFixture.js';
 
@@ -21,6 +21,25 @@ async function expectInvalid(call, response) {
 beforeEach(() => { vi.stubGlobal('fetch', vi.fn()); });
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+describe('direct driver replies', () => {
+  const receipt = { driverId: DRIVER_ID, seq: 5 };
+  it('posts the exact answer once and checks the receipt', async () => {
+    fetch.mockResolvedValueOnce(reply(receipt));
+    const answer = 'No.\nKeep this local.';
+    expect(await replyToDriver(DRIVER_ID, 5, answer)).toEqual(receipt);
+    expect(fetch).toHaveBeenCalledWith(`/api/terminal-drivers/${DRIVER_ID}/replies`, expect.objectContaining({
+      method: 'POST', body: JSON.stringify({ seq: 5, answer }),
+    }));
+  });
+  it.each([[0, 'Yes'], [null, 'Yes'], [1, null], [1, ' '], [1, 'x'.repeat(1001)]])('refuses bad reply %# locally', async (seq, answer) => {
+    await expect(replyToDriver(DRIVER_ID, seq, answer)).rejects.toMatchObject({ status: 400 });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.each([{ driverId: uuid(7) }, { seq: 2 }, { seq: null }, { driverId: null }, { extra: true }])('refuses wrong receipt %#', async over => {
+    await expectInvalid(() => replyToDriver(DRIVER_ID, 5, 'No.'), reply({ ...receipt, ...over }));
+  });
+});
+
 describe('5.1 requests', () => {
   it('sends each route exactly as the contract names it', async () => {
     const sent = [];
@@ -40,6 +59,8 @@ describe('5.1 requests', () => {
     await getDriverSettings();
     await saveDriverSettings({ agentId: uuid(2), effort: null, promptCap: 7 });
     for (const [url, options] of fetch.mock.calls) sent.push([options.method, url, options.body === undefined ? null : JSON.parse(options.body)]);
+    expect(fetch.mock.calls.map(([, options]) => options.headers?.['X-Driver-Question-Seq'] === '1'))
+      .toEqual([true, true, true, true, false, true, true, false, false]);
     expect(sent).toEqual([
       ['GET', '/api/terminal-drivers?state=driving&page=0&size=100', null],
       ['GET', '/api/terminal-drivers?sessionId=demo-1&currentTerminal=true&size=1', null],
@@ -139,7 +160,7 @@ describe('5.1 turn fields', () => {
   it('reads questions to the owner anywhere in a history, and the doubtful prompts they are about', async () => {
     const turns = [askTurn(1), promptTurn(2), askTurn(3), promptTurn(4, { status: 'unconfirmed' }), askTurn(5), promptTurn(6, { status: 'not_accepted' }), askTurn(7, { message: 'Is it safe?' })];
     const wanted = { turns, turnsError: null };
-    for (const driver of [blockedRow({ promptsSent: 3, message: 'Is it safe?' }), driverRow({ promptsSent: 3 }), stoppedRow({ promptsSent: 3 })]) expect(await read(driver, turns)).toMatchObject(wanted);
+    for (const driver of [blockedRow({ promptsSent: 3, message: 'Is it safe?', questionSeq: 7 }), driverRow({ promptsSent: 3 }), stoppedRow({ promptsSent: 3 })]) expect(await read(driver, turns)).toMatchObject(wanted);
     // The driver went on between the two reads.
     expect(await read(driverRow({ promptsSent: 0 }), [askTurn(1)])).toMatchObject({ turnsError: null });
   });
@@ -325,7 +346,8 @@ describe('5.1 time and cancellation', () => {
     signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
   }));
   const calls = [
-    ['listDriving', () => listDriving()], ['latestDriver', () => latestDriver('demo-1')], ['getDriver', () => getDriver(DRIVER_ID)], ['startDriver', () => startDriver(start())],
+    ['getDriverRecord', () => getDriverRecord(DRIVER_ID)],
+    ['replyToDriver', () => replyToDriver(DRIVER_ID, 5, 'Wait.')], ['listDriving', () => listDriving()], ['latestDriver', () => latestDriver('demo-1')], ['getDriver', () => getDriver(DRIVER_ID)], ['startDriver', () => startDriver(start())],
     ['stopDriver', () => stopDriver(DRIVER_ID)], ['getDriverSettings', () => getDriverSettings()], ['saveDriverSettings', () => saveDriverSettings({ agentId: '', effort: null, promptCap: 5 })],
   ];
   it.each(calls)('%s gives up after 10 seconds, says so and sends nothing again', async (_name, call) => {
@@ -357,6 +379,16 @@ describe('5.1 time and cancellation', () => {
     expect([error.kind, error.message]).toEqual(['network', 'Server unreachable']);
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+  it('cancels a pending reply and never posts an already cancelled reply', async () => {
+    hang();
+    const controller = new AbortController();
+    const post = () => failure(replyToDriver(DRIVER_ID, 5, 'Wait.', { signal: controller.signal }));
+    const running = post();
+    controller.abort();
+    expect((await running).kind).toBe('cancelled');
+    expect((await post()).kind).toBe('cancelled');
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
   it('tells a cancelled request apart, before and while it runs', async () => {
     hang();
     const controller = new AbortController();
@@ -372,4 +404,15 @@ describe('5.1 time and cancellation', () => {
     await getDriver(DRIVER_ID);
     expect(vi.getTimerCount()).toBe(0);
   });
+});
+
+it.each([null, 0, -1, 1.5, '1', undefined])('rejects invalid open question sequence %j', async questionSeq => {
+  await expectInvalid(() => getDriver(DRIVER_ID), reply(blockedRow({ questionSeq })));
+});
+it('rejects an open question sequence on an unblocked driver', async () => {
+  await expectInvalid(() => getDriver(DRIVER_ID), reply(driverRow({ questionSeq: 1 })));
+});
+it('reads the requested open question sequence', async () => {
+  fetch.mockResolvedValueOnce(reply(blockedRow({ questionSeq: 7 })));
+  expect((await getDriver(DRIVER_ID)).questionSeq).toBe(7);
 });

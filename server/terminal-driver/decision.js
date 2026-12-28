@@ -1,10 +1,11 @@
 // Reads a decision agent's answer. Only one of the three exact forms passes.
 import { normalizeText } from '../../shared/terminal-driver.mjs';
+import { formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DriverRedactionError, redactDriverText } from './redaction.js';
 
 const FORMS = new Map([
   ['prompt', ['prompt', 'reason']],
-  ['ask_owner', ['message', 'reason']],
+  ['ask_owner', ['message', 'reason', 'recommendation']],
   ['done', ['message', 'reason']],
 ]);
 const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
@@ -38,20 +39,25 @@ function parseObject(raw) {
   return value;
 }
 
-function readText(field, raw) {
-  const written = normalizeText(field, raw);
-  if (written.error !== null) refuse(`${field}: ${written.error}`);
+function readText(field, raw, questionPart = false) {
+  // The three parts share the reason limit. Keep the line breaks for the
+  // formatter alone, including at the ends where trimming could hide them.
+  const checked = text => {
+    const { value, error } = normalizeText(questionPart ? 'reason' : field, text);
+    if (error !== null) refuse(`${field}: ${error}`);
+    if (questionPart && text.includes('\n')) refuse(`${field}: use one line`);
+    return value;
+  };
+  const written = checked(raw);
   let masked;
   try {
-    masked = redactDriverText(written.value);
+    masked = redactDriverText(written);
   } catch (error) {
     if (error instanceof DriverRedactionError) refuse(`${field}: it holds a secret that cannot be masked`);
     throw error;
   }
   // Masking can make the text longer or change how it starts.
-  const safe = normalizeText(field, masked);
-  if (safe.error !== null) refuse(`${field}: ${safe.error}`);
-  return safe.value;
+  return checked(masked);
 }
 
 /** `{ action, prompt | message, reason }`, trimmed and redacted, or an InvalidDecisionError. */
@@ -62,5 +68,8 @@ export function parseDecision(raw) {
   if (Object.keys(value).length !== fields.length + 1 || !fields.every(field => Object.hasOwn(value, field))) {
     refuse(`${value.action} takes exactly ${fields.join(' and ')}`);
   }
-  return { action: value.action, ...Object.fromEntries(fields.map(field => [field, readText(field, value[field])])) };
+  const question = value.action === 'ask_owner';
+  const parts = Object.fromEntries(fields.map(field => [field, readText(field, value[field], question)]));
+  if (question) return { action: value.action, message: readText('message', formatDriverQuestion(parts)), reason: parts.reason };
+  return { action: value.action, ...parts };
 }

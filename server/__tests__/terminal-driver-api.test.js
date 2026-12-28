@@ -86,12 +86,13 @@ const start = (sessionId = 'demo-1', over = {}) => {
 };
 const page = (currentPage, size, totalElements) => ({ currentPage, size, totalElements, totalPages: Math.ceil(totalElements / size), hasNextPage: (currentPage + 1) * size < totalElements });
 
-/** The seven routes, each with a valid request for a driver that exists. */
+/** Each route with a valid request for a driver that exists. */
 const ROUTES = [
   ['GET drivers', 'get', () => LIST, null, LIST],
   ['POST drivers', 'post', () => LIST, () => app.startBody('demo-9'), LIST],
   ['GET driver', 'get', id => `${LIST}/${id}`, null, `${LIST}/:id`],
   ['PUT driver', 'put', id => `${LIST}/${id}`, () => ({ state: 'stopped' }), `${LIST}/:id`],
+  ['POST driver reply', 'post', id => `${LIST}/${id}/replies`, () => ({ seq: 1, answer: 'Wait' }), `${LIST}/:id/replies`],
   ['GET turns', 'get', id => `${LIST}/${id}/turns`, null, `${LIST}/:id/turns`],
   ['GET settings', 'get', () => SETTINGS, null, SETTINGS],
   ['PUT settings', 'put', () => SETTINGS, () => ({ agentId: '', effort: null, promptCap: 15 }), SETTINGS],
@@ -160,6 +161,7 @@ describe('2.5 access, tracing and errors', () => {
   it('answers a preflight with a trace and without caching', async () => {
     const response = await app.send('options', LIST, undefined, { Origin: 'http://localhost:43000' });
     expect(response.status).toBe(204);
+    expect(response.headers['access-control-allow-headers']).toContain('X-Driver-Question-Seq');
     expect(response.headers['x-trace-id']).toMatch(UUID);
     expect(response.headers['cache-control']).toBe('no-store');
   });
@@ -196,7 +198,7 @@ describe('2.5 access, tracing and errors', () => {
     expect(rows()).toHaveLength(status === 201 ? 1 : 0);
   });
 
-  it.each([['POST drivers', 'post', () => LIST], ['PUT driver', 'put', id => `${LIST}/${id}`], ['PUT settings', 'put', () => SETTINGS]])('%s takes UTF-8 JSON and nothing else', async (_name, method, url) => {
+  it.each([['POST drivers', 'post', () => LIST], ['POST reply', 'post', id => `${LIST}/${id}/replies`], ['PUT driver', 'put', id => `${LIST}/${id}`], ['PUT settings', 'put', () => SETTINGS]])('%s takes UTF-8 JSON and nothing else', async (_name, method, url) => {
     const { id } = app.seed('demo-1');
     const send = (body, headers) => app.send(method, url(id), body, headers);
     for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'application/json; charset=utf-16', 'application/jsonp', 'application/problem+json']) {
@@ -275,6 +277,7 @@ describe('2.5 access, tracing and errors', () => {
     const http = createDriverHttp({ logger: app.logger });
     const deps = { store: app.store, settingsStore: app.settingsStore, rules: { parse() {}, snapshot() {} }, targets: { inspect() {}, identify() {} }, http, logger: app.logger, engine: app.engine };
     expect(() => createTerminalDriversRouter(deps)).not.toThrow();
+    expect(() => createTerminalDriversRouter({ ...deps, engine: { ...app.engine, reply: null } })).toThrow('engine.reply');
     for (const name of Object.keys(deps)) expect(() => createTerminalDriversRouter({ ...deps, [name]: undefined }), name).toThrow(new RegExp(name));
     expect(() => createDriverHttp({})).toThrow(/logger/);
   });
@@ -309,6 +312,40 @@ describe('2.6 start, read, switch off and settings', () => {
     app.terminal('demo-1');
     expectOk(await start(), 201);
     expect(app.port.inspect).toHaveBeenCalledTimes(1);
+  });
+
+  it('exposes the current question sequence only to clients requesting it', async () => {
+    const headers = { 'X-Driver-Question-Seq': '1' };
+    app.terminal('demo-1');
+    const created = expectOk(await app.send('post', LIST, app.startBody('demo-1'), headers), 201);
+    expect(created.questionSeq).toBeNull();
+    const url = `${LIST}/${created.id}`;
+    for (const lastSeq of [0, 1]) {
+      askOwner(created.id, lastSeq);
+      expect(expectOk(await app.send('get', url))).not.toHaveProperty('questionSeq');
+      expect(expectOk(await app.send('get', url, undefined, headers)).questionSeq).toBe(lastSeq + 1);
+      expect(expectOk(await app.send('get', LIST, undefined, headers)).data[0].questionSeq).toBe(lastSeq + 1);
+      app.store.resume(created.id, lastSeq + 1);
+    }
+    expect(expectOk(await app.send('put', url, { state: 'stopped' }, headers)).questionSeq).toBeNull();
+  });
+
+  it('rejects a malformed question sequence preference', async () => {
+    expectProblem(await app.send('get', LIST, undefined, { 'X-Driver-Question-Seq': '2' }), 400, ['X-Driver-Question-Seq']);
+    expect(refusals().at(-1).fields).toEqual(['X-Driver-Question-Seq']);
+  });
+
+  it.each([
+    ['deleted', () => app.agentStore.remove(app.agent.id), 'agentId'],
+    ['ineligible', () => app.agentStore.update(app.agent.id, { name: 'Reviewer', launchCommand: 'bash', resetCommand: '/clear', revision: 1 }), 'agentId'],
+    ['changed provider', () => app.agentStore.update(app.agent.id, { name: 'Reviewer', launchCommand: 'command codex', resetCommand: '/clear', revision: 2 }), 'effort'],
+  ])('identifies a %s saved choice for the dialog to refresh', async (_reason, change, field) => {
+    app.terminal('demo-1');
+    if (field === 'effort') app.agentStore.update(app.agent.id, { name: 'Reviewer', launchCommand: 'command claude', resetCommand: '/clear', revision: 1 });
+    const body = app.startBody('demo-1', { agentRevision: app.agentStore.get(app.agent.id).revision, effort: field === 'effort' ? 'max' : 'high' });
+    change();
+    expectProblem(await app.send('post', LIST, body), 400, [field]);
+    expect(rows()).toEqual([]);
   });
 
   it('shows what an active driver is doing', async () => {
@@ -724,14 +761,87 @@ describe('2.7 lists', () => {
   });
 });
 
+function askOwner(id, lastSeq = 0) {
+  const message = 'Deploy?\n\nWhy it matters\nChanges production\n\nRecommendation\nWait for checks.';
+  app.store.ask(id, { lastSeq, message, reason: 'Changes production' });
+}
+
+describe('Replies to an owner decision', () => {
+  let id;
+  const reply = body => app.send('post', `${LIST}/${id}/replies`, body);
+  beforeEach(() => {
+    ({ id } = app.seed('demo-1'));
+    askOwner(id);
+  });
+
+  it('accepts a multiline answer once even when two notifications submit it together', async () => {
+    const body = { seq: 1, answer: 'Do not deploy.\nRun the tests first.' };
+    const responses = await Promise.all([reply(body), reply(body)]);
+    expect(responses.map(r => r.status).sort()).toEqual([200, 409]);
+    expect(expectOk(responses.find(r => r.status === 200))).toEqual({ driverId: id, seq: 1 });
+    expectProblem(responses.find(r => r.status === 409), 409);
+    expect(app.engine.reply).toHaveBeenCalledWith(id, 1, body.answer);
+    expect(app.store.get(id).question).toBeNull();
+    expect(JSON.stringify([app.logger.warn.mock.calls, app.logger.info.mock.calls])).not.toContain('Do not deploy.');
+  });
+
+  it('validates the full request before calling the engine', async () => {
+    expectProblem(await app.send('post', `${LIST}/x/replies?page=1`, { seq: 0, extra: 1 }), 400, ['id', 'page', 'seq', 'answer', 'extra']);
+    expectProblem(await reply({}), 400, ['seq', 'answer']);
+    for (const value of [undefined, []]) expectProblem(await reply(value), 400, ['body']);
+    for (const raw of ['null', '{', '""']) expectProblem(await app.send('post', `${LIST}/${id}/replies`, raw, { 'Content-Type': 'application/json' }), 400, ['body']);
+    for (const value of [null, '', [], {}, false]) expectProblem(await reply({ seq: value, answer: value }), 400, ['seq', 'answer']);
+    for (const seq of [-1, 1.1, '1', Number.MAX_SAFE_INTEGER + 1]) expectProblem(await reply({ seq, answer: 'Wait' }), 400, ['seq']);
+    for (const answer of [1, ' ', ' Yes', 'Yes ', 'a\r\nb', 'x\x1b', 'x'.repeat(1001), 'password=zebra-crossing']) {
+      const problem = expectProblem(await reply({ seq: 1, answer }), 400, ['answer']);
+      expect(JSON.stringify([problem, app.logger.warn.mock.calls])).not.toContain('zebra-crossing');
+    }
+    expectProblem(await reply({ seq: 1, answer: 'x'.repeat(16385) }), 413);
+    expect(app.engine.reply).not.toHaveBeenCalled();
+  });
+
+  it('treats valid but stale numbers as conflicts and preserves the open question', async () => {
+    for (const seq of [2, Number.MAX_SAFE_INTEGER - 1, Number.MAX_SAFE_INTEGER]) {
+      expectProblem(await reply({ seq, answer: 'No' }), 409);
+    }
+    expect(app.store.get(id).question).not.toBeNull();
+  });
+
+  it('passes text unchanged without echoing text as markup or executing it as SQL', async () => {
+    for (const answer of ['a', 'No', 'x'.repeat(999), 'x'.repeat(1000), '<img src=x onerror=alert(1)>', "x'; DROP TABLE terminal_drivers; --"]) {
+      const seq = app.store.get(id).lastSeq;
+      expect(expectOk(await reply({ seq, answer }))).toEqual({ driverId: id, seq });
+      expect(app.engine.reply).toHaveBeenLastCalledWith(id, seq, answer);
+      expect(app.store.replyFor(id, seq)).toBe(answer);
+      askOwner(id, seq);
+    }
+  });
+
+  it('rejects an unknown driver, unavailable engine and replaced, switched or missing terminal', async () => {
+    const body = { seq: 1, answer: 'Wait' };
+    expectProblem(await app.send('post', `${LIST}/${uuid(42)}/replies`, body), 404);
+    app.engine.isRunning.mockReturnValueOnce(false);
+    expectProblem(await reply(body), 503);
+    const real = app.reals.get('demo-1');
+    app.terminal('demo-1', { paneId: real.paneId, incarnationId: uuid(101) });
+    expectProblem(await reply(body), 409);
+    app.terminal('demo-1', { paneId: '%42', incarnationId: real.incarnationId });
+    expectProblem(await reply(body), 409);
+    app.reals.delete('demo-1');
+    expectProblem(await reply(body), 409);
+    expect(app.engine.reply).not.toHaveBeenCalled();
+  });
+});
+
 describe('2.8 every route, every dimension', () => {
   const HOSTILE = ["demo-1'; DROP TABLE terminal_drivers; --", '<img src=x onerror=alert(1)>', '" OR 1=1 --', '{"$gt":""}'];
 
   it.each(ROUTES)('%s succeeds with its exact shape, a trace and no caching', async (name, method, url, body) => {
     const { id } = app.seed('demo-1');
     app.terminal('demo-9');
+    if (name === 'POST driver reply') askOwner(id);
     const value = expectOk(await app.send(method, url(id), body?.()), name === 'POST drivers' ? 201 : 200);
-    const shape = { 'GET drivers': ['data', 'page'], 'GET turns': ['data', 'page'], 'GET settings': ['agentId', 'effort', 'promptCap'], 'PUT settings': ['agentId', 'effort', 'promptCap'] }[name] ?? DRIVER_FIELDS;
+    const shape = { 'GET drivers': ['data', 'page'], 'GET turns': ['data', 'page'], 'POST driver reply': ['driverId', 'seq'], 'GET settings': ['agentId', 'effort', 'promptCap'], 'PUT settings': ['agentId', 'effort', 'promptCap'] }[name] ?? DRIVER_FIELDS;
     expect(Object.keys(value)).toEqual(shape);
   });
 
@@ -825,7 +935,7 @@ describe('2.8 every route, every dimension', () => {
     expect(rows()).toHaveLength(1);
   });
 
-  const lookups = ROUTES.filter(([name]) => ['GET drivers', 'POST drivers', 'GET driver', 'PUT driver'].includes(name));
+  const lookups = ROUTES.filter(([name]) => ['GET drivers', 'POST drivers', 'GET driver', 'PUT driver', 'POST driver reply'].includes(name));
   it.each(lookups)('%s answers 503 when the terminals cannot be read, or not in time', async (name, method, url, body) => {
     for (const failure of [() => Promise.reject(Object.assign(new Error('spawn tmux ENOENT /srv/private'), { code: 'ENOENT' })), () => new Promise(() => {})]) {
       const { id } = app.seed(`demo-${app.reals.size + 20}`);
@@ -866,7 +976,7 @@ describe('2.8 every route, every dimension', () => {
     try {
       const { id } = app.seed('demo-1');
       other.exec('BEGIN EXCLUSIVE');
-      for (const [method, url, body] of [['post', LIST, null], ['put', `${LIST}/${id}`, { state: 'stopped' }], ['put', SETTINGS, { agentId: '', effort: null, promptCap: 9 }], ['get', LIST], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['get', SETTINGS]]) {
+      for (const [method, url, body] of [['post', LIST, null], ['post', `${LIST}/${id}/replies`, { seq: 1, answer: 'Wait' }], ['put', `${LIST}/${id}`, { state: 'stopped' }], ['put', SETTINGS, { agentId: '', effort: null, promptCap: 9 }], ['get', LIST], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['get', SETTINGS]]) {
         app.terminal('demo-9');
         const response = await app.send(method, url, body === null ? app.startBody('demo-9') : body);
         expect(expectProblem(response, 503).message, `${method} ${url}`).toBe('Driver records are busy. Try again');

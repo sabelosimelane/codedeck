@@ -7,7 +7,7 @@ import AgentChoice from './AgentChoice.jsx';
 import DriverDialog from './DriverDialog.jsx';
 import { choiceFault, eligibleAgents, readAgents } from './driverAgents.js';
 
-const APPROVAL = 'What you name here is approved. If that includes a merge or a deployment, the driver tells the agent to go ahead once it is verified. It asks you about everything else.';
+const APPROVAL = 'The driver handles routine steps and is instructed to ask before high-stakes actions such as deployments, access changes and payments. The model can miss a risk.';
 const DISCLOSURE = 'The selected provider receives your objective, earlier prompts and reasons, and redacted terminal text. Prompts go directly to this agent. Switch off before taking over. Records stay on this instance after the tab closes.';
 const PLACEHOLDER = 'What are we after, and where does it end? For example, find the cause, fix it, verify the fix, then deploy.';
 const NOBODY = { agentId: '', effort: null, revision: null };
@@ -111,7 +111,9 @@ export default function StartDriverDialog({ sessionId, title, target, refusal = 
       if (signal.aborted) return;
       if (error.status === 400 && error.errors.length > 0) {
         setErrors(error.errors);
-        setBusy(null);
+        if (error.errors.some(({ field }) => field === 'agentId' || field === 'effort')) {
+          await read(signal, { chosen: choice, terminal: true });
+        } else setBusy(null);
         return;
       }
       lostRef.current = outcomeUnknown(error);

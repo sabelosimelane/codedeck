@@ -39,7 +39,9 @@ export function useDriverControls({ drivers, projectName, titleOf, focusTerminal
 
   // The record closes by itself when its terminal is gone.
   const recordGone = view?.kind === 'panel' && record === null;
-  useEffect(() => { if (recordGone) setView(null); }, [recordGone]);
+  useEffect(() => {
+    if (recordGone) leaveRef.current();
+  }, [recordGone]);
 
   /** The buttons are off while `looking` is set. `work` gets a function that says whether the owner is still waiting for it. */
   async function look(sessionId, work) {
@@ -52,17 +54,24 @@ export function useDriverControls({ drivers, projectName, titleOf, focusTerminal
   const showStart = (sessionId, fields) => setView({ kind: 'start', sessionId, target: null, refusal: null, latestId: null, previous: null, ...fields });
 
   const open = (sessionId, { remote }) => look(sessionId, async waiting => {
+    let found;
     try {
-      const { driver, target } = await lookup(sessionId);
-      if (!waiting()) return;
-      if (driver === null) {
-        showStart(sessionId, { target, refusal: target !== null ? null : remote ? REMOTE : NOT_RUNNING });
-        return;
-      }
+      found = await lookup(sessionId);
+    } catch (error) {
+      if (waiting()) showStart(sessionId, { refusal: error.message });
+      return;
+    }
+    if (!waiting()) return;
+    const { driver, target } = found;
+    if (driver === null) {
+      showStart(sessionId, { target, refusal: target !== null ? null : remote ? REMOTE : NOT_RUNNING });
+      return;
+    }
+    try {
       await openRecord(driver.id);
       if (waiting()) setView({ kind: 'panel', sessionId });
     } catch (error) {
-      if (waiting()) showStart(sessionId, { refusal: error.message });
+      if (waiting()) showToast({ type: 'error', message: error.message });
     }
   });
 
@@ -108,7 +117,7 @@ export function useDriverControls({ drivers, projectName, titleOf, focusTerminal
   } else if (view?.kind === 'panel' && record !== null) {
     dialog = (
       <DriverPanel title={titleOf(view.sessionId)} record={record} stale={drivers.stale} stopping={drivers.stopping.has(record.driver.id)} busy={looking !== null}
-        onStop={() => drivers.stop(record.driver.id)} onDriveAgain={driveAgain} onClose={close} />
+        onReply={drivers.reply} onStop={() => drivers.stop(record.driver.id)} onDriveAgain={driveAgain} onClose={close} />
     );
   }
   return { open, looking, isOpen: view !== null, dialog };

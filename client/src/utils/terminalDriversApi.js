@@ -2,7 +2,7 @@
 // checked field by field before anything uses it, and no request is ever sent a second time.
 import {
   DRIVER_ACTIONS, DRIVER_ACTIVITIES, DRIVER_LIMITS, DRIVER_STATES, DRIVER_STOP_REASONS, DRIVER_TURN_STATUSES,
-  integerError, normalizeText, settingsErrors, startErrors, storedEffortError, targetError, textError, timestampError, uuidError,
+  integerError, normalizeText, replyErrors, settingsErrors, startErrors, storedEffortError, targetError, textError, timestampError, uuidError,
 } from '../../../shared/terminal-driver.mjs';
 
 const DRIVERS = '/api/terminal-drivers';
@@ -51,7 +51,7 @@ const DRIVER_FIELDS = {
   agentRevision: passes(integerError, 1), effort: passes(storedEffortError),
   promptCap: passes(integerError, DRIVER_LIMITS.promptCapMin, DRIVER_LIMITS.promptCapMax), promptsSent: passes(integerError, 0),
   state: oneOf(DRIVER_STATES), activity: nullable(oneOf(DRIVER_ACTIVITIES)), stopReason: nullable(oneOf(DRIVER_STOP_REASONS)),
-  message: nullable(text('message')), currentTerminal: value => typeof value === 'boolean',
+  questionSeq: nullable(passes(integerError, 1)), message: nullable(text('message')), currentTerminal: value => typeof value === 'boolean',
   createdAt: passes(timestampError), stoppedAt: nullable(passes(timestampError)),
 };
 const NEEDS_A_PROMPT = ['no_progress', 'prompt_not_accepted'];
@@ -59,6 +59,7 @@ const NEEDS_A_PROMPT = ['no_progress', 'prompt_not_accepted'];
 export function parseDriver(value) {
   const driver = parseFields(value, DRIVER_FIELDS);
   const stopped = driver.state === 'stopped';
+  check((driver.questionSeq !== null) === (driver.activity === 'blocked'));
   check(driver.promptsSent <= driver.promptCap);
   check((driver.activity === null) === stopped && (driver.stopReason !== null) === stopped && (driver.stoppedAt !== null) === stopped);
   // What the owner is asked now, or what a driver said when it ended.
@@ -152,9 +153,12 @@ async function request(url, { method = 'GET', body, status = 200, signal, parse 
     }
   };
   try {
+    const headers = {};
+    if (/^\/api\/terminal-drivers(?:\/[^/?]+)?(?:\?|$)/.test(url)) headers['X-Driver-Question-Seq'] = '1';
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(url, {
       method, signal: controller.signal, cache: 'no-store',
-      ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+      headers, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     }).catch(() => { throw new DriverApiError('network', 'Server unreachable'); });
     if (!response.ok) {
       const problem = readProblem(isJson(response) ? await read(response, () => null) : null, response, url.split('?')[0]);
@@ -260,6 +264,19 @@ export async function startDriver(body, { signal } = {}) {
       const driver = parseDriver(value);
       for (const [field, wanted] of Object.entries(expected)) check(driver[field] === wanted);
       return driver;
+    },
+  });
+}
+
+export async function replyToDriver(id, seq, answer, { signal } = {}) {
+  const body = { seq, answer };
+  refuseErrors(replyErrors(body));
+  return request(`${requireId(id)}/replies`, {
+    method: 'POST', body, signal,
+    parse(value) {
+      const receipt = parseFields(value, { driverId: passes(uuidError), seq: passes(integerError, 1) });
+      check(receipt.driverId === id && receipt.seq === seq);
+      return receipt;
     },
   });
 }
