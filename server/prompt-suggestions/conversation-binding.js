@@ -4,8 +4,7 @@
 //
 // Cursor, Antigravity, OpenCode and Kiro are known by their command line only: one started without an
 // id is not found, and one that switched conversation by itself is still taken for the one it opened.
-// The same holds for a Codex whose threads a shared daemon runs (seen with 0.180): the terminal's own
-// process then holds no rollout open and names its thread nowhere, so only `codex resume <id>` is found.
+import { isCodexLog, sharedCodex } from './shared-codex.js';
 import path from 'node:path';
 import { UUID } from '../agent-history/index.js';
 
@@ -156,7 +155,8 @@ function firstLine(fs, file) {
   throw new Error(`${file}:1: record is too long`);
 }
 
-async function codex(spec, agents, { cwd }, { home, fs, openFiles }) {
+async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen }) {
+  const logs = new Set();
   const root = path.join(home, '.codex/sessions');
   const inside = `${fs.existsSync(root) ? fs.realpathSync(root) : root}/`;
   const files = new Set();
@@ -164,6 +164,7 @@ async function codex(spec, agents, { cwd }, { home, fs, openFiles }) {
     const open = await openFiles(pid);
     if (!Array.isArray(open) || open.some(file => typeof file !== 'string')) throw new Error(`open files of process ${pid}: must be a list of paths`);
     for (const file of open) {
+      if (isCodexLog(home, file)) logs.add(file);
       if (ROLLOUT.test(path.basename(file)) && fs.existsSync(file) && fs.realpathSync(file).startsWith(inside)) files.add(fs.realpathSync(file));
     }
   }
@@ -179,6 +180,9 @@ async function codex(spec, agents, { cwd }, { home, fs, openFiles }) {
     requireField(source, 'source', typeof row.payload.source === 'string' || (row.payload.source !== null && typeof row.payload.source === 'object'));
     // A sub-agent thread has an object here; `exec` is a headless run the agent started.
     if (typeof row.payload.source === 'string' && row.payload.source !== 'exec') threads.push(row.payload);
+  }
+  if (threads.length === 0 && logs.size && screen !== undefined) {
+    return logs.size === 1 ? sharedCodex({ fs, home, cwd, screen, file: [...logs][0] }) : null;
   }
   if (threads.length === 0) return fromCommandLines(spec, agents);
   return threads.every(thread => thread.cwd === cwd) ? recorded(spec, agents, threads.map(thread => thread.id)) : null;

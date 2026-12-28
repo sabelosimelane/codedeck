@@ -237,7 +237,7 @@ export function createSuggestionScheduler({
     activation.provider = provider;
     activation.config = config;
 
-    const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId });
+    const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId, screen });
     if (!stillCurrent()) return;
     if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
       if (work !== null) invalidate(activation);
@@ -360,7 +360,8 @@ export function createSuggestionScheduler({
     }
     // Evidence can change during the captures and binding lookups. Confirm it at the
     // last synchronous boundary before consuming a turn or sending advice.
-    if (!context.confirms(binding, work === null ? candidate : work.candidate)) {
+    const expected = work === null ? candidate : work.candidate;
+    if (!context.confirms(binding, expected) || (found.confirm && !found.confirm(expected))) {
       if (work !== null) invalidateEvidence();
       else {
         activation.dirty = true;

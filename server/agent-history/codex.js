@@ -60,7 +60,7 @@ function messageText(content, location) {
  * The model's own input (`response_item`, `compacted`) repeats them among injected text and summaries,
  * so it is never read as anybody's words.
  */
-function readRollout(fs, file, conversationId, cwd) {
+function readRollout(fs, file, conversationId, cwd, onFinal) {
   const lines = fs.readFileSync(file, 'utf8').split('\n');
   lines.pop(); // Codex may still be writing this line.
   if (lines.length === 0) return null;
@@ -71,7 +71,7 @@ function readRollout(fs, file, conversationId, cwd) {
   let fromStart = false;
   let previous;
 
-  function readItem(payload, location) {
+  function readItem(payload, location, timestamp) {
     check(location, 'turn_id', nonblank(payload.turn_id));
     check(location, 'thread_id', nonblank(payload.thread_id));
     const { item, turn_id: turnId } = payload;
@@ -87,15 +87,18 @@ function readRollout(fs, file, conversationId, cwd) {
     } else if (item.type === 'AgentMessage') {
       check(location, 'item.phase', nonblank(item.phase));
       const text = messageText(item.content, location);
-      if (item.phase === 'final_answer') answers.set(turnId, text);
+      if (item.phase === 'final_answer') {
+        answers.set(turnId, text);
+        onFinal?.(turnId, timestamp);
+      }
       emit('progress', turnId);
     }
   }
 
-  function readEvent(payload, location) {
+  function readEvent(payload, location, timestamp) {
     check(location, 'payload.type', nonblank(payload.type));
     if (payload.type === 'item_completed') {
-      readItem(payload, location);
+      readItem(payload, location, timestamp);
     } else if (payload.type === 'task_complete' || payload.type === 'turn_aborted') {
       const turnId = payload.turn_id;
       check(location, 'turn_id', nonblank(turnId));
@@ -130,9 +133,23 @@ function readRollout(fs, file, conversationId, cwd) {
     if (previous === undefined) fromStart = row.ordinal === 0 && !row.payload.forked_from_id;
     else if (row.ordinal !== previous + 1) emit('gap', `${conversationId}:${row.ordinal}`);
     previous = row.ordinal;
-    if (row.type === 'event_msg') readEvent(row.payload, location);
+    if (row.type === 'event_msg') readEvent(row.payload, location, row.timestamp);
   }
   return previous === undefined ? null : { conversationId, cwd, fromStart, events };
+}
+
+// A shared terminal must have rendered this exact completed answer as it was recorded.
+export function matchCodexReply({ fs, home, conversationId, cwd, reply, windowMs }) {
+  const file = findRollout(fs, path.join(home, '.codex/sessions'), conversationId);
+  if (!file) return null;
+  let matched = null;
+  const record = readRollout(fs, file, conversationId, cwd, (turnId, timestamp) => {
+    matched = typeof timestamp === 'string' && Math.abs(Date.parse(timestamp) - reply.at) <= windowMs ? turnId : null;
+  });
+  const last = record?.events.at(-1);
+  const answer = record?.events.at(-2);
+  return last?.kind === 'completed' && last.turnId === matched && answer?.kind === 'reply'
+    && answer.turnId === matched && answer.text === reply.text ? matched : null;
 }
 
 export function createCodexReader({ home, fs, Database }) {

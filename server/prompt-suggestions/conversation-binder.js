@@ -67,7 +67,7 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
   }
 
   /** `{ conversationId, origin, cwd, agentStartedAt }`, or null when nothing ties a conversation to the pane. */
-  async function find({ provider, paneId }) {
+  async function find({ provider, paneId, screen }) {
     const look = await processes.look(paneId);
     if (look === null) return null;
     const { cwd, tmuxSocketPath, processes: running } = requireLook(look);
@@ -81,7 +81,7 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
     }
     let found;
     try {
-      found = await findConversation(input, { home, fs, openFiles });
+      found = await findConversation(input, { home, fs, openFiles, screen });
     } catch (error) {
       if (error instanceof AgentEndedError) return null;
       if (error.code === undefined && MALFORMED.test(error.message)) throw new SuggestionConversationError(error.message);
@@ -90,7 +90,7 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
     if (found === null) return null;
     // Taken for reopened in doubt: its last turn then needs a sign of work before anyone is asked about it.
     const reopened = found.origin === 'resume' || agents.some(({ argv, partial }) => partial || argv.some(arg => REOPENS.test(arg)));
-    return { conversationId: found.conversationId, origin: reopened ? 'resume' : 'start', cwd, agentStartedAt: Math.max(...agents.map(({ startedAt }) => startedAt)) };
+    return { ...found, origin: reopened ? 'resume' : 'start', cwd, agentStartedAt: Math.max(...agents.map(({ startedAt }) => startedAt)) };
   }
 
   return {
@@ -108,15 +108,16 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
         return UNBOUND;
       }
       const { conversationId, origin, cwd, agentStartedAt } = found;
+      const evidence = found.confirm ? { confirm: found.confirm } : {};
       const current = await sessions.current(sessionId, hostId);
       const wanted = { provider, paneId, incarnationId, conversationId, cwd };
-      if (current !== null && Object.entries(wanted).every(([field, value]) => current[field] === value)) return { status: 'bound', binding: current, agentStartedAt };
+      if (current !== null && Object.entries(wanted).every(([field, value]) => current[field] === value)) return { status: 'bound', binding: current, agentStartedAt, ...evidence };
       // What was read for the old folder is not evidence in the new one, also when its root cannot be found.
       if (current !== null && current.cwd !== cwd) sessions.reset({ hostId, sessionId });
       const worktreeRoot = await findRoot(cwd);
       try {
         const binding = await sessions.bind({ hostId, sessionId, paneId, incarnationId, provider, conversationId, cwd, worktreeRoot, origin });
-        return { status: 'bound', binding, agentStartedAt };
+        return { status: 'bound', binding, agentStartedAt, ...evidence };
       } catch (error) {
         if (!(error instanceof SuggestionBindingError)) throw error;
         logger.info('suggestion.unbound', { sessionId, provider, code: error.code });
