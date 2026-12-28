@@ -559,6 +559,10 @@
       [
         "server/__tests__/adaptive-accounting-collector.test.js",
         "continues from the last member sequence after a crash between pages"
+      ],
+      [
+        "server/__tests__/adaptive-accounting-collector.test.js",
+        "closes the previous step at attempt zero and collects the next launch exactly once"
       ]
     ]
   },

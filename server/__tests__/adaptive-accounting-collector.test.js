@@ -237,25 +237,29 @@ describe('objective collector (adaptive-accounting)', () => {
 
 // The same collector over the real run store, journal and run clock.
 describe('objective collector on the stored journal (adaptive-accounting)', () => {
-  function stored({ rows, purpose = 'work' }) {
+  function stored({ rows, purpose = 'work', verify = false }) {
     const db = new Database(':memory:');
     let minute = 0;
     const runs = createRunStore(db, { now: () => at(minute++), interruptOnStart: false });
     const readRunClock = createRunClock(db);
     const workflowId = randomUUID();
     const idle = { status: 'pending', attempt: 0, iteration: 0, roundsCompleted: 0, detail: null, sessionId: null, priorSessionIds: [], startedAt: null, finishedAt: null, elapsedMs: 0 };
+    const developer = { kind: 'node', name: 'Develop', role: 'Developer', prompt: 'Build', repeat: { mode: 'once' },
+      readOnly: false, approval: false, askOwner: false, agent: { id: randomUUID(), name: 'Agent', launchCommand: 'group-runner --profile p', resetCommand: 'reset' } };
+    const steps = [developer];
+    if (verify) steps.push({ ...developer, name: 'Verify', role: 'Tester', prompt: 'Verify',
+      agent: { ...developer.agent, id: randomUUID(), name: 'Verifier', launchCommand: 'agent' } });
     const run = runs.create({
       requestId: 'req-' + randomUUID().slice(0, 8), workflowId, project: 'Demo', host: 'local', input: 'Invented request', purpose,
       status: 'pending', stopReason: null, currentStepIndex: 0, error: null,
       definition: { workflowId, workflowName: 'Build', workflowRevision: 1, agentsDecide: false, progressFile: null, notesDir: null,
-        inputMode: 'descriptive', team: null, steps: [{ kind: 'node', name: 'Develop', role: 'Developer', prompt: 'Build', repeat: { mode: 'once' },
-          readOnly: false, approval: false, askOwner: false, agent: { id: randomUUID(), name: 'Agent', launchCommand: 'group-runner --profile p', resetCommand: 'reset' } }] },
-      steps: [idle], homePath: '/srv/app', worktreePath: '/srv/worktrees/app', worktreeBranch: 'feature/x', baseCommit: '1'.repeat(40),
+        inputMode: 'descriptive', team: null, steps },
+      steps: steps.map(() => ({ ...idle })), homePath: '/srv/app', worktreePath: '/srv/worktrees/app', worktreeBranch: 'feature/x', baseCommit: '1'.repeat(40),
       worktreeState: 'present', worktreeDetail: null, inputRequest: null, taskId: null, attachments: [], finishedAt: null,
       qualitySnapshot: { digest: 'a'.repeat(64), body: { version: 1, requirements: [], dependencies: [], decisions: [] } },
       objective: { version: 'objective-v1', continuesRunId: null },
     });
-    runs.update(run.id, { status: 'running', steps: [{ ...idle, status: 'running', attempt: 1, startedAt: at(1) }] });
+    runs.update(run.id, { status: 'running', steps: [{ ...idle, status: 'running', attempt: 1, startedAt: at(1) }, ...run.steps.slice(1)] });
     const activity = feed(rows.map(row => ({ ...row, workflowRunId: run.id })));
     const warn = vi.fn();
     const collector = createObjectiveCollector({ runStore: runs, readRunClock, memberActivity: activity,
@@ -263,6 +267,34 @@ describe('objective collector on the stored journal (adaptive-accounting)', () =
     const receipts = () => runs.quality.objectives.read(run.id).records.filter(r => r.kind === 'measurement').map(r => r.body);
     return { runs, run, collector, warn, activity, receipts, db };
   }
+
+  it('closes the previous step at attempt zero and collects the next launch exactly once', async () => {
+    const { collector, receipts, warn, runs, run, db } = stored({ rows: [], verify: true });
+    try {
+      const first = runs.get(run.id);
+      await collector.sync(run.id);
+      const done = { ...first.steps[0], status: 'complete', finishedAt: at(2) };
+      const pending = first.steps[1];
+      const handoff = runs.update(run.id, { currentStepIndex: 1, steps: [done, pending] });
+      await collector.tick();
+      expect(warn).not.toHaveBeenCalled();
+      expect(receipts().map(r => [r.phase, r.endedAt])).toEqual([['opened', null], ['closed', handoff.updatedAt]]);
+
+      const launched = { ...pending, status: 'launching', attempt: 1, startedAt: at(3) };
+      const next = runs.update(run.id, { steps: [done, launched] });
+      const end = runs.update(run.id, { status: 'complete', finishedAt: at(4),
+        steps: [done, { ...launched, status: 'complete', finishedAt: at(4) }] });
+      await collector.sync(run.id);
+      await collector.sync(run.id);
+      expect(warn).not.toHaveBeenCalled();
+      expect(receipts().map(r => [r.role, r.attempt, r.phase, r.startedAt, r.endedAt])).toEqual([
+        ['implementation', 1, 'opened', first.updatedAt, null],
+        ['implementation', 1, 'closed', first.updatedAt, handoff.updatedAt],
+        ['verification', 1, 'opened', next.updatedAt, null],
+        ['verification', 1, 'closed', next.updatedAt, end.updatedAt],
+      ]);
+    } finally { db.close(); }
+  });
 
   it.each(['work', 'eval'])('stores host and member receipts of a %s run that the journal accepts', async purpose => {
     const rows = [turn(1, 'opened'), turn(2, 'closed', { inputTokens: null, costUsd: 0.25 }), turn(3, 'opened', { turn: 2 }),

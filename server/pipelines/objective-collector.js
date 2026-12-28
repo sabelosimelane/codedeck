@@ -77,6 +77,9 @@ export function createObjectiveCollector(options) {
     for (let i = 0; i < rows.length; i++) {
       const start = rows[i];
       if (start.status !== 'running') continue;
+      // Advancing to a pending step leaves the run running. This boundary
+      // closes the preceding interval, but the first launch is still ahead.
+      if (start.attempt === 0) continue;
       if (start.attempt === null) throw new Error(`run clock row ${start.seq} has no attempt`);
       const sourceId = `run:${run.id}:${start.seq}`;
       const opened = known.get(`host|${sourceId}|opened`);
