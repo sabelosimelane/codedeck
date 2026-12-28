@@ -29,6 +29,8 @@ node crew/bin/codedeck-crew.mjs init-profile
 This creates a global profile in `~/.codedeck-crew/crew.db` and prints its launch command. Existing
 settings stay intact. On first use, Crew imports and validates a legacy `profiles.json` if present.
 Later changes go through **Settings → Agents → Crew**. Editing the old file has no effect.
+**New profile** there copies the selected profile under a new name; **Save crew** stores it. To use
+it, end the command of your saved Crew agent in `run --profile <name>`.
 
 ```json
 {
