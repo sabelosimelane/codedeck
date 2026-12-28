@@ -18,11 +18,14 @@ export function isCodexLog(home, file) {
     && UUID.test(name.slice(0, 36)) && /^\.\d+\.log$/.test(name.slice(36));
 }
 
-// Only the last complete stream matters. A partial write or a new delta invalidates it.
-function renderedReply(fs, file) {
+const NOTHING = Object.freeze({ text: '', reply: null });
+
+/** The lines at the end of one rendering log, and whether they are the `whole` log. A cut reading begins after an ended stream. */
+function readLog(fs, file) {
   if (!fs.existsSync(file) || fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) return null;
   const fd = fs.openSync(file, 'r');
   let tail;
+  let whole = true;
   try {
     const { size } = fs.fstatSync(fd);
     const bytes = Buffer.alloc(Math.min(size, MAX_BYTES));
@@ -32,12 +35,17 @@ function renderedReply(fs, file) {
       const start = tail.indexOf(' DEBUG ConsolidateAgentMessage:');
       if (start < 0) return null;
       tail = tail.slice(tail.indexOf('\n', start) + 1);
+      whole = false;
     }
   } finally { fs.closeSync(fd); }
-  if (!tail.endsWith('\n')) return null;
-  let text = '';
-  let reply = null;
-  for (const line of tail.split('\n')) {
+  return tail.endsWith('\n') ? { lines: tail.split('\n'), whole } : null;
+}
+
+/** Follows the streams in `lines` on from `start`: the text of the open one, the last complete reply and how many ended. */
+function follow(lines, start) {
+  let { text, reply } = start;
+  let ended = 0;
+  for (const line of lines) {
     const record = /^(\S+) (TRACE push_delta|DEBUG ConsolidateAgentMessage): (.*)$/.exec(line);
     if (!record) continue;
     const at = Date.parse(record[1]);
@@ -51,9 +59,29 @@ function renderedReply(fs, file) {
     } else {
       reply = text.trim() ? { text, at } : null;
       text = '';
+      ended += 1;
     }
   }
-  return reply;
+  return { text, reply, ended };
+}
+
+// Only the last complete stream matters. A partial write or a new delta invalidates it.
+// Codex starts the next numbered log when one is full, also in the middle of a stream. Where this
+// log alone cannot say how its first stream began, the terminal's log before it has to.
+function renderedReply(fs, file) {
+  const log = readLog(fs, file);
+  if (!log) return null;
+  const alone = follow(log.lines, NOTHING);
+  if (!alone) return null;
+  const number = Number(/\.(\d+)\.log$/.exec(file)[1]);
+  // A second ended stream, or a reading that began after one, began in this log.
+  if (!log.whole || alone.ended > 1 || number <= 1) return alone.reply;
+  const earlier = readLog(fs, file.replace(/\.\d+\.log$/, `.${number - 1}.log`));
+  if (!earlier) return null;
+  const start = follow(earlier.lines, NOTHING);
+  // That log must settle its own last streams in the same way: a third log is never read.
+  if (!start || (earlier.whole && number > 2 && start.ended < 2)) return null;
+  return follow(log.lines, start)?.reply ?? null;
 }
 
 function displayed(screen, text) {

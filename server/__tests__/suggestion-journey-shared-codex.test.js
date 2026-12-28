@@ -11,6 +11,9 @@ const recap = '\n\n  ↳ Recap: Narrowed down the failure\n           to a path 
 const hookFailure = '\n\n• Hook failed\n  └ hook exited with code 1';
 const modelChanges = ['2026-01-02T03:05:04.034Z', '2026-01-02T03:05:18.386Z'];
 const delta = text => `${time} TRACE push_delta: ${JSON.stringify(text)}\n`;
+const end = `${time} DEBUG ConsolidateAgentMessage: replacing cells [1..4] with AgentMarkdownCell\n`;
+const earlier = delta('An earlier answer.') + end;
+const idle = `${time} DEBUG connected\n`;
 let bench;
 afterEach(async () => { await bench?.close(); });
 
@@ -18,6 +21,8 @@ async function shared({
   reply = answer, screen = reply, timestamp = time, duplicate = false, otherReply = reply, onPaneCapture,
   settings = [], updateDelay = 100, nextTask = false, createdAt = Date.parse(time) - 10000,
   otherCount = 1, openedLater = false,
+  // What each rendering log of the terminal holds, oldest first; null for one that is gone. It writes to the last.
+  logs = rendered => [delta(rendered.slice(0, 12)) + delta(rendered.slice(12)) + end],
 } = {}) {
   bench = await createSuggestionBench({ onPaneCapture });
   bench.configure();
@@ -32,9 +37,12 @@ async function shared({
   }
   const dir = path.join(bench.home, '.codex/log/tui');
   fs.mkdirSync(dir, { recursive: true });
-  const log = path.join(dir, 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.1.log');
-  fs.writeFileSync(log, delta(reply.slice(0, 12)) + delta(reply.slice(12))
-    + `${time} DEBUG ConsolidateAgentMessage: replacing cells [1..4] with AgentMarkdownCell\n`);
+  const files = logs(reply).map((content, index) => {
+    const file = path.join(dir, `aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.${index + 1}.log`);
+    if (content !== null) fs.writeFileSync(file, content);
+    return file;
+  });
+  const log = files.at(-1);
   entry.files = [log];
   const db = new Database(path.join(bench.home, '.codex/state_5.sqlite'));
   try {
@@ -194,6 +202,31 @@ it('still withholds when the terminal rendered another reply after the one it as
   bench.terminals.get('app-1').transcript = (answer + ownCommands).split('\n');
   expect((await tab.shows('withheld')).reason).toBe('unbound_session');
   expect(bench.starts()).toHaveLength(1);
+});
+
+// Codex starts a new rendering log when one is full, also in the middle of a reply.
+it.each([
+  ['in the middle of the reply', reply => [earlier + delta(reply.slice(0, 12)), delta(reply.slice(12)) + end]],
+  ['before the reply', reply => [earlier, delta(reply) + end]],
+  ['after the reply', reply => [earlier + delta(reply) + end, idle]],
+])('identifies the shared reply when its rendering log was rotated %s', async (_, logs) => {
+  await shared({ logs });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'decision');
+  expect(state.state, state.reason).toBe('pending');
+  await tab.shows('visible');
+  expect(bench.requests()).toEqual(['Locate the failing test']);
+});
+
+it.each([
+  ['the log before the rotation is gone', reply => [null, delta(reply.slice(12)) + end]],
+  ['the reply began before the earlier log', reply => [null, delta(reply.slice(0, 5)), delta(reply.slice(5)) + end]],
+  ['another reply is rendering across the rotation', reply => [delta(reply) + end + delta('A new'), idle]],
+])('withholds when %s', async (_, logs) => {
+  await shared({ logs });
+  const tab = await bench.look('app-1');
+  expect((await tab.shows('withheld')).reason).toBe('unbound_session');
+  expect(bench.starts()).toHaveLength(0);
 });
 
 it('rechecks the terminal stream after the last pane capture before claiming', async () => {
