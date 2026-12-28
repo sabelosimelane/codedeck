@@ -80,6 +80,35 @@ function sizeInWords(form) {
   return `Develop assigns at least two developers to parallel tasks in separate terminals, with at most ${most} agents at once. Reviews run in Verify.${detail}`;
 }
 
+/** The crew program's rule for a name (crew/src/profiles.js), told before a save. */
+const PROFILE_NAME = /^[a-z0-9-]{1,32}$/;
+
+/** Asks for the name of a new profile, which starts as a copy of `source`. */
+function NewProfile({ source, taken, disabled, onCreate }) {
+  const [name, setName] = useState(null);
+  const [error, setError] = useState(null);
+  const close = () => { setName(null); setError(null); };
+  if (name === null) return <div><Button size="small" disabled={disabled} onClick={() => setName('')}><Plus size={12} /> New profile</Button></div>;
+  const create = () => {
+    const wanted = name.trim();
+    if (!PROFILE_NAME.test(wanted)) return setError('Use 1 to 32 of a-z, 0-9 and -');
+    if (taken.includes(wanted)) return setError(`There is already a profile named ${wanted}`);
+    close();
+    return onCreate(wanted);
+  };
+  return (
+    <div className="pipeline-field">
+      <TextField label="Name of the new profile" caption={`Name of the new profile, a copy of ${source}`} value={name} autoFocus error={error}
+        onChange={(text) => { setName(text); setError(null); }}
+        onKeyDown={(event) => { if (event.key === 'Enter') { event.preventDefault(); create(); } }} />
+      <div className="pipeline-form-actions">
+        <Button size="small" onClick={close}>Cancel</Button>
+        <Button size="small" variant="primary" disabled={disabled} onClick={create}>Create profile</Button>
+      </div>
+    </div>
+  );
+}
+
 /** Not a model: no name of one holds a space. */
 const ANOTHER = 'another model';
 
@@ -263,9 +292,12 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
               {Object.keys(forms).map(name => <option key={name} value={name}>{name}</option>)}
             </SelectField>
           )}
+          <NewProfile source={selected} taken={Object.keys(forms)} disabled={saving}
+            // A draft like any other change here: Save crew stores it, Discard changes drops it.
+            onCreate={(name) => { setForms(current => ({ ...current, [name]: current[selected] })); setSelected(name); }} />
           <p className="pipeline-hint">
             <strong>{selected}</strong>{' · '}
-            {users.length > 0 ? `used by ${users.join(', ')}` : <>no saved agent uses it: add one with a custom command that ends in <code>codedeck-crew.mjs run --profile {selected}</code></>}
+            {users.length > 0 ? `used by ${users.join(', ')}` : <>no saved agent uses it: to use it, end the custom command of your Crew agent in <code>codedeck-crew.mjs run --profile {selected}</code></>}
           </p>
           <div className="pipeline-field">
             <span className="pipeline-field-caption" aria-hidden="true">Who decides how many agents work</span>
