@@ -167,6 +167,25 @@ describe('selecting the Develop agent', () => {
     expect(await choose([quoted, single])).toEqual({ launchCommand: quoted.launchCommand + ' --auto-checks' });
   });
 
+  it('launches the profile chosen for one run in place of the saved one', async () => {
+    store(enabled);
+    const chosen = profile => service.developAgent({ host: 'local', agents: [single, crew], profile });
+    expect(await chosen('solo')).toEqual({ launchCommand: 'command node "/app dir/codedeck-crew.mjs" run --profile solo --auto-checks' });
+    expect(crew.launchCommand).toMatch(/--profile trial$/);
+    // The saved command may name a profile that is gone: the chosen one is what runs.
+    expect((await service.developAgent({ host: 'local', agents: [{ launchCommand: 'codedeck-crew run --profile gone' }], profile: 'solo' })).launchCommand)
+      .toBe('codedeck-crew run --profile solo --auto-checks');
+    await expect(chosen('missing')).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/missing.*Settings → Agents/) });
+    for (const wrong of [null, '', 'a b', '$(x)']) await expect(chosen(wrong)).rejects.toThrow(/profile/);
+  });
+
+  it('never drops a chosen profile silently where crews do not run', async () => {
+    store({ ...enabled, enabled: false });
+    for (const host of ['local', 'remote']) {
+      await expect(service.developAgent({ host, agents: [crew], profile: 'solo' })).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/solo/) });
+    }
+  });
+
   it('leaves normal assignments alone when unconfigured, off or on another host', async () => {
     expect(await choose([single])).toBeNull();
     store({ ...enabled, enabled: false });

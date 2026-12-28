@@ -462,6 +462,21 @@ describe('the team of an Adaptive run', () => {
     expect(ctx.runStore.get(id).definition.steps.find(step => step.name === 'Develop').agent.launchCommand).toContain('--intent diagnose');
   });
 
+  it('reviews, starts and keeps the profile chosen for the run', async () => {
+    const ctx = await setup();
+    const started = await ctx.launch(ctx.intent({ developmentProfile: 'other' }));
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(ctx.policy.selectAdaptive.mock.calls.length).toBeGreaterThan(1);
+    for (const [selection] of ctx.policy.selectAdaptive.mock.calls) expect(selection.profile).toBe('other');
+    const { id } = started.body;
+    expect(ctx.runStore.get(id).definition.developmentProfile).toBe('other');
+    await ctx.engine.stop(id);
+    ctx.policy.selectAdaptive.mockClear();
+    expect((await change(ctx, id, { teamId: ctx.team.id })).status).toBe(200);
+    expect(ctx.policy.selectAdaptive).toHaveBeenCalledWith(expect.objectContaining({ profile: 'other' }));
+    expect(ctx.runStore.get(id).definition.developmentProfile).toBe('other');
+  });
+
   it('refuses the opt-out and a verifier that develops, live and stopped', async () => {
     const ctx = await setup();
     const { id } = (await ctx.launch(ctx.intent())).body;

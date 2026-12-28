@@ -52,6 +52,15 @@ describe('the profile of an adaptive step', () => {
     expect((await select()).profile.revision).not.toBe(before);
   });
 
+  it('pins the profile chosen for one run and launches it', async () => {
+    store({ ...enabled(), profiles: { trial: profile(), other: profile({ limits: { ...profile().limits, minutes: 90 } }), pair: profile({ staffing: 'fixed' }) } });
+    const chosen = await select({ profile: 'other' });
+    expect(chosen.agent.launchCommand).toBe('codedeck-crew run --profile other --auto-checks --policy adaptive-v1 --intent deliver');
+    expect(chosen.profile).toMatchObject({ name: 'other', limits: { minutes: 90 } });
+    await expect(select({ profile: 'pair' })).rejects.toMatchObject(refused(/pair/));
+    await expect(select({ profile: 'missing' })).rejects.toMatchObject(refused(/missing.*Settings → Agents/));
+  });
+
   it('refuses switched off and never switches it on', async () => {
     store({ ...enabled(), enabled: false });
     await expect(select()).rejects.toMatchObject(refused(/switched off.*Settings → Agents/));

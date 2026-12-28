@@ -30,7 +30,8 @@ This creates a global profile in `~/.codedeck-crew/crew.db` and prints its launc
 settings stay intact. On first use, Crew imports and validates a legacy `profiles.json` if present.
 Later changes go through **Settings → Agents → Crew**. Editing the old file has no effect.
 **New profile** there copies the selected profile under a new name; **Save crew** stores it. To use
-it, end the command of your saved Crew agent in `run --profile <name>`.
+it for every run, end the command of your saved Crew agent in `run --profile <name>`. For one run,
+choose it in **Run workflow**.
 
 ```json
 {
@@ -101,6 +102,10 @@ To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, 
 in **Change team**. If Crew was already assigned, select another agent or team. For a stopped
 run, choose **Apply to run** to save the change. The choice stays with the run across retries
 and repeat rounds. Recheck **Use Crew** and apply to opt back in.
+
+With more than one saved profile, **Run workflow** shows **Crew profile** under the team. It starts on
+the one the Crew agent's command names. Another choice counts for that run only, and the run keeps it on
+Resume. The Adaptive Workflow takes only profiles in which the agents decide.
 
 ### 3. Check repository readiness
 

@@ -2696,6 +2696,39 @@ describe('pipelines API — worktrees', () => {
       expect(ctx.runStore.get(other.body.id).definition.steps.at(-1).agent.id).toBe(builders.id);
     });
 
+    it('uses a development profile for one run only, in the preview, the start, the run and a team change', async () => {
+      const { ctx, policy, workflow, team } = await configured();
+      const intent = startBody(workflow, { teamId: team.id, developmentProfile: 'fast' });
+      const preview = body => request(ctx.app).post(base+'/runs/preflight').send({ intent: body, decisions: [], additions: [] });
+      const seen = await preview(intent);
+      expect(seen.status).toBe(200);
+      expect((await preview({ ...intent, developmentProfile: 'other' })).body.digest).not.toBe(seen.body.digest);
+      const started = await request(ctx.app).post(base+'/runs').send(intent);
+      expect(started.status).toBe(201);
+      expect(started.body.developmentProfile).toBe('fast');
+      expect(policy.select).toHaveBeenLastCalledWith(expect.objectContaining({ profile: 'fast' }));
+      expect((await request(ctx.app).post(base+'/runs').send({ ...intent, developmentProfile: 'other' })).status).toBe(409);
+      const stopped = await ctx.engine.stop(started.body.id);
+      policy.select.mockClear();
+      const changed = await request(ctx.app).put(base+'/runs/'+stopped.id+'/team').send({ expectedUpdatedAt: stopped.updatedAt, teamId: team.id });
+      expect(changed.status).toBe(200);
+      expect(changed.body.developmentProfile).toBe('fast');
+      expect(policy.select).toHaveBeenCalledWith(expect.objectContaining({ profile: 'fast' }));
+      const other = await request(ctx.app).post(base+'/runs').send(startBody(workflow, { requestId: 'other', worktreePath: undefined }));
+      expect(other.status).toBe(201);
+      expect(other.body).not.toHaveProperty('developmentProfile');
+      expect(policy.select.mock.calls.at(-1)[0]).not.toHaveProperty('profile');
+    });
+
+    it('refuses a development profile for a run without a Develop step', async () => {
+      const { ctx, agent } = await configured();
+      const workflow = ctx.workflowStore.create({ name: 'Check', agentsDecide: false, nodes: [node(agent.id, { name: 'Review', role: 'Reviewer' })] });
+      const result = await request(ctx.app).post(base+'/runs').send(startBody(workflow, { developmentProfile: 'fast' }));
+      expect(result.status).toBe(400);
+      expect(result.body.errors.map(error => error.field)).toEqual(['developmentProfile']);
+      expect(ctx.runStore.list()).toHaveLength(0);
+    });
+
     it('rejects opting out when the selected developer still launches the automatic agent', async () => {
       const { ctx, workflow, builders } = await configured();
       const body = startBody(workflow, { developmentOptOut: true, stepOverrides: { Develop: builders.id } });

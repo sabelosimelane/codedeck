@@ -2935,6 +2935,14 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
       expect(ctx.attachBackground).not.toHaveBeenCalledWith('Demo-9', expect.anything());
       expect(ctx.runStore.get(created.id).status).toBe('complete');
     });
+    it('resumes with the development profile the run was started with', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx, {}, { definition: definition({ developmentProfile: 'fast' }) });
+      const resumed = await ctx.engine.resume(created.id);
+      expect(developmentPolicy.select).toHaveBeenCalledWith({ host: 'local', profile: 'fast' });
+      expect(resumed.definition.developmentProfile).toBe('fast');
+    });
     it('retains the solo session on an opted-out run', async () => {
       const developmentPolicy = policy();
       const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });

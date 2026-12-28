@@ -582,6 +582,13 @@ export function isRepositoryName(value) {
   return typeof value === 'string' && value.length >= 1 && value.length <= 100 && !SINGLE_LINE.test(value) && !value.includes('/') && value !== '.' && value !== '..';
 }
 
+/** The name of a saved profile for automatic development. It is written into a command, so nothing else may be in it. */
+export const DEVELOPMENT_PROFILE_RULE = 'Use 1 to 32 of a-z, 0-9 and -';
+
+export function isDevelopmentProfileName(value) {
+  return typeof value === 'string' && /^[a-z0-9-]{1,32}$/.test(value);
+}
+
 function validateAssignments(body, errors) {
   if (Object.hasOwn(body, 'developmentOptOut') && typeof body.developmentOptOut !== 'boolean') {
     add(errors, 'developmentOptOut', 'Use true or false');
@@ -664,7 +671,7 @@ export function objectiveStartErrors(value) {
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges', 'objective'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'developmentProfile', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges', 'objective'])) return errors;
   if (body.objective !== undefined) errors.push(...objectiveStartErrors(body.objective));
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');
@@ -707,6 +714,11 @@ export function validateRunStartBody(body, { inputMode = 'descriptive', requireT
     }
   }
   validateAssignments(body, errors);
+  // Left out, the run uses the profile the saved agent for automatic development names.
+  if (Object.hasOwn(body, 'developmentProfile')) {
+    if (!isDevelopmentProfileName(body.developmentProfile)) add(errors, 'developmentProfile', DEVELOPMENT_PROFILE_RULE);
+    else if (body.developmentOptOut === true) add(errors, 'developmentProfile', 'A run that opts out of automatic development has no profile for it');
+  }
   if (requireTeam && body.teamId === undefined) add(errors, 'teamId', 'Choose a team');
   if (!isRunRequestId(body.requestId)) {
     add(errors, 'requestId', 'Use 1–128 letters, digits, underscores or hyphens');

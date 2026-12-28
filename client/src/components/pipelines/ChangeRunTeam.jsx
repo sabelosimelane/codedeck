@@ -26,11 +26,11 @@ function AssignmentDialog({ run, onClose }) {
     Promise.all([listTeams(options), listAgents(options)]).then(async ([teams, agents]) => {
       if (controller.signal.aborted) return;
       const parsedAgents = agents.map(parseAgent);
-      const development = checkDevelopment ? await readDevelopmentAssignment(parsedAgents) : null;
+      const development = checkDevelopment ? await readDevelopmentAssignment(parsedAgents, run.developmentProfile) : null;
       if (!controller.signal.aborted) setChoices({ teams: teams.map(parseTeam), agents: parsedAgents, development });
     }).catch(failure => { if (!controller.signal.aborted) setError(failure.message); });
     return () => controller.abort();
-  }, [checkDevelopment]);
+  }, [checkDevelopment, run.developmentProfile]);
 
   const rows = useEvalQualifications(true)?.rows;
   const reliability = useAgentReliability(true);

@@ -307,6 +307,13 @@ describe('adaptive-intake run block: Resume and team change', () => {
     expect(applyDevelopmentAssignment(run(def), developer).definition.adaptive).toEqual(def.adaptive);
   });
 
+  it('asks again for the profile the run was started with', async () => {
+    const developmentPolicy = policy();
+    const def = { ...definition({ adaptive: block('diagnose'), steps: [node('Develop', 'Developer', { mode: 'once' }, { agent: pinned })] }), developmentProfile: 'other' };
+    await remainingDeveloper(run(def), developmentPolicy);
+    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host: 'local', intent: 'diagnose', profile: 'other' });
+  });
+
   it('refuses a profile that no longer fits', async () => {
     const developmentPolicy = policy();
     developmentPolicy.selectAdaptive.mockRejectedValue(Object.assign(new Error('The profile asks for two members'), { status: 409 }));

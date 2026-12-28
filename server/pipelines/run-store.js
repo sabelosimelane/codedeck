@@ -8,7 +8,7 @@ import { checkedAssignment, createTeamAttribution } from './team-attribution.js'
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { isDevelopmentProfileName, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
 import { obligationsFile, validateAdaptiveBlock } from '../../shared/adaptive-workflow.mjs';
@@ -273,7 +273,7 @@ function validateAdaptive(id, { adaptive, notesDir, progressFile }) {
 function validateDefinition(id, definition) {
   if (!isPlainObject(definition)) fieldError(id, 'definition', 'must be an object');
   for (const key of Object.keys(definition)) {
-    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability', 'adaptive'].includes(key)) {
+    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'developmentProfile', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability', 'adaptive'].includes(key)) {
       fieldError(id, `definition.${key}`, 'unknown field');
     }
   }
@@ -281,6 +281,10 @@ function validateDefinition(id, definition) {
   if (typeof definition.agentsDecide !== 'boolean') fieldError(id, 'definition.agentsDecide', 'must be true or false');
   if (Object.hasOwn(definition, 'developmentOptOut') && typeof definition.developmentOptOut !== 'boolean') {
     fieldError(id, 'definition.developmentOptOut', 'must be true or false');
+  }
+  // The profile chosen for this run's automatic development; without it the saved agent's own is used.
+  if (Object.hasOwn(definition, 'developmentProfile') && !isDevelopmentProfileName(definition.developmentProfile)) {
+    fieldError(id, 'definition.developmentProfile', 'must be the name of a profile');
   }
   if (definition.progressFile !== null && !isProgressFilePath(definition.progressFile, 512)) fieldError(id, 'definition.progressFile', 'must be null or a relative Markdown path');
   if (definition.notesDir !== null && (typeof definition.notesDir !== 'string' || !/^\.codedeck\/runs\/[0-9a-f]{8}$/.test(definition.notesDir))) fieldError(id, 'definition.notesDir', 'must be null or .codedeck/runs/ followed by eight lowercase hex characters');
@@ -317,6 +321,7 @@ function validateDefinition(id, definition) {
     ...(Object.hasOwn(definition, 'closureCapability') && {closureCapability: definition.closureCapability}),
     agentsDecide: definition.agentsDecide,
     ...(Object.hasOwn(definition, 'developmentOptOut') && { developmentOptOut: definition.developmentOptOut }),
+    ...(Object.hasOwn(definition, 'developmentProfile') && { developmentProfile: definition.developmentProfile }),
     progressFile: definition.progressFile,
     notesDir: definition.notesDir,
     inputMode,

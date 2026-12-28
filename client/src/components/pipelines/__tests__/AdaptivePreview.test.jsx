@@ -171,6 +171,21 @@ describe('the adaptive preview', () => {
     expect(screen.getByLabelText('Run Verify').disabled).toBe(true);
   });
 
+  it('offers only profiles whose agents decide, and refuses a default that does not fit', async () => {
+    readDevelopmentAssignment.mockResolvedValue({ label: 'Parallel team', toggleLabel: 'Automatic development', profileLabel: 'Team profile', launcherIds: [], profile: 'pair', profiles: [
+      { name: 'pair', staffing: 'fixed', problem: null }, { name: 'free', staffing: 'self', problem: null },
+    ] });
+    await renderDialog();
+    choose(adaptiveWorkflow.id);
+    describeWork('- First item');
+    const picker = screen.getByLabelText('Team profile');
+    expect([...picker.options].map(item => item.disabled)).toEqual([true, false]);
+    expect(startButton().disabled).toBe(true);
+    fireEvent.change(picker, { target: { value: 'free' } });
+    await ready();
+    expect(previews().at(-1).intent.developmentProfile).toBe('free');
+  });
+
   it('is not selected until the owner chooses it', async () => {
     await renderDialog({ workflows: [adaptiveWorkflow, ordinary] });
     expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(ordinary.id);

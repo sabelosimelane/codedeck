@@ -72,6 +72,8 @@ Run with Node 22: `cd server && npx vitest run --maxWorkers=1`.
 
 `GET /api/crew-settings/models` lists the models each CLI offers, one entry for each CLI: `{ id, models, problem }`, where `problem` is `null` or says why `models` is empty. It is paged like every list and sorted by `id`. It can take some seconds.
 
+`developmentProfile` (1–32 of a–z, 0–9 and `-`) on `POST /api/pipelines/runs` and its preflight names the saved crew profile for that run only; without it the run uses the one the saved Crew agent's command names. The review digest and the request identity cover it, the run's definition and view keep it, and Resume and team changes use it again. It answers 400 on `developmentProfile` for a malformed name, together with `developmentOptOut: true`, or for a run without a development step, and 409 when that profile is not saved, crews are off or the run is on another host. PUT `/runs/:id/team` does not take it.
+
 While crews are off, `POST /api/pipelines/runs` and `POST /api/pipelines/runs/preflight` answer 400 on `stepOverrides` for a local run in which a step's agent launches one.
 
 ## Terminal waiting

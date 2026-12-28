@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button, IconButton, Note, SegmentedControl } from '../ui/index.jsx';
 import { readCrewModels, readCrewSettings, saveCrewSettings } from '../../utils/crewSettings';
+import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName } from '../../../../shared/pipeline-definitions.mjs';
 import { useToast } from '../ToastContext';
 import { OtherErrors, SelectField, TextField, errorsByField, failureMessage } from './definitionForm';
 
@@ -44,23 +45,30 @@ function launchProfile(agent) {
   return INTERACTIVE.exec(agent.launchCommand.slice(match.index + match[0].length).trim())?.[2];
 }
 
-/** Preview only. The server resolves the saved agent again when starting the run. */
-function developmentAssignment(settings, agents) {
+/**
+ * Preview only. The server resolves the saved agent again when starting the run. `chosen` is the
+ * profile picked for one run; `profile` is the saved one the Crew agent names, or null.
+ */
+function developmentAssignment(settings, agents, chosen) {
   if (!settings.enabled || settings.revision === null) return null;
   const launchers = agents.filter(agent => LAUNCHES.test(agent.launchCommand));
-  const choice = { toggleLabel: 'Use Crew', launcherIds: launchers.map(agent => agent.id) };
+  const choice = { toggleLabel: 'Use Crew', profileLabel: 'Crew profile', launcherIds: launchers.map(agent => agent.id) };
   if (launchers.length !== 1) return { ...choice, problem: 'Develop needs exactly one saved Crew agent in Settings → Agents.' };
   const [agent] = launchers;
-  const profile = launchProfile(agent);
-  if (!profile || !Object.hasOwn(settings.profiles, profile)) {
-    return { ...choice, problem: 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.' };
-  }
-  if (capacity(settings.profiles[profile]).most < 2) return { ...choice, problem: PAIR_REQUIRED };
-  return { ...choice, label: `Crew · ${agent.name}` };
+  const named = launchProfile(agent);
+  const badCommand = 'Set the Crew agent command to end in run --profile <name> using a saved profile in Settings → Agents.';
+  if (!named) return { ...choice, problem: badCommand };
+  choice.label = `Crew · ${agent.name}${chosen === undefined ? '' : ` · ${chosen}`}`;
+  choice.profile = Object.hasOwn(settings.profiles, named) ? named : null;
+  choice.profiles = Object.entries(settings.profiles).map(([name, profile]) => (
+    { name, staffing: profile.staffing, problem: capacity(profile).most < 2 ? PAIR_REQUIRED : null }));
+  const used = choice.profiles.find(item => item.name === (chosen ?? named));
+  if (!used) return { ...choice, problem: chosen === undefined ? badCommand : `Crew profile ${chosen} is no longer saved in Settings → Agents.` };
+  return used.problem ? { ...choice, problem: used.problem } : choice;
 }
 
-export async function readDevelopmentAssignment(agents) {
-  return developmentAssignment(await readCrewSettings(), agents);
+export async function readDevelopmentAssignment(agents, chosen) {
+  return developmentAssignment(await readCrewSettings(), agents, chosen);
 }
 
 const PAIR_REQUIRED = 'Automatic development requires at least two agents. Increase the limits or member count, or clear “Use Crew” for this run.';
@@ -80,9 +88,6 @@ function sizeInWords(form) {
   return `Develop assigns at least two developers to parallel tasks in separate terminals, with at most ${most} agents at once. Reviews run in Verify.${detail}`;
 }
 
-/** The crew program's rule for a name (crew/src/profiles.js), told before a save. */
-const PROFILE_NAME = /^[a-z0-9-]{1,32}$/;
-
 /** Asks for the name of a new profile, which starts as a copy of `source`. */
 function NewProfile({ source, taken, disabled, onCreate }) {
   const [name, setName] = useState(null);
@@ -91,7 +96,7 @@ function NewProfile({ source, taken, disabled, onCreate }) {
   if (name === null) return <div><Button size="small" disabled={disabled} onClick={() => setName('')}><Plus size={12} /> New profile</Button></div>;
   const create = () => {
     const wanted = name.trim();
-    if (!PROFILE_NAME.test(wanted)) return setError('Use 1 to 32 of a-z, 0-9 and -');
+    if (!isDevelopmentProfileName(wanted)) return setError(DEVELOPMENT_PROFILE_RULE);
     if (taken.includes(wanted)) return setError(`There is already a profile named ${wanted}`);
     close();
     return onCreate(wanted);

@@ -116,6 +116,62 @@ describe('RunWorkflowDialog', () => {
     await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ developmentOptOut: true })));
   });
 
+  describe('the development profile of one run', () => {
+    const automatic = { label: 'Parallel team', toggleLabel: 'Automatic development', profileLabel: 'Team profile', launcherIds: [agents[2].id], profile: 'trial', profiles: [
+      { name: 'trial', staffing: 'self', problem: null }, { name: 'fast', staffing: 'fixed', problem: null }, { name: 'solo', staffing: 'fixed', problem: 'Needs two agents.' },
+    ] };
+    const picker = () => screen.queryByLabelText('Team profile');
+    const pick = value => fireEvent.change(picker(), { target: { value } });
+    const intents = () => global.fetch.mock.calls.filter(([url]) => url.includes('/runs/preflight')).map(([, options]) => JSON.parse(options.body).intent);
+
+    it('starts on the one the saved agent uses and sends another to preview and start', async () => {
+      mockApi();
+      readDevelopmentAssignment.mockResolvedValueOnce(automatic);
+      const { onStart } = await renderDialog();
+      expect(picker().value).toBe('trial');
+      expect([...picker().options].map(item => [item.value, item.disabled])).toEqual([['trial', false], ['fast', false], ['solo', true]]);
+      fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+      await waitForPreview();
+      expect(intents().at(-1)).not.toHaveProperty('developmentProfile');
+      pick('fast');
+      await waitFor(() => expect(intents().at(-1).developmentProfile).toBe('fast'));
+      await waitFor(() => expect(startButton().disabled).toBe(false));
+      fireEvent.click(startButton());
+      await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ developmentProfile: 'fast' })));
+    });
+
+    it('is gone, and not sent, when the run opts out', async () => {
+      mockApi();
+      readDevelopmentAssignment.mockResolvedValueOnce(automatic);
+      await renderDialog();
+      pick('fast');
+      fireEvent.click(screen.getByLabelText('Automatic development'));
+      expect(picker()).toBeNull();
+      fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+      await waitForPreview();
+      expect(intents().at(-1)).not.toHaveProperty('developmentProfile');
+    });
+
+    it('settles a saved agent whose own profile is gone', async () => {
+      mockApi();
+      readDevelopmentAssignment.mockResolvedValueOnce({ ...automatic, profile: null, problem: 'Set the agent command.' });
+      await renderDialog();
+      expect(picker().value).toBe('');
+      expect(screen.getByText(/Set the agent command/)).toBeTruthy();
+      pick('fast');
+      expect(screen.queryByText(/Set the agent command/)).toBeNull();
+      fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+      await waitForPreview();
+    });
+
+    it('offers no choice where there is only the one in use', async () => {
+      mockApi();
+      readDevelopmentAssignment.mockResolvedValueOnce({ ...automatic, profiles: automatic.profiles.slice(0, 1) });
+      await renderDialog();
+      expect(picker()).toBeNull();
+    });
+  });
+
   it('requires a different team or agent if the team still assigns automatic development after opt out', async () => {
     mockApi();
     readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [agents[1].id] });

@@ -84,6 +84,24 @@ function validRun(overrides = {}) {
   };
 }
 
+describe('the development profile in a run snapshot', () => {
+  it('keeps the chosen one and invents none', () => {
+    const { store } = setup();
+    expect(store.get(store.create(validRun()).id).definition).not.toHaveProperty('developmentProfile');
+    const run = store.create(validRun({ requestId: 'new', definition: definition({ developmentProfile: 'fast' }) }));
+    expect(store.get(run.id).definition.developmentProfile).toBe('fast');
+  });
+
+  it.each([null, '', 'A b', 1])('rejects %j, given or stored', developmentProfile => {
+    const { store, db } = setup();
+    const invalid = definition({ developmentProfile });
+    expect(() => store.create(validRun({ definition: invalid }))).toThrow(/definition\.developmentProfile/);
+    const run = store.create(validRun());
+    db.prepare('UPDATE pipeline_runs SET definition = ? WHERE id = ?').run(JSON.stringify(invalid), run.id);
+    expect(() => store.get(run.id)).toThrow(/definition\.developmentProfile/);
+  });
+});
+
 describe('development opt-out in a run snapshot', () => {
   it.each([true, false])('preserves an explicit %s without inventing a value for older runs', developmentOptOut => {
     const { store } = setup();

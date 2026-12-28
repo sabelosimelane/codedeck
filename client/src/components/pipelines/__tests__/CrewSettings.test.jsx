@@ -73,13 +73,28 @@ describe('Settings → Agents → Crew', () => {
   });
 
   it('uses the saved launch agent when enabled, and ignores unconfigured and disabled settings', async () => {
-    expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
+    expect(await readDevelopmentAssignment(AGENTS)).toMatchObject({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
     stored.enabled = false;
     expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
     stored.enabled = true;
     stored.revision = null;
     stored.profiles = {};
     expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
+  });
+
+  it('offers every saved profile for one run, with why one cannot be used', async () => {
+    stored.profiles.solo.limits.active = 1;
+    const { profile: current, profiles } = await readDevelopmentAssignment(AGENTS);
+    expect(current).toBe('small');
+    expect(profiles).toEqual([
+      { name: 'small', staffing: 'fixed', problem: null }, { name: 'solo', staffing: 'fixed', problem: expect.stringMatching(/at least two agents/) },
+    ]);
+    expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toMatch(/at least two agents/);
+    expect((await readDevelopmentAssignment(AGENTS, 'gone')).problem).toMatch(/gone/);
+    delete stored.profiles.small;
+    stored.profiles.solo.limits.active = 2;
+    expect(await readDevelopmentAssignment(AGENTS)).toMatchObject({ profile: null, problem: expect.stringMatching(/profile/), profiles: [{ name: 'solo' }] });
+    expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toBeUndefined();
   });
 
   it('reports a missing, ambiguous or unknown launch profile, and unavailable settings', async () => {

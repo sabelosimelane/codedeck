@@ -657,6 +657,39 @@
     ]
   },
   {
+    "id": "development-profile-choice",
+    "owner": "Performance reader",
+    "rule": "A profile chosen at the start is the one launched for that run, also on Resume and after a team change. It is refused, never dropped, where it cannot be used, and other runs keep the saved one.",
+    "risk": "critical",
+    "sources": [
+      "server/crew-settings.js",
+      "server/pipelines/development-assignment.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/crew-settings.test.js",
+        "launches the profile chosen for one run in place of the saved one"
+      ],
+      [
+        "server/__tests__/crew-settings.test.js",
+        "never drops a chosen profile silently where crews do not run"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "uses a development profile for one run only, in the preview, the start, the run and a team change"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "resumes with the development profile the run was started with"
+      ],
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "pins the profile chosen for one run and launches it"
+      ]
+    ]
+  },
+  {
     "id": "performance-window",
     "owner": "Workflow monitor",
     "rule": "Window start is inclusive and end is exclusive. Revisions retain their own targets.",

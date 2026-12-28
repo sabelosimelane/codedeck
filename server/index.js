@@ -949,8 +949,8 @@ async function readPipelineProgress(run) {
 
 const crewSettings = createCrewSettings();
 const developmentPolicy = {
-  select: ({ host, agents = pipelineAgentStore.list() }) => crewSettings.developAgent({ host, agents }),
-  selectAdaptive: ({ host, agents = pipelineAgentStore.list(), intent }) => crewSettings.adaptiveAgent({ host, agents, intent }),
+  select: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.developAgent({ ...selection, agents }),
+  selectAdaptive: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.adaptiveAgent({ ...selection, agents }),
   checkRoot: crewSettings.checkDevelopRoot,
   owns: crewSettings.isCrewLaunch,
 };

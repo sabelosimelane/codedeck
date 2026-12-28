@@ -113,7 +113,9 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const [workflows, setWorkflows] = useState([]);
   const [teams, setTeams] = useState([]);
   const [agents, setAgents] = useState([]);
-  const [development, setDevelopment] = useState(null);
+  const [savedDevelopment, setDevelopment] = useState(null);
+  // The development profile picked for this run; null uses the one its saved agent names.
+  const [profileChoice, setProfileChoice] = useState(null);
   const [optOut, setOptOut] = useState(false);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
@@ -166,6 +168,12 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const adaptiveRun = isAdaptiveWorkflow(selectedWorkflow);
   const identities = useAttachmentIdentities(adaptiveRun ? attachments : null);
 
+  // An Adaptive run starts one member, who decides whether another is worth it.
+  const developmentProfiles = (savedDevelopment?.profiles ?? []).map(item => (adaptiveRun && item.staffing !== 'self'
+    ? { ...item, problem: `The Adaptive Workflow needs a profile where the agents decide. Choose another than ${item.name}.` } : item));
+  const usedProfile = developmentProfiles.find(item => item.name === (profileChoice ?? savedDevelopment.profile));
+  const development = usedProfile ? { ...savedDevelopment, problem: usedProfile.problem } : savedDevelopment;
+
   const nodes = selectedWorkflow?.nodes ?? [];
   const isStepEnabled = node => (Object.hasOwn(stepEnabledOverrides, node.name) ? stepEnabledOverrides[node.name] : node.enabled !== false);
   const activeNodes = nodes.filter(isStepEnabled);
@@ -182,6 +190,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const managed = nodes.filter(node => development && !developmentOptOut && isDevelopmentStep(node)).map(node => node.name);
   const assignedSteps = activeNodes.filter(node => managed.includes(node.name));
   const teamSteps = activeNodes.filter(node => !managed.includes(node.name));
+  // One profile that is in use already leaves nothing to choose.
+  const offerProfiles = assignedSteps.length > 0 && developmentProfiles.length > (savedDevelopment.profile ? 1 : 0);
   const requiredRoles = requiredWorkflowRoles(teamSteps);
   const teamMissing = new Map(teams.map(item => [item.id, missingTeamRoles(teamSteps, item)]));
   const compatibleTeams = teams.filter(item => (teamMissing.get(item.id)?.length ?? 0) === 0);
@@ -195,6 +205,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const assignment = {
     ...(team && { teamId: team.id }),
     ...(developmentOptOut && { developmentOptOut }),
+    ...(offerProfiles && profileChoice !== null && { developmentProfile: profileChoice }),
     ...(Object.keys(stepOverrides).length > 0 && { stepOverrides }),
     ...(Object.keys(mapped).length > 0 && {verificationRoles:mapped}),
     ...(Object.keys(stepEnabledOverrides).length > 0 && { disabledSteps: disabledStepNames }),
@@ -237,6 +248,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         if (cancelled) return;
         setDevelopment(automatic);
         setOptOut(false);
+        setProfileChoice(null);
         setDefaultBaseBranch(nextSettings.defaultBaseBranch);
         setWorkflows(parsedWorkflows);
         setTeams(nextTeams.map(parseTeam));
@@ -725,6 +737,16 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               <input type="checkbox" checked={!optOut} disabled={locked} onChange={event => setOptOut(!event.target.checked)} />
               {' '}{development.toggleLabel}
             </label>}
+            {offerProfiles && <Field label={development.profileLabel} hint="For this run only. It keeps this profile when it is resumed.">
+              <Select label={development.profileLabel} value={profileChoice ?? savedDevelopment.profile ?? ''}
+                onChange={name => setProfileChoice(name === savedDevelopment.profile ? null : name)}>
+                {savedDevelopment.profile === null && <option value="" disabled>Choose a profile</option>}
+                {developmentProfiles.map(item => <option key={item.name} value={item.name} disabled={item.problem !== null}>
+                  {item.name}{item.name === savedDevelopment.profile ? ' (default)' : ''}{item.problem === null ? ''
+                    : adaptiveRun && item.staffing !== 'self' ? ' — you choose its line-up' : ' — fewer than two agents'}
+                </option>)}
+              </Select>
+            </Field>}
             {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(node => node.name).join(', ')}.</Note>}
             {assignedSteps.length > 0 && <Note tone={development.problem ? 'warning' : undefined}>
               {`${assignedSteps.map(node => node.name).join(', ')} — ${development.problem ?? development.label}`}

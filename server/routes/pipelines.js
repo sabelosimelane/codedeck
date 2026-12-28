@@ -53,7 +53,7 @@ import { canonicalDefinition } from '../../shared/workflow-changes.mjs';
 import { ADAPTIVE_TEMPLATE } from '../../shared/adaptive-workflow.mjs';
 import { adaptiveSafeguards as releaseSafeguards, builtinOffer } from '../pipelines/adaptive-definition.js';
 import { builtinTemplateDefinition } from '../pipelines/workflow-store.js';
-import { developmentNode, remainingDeveloper, replaceRemainingAgent } from '../pipelines/development-assignment.js';
+import { chosenProfile, developmentNode, remainingDeveloper, replaceRemainingAgent } from '../pipelines/development-assignment.js';
 import { computeActions, progressForAgent } from '../pipelines/run-machine.js';
 import { isAdaptiveWorkflow } from '../../shared/adaptive-workflow.mjs';
 import { capabilityProblems } from '../pipelines/adaptive-capability.js';
@@ -1747,11 +1747,11 @@ export function createPipelinesRouter(deps) {
       throw error;
     }
   }
-  const selectAdaptive = ({ host, intent }) => {
+  const selectAdaptive = selection => {
     if (typeof developmentPolicy?.selectAdaptive !== 'function') {
       throw new PipelineError('The Adaptive workflow needs automatic development, which this instance does not have.', 409);
     }
-    return checkDevelopment(() => developmentPolicy.selectAdaptive({ host, intent, agents: agentStore.list() }));
+    return checkDevelopment(() => developmentPolicy.selectAdaptive({ ...selection, agents: agentStore.list() }));
   };
   /** The verifier of an adaptive run stays apart from its developer, also when the team changes. */
   function requireIndependentVerifier(run, step, agent) {
@@ -1827,6 +1827,9 @@ export function createPipelinesRouter(deps) {
     }
     const enabled = workflow.nodes.filter(node => body.disabledSteps === undefined ? node.enabled !== false
       : !body.disabledSteps.some(name => name.trim().toLowerCase() === node.name.toLowerCase()));
+    if (body.developmentProfile !== undefined && !(developmentPolicy && enabled.some(isDevelopmentStep))) {
+      throw fieldError('developmentProfile', 'This run has no step for automatic development');
+    }
     for (const name of Object.keys(body.verificationRoles ?? {})) {
       if (!enabled.some(node => node.name === name && canMapVerification(node)))
         throw fieldError('verificationRoles', 'Choose an enabled step without a verification role');
@@ -1852,9 +1855,9 @@ export function createPipelinesRouter(deps) {
     const { settings, location, tools, check } = await requireRunnableProject(project, useExisting ? SETUP_AGENT_MISSING : null, { host: requestedHost });
     const runHost = location.host;
     // The saved choice governs later loop passes and is checked again on Resume.
-    const selected = request ? await selectAdaptive({ host: runHost, intent: request.intent }) : null;
+    const selected = request ? await selectAdaptive({ host: runHost, intent: request.intent, ...chosenProfile(body.developmentProfile) }) : null;
     const developmentAgent = selected ? selected.agent : developmentPolicy && !body.developmentOptOut && enabled.some(isDevelopmentStep)
-      ? await checkDevelopment(() => developmentPolicy.select({ host: runHost, agents: agentStore.list() }))
+      ? await checkDevelopment(() => developmentPolicy.select({ host: runHost, agents: agentStore.list(), ...chosenProfile(body.developmentProfile) }))
       : null;
     const effectiveOverrides = { ...body.stepOverrides };
     if (developmentAgent) {
@@ -1960,6 +1963,7 @@ export function createPipelinesRouter(deps) {
         teamId: team.id, roots: reviewedRoots,
         stepOverrides: effectiveOverrides,
         ...(body.developmentOptOut !== undefined && { developmentOptOut: body.developmentOptOut }),
+        ...(body.developmentProfile !== undefined && { developmentProfile: body.developmentProfile }),
         disabledSteps: body.disabledSteps ?? [],
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
         baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
@@ -2195,6 +2199,7 @@ export function createPipelinesRouter(deps) {
         withSetup: !useExisting,
       });
       if (body.developmentOptOut !== undefined) built.developmentOptOut = body.developmentOptOut;
+      if (body.developmentProfile !== undefined) built.developmentProfile = body.developmentProfile;
       if (pinned) built.adaptive = pinned;
       built.notesDir = `.codedeck/runs/${runId.slice(0, 8)}`;
       for (let index = 0; index < built.steps.length; index++) {
@@ -2691,7 +2696,7 @@ export function createPipelinesRouter(deps) {
     }
     const developer = stopped && developmentPolicy
       ? await checkDevelopment(() => remainingDeveloper(run, {
-        select: ({ host }) => developmentPolicy.select({ host, agents: agentStore.list() }),
+        select: selection => developmentPolicy.select({ ...selection, agents: agentStore.list() }),
         selectAdaptive,
         checkRoot: developmentPolicy.checkRoot,
       }, developmentOptOut)) : null;
