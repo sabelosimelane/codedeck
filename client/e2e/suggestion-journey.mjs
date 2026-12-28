@@ -149,7 +149,7 @@ try {
   await openSettings();
   assert.deepEqual(await switches(), FIRST_USE);
   assert.equal(await advisor.inputValue(), '');
-  assert.match(await section.innerText(), /conversation text and project instructions may be sent to the chosen agent's provider/);
+  assert.match(await section.innerText(), /only conversation text may be sent to the chosen agent's provider/);
   assert.deepEqual((await advisor.locator('option').allInnerTexts()).sort(), ['Advisor', 'No advisor (suggestions off)', 'Own launcher'].sort());
   await advisor.selectOption({ label: 'Advisor' });
   await destination.getByText(/Claude Code.*Model: opus/).waitFor();
@@ -279,6 +279,9 @@ try {
     if (provider === 'codex') assert.ok(await savedNotification.isVisible(), 'Insert was clicked while the settings notification was visible');
     await until(() => agent.terminal.draft === customAdvice(request), 'the draft from the own advisor');
     assert.equal(agent.submissions.length, 1);
+  }
+  for (const { context } of ownStarts) {
+    assert.deepEqual(Object.keys(context).sort(), ['currentRequest', 'exchanges', 'latestReply', 'objective']);
   }
   assert.deepEqual(ownStarts.map(({ args, context: { currentRequest } }) => [args, currentRequest]),
     ['codex', 'aider'].map(provider => [OWN_ARGS, `Ask my own advisor about ${provider}`]));

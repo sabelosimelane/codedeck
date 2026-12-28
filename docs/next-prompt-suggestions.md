@@ -43,9 +43,11 @@ Suggestion text is one trimmed line of plain text, up to 500 Unicode scalar valu
 
 ## What the advisor receives
 
-The selected advisor's provider may receive the original request, up to 6 earlier exchanges, the latest submitted request and its final reply, and applicable project instructions such as `AGENTS.md` and `CLAUDE.md`. Each exchange contains a submitted request and its final reply. Instructions include their worktree-relative paths and text. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
+The advisor receives conversation text only. CodeDeck includes the original request, up to six earlier exchanges, the latest submitted request and its final reply. It prioritizes user corrections and limits. CodeDeck does not read or attach project instruction files for suggestions. Instructions you type in the conversation remain part of that conversation. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
 
-The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text, instructions and advisor output are excluded from suggestion diagnostics.
+The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text and advisor output are excluded from suggestion diagnostics.
+
+Custom advisors receive four fields under `context` — `objective`, `exchanges`, `currentRequest` and `latestReply`. If your command expects `context.instructions`, update it to use the conversation alone. The fixed top-level `instruction` still describes how to suggest a follow-up.
 
 ## Use the suggestion
 
@@ -59,7 +61,6 @@ Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible an
 | Original request missing | The start of the conversation could not be established. Start a fresh conversation if you need suggestions. |
 | Conversation history incomplete | A required part of the history is missing or ambiguous. Try a fresh conversation if the transcript stays incomplete. |
 | Latest reply missing | The turn ended without a usable final reply. Continue manually and check again after the next completed turn. |
-| Project instructions could not be read | The applicable instructions could not be verified. Check that the files are readable and resolve within the worktree. |
 | Conversation may contain a secret | The context triggered a secret check. Use a fresh conversation with sensitive material removed. |
 | Conversation too long to send | The required context exceeds the size or exchange budget. Start a focused conversation. |
 | The advisor needs setup in Settings → Agents | Review the saved advisor and its background command before enabling it. |

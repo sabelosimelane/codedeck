@@ -42,7 +42,7 @@ A user has two terminals in the same checkout. One is investigating a retry fail
 | SQLite settings | Agent invocation | Stable agent ID, reviewed agent revision, settings revision, mode, executable and arguments. One value per configured agent. |
 | Session registry | Completion identity | Host, terminal, pane, incarnation, provider, conversation and turn. Invalidate on reset or replacement. |
 | SQLite deduplication | Last claim | Last verified identity and ordinal per host, session and pane, without conversation text. Survives reconnection and process restart. |
-| Context reader | Evidence | Original objective, prior ordered pairs, current request and reply, instruction paths and text. Request lifetime only. |
+| Context reader | Evidence | Original objective, prior ordered pairs, current request and reply. No project instruction files. Request lifetime only. |
 | Scheduler | Active request | Turn identity, controller, input and focus generations, revisions and cancellation signal. Never trust identifiers from terminal text. |
 | UI | Suggestion | Opaque one-use ID, status, accessible reason or plain text. Drop on loss of eligibility. |
 
@@ -95,7 +95,7 @@ These are future development areas. Names are proposed where a component does no
 | --- | --- | --- |
 | 1 | Shared values | Define suggestion settings, evidence, messages, output validators and enums under `shared/`. Reuse agent definitions. |
 | 2 | Terminal evidence | Extend the binding seam around `server/agent-history/` and terminal observations without changing history search results. |
-| 3 | Context assembly | Isolate provider adapters, instruction resolution and pure packet selection in a suggestions module. |
+| 3 | Context assembly | Isolate provider adapters and conversation selection in a suggestions module. |
 | 4 | SQLite repository | Own reserved config keys, field validation, optimistic updates and transactional claims. |
 | 5 | Settings controller | Mount owner-only resources through existing router, error and tracing conventions. |
 | 6 | Advisor process | Resolve saved agents, enforce a text-only invocation and validate provider output. Keep naming and Driver behavior intact. |

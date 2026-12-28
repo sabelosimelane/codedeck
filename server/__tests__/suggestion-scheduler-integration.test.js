@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claimKey } from '../../shared/prompt-suggestions.mjs';
 import { agentScreen } from './helpers/driver-screens.js';
-import { createSuggestionBench, RULES, until } from './helpers/suggestion-bench.js';
+import { createSuggestionBench, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 20_000 });
 
@@ -60,7 +60,6 @@ describe('a completed turn in the foreground', () => {
     expect(more).toEqual([]);
     expect(JSON.parse(input).context).toEqual({
       objective: FIRST[0], exchanges: [{ user: FIRST[0], assistant: FIRST[1] }], currentRequest: SECOND[0], latestReply: SECOND[1],
-      instructions: [{ path: 'AGENTS.md', text: RULES }],
     });
     for (const id of [codex.id, 'app-1', codex.terminal.incarnationId]) expect(input).not.toContain(id);
     expect(bench.writes).toEqual([]);

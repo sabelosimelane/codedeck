@@ -6,7 +6,6 @@ export const REASON_TEXT = Object.freeze({
   missing_objective: 'Original request missing',
   incomplete_history: 'Conversation history incomplete',
   missing_reply: 'Latest reply missing',
-  instructions_unavailable: 'Project instructions could not be read',
   unsafe_context: 'Conversation may contain a secret',
   context_too_large: 'Conversation too long to send',
   setup_required: 'The advisor needs setup in Settings → Agents',

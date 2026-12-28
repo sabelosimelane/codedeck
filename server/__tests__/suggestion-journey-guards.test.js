@@ -328,7 +328,6 @@ describe('stored records', () => {
 describe('credentials in a conversation', () => {
   const packetFor = text => buildContextPacket({
     conversation: { conversationId: 'c', cwd: '/srv/app', fromStart: true, continuous: true, turns: [{ turnId: 't', ordinal: 1, user: 'Look at the output.', assistant: text, status: 'completed' }] },
-    instructions: [],
   });
 
   // Invented values in the formats these services use, put together here so that no scanner takes them for real ones.
@@ -367,7 +366,7 @@ describe('a last request without text, such as an image alone', () => {
   afterEach(() => { rmSync(home, { recursive: true, force: true }); });
 
   const outcome = conversation => {
-    const result = buildContextPacket({ conversation: correlateTurns(conversation), instructions: [] });
+    const result = buildContextPacket({ conversation: correlateTurns(conversation) });
     return result.state === 'ready' ? result.packet.currentRequest : result.reason;
   };
 

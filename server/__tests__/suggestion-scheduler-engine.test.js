@@ -315,16 +315,9 @@ function recordedEvidence(f) {
   const cwd = '/repo/web';
   Object.assign(f.bound.a, { cwd, worktreeRoot: '/repo' });
   let record = { cwd, conversationId: f.bound.a.conversationId, fromStart: true, events: recordedTurn(1) };
-  const projectRules = [
-    { path: 'AGENTS.md', text: 'Review locally' },
-    { path: 'web/AGENTS.md', text: 'Use focused tests' },
-  ];
-  let rules = { instructions: projectRules };
   const context = createSuggestionContext({
     sessions: { current: f.current },
     readersFor: () => ({ codex: { conversation: () => record } }),
-    instructionsFor: () => rules,
-    instructionsNow: () => rules,
     report: vi.fn(),
   });
   f.read.mockImplementation(context.read);
@@ -333,14 +326,6 @@ function recordedEvidence(f) {
     'new turn': () => record.events.push(...recordedTurn(2)),
     'missing thread': () => { record = null; },
     gap: () => record.events.push({ kind: 'gap', seq: 9, turnId: 't2' }),
-    'unreadable instructions': () => { rules = { reason: 'instructions_unavailable' }; },
-    'restored instructions': () => { rules = { instructions: projectRules }; },
-    'revised instructions': () => { rules = { instructions: [{ path: 'AGENTS.md', text: 'Stop the review' }] }; },
-    'removed instructions': () => { rules = { instructions: [] }; },
-    'added instructions': () => {
-      rules = { instructions: [...projectRules, { path: 'web/AGENTS.override.md', text: 'Wait for approval' }] };
-    },
-    'reordered instructions': () => { rules = { instructions: [...projectRules].reverse() }; },
     'revised reply': () => { record.events[1].text = 'Reviewed a different change'; },
     'revised ordinal': () => f.read.mockImplementation(async (...args) => {
       const candidate = await context.read(...args);
@@ -351,7 +336,7 @@ function recordedEvidence(f) {
 }
 
 const evidenceChanges = [
-  'new turn', 'missing thread', 'gap', 'unreadable instructions', 'revised instructions',
+  'new turn', 'missing thread', 'gap',
   'revised reply', 'revised ordinal', 'unchanged turn',
 ];
 
@@ -386,29 +371,18 @@ function pauseCall(mock, callNumber = 2) {
 }
 
 describe('evidence before the first claim', () => {
-  const originalInstructions = [
-    { path: 'AGENTS.md', text: 'Review locally' },
-    { path: 'web/AGENTS.md', text: 'Use focused tests' },
-  ];
   describe.each([
     ['last pane capture', 'observe', 2],
     // The context read itself looks up the binding twice before the final lookup.
     ['final binding lookup', 'current', 3],
   ])('during %s', (_point, port, callNumber) => {
     it.each([
-      ['unreadable instructions', originalInstructions, 't1', 'Reviewed change 1'],
-      ['revised instructions', [{ path: 'AGENTS.md', text: 'Stop the review' }], 't1', 'Reviewed change 1'],
-      ['removed instructions', [], 't1', 'Reviewed change 1'],
-      ['added instructions', [
-        ...originalInstructions, { path: 'web/AGENTS.override.md', text: 'Wait for approval' },
-      ], 't1', 'Reviewed change 1'],
-      ['reordered instructions', [...originalInstructions].reverse(), 't1', 'Reviewed change 1'],
-      ['new turn', originalInstructions, 't2', 'Reviewed change 2'],
-      ['missing thread', null, null, null],
-      ['gap', null, null, null],
-      ['revised reply', originalInstructions, 't1', 'Reviewed a different change'],
-      ['unchanged turn', originalInstructions, 't1', 'Reviewed change 1'],
-    ])('checks %s before consuming the turn', async (change, instructions, turnId, latestReply) => {
+      ['new turn', 't2', 'Reviewed change 2'],
+      ['missing thread', null, null],
+      ['gap', null, null],
+      ['revised reply', 't1', 'Reviewed a different change'],
+      ['unchanged turn', 't1', 'Reviewed change 1'],
+    ])('checks %s before consuming the turn', async (change, turnId, latestReply) => {
       const f = fixture();
       const changes = recordedEvidence(f);
       const resume = pauseCall(f[port], callNumber);
@@ -426,13 +400,6 @@ describe('evidence before the first claim', () => {
         expect(frames(f.a)).toEqual([state('waiting')]);
         expect(f.claim).not.toHaveBeenCalled();
         expect(f.suggest).not.toHaveBeenCalled();
-        if (change === 'unreadable instructions') {
-          await advance(1000);
-          expect(frames(f.a).at(-1)).toEqual(state('withheld', { reason: 'instructions_unavailable' }));
-          expect(f.claim).not.toHaveBeenCalled();
-          expect(f.suggest).not.toHaveBeenCalled();
-          changes['restored instructions']();
-        }
       }
       await advance(12000);
       if (turnId === null) {
@@ -444,8 +411,9 @@ describe('evidence before the first claim', () => {
       } else {
         expect(f.claim).toHaveBeenCalledTimes(1);
         expect(f.claim.mock.calls[0][0].identity.turnId).toBe(turnId);
+        expect(f.suggest.mock.calls[0][0]).not.toHaveProperty('instructions');
         expect(f.suggest).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ instructions, latestReply }),
+          expect.objectContaining({ latestReply }),
           { signal: f.signal() },
         );
         f.resolve();
@@ -587,11 +555,6 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
       ['gap', state('withheld', { reason: 'incomplete_history' })],
       ['revised reply', finished],
       ['unchanged turn', visible],
-      ['unreadable instructions', state('withheld', { reason: 'instructions_unavailable' })],
-      ['revised instructions', finished],
-      ['removed instructions', finished],
-      ['added instructions', finished],
-      ['reordered instructions', finished],
       ...(checksAsyncOrdinal ? [['revised ordinal', finished]] : []),
     ])('checks %s before sending', async (change, outcome) => {
       const f = fixture();

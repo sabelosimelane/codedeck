@@ -1,5 +1,5 @@
 // Every provider from the raw files its CLI writes to the packet an advisor would get. Real: the search
-// for the conversation, the session registry, the readers, the instructions and the packet. Supplied:
+// for the conversation, the session registry, the readers and the packet. Supplied:
 // what tmux and the process table say.
 import childProcess from 'node:child_process';
 import fs from 'node:fs';
@@ -9,10 +9,8 @@ import path from 'node:path';
 import Database from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
-import { createHostFs } from '../host-fs.js';
 import { createSuggestionContext } from '../prompt-suggestions/context.js';
 import { findConversation } from '../prompt-suggestions/conversation-binding.js';
-import { resolveInstructions, resolveInstructionsNow } from '../prompt-suggestions/instructions.js';
 import { createConversationReaders } from '../prompt-suggestions/readers/index.js';
 import { createSuggestionSessions } from '../prompt-suggestions/session-registry.js';
 import { PROVIDER_FIXTURES } from './helpers/suggestion-providers.js';
@@ -24,7 +22,6 @@ vi.mock('node:child_process', async original => {
 });
 
 const SOCKET = '/private/tmp/tmux-501/default';
-const RULES = 'Reproduce a defect before fixing it.\n';
 const LONG = '🐈'.repeat(230);
 const TURNS = [[`  Find the leak.\n${LONG}`, `Found it. ${LONG}\nIt is the timer.`], ['Do not push anything', 'Understood.'], ['Fix it', 'Fixed the timer.']];
 const OTHER = [['Review the patch', 'Two remarks.']];
@@ -42,20 +39,13 @@ beforeEach(() => {
   cwd = path.join(root, 'work', 'app');
   fs.mkdirSync(home);
   fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(cwd, 'AGENTS.md'), RULES);
   panes = new Map();
   reported = [];
   sessions = createSuggestionSessions({ identify: async ids => new Map(ids.map(id => [id, panes.get(id) ?? null])) });
   const readers = createConversationReaders({ home, fs, Database });
-  const hostFs = createHostFs({ kind: 'local' });
   context = createSuggestionContext({
     sessions,
     readersFor: hostId => (hostId === 'local' ? readers : null),
-    instructionsFor: input => resolveInstructions(input, { hostId: 'local', fs: hostFs }),
-    instructionsNow: input => resolveInstructionsNow(input, {
-      hostId: 'local',
-      fs: { lstat: fs.lstatSync, realpath: fs.realpathSync.native, readFile: fs.readFileSync },
-    }),
     report: fault => reported.push(fault),
   });
   for (const value of Object.values(childProcess)) if (vi.isMockFunction(value)) value.mockClear();
@@ -97,7 +87,6 @@ const packetOf = turns => ({
   exchanges: turns.slice(0, -1).map(([user, assistant]) => ({ user, assistant })),
   currentRequest: turns.at(-1)[0],
   latestReply: turns.at(-1)[1],
-  instructions: [{ path: 'AGENTS.md', text: RULES }],
 });
 const ready = (binding, turns) => ({
   state: 'ready',
@@ -116,6 +105,19 @@ it('covers every provider', () => {
 
 describe.each(Object.keys(PROVIDER_FIXTURES))('%s', provider => {
   const { missing, malformed } = PROVIDER_FIXTURES[provider];
+
+  it('builds and rechecks conversation-only suggestions despite large sensitive project files', async () => {
+    const binding = await bind(provider, 1, record(provider, 1, uuid(1), TURNS));
+    fs.writeFileSync(path.join(cwd, 'AGENTS.md'), 'password: fake-fixture' + 'a'.repeat(70464));
+    fs.symlinkSync('AGENTS.md', path.join(cwd, 'CLAUDE.md'));
+    const result = await read(1);
+    expect(result.state, result.reason).toBe('ready');
+    expect(result.packet).not.toHaveProperty('instructions');
+    fs.writeFileSync(path.join(cwd, 'AGENTS.md'), 'Other rules');
+    expect(context.confirms(binding, result)).toBe(true);
+    expect(await read(1)).toEqual(result);
+    expect(reported).toEqual([]);
+  });
 
   it('gives the exact packet of the completed conversation, and the same turn when read again', async () => {
     const binding = await bind(provider, 1, record(provider, 1, uuid(1), TURNS));
@@ -209,10 +211,11 @@ describe('whatever the provider', () => {
     expect(await read(1, 'build-box')).toEqual({ state: 'withheld', reason: 'missing_objective' });
   });
 
-  it('withholds when the project instructions cannot be read', async () => {
-    await bind('codex', 1, record('codex', 1, uuid(1), TURNS));
-    fs.rmSync(path.join(cwd, 'AGENTS.md'));
+  it('can use a Codex conversation even when a project instruction link is broken', async () => {
+    const binding = await bind('codex', 1, record('codex', 1, uuid(1), TURNS));
     fs.symlinkSync(path.join(cwd, 'gone.md'), path.join(cwd, 'AGENTS.md'));
-    expect(await read(1)).toEqual({ state: 'withheld', reason: 'instructions_unavailable' });
+    const result = await read(1);
+    expect(result).toEqual(ready(binding, TURNS));
+    expect(context.confirms(binding, result)).toBe(true);
   });
 });

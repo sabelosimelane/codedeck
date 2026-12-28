@@ -41,6 +41,7 @@ function workingScreen(provider, command, options) {
 
 /** One agent CLI: `received` is every byte it read, `submissions` every nonempty line it was sent. */
 function inventAgent(terminal, provider) {
+  Object.assign(terminal, { cols: 80, rows: 24 });
   const agent = { received: '', submissions: [], sizes: [], terminal };
   const viewers = new Set();
   let pasting = false;
@@ -145,6 +146,10 @@ export async function createSuggestionStage(names, { configured = true } = {}) {
     isAvailable: () => true,
     isSessionRecoverable: sessionId => agents.has(sessionId),
     getSessionIncarnation: sessionId => bench.terminals.get(sessionId)?.incarnationId ?? null,
+    getSessionSize(sessionId) {
+      const { cols, rows } = agents.get(sessionId).terminal;
+      return { cols, rows };
+    },
     resizeSession() {},
     captureSessionSnapshot: sessionId => ({ data: agents.get(sessionId).picture(), lineCount: 1, windowLines: 10_000, historyGuaranteed: true }),
     spawn: ({ sessionId, cols, rows }) => agents.get(sessionId).attach({ cols, rows }),

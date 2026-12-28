@@ -328,8 +328,8 @@ export function createSuggestionScheduler({
     if (work !== null) {
       if (!await evidenceMatches() || !stillCurrent()) return;
       // That read takes time, and a draft typed in another tmux client sends no input event here. So the
-      // pane is captured again after that read. The conversation and applicable instructions are
-      // checked synchronously after the capture, before sending.
+      // pane is captured again after that read. Recheck the conversation synchronously after the capture,
+      // before sending.
       live = await sessions.current(sessionId, hostId);
       if (!stillCurrent()) return;
       let last;

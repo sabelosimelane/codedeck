@@ -1,6 +1,8 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
-import { createSuggestionBench, RULES, until } from './helpers/suggestion-bench.js';
+import { createSuggestionBench, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 20_000 });
 
@@ -22,7 +24,8 @@ afterEach(async () => {
 });
 
 describe.each(SUGGESTION_PROVIDERS)('%s', provider => {
-  it('sends the complete context and inserts before one manual submission', async () => {
+  it('sends only conversation history despite oversized, sensitive project files and waits for manual submission', async () => {
+    fs.writeFileSync(path.join(bench.cwd, 'CLAUDE.md'), 'password: synthetic-test-value\n' + 'x'.repeat(70_464));
     if (provider === 'claude') bench.configure({ off: ['claude'] });
     else bench.configure();
     const entry = bench.terminal('app-1', provider, 1, turns.slice(0, -1));
@@ -37,16 +40,18 @@ describe.each(SUGGESTION_PROVIDERS)('%s', provider => {
       tab.focus();
       entry.report('idle');
     }
+    const decision = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'eligibility');
+    expect(decision.state, decision.reason).toBe('pending');
     const visible = await tab.shows('visible');
     expect(visible.text).toBe(suggestion);
     expect(bench.starts()).toHaveLength(1);
     const { input } = bench.starts()[0];
+    expect(input).not.toContain('synthetic-test-value');
     expect(JSON.parse(input.slice(input.indexOf('{'))).context).toEqual({
       objective: turns[0][0],
       exchanges: turns.slice(0, -1).map(([user, assistant]) => ({ user, assistant })),
       currentRequest: request,
       latestReply: turns.at(-1)[1],
-      instructions: [{ path: 'AGENTS.md', text: RULES }],
     });
     expect(bench.writes).toEqual([]);
     tab.insert(visible.id);

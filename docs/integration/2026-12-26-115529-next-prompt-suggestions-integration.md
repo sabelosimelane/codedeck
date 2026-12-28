@@ -15,7 +15,7 @@
 
 ## 2. Inbound conversation evidence
 
-**Owner:** Integration tester. For each installed CLI compare the original objective, recent exchanges, final reply and project instructions with a known example. Try two tabs sharing a folder, a long paste, a context reset, an interrupted turn, a permission request and a resumed conversation.
+**Owner:** Integration tester. For each installed CLI compare the original objective, recent exchanges, latest request and final reply with a known example. Verify that the advisor receives no project instruction fields and that large or unreadable project instruction files do not affect suggestions. Try two tabs sharing a folder, a long paste, a context reset, an interrupted turn, a permission request and a resumed conversation.
 
 - [ ] **Claude Code** retains native hints with CodeDeck off. With CodeDeck enabled, unaccepted hints do not appear in user messages.
 - [ ] **Codex** identifies the correct thread and final answer, excluding progress commentary.
@@ -25,7 +25,7 @@
 - [ ] **Muse** keeps progress and status lines out of the user and assistant exchanges.
 - [ ] **Kiro** ignores prompt markers inside old replies and waits for the actual completed turn.
 - [ ] **Aider** distinguishes drafts and redraws from submitted prompts.
-- [ ] **Remote host owner**, where applicable, verifies that project instructions, conversation identity and model destination belong to the intended locations. Confirm that an unavailable host never causes a same-named local project to be used.
+- [ ] **Remote host owner**, where applicable, verifies that conversation identity and model destination belong to the intended locations. Confirm that an unavailable host never causes a same-named local project to be used.
 
 ## 3. Outbound advisor integration
 

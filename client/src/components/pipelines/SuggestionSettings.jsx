@@ -262,7 +262,7 @@ export default function SuggestionSettings({ agents, active = false, onDirtyChan
     <section className="pipeline-section" aria-label="Next prompt suggestions">
       <h3>Next prompt suggestions</h3>
       <p className="pipeline-hint">When an agent finishes in a terminal, one saved agent suggests what you could ask next. You decide whether to use it: nothing is sent for you.</p>
-      <Note>For every terminal switched on below, conversation text and project instructions may be sent to the chosen agent's provider.</Note>
+      <Note>For every terminal switched on below, only conversation text may be sent to the chosen agent's provider. CodeDeck does not include project instruction files.</Note>
       <fieldset className="suggestion-fields" disabled={saving}>
         <SelectField label="Suggestion advisor" caption="Advisor for all terminals" value={agentId ?? ''} error={errors.agentId} onChange={choose}>
           <option value="">No advisor (suggestions off)</option>

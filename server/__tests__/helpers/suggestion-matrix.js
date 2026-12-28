@@ -5,7 +5,6 @@
 // What is recorded is written out, never computed from the code under test.
 
 export const MATRIX_ID = '11111111-1111-4111-8111-111111111111';
-export const MATRIX_RULES = 'Reproduce a defect before fixing it.\n';
 export const MATRIX_TURNS = [
   ['Find the leak.', 'It is the timer.'],
   ['Do not push anything', 'Understood.'],
@@ -20,7 +19,6 @@ export const MATRIX_PACKET = {
   ],
   currentRequest: 'Fix it',
   latestReply: 'Fixed the timer.',
-  instructions: [{ path: 'AGENTS.md', text: 'Reproduce a defect before fixing it.\n' }],
 };
 
 const without = (row, change) => {
@@ -121,7 +119,6 @@ export const REASON_MATRIX = {
   missing_objective: { state: 'withheld', words: 'Original request missing' },
   incomplete_history: { state: 'withheld', words: 'Conversation history incomplete' },
   missing_reply: { state: 'withheld', words: 'Latest reply missing' },
-  instructions_unavailable: { state: 'withheld', words: 'Project instructions could not be read' },
   unsafe_context: { state: 'withheld', words: 'Conversation may contain a secret' },
   context_too_large: { state: 'withheld', words: 'Conversation too long to send' },
   setup_required: { state: 'failed', words: 'The advisor needs setup in Settings → Agents' },

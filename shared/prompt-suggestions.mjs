@@ -6,7 +6,7 @@ export const SUGGESTION_STATES = Object.freeze([
 ]);
 export const WITHHELD_REASONS = Object.freeze([
   'unbound_session', 'missing_objective', 'incomplete_history', 'missing_reply',
-  'instructions_unavailable', 'unsafe_context', 'context_too_large',
+  'unsafe_context', 'context_too_large',
 ]);
 export const FAILURE_REASONS = Object.freeze([
   'setup_required', 'agent_unavailable', 'invalid_data', 'timeout', 'execution_failed', 'invalid_reply',
@@ -177,7 +177,7 @@ export function claimMarkerIssues(value, scope) {
 export function contextPacketIssues(value) {
   const issues = [];
   const textFields = ['objective', 'currentRequest', 'latestReply'];
-  if (!record(issues, value, '', [...textFields, 'exchanges', 'instructions'])) return issues;
+  if (!record(issues, value, '', [...textFields, 'exchanges'])) return issues;
   for (const field of textFields) {
     issue(issues, field, 'Expected nonblank Unicode text', nonblank(fieldValue(value, field)));
   }
@@ -192,21 +192,6 @@ export function contextPacketIssues(value) {
       for (const field of ['user', 'assistant']) {
         issue(issues, path + '.' + field, 'Expected nonblank Unicode text', nonblank(fieldValue(exchange, field)));
       }
-    }
-  }
-
-  const instructions = fieldValue(value, 'instructions');
-  if (!Array.isArray(instructions)) {
-    issues.push({ field: 'instructions', message: 'Expected an array' });
-  } else {
-    for (const [index, instruction] of instructions.entries()) {
-      const path = 'instructions.' + index;
-      if (!record(issues, instruction, path, ['path', 'text'])) continue;
-      const relativePath = fieldValue(instruction, 'path');
-      issue(issues, path + '.path', 'Expected a relative path within the worktree',
-        nonblank(relativePath) && !/^(?:\/|\\|[a-z]:)|\0/i.test(relativePath)
-        && !relativePath.split(/[\/\\]/).includes('..'));
-      issue(issues, path + '.text', 'Expected Unicode text', validText(fieldValue(instruction, 'text')));
     }
   }
 

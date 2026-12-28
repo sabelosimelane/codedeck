@@ -21,7 +21,6 @@ const packet = {
   exchanges: [],
   currentRequest: 'Diagnose the intermittent failure locally.',
   latestReply: 'The isolated test passed once.',
-  instructions: [{ path: 'AGENTS.md', text: 'Reproduce a defect before fixing it.' }],
 };
 const exchange = { user: 'Use the base branch', assistant: 'The failure reproduced' };
 const advice = {
@@ -31,6 +30,13 @@ const advice = {
 const scope = { hostId: 'host', sessionId: 'session', paneId: 'pane' };
 
 describe('shared next prompt suggestion contracts', () => {
+  it.each([
+    { instructions: [] },
+    { instructions: [{ path: 'AGENTS.md', text: 'Stay local.' }] },
+  ])('rejects project instructions in conversation-only advisor packets %#', extra => {
+    expect(() => api.requireContextPacket({ ...packet, ...extra })).toThrow('instructions: Unexpected field');
+  });
+
   it('returns independent first-use settings and accepts the wire examples', () => {
     const first = api.firstUseSettings();
     expect(first).toStrictEqual({ ...settings, agentId: null });
@@ -43,8 +49,7 @@ describe('shared next prompt suggestion contracts', () => {
     expect(api.requireTurnIdentity(identity)).toBe(identity);
     expect(api.requireClaimMarker(claim, scope)).toBe(claim);
     expect(api.requireContextPacket(packet)).toBe(packet);
-    expect(api.requireContextPacket({ ...packet, exchanges: Array(6).fill(exchange),
-      instructions: [{ path: 'nested/AGENTS.md', text: '' }] }).exchanges).toHaveLength(6);
+    expect(api.requireContextPacket({ ...packet, exchanges: Array(6).fill(exchange) }).exchanges).toHaveLength(6);
     expect(api.requireAdvice(advice)).toBe(advice);
     expect(api.requireAdvice({ kind: 'none' })).toStrictEqual({ kind: 'none' });
   });
@@ -64,7 +69,7 @@ describe('shared next prompt suggestion contracts', () => {
     ]);
     expect(api.WITHHELD_REASONS).toEqual([
       'unbound_session', 'missing_objective', 'incomplete_history', 'missing_reply',
-      'instructions_unavailable', 'unsafe_context', 'context_too_large',
+      'unsafe_context', 'context_too_large',
     ]);
     expect(api.FAILURE_REASONS).toEqual([
       'setup_required', 'agent_unavailable', 'invalid_data', 'timeout', 'execution_failed', 'invalid_reply',
@@ -102,11 +107,7 @@ describe('shared next prompt suggestion contracts', () => {
       ['exchanges', {}], ['exchanges', Array(7).fill(exchange)], ['exchanges.0', null],
       ['exchanges.0.user', undefined], ['exchanges.0.assistant', undefined],
       ['exchanges.0.user', ' '], ['exchanges.0.assistant', ' '], ['exchanges.0.extra', true],
-      ['instructions', {}], ['instructions.0', null], ['instructions.0.path', undefined],
-      ['instructions.0.text', undefined], ['instructions.0.text', 1], ['instructions.0.text', '\ud800'],
-      ['instructions.0.extra', true],
-      ...['', '/AGENTS.md', 'C:\\AGENTS.md', '..\\AGENTS.md', 'a/../AGENTS.md', 'a\0b']
-        .map(path => ['instructions.0.path', path]),
+      ['instructions', {}],
     ]],
     ['Advice', advice, [], [
       ['kind', 'command'],

@@ -9,7 +9,6 @@ const turn = (n, extra = {}) => ({
 });
 const input = (turns = [turn(1)], extra = {}) => ({
   conversation: { conversationId: 'conversation', cwd: '/project', fromStart: true, continuous: true, turns },
-  instructions: [],
   ...extra,
 });
 const exchange = ({ user, assistant }) => ({ user, assistant });
@@ -18,26 +17,32 @@ const bytes = packet => Buffer.byteLength(JSON.stringify(packet), 'utf8');
 const syntheticSecret = 'password: invented-test-value';
 
 describe('buildContextPacket', () => {
-  it('keeps exact text and instruction precedence without mutating inputs', () => {
+  it.each([
+    { instructions: [] },
+    { instructions: [{ path: 'AGENTS.md', text: syntheticSecret }] },
+  ])('rejects the instructions field in conversation-only input %#', extra => {
+    const build = () => buildContextPacket(input([turn(1)], extra));
+    expect(build).toThrow('input: unexpected field');
+    expect(build).not.toThrow(syntheticSecret);
+  });
+
+  it('keeps exact conversation text without mutating inputs', () => {
     // Completion ordinals can differ from the order in which requests were asked.
     // The original request is the first one, also when the agent was interrupted before it answered.
     const original = turn(1, { user: ' Objective\n', assistant: null, status: 'aborted' });
     const first = turn(5, { assistant: 'Answer\n' });
     const second = turn(4);
     const latest = turn(6, { user: '  Final request', assistant: 'Final reply\n' });
-    const instructions = [Object.freeze({ path: 'AGENTS.md', text: 'Root\n' }),
-      Object.freeze({ path: 'server/AGENTS.md', text: 'More specific' })];
     const turns = [original, first, second, latest].map(Object.freeze);
     const source = Object.freeze({
       conversation: Object.freeze(input(Object.freeze(turns)).conversation),
-      instructions: Object.freeze(instructions),
     });
     const result = buildContextPacket(source);
     expect(result).toEqual({
       state: 'ready', turnId: latest.turnId, ordinal: 6,
       packet: {
         objective: original.user, exchanges: [exchange(first), exchange(second)], currentRequest: latest.user,
-        latestReply: latest.assistant, instructions,
+        latestReply: latest.assistant,
       },
     });
     expect(requireContextPacket(result.packet)).toBe(result.packet);
@@ -259,7 +264,7 @@ describe('buildContextPacket', () => {
   it('takes the first request for the objective when its turn was interrupted, without repeating it', () => {
     const turns = [turn(0, { user: 'Find the leak. Do not push anything.', assistant: null, status: 'aborted' }), turn(1, { user: 'continue' })];
     expect(buildContextPacket(input(turns)).packet).toEqual({
-      objective: turns[0].user, exchanges: [], currentRequest: 'continue', latestReply: 'Reply 1', instructions: [],
+      objective: turns[0].user, exchanges: [], currentRequest: 'continue', latestReply: 'Reply 1',
     });
   });
 
@@ -349,10 +354,6 @@ describe('buildContextPacket', () => {
     ['user', source => { source.conversation.turns[0].user = '\uD800'; }],
     ['assistant', source => { delete source.conversation.turns[0].assistant; }],
     ['status', source => { source.conversation.turns[0].status = syntheticSecret; }],
-    ['instructions', source => { delete source.instructions; }],
-    ['instructions.0', source => { source.instructions = [null]; }],
-    ['instructions.0.path', source => { source.instructions = [{ path: '../private', text: '' }]; }],
-    ['instructions.0.text', source => { source.instructions = [{ path: 'AGENTS.md', text: 1 }]; }],
   ])('rejects malformed %s without exposing its value', (field, mutate) => {
     const source = input();
     const mutated = mutate(source);
@@ -367,8 +368,6 @@ describe('buildContextPacket', () => {
     ['latest reply', input([turn(1), turn(2, { assistant: syntheticSecret })])],
     ['required correction text', input([turn(1), turn(2, { user: `Do not repeat ${syntheticSecret}` }), turn(3)])],
     ['required correction reply', input([turn(1), turn(2, { user: 'Use this instead.', assistant: syntheticSecret }), turn(3)])],
-    ['instruction text', input([turn(1)], { instructions: [{ path: 'AGENTS.md', text: syntheticSecret }] })],
-    ['instruction path', input([turn(1)], { instructions: [{ path: syntheticSecret, text: 'text' }] })],
     ['embedded credential URL', input([turn(1, { assistant: 'Example https://user:invented@invalid.test' })])],
   ])('withholds sensitive content in %s', (_case, source) => {
     expect(buildContextPacket(source)).toEqual(withheld('unsafe_context'));

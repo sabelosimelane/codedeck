@@ -20,6 +20,11 @@ const status = () => screen.getByRole('status', { name: 'Suggested next prompt' 
 const button = name => screen.getByRole('button', { name });
 
 describe('what is shown', () => {
+  it('lists only supported reasons for conversation-only suggestions', () => {
+    expect(Object.keys(REASON_TEXT).sort()).toEqual([...WITHHELD_REASONS, ...FAILURE_REASONS].sort());
+    expect(REASON_TEXT).not.toHaveProperty('instructions_unavailable');
+  });
+
   it.each([
     ['nothing yet', null], ['inactive', message('inactive')],
     ['waiting', message('waiting')], ['finished', message('finished')],

@@ -28,7 +28,6 @@ export function createAdvisorBench() {
     exchanges: [],
     currentRequest: 'Check the isolated test. Stay local.',
     latestReply: 'The isolated test passed once.',
-    instructions: [{ path: 'AGENTS.md', text: 'Reproduce a defect before fixing it.' }],
   };
 
   return {

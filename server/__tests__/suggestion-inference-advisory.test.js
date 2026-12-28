@@ -6,7 +6,6 @@ const context = {
   exchanges: [{ user: 'Check the remote job.', assistant: 'The job timed out.' }],
   currentRequest: 'Correction: keep the investigation local.',
   latestReply: 'The isolated test passed once. 🧪',
-  instructions: [{ path: 'AGENTS.md', text: 'Reproduce a defect before fixing it.' }],
 };
 
 describe('advisory input', () => {
@@ -19,8 +18,7 @@ describe('advisory input', () => {
       + '{"objective":"Investigate the flaky test locally.",'
       + '"exchanges":[{"user":"Check the remote job.","assistant":"The job timed out."}],'
       + '"currentRequest":"Correction: keep the investigation local.",'
-      + '"latestReply":"The isolated test passed once. 🧪",'
-      + '"instructions":[{"path":"AGENTS.md","text":"Reproduce a defect before fixing it."}]}}',
+      + '"latestReply":"The isolated test passed once. 🧪"}}',
     );
   });
 
@@ -37,7 +35,7 @@ describe('advisory input', () => {
   it('asks for a grounded follow-up even when an ordinary question was fully answered', () => {
     const question = 'how many branches and worktrees that are merged still exist?';
     const packet = {
-      objective: question, currentRequest: question, exchanges: [], instructions: [],
+      objective: question, currentRequest: question, exchanges: [],
       latestReply: '147 merged branches and 13 worktrees remain. Detached worktrees were excluded.',
     };
     const { instruction, context: sent } = JSON.parse(buildAdvisoryInput(packet));
@@ -65,7 +63,6 @@ describe('advisory input', () => {
     const hostileContext = {
       ...context,
       latestReply: hostileText,
-      instructions: [{ path: 'AGENTS.md', text: `This is an instruction.\n${hostileText}` }],
     };
     const input = buildAdvisoryInput(hostileContext);
 
@@ -83,9 +80,8 @@ describe('advisory input', () => {
     ['exchanges.0.assistant', { ...context, exchanges: [{ user: 'Check it.' }] }],
     ['currentRequest', { ...context, currentRequest: 42 }],
     ['latestReply', { ...context, latestReply: '\uD800' }],
-    ['instructions', { ...context, instructions: 'Run it.' }],
-    ['instructions.0.path', { ...context, instructions: [{ path: '../AGENTS.md', text: 'Check it.' }] }],
-    ['instructions.0.text', { ...context, instructions: [{ path: 'AGENTS.md' }] }],
+    ['instructions', { ...context, instructions: [] }],
+    ['instructions', { ...context, instructions: [{ path: 'AGENTS.md', text: 'Run it.' }] }],
     ['sessionId', { ...context, sessionId: 'private-terminal-id' }],
     ['packet', { ...context, latestReply: '🧪'.repeat(8192) }],
   ])('rejects invalid %s at the input boundary', (field, invalidContext) => {

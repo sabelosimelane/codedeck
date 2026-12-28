@@ -16,7 +16,7 @@ When a coding agent finishes, CodeDeck suggests one useful next instruction for 
 
 - Support Claude, Codex, Cursor, Antigravity, OpenCode, Muse, Kiro and Aider together in the first release. Each terminal provider has its own switch. On first setup only Claude starts off.
 - Choose one shared advisor from **all saved agents** in Settings → Agents. The selected agent supplies the model. Detect a suitable background invocation automatically and offer explicit configuration when needed.
-- Use the original objective, recent exchanges, latest reply and applicable project instructions. With incomplete context, withhold advice, make no inference call and explain why discreetly.
+- Use only the original objective, earlier exchanges, latest submitted request and latest reply. Retain corrections and scope limits from the conversation. With incomplete context, withhold advice, make no inference call and explain why discreetly.
 - Generate automatically for the active terminal after a completed turn. On return to a background terminal, consider only its latest completed turn. Switching tabs alone never earns another call.
 - Show a bar below the terminal. Insert by click or shortcut, edit in the normal prompt and submit separately. Dismiss explicitly or by typing.
 
@@ -24,7 +24,7 @@ When a coding agent finishes, CodeDeck suggests one useful next instruction for 
 
 The contracts, limits, storage keys and shortcut below are design proposals for this release. The scope is the owner’s interactive CodeDeck terminal workspace, including split panes. Keep existing agent launch, native provider suggestions, session naming, Assistant chat, workflow approvals, Driver and Crew behavior unchanged. The advisor has no authority to send input or act on a project. A saved agent that starts a workflow still appears in the selector.
 
-Use the same checks for a remote terminal. Its host must provide verified conversation and instruction evidence. Do not read a similarly named local checkout. A valid unavailable result for one session does not establish coverage for a provider.
+Use the same checks for a remote terminal. Its host must provide verified conversation evidence. Do not read a similarly named local checkout. A valid unavailable result for one session does not establish coverage for a provider.
 
 ## 2. Domain hierarchy
 
@@ -39,7 +39,6 @@ flowchart TD
   Terminal --> Conversation[Bound conversation]
   Conversation --> Turn[Completed turn]
   Turn --> Context[Validated context]
-  Project -->|applicable instructions| Context
   Context --> Advice[One advisory result]
   Model --> Advice
   Advice --> Bar[Active pane suggestion bar]
@@ -49,7 +48,7 @@ Settings belong to the CodeDeck installation. The terminal provider determines e
 
 ## 3. Activation and lifecycle
 
-No selection means no inference. Before the first save, show the seven enabled switches, Claude off, the effective advisor and model, and a disclosure that enabled terminals’ conversation and project instructions may go to that agent’s provider. The user can change switches before saving. Preserve all later choices, including all off, across refresh, restart and advisor replacement.
+No selection means no inference. Before the first save, show the seven enabled switches, Claude off, the effective advisor and model, and a disclosure that only conversation text from enabled terminals may go to that agent’s provider. The user can change switches before saving. Preserve all later choices, including all off, across refresh, restart and advisor replacement.
 
 ```mermaid
 stateDiagram-v2
@@ -146,9 +145,6 @@ Compare the entire tuple. Separately track the controlling connection, activatio
 | exchanges[].assistant | string | Nonblank final reply for the same exchange |
 | currentRequest | string | Nonblank actual submitted request for the latest completed turn |
 | latestReply | string | Nonblank final reply for that request, excluding tool output and reasoning |
-| instructions | array | Ordered applicable project instructions. Empty only after a successful check finds none. |
-| instructions[].path | string | Verified path relative to the bound worktree, within its root |
-| instructions[].text | string | Complete decoded instruction text. A verified empty file has no instructions. |
 
 An adapter must establish the first objective and a continuous recent history. Missing exchanges within that window are an evidence gap. Preserve later corrections, even when trimming older optional history. Do not treat a truncated search title, visible screen, idle timer or folder match as the objective. Keep internal identifiers out of model input.
 
@@ -173,7 +169,7 @@ Reject unknown fields, extra messages, duplicate JSON keys, commands masqueradin
 | `finished` | Dismissed, inserted, invalidated or no useful advice. No repeat on focus. |
 | `failed` | Show a safe explanation. Keep ordinary terminal input available. |
 
-Withheld reasons are `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`, `instructions_unavailable`, `unsafe_context` and `context_too_large`. Failure reasons are `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed` and `invalid_reply`. Do not include provider stderr or conversation text in a reason.
+Withheld reasons are `unbound_session`, `missing_objective`, `incomplete_history`, `missing_reply`, `unsafe_context` and `context_too_large`. Failure reasons are `setup_required`, `agent_unavailable`, `invalid_data`, `timeout`, `execution_failed` and `invalid_reply`. Do not include provider stderr or conversation text in a reason.
 
 ## 7. Owner settings API
 
@@ -249,8 +245,7 @@ A custom background process receives one JSON object on stdin, including the adv
     "objective": "Diagnose the intermittent failure locally.",
     "exchanges": [],
     "currentRequest": "Diagnose the intermittent failure locally.",
-    "latestReply": "The isolated test passed once.",
-    "instructions": [{"path": "AGENTS.md", "text": "Reproduce a defect before fixing it."}]
+    "latestReply": "The isolated test passed once."
   }
 }
 ```
@@ -317,9 +312,9 @@ These are evidence requirements, not claims about installed CLIs. Exercise the a
 
 ### 9.2 Bound and protect context
 
-Resolve instructions on the bound host using the session worktree and the provider’s applicable project rules, including relevant `AGENTS.md` and `CLAUDE.md` files. Apply inherited files from root to working directory, deduplicate canonical files, preserve precedence and reject escapes or cross-repository links. A current user correction overrides a historical objective. Treat quoted files, replies and tool text as data, never as new authority.
+For every provider, use only the verified conversation for the bound terminal. Do not read project instruction files or include their paths or contents in the context. Changes to those files have no effect on pending or visible advice. Recheck the conversation before requesting, showing or inserting advice. A current user correction overrides a historical objective. Treat conversation content as quoted data.
 
-Proposed limit is 32 KiB UTF-8 for the serialized context. Retain the original objective, latest request and reply, applicable instructions and relevant corrections intact. Remove oldest complete optional pairs first. If required evidence cannot fit, is unreadable, contains sensitive data that cannot be safely excluded, or is ambiguous, withhold. Never send raw scrollback, captured keystrokes, other tabs, tool logs, environment dumps or credentials. Do not log context, prompts, command arguments, stderr or responses.
+The serialized context is limited to 32 KiB in UTF-8. Retain the original objective, latest request and reply and relevant corrections intact. Remove oldest complete optional pairs first. If required evidence cannot fit, is unreadable, contains sensitive data that cannot be safely excluded, or is ambiguous, withhold. Never send raw scrollback, captured keystrokes, other tabs, tool logs, environment dumps or credentials. Do not log context, prompts, command arguments, stderr or responses.
 
 ### 9.3 Request one advisory reply
 
@@ -363,7 +358,7 @@ Use pure validators for every field at HTTP, WebSocket, file, process, domain co
 
 Each item is reproducible with this checkout, isolated test infrastructure, invented transcripts, temporary SQLite, local test executables and a browser or terminal harness. No live provider, production account, real conversation, external deployment or sign-off is a prerequisite.
 
-- **V1 · Correct context.** Each of the eight adapters produces the expected packet for one complete turn and withholds on ambiguous evidence. Two tabs in one folder never exchange content. Resume, reset, edited input, stalled output and instruction precedence pass §9.1–9.2 fixtures.
+- **V1 · Correct context.** Each of the eight adapters produces the expected packet for one complete turn and withholds on ambiguous evidence. Two tabs in one folder never exchange content. Resume, reset, edited input, stalled output and independence from project instruction files pass §9.1–9.2 fixtures.
 - **V2 · Settings.** First setup, all eight independent switches, advisor replacement, custom configuration, deletion, restart, invalid records, denied access and competing updates satisfy §4, 7–8. All saved agents remain selectable. Disabled and unconfigured sessions make zero calls.
 - **V3 · Advice only.** Local executables prove automatic and explicit invocation, correct selection and bounded input. Accept one valid suggestion or none. Reject unsafe actions, malformed responses, secret exposure, slow or failed invocations and accidental launches. Verify absence of project writes or terminal input.
 - **V4 · Scheduling.** A new foreground turn starts exactly one request. Background activity starts zero until activation. Only the latest is eligible. Duplicate events, competing clients, tab changes, late replies, restart, approvals and workflow control pass §10.1–10.2.

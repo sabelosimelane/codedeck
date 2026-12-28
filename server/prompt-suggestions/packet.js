@@ -81,18 +81,6 @@ function requireConversation(conversation) {
   }
 }
 
-function requireInstructions(instructions) {
-  requireField('instructions', Array.isArray(instructions), 'expected an array');
-  for (const [index, instruction] of instructions.entries()) {
-    const field = `instructions.${index}`;
-    requireRecord(field, instruction, ['path', 'text']);
-    const relative = instruction.path;
-    requireField(`${field}.path`, nonblank(relative) && !/^(?:\/|\\|[a-z]:)|\0/i.test(relative)
-      && !relative.split(/[/\\]/).includes('..'), 'expected a relative path within the worktree');
-    requireField(`${field}.text`, validText(instruction.text), 'expected Unicode text');
-  }
-}
-
 function containsSensitiveText(text) {
   return [UNLABELED_CREDENTIAL, NAMED_CREDENTIAL, PASSWD_VALUE, TOKEN_VARIABLE].some(pattern => pattern.test(text)) || secretError(text) !== null;
 }
@@ -169,12 +157,11 @@ function selectExchanges(previous, original) {
   return { selected: selected.filter((entry, index) => entry.required || index > lastUnsafe) };
 }
 
-/** Build model input from correlated turns and instructions already verified on the bound host. */
+/** Build model input from the bound conversation’s correlated turns. */
 export function buildContextPacket(input) {
-  requireRecord('input', input, ['conversation', 'instructions']);
-  const { conversation, instructions } = input;
+  requireRecord('input', input, ['conversation']);
+  const { conversation } = input;
   if (conversation !== null) requireConversation(conversation);
-  requireInstructions(instructions);
 
   if (conversation === null || !conversation.fromStart) return withheld('missing_objective');
   const latest = conversation.turns.at(-1);
@@ -195,10 +182,7 @@ export function buildContextPacket(input) {
   const selection = selectExchanges(completed.slice(0, -1), original);
   if (selection.state === 'withheld') return selection;
 
-  if ([objective, currentRequest, latestReply].some(containsSensitiveText)
-    || instructions.some(({ path, text }) => containsSensitiveText(path) || containsSensitiveText(text))) {
-    return withheld('unsafe_context');
-  }
+  if ([objective, currentRequest, latestReply].some(containsSensitiveText)) return withheld('unsafe_context');
 
   const selected = selection.selected;
   const packet = {
@@ -206,7 +190,6 @@ export function buildContextPacket(input) {
     exchanges: selected.map(entry => entry.exchange),
     currentRequest,
     latestReply,
-    instructions: instructions.map(({ path, text }) => ({ path, text })),
   };
   while (Buffer.byteLength(JSON.stringify(packet), 'utf8') > CONTEXT_LIMITS.contextBytes) {
     const oldestOptional = selected.findIndex(entry => !entry.required);

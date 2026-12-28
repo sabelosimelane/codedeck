@@ -28,13 +28,6 @@ function requireSameConversation(found, binding) {
   }
 }
 
-function requireInstructions(answer) {
-  const fields = answer !== null && typeof answer === 'object' ? Object.keys(answer) : [];
-  const valid = fields.length === 1 && (Array.isArray(answer.instructions) || answer.reason === 'instructions_unavailable');
-  if (!valid) throw new Error('suggestion context: instructions must be a list or the reason there are none');
-  return answer;
-}
-
 function requireSynchronous(value, port) {
   if (typeof value?.then === 'function') {
     void Promise.resolve(value).catch(() => {
@@ -45,24 +38,16 @@ function requireSynchronous(value, port) {
   return value;
 }
 
-function instructionScope({ hostId, provider, cwd, worktreeRoot }) {
-  return { hostId, provider, cwd, worktreeRoot };
-}
-
 /**
  * - `sessions.current(sessionId, hostId)`: the binding of a live terminal, or null (session-registry.js).
  * - `readersFor(hostId)`: that host's readers (readers/index.js), or null when it has none. Never
  *   another host's: the same path there is another conversation.
- * - `instructionsFor({ hostId, provider, cwd, worktreeRoot })`: `resolveInstructions` on that host.
- * - `instructionsNow({ hostId, provider, cwd, worktreeRoot })`: the same lookup, synchronously.
  * - `report({ hostId, sessionId, provider, error })`: a record that is malformed or could not be read.
  *   The message names the place and the field, never what it holds.
  */
-export function createSuggestionContext({ sessions, readersFor, instructionsFor, instructionsNow, report } = {}) {
+export function createSuggestionContext({ sessions, readersFor, report } = {}) {
   requirePort('sessions', typeof sessions?.current === 'function');
   requirePort('readersFor', typeof readersFor === 'function');
-  requirePort('instructionsFor', typeof instructionsFor === 'function');
-  requirePort('instructionsNow', typeof instructionsNow === 'function');
   requirePort('report', typeof report === 'function');
 
   /** `{ conversation }`, null when nothing was recorded, or `{ outcome }` when the record is of no use. */
@@ -95,31 +80,18 @@ export function createSuggestionContext({ sessions, readersFor, instructionsFor,
     });
   }
 
-  function candidateFor(binding, conversation, instructions) {
-    const result = buildContextPacket({ conversation, instructions });
+  function candidateFor(binding, conversation) {
+    const result = buildContextPacket({ conversation });
     if (result.state !== 'ready') return result;
     return { state: 'ready', identity: identityFor(binding, result.turnId), ordinal: result.ordinal, packet: result.packet };
   }
 
-  async function evaluate(binding) {
-    const { conversation, outcome } = await readConversation(binding, false);
-    if (outcome) return outcome;
-    // Without instructions first: a conversation that gives no packet needs no look at the project.
-    const alone = buildContextPacket({ conversation, instructions: [] });
-    if (alone.state !== 'ready') return alone;
-    const { instructions, reason } = requireInstructions(await instructionsFor(instructionScope(binding)));
-    if (reason) return withheld(reason);
-    return candidateFor(binding, conversation, instructions);
-  }
-
   return {
-    /** Confirms the recorded conversation and applicable instructions at send time. */
+    /** Confirms the recorded conversation at send time. */
     confirms(binding, candidate) {
       const { conversation, outcome } = readConversation(binding, true);
       if (outcome) return false;
-      const answer = requireSynchronous(instructionsNow(instructionScope(binding)), 'instructionsNow');
-      const { instructions, reason } = requireInstructions(answer);
-      return !reason && isDeepStrictEqual(candidateFor(binding, conversation, instructions), candidate);
+      return isDeepStrictEqual(candidateFor(binding, conversation), candidate);
     },
 
     /**
@@ -131,7 +103,8 @@ export function createSuggestionContext({ sessions, readersFor, instructionsFor,
     async read(sessionId, hostId) {
       const binding = await sessions.current(sessionId, hostId);
       if (binding === null) return withheld('unbound_session');
-      const result = await evaluate(binding);
+      const { conversation, outcome } = await readConversation(binding, false);
+      const result = outcome ?? candidateFor(binding, conversation);
       // The terminal may have been replaced, reset or bound again while its files were read.
       return await sessions.current(sessionId, hostId) === binding ? result : withheld('unbound_session');
     },

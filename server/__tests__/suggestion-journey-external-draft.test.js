@@ -1,9 +1,7 @@
 // A draft typed in another client of the same terminal: the pane shows it, but this browser never
 // sends an input event for it. The backend must notice it through its last evidence read.
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSuggestionBench, until } from './helpers/suggestion-bench.js';
+import { createSuggestionBench, onTranscriptRead, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 20_000 });
 
@@ -28,23 +26,17 @@ afterEach(async () => {
 async function act(stage, draftAt) {
   bench = await createSuggestionBench();
   bench.configure();
-  const { terminal, turn } = bench.terminal(MAIN, 'claude', 1);
+  const { terminal, turn, file } = bench.terminal(MAIN, 'claude', 1);
   turn(...TURN);
 
-  // Each evidence read of a ready conversation ends with the project's instructions.
-  const instructions = path.join(await fs.realpath(bench.cwd), 'AGENTS.md');
-  const readFile = fs.readFile;
   const evidence = { armed: false, reads: 0, draftedAt: null };
-  vi.spyOn(fs, 'readFile').mockImplementation(async (file, ...args) => {
-    const contents = await readFile(file, ...args);
-    if (evidence.armed && file === instructions) {
-      evidence.reads += 1;
-      if (evidence.reads === draftAt) {
-        terminal.draft = DRAFT;
-        evidence.draftedAt = evidence.reads;
-      }
+  onTranscriptRead(file, () => {
+    if (!evidence.armed) return;
+    evidence.reads += 1;
+    if (evidence.reads === draftAt) {
+      terminal.draft = DRAFT;
+      evidence.draftedAt = evidence.reads;
     }
-    return contents;
   });
 
   if (stage === 'delivery') bench.advise('hold');
