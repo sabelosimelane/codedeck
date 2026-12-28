@@ -76,6 +76,7 @@ function setup({ recoveryHolds, db = new Database(':memory:'), resolveHostTools,
     stop() {},
     snapshot: () => ({ status: workflowStatus, active: true, error: null, requestId: started?.request.requestId ?? null, iteration: 1, limitReached: false }),
     reattach(saved,options) { started = {request:saved.request,options,notify}; },
+    replayScreen: vi.fn(),
     exportState: () => started && ({status:'running',phase:'waiting',pass:1,identifier:'abc',
       passIdentifiers:['abc'],issuedIdentifiers:['abc'],request:started.request}),
   }));
@@ -231,6 +232,79 @@ describe('adaptive recovery in the run engine', () => {
     await restarted.engine.resume(run.id);
     await vi.waitFor(()=>expect(restarted.started()?.request).toBeDefined());
     expect(checkPrompt(restarted.started().request.command)).toBe(first);
+  });
+
+  function startRepeatedRepair(rules) {
+    const resolveHostTools=()=>({fs,execFile});
+    const ctx=setup({resolveHostTools});
+    const run=makeRun(ctx.runStore,{returning:true});
+    const probes=(rule,attempt)=>['merge','sweep','finish','close task','close repo','close run'].map(action=>
+      `${rule} during ${action} with ${attempt===1?'an interrupted cleanup':'a changed parent directory'} in the companion checkout`);
+    for (const attempt of [1,2]) {
+      const content=rules.flatMap(rule=>[
+        `REPAIR ${attempt} ${rule} | server/tasks/worktree-removal.js | The cleanup incorrectly removed a checkout during a concurrent update`,
+        `PREMISE ${attempt} ${rule} ${rule}`,
+        `PROBES ${attempt} ${rule} | state | merge and sweep | replace the home copy during removal`,
+        `CASES ${attempt} ${rule} | ${rule} | `+probes(rule,attempt).map((name,i)=>name+(i?'=pass':'=fail')).join('; '),
+      ]).join('\n');
+      const step={stepIndex:1,stepName:'Verify',attempt,candidateDigest:null};
+      ctx.runStore.update(run.id,{currentStepIndex:1,steps:[run.steps[0],{...run.steps[1],attempt,roundsCompleted:attempt}]});
+      ctx.runStore.recordAudit(run.id,'loop_back');
+      ctx.noteStore.add({runId:run.id,stepIndex:1,stepName:'Verify',attempt,pass:1,status:'written',summary:'Repair',content});
+      ctx.noteStore.pinVerification(run.id,repairObligations(content,step));
+    }
+    ctx.noteStore.pinPremiseProofs(run.id,rules.map(ruleId=>({
+      ruleId,testMs:6,revision:'d'.repeat(64),stepIndex:0,attempt:1,verifierIndex:1,verifierAttempt:1,checkIds:[ruleId],
+      cases:probes(ruleId,1).map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1})),
+    })));
+    ctx.runStore.update(run.id,{currentStepIndex:0});
+    ctx.engine.start(run.id);
+    return {ctx,run,resolveHostTools,probes};
+  }
+
+  it('does not record dispatch if oversized machine records alone exceed the command limit', async () => {
+    const {ctx,run}=startRepeatedRepair(Array.from({length:6},(_,i)=>'ProtectWorktreeRule'+i));
+    await vi.waitFor(()=>expect(ctx.started() !== null || ctx.runStore.get(run.id).status === 'error').toBe(true));
+    const checks=ctx.noteStore.verificationObligations(run.id).filter(row=>row.attempt===2);
+    expect(checks).toHaveLength(6);
+    expect(checks.every(row=>row.dispatchedAt===null)).toBe(true);
+    expect(ctx.started()).toBeNull();
+    expect(ctx.runStore.get(run.id).error).toMatch(/repair.*16384/i);
+  });
+
+  it('keeps an oversized repeated repair within the terminal budget without losing regression or proof instructions', async () => {
+    const rules=['PreserveIgnoredFiles','RequireMergedCheckout','KeepActiveWorktrees'];
+    const {ctx,run,resolveHostTools,probes}=startRepeatedRepair(rules);
+    await vi.waitFor(()=>expect(ctx.started()?.request,ctx.runStore.get(run.id).error).toBeDefined());
+    const {command}=ctx.started().request;
+    expect(command.length).toBeLessThanOrEqual(16384);
+    const file=NOTES+'/handoff-brief-0-1.txt';
+    const deliveries=NOTES+'/handoff-deliveries-0-1.txt';
+    const brief=await fs.readFile(path.join(dir,file),'utf8');
+    const proof=await fs.readFile(path.join(dir,deliveries),'utf8');
+    const digest=text=>createHash('sha256').update(text).digest('hex');
+    expect(command).toContain('Repair brief SHA-256: '+digest(brief)+'\nRead '+file);
+    expect(command).toContain(deliveries+' (SHA-256 '+digest(proof)+')');
+    expect(command).toContain('Executable repair proof v1');
+    for (const field of ['REPAIR_PLAN','REPAIR_HISTORY','REPAIR_RECOVERY']) {
+      const record=command.split('\n').find(line=>line.startsWith(field+' '));
+      expect(JSON.parse(record.slice(field.length+1)).rules.map(item=>item.key).sort()).toEqual([...rules].sort());
+    }
+    for (const rule of rules) {
+      expect(command).toContain('REPAIR_ISSUE '+verifierIssueId(run.id,1,2,rule)+' '+rule);
+      expect(brief).toContain(rule+' | server/tasks/worktree-removal.js | The cleanup incorrectly removed a checkout');
+      expect(brief).toContain('DESIGN 1 '+rule+'@server/tasks/worktree-removal.js');
+      expect(brief).toContain('REGRESSION 1 '+rule+'@server/tasks/worktree-removal.js | control');
+      for (const [i,name] of [...probes(rule,2),...probes(rule,1)].entries()) {
+        expect(brief).toContain('Recorded case '+JSON.stringify(name));
+        expect(proof).toContain(rule+' red='+(i?'pass':'fail')+' '+JSON.stringify(name));
+      }
+    }
+    const restarted=setup({db:ctx.db,resolveHostTools});
+    expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
+    appendFileSync(path.join(dir,file),'Changed after restart');
+    await expect(restarted.started().options.confirmSignal(1,'COMPLETE')).rejects.toThrow(/brief changed/i);
+    await expect(ctx.started().options.confirmSignal(1,'COMPLETE')).rejects.toThrow(/brief changed/i);
   });
 
   it('leaves the recovery question with the owner when no hold reader is wired', async () => {

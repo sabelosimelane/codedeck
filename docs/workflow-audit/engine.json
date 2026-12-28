@@ -411,7 +411,7 @@
   {
     "id": "handoff",
     "owner": "Handoff validator",
-    "rule": "Large reports are scoped to one attempt and protect linked targets.",
+    "rule": "Large reports are scoped to one attempt and protect linked targets. Oversized repairs keep Crew records inline and preserve the full findings and regression requirements in a verified brief across restarts. If the records alone exceed the terminal limit, no dispatch is recorded.",
     "risk": "critical",
     "sources": [
       "server/pipelines/handoff-channel.js",
@@ -421,6 +421,14 @@
       [
         "server/__tests__/handoff-channel.test.js",
         "preserves large reports without terminal escape characters"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "keeps an oversized repeated repair within the terminal budget"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "does not record dispatch if oversized machine records"
       ]
     ]
   },

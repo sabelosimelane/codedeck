@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { openHandoffChannel } from '../pipelines/handoff-channel.js';
 
@@ -111,4 +112,23 @@ it('refuses a malformed saved brief identity or a changed brief on restart',asyn
   }
   await channel.pinBrief('original');
   await expect(channel.restoreBrief('b'.repeat(64))).rejects.toThrow(/brief changed/i);
+});
+
+it('pins a complete repair brief without independent-review restrictions and checks it again on restart',async()=>{
+  const channel = await openHandoffChannel(opts);
+  const text = 'DESIGN 2 saved.once@file.js | reason | change\n' + 'REGRESSION 2 saved.once@file.js | 1 | replay | passed\n'.repeat(350);
+  const hash = createHash('sha256').update(text).digest('hex');
+  const reference = await channel.pinRepairBrief(text);
+  expect(reference).toContain('Repair brief SHA-256: '+hash+'\nRead '+notesDir+'/handoff-brief-3-2.txt in full before editing.');
+  expect(reference).not.toContain('Do not read earlier notes');
+  const restarted = await openHandoffChannel(opts);
+  await expect(restarted.restoreBrief(hash)).resolves.toBe(text);
+  await fs.writeFile(path.join(folder,'handoff-brief-3-2.txt'),'changed');
+  await expect(restarted.verifyBrief()).rejects.toThrow(/brief changed/i);
+  await expect(channel.restoreBrief(hash)).rejects.toThrow(/brief changed/i);
+});
+
+it.each([null,' ','unsafe\x1b','x'.repeat(1048577)])('refuses invalid repair brief %#',async text=>{
+  const channel = await openHandoffChannel(opts);
+  await expect(channel.pinRepairBrief(text)).rejects.toThrow(/brief|size/i);
 });

@@ -610,6 +610,7 @@ export function createRunEngine({
       guidance: channel?.guidance,
       references,
       pinBrief: channel?.pinBrief,
+      pinRepairBrief: channel?.pinRepairBrief,
       pinDeliveries: channel?.pinDeliveries,
       restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
@@ -2532,8 +2533,8 @@ export function createRunEngine({
                 : 'Review only the changes for these checks.';
               const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
               if (dispatch) {
-                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt};
                 command += '\n'+issueMarkers(issueIds).join('\n');
+                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt,briefStart:command.length};
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
                 handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content);
@@ -2541,6 +2542,7 @@ export function createRunEngine({
               }
               command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
               if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
+              if (dispatch) repairDispatch.briefEnd = command.length;
               if (stepIndex === closer) {
                 command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
@@ -2744,6 +2746,18 @@ export function createRunEngine({
         command = prefix + '\n\n' + command;
       }
       if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
+      // Crew parses REPAIR_* records directly from the command. Move only the
+      // human-readable findings and regression requirements, after budgeting
+      // the proof plan, history and handoff guidance together.
+      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX && handoff?.pinRepairBrief) {
+        const {briefStart,briefEnd} = repairDispatch;
+        const reference = await handoff.pinRepairBrief(command.slice(briefStart,briefEnd));
+        if (handle.stopped) return;
+        command = command.slice(0,briefStart) + '\n' + reference + command.slice(briefEnd);
+      }
+      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX) {
+        throw new Error(`Repair command needs ${command.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
+      }
       if (ready.state.profile?.workflowHeader) {
         command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
       }
@@ -3494,12 +3508,19 @@ export function createRunEngine({
                 throw new Error('Executable repair plan changed during restart');
               handle.proofTask = task;
             }
-            if (developmentNode(defStep) && sent.some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
+            let repairText = savedState.request.command;
+            const repairPrefix = 'Repair brief SHA-256: ';
+            const repairRef = developmentNode(defStep) && sent.find(line => line.startsWith(repairPrefix));
+            if (repairRef) {
+              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved repair brief');
+              repairText = await handoff.restoreBrief(repairRef.slice(repairPrefix.length));
+            }
+            if (developmentNode(defStep) && repairText.split(/\r?\n/).some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
               const closer = run.definition.steps.findIndex((item, i) => item.repeat.mode === 'loop_back'
                 && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition, item, i));
               if (closer < 0) throw new Error('Missing verifier for saved design review');
               const {families} = repeatedFailures(run, closer);
-              if (!families.length || !savedState.request.command.includes(regressionInstructions(families,step.attempt)))
+              if (!families.length || !repairText.includes(regressionInstructions(families,step.attempt)))
                 throw new Error('Regression requirements changed during restart');
               getHandle(run.id).regressions = families;
             }
