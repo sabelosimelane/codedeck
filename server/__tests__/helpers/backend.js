@@ -39,6 +39,7 @@ export function backendWorld(world) {
     listSessionIds: () => terminals.ids(),
     listSessionIdsAsync: async () => terminals.ids(),
     isSessionRecoverable: id => terminals.get(id) !== undefined,
+    getSessionSize: () => ({ cols: 80, rows: 24 }),
     getSessionCwdAsync: async () => project,
     getSessionActivityAsync: async () => Date.now(),
     getSessionIncarnationAsync: async id => terminals.get(id).incarnationId,

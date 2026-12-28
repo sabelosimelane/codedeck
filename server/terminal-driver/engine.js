@@ -11,7 +11,7 @@ import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered, whatWasRead,
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
@@ -445,7 +445,8 @@ export function createDriverEngine(dependencies) {
       const { observation } = seen;
       const proved = observation !== undefined && observation !== null && showsLine(observation.input, line, shown);
       if (observation === undefined) doubt(watch, 'reading');
-      else if (!proved && reading === DRIVER_LIMITS.echoReadings) doubt(watch, 'input');
+      // A terminal that ended leaves no reading to count.
+      else if (!proved && reading === DRIVER_LIMITS.echoReadings) doubt(watch, 'input', observation === null ? null : whatWasRead({ observation, line }));
       if (ends(watch, seen)) return null;
       if (proved) return observation;
     }

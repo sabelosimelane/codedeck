@@ -512,6 +512,41 @@ describe('createTerminalRuntime', () => {
     );
   });
 
+  it('reads the size a durable tmux session has', async () => {
+    execFileSync.mockImplementation((command, args) => {
+      if (command !== 'tmux') throw new Error('unexpected command');
+      if (args[0] === '-V') return 'tmux 3.6a';
+      if (args[0] === 'display-message') return '132x41\n';
+      throw new Error(`unexpected tmux args: ${args.join(' ')}`);
+    });
+
+    const { createTerminalRuntime } = await import('../terminal-runtime.js');
+    const runtime = createTerminalRuntime('tmux');
+
+    expect(runtime.getSessionSize('demo-1')).toEqual({ cols: 132, rows: 41 });
+    expect(execFileSync).toHaveBeenCalledWith(
+      'tmux',
+      ['display-message', '-p', '-t', 'demo-1:0', '#{window_width}x#{window_height}'],
+      { stdio: 'pipe', encoding: 'utf8' }
+    );
+  });
+
+  it.each([
+    ['', 'window_width'], ['widex41', 'window_width'], ['0x41', 'window_width'], ['13.5x41', 'window_width'],
+    ['132x', 'window_height'], ['132', 'window_height'], ['132x-1', 'window_height'], ['132x41x2', 'window_height'],
+  ])('refuses a session size that tmux gives as "%s"', async (answer, field) => {
+    execFileSync.mockImplementation((command, args) => {
+      if (args[0] === '-V') return 'tmux 3.6a';
+      if (args[0] === 'display-message') return `${answer}\n`;
+      throw new Error(`unexpected tmux args: ${args.join(' ')}`);
+    });
+
+    const { createTerminalRuntime } = await import('../terminal-runtime.js');
+    const runtime = createTerminalRuntime('tmux');
+
+    expect(() => runtime.getSessionSize('demo-1')).toThrow(`tmux session size field ${field}: must be a whole number of at least 1`);
+  });
+
   it('falls back to the stored cwd when tmux cwd lookup fails', async () => {
     execFileSync.mockImplementation((command, args) => {
       if (command !== 'tmux') throw new Error('unexpected command');

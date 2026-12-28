@@ -668,6 +668,16 @@ function getTmuxPaneNumberValue(target, format) {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const SESSION_SIZE_FORMAT = '#{window_width}x#{window_height}';
+/** The size tmux gives for a window, as `{ cols, rows }`. Anything but two whole numbers of at least 1 is refused. */
+function parseSessionSize(raw) {
+  const [width, height, ...more] = raw.trim().split('x');
+  const whole = value => typeof value === 'string' && /^[1-9]\d*$/.test(value);
+  if (!whole(width)) throw new Error('tmux session size field window_width: must be a whole number of at least 1');
+  if (!whole(height) || more.length > 0) throw new Error('tmux session size field window_height: must be a whole number of at least 1');
+  return { cols: Number(width), rows: Number(height) };
+}
+
 function parseTmuxBoolean(value) {
   return value === '1';
 }
@@ -1349,6 +1359,19 @@ function createTmuxRuntime({ now = Date.now, sleep = processSleep, signalProcess
     },
 
     /**
+     * The size the durable tmux window has. A terminal that outlived the backend is attached
+     * at this size, so that a restart never reflows what its program has drawn.
+     */
+    getSessionSize(sessionId) {
+      const raw = execFileSync(
+        'tmux',
+        ['display-message', '-p', '-t', `${sanitizeTmuxName(sessionId)}:0`, SESSION_SIZE_FORMAT],
+        { stdio: 'pipe', encoding: 'utf8' }
+      );
+      return parseSessionSize(raw);
+    },
+
+    /**
      * What an agent has printed, for reading its questions. A full-screen CLI runs in
      * tmux's alternate screen: its visible screen is captured as shown. `-a` would
      * return the shell screen saved underneath, which is why this is not
@@ -1831,6 +1854,15 @@ export function createHostTerminalRuntime(runner, hostName, { now = Date.now, sl
           historyWarningReason: TERMINAL_HISTORY_WARNING_REASON_SNAPSHOT_UNAVAILABLE,
         });
       }
+    },
+
+    /** Host counterpart of getSessionSize. */
+    async getSessionSizeAsync(sessionId) {
+      const { stdout } = await tmux(
+        ['display-message', '-p', '-t', `${sanitizeTmuxName(sessionId)}:0`, SESSION_SIZE_FORMAT],
+        { timeout: STATUS_POLL_TIMEOUT_MS }
+      );
+      return parseSessionSize(stdout);
     },
 
     /** Best-effort durable window resize before snapshot capture, like local. */

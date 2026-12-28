@@ -3,7 +3,7 @@ import { handleWsConnection } from '../ws-handler.js';
 function fixture() {
   const output = []; const exits = [];
   const pty = { write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: fn => output.push(fn), onExit: fn => exits.push(fn) };
-  const runtime = { type:'tmux', spawn:vi.fn(() => pty), isAvailable:()=>true, isSessionRecoverable:()=>false, resizeSession:vi.fn(), captureSessionSnapshot:vi.fn(() => ({data:'history',lineCount:1,windowLines:10000,historyGuaranteed:true})) };
+  const runtime = { type:'tmux', spawn:vi.fn(() => pty), isAvailable:()=>true, isSessionRecoverable:()=>false, resizeSession:vi.fn(), getSessionSize:vi.fn(()=>({cols:120,rows:30})), captureSessionSnapshot:vi.fn(() => ({data:'history',lineCount:1,windowLines:10000,historyGuaranteed:true})) };
   const sessions = new Map();
   const connect = (query='protocol=2',options={},sessionId='demo') => {
     const listeners = {};

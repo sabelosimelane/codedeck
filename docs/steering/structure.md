@@ -190,6 +190,7 @@ crew/
 - REST routes in `server/index.js` — grouped by concern with comment headers
 - WebSocket connection handling extracted to `server/ws-handler.js` — receives `(ws, req, sessions, runtime)` for testability via dependency injection
 - Terminal runtime contract in `server/terminal-runtime.js` — exported factory always enforces tmux-backed sessions, captures authoritative reconnect snapshots, and is injected into `ws-handler.js`
+- A terminal keeps its size across a backend restart and a lost tmux client: `ws-handler.js` attaches one that outlived the backend at the size its tmux window has (`getSessionSize`, `getSessionSizeAsync` on a host) and not at the size the first window asks for, and refuses the attachment when that size cannot be read. Only a window that takes control (`claim_control`) resizes a terminal, so a restart never reflows what an agent has drawn
 - Synchronous SQLite via better-sqlite3 (no async/await needed for DB calls)
 - PTY sessions stored in a `Map<sessionId, { pty, ws, cwd, startedAt, lastOutputAt, alive, wsAttached, lastSeq, replayBuffer, events[], ... }>` in memory
 - PTY listeners (onData, onExit) registered ONCE per PTY at creation — they read `entry.ws` to route to the current WebSocket, avoiding stale closure references on reconnect
@@ -539,7 +540,9 @@ the server listen. Records that cannot be read keep driving off: the log says `d
 names the check (`by`) that kept a typed prompt from being sent: see `doubtAboutTyped` in `turn.js`. Where that check compared the reading
 before the line was typed with the one after it, the line also counts what differed (`whatDiffered`): the pane's columns and rows, the
 rows above the input, the rows the input grew by, and `differsAt`, the first row of text above the input that changed, counted up from
-it. Numbers only, never a row. `driver.blocked` and `driver.resumed`
+it. Where a piece of the line could not be read back while it was typed (`by: input`), the line counts what the last reading showed
+(`whatWasRead`): the pane's `columns` and `rows`, how much of the line was `typed`, the rows and characters of the draft in sight
+(`inputRows`, `inputChars`) and the rows above the input. Numbers only, never a row. `driver.blocked` and `driver.resumed`
 say when a driver asked its owner and went on. Look at
 `driver.fault`, `driver.storage_fault`, `driver.not_started`, `driver.request_failed` and `driver.circuit` with
 `state: open`. The counters `driver_circuit_transitions_total` and `driver_decisions_total` are kept per process

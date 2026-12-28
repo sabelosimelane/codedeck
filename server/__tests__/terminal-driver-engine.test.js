@@ -614,7 +614,11 @@ describe('3.6 one turn', () => {
       expect(typed()).toHaveLength(5);
       expect(entered()).toBe(0);
       expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
-      expect(bench.logged('driver.input_doubted')).toEqual([expect.objectContaining({ seq: 1, by: 'input' })]);
+      // The log says what the last reading showed: the pane, what was typed, and the draft in sight. Numbers only.
+      const [{ driverId, sessionId, time, ...logged }] = bench.logged('driver.input_doubted');
+      expect({ driverId, sessionId }).toEqual({ driverId: id, sessionId: 'demo-1' });
+      expect(logged).toEqual({ seq: 1, by: 'input', columns: 48, rows: 24, typed: typed().join('').length, inputRows: 3, inputChars: expect.any(Number), aboveRows: expect.any(Number) });
+      for (const value of [logged.inputChars, logged.aboveRows]) expect(Number.isSafeInteger(value)).toBe(true);
     });
 
     it('waits for a piece that is drawn late, and no longer than a second', async () => {

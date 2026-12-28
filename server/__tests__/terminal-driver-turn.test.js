@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
 import { cellsKeptInSight, showsLine } from '../terminal-driver/input-readers.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from '../terminal-driver/stop-detector.js';
-import { answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified, whatDiffered } from '../terminal-driver/turn.js';
+import { answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, sessionEnded, stateUnverified, whatDiffered, whatWasRead } from '../terminal-driver/turn.js';
 import { agentScreen, observationOf, wrapWords } from './helpers/driver-screens.js';
 
 const driver = (over = {}) => ({ sessionId: 'demo-1', incarnationId: '22222222-2222-4222-8222-222222222222', paneId: '%3', agentCli: 'codex', agentName: 'Reviewer', promptCap: 5, promptsSent: 0, lastSeq: 0, ...over });
@@ -599,6 +599,33 @@ describe('3.4 closing words', () => {
     for (const { message, reason } of [confirmSent.late, askAboutInput(), askAboutReading(), askAboutChanges(), beforeDecision(driver({ promptsSent: 50, promptCap: 50 }))]) expect([textError('message', message), textError('reason', reason)]).toEqual([null, null]);
     expect(INPUT_LEFT_WARNING).toBe('Input may remain in the terminal. Inspect it before typing.');
     for (const { message } of [sessionEnded(), inputUnconfirmed(), stateUnverified(), confirmSent.late]) expect(textError('message', message)).toBeNull();
+  });
+});
+
+describe('what a reading showed of a line that could not be read back, for the log', () => {
+  const TALK = ['⏺ First answer', '', '⏺ Second answer', '', '⏺ Third answer'];
+  const claude = (screen = {}) => observationOf(agentScreen('claude', { transcript: TALK, ...screen }), { command: 'claude' });
+  const LINE = 'Check the logs and the failing test, then say what you found';
+
+  it('counts the pane, what was typed, and the rows and characters of the draft in sight', () => {
+    const observation = claude({ draft: ['Check the logs', 'and the failing test'] });
+    expect(whatWasRead({ observation, line: LINE })).toEqual({ columns: 80, rows: 24, typed: 60, inputRows: 2, inputChars: 34, aboveRows: 20 });
+  });
+
+  it('counts a pane of another size', () => {
+    const observation = claude({ width: 132, draft: 'Check the logs' });
+    expect(whatWasRead({ observation, line: LINE })).toMatchObject({ columns: 132, inputRows: 1, inputChars: 14 });
+  });
+
+  it('gives null for an input that holds no draft or cannot be read', () => {
+    expect(whatWasRead({ observation: claude(), line: LINE })).toEqual({ columns: 80, rows: 24, typed: 60, inputRows: null, inputChars: null, aboveRows: 21 });
+    const unreadable = { ...claude(), input: { kind: 'unreadable' }, around: null };
+    expect(whatWasRead({ observation: unreadable, line: LINE })).toEqual({ columns: 80, rows: 24, typed: 60, inputRows: null, inputChars: null, aboveRows: null });
+  });
+
+  it('gives whole numbers or null only, never a row of the terminal', () => {
+    const counts = whatWasRead({ observation: claude({ draft: ['Check the logs', 'and the failing test'] }), line: LINE });
+    for (const value of Object.values(counts)) expect(value === null || Number.isSafeInteger(value)).toBe(true);
   });
 });
 

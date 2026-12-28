@@ -88,6 +88,10 @@ function createFakeHostRuntime(opts = {}) {
       historyGuaranteed: true,
     })),
     resizeSessionAsync: vi.fn(async () => {}),
+    getSessionSizeAsync: vi.fn(async () => {
+      if (opts.sizeError) throw opts.sizeError;
+      return 'sessionSize' in opts ? opts.sessionSize : { cols: 100, rows: 40 };
+    }),
   };
   return runtime;
 }
@@ -235,7 +239,53 @@ describe('remote session attach', () => {
     expect(handshake.existing).toBe(true);
     expect(snapshot.data).toBe('preserved-remote\r\n');
     expect(hostRuntime.captureSessionSnapshotAsync).toHaveBeenCalled();
-    expect(hostRuntime.resizeSessionAsync).toHaveBeenCalledWith('rp-1', 100, 40);
+  });
+
+  it('keeps the size of a remote terminal that outlived the backend, whatever the first window asks for', async () => {
+    const hostRuntime = createFakeHostRuntime({ recoverable: true, sessionSize: { cols: 132, rows: 41 } });
+    const { ws, sessions, result } = attachRemote({ hostRuntime });
+    await result;
+
+    expect(hostRuntime.getSessionSizeAsync).toHaveBeenCalledWith('rp-1');
+    expect(hostRuntime.resizeSessionAsync).not.toHaveBeenCalled();
+    expect(hostRuntime.spawnAsync).toHaveBeenCalledWith({ cwd: '/srv/app', cols: 132, rows: 41, sessionId: 'rp-1' });
+    expect(sessions.get('rp-1')).toMatchObject({ cols: 132, rows: 41 });
+    expect(sentMessages(ws).find(m => m.type === 'session')).toMatchObject({ cols: 132, rows: 41, controllerId: null });
+  });
+
+  it.each([
+    ['the host cannot give it', { sizeError: new Error('no such session') }, 'spawn_failed'],
+    ['the host cannot be reached', { sizeError: transportError() }, 'host_unreachable'],
+    ['it is no whole number', { sessionSize: { cols: 132, rows: 4.5 } }, 'spawn_failed'],
+    ['it has one column', { sessionSize: { cols: 1, rows: 41 } }, 'spawn_failed'],
+    ['it is missing', { sessionSize: null }, 'spawn_failed'],
+  ])('refuses to attach a remote terminal that outlived the backend when its size is unknown: %s', async (_name, opts, reason) => {
+    const hostRuntime = createFakeHostRuntime({ recoverable: true, ...opts });
+    const { ws, sessions, result } = attachRemote({ hostRuntime });
+    await result;
+
+    expect(hostRuntime.spawnAsync).not.toHaveBeenCalled();
+    expect(hostRuntime.resizeSessionAsync).not.toHaveBeenCalled();
+    expect(sessions.has('rp-1')).toBe(false);
+    expect(sentMessages(ws).find(m => m.type === 'spawn_error')).toMatchObject({ reason, host: 'devbox' });
+    expect(ws.close).toHaveBeenCalled();
+  });
+
+  it('respawns the client of a remote terminal at the size it has, not the size of the reconnecting window', async () => {
+    const sessions = new Map();
+    const hostRuntime = createFakeHostRuntime({ recoverable: true });
+    const first = attachRemote({ sessions, hostRuntime });
+    await first.result;
+    const entry = sessions.get('rp-1');
+    // As a window that took control left it.
+    Object.assign(entry, { cols: 132, rows: 41, alive: false });
+
+    const second = attachRemote({ sessions, hostRuntime, ws: createMockWs() });
+    await second.result;
+
+    expect(hostRuntime.spawnAsync).toHaveBeenLastCalledWith({ cwd: '/srv/app', cols: 132, rows: 41, sessionId: 'rp-1' });
+    expect(hostRuntime.resizeSessionAsync).not.toHaveBeenCalled();
+    expect(entry).toMatchObject({ cols: 132, rows: 41, alive: true });
   });
 
   it('reseeds from a fresh remote snapshot on reconnect and takes over the old socket', async () => {

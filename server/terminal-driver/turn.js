@@ -285,6 +285,21 @@ export function whatDiffered({ before, after }) {
 }
 
 /**
+ * What a reading showed of a line that could not be read back, for the log: whole numbers only, never a
+ * row. The pane, how much of the line was typed, and the rows and characters of the draft in sight;
+ * null for what the reading cannot say.
+ */
+export function whatWasRead({ observation, line }) {
+  const draft = ['draft', 'scrolled'].includes(observation.input.kind) ? observation.input.text : null;
+  return {
+    columns: observation.screenColumns, rows: observation.screenRows, typed: line.length,
+    inputRows: draft === null ? null : draft.split('\n').length,
+    inputChars: draft === null ? null : draft.replaceAll('\n', '').length,
+    aboveRows: observation.around === null ? null : observation.around.above.length,
+  };
+}
+
+/**
  * One reading after Enter: `{ verdict, otherProgram }`, where the verdict is `sent`, `wait`, `late`
  * or `gone`. `otherProgram` says the reading showed another program; pass it to the next call.
  */

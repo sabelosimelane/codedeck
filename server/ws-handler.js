@@ -291,14 +291,16 @@ function safeCloseSocket(ws, { sessionId, context, code, reason } = {}) {
   }
 }
 
-function safeResizeRuntimeSession(runtime, sessionId, cols, rows) {
-  if (typeof runtime?.resizeSession !== 'function') return;
-
-  try {
-    runtime.resizeSession(sessionId, cols, rows);
-  } catch (err) {
-    console.warn(`[terminal] runtime_resize_failed session=${sessionId} cols=${cols} rows=${rows} error=${err.message}`);
-  }
+/**
+ * The size a terminal that outlived the backend has, as its runtime gave it. It is attached at
+ * this size and not at the one the first window asks for: only a window that takes control
+ * resizes a terminal, so a restart never reflows what its program has drawn.
+ */
+function requireSessionSize(sessionId, size) {
+  if (size === null || typeof size !== 'object') throw new Error(`terminal ${sessionId} size: must be an object with cols and rows`);
+  if (!Number.isInteger(size.cols) || size.cols < 2 || size.cols > 1000) throw new Error(`terminal ${sessionId} size field cols: must be a whole number from 2 to 1000`);
+  if (!Number.isInteger(size.rows) || size.rows < 1 || size.rows > 1000) throw new Error(`terminal ${sessionId} size field rows: must be a whole number from 1 to 1000`);
+  return { cols: size.cols, rows: size.rows };
 }
 
 function beginBufferedAttach(entry, snapshotSeq, ws) {
@@ -1189,8 +1191,18 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
   let attachState = null;
 
   if (!entry) {
+    // What the terminal is attached at: the size this window asks for, for a new one.
+    let grid = { cols, rows };
     if (recoverableTmuxWithoutEntry) {
-      safeResizeRuntimeSession(runtime, sessionId, cols, rows);
+      try {
+        grid = requireSessionSize(sessionId, runtime.getSessionSize(sessionId));
+      } catch (err) {
+        console.warn(`[terminal] session_size_failed session=${sessionId} error=${err.message}`);
+        const message = 'Failed to start terminal or verify its durable identity.';
+        ws.send(JSON.stringify({ type: 'spawn_error', reason: 'spawn_failed', message, data: `\r\n${message}\r\n` }));
+        ws.close();
+        return;
+      }
       const snapshotHydration = resolveSnapshotHydration(runtime, sessionId, 0);
       snapshotMessage = snapshotHydration.snapshotMessage;
       historyWarningEvent = snapshotHydration.historyWarningEvent;
@@ -1200,7 +1212,7 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
     // New session — spawn PTY and register listeners ONCE
     let ptyProcess;
     try {
-      ptyProcess = runtime.spawn({ cwd, cols, rows, sessionId });
+      ptyProcess = runtime.spawn({ cwd, ...grid, sessionId });
       if (typeof runtime.getSessionIncarnation === 'function') {
         incarnation = runtime.getSessionIncarnation(sessionId);
         if (!validateIncarnation(ws, sessionId, incarnation, expectedIncarnation, options)) { ptyProcess.kill(); return; }
@@ -1218,7 +1230,7 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
       return;
     }
 
-    entry = createSessionEntry({ pty: ptyProcess, ws, cwd, cols, rows, incarnation, runtimeType: runtime.type, extra: {onSessionEnded: options.onSessionEnded} });
+    entry = createSessionEntry({ pty: ptyProcess, ws, cwd, ...grid, incarnation, runtimeType: runtime.type, extra: {onSessionEnded: options.onSessionEnded} });
 
     if (snapshotHistoryState) {
       applySnapshotHistoryState(entry, snapshotHistoryState);
@@ -1242,7 +1254,7 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
     // PTY exit: registered ONCE, reads entry.ws for current WebSocket
     // In tmux mode, PTY exit may just mean the tmux client detached —
     // if the tmux session is still alive, re-attach automatically.
-    registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, cols, rows);
+    registerPtyExitHandler(ptyProcess, sessionId, sessions, runtime, grid.cols, grid.rows);
   } else {
     if (entry.runtimeType === 'tmux' && entry.alive) {
       const snapshotSeq = entry.lastSeq ?? 0;
@@ -1271,10 +1283,11 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
     // is still alive. Re-spawn the attachment if needed.
     if (recoverableTmuxDeadEntry) {
       try {
-        const newPty = runtime.spawn({ cwd: entry.cwd, cols, rows, sessionId });
+        // The terminal keeps the size it has: this window only views it until it takes control.
+        const newPty = runtime.spawn({ cwd: entry.cwd, cols: entry.cols, rows: entry.rows, sessionId });
         entry.pty = newPty;
         registerPtyDataHandler(newPty, sessionId, sessions);
-        registerPtyExitHandler(newPty, sessionId, sessions, runtime, cols, rows);
+        registerPtyExitHandler(newPty, sessionId, sessions, runtime, entry.cols, entry.rows);
         entry.alive = true;
         entry.clientDetached = false;
         pushTimelineEvent(entry, 'tmux_reattach', 'recovered on reconnect');
@@ -1284,7 +1297,6 @@ function attachSessionSocket(ws, req, sessions, runtime, deletedSessionIds, rese
         console.log(`[terminal] tmux_reattach_failed session=${sessionId} error=${err.message}`);
       }
 
-      safeResizeRuntimeSession(runtime, sessionId, cols, rows);
       const snapshotHydration = resolveSnapshotHydration(runtime, sessionId, entry.lastSeq ?? 0);
       snapshotMessage = snapshotHydration.snapshotMessage;
       historyWarningEvent = snapshotHydration.historyWarningEvent;
@@ -1819,23 +1831,7 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
   }
 
   if (!entry) {
-    if (recoverableWithoutEntry) {
-      await hostRuntime.resizeSessionAsync(sessionId, cols, rows);
-      const snapshotHydration = await resolveRemoteHydration(0);
-      snapshotMessage = snapshotHydration.snapshotMessage;
-      historyWarningEvent = snapshotHydration.historyWarningEvent;
-      snapshotHistoryState = snapshotHydration.historyState;
-    }
-
-    let ptyProcess;
-    try {
-      ptyProcess = await hostRuntime.spawnAsync({ cwd, cols, rows, sessionId });
-      if (typeof hostRuntime.getSessionIncarnationAsync === 'function') {
-        incarnation = await hostRuntime.getSessionIncarnationAsync(sessionId);
-        if (!validateIncarnation(ws, sessionId, incarnation, expectedIncarnation, options)) { ptyProcess.kill(); return; }
-      }
-    } catch (err) {
-      if (ptyProcess) ptyProcess.kill();
+    const refuseSpawn = (err) => {
       const transport = isTransportFailure(err);
       const message = transport
         ? `Host "${host}" is unreachable. ${err.message}`
@@ -1846,6 +1842,33 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
         host,
       });
       ws.close();
+    };
+    // What the terminal is attached at: the size this window asks for, for a new one.
+    let grid = { cols, rows };
+    if (recoverableWithoutEntry) {
+      try {
+        grid = requireSessionSize(sessionId, await hostRuntime.getSessionSizeAsync(sessionId));
+      } catch (err) {
+        console.warn(`[terminal] session_size_failed session=${sessionId} host=${host} error=${err.message}`);
+        refuseSpawn(err);
+        return;
+      }
+      const snapshotHydration = await resolveRemoteHydration(0);
+      snapshotMessage = snapshotHydration.snapshotMessage;
+      historyWarningEvent = snapshotHydration.historyWarningEvent;
+      snapshotHistoryState = snapshotHydration.historyState;
+    }
+
+    let ptyProcess;
+    try {
+      ptyProcess = await hostRuntime.spawnAsync({ cwd, ...grid, sessionId });
+      if (typeof hostRuntime.getSessionIncarnationAsync === 'function') {
+        incarnation = await hostRuntime.getSessionIncarnationAsync(sessionId);
+        if (!validateIncarnation(ws, sessionId, incarnation, expectedIncarnation, options)) { ptyProcess.kill(); return; }
+      }
+    } catch (err) {
+      if (ptyProcess) ptyProcess.kill();
+      refuseSpawn(err);
       return;
     }
 
@@ -1870,7 +1893,7 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
       pty: ptyProcess,
       ws,
       cwd,
-      cols, rows, incarnation,
+      ...grid, incarnation,
       runtimeType: 'tmux',
       extra: { host, hostRuntime, onSessionEnded: options.onSessionEnded },
     });
@@ -1891,7 +1914,7 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
     console.log(`[terminal] attach session=${sessionId} host=${host} cwd=${cwd} type=${attachType}`);
 
     registerPtyDataHandler(ptyProcess, sessionId, sessions);
-    registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRuntime, cols, rows);
+    registerRemotePtyExitHandler(ptyProcess, sessionId, sessions, hostRuntime, grid.cols, grid.rows);
   } else {
     if (entry.runtimeType === 'tmux' && entry.alive) {
       const snapshotSeq = entry.lastSeq ?? 0;
@@ -1942,10 +1965,11 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
 
     if (recoverableDeadEntry) {
       try {
-        const newPty = await hostRuntime.spawnAsync({ cwd: entry.cwd, cols, rows, sessionId });
+        // The terminal keeps the size it has: this window only views it until it takes control.
+        const newPty = await hostRuntime.spawnAsync({ cwd: entry.cwd, cols: entry.cols, rows: entry.rows, sessionId });
         entry.pty = newPty;
         registerPtyDataHandler(newPty, sessionId, sessions);
-        registerRemotePtyExitHandler(newPty, sessionId, sessions, hostRuntime, cols, rows);
+        registerRemotePtyExitHandler(newPty, sessionId, sessions, hostRuntime, entry.cols, entry.rows);
         entry.alive = true;
         entry.clientDetached = false;
         entry.remoteDetached = false;
@@ -1956,7 +1980,6 @@ async function handleRemoteWsConnection(ws, { sessionId, cwd, cols, rows, incarn
         console.log(`[terminal] tmux_reattach_failed session=${sessionId} host=${host} error=${err.message}`);
       }
 
-      await hostRuntime.resizeSessionAsync(sessionId, cols, rows);
       const snapshotHydration = await resolveRemoteHydration(entry.lastSeq ?? 0);
       snapshotMessage = snapshotHydration.snapshotMessage;
       historyWarningEvent = snapshotHydration.historyWarningEvent;

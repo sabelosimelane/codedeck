@@ -207,6 +207,7 @@ export async function createSuggestionBench({ liveRuntime, tmuxSocketPath = '/tm
     isSessionRecoverable: sessionId => terminals.get(sessionId) !== undefined,
     getSessionIncarnation: sessionId => terminals.get(sessionId)?.incarnationId ?? null,
     resizeSession() {},
+    getSessionSize: () => ({ cols: 80, rows: 24 }),
     captureSessionSnapshot: () => ({ data: 'history', lineCount: 1, windowLines: 10_000, historyGuaranteed: true }),
     spawn({ sessionId }) {
       const exits = [];

@@ -378,6 +378,27 @@ describe('createHostTerminalRuntime auxiliary ops', () => {
     await expect(failing.resizeSessionAsync('proj-1', 100, 40)).resolves.toBeUndefined();
   });
 
+  it('reads the size the durable tmux window has through the runner', async () => {
+    const runner = fakeRunner({ 'display-message': '132x41\n' });
+    await expect(makeRuntime(runner).getSessionSizeAsync('proj-1')).resolves.toEqual({ cols: 132, rows: 41 });
+    expect(runner.tmuxCalls('display-message')[0].args).toEqual([
+      'display-message', '-p', '-t', 'proj-1:0', '#{window_width}x#{window_height}',
+    ]);
+  });
+
+  it.each([
+    ['', 'window_width'], ['widex41', 'window_width'], ['0x41', 'window_width'],
+    ['132x', 'window_height'], ['132', 'window_height'], ['132x4.5', 'window_height'],
+  ])('refuses a remote session size that tmux gives as "%s"', async (answer, field) => {
+    const runtime = makeRuntime(fakeRunner({ 'display-message': `${answer}\n` }));
+    await expect(runtime.getSessionSizeAsync('proj-1')).rejects.toThrow(`tmux session size field ${field}: must be a whole number of at least 1`);
+  });
+
+  it('does not hide a host that cannot give the size', async () => {
+    const runtime = makeRuntime(fakeRunner({ 'display-message': exitError(1, 'no such session') }));
+    await expect(runtime.getSessionSizeAsync('proj-1')).rejects.toThrow();
+  });
+
   it('resolves the live cwd through the runner and falls back to the entry cwd on failure', async () => {
     const runner = fakeRunner({ 'display-message': '/srv/app/sub\n' });
     const runtime = makeRuntime(runner);

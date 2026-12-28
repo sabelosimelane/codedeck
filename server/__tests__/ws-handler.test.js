@@ -129,6 +129,7 @@ function createMockRuntime(spawnFn, opts = {}) {
     isAvailable: vi.fn(() => opts.available ?? true),
     isSessionRecoverable: vi.fn(() => opts.recoverable || false),
     resizeSession: vi.fn(),
+    getSessionSize: vi.fn(() => ({ cols: opts.sessionCols ?? 120, rows: opts.sessionRows ?? 30 })),
     captureSessionSnapshot: vi.fn(() => ({
       data: snapshotData,
       lineCount: snapshotLineCount,
@@ -1775,17 +1776,20 @@ describe('runtime abstraction (Phase 5)', () => {
       expect(messages.some(message => message.type === 'history')).toBe(false);
     });
 
-    it('resizes the tmux window before capturing a durable-recovery snapshot without an in-memory entry', () => {
+    it('keeps the size of a terminal that outlived the backend, whatever the first window asks for', () => {
       const runtime = createMockRuntime(vi.fn(() => mockPty), {
         type: 'tmux',
         recoverable: true,
+        sessionCols: 189,
+        sessionRows: 34,
       });
       const ws = createMockWs();
       const req = createMockReq({ sessionId: 'test-1', cwd: '/tmp', cols: 80, rows: 24 });
       const events = [];
 
-      runtime.resizeSession.mockImplementation((sessionId, cols, rows) => {
-        events.push(['resize-session', sessionId, cols, rows]);
+      runtime.getSessionSize.mockImplementation((sessionId) => {
+        events.push(['size', sessionId]);
+        return { cols: 189, rows: 34 };
       });
       runtime.captureSessionSnapshot.mockImplementation(() => {
         events.push(['capture']);
@@ -1799,10 +1803,31 @@ describe('runtime abstraction (Phase 5)', () => {
 
       handleWsConnection(ws, req, sessions, runtime);
 
-      expect(events).toEqual([
-        ['resize-session', 'test-1', 80, 24],
-        ['capture'],
-      ]);
+      expect(events).toEqual([['size', 'test-1'], ['capture']]);
+      expect(runtime.resizeSession).not.toHaveBeenCalled();
+      expect(runtime.spawn).toHaveBeenCalledWith({ cwd: '/tmp', cols: 189, rows: 34, sessionId: 'test-1' });
+      expect(sessions.get('test-1')).toMatchObject({ cols: 189, rows: 34 });
+      const handshake = ws.send.mock.calls.map(([raw]) => JSON.parse(raw)).find(message => message.type === 'session');
+      expect(handshake).toMatchObject({ cols: 189, rows: 34, controllerId: null });
+    });
+
+    it.each([
+      ['tmux cannot give it', () => { throw new Error('no such session'); }],
+      ['it is no whole number', () => ({ cols: 189.5, rows: 34 })],
+      ['it has no rows', () => ({ cols: 189, rows: 0 })],
+      ['it is missing', () => null],
+    ])('refuses to attach a terminal that outlived the backend when its size is unknown: %s', (_name, size) => {
+      const runtime = createMockRuntime(vi.fn(() => mockPty), { type: 'tmux', recoverable: true });
+      const ws = createMockWs();
+      runtime.getSessionSize.mockImplementation(size);
+
+      handleWsConnection(ws, createMockReq({ sessionId: 'test-1', cwd: '/tmp', cols: 80, rows: 24 }), sessions, runtime);
+
+      expect(runtime.spawn).not.toHaveBeenCalled();
+      expect(runtime.resizeSession).not.toHaveBeenCalled();
+      expect(sessions.has('test-1')).toBe(false);
+      expect(ws.send.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([expect.objectContaining({ type: 'spawn_error', reason: 'spawn_failed' })]);
+      expect(ws.close).toHaveBeenCalled();
     });
 
     it('includes pane terminal state metadata in tmux snapshots for modeful reconnects', () => {
@@ -2060,7 +2085,7 @@ describe('runtime abstraction (Phase 5)', () => {
       expect(entry.events.some(e => e.type === 'tmux_reattach')).toBe(true);
     });
 
-    it('captures reconnect-recovery snapshots after respawning the tmux client at the new geometry', () => {
+    it('respawns the tmux client of a terminal at the size it has, not the size of the reconnecting window', () => {
       const newPty = createMockPty();
       const events = [];
       let spawnCount = 0;
@@ -2098,11 +2123,9 @@ describe('runtime abstraction (Phase 5)', () => {
 
       handleWsConnection(ws2, req2, sessions, runtime);
 
-      expect(events).toEqual([
-        ['spawn'],
-        ['resize-session', 'test-1', 80, 24],
-        ['capture'],
-      ]);
+      expect(events).toEqual([['spawn'], ['capture']]);
+      expect(runtime.spawn).toHaveBeenLastCalledWith({ cwd: '/tmp', cols: 120, rows: 30, sessionId: 'test-1' });
+      expect(entry).toMatchObject({ cols: 120, rows: 30 });
     });
 
     it('suppresses bootstrap redraw noise while flushing later live output after reconnecting to a dead tmux entry', () => {
