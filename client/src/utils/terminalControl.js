@@ -1,3 +1,5 @@
+import { isPassiveTerminalReport } from '../../../shared/suggestion-protocol.mjs';
+
 const identity = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value);
 function geometry(value) {
  if (!value || !Number.isInteger(value.cols) || value.cols < 2 || value.cols > 500 || !Number.isInteger(value.rows) || value.rows < 1 || value.rows > 300) throw new Error('Invalid terminal dimensions.');
@@ -33,6 +35,9 @@ export function createTerminalControl({dimensions,onState,onError}) {
    if(typeof data!=='string'||data.length===0||data.length>65536) throw new Error('Terminal input must contain 1–65536 characters.');
    if(!connected()){onError('Disconnected input was discarded.');return false;}
    if(controller() && hydrated){const sent=send({type:'input',data,controlRevision:state.controlRevision});if(sent)onSent();return sent;}
+   // A viewer can also answer colour queries or report mouse motion. Neither
+   // should transfer control or be replayed after an intentional claim.
+   if(isPassiveTerminalReport(data))return false;
    if(pending.reduce((sum,x)=>sum+x.data.length,0)+data.length>65536){onError('Pending input is full; wait for control.');return false;}
    pending.push({data,onSent});claim();return false;
   },

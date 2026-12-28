@@ -16,6 +16,35 @@ describe('terminal control fencing',()=>{
   expect(error).not.toHaveBeenCalled();
   expect(sent).toEqual([]);
  });
+ it.each([
+  ['hover','\x1b[<35;120;6M'],
+  ['foreground colour','\x1b]10;rgb:ffff/eeee/0000\x1b\\'],
+  ['background colour','\x1b]11;rgb:0000/0000/0000\x1b\\'],
+ ])('only the current controller forwards %s, without claiming or queuing it',(_,report)=>{
+  const {c,sent}=setup();
+  const delivered=vi.fn();
+  const state={controllerId:'b',controlRevision:1,cols:80,rows:24,requestId:null};
+  c.state(state);
+  c.input(report,delivered);
+  c.ready();
+  expect(c.input(report,delivered)).toBe(false);
+  expect(sent).toEqual([]);
+  c.input('x');
+  expect(sent[0].type).toBe('claim_control');
+  c.input(report,delivered);
+  c.state({...state,controllerId:'a',controlRevision:2,requestId:sent[0].requestId});
+  expect(sent.slice(1)).toEqual([{type:'input',data:'x',controlRevision:2}]);
+  expect(delivered).not.toHaveBeenCalled();
+  expect(c.input(report,delivered)).toBe(true);
+  expect(sent.at(-1)).toEqual({type:'input',data:report,controlRevision:2});
+  expect(delivered).toHaveBeenCalledTimes(1);
+ });
+ it.each(['\x1b[<0;8;9M','\x1b[<35;8;9Mx','\x1b[200~paste\x1b[201~'])('still claims for intentional input %j',data=>{
+  const {c,sent}=setup();
+  c.ready();
+  c.input(data);
+  expect(sent[0].type).toBe('claim_control');
+ });
  it('still warns when a real input claim goes to a different controller',()=>{
   const error=vi.fn();
   const {c,sent}=setup(error);
