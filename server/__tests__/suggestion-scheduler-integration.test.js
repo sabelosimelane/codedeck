@@ -123,6 +123,26 @@ describe('turns in the background', () => {
     expect(bench.requests()).toEqual([FIRST[0], THIRD[0]]);
   });
 
+  it('keeps pending and visible advice when another client focuses a different terminal', async () => {
+    bench.terminal('app-1', 'codex', 1, [FIRST]);
+    bench.terminal('app-2', 'codex', 2, [SECOND]);
+    const { tab } = await held();
+    const other = await bench.look('app-2');
+    await other.shows('pending');
+    expect(tab.last().state).toBe('pending');
+    await bench.started(2);
+    bench.release();
+    expect(await tab.shows('visible')).toMatchObject({ text: after(FIRST) });
+    expect(await other.shows('visible')).toMatchObject({ text: after(SECOND) });
+
+    other.blur();
+    other.focus();
+    await other.shows('finished');
+    await bench.pass();
+    expect(tab.names()).toEqual(['pending', 'visible']);
+    expect(bench.starts()).toHaveLength(2);
+  });
+
   it('are not mixed up between two terminals in one folder', async () => {
     bench.terminal('app-1', 'codex', 1, [FIRST]);
     bench.terminal('app-2', 'codex', 2, [SECOND]);

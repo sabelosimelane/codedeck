@@ -65,9 +65,19 @@ export function createPromptSuggestionService({
   const binder = createConversationBinder({ sessions, processes, home, fs: nodeFs, findRoot: processes.findRoot, logger });
   const claims = createClaimStore(db);
   const advisor = createAdvisorService({ agentStore, settingsStore, environment, platform, home, blockedPorts, logger });
-  const scheduler = createSuggestionScheduler({
+  // Focus belongs to the controlling attachment of each terminal. A separate browser
+  // focusing its own terminal is not a blur of this one. Claims and the advisor stay shared.
+  const schedulers = new Map();
+  const ports = {
     configuration, panes, binder, sessions, context, claims, advisor, isAutomated, hostOf, clock, logger,
-  });
+  };
+  let closed = false;
+
+  function schedulerFor(sessionId) {
+    if (closed) return;
+    if (!schedulers.has(sessionId)) schedulers.set(sessionId, createSuggestionScheduler(ports));
+    return schedulers.get(sessionId);
+  }
 
   /** One failing step keeps neither the next one nor the caller from its work. */
   function guarded(step, sessionId, action) {
@@ -79,9 +89,16 @@ export function createPromptSuggestionService({
   }
 
   return {
-    transport: { focus: scheduler.focus, action: scheduler.action, released: scheduler.released, input: scheduler.input },
+    transport: {
+      focus: (connection, message) => schedulerFor(connection.sessionId)?.focus(connection, message),
+      action: (connection, message) => schedulerFor(connection.sessionId)?.action(connection, message),
+      released: connection => schedulers.get(connection.sessionId)?.released(connection),
+      input: (sessionId, data) => schedulers.get(sessionId)?.input(sessionId, data),
+    },
     activity(sessionId, { executionStatus }) {
-      guarded('activity', sessionId, () => scheduler.activity(sessionId, { executionStatus }));
+      if (executionStatus === 'running') {
+        guarded('activity', sessionId, () => schedulerFor(sessionId)?.activity(sessionId, { executionStatus }));
+      }
     },
     /**
      * The terminal itself is gone, not only a socket to it. Claims exist for local terminals only,
@@ -89,13 +106,18 @@ export function createPromptSuggestionService({
      */
     ended(sessionId) {
       const key = { hostId: LOCAL_HOST, sessionId };
-      guarded('cancel', sessionId, () => scheduler.ended(sessionId));
+      const scheduler = schedulers.get(sessionId);
+      schedulers.delete(sessionId);
+      guarded('cancel', sessionId, () => scheduler?.ended(sessionId));
       guarded('release', sessionId, () => sessions.release(key));
       guarded('expire', sessionId, () => claims.expire(key));
     },
     /** Asks nothing more. Resolves when no child process of the advisor is left. */
     async close() {
-      const results = await Promise.allSettled([scheduler.close(), advisor.close()]);
+      closed = true;
+      const stops = Array.from(schedulers.values(), scheduler => scheduler.close());
+      const results = await Promise.allSettled([...stops, advisor.close()]);
+      schedulers.clear();
       const failure = results.find(({ status }) => status === 'rejected');
       if (failure) throw failure.reason;
     },
