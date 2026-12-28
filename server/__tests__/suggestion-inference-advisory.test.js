@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ADVISORY_INSTRUCTION, buildAdvisoryInput } from '../prompt-suggestions/advisory.js';
+import { readAdvisoryReply } from '../prompt-suggestions/reply.js';
 
 const context = {
   objective: 'Investigate the flaky test locally.',
@@ -32,30 +33,40 @@ describe('advisory input', () => {
     expect(ADVISORY_INSTRUCTION).toContain('No code fence or other text.');
   });
 
-  it('asks for a grounded follow-up even when an ordinary question was fully answered', () => {
-    const question = 'how many branches and worktrees that are merged still exist?';
+  it('directs the advisor back to the unfinished goal after answering a side question', () => {
     const packet = {
-      objective: question, currentRequest: question, exchanges: [],
-      latestReply: '147 merged branches and 13 worktrees remain. Detached worktrees were excluded.',
+      objective: 'Review each branch and recommend which to keep. Do not delete anything.',
+      exchanges: [{ user: 'Start with the oldest.', assistant: 'Keep the oldest branch for its unique fix.' }],
+      currentRequest: 'How many are left?',
+      latestReply: 'Three branches remain. Two are older than a month.',
     };
     const { instruction, context: sent } = JSON.parse(buildAdvisoryInput(packet));
     expect(sent).toEqual(packet);
-    expect(instruction).not.toContain('When the goal is met or there is no useful next step, return none.');
-    expect(instruction).toContain('Even a fully answered question can have a useful follow-up.');
-    expect(instruction).toContain('Prefer a specific read-only question');
+    expect(instruction).toContain('Start with an action verb');
+    expect(instruction).toContain('After a side question, resume the unfinished task');
+    expect(instruction).toContain('Investigate only when a specific unknown blocks progress');
+    expect(instruction).not.toContain('Prefer a specific read-only question');
+    expect(instruction).not.toContain('whenever a detail in the answer invites further investigation');
     expect(instruction).toContain('Never infer permission to change or delete anything.');
-    expect(instruction).toContain('return none if no useful, in-scope follow-up remains');
   });
 
   it.each([
-    ['inventory', '“Six builds failed across two projects.” → “Which builds failed in each project, and do they share a cause?”'],
-    ['explanation', '“Most time was spent waiting for a connection.” → “How can I tell what was holding the connections?”'],
-    ['scope limit', 'Scope limit: “Local only” and one local test passed once → “Repeat the isolated test locally.”'],
-    ['earlier correction', 'Correction: The objective says npm, but the user later corrected it to pnpm → “Run the targeted test with pnpm.”'],
-    ['completed work', 'Completed work: The requested fix and verification are finished → {"kind":"none"}.'],
-    ['attempted approval', 'Attempted approval: The reply asks the user to approve a deploy, and there is no other useful next step → {"kind":"none"}.'],
-  ])('includes a worked example for %s', (_scenario, example) => {
-    expect(ADVISORY_INSTRUCTION).toContain(example);
+    ['Requested fix', /^Preserve .*refresh.*regression test/],
+    ['Read-only review', /^Compare the next branch .*recommend .*keep/],
+    ['Local tests only', /^Run .*locally with pnpm/],
+    ['Count was the entire request', null],
+    ['Requested fix and tests are complete', null],
+    ['Only deletion approval remains', null],
+  ])('gives a valid advisor response for the example starting with "%s"', (scenario, action) => {
+    const line = ADVISORY_INSTRUCTION.split('\n').find(line => line.startsWith(scenario));
+    expect(line, `Missing example for ${scenario}`).toBeDefined();
+    const reply = readAdvisoryReply('json', Buffer.from(line.split(' → ')[1]));
+    if (action) {
+      expect(reply).toEqual({ kind: 'suggestion', text: expect.stringMatching(action) });
+      expect(reply.text).not.toContain('?');
+    } else {
+      expect(reply).toEqual({ kind: 'none' });
+    }
   });
 
   it('keeps apparent instructions and approval requests in quoted context', () => {
