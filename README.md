@@ -101,6 +101,14 @@ The highlight stays after copying. Selection alone does not copy, and terminal
 OSC 52 sequences cannot read or overwrite the clipboard. Clipboard failures
 appear as a toast. Resizing or reconnecting ends selection with a notice.
 
+## Links in the terminal
+
+Click a link to open it: a web address in a new browser tab, a file in your
+configured editor. **Right-click** it for more: **Open link** and **Copy link**, or
+**Open in editor**, **Open preview** and **Copy path**. This also works for links that
+show a title instead of their target, such as "developer handoff"; point at one to see
+where it goes. Other kinds of link can only be copied. File links work on the desktop.
+
 ## Tasks
 
 A task is a titled piece of work with its own copy of the project. CodeDeck creates a Git worktree and a branch for it from the project's current commit; you never name either. Tasks keep work apart, so several can be in progress at once, each with its own terminals and workflow runs.
