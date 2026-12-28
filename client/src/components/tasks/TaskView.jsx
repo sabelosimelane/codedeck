@@ -7,7 +7,7 @@ import { liveAgentChangeTiming } from '../../../../shared/pipeline-definitions.m
 import ChangeRunAgent from '../pipelines/ChangeRunAgent';
 import ChangeRunTeam from '../pipelines/ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown } from 'lucide-react';
+import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown, PanelRight, X } from 'lucide-react';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
@@ -288,7 +288,21 @@ export default function TaskView({
   }, [counting, run.id]);
   const progress = progressLine(run.progress);
   const blockedCleanup = run.worktree?.state === 'removal_blocked' && run.worktree.detail ? describeBlockedCleanup(run.worktree.detail) : null;
-  const heading = title === run.workflowName ? title : `${title} · ${run.workflowName}`;
+  const adaptive = Boolean(run.objectiveId);
+  const heading = (adaptive && inTask) || title === run.workflowName ? run.workflowName : `${title} · ${run.workflowName}`;
+  const detailsId = React.useId();
+  const toggle = useRef(null);
+  const closeButton = useRef(null);
+  const [details, setDetails] = useState(null);
+  const mounted = details?.id === run.id;
+  const open = mounted && details.open;
+  useEffect(() => {
+    if (open) closeButton.current.focus({ preventScroll: true });
+  }, [open]);
+  const closeDetails = () => {
+    setDetails({ id: run.id, open: false });
+    toggle.current.focus();
+  };
 
   const selectStep = step => {
     setPicked(step.index);
@@ -296,7 +310,7 @@ export default function TaskView({
   };
 
   return (
-    <div data-testid="task-view" className="task-view pipeline-run-bar">
+    <div data-testid="task-view" className="task-view pipeline-run-bar" data-adaptive={adaptive || undefined}>
       <header className="task-view-header" data-run-status={completion?.endedAtLimit ? 'ended_at_limit' : run.status}>
         <div className="pipeline-run-heading">
           <strong className="pipeline-run-name" title={tooltip}>{heading}</strong>
@@ -311,6 +325,11 @@ export default function TaskView({
             aria-label={`${duration.live ? 'Run time so far' : 'Run time'}: ${duration.words}`}>{duration.live ? duration.words : `took ${duration.words}`}</span>
           {run.agentsDecide && <span title="Agents in this run go with their own recommendations instead of pausing for you" className="pipeline-run-agents-decide">agents decide{run.decisionCount > 0 ? ` · ${run.decisionCount} so far` : ''}</span>}
           <div className="pipeline-run-actions">
+            {adaptive && <button type="button" className="task-details-toggle" ref={toggle}
+              aria-controls={detailsId} aria-expanded={open} title="Objective result, activity, performance and evidence"
+              onClick={() => setDetails({ id: run.id, open: !open })}>
+              <PanelRight size={14} aria-hidden="true" /> Run details
+            </button>}
             {run.actions?.stop && !['interrupted', 'stopped', 'error', 'complete'].includes(run.status) && !(pause && run.actions?.continue) && <button type="button" onClick={() => onStop(run.id)}>Stop</button>}
             {run.actions?.continue && !pause && <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>Continue</button>}
             {/* Always in view until the run is complete, so it can be found; the backend only takes it from a run that is not working. */}
@@ -331,11 +350,14 @@ export default function TaskView({
         </div>
         <PhaseProgress key={`progress:${run.id}`} progress={run.progress} line={progress} />
         <PhaseTrack progress={run.progress} tone={status.tone} />
-        <RunPerformance key={`performance:${run.id}`} run={run} />
-        <RunQualityPanel key={`quality:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
-        {run.objectiveId && <RunObjectivePanel key={`objective:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
-        {run.objectiveId && <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />}
-        {run.objectiveId && <RunAdaptiveRecordsPanel key={`records:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
+        {adaptive ? (
+          <RunHoldsPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} status={run.status} />
+        ) : (
+          <>
+            <RunPerformance key={`performance:${run.id}`} run={run} />
+            <RunQualityPanel key={`quality:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
+          </>
+        )}
         {pause && run.actions?.continue && (
           <div className="pipeline-run-limit" role="status" aria-label="Paused at its limit">
             <span className="pipeline-run-limit-words">{pause.words}</span>
@@ -437,6 +459,25 @@ export default function TaskView({
             timing={agentTiming(editingStep)} onSave={onChangeAgent} onClose={() => setEditingAgent(null)} />}
           {children}
         </div>
+        {adaptive && <aside key={run.id} id={detailsId} className="task-run-details" aria-label="Run details" hidden={!open}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !event.defaultPrevented) {
+              event.stopPropagation();
+              closeDetails();
+            }
+          }}>
+          {/* Load on first inspection, then retain drafts and filters when the pane is hidden. */}
+          {mounted && <>
+            <div className="task-details-heading">
+              <strong>Run details</strong>
+              <button type="button" ref={closeButton} aria-label="Close run details" onClick={closeDetails}><X size={15} aria-hidden="true" /></button>
+            </div>
+            <RunObjectivePanel runId={run.id} updatedAt={run.updatedAt} />
+            <RunAdaptiveRecordsPanel runId={run.id} updatedAt={run.updatedAt} />
+            <RunQualityPanel runId={run.id} updatedAt={run.updatedAt} />
+            <RunPerformance run={run} />
+          </>}
+        </aside>}
       </div>
     </div>
   );

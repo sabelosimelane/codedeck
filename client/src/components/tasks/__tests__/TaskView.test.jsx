@@ -37,6 +37,52 @@ const view = (props = {}) => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('TaskView', () => {
+  it('leaves the terminal and blocked work in view while Adaptive run details are closed', async () => {
+    const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
+    const active = run({ objectiveId: 'obj-1', workflowName: 'Adaptive Workflow', testWarning: 'Check the fixture' });
+    const { h } = view({ run: active, inTask: true });
+    const terminal = screen.getByTestId('terminals');
+    const holds = await screen.findByRole('region', { name: 'Blocked work' });
+    expect(screen.queryByRole('region', { name: 'Objective result' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Adaptive activity' })).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const toggle = screen.getByRole('button', { name: 'Run details', expanded: false });
+    expect(screen.getByText('Check the fixture')).toBeTruthy();
+    fireEvent.click(toggle);
+    const pane = screen.getByRole('complementary', { name: 'Run details' });
+    expect(toggle.getAttribute('aria-controls')).toBe(pane.id);
+    expect(document.activeElement).toBe(within(pane).getByRole('button', { name: 'Close run details' }));
+    expect(pane.parentElement).toBe(terminal.parentElement.parentElement);
+    expect(pane.contains(holds)).toBe(false);
+    expect(within(pane).getByRole('region', { name: 'Adaptive activity' })).toBeTruthy();
+    expect(within(pane).getByRole('region', { name: 'Objective result' })).toBeTruthy();
+    const evidence = within(pane).getByRole('button', { name: 'Requirements & evidence' });
+    fireEvent.click(evidence);
+    fireEvent.keyDown(evidence, { key: 'Escape' });
+    expect(document.activeElement).toBe(toggle);
+    expect(screen.queryByRole('complementary')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByRole('button', { name: 'Requirements & evidence', expanded: true })).toBe(evidence);
+    fireEvent.click(screen.getByRole('button', { name: 'Close run details' }));
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.getByTestId('terminals')).toBe(terminal);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }));
+    expect(h.onStop).toHaveBeenCalledWith(active.id);
+  });
+
+  it('keeps details open for live updates but starts a different Adaptive run compact', () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
+    const renderRun = (id, updatedAt) => <TaskView run={run({ id, updatedAt, objectiveId: 'obj-' + id })}
+      title="Export" openSessionIds={new Set()} {...handlers()} />;
+    const { rerender } = render(renderRun('a', '2026-12-28T10:01:00Z'));
+    fireEvent.click(screen.getByRole('button', { name: 'Run details' }));
+    rerender(renderRun('a', '2026-12-28T10:02:00Z'));
+    expect(screen.getByRole('button', { name: 'Run details', expanded: true })).toBeTruthy();
+    rerender(renderRun('b', '2026-12-28T10:03:00Z'));
+    expect(screen.getByRole('button', { name: 'Run details', expanded: false })).toBeTruthy();
+    expect(screen.queryByRole('complementary')).toBeNull();
+  });
+
   it('lets the owner cancel a draft, then save one queued agent with the displayed revision', async () => {
     const active = run();
     const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({
