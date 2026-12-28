@@ -379,6 +379,11 @@ your environment and get no other switch). An agent whose saved command passes i
 `--settings` cannot take the list: while the list has entries, a run stops at that agent
 and says so, until you remove `--settings` from the agent or empty the list.
 
+For a workflow step run by Crew, CodeDeck sends the current exclusions with each
+new attempt. Every Claude Code member, including the reporter, uses that list on
+each turn, retry and resume. A reused Crew terminal picks up changes on the next
+workflow attempt. Standalone Crew sessions, Codex and OpenCode are unaffected.
+
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks
 ineligible projects. **Where to work** offers **New task**, **Open task**,

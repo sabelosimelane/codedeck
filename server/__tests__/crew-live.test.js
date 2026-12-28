@@ -115,7 +115,7 @@ async function workspace() {
 }
 
 /** A run of the real engine whose every step is done by the crew in one terminal. */
-async function liveRun(ws, { steps = ['Build'], team = null, notesDir = null, worktree = null, baseCommit = null } = {}) {
+async function liveRun(ws, { steps = ['Build'], team = null, notesDir = null, worktree = null, baseCommit = null, readAgentPluginsOff = () => [] } = {}) {
   const { home, runtime, command } = ws;
   const db = new Database(':memory:');
   const runs = createRunStore(db);
@@ -164,7 +164,7 @@ async function liveRun(ws, { steps = ['Build'], team = null, notesDir = null, wo
     const sessions = new Map();
     const deleted = new Set();
     const engine = createRunEngine({
-      readAgentPluginsOff: () => [],
+      readAgentPluginsOff,
       readTimeouts: () => TIMEOUTS,
       runStore: runs, noteStore, answerStore,
       decisionStore: createDecisionStore(db), reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
@@ -483,13 +483,25 @@ const endTerminals = sessions => cleanups.push(async () => {
   await new Promise(resolve => setTimeout(resolve, 1000));
 });
 
+function expectPlugins(turns, plugins) {
+  expect(turns.map(turn => turn.member)).toContain('reporter');
+  for (const { argv, prompt } of turns) {
+    expect(prompt).not.toMatch(/CodeDeck workflow plugins off:|remember@claude-plugins-official/);
+    expect(argv.filter(arg => arg === '--settings')).toHaveLength(plugins.length ? 1 : 0);
+    if (plugins.length) expect(JSON.parse(argv[argv.indexOf('--settings') + 1])).toEqual({
+      enabledPlugins: Object.fromEntries(plugins.map(id => [id, false])),
+    });
+  }
+}
+
 describeLive('the crew program as a step of the run engine', () => {
   it('uses distinct worktrees and only focused developer tests with automatic repository checks enabled', async () => {
     const ws = await workspace();
     const crew = await realCrew(ws, { mode: 'pair' });
     const team = { id: '0c9e4b1a-dddd-4ddd-8ddd-dddddddddddd', name: 'Delivery', revision: 5 };
     const assignment = { source: 'team', teamId: team.id, teamRevision: team.revision, agentRevision: 2 };
-    const live = await liveRun(ws, { team, worktree: crew.worktree, steps: [
+    const plugins = ['remember@claude-plugins-official', 'second@other'];
+    const live = await liveRun(ws, { team, worktree: crew.worktree, readAgentPluginsOff: () => plugins, steps: [
       { name: 'Develop', prompt: 'Build the next phase of docs/todo.md.', agent: { ...crew.agent, assignment } },
     ] });
     endTerminals(live.started);
@@ -499,6 +511,7 @@ describeLive('the crew program as a step of the run engine', () => {
     expect(live.started).toEqual(['ledger-1']);
     const workers = crew.turns().filter(turn => ['m1', 'm2'].includes(turn.member));
     expect(new Set(workers.map(turn => turn.member))).toEqual(new Set(['m1', 'm2']));
+    expectPlugins(crew.turns(), plugins);
     expect(new Set(workers.map(turn => turn.cwd)).size).toBe(2);
     const origins = crew.origins();
     expect(new Set(origins.map(row => row.subject.split(':')[1]))).toEqual(new Set(['m1','m2','reporter']));
@@ -528,6 +541,7 @@ describeLive('the crew program as a step of the run engine', () => {
   it('builds a phase, takes a verify step’s test and repairs without starting the next phase, then builds it', async () => {
     const ws = await workspace();
     const crew = await realCrew(ws);
+    let plugins = ['remember@claude-plugins-official'];
     const go = path.join(ws.base, 'go');
     const note = text => [{ path: `${NOTES}/01-test.md`, content: `# Tested\n\n${text}\n` }];
     ws.script([
@@ -542,7 +556,7 @@ describeLive('the crew program as a step of the run engine', () => {
     const check = { id: '0c9e4b1a-dddd-4ddd-8ddd-dddddddddddd', name: 'check', launchCommand: ws.command, resetCommand: '/clear' };
     const head = git(crew.worktree, ['rev-parse', 'HEAD']);
     const live = await liveRun(ws, {
-      notesDir: NOTES, worktree: crew.worktree,
+      notesDir: NOTES, worktree: crew.worktree, readAgentPluginsOff: () => plugins,
       steps: [
         { name: 'Build', prompt: 'Build the next phase of docs/todo.md.', agent: crew.agent },
         { name: 'Test', prompt: 'Test the phase of docs/todo.md that was built.', agent: check, repeat: { mode: 'loop_back', toStepIndex: 0, max: 5 } },
@@ -554,6 +568,9 @@ describeLive('the crew program as a step of the run engine', () => {
     // The verify step's second pass waits: what the repair round left is read now.
     await until(() => ws.log().filter(entry => entry.type === 'brief').length === 2, 'the second verify pass', 90_000, live.describeRun);
     const repaired = crew.turns();
+    expectPlugins(repaired.filter(turn => turn.round === 1), plugins);
+    expectPlugins(repaired.filter(turn => turn.round === 2), plugins);
+    plugins = [];
     expect(repaired.filter(turn => turn.member === 'm1').map(turn => turn.round)).toEqual([1, 2]);
     // The repair prompt is CodeDeck's own, and it arrived with the plan pointing at Phase 2.
     const repairPrompt = repaired.find(turn => turn.member === 'm1' && turn.round === 2).prompt;
@@ -572,6 +589,7 @@ describeLive('the crew program as a step of the run engine', () => {
 
     expect(run).toMatchObject({ status: 'complete', error: null });
     expect(crew.turns().filter(turn => turn.member === 'm1').map(turn => turn.round)).toEqual([1, 2, 3]);
+    expectPlugins(crew.turns().filter(turn => turn.round === 3), []);
     expect(crew.read('docs/todo.md')).toBe(PLAN.replaceAll('[ ]', '[x]'));
     expect(live.started).toEqual(['ledger-1', 'ledger-2']);
     // AC 9: the task's branch is where it was, and the work is uncommitted.

@@ -3,6 +3,7 @@ import { redactReviewText } from './cli-naming-client.js';
 import { SECRET_PATH_RE } from './pipelines/safe-doc-reader.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { stripVTControlCharacters } from 'node:util';
+import { agentPluginsOffErrors } from '../shared/pipeline-definitions.mjs';
 
 // needs_input is a paused iteration: it keeps listening for the agent's next signal.
 const ACTIVE = new Set(['running', 'resetting', 'needs_input']);
@@ -38,6 +39,20 @@ export const GUIDANCE_MAX = 4000;
 export const WORKFLOW_COMMAND_MAX = 16384;
 const START_FIELDS = ['requestId', 'command', 'resetCommand', 'maxIterations', 'resetFirst', 'guidance', 'startAfterPass', 'ownerContext'];
 
+function withoutWorkflowPluginsLine(body) {
+  const prefix = 'CodeDeck workflow plugins off:';
+  if (!body.startsWith(prefix)) return body;
+  const end = body.indexOf('\n');
+  if (end < 0) throw new Error('Workflow plugin metadata requires a line ending.');
+  let plugins;
+  try { plugins = JSON.parse(body.slice(prefix.length, end)); }
+  catch { throw new Error('Workflow plugin metadata requires a JSON list.'); }
+  const [issue] = agentPluginsOffErrors(plugins);
+  if (issue) throw new TypeError(`Invalid workflow ${issue.field}: ${issue.message}`);
+  if (body.slice(0, end) !== `${prefix} ${JSON.stringify(plugins)}`) throw new Error('Workflow plugin metadata must use compact JSON.');
+  return body.slice(end + 1);
+}
+
 function validateStart(request) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('Workflow start requires an object.');
   for (const field of Object.keys(request)) {
@@ -53,7 +68,7 @@ function validateStart(request) {
   // attempt can carry it outside the user's command budget.
   const frame = `CodeDeck workflow attempt: ${requestId}\n`;
   const body = typeof command === 'string' && /^run-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}-(?:0|[1-9]\d*)-[1-9]\d*$/.test(requestId)
-    && command.startsWith(frame) ? command.slice(frame.length) : command;
+    && command.startsWith(frame) ? withoutWorkflowPluginsLine(command.slice(frame.length)) : command;
   if (typeof body !== 'string' || !body.trim() || body.length > WORKFLOW_COMMAND_MAX || /[\x00-\x08\x0b-\x1f\x7f]/.test(body)) throw new Error('Workflow command must contain 1–16384 characters without terminal control codes.');
   if (typeof resetCommand !== 'string' || !resetCommand.trim() || resetCommand.length > 256 || /[\x00-\x1f\x7f]/.test(resetCommand)) throw new Error('Workflow resetCommand must contain 1–256 characters on one line without terminal control codes.');
   if (maxIterations !== undefined && (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 100)) {

@@ -2429,7 +2429,8 @@ export function createRunEngine({
 
       if (handle.stopped) return;
 
-      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', readAgentPluginsOff());
+      const agentPluginsOff = readAgentPluginsOff();
+      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', agentPluginsOff);
       const launchAgent = async () => {
         attachment.write(launchCommand);
         await delay(launchEnterDelayMs, setTimeoutFn);
@@ -2746,7 +2747,7 @@ export function createRunEngine({
         command = prefix + '\n\n' + command;
       }
       if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
-      // Crew parses REPAIR_* records directly from the command. Move only the
+      // The receiving agent parses REPAIR_* records directly from the command. Move only the
       // human-readable findings and regression requirements, after budgeting
       // the proof plan, history and handoff guidance together.
       if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX && handoff?.pinRepairBrief) {
@@ -2759,7 +2760,7 @@ export function createRunEngine({
         throw new Error(`Repair command needs ${command.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
       }
       if (ready.state.profile?.workflowHeader) {
-        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
+        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt, agentPluginsOff) + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));

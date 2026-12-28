@@ -146,6 +146,37 @@
     ]
   },
   {
+    "id": "workflow-plugin-exclusions",
+    "owner": "Agent launcher",
+    "rule": "Each workflow attempt supplies its current plugin exclusions to every Claude Code member and reporter, including retries. Standalone sessions and other providers keep their own settings.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/agent-profiles/crew.js",
+      "server/terminal-workflow.js",
+      "crew/src/turn-origin.js",
+      "crew/src/guard.js",
+      "crew/src/driver.js",
+      "crew/src/crew.js",
+      "crew/src/turns.js",
+      "crew/src/adapters/claude.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "sends a gated step back into the same terminal"
+      ],
+      [
+        "crew/__tests__/reporter.test.js",
+        "inherits workflow exclusions across builder and reporter retries"
+      ],
+      [
+        "crew/__tests__/adapters.test.js",
+        "sets only the excluded plugins on each launch"
+      ]
+    ]
+  },
+  {
     "id": "state-actions",
     "owner": "Run coordinator",
     "rule": "Owner actions are restricted by run and worktree state. Exit clears the outstanding question.",

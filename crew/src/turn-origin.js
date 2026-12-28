@@ -1,9 +1,10 @@
 import { adapterOf, PROVIDERS } from './adapters/index.js';
-import { demand, integer, isObject, text } from './guard.js';
+import { checkedPluginsOff, demand, integer, isObject, text } from './guard.js';
 import { MODEL } from './profiles.js';
 import { PATTERNS } from './board/rows.js';
 
 const HEADER = 'CodeDeck workflow attempt:';
+const PLUGINS = 'CodeDeck workflow plugins off:';
 const FRAME = /^CodeDeck workflow attempt: run-([a-f0-9-]{36})-(0|[1-9]\d*)-([1-9]\d*)\r?\n/;
 const standalone = { workflowRunId: null, stepIndex: null, attempt: null };
 
@@ -16,16 +17,28 @@ export function checkedLink(value) {
   return { workflowRunId, stepIndex, attempt };
 }
 
-// Only the first line belongs to the host. Never search an agent's instructions for an identity.
+// Only read metadata immediately after the host's attempt header. Older hosts sent just that header.
 export function parseBrief(value) {
   text(value, 'brief');
   if (!value.startsWith(HEADER)) return { link: null, brief: value };
   const frame = FRAME.exec(value);
   demand(frame, 'invalid workflow attempt header');
-  const brief = value.slice(frame[0].length);
+  let brief = value.slice(frame[0].length);
+  const metadata = {};
+  if (brief.startsWith(PLUGINS)) {
+    const end = brief.indexOf('\n');
+    demand(end >= 0, 'workflow plugin metadata requires a line ending');
+    const line = brief.slice(0, end).replace(/\r$/, '');
+    let plugins;
+    try { plugins = JSON.parse(line.slice(PLUGINS.length)); }
+    catch { throw new TypeError('workflow plugin metadata requires a JSON list'); }
+    metadata.agentPluginsOff = checkedPluginsOff(plugins);
+    demand(line === `${PLUGINS} ${JSON.stringify(plugins)}`, 'workflow plugin metadata requires compact JSON');
+    brief = brief.slice(end + 1);
+  }
   demand(brief.trim(), 'workflow brief must have content');
   const link = checkedLink({ workflowRunId: frame[1], stepIndex: Number(frame[2]), attempt: Number(frame[3]) });
-  return { link, brief };
+  return { link, brief, ...metadata };
 }
 
 export function checkedOrigin(value) {

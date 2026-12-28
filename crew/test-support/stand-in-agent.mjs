@@ -82,7 +82,7 @@ const premise = { key:'delivery.content', rule:'Deliver the requested text uncha
 
 function report() {
   const brief = crew('brief').brief;
-  if (reporting.includes('silent')) return;
+  if (reporting.includes('silent') || (reporting.includes('silent-once') && once('silent-reporter'))) return;
   if (reporting.includes('ask') && !answered()) {
     note(refusal('report', '--status', 'needs_input', '--summary', 'nothing asked yet'));
     crew('ask-owner', '--question', 'Which ledger should the export read?', '--recommended', '(a) it is complete', '--option', 'the current one', '--option', 'the archive');

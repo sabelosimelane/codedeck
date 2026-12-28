@@ -2,7 +2,7 @@
  * The screen of a crew (`crew/`), a Node program that CodeDeck drives as one agent. Its last line
  * is always a status line naming its state, and `crew>` stands above it only while it takes input.
  */
-import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { agentPluginsOffErrors, isUuid } from '../../shared/pipeline-definitions.mjs';
 import { screenLines } from './live-region.js';
 
 export const id = 'crew';
@@ -29,9 +29,14 @@ export function read(lines) {
 }
 
 // An existing terminal can process a different step or attempt on its next brief.
-export function workflowHeader(runId, stepIndex, attempt) {
+export function workflowHeader(runId, stepIndex, attempt, agentPluginsOff) {
   if (!isUuid(runId)) throw new Error('Invalid workflow run ID');
   if (!Number.isSafeInteger(stepIndex) || stepIndex < 0 || stepIndex > 32) throw new Error('Invalid workflow step index');
   if (!Number.isSafeInteger(attempt) || attempt < 1) throw new Error('Invalid workflow attempt');
-  return `CodeDeck workflow attempt: run-${runId}-${stepIndex}-${attempt}\n`;
+  const frame = `CodeDeck workflow attempt: run-${runId}-${stepIndex}-${attempt}\n`;
+  if (arguments.length === 3) return frame;
+  const plugins = Array.isArray(agentPluginsOff) ? [...agentPluginsOff] : agentPluginsOff;
+  const [issue] = agentPluginsOffErrors(plugins);
+  if (issue) throw new TypeError(`Invalid workflow ${issue.field}: ${issue.message}`);
+  return frame + `CodeDeck workflow plugins off: ${JSON.stringify(plugins)}\n`;
 }
