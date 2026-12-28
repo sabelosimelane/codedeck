@@ -95,11 +95,13 @@ describe.each(STAGES)('evidence that changed while advice was %s', stage => {
     const { terminal, tab, seen, proceed, shownBefore } = await claimed(provider, stage);
     change(terminal);
     proceed();
+    // Unlike a move, this is seen only once the advisor's answer is in, and that takes real time the
+    // scheduler's clock does not shorten: the runner first looks through the process table.
+    await until(() => tab.states().length > seen, () => `news of the first turn, got ${JSON.stringify(tab.states())}`);
     await bench.pass();
 
     expect(visible(tab)).toEqual(shownBefore);
     expect(grants(tab)).toEqual([]);
-    expect(tab.states().length).toBeGreaterThan(seen);
     expect(tab.last()).toEqual(expected);
     // The same turn is never asked about again, whatever became of its evidence.
     expect(bench.starts()).toHaveLength(1);
