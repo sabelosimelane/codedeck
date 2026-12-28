@@ -129,15 +129,15 @@ export const REASON_MATRIX = {
   invalid_reply: { state: 'failed', words: 'The advisor gave an unusable answer' },
 };
 
-/** Every state: whether there is a bar, and whether its buttons can be used. */
+/** Every state, whether there is a bar, and its available controls in tab order. */
 export const STATE_MATRIX = {
-  inactive: { bar: false, buttons: false },
-  waiting: { bar: false, buttons: false },
-  withheld: { bar: true, buttons: false },
-  pending: { bar: true, buttons: false },
-  visible: { bar: true, buttons: true },
-  finished: { bar: false, buttons: false },
-  failed: { bar: true, buttons: false },
+  inactive: { bar: false, buttons: [] },
+  waiting: { bar: false, buttons: [] },
+  withheld: { bar: true, buttons: ['Dismiss'] },
+  pending: { bar: true, buttons: [] },
+  visible: { bar: true, buttons: ['Insert Ctrl+Shift+Space', 'Dismiss'] },
+  finished: { bar: false, buttons: [] },
+  failed: { bar: true, buttons: ['Dismiss'] },
 };
 
 /** Suggested texts at the edge of what is allowed, and those neither side may take. */
