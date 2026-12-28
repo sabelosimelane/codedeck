@@ -20,6 +20,7 @@ import { createNoteStore } from '../pipelines/note-store.js';
 import { createReviewStore } from '../pipelines/review-store.js';
 import { repairObligations } from '../pipelines/verification-requests.js';
 import { verifierIssueId } from '../pipelines/verifier-issue-id.js';
+import { proofInstructions } from '../../repair-proof/index.mjs';
 import { notePath, readNote } from '../pipelines/run-notes.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 
@@ -227,12 +228,81 @@ describe('adaptive recovery in the run engine', () => {
     ctx.engine.start(run.id);
     await vi.waitFor(()=>expect(ctx.started()?.request).toBeDefined());
     const first=checkPrompt(ctx.started().request.command);
+    const assignedPlan=command=>command.split('\n').find(line=>line.startsWith('REPAIR_PLAN '));
+    const original=assignedPlan(ctx.started().request.command);
+    expect(original).toBeDefined();
     await ctx.engine.stop(run.id);
     const restarted=setup({db:ctx.db});
     await restarted.engine.resume(run.id);
     await vi.waitFor(()=>expect(restarted.started()?.request).toBeDefined());
     expect(checkPrompt(restarted.started().request.command)).toBe(first);
+    expect(assignedPlan(restarted.started().request.command)).toBe(original);
   });
+
+  it('rechecks a legacy resumed handoff with original red receipts and current greens before launching only Verify', async () => {
+    const ctx=setup();
+    const {runStore,noteStore}=ctx;
+    // startSession returns Demo-1 for Develop. Verify must return to its own terminal.
+    const {id}=makeRun(runStore,{returning:true,verifierSession:'Demo-3'});
+    const content=[
+      'REPAIR 2 AC-1 | app.js | Duplicate records are published',
+      'PREMISE 2 AC-1 saved.once',
+      'PROBES 2 AC-1 | state | persist and export | retry before the last write',
+      'CASES 2 AC-1 | Save once | repeated save=fail; replay before export=fail; first save=pass',
+    ].join('\n');
+    const step={stepIndex:1,stepName:'Verify',attempt:2,candidateDigest:null};
+    noteStore.add({runId:id,stepIndex:1,stepName:'Verify',attempt:2,pass:1,status:'written',summary:'Repair',content});
+    noteStore.pinVerification(id,repairObligations(content,step));
+    ctx.engine.start(id);
+    await vi.waitFor(()=>expect(ctx.started()?.request).toBeDefined());
+    const plan=JSON.parse(ctx.started().request.command.split('\n').find(line=>line.startsWith('REPAIR_PLAN ')).slice(12));
+    await ctx.engine.stop(id);
+    const cases=assignment=>[...proofInstructions(assignment,plan.rules,NOTES).matchAll(/^CASE (\S+) /gm)].map(m=>m[1]);
+    const tokens=cases(plan.id);
+    expect(tokens).toHaveLength(3);
+    const runner=path.resolve(import.meta.dirname,'../../repair-proof/index.mjs');
+    const file='repair.test.cjs';
+    const source=path.join(dir,'save.cjs');
+    writeFileSync(source,'module.exports=false');
+    writeFileSync(path.join(dir,file),`const test=require('node:test'), assert=require('node:assert/strict');
+      [0,1,2].forEach(i=>test('example'+i,()=>assert.ok(i===2 || require('./save.cjs'))));`);
+    function record(stage) {
+      tokens.forEach((token,i)=>execFileSync(process.execPath,[runner,stage,token,file,'example'+i,'--',
+        process.execPath,'--test','--test-reporter=tap','--test-name-pattern=example'+i,file],{cwd:dir}));
+    }
+    record('red');
+    writeFileSync(source,'module.exports=true');
+    record('green');
+    // The old engine consumed CONTINUE on attempt 2, then looked for attempt 2 receipts.
+    const failedToken=cases(plan.id.replace('.0.1.','.0.2.'))[0];
+    const error='Repair proof: missing red receipt for '+failedToken;
+    const note='DELIVERED 2 AC-1';
+    const report=path.join(dir,NOTES,'00-develop.md');
+    noteStore.add({runId:id,stepIndex:0,stepName:'Develop',attempt:2,pass:1,status:'written',summary:'Done',content:note});
+    const [dev,verify]=runStore.get(id).steps;
+    runStore.update(id,{status:'error',stopReason:null,error,steps:[
+      {...dev,status:'failed',iteration:1,attempt:2,elapsedMs:4500},{...verify,status:'pending'},
+    ]});
+    runStore.recordAudit(id,'signal_accepted','CONTINUE');
+    runStore.recordAudit(id,'error',error);
+    const recovery=setup({db:ctx.db});
+    writeFileSync(report,note+' changed');
+    await expect(recovery.engine.resume(id)).rejects.toThrow(/handoff note/);
+    writeFileSync(report,note);
+    appendFileSync(path.join(dir,'docs/register.md'),'updated rule');
+    await expect(recovery.engine.resume(id)).rejects.toThrow(/stale repair proof/);
+    expect(recovery.started()).toBeNull();
+    expect(runStore.get(id)).toMatchObject({status:'error',error});
+    expect(noteStore.premiseProofs(id)).toHaveLength(0);
+    record('green');
+    const resumed=await recovery.engine.resume(id);
+    expect(resumed).toMatchObject({status:'running',error:null,currentStepIndex:1});
+    expect(resumed.steps[0]).toMatchObject({status:'complete',attempt:2,elapsedMs:4500});
+    expect(noteStore.premiseProofs(id)).toMatchObject([{ruleId:'saved.once',attempt:2}]);
+    await vi.waitFor(()=>expect(recovery.started()?.request.command,runStore.get(id).error).toContain('Verify the phase'));
+    expect(runStore.get(id).steps.map(s=>s.sessionId)).toEqual(['Demo-1','Demo-3']);
+    expect(recovery.started().request.command).not.toContain('REPAIR_PLAN ');
+  },20000);
 
   function startRepeatedRepair(rules) {
     const resolveHostTools=()=>({fs,execFile});

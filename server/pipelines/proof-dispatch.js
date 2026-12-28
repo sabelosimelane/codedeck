@@ -11,7 +11,7 @@ export function priorRepairs(notes,run,index,attempt) {
   return [...notes.premiseProofs(run.id),...deliveries.filter(d=>d.proof).map(d=>d.proof)];
 }
 
-export function proofTask(notes,run,stepIndex,attempt,verifierIndex,verifierAttempt,content) {
+export function proofTask(notes,run,stepIndex,attempt,verifierIndex,verifierAttempt,content,runStore) {
   // Older handoffs were accepted before an executable plan was requested.
   if (!unfencedLines(content).some(line=>line.trimStart().startsWith('PROBES '+verifierAttempt+' '))) return null;
   const prior = priorRepairs(notes,run,verifierIndex,verifierAttempt);
@@ -20,8 +20,19 @@ export function proofTask(notes,run,stepIndex,attempt,verifierIndex,verifierAtte
   const rules = plans.map(({key,cases})=>({key,cases}));
   const repeated = plans.map(p=>p.key).filter(key=>prior.some(p=>p.ruleId === key));
   const digest = createHash('sha256').update(JSON.stringify([verifierIndex,verifierAttempt,plans])).digest('hex');
-  const id = [run.id,stepIndex,attempt,digest].join('.');
-  return {plans,repeated,stepIndex,attempt,verifierIndex,verifierAttempt,request:{id,rules,notesDir:run.definition.notesDir}};
+  // Keep proof bound to the original dispatch. Resume renumbers the executing
+  // attempt (used for DELIVERED, REDESIGN and attribution), not its assignment.
+  const assignment = runStore.repairAssignmentAttempt(run.id,stepIndex);
+  if (assignment > attempt) throw new Error('Repair assignment starts after the executing attempt');
+  const id = [run.id,stepIndex,assignment,digest].join('.');
+  return {plans,repeated,stepIndex,attempt,assignment,verifierIndex,verifierAttempt,request:{id,rules,notesDir:run.definition.notesDir}};
+}
+
+export function rejectedAttemptCase(task,token) {
+  const {id,rules,notesDir} = task.request;
+  const [runId,index,,digest] = id.split('.');
+  const previousId = [runId,index,task.attempt,digest].join('.');
+  return proofInstructions(previousId,rules,notesDir).includes('\nCASE '+token+' ');
 }
 
 export const proofMarker = task=>'Executable repair proof v1 '+task.request.id;
@@ -36,6 +47,7 @@ export async function proofBrief(task,run,resolveHostTools) {
       ...task.plans.map(p=>JSON.stringify({ruleId:p.key,rule:p.rule,actions:p.actions,axis:p.axis,change:p.change})),
       ...task.repeated.map(key=>'REDESIGN '+task.attempt+' '+key+' | <earlier assumption> | <structural change> | <all affected callers>'),
       proofInstructions(id,rules,notesDir,script),
+      ...(task.assignment === task.attempt ? [] : ['Resumed assignment. Preserve existing red receipts. Reuse valid checks and rerun green if the candidate changed.']),
     ].join('\n'),
   };
 }

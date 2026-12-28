@@ -1012,6 +1012,97 @@ it('commits an audit event atomically with the transition and rejects an invalid
   expect(page.data[1]).toMatchObject({host:'local',worktreePath:run.worktreePath,agentName:'codex',sessionId:null});
 });
 
+describe('repair proof recovery', () => {
+  function history() {
+    const { db, store } = setup();
+    const [develop] = definition().steps;
+    const { id } = store.create(validRun({ definition: definition({ steps: [develop, { ...develop, name: 'Test' }] }) }));
+    function record(kind, detail = null, attempt = 2, iteration = 1, index = 0) {
+      const steps = [step(), step()];
+      steps[index] = step({ attempt, iteration });
+      store.update(id, { currentStepIndex: index, steps });
+      store.recordAudit(id, kind, detail);
+    }
+    return { db, store, id, record };
+  }
+
+  it('binds the assignment to its latest start, ignoring resumes, restarts and other steps', () => {
+    const { store, id, record } = history();
+    record('start', null, 1, 0);
+    record('loop_back', null, 1, 1, 1);
+    record('start', null, 2, 0);
+    record('resume', null, 3, 0);
+    record('agent_restarted', null, 4, 0);
+    record('start', null, 5, 0, 1);
+    expect(store.repairAssignmentAttempt(id, 0)).toBe(2);
+    expect(store.repairAssignmentAttempt(id, 1)).toBe(5);
+  });
+
+  it('rejects missing and malformed assignment history', () => {
+    const { store, id, record } = history();
+    record('resume');
+    expect(() => store.repairAssignmentAttempt(id, 0)).toThrow(/start/);
+    record('start', null, 0, 0);
+    expect(() => store.repairAssignmentAttempt(id, 0)).toThrow(/attempt/);
+  });
+
+  it('requires the exact final accepted CONTINUE and error for this run, step, attempt and pass', () => {
+    const { store, id, record } = history();
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+    record('signal_accepted', 'CONTINUE');
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+    record('error', 'handoff failed');
+    store.create(validRun({ requestId: 'another-run' }));
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(true);
+    expect(store.acceptedRepairContinue(id, 1, 2, 1)).toBe(false);
+    expect(store.acceptedRepairContinue(id, 0, 1, 1)).toBe(false);
+    expect(store.acceptedRepairContinue(id, 0, 2, 2)).toBe(false);
+    record('start', null, 1, 0, 1);
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+  });
+
+  it.each([
+    ['signal_accepted', 'COMPLETE'], ['signal_accepted', 'NEEDS_INPUT'], ['signal_premature', 'CONTINUE'],
+    ['signal_accepted', 'CONTINUE', 3], ['signal_accepted', 'CONTINUE', 2, 2], ['signal_accepted', 'CONTINUE', 2, 1, 1],
+  ])('declines other signals or coordinates before an error %#', (...signal) => {
+    const { store, id, record } = history();
+    record(...signal);
+    record('error', 'handoff failed');
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+  });
+
+  it('rejects unrelated and repeated errors even after CONTINUE', () => {
+    const { store, id, record } = history();
+    for (const coordinates of [[3, 1, 0], [2, 2, 0], [2, 1, 1]]) {
+      record('signal_accepted', 'CONTINUE');
+      record('error', 'another failure', ...coordinates);
+      expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+    }
+    record('signal_accepted', 'CONTINUE');
+    record('error', 'handoff failed');
+    record('error', 'later error');
+    expect(store.acceptedRepairContinue(id, 0, 2, 1)).toBe(false);
+  });
+
+  it('checks all lookup coordinates and validates both persisted handoff events', () => {
+    const { db, store, id, record } = history();
+    for (const lookup of [store.repairAssignmentAttempt, store.acceptedRepairContinue]) {
+      expect(() => lookup('bad', 0, 2, 1)).toThrow(/runId/);
+      for (const index of [-1, 0.5, 33]) expect(() => lookup(id, index, 2, 1)).toThrow(/stepIndex/);
+    }
+    for (const n of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(() => store.acceptedRepairContinue(id, 0, n, 1)).toThrow(/attempt/);
+      expect(() => store.acceptedRepairContinue(id, 0, 2, n)).toThrow(/pass/);
+    }
+    record('signal_accepted', 'CONTINUE');
+    record('error', 'handoff failed');
+    db.prepare("UPDATE pipeline_run_audit SET pass = -1 WHERE kind = 'signal_accepted'").run();
+    expect(() => store.acceptedRepairContinue(id, 0, 2, 1)).toThrow(/pass/);
+    db.prepare("UPDATE pipeline_run_audit SET pass = 1, host = CASE WHEN kind = 'error' THEN '' ELSE host END").run();
+    expect(() => store.acceptedRepairContinue(id, 0, 2, 1)).toThrow(/host/);
+  });
+});
+
 describe('pipeline run store — owner-granted extra rounds', () => {
   function loopingRun() {
     const def = definition({

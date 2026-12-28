@@ -1019,6 +1019,33 @@
     ]
   },
   {
+    "id": "resumed-repair-proof",
+    "owner": "Run engine",
+    "rule": "Bind repair receipts to the audited assignment and verifier plan across resumes. Recheck an accepted handoff only for the exact failed attempt, archived note and current candidate. Keep the original red results and send the work to independent verification.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/proof-dispatch.js",
+      "server/pipelines/run-audit.js",
+      "server/pipelines/run-store.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-machine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "rechecks a legacy resumed handoff"
+      ],
+      [
+        "server/__tests__/pipeline-run-store.test.js",
+        "requires the exact final accepted CONTINUE"
+      ],
+      [
+        "server/__tests__/pipeline-run-machine.test.js",
+        "closes only the exact failed repair attempt"
+      ]
+    ]
+  },
+  {
     "id": "first-repair-proof",
     "owner": "Run engine",
     "rule": "Before the first product repair, require a stable rule, adjacent input and control. Accept only independently executed test results for this assignment and revision. Send repeated rules directly to Develop for redesign, carry prior cases across tasks and return full verification to the verifier.",

@@ -968,6 +968,8 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
     auditPage: audit.page,
     verificationAttempts: audit.verificationAttempts,
     acceptedVerificationAttempts: audit.acceptedVerificationAttempts,
+    repairAssignmentAttempt: audit.repairAssignmentAttempt,
+    acceptedRepairContinue: audit.acceptedRepairContinue,
     repairBudget(runId, verifierIndex, at) {
       return repairBudget(audit.timingEvents(runId), verifierIndex, at);
     },
