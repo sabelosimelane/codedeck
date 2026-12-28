@@ -185,6 +185,23 @@ async function otherWindow(page) {
   };
 }
 
+journey('a forwarded Command-Tab keeps the suggestion and sends no terminal input', async ({ stage, owner, turn, started }) => {
+  const request = turn(LEFT, 'App switch');
+  await started(LEFT, request);
+  await owner.visible(LEFT, request);
+  const bar = owner.bar(LEFT);
+  for (const shortcut of ['Meta+Tab', 'Meta+Shift+Tab']) {
+    await owner.page.keyboard.press(shortcut);
+    await stage.bench.pass();
+    assert.equal(stage.agent(LEFT).received, '', shortcut);
+    assert.ok(await bar.getByText(advice(request), { exact: true }).isVisible(), shortcut);
+  }
+  await owner.page.keyboard.press('Tab');
+  await until(() => stage.agent(LEFT).received.length > 0, 'ordinary Tab');
+  assert.equal(stage.agent(LEFT).received, '\t');
+  await bar.waitFor({ state: 'hidden' });
+});
+
 journey('a delivered suggestion survives window blur and inserts once after refocus', async ({ stage, owner, turn, started }) => {
   const request = turn(LEFT, 'Focus');
   await started(LEFT, request);

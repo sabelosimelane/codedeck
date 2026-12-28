@@ -850,6 +850,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         }
       }
       if (event.type !== 'keydown') return true;
+      // A forwarded app switch would otherwise reach the agent as Tab or Backtab.
+      if (event.key === 'Tab' && event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        return false;
+      }
       if (shownSuggestionRef.current?.state === 'visible' &&
           shownSuggestionRef.current === latestSuggestionRef.current && isInsertShortcut(event)) {
         event.preventDefault();
