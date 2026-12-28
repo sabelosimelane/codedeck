@@ -34,7 +34,24 @@ describe('advisory input', () => {
     expect(ADVISORY_INSTRUCTION).toContain('No code fence or other text.');
   });
 
+  it('asks for a grounded follow-up even when an ordinary question was fully answered', () => {
+    const question = 'how many branches and worktrees that are merged still exist?';
+    const packet = {
+      objective: question, currentRequest: question, exchanges: [], instructions: [],
+      latestReply: '147 merged branches and 13 worktrees remain. Detached worktrees were excluded.',
+    };
+    const { instruction, context: sent } = JSON.parse(buildAdvisoryInput(packet));
+    expect(sent).toEqual(packet);
+    expect(instruction).not.toContain('When the goal is met or there is no useful next step, return none.');
+    expect(instruction).toContain('Even a fully answered question can have a useful follow-up.');
+    expect(instruction).toContain('Prefer a specific read-only question');
+    expect(instruction).toContain('Never infer permission to change or delete anything.');
+    expect(instruction).toContain('return none if no useful, in-scope follow-up remains');
+  });
+
   it.each([
+    ['inventory', '“Six builds failed across two projects.” → “Which builds failed in each project, and do they share a cause?”'],
+    ['explanation', '“Most time was spent waiting for a connection.” → “How can I tell what was holding the connections?”'],
     ['scope limit', 'Scope limit: “Local only” and one local test passed once → “Repeat the isolated test locally.”'],
     ['earlier correction', 'Correction: The objective says npm, but the user later corrected it to pnpm → “Run the targeted test with pnpm.”'],
     ['completed work', 'Completed work: The requested fix and verification are finished → {"kind":"none"}.'],
