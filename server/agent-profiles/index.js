@@ -7,9 +7,10 @@ import * as muse from './muse.js';
 import * as opencode from './opencode.js';
 import * as kiro from './kiro.js';
 import * as aider from './aider.js';
+import * as grok from './grok.js';
 // Crew first: its transcript can name another CLI's markers.
 // Kiro before Codex and Cursor: its `›` prompt and trust dialog look like theirs on screen.
-const profiles = [crew, claude, muse, kiro, cursor, aider, agy, codex, opencode];
+const profiles = [crew, claude, muse, kiro, cursor, aider, agy, codex, opencode, grok];
 // A shell in the foreground means no agent CLI is running; an inline CLI (OpenCode mini) leaves its
 // screen behind when it exits, and that leftover text must not be read as a live agent.
 const SHELLS = new Set(['bash', 'csh', 'dash', 'fish', 'ksh', 'sh', 'tcsh', 'zsh']);

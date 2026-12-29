@@ -106,8 +106,13 @@ describe('3.1 the agents a foreground command names', () => {
     expect(hasInputReader(id)).toBe(true);
   });
 
-  it.each(['zsh', 'bash', 'node', 'python3', 'Python', 'bun', 'vim', 'claude-old', 'muse-binary', 'agent-host-2.0.', ''])('%s names none', foregroundCommand => {
+  it.each(['zsh', 'bash', 'node', 'python3', 'Python', 'bun', 'vim', 'claude-old', 'muse-binary', ''])('%s names none', foregroundCommand => {
     expect(findAgentProfilesByCommand(foregroundCommand)).toEqual([]);
+  });
+
+  it.each(['grok', 'agent-host', 'agent-host-2.0.'])('%s names grok, which the driver cannot start because it has no input reader', foregroundCommand => {
+    expect(findAgentProfilesByCommand(foregroundCommand).map(profile => profile.id)).toEqual(['grok']);
+    expect(hasInputReader('grok')).toBe(false);
   });
 
   it('has no reader for an agent without input fixtures', () => {

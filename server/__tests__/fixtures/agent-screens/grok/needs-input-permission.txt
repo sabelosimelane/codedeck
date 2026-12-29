@@ -1,0 +1,7 @@
+     The agent wants to run a shell command.
+
+Allow once
+Always allow this command
+Yes, proceed
+Reject once
+Enable always-approve mode

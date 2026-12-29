@@ -1,0 +1,12 @@
+  [Sidebar] main ~/work/demo                                                                                     41k / 256k
+
+     Reply approve cleanup to run that exact deletion sequence.
+
+     Worked for 1m25s
+
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯ approve cleanup                                                                                            │
+  ╰────────────────────────────────────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+
+  Tab/→:accept suggestion  │  Shift+Tab:mode  │  Ctrl+x:shortcuts                                      [unified]

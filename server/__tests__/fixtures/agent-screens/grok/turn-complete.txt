@@ -1,0 +1,16 @@
+  [Sidebar] main ~/work/demo                                                                                     39k / 256k
+
+     The parser test now fails on the missing token, then passes after the guard.
+     Quoted cancel hint from an earlier answer: Ctrl+c:cancel
+     Quoted task list from an earlier answer: ▾ Tasks 2
+
+     Context compacted: 219.1k → 39.0k tokens (11.9s)
+
+     Worked for 17m33s
+
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                            │
+  ╰────────────────────────────────────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                  [unified]

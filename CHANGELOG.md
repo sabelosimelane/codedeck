@@ -1,5 +1,23 @@
 # Changelog
 
+## [2026-12-29] - Idle Grok terminals are marked idle at the prompt
+
+### Executive Summary
+* A Grok terminal that had been sitting at its prompt for hours still showed as busy in the sidebar. CodeDeck now reads the Grok screen and marks the pane idle, working, waiting for input, or busy with a background task.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** tmux names the Grok process `agent-host-2.0.`, and there was no Grok screen profile, so an idle pane stayed `running` / `foreground_command`. Grok also redraws while idle, so last-output time never went stale.
+  * **Solution:** `server/agent-profiles/grok.js` matches `grok`, `agent-host`, and names starting with `agent-host-`. It reads idle, working, background tasks and needs-input from the live prompt region, including a footer such as `Grok 4.7 (medium) · always-approve`.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/index.js` — registers the Grok profile last, after the other CLIs.
+  * `docs/steering/structure.md` — lists Grok among the live-screen readers.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-grok.test.js` and `server/__tests__/fixtures/agent-screens/grok/` — idle, draft, working, background, needs-input, quoted markers, and OSC 7501 `app=grok`.
+  * `server/__tests__/agent-screen-fixtures.test.js` — classifies the Grok fixtures with command `agent-host-2.0.`.
+  * `server/__tests__/terminal-driver-runtime.test.js` — `agent-host-2.0.` names Grok, and the driver still cannot start because there is no input reader.
+  * `server/__tests__/program-status-classifier.test.js` — a working or blocked Grok report decides; an idle report leaves the decision to the screen.
+
 ## [2026-12-27] - Active Antigravity turns stay marked as running
 
 CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time such as `13s`. The detector still requires the `esc to cancel` footer. Regression tests cover seconds, minutes and hours with both busy and idle footers.
