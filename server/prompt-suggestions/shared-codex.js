@@ -93,12 +93,32 @@ function displayed(screen, text) {
   const suffix = plain(visible.replace(/\]\([^\n)]*\)/g, ']')).slice(-REPLY_WINDOW);
   // Remove only complete, recognizable Codex status blocks at the prompt.
   // Other trailing output must still prevent a match with a stale answer.
-  const before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
+  let before = screen.slice(0, prompts.at(-1).index).trimEnd().replace(/\n─+$/, '').trimEnd()
     .replace(/(?:\n+• Model changed to [\w.-]+ (?:minimal|low|medium|high|xhigh) for this session only)+$/, '').trimEnd()
     .replace(/\n +Worked for (?:\d+[hms] ){1,3}• \d{2}:\d{2}$/, '').trimEnd()
     .replace(/\n +└ Tip: [^\n]+$/, '').trimEnd()
     .replace(/\n\n• Hook failed\n  └ hook exited with code [1-9]\d*$/, '').trimEnd()
     .replace(RECAP, '');
+  // Unknown Codex status lines sit between the answer and the prompt. Drop a
+  // trailing bullet or tip that is not the reply itself; leave prose so a later
+  // different answer still fails the match.
+  const shortLine = visible.replaceAll('`', '').trim();
+  while (before) {
+    const lines = before.split('\n');
+    const last = lines.at(-1);
+    const trimmed = last.trim();
+    if (trimmed === '' || /^─+$/.test(trimmed)) {
+      before = lines.slice(0, -1).join('\n').trimEnd();
+      continue;
+    }
+    // Known notices keep their exact endings. Extra text on those lines is a
+    // different screen, not chrome. Other trailing bullets may be new status.
+    if (/^• (?:Model changed to |Hook failed)/.test(trimmed) || /^└ hook exited/.test(trimmed)) break;
+    if (!/^[•└] /.test(trimmed)) break;
+    if (suffix.length < 12 && trimmed.replace(/^• +/, '') === shortLine) break;
+    if (suffix.length >= 12 && plain(trimmed).length >= 12 && suffix.endsWith(plain(trimmed).slice(-Math.min(plain(trimmed).length, suffix.length)))) break;
+    before = lines.slice(0, -1).join('\n').trimEnd();
+  }
   if (suffix.length >= 12) {
     // Codex pins the request above a scrolled answer. Never count that request as
     // part of the reply. For a clipped block require all visible text and at least

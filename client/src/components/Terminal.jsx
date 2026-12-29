@@ -1373,9 +1373,12 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       {showSuggestionBar && (
         <div
           ref={suggestionBarRef}
-          // The bar itself is the item of this column: its greatest height is a share of the terminal's.
+          data-suggestion-slot=""
+          data-reserved="true"
+          // Keep the footer height stable so showing, hiding, or wrapping the bar
+          // does not resize the terminal and redraw the agent.
           aria-hidden={expiredWhileSelecting || undefined}
-          style={{ display: 'contents', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
+          style={{ flex: 'none', height: 56, overflow: 'hidden', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
           onKeyDownCapture={event => { barKeyRef.current = event.code; }}
           onKeyUpCapture={() => { barKeyRef.current = null; }}
         >

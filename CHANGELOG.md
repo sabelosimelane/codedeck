@@ -1,5 +1,29 @@
 # Changelog
 
+## [2026-12-29] - Prompt suggestions survive redraws, reports, and wrapping
+
+### Executive Summary
+* Next-prompt suggestions were disappearing for ordinary terminal activity: mouse and focus reports, everyday wording in the conversation, Codex status lines, a resumed turn that finished between polls, and the bar itself resizing the pane. Those brittle proofs are relaxed. Wrong conversation, secrets, typing, and incomplete evidence still withhold advice.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Complete xterm reports such as wheel, right-click, focus, and cursor replies were treated as typing and cancelled a visible suggestion. Everyday words such as “just” and “should we” made ordinary packets `context_too_large`. Unknown Codex `•` / `└` status lines broke reply matching. A resumed turn that finished between polls never got advice. Showing the bar resized the terminal, and a later redraw of the same empty prompt wiped the offer.
+  * **Solution:** `shared/suggestion-protocol.mjs` treats a chunk as a report only when every byte is a complete terminal reply; mixed text is still typing. `packet.js` keeps real limits and stops treating fillers as limits. `shared-codex.js` drops unknown trailing status lines that are not the reply. The scheduler accepts a later resumed `turnId`, and rechecks eligibility instead of requiring the screen text to stay identical. The suggestion footer is a fixed 56px slot, so showing, hiding, or wrapping the bar no longer resizes the terminal.
+* **🛠️ Codebase:**
+  * `shared/suggestion-protocol.mjs` — scans complete SGR mouse, focus, CSI, and OSC reports; a left click still claims control without counting as typing.
+  * `server/prompt-suggestions/packet.js` — narrows `LIMIT_WORDS` so ordinary conversation packets stay ready.
+  * `server/prompt-suggestions/shared-codex.js` — strips unknown trailing Codex status lines above the prompt.
+  * `server/prompt-suggestions/scheduler.js` — records resumed turn identity, uses `paneReady()` for confirmation, and keeps fail-closed identity checks.
+  * `client/src/components/Terminal.jsx` — reserves a 56px suggestion slot with overflow hidden.
+  * `client/src/components/suggestion-bar.css` — keeps the bar inside that slot and scrolls instead of growing the pane.
+* **🧪 Tests:**
+  * `server/__tests__/suggestion-protocol-reports.test.js` — complete reports preserve a suggestion; mixed report-plus-text is typing.
+  * `client/src/hooks/usePromptSuggestions.test.jsx` and `client/src/utils/__tests__/terminalControl.test.js` — wheel, click, focus, and cursor reports do not cancel advice or claim control.
+  * `server/__tests__/suggestion-context-packet.test.js` — everyday request wording still builds a ready packet.
+  * `server/__tests__/suggestion-journey-shared-codex.test.js` — an unknown Codex status line still identifies the reply.
+  * `server/__tests__/suggestion-scheduler-engine.test.js` — a later resumed turn, a redrawn empty prompt, and protocol reports keep the offer; a failed confirmation still withholds it.
+  * `client/src/components/__tests__/SuggestionBarTerminal.test.jsx` and `client/src/components/__tests__/SuggestionBar.test.jsx` — the reserved footer stays 56px when the bar is hidden, shown, or wrapping.
+
 ## [2026-12-29] - Idle Grok terminals are marked idle at the prompt
 
 ### Executive Summary

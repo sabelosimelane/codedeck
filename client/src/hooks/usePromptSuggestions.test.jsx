@@ -361,6 +361,16 @@ describe('usePromptSuggestions', () => {
     expect(view.ws.frames()).toEqual([focus(true, 0), focus(true, 1)]);
   });
 
+  it.each([
+    '\x1b[<64;55;8M', '\x1b[<65;55;8M', '\x1b[<2;55;8M', '\x1b[<1;55;8M',
+    '\x1b[I', '\x1b[12;34R', '\x1b[<64;55;8M\x1b[<65;55;8M',
+  ])('keeps a visible suggestion through terminal report %j', data => {
+    const view = insertionView();
+    type(view, data);
+    expect(view.state()).toEqual(visible);
+    expect(view.ws.frames()).toEqual([focus(true, 0)]);
+  });
+
   it('carries typing done without focus in the next report', () => {
     const view = mount({ controller: false });
     type(view);

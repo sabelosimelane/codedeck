@@ -197,6 +197,22 @@ describe('scheduler engine', () => {
     expect(f.signal().aborted).toBe(false);
   });
 
+  it('asks for a later resumed turn that finished between polls', async () => {
+    const f = fixture();
+    f.bound.a = { ...f.bound.a, origin: 'resume' };
+    f.focus();
+    await advance();
+    expect(frames(f.a)).toEqual([finished]);
+    f.turns.a = 2;
+    f.screen({ ...empty, text: 'reply then prompt' });
+    await advance(1000);
+    expect(f.claim).toHaveBeenCalledTimes(1);
+    f.resolve();
+    await advance();
+    expect(frames(f.a)).toEqual([finished, pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a visible result on the next draft observation', async () => {
     const f = fixture();
     f.focus();
@@ -208,6 +224,24 @@ describe('scheduler engine', () => {
     expect(frames(f.a)).toEqual([pending, visible, finished]);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.signal().aborted).toBe(true);
+  });
+
+  it('still delivers when the empty prompt redraws during the binding check', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    const bind = f.bind.getMockImplementation();
+    let finishBind;
+    f.bind.mockImplementationOnce(scope => new Promise(resolve => {
+      finishBind = () => resolve(bind(scope));
+    }));
+    f.resolve();
+    await advance();
+    f.screen({ ...empty, text: 'prompt redrawn after a clock tick' });
+    finishBind();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
   });
 
   it('drops a result if a draft appears during the binding check at delivery', async () => {
@@ -568,6 +602,17 @@ describe('evidence before the first claim', () => {
     expect(frames(f.a)).toEqual([state('failed', { reason: 'execution_failed' })]);
     await f.scheduler.close();
   });
+
+  it('does not claim or suggest if confirmation no longer matches', async () => {
+    const f = fixture();
+    f.confirms.mockReturnValue(false);
+    f.focus();
+    await advance();
+    expect(f.claim).not.toHaveBeenCalled();
+    expect(f.suggest).not.toHaveBeenCalled();
+    expect(frames(f.a)).toEqual([state('waiting')]);
+    await f.scheduler.close();
+  });
 });
 
 describe.each(['delivery', 'insert'])('evidence before %s', stage => {
@@ -753,7 +798,6 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
   };
   const paneChanges = [
     ['a draft', f => f.screen(draft)],
-    ['a redrawn prompt', f => f.screen({ ...empty, text: 'another prompt' })],
     ['a dialog', f => f.screen({ ...empty, needsInput: true })],
     ['running work', f => f.screen({ ...empty, executionStatus: 'running' })],
     ['another pane', f => observeOnly(f, { paneId: '%2' })],
@@ -795,6 +839,37 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
     });
   });
 
+  describe.each(['first', 'second'])('while only the pane changes during the %s read', which => {
+    it('still shows or authorizes over a redrawn empty prompt', async () => {
+      const f = fixture();
+      const check = await startEvidenceCheck(f, stage);
+      let resume;
+      if (which === 'second') resume = pauseCall(f.read);
+      else {
+        const read = f.read.getMockImplementation();
+        f.read.mockImplementationOnce(async (...args) => {
+          await new Promise(resolve => { resume = resolve; });
+          return read(...args);
+        });
+      }
+      check();
+      await advance();
+      expect(frames(f.a)).toEqual(initialFrames);
+      f.screen({ ...empty, text: 'another prompt' });
+      resume();
+      await advance(3000);
+
+      const sent = frames(f.a);
+      if (stage === 'insert') {
+        expect(sent).toEqual([pending, visible, authorization, finished]);
+      } else {
+        expect(sent).toEqual([pending, visible]);
+      }
+      expect(f.suggest).toHaveBeenCalledTimes(1);
+      await f.scheduler.close();
+    });
+  });
+
   it.each([
     ['a draft appears', f => f.screen(draft)],
     ['the binding changes', f => { f.bound.a = { ...f.bound.a, conversationId: 'second' }; }],
@@ -832,6 +907,18 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
     resume();
     await advance();
     expect(frames(f.a)).toEqual([...initialFrames, finished]);
+    await f.scheduler.close();
+  });
+
+  it('clears the offer when confirmation no longer matches', async () => {
+    const f = fixture();
+    const check = await startEvidenceCheck(f, stage);
+    f.confirms.mockReturnValue(false);
+    check();
+    await advance();
+    expect(frames(f.a)).toEqual([...initialFrames, finished]);
+    expect(f.signal().aborted).toBe(true);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
     await f.scheduler.close();
   });
 
@@ -911,6 +998,17 @@ describe('single-use suggestion insertion', () => {
     expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
   });
 
+  it.each(['\x1b[<64;55;8M', '\x1b[<2;55;8M', '\x1b[I', '\x1b[<64;55;8M\x1b[<65;55;8M'])(
+    'keeps Insert available through terminal report %j',
+    async data => {
+      const f = await withVisibleSuggestion();
+      f.scheduler.input('a', data);
+      f.scheduler.action(f.a, insertAction);
+      await advance();
+      expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    },
+  );
+
   it('ignores unknown IDs and authorizes concurrent and repeated actions only once after a new check', async () => {
     const f = await withVisibleSuggestion();
     f.scheduler.action(f.a, { ...insertAction, id: 'stale-or-unknown' });
@@ -984,9 +1082,27 @@ describe('single-use suggestion insertion', () => {
     expect(frames(f.a)).toEqual([pending, visible, finished]);
   });
 
+  it('still authorizes after an empty prompt redraws during the final check', async () => {
+    const f = await withVisibleSuggestion();
+    const observe = f.observe.getMockImplementation();
+    let resume;
+    f.observe.mockImplementationOnce(async sessionId => {
+      const first = await observe(sessionId);
+      await new Promise(resolve => { resume = resolve; });
+      return first;
+    });
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(resume).toBeTypeOf('function');
+    f.screen({ ...empty, text: 'changed prompt' });
+    resume();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['draft', f => f.screen(draft), finished],
-    ['screen change within the check', f => f.screen({ ...empty, text: 'changed prompt' }), finished],
     ['control takeover', f => f.a.controls.mockReturnValue(false), inactive],
     ['workflow or driver takeover', f => f.automatic(), finished],
     ['disconnect', f => f.scheduler.released(f.a), inactive],

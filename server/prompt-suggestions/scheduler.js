@@ -119,7 +119,7 @@ export function createSuggestionScheduler({
       && sameConfiguration(config, configuration.current());
   }
 
-  function hasCompletionEvidence(binding, agentStartedAt) {
+  function hasCompletionEvidence(binding, agentStartedAt, turnId) {
     const previous = lastConversation.get(binding.sessionId);
     const sameInstance = previous?.binding.incarnationId === binding.incarnationId
       && previous.binding.paneId === binding.paneId && previous.binding.hostId === binding.hostId;
@@ -128,8 +128,11 @@ export function createSuggestionScheduler({
     let after = binding.origin === 'resume' ? agentStartedAt : null;
     if (sameConversation) after = previous.after;
     else if (sameInstance) after = previous.evaluatedAt;
-    lastConversation.set(binding.sessionId, { binding, after, evaluatedAt: wallClock() });
-    return after === null || lastRunning.get(binding.sessionId)?.at > after;
+    lastConversation.set(binding.sessionId, { binding, after, turnId, evaluatedAt: wallClock() });
+    if (after === null || lastRunning.get(binding.sessionId)?.at > after) return true;
+    // A resumed pane may finish a later turn between polls. The reopened turn
+    // itself is not new work; a different completed turnId is.
+    return sameConversation && previous.turnId !== undefined && turnId !== previous.turnId;
   }
 
   function startRequest(activation, binding, config, candidate) {
@@ -289,7 +292,14 @@ export function createSuggestionScheduler({
       return;
     }
     const { binding, agentStartedAt } = found;
-    const hasEvidence = hasCompletionEvidence(binding, agentStartedAt);
+    function paneReady(seen, liveBinding) {
+      const seenEligibility = eligibilityOf(seen);
+      if (seenEligibility.state !== 'eligible') return { ready: false, eligibility: seenEligibility };
+      if (liveBinding !== binding || !samePane(binding, sessionId, hostId, seen, seenEligibility.provider)) {
+        return { ready: false, unbound: true };
+      }
+      return { ready: true };
+    }
     function invalidateEvidence() {
       activation.invalidatedIdentity = work.candidate.identity;
       invalidate(activation);
@@ -338,7 +348,7 @@ export function createSuggestionScheduler({
         send(activation, outcome);
         return;
       }
-      if (!hasEvidence) {
+      if (!hasCompletionEvidence(binding, agentStartedAt, candidate.identity.turnId)) {
         send(activation, { state: 'finished' });
         return;
       }
@@ -355,17 +365,12 @@ export function createSuggestionScheduler({
       return;
     }
     if (!stillCurrent()) return;
-    const confirmed = eligibilityOf(fresh);
-    if (confirmed.state !== 'eligible') {
+    const confirmed = paneReady(fresh, live);
+    if (!confirmed.ready) {
       activation.dirty = true;
       if (work !== null) invalidate(activation);
-      else send(activation, confirmed);
-      return;
-    }
-    if (live !== binding || !samePane(binding, sessionId, hostId, fresh, confirmed.provider)) {
-      activation.dirty = true;
-      if (work !== null) invalidate(activation);
-      else send(activation, { state: 'withheld', reason: 'unbound_session' });
+      else if (confirmed.unbound) send(activation, { state: 'withheld', reason: 'unbound_session' });
+      else send(activation, confirmed.eligibility);
       return;
     }
     if (work !== null) {
@@ -383,15 +388,15 @@ export function createSuggestionScheduler({
         return;
       }
       if (!stillCurrent()) return;
-      const lastEligibility = eligibilityOf(last);
-      if (lastEligibility.state !== 'eligible' || last.text !== fresh.text || live !== binding
-        || !samePane(binding, sessionId, hostId, last, lastEligibility.provider)) {
+      // A redraw of an empty prompt is not a new draft. Another tmux client can
+      // still type without sending input here, so eligibility is checked again.
+      if (!paneReady(last, live).ready) {
         activation.dirty = true;
         invalidate(activation);
         return;
       }
     }
-    if (fresh.text !== screen || lastRunning.get(sessionId) !== running) {
+    if (lastRunning.get(sessionId) !== running) {
       activation.dirty = true;
       if (work !== null) invalidate(activation);
       else send(activation, { state: 'waiting' });
@@ -427,9 +432,8 @@ export function createSuggestionScheduler({
     const claim = claims.claim({ identity, ordinal }, { binding: live });
     if (claim === 'claimed') startRequest(activation, live, config, candidate);
     else if (claim === 'duplicate' || claim === 'stale') {
-      // The bar with the reason changes the terminal's size, and the agent draws itself again: what
-      // this turn's request ended with, a failure or no suggestion, has to outlive that, until the
-      // next turn or a draft.
+      // A redraw still re-evaluates this turn. What the request ended with, a failure
+      // or no suggestion, has to outlive that, until the next turn or a draft.
       if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
     } else throw new TypeError('Suggestion claim status is invalid');
   }

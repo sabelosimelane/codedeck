@@ -199,10 +199,11 @@ describe('the layout', () => {
     expect(css).not.toMatch(/text-overflow|white-space: nowrap;[^}]*overflow: hidden/);
   });
 
-  it('leaves half of the pane to the terminal and scrolls instead', () => {
+  it('stays inside the reserved footer and scrolls instead of growing the terminal', () => {
     expect(rule('.suggestion-bar')).toMatch(/flex: none/);
-    expect(rule('.suggestion-bar')).toMatch(/max-height: 50%/);
+    expect(rule('.suggestion-bar')).toMatch(/max-height: 100%/);
     expect(rule('.suggestion-bar')).toMatch(/overflow-y: auto/);
+    expect(rule('.suggestion-bar')).not.toMatch(/max-height: 50%/);
   });
 
   it('already has the lines and the button row of a one-line suggestion while pending', () => {

@@ -247,9 +247,32 @@ describe('buildContextPacket', () => {
     expect(buildContextPacket(input(turns)).packet.exchanges).toEqual([1, 4, 5, 6, 7, 8].map(n => exchange(turns[n])));
   });
 
+  it('keeps a ready packet for an ordinary conversation whose requests use everyday words', () => {
+    const users = [
+      'Diagnose the intermittent failure locally',
+      'Can you just check the logs?',
+      'Do not change the public API',
+      'Look at the retry path but keep the timeout',
+      'Should we add a test first?',
+      'Only run the isolated case',
+      'Wait, also compare the base branch',
+      'Continue with the remaining files',
+      'Summarize what you found',
+    ];
+    const turns = users.map((user, n) => turn(n, { user }));
+    const result = buildContextPacket(input(turns));
+    expect(result.state).toBe('ready');
+    expect(result.packet.objective).toBe(users[0]);
+    expect(result.packet.currentRequest).toBe(users[8]);
+    expect(result.packet.latestReply).toBe('Reply 8');
+    expect(result.packet.exchanges.map(entry => entry.user)).toContain('Do not change the public API');
+    expect(result.packet.exchanges.length).toBeLessThanOrEqual(CONTEXT_LIMITS.exchanges);
+  });
+
   it.each([
     'Continue the analysis.', 'Run the tests.', 'Fix the timer', 'Add a test for the parser.', 'Explain the result.', 'Keep going.', 'Commit it.',
     'Show the notes and the known nodes.', 'What does this function do?', 'I want a summary.',
+    'Can you just check the logs?', 'Should we add a test first?', 'Wait, also compare the base branch',
     'Drop the file here', 'Move the helper to utils', 'Fix the swap file', 'Swap the two arguments', 'Read the values from the file', 'Use the parser with the fixture',
     'Drop the column used by the report', 'Fix the drop-down and use the theme colour', 'Remove the backdrop and use the panel',
     'Move the helper **to utils**', '**Please move** the helper to utils', '**Now drop** the file here',

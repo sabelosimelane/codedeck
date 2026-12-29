@@ -139,6 +139,15 @@ it.each([
   expect(bench.starts()).toHaveLength(0);
 });
 
+it('identifies the shared reply when an unknown status line sits above the prompt', async () => {
+  await shared({ screen: answer + '\n\n• Sandbox: workspace-write' });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => ['pending', 'withheld', 'failed'].includes(s.state)), 'decision');
+  expect(state.state, state.reason).toBe('pending');
+  await tab.shows('visible');
+  expect(bench.requests()).toEqual(['Locate the failing test']);
+});
+
 it.each(['', '\n\n  Worked for 12s • 03:04', '\n\n  └ Tip: Open the command menu.\n\n  Worked for 3s • 03:04'])('offers the correct shared reply with a newer thread in the same folder and footer %j', async footer => {
   await shared({ screen: answer + footer });
   const tab = await bench.look('app-1');

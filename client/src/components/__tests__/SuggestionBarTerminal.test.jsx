@@ -159,6 +159,31 @@ describe('suggestion bar in the terminal', () => {
       expect(document.activeElement).toBe(term.textarea);
     });
 
+    it('keeps a reserved footer while the bar is hidden so showing it does not resize the terminal', () => {
+      const { container, ws } = open();
+      const slot = container.querySelector('[data-suggestion-slot]');
+      expect(slot).not.toBeNull();
+      expect(bar()).toBeNull();
+      const reserved = slot.getAttribute('data-reserved');
+      expect(slot.style.height).toBe('56px');
+      receive(ws, visible());
+      expect(bar()?.textContent).toContain(TEXT);
+      expect(slot.getAttribute('data-reserved')).toBe(reserved);
+      expect(slot.style.height).toBe('56px');
+      expect(slot.contains(bar())).toBe(true);
+    });
+
+    it('keeps the reserved footer height when a long suggestion wraps', () => {
+      const { container, ws } = open();
+      const slot = container.querySelector('[data-suggestion-slot]');
+      const wrapped = `${'Compare this failure with the same test on the base branch. '.repeat(7)}Keep the footer still.`;
+      expect(slot.style.height).toBe('56px');
+      receive(ws, visible('advice-wrap', wrapped));
+      expect(bar()?.textContent).toContain(wrapped);
+      expect(slot.style.height).toBe('56px');
+      expect(slot.style.overflow).toBe('hidden');
+    });
+
     it.each(['inactive', 'waiting', 'finished'])('shows nothing in state %s', name => {
       const { ws } = open();
       receive(ws, state(name));

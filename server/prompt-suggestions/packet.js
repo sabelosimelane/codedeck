@@ -10,15 +10,16 @@ const LIMIT_WORDS = [
   // Negation. Every contraction ends in n't; the listed ones are also typed without the apostrophe.
   'no', 'nope', 'not', 'never', 'none', 'nothing', 'nobody', 'nowhere', 'neither', 'nor', 'cannot', 'without', "[a-z]+n't",
   '(?:do|does|did|ca|wo|would|should|could|must|is|are|was|were|has|have|had|need|ai)nt',
-  // How far to go.
-  'only', 'just', 'solely', 'except', 'unless', 'until', 'till', 'before', 'within', 'but', 'however', 'at (?:most|least)', 'up to', 'max', 'maximum', 'minimum',
-  'must', 'should', 'shall', 'have to', 'has to', 'always', 'limit[a-z]*', 'restrict[a-z]*', 'exclud[a-z]*', 'read[ -]only', 'local(?:ly)?', 'off[ -]limits', 'out of scope',
+  // How far to go. Everyday fillers such as "just check" or "should we" are not limits.
+  'only', 'just (?:the|this|that|these|those|one)', 'solely', 'except', 'unless', 'until', 'till',
+  'before (?:you|i|we|committing|deploy)', 'within', 'however', 'at (?:most|least)', 'up to', 'max', 'maximum', 'minimum',
+  'must', 'should (?:use|be|stay|remain|keep|not)', 'shall', 'have to', 'has to', 'always', 'limit[a-z]*', 'restrict[a-z]*', 'exclud[a-z]*', 'read[ -]only', 'local(?:ly)?', 'off[ -]limits', 'out of scope',
   // Leave it as it is, or wait.
   'avoid[a-z]*', 'refrain[a-z]*', 'stop[a-z]*', 'skip[a-z]*', 'omit[a-z]*', 'ignor[a-z]*', 'disregard[a-z]*', 'leav(?:e|ing)', 'stay[a-z]*', 'remain[a-z]*',
-  'keep(?! (?:going|it up)(?![a-z]))', 'preserv[a-z]*', 'hands off', 'hold', 'wait', 'pause', 'ask', 'confirm', 'approv[a-z]*', 'permission', 'forbid[a-z]*', 'forbidden', 'prohibit[a-z]*',
+  'keep(?! (?:going|it up)(?![a-z]))', 'preserv[a-z]*', 'hands off', 'hold', 'wait (?:until|for|before)', 'pause', 'ask me', 'confirm', 'approv[a-z]*', 'permission', 'forbid[a-z]*', 'forbidden', 'prohibit[a-z]*',
   // Something said or done before no longer stands.
   'replac(?:e|es|ed|ing)', 'in place of', 'in favou?r of',
-  'instead', 'rather', 'actually', 'prefer[a-z]*', 'meant', 'mean', 'wrong', 'incorrect', 'mistake[a-z]*', 'correction', 'sorry', 'revert[a-z]*', 'undo[a-z]*', 'cancel[a-z]*', 'abort[a-z]*',
+  'instead', 'rather', 'actually', 'prefer[a-z]*', 'meant', 'i mean', 'wrong', 'incorrect', 'mistake[a-z]*', 'correction', 'sorry', 'revert[a-z]*', 'undo[a-z]*', 'cancel[a-z]*', 'abort[a-z]*',
   'forget', 'roll(?:ed|ing)? (?:[a-z]+ )?back', 'rollback', '(?:go|change|put|back) (?:[a-z]+ )?(?:back|out)',
 ];
 // Not \b: `_not_` is Markdown for a stressed "not".
