@@ -254,6 +254,35 @@ export function showsLine(input, line, shown) {
   return from > 0 && from <= shown;
 }
 
+/**
+ * Whether the input shows a proper prefix of this line, with the cursor at its end. Codex can draw a
+ * long line one character at a time, so the first reading after typing is often not the whole draft.
+ */
+export function showsPrefix(input, line) {
+  if (input?.kind !== 'draft' || !input.cursorAtEnd || showsLine(input, line, 0)) return false;
+  let rest = line;
+  for (const [index, row] of input.text.split('\n').entries()) {
+    if (index > 0) {
+      const hidden = leadingSpaces(rest) - leadingSpaces(row);
+      if (hidden < 0) return false;
+      rest = rest.slice(hidden);
+    }
+    if (row.trim() === '' || !rest.startsWith(row)) return false;
+    rest = rest.slice(row.length);
+  }
+  return rest !== '';
+}
+
+/**
+ * Whether Codex is still catching up after a line was typed: a prefix of that line, or its placeholder
+ * left on screen after the cursor has already moved. Neither is the finished draft.
+ */
+export function stillDrawing(agentCli, input, line) {
+  if (showsPrefix(input, line)) return true;
+  const placeholder = READERS[agentCli]?.placeholder;
+  return input?.kind === 'draft' && placeholder?.test(input.text) === true && !showsLine(input, line, 0);
+}
+
 // Claude Code's box shows about half of the screen's height, and three rows on the smallest one.
 const LEAST_ROWS = 3;
 // What its prefix and its margin take from a row, or a little more.

@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-29] - The driver waits for Codex to finish drawing a prompt
+
+### Executive Summary
+* The driver stopped with "Input could not be confirmed" after typing a long prompt into Codex, even though the full prompt then stood in the terminal. Codex can show only the first character, or leave its placeholder on screen, for about a tenth of a second. The driver now waits for the finished draft, and still presses Enter only when the whole line is there.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** After typing, the driver treated the first changed Codex screen as the finished draft. A one-character prefix or the leftover placeholder `Ask Codex to do anything` failed the draft check, so Enter was never pressed.
+  * **Solution:** `stillDrawing` in `input-readers.js` recognises a prefix of the typed line and Codex's placeholder. `engine.js` keeps reading those screens for the same echo window already used while the prompt is still empty.
+* **🛠️ Codebase:**
+  * `server/terminal-driver/input-readers.js` — adds `showsPrefix` and `stillDrawing`.
+  * `server/terminal-driver/engine.js` — waits through those unfinished Codex echoes before confirming the draft.
+* **🧪 Tests:**
+  * `server/__tests__/terminal-driver-engine.test.js` — a first character, then the full line, is sent; a leftover placeholder, then the full line, is sent; a prefix that never finishes is left unconfirmed.
+  * `server/__tests__/terminal-driver-runtime.test.js` — prefix and placeholder drawing checks.
+
 ## [2026-12-29] - Prompt suggestions survive redraws, reports, and wrapping
 
 ### Executive Summary

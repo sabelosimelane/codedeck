@@ -9,7 +9,7 @@ vi.mock('node-pty', () => ({ spawn: vi.fn(() => ({})) }));
 
 const { createTerminalRuntime } = await import('../terminal-runtime.js');
 const { findAgentProfilesByCommand } = await import('../agent-profiles/index.js');
-const { draftShows, hasInputReader, readInput, showsLine } = await import('../terminal-driver/input-readers.js');
+const { draftShows, hasInputReader, readInput, showsLine, showsPrefix, stillDrawing } = await import('../terminal-driver/input-readers.js');
 const { createDriverPanes } = await import('../terminal-driver/pane.js');
 const { createTerminalTargets, TerminalUnavailableError } = await import('../terminal-driver/targets.js');
 
@@ -158,6 +158,24 @@ describe('3.1 the input of every agent', () => {
     const screen = agentScreen('codex', { draft: [draft] });
     const atEnd = cursorColumn => readInput('codex', { styled: '', ...screen, cursorColumn }).input.cursorAtEnd;
     expect([atEnd(2 + cells - 1), atEnd(2 + cells), atEnd(2 + cells + 1)]).toEqual([false, true, false]);
+  });
+
+  it('a prefix is the start of the line and not the whole line', () => {
+    const prefix = look('codex', { draft: 'Check' }).input;
+    expect(showsPrefix(prefix, 'Check the parser')).toBe(true);
+    expect(showsPrefix(prefix, 'Check')).toBe(false);
+    expect(showsPrefix(look('codex', { draft: 'Other' }).input, 'Check the parser')).toBe(false);
+    expect(showsPrefix(look('codex', { draft: 'Check the parser' }).input, 'Check the parser')).toBe(false);
+    expect(showsLine(look('codex', { draft: 'Check the parser' }).input, 'Check the parser', 0)).toBe(true);
+  });
+
+  it('Codex is still drawing while its placeholder or a prefix is on screen', () => {
+    const placeholder = look('codex', { draft: 'Ask Codex to do anything' });
+    placeholder.input.cursorAtEnd = false;
+    expect(stillDrawing('codex', placeholder.input, 'Check the parser')).toBe(true);
+    expect(stillDrawing('codex', look('codex', { draft: 'Check' }).input, 'Check the parser')).toBe(true);
+    expect(stillDrawing('codex', look('codex', { draft: 'Check the parser' }).input, 'Check the parser')).toBe(false);
+    expect(stillDrawing('codex', look('codex', { draft: 'Other text' }).input, 'Check the parser')).toBe(false);
   });
 
   it('a break in a draft stands for the spaces of the line and for no others', () => {

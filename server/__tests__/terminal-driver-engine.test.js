@@ -498,6 +498,48 @@ describe('3.6 one turn', () => {
       expect(bench.inputs).toEqual([literal, ENTER]);
     });
 
+    it('presses Enter once when Codex first draws only the start of the line', async () => {
+      const { terminal, id } = await waitingForEcho();
+      // Live Codex 0.180 draws a long line one character at a time, then the rest.
+      terminal.screen = agentScreen('codex', { draft: line[0] });
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = null;
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      await bench.advance(1);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it('blocks when Codex keeps only the start of the line through the last reading', async () => {
+      const { terminal, id } = await waitingForEcho();
+      terminal.screen = agentScreen('codex', { draft: line[0] });
+      await bench.advance(899);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'pending']]]);
+      await bench.advance(1);
+      expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', line, 'unconfirmed']));
+      expect(bench.inputs).toEqual([literal]);
+    });
+
+    it('presses Enter once when Codex still shows its placeholder after the line was typed', async () => {
+      const { terminal, id } = await waitingForEcho();
+      // Live Codex 0.180 can leave "Ask Codex to do anything" on screen while the cursor has already moved.
+      const placeholder = agentScreen('codex', { draft: 'Ask Codex to do anything' });
+      placeholder.cursorColumn = 53;
+      terminal.screen = placeholder;
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = null;
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      await bench.advance(1);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
     it('withholds Enter if a verified draft changes while it settles', async () => {
       const { terminal, id } = await waitingForEcho();
       terminal.screen = null;
