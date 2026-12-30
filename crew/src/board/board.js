@@ -143,6 +143,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   const demandNotWaiting = (piece, then) => {
     if (waitsFor(piece).length > 0) throw new Refused(`${waitingText(piece)}. ${then}`);
   };
+  /** A question also holds what depends on work that is already built, so taking a dependency away releases nothing. */
+  const demandStillWaiting = (run, pieces, piece, { depends_on = piece.depends_on, merge_after = piece.merge_after }) => {
+    const before = waitsFor(piece);
+    if (before.length === 0) return;
+    const after = heldBy(run, pieces.map(other => (other === piece ? { ...piece, depends_on, merge_after } : other))).pieces.get(piece.id) ?? [];
+    const lost = before.find(id => !after.includes(id));
+    if (lost) throw new Refused(`${piece.id} waits for the owner's answer to ${lost} through what it depends on: keep that until the owner has answered`);
+  };
   const rawPieces = run => {
     const pieces = readRows(db, 'pieces', { run_id: run.id, round: run.round }).sort((a, b) => number(a.id) - number(b.id));
     if (!adaptive) return pieces;
@@ -336,8 +344,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       pinIssues(db, run, brief, link, event);
       pinHistory(db, run, brief, link, event);
       if (adaptive) recovery.takeBrief(run, brief, link);
-      owners.pin(run, plan.decisions);
-      const sameRequest = owners.pinned(run) && obligationsLine(brief) === obligationsLine(readFileSync(briefFile(runId, run.round), 'utf8'));
+      const sameRequest = plan.decisions !== undefined && obligationsLine(brief) === obligationsLine(readFileSync(briefFile(runId, run.round), 'utf8'));
+      owners.pin(run, plan.decisions, sameRequest);
       // Another workflow run that takes over an unfinished round goes on under whoever leads it.
       const starter = starterOf(runId);
       if (starter && link !== null && starter.workflowRunId !== link.workflowRunId) {
@@ -940,6 +948,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         if (unmerged) throw new Refused(`${id} is claimed, so it can depend only on merged pieces, and ${unmerged} is not merged`);
       }
       if (adaptive) recovery.demandKept(run, piece, changes);
+      demandStillWaiting(run, pieces, piece, changes);
       if (paired && reviewOnly({ ...piece, ...changes })) throw new Refused('Assign implementation work. Leave reviews to Verify.');
       demandSound(run, pieces.map(other => other === piece ? { ...piece, ...changes } : other), pieces);
       setPiece(run, id, changes);

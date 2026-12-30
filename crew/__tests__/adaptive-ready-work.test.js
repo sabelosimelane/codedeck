@@ -287,6 +287,31 @@ describe('the board', () => {
     expect(w.board.claim(w.as('m1'), { id: 'P2' }).claimed_by).toBe('m1');
   });
 
+  it('keeps a piece waiting through what is already built, whatever dependency is taken away', () => {
+    const w = world({ pieces: [planned('carton', ['T1'], ['src/carton/']), planned('caption', ['T2'], ['src/caption/'], ['carton']), planned('partner', ['T3'], ['src/partner/'], ['caption']),
+      planned('rest', ['T4', 'T5'], ['src/rest/'])] });
+    w.merge('P1', 'm1');
+    w.merge('P2', 'm1');
+    w.board.claim(w.as('m1'), { id: 'P3' });
+    const id = w.ask(['R1']);
+    const amend = changes => w.board.pieceAmend(w.as('m1'), { id: 'P3', ...changes });
+    for (const changes of [{ depends_on: [] }, { depends_on: [], covers: ['T3', 'T4'] }]) expect(() => amend(changes)).toThrow(`P3 waits for the owner's answer to ${id} through what it depends on`);
+    expect(w.row('P3')).toMatchObject({ depends_on: ['P2'], waits_for: [id] });
+    expect(() => w.board.beginFinish(w.as('m1'))).toThrow(`owner's answer to ${id}`);
+    expect(amend({ depends_on: ['P1'] }).waits_for).toEqual([id]);
+    expect(amend({ depends_on: [], merge_after: ['P1'] }).waits_for).toEqual([id]);
+    w.decide(id);
+    expect(amend({ merge_after: [] })).toMatchObject({ merge_after: [], waits_for: [] });
+  });
+
+  it('still lets the ready part of a waiting piece be split off', () => {
+    const w = world({ pieces: [planned('carton', ['T1'], ['src/carton/']), planned('both', ['T2', 'T3'], ['src/both/'], ['carton']), planned('rest', ['T4', 'T5'], ['src/rest/'])] });
+    const id = w.ask(['R2']);
+    w.board.pieceAdd(w.as('m2'), { title: 'Caption', goal: 'The caption alone', covers: ['T2'], paths: ['src/caption/'], depends_on: ['P1'], merge_after: [] });
+    expect(w.board.pieceAmend(w.as('m2'), { id: 'P2', covers: ['T3'] }).waits_for).toEqual([]);
+    expect(w.row('P4').waits_for).toEqual([id]);
+  });
+
   it('checks a direct claim against a hold another connection has just written, and the other way round', () => {
     const w = world({ members: 3 });
     const other = w.reconnect();
@@ -369,6 +394,25 @@ describe('the board', () => {
     w.ask(['R1']);
     w.rebrief([...ITEMS, 'Colour']);
     expect(w.row('P1')).not.toHaveProperty('decisions');
+  });
+
+  it('shows a decision only to the request it was made for', () => {
+    const w = world();
+    const decisions = () => w.board.read(w.runId).pieces.flatMap(one => (one.decisions ?? []).map(({ id, answer }) => [one.id, id, answer]));
+    const access = w.ask(['R3'], { kind: 'permission', question: 'May the partner see it?' });
+    w.decide(access, 'Yes, the partner may');
+    w.rebrief();
+    expect(decisions()).toEqual([['P3', access, 'Yes, the partner may']]);
+    const other = ['Carton', 'Caption', 'Customer records', 'Weight', 'Volume'];
+    w.rebrief(other);
+    expect(decisions()).toEqual([]);
+    const again = w.ask(['R1'], { question: 'Which carton?' });
+    w.decide(again, 'Large');
+    w.rebrief(other);
+    expect(decisions()).toEqual([['P1', again, 'Large'], ['P2', again, 'Large']]);
+    expect(w.reconnect().read(w.runId).pieces.find(one => one.id === 'P3')).not.toHaveProperty('decisions');
+    w.rebrief();
+    expect(decisions()).toEqual([]);
   });
 
   it('counts messages as read only with the turn that carries them', () => {

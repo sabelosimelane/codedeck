@@ -164,16 +164,16 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
   const records = (runId, kind) => rows(runId, kind).map(row => ({ id: row.subject, seq: row.id, body: checkedRecord(row) }));
   const latest = run => new Map(records(run.id, 'owner_question').filter(one => one.body.round === run.round)
     .map(({ id, seq, body }) => [id, { ...body, seq }]));
-  const pinned = run => {
-    const [pin] = readRows(db, 'events', { run_id: run.id, kind: PIN, subject: String(run.round) });
-    if (!pin) return false;
-    demand(pin.detail === VERSION && pin.actor === 'service', `events row ${pin.id}: owner decision pin is invalid`);
-    return true;
-  };
-  const pin = (run, decisions) => {
+  const pinsOf = run => rows(run.id, PIN).filter(one => one.subject === String(run.round)).map(({ id, detail, actor }) => {
+    demand(detail === VERSION && actor === 'service', `events row ${id}: owner decision pin is invalid`);
+    return id;
+  });
+  const pinned = run => pinsOf(run).length > 0;
+  /** Decisions are pinned for a round, and again when it goes on with another request: `decided` starts anew there. */
+  const pin = (run, decisions, sameRequest = true) => {
     const enabled = pinned(run);
     demand(decisions === VERSION || (decisions === undefined && !enabled), 'owner decisions must stay pinned for this round');
-    if (!enabled && decisions === VERSION) event(run.id, 'service', PIN, String(run.round), VERSION);
+    if (decisions === VERSION && !(enabled && sameRequest)) event(run.id, 'service', PIN, String(run.round), VERSION);
   };
 
   const write = (run, actor, kind, id, body, link = currentLink()) => {
@@ -301,8 +301,11 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
     return applied;
   }
 
-  /** The decisions of this round, by question. A question that was replaced has none. */
-  const decided = run => new Map(records(run.id, 'owner_answer').filter(one => one.body.round === run.round).map(({ id, body }) => [id, body.answer]));
+  /** The decisions about the request this round is on, by question. A question that was replaced has none. */
+  const decided = run => {
+    const since = pinsOf(run).at(-1) ?? 0;
+    return new Map(records(run.id, 'owner_answer').filter(one => one.body.round === run.round && one.seq > since).map(({ id, body }) => [id, body.answer]));
+  };
 
   return { ask, askedOver, decided, host, latest, pin, pinned, service, settle, supersede };
 }
