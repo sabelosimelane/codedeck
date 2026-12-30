@@ -572,6 +572,10 @@ export async function openCrew({
     await bringUp(member);
     // Ports can change between turns, so the environment is read again for each (§9.5).
     const variables = await services.env(member.worktree, { identity: identityOf(runId, member.id), config });
+    // A teammate can retire this member while it is prepared. It is then given no messages and no turn.
+    const offDuty = () => state().members.find(one => one.id === member.id).status === 'retired'
+      || pendingStops().some(stop => stop.memberId === member.id);
+    if (offDuty()) return;
     const messages = board.deliver(runId, member.id);
     const { run, units } = current;
     // What the owner said about this rule, for the one attempt that answer allows.
@@ -609,9 +613,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
     const before = await marks();
-    // A teammate can retire this member during preparation. Recheck after the last await before startTurn.
-    if (state().members.find(one => one.id === member.id).status === 'retired'
-      || pendingStops().some(stop => stop.memberId === member.id)) return;
+    // Again, after the last await before startTurn.
+    if (offDuty()) return;
     let result;
     try {
       result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
