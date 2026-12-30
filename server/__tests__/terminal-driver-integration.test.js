@@ -8,7 +8,9 @@ import { isDriverPath } from '../routes/terminal-drivers.js';
 import { createDriverStore } from '../terminal-driver/driver-store.js';
 import { createTerminalDriverService, mountPrivateAccess } from '../terminal-driver/service.js';
 import { driverTarget } from '../terminal-driver/targets.js';
+import { whatDiffered } from '../terminal-driver/turn.js';
 import { backendWorld } from './helpers/backend.js';
+import { observationOf } from './helpers/driver-screens.js';
 import { askOwner, benchClock, benchTerminals, deferred, done, prompt, settle } from './helpers/driver-bench.js';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
 
@@ -64,11 +66,38 @@ describe('4.6 the load of the trial, through the same composition', () => {
   // At 189 columns Grok wraps the reply inside two rails, moves the transcript up,
   // and adds send/newline hints to the left of the right-aligned [unified] marker.
   const longLine = ['a'.repeat(178), 'b'.repeat(177), 'c'.repeat(93)].join(' ');
+  // A fixed two-row question above a separately scrolling answer. With the 296-character
+  // draft the first answer row moves out of view and the other nine nonblank rows (including
+  // the upper rail) stay in order. The prior question's continuation is the tenth from the end.
+  const twoRows = 'a'.repeat(175) + ' ' + 'b'.repeat(120);
+  function pinnedConversation(scenario, grown) {
+    const question = ['     ❯ Investigate the failing test.     10:14 PM', '       Show what changed.'];
+    const answer = [
+      '     First observation', '     Second observation', '', '     Result', '', '     Context', '',
+      '     Worked for 12s', '', '     ◆ Recap', '', '     Summary', '     continued', '', '     Final line', '', '',
+    ];
+    if (scenario === 'unmarked question') question[0] = '     ❯ A quotation without a timestamp';
+    if (scenario === 'short question') { question.pop(); answer.unshift('     Earlier line'); }
+    if (grown && scenario === 'changed question') question[1] = '       Different instructions.';
+    if (grown && scenario === 'edited answer') answer[1] = '     Changed result';
+    if (grown && scenario === 'lost extra answer') { answer.shift(); answer.push(''); }
+    const indicator = scenario.includes('arrow') && !(grown && scenario === 'changed arrow');
+    return ['', ...question, '', indicator ? ' '.repeat(94) + '▲' : '', ...answer.slice(grown)];
+  }
   it.each([
     ['matching', FIRST, true],
     ['changed', FIRST, false],
     ['wrapped', longLine, true],
     ['scrolled under header', longLine, true],
+    ['pinned question', twoRows, true],
+    ['short question', twoRows, true],
+    ['stationary arrow', FIRST, true],
+    ['fixed arrow', twoRows, true],
+    ['changed arrow', twoRows, false],
+    ['unmarked question', twoRows, false],
+    ['changed question', twoRows, false],
+    ['edited answer', twoRows, false],
+    ['lost extra answer', twoRows, false],
     ['changed header', longLine, false],
     ['missing header', longLine, false],
     ['excess scroll', longLine, false],
@@ -85,6 +114,7 @@ describe('4.6 the load of the trial, through the same composition', () => {
       const mode = draft && scenario === 'changed mode' ? 'plan' : 'default';
       const branch = draft && scenario === 'changed header' ? 'other' : 'main';
       const header = draft && scenario === 'missing header' ? '' : '  [Sidebar] ' + branch + ' ~/work/demo     39k / 256k';
+      const pinned = line === twoRows || scenario === 'stationary arrow';
       const scrolled = ['scrolled under header', 'changed header', 'excess scroll', 'new output above'].includes(scenario);
       const transcript = Array.from({ length: 21 }, (_, i) => '  Result ' + i);
       if (draft && scenario === 'excess scroll') { transcript.shift(); transcript.push(''); }
@@ -92,8 +122,10 @@ describe('4.6 the load of the trial, through the same composition', () => {
         width: 189, cursorRow: 26, cursorColumn: 6 + lines.at(-1).length,
         rows: [
           '', header, '',
-          ...(scrolled ? transcript.slice(lines.length - 1) : Array(22 - lines.length).fill('')),
-          draft && scenario === 'new output above' ? '  Another result' : '  Worked for 12s',
+          ...(pinned ? pinnedConversation(scenario, lines.length - 1) : [
+            ...(scrolled ? transcript.slice(lines.length - 1) : Array(22 - lines.length).fill('')),
+            draft && scenario === 'new output above' ? '  Another result' : '  Worked for 12s',
+          ]),
           '  ╭' + '─'.repeat(183) + '╮',
           ...lines.map((text, i) => (i ? '  │   ' : '  │ ❯ ') + text.padEnd(180) + '│'),
           '  ╰' + (' Grok 4.7 (medium) · ' + mode + ' ─').padStart(183, '─') + '╯',
@@ -101,6 +133,13 @@ describe('4.6 the load of the trial, through the same composition', () => {
         ],
       };
     };
+    if (scenario === 'pinned question') {
+      const read = draft => observationOf(screen(draft), { command: 'agent-host-2.0.' });
+      expect(whatDiffered({ before: read(''), after: read(line) })).toEqual({
+        columnsBefore: 189, columnsAfter: 189, rowsBefore: 31, rowsAfter: 31,
+        aboveBefore: 26, aboveAfter: 25, grown: 1, differsAt: 10,
+      });
+    }
     const terminal = terminals.add('demo-1', { command: 'agent-host-2.0.', screen: screen() });
     terminals.hooks.after = async operation => {
       if (operation === 'enter') terminal.screen = screen('', true);

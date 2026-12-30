@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-30] - Grok driver delivery below a pinned question
+
+### Executive Summary
+* Grok can keep the previous question on screen while a wrapped draft pushes the answer up. CodeDeck now recognizes that layout and can press Enter after it verifies the draft.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * A 296-character prompt wrapped onto a second row. The first eight rows stayed fixed and one answer row scrolled away. The driver expected the question to scroll too and stopped before Enter.
+  * The driver verifies the timestamped question, its continuation rows and any centered scroll indicator. The visible answer must match after accounting for the rows displaced by the draft.
+* **🧪 Tests**
+  * The driver integration test reproduces the 189-column, 31-row screen and checks one Enter for unchanged pinned questions. A changed question, indicator, answer or excess scroll still blocks delivery.
+
 ## [2026-12-30] - Grok driver delivery across wrapped prompts
 
 ### Executive Summary

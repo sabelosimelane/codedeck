@@ -255,8 +255,20 @@ function grokAbove(before, after, grown) {
   const start = header + 2;
   if (!sameRows(was.slice(0, start), now.slice(0, start)) || was.length - now.length > grown) return false;
   if (sameRows(was.filter(Boolean), now.filter(Boolean))) return true;
-  return grown > 0 && before.around.free <= FREE_WHEN_FULL && was[start - 1] === ''
-    && now.slice(start, -1).some(Boolean) && sameRows(was.slice(start + grown), now.slice(start));
+  if (grown <= 0 || before.around.free > FREE_WHEN_FULL || was[start - 1] !== '') return false;
+
+  // Grok can pin the last timestamped request, its wrapped lines and a centered
+  // scroll indicator. Only the answer below that unchanged block can move.
+  let reply = start;
+  if (was[start] === '' && /^     ❯ \S.* {2,}\d{1,2}:\d{2} [AP]M$/u.test(was[start + 1])) {
+    reply += 2;
+    while (/^       \S/u.test(was[reply])) reply += 1;
+    const indicator = was[reply + 1];
+    if (was[reply] !== '' || (indicator !== '' && indicator !== ' '.repeat(Math.floor(before.screenColumns / 2)) + '▲')) return false;
+    reply += 2;
+    if (!sameRows(was.slice(start, reply), now.slice(start, reply))) return false;
+  }
+  return now.slice(reply, -1).some(Boolean) && sameRows(was.slice(reply + grown), now.slice(reply));
 }
 
 // Codex can pin the request to row one while the answer scrolls under it.

@@ -1298,7 +1298,7 @@
   {
     "id": "driver-grok-input",
     "owner": "Terminal driver",
-    "rule": "The driver waits for an empty Grok input box, then checks the full draft, cursor and surrounding text even when the shortcut bar changes or the conversation scrolls under the header.",
+    "rule": "The driver waits for an empty Grok input box, then checks the full draft, cursor and surrounding text even when the shortcut bar changes or the answer scrolls under a fixed header and optional pinned question.",
     "risk": "standard",
     "sources": [
       "server/terminal-driver/input-readers.js",
