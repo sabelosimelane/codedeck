@@ -229,7 +229,7 @@ function markdownLines(text) {
   return lines;
 }
 
-function todoTasks(text) {
+function allTasks(text) {
   let phase = null;
   let task = null;
   const tasks = [];
@@ -247,12 +247,115 @@ function todoTasks(text) {
       task.text += `\n${raw.trim()}`;
     } else task = null;
   }
-  return tasks.filter(task => task.open);
+  return tasks;
 }
 
-export function openPhase(progressText) {
+/** The open tasks of the phases a request named, or of all of them (`phases` null). */
+const todoTasks = (text, phases) => allTasks(text).filter(task => task.open && (phases === null || phases.includes(task.phase.number)));
+
+export function openPhase(progressText, phases = null) {
   demand(typeof progressText === 'string', 'progressText', 'Expected Markdown text');
-  return todoTasks(progressText)[0]?.phase ?? null;
+  return todoTasks(progressText, phases)[0]?.phase ?? null;
+}
+
+const phaseSpan = '\\d{1,4}(?:\\s*(?:-|–|to|through)\\s*\\d{1,4})?';
+const phaseList = `phases?\\s+(${phaseSpan}(?:\\s*(?:,\\s*(?:and\\s+)?|and\\s+|&\\s*)(?:phases?\\s+)?${phaseSpan})*)(?![\\w-])`;
+const politely = "(?:ok(?:ay)?|right|great|hi|hey|please|pls|kindly|now|and|but|so|go ahead and|(?:can|could|would|will) you|(?:i want|i need|i'd like|i would like) (?:you )?to|(?:we|you) (?:need to|should|have to)|let'?s|try to),?";
+const builds = '(?:build|complete|implement|finish|work (?:through|on)|do|deliver|develop|fix|repair|continue)';
+const theTodo = '(?:(?:(?:the|this|our|my) )?(?:(?:todo|file|plan|list) )?TODOFILE|(?:the|this|our|my) (?:todo|plan))\\b';
+const namesTodo = new RegExp(theTodo, 'i');
+// "phase 2 only with two agents" limits the agents, not the phases.
+const onlyHow = ` (?:with|after|when|if|once|where|while|until|unless|for(?! now)|on|by|as|because|at|to|via|using|in(?! ${theTodo}))\\b`;
+const phaseSuffix = `((?: ?[,:–—-]?(?: (?:of|in|from))? ?${theTodo}| quoted| (?:tasks?|items?|work)\\b|,? (?:only|alone)\\b(?!${onlyHow}))*)`;
+const phaseRequests = [
+  // "Build phase 2 of <todo>": the phases are what is asked for, so nothing after them makes it a remark.
+  { asks: true, pattern: new RegExp(`^((?:${politely} |${onlyWord} )*(?:${builds}|(?:continue|go on|go ahead|proceed|carry on) with)(?: the)?(?: ${onlyWord})?(?: (?:(?:all|every|each|the)(?: of)?(?: the)?(?: open| remaining)? )?tasks? (?:of|in|from)(?: ${onlyWord})?)?) ${phaseList}${phaseSuffix}`, 'i') },
+  // "Phase 2 of <todo>", "Only phase 2"
+  { pattern: new RegExp(`^((?:${politely} )*(?:${onlyWord})?) ?${phaseList}${phaseSuffix}`, 'i') },
+  // "<todo>: phase 2 only"
+  { todoFirst: true, pattern: new RegExp(`^(?:(?:${politely}|${onlyWord}|${builds}) )*${theTodo} ?[:,;–—-]? ?((?:${politely} |${builds} )*(?:${onlyWord})?) ?${phaseList}${phaseSuffix}`, 'i') },
+];
+const closing = '(?:stop|pause|wait|end|commit|push|merge|report|summari[sz]e|tell|show|ask|run|test|verify|check|review|tick)';
+const alongside = `(?:${closing}|keep|make|use|write|leave|follow|add|do not|don't|not|no|never|please)`;
+const nothingMore = /^[\s,;:–—-]*(?:(?:and|but|with) )?(?:nothing (?:more|else|further)(?=\s*(?:[.,;:!?–—-]|$)| (?:so|because|since|for now|please|now|from|in|of|than that|beyond|and)\b)|no (?:more|further)(?=\s*(?:[.,;!?]|$))|no (?:other|later|more|further) (?:phases?|tasks?)\b)/i;
+const sentenceEnd = /^\s*(?:[.!?]+(?:\s|$)|\n|:?$)/;
+const goesOn = new RegExp(`^ ?[,;–—-]? ?(?:please|now|for now|so|because|since|(?:and |but )?(?:then )?${alongside})\\b|^[,;] ?(?:with|without)\\b`, 'i');
+const goesOnOfTodo = new RegExp(`^(?: ?[,;:–—-]? ?(?:with|without|using|to|for|by|as|before|under|in|on|per|following)\\b| ?[:–—-] ?(?:${builds}|${alongside})\\b)`, 'i');
+const states = /\b(?:is|are|was|were|(?<!\b(?:must|should|can|may|to|will|shall|not) )have|has|had|got|gets|needs?|remains?|works?|worked|fail(?:s|ed)|passe[sd])\b/i;
+// The other phases, and the words that leave them out.
+const otherPhases = `(?:${phaseList}(?: (?:and|or) (?:later|up|beyond|onwards?))?|(?:(?:the|any|all) )*(?:(?:other|later|next|following|remaining|subsequent|further|more)(?: open)? (?:phases?|ones?|tasks?)|rest(?: of ${theTodo}| of (?:it|them|the phases))?|others)\\b)`;
+const leftOut = new RegExp(`(?:[,;]? ?\\b(?:and|but) |[,;] ?)?(?:(?:\\b(?:do not|don't|never|not)(?: (?:yet|also|even|start|begin|build|do|touch|implement|change|work on|go on (?:to|with)|continue (?:to|with|into)|move on to|open|include|add))*|\\bno|(?<!\\b(?:not|don't|never) )\\b(?:skip|leave|ignore|omit|exclude)(?: out)?) ${otherPhases}|\\b${otherPhases} (?:(?:is|are|stays?|comes?|waits?) )?(?:out of scope|(?:for )?later\\b(?! (?:than|phases?))|for another run|not (?:part of this|in scope|included|needed|wanted)))`, 'gi');
+const goesFurther = new RegExp(`\\bphases?\\s+\\d|\\b(?:the|all) (?:rest|remainder|others?)\\b|\\bremaining (?:phases?|tasks?|items?|work|ones?)\\b|\\b(?:all|every|each|both|other|later|next|following|subsequent|further|more)(?: of)?(?: the| these| those)?(?: open| other| unfinished)? (?:phases?|(?<=(?:open|other|unfinished) )tasks?)\\b|\\bthe next one\\b|\\bonwards?\\b|\\b(?:and|or) (?:up|later|beyond|so on)\\b|\\bwhat(?:ever)?(?:'s| is|) (?:left|open|missing|remains?|remaining)\\b|\\b(?:${builds}|and|then|plus) everything\\b|(?<!\\b(?:not|don't|never) )\\b(?:continue|go on|carry on|proceed|move on|keep going)\\b`, 'i');
+const comesBefore = new RegExp(`(?<!tests?[ -])\\bfirst\\b|\\bto (?:start|begin)\\b|\\binitially\\b|\\b(?:then|next|afterwards?|after (?:that|this))\\b(?!,? (?:please )?${closing}\\b)`, 'i');
+const comesAfter = new RegExp(`^(?:and )?(?:then|next|later|finally|afterwards?|after (?:that|this)|(?:once|when) (?:that|it|this)\\b[^,]*)\\b(?!,? (?:please )?${closing}\\b)`, 'i');
+const wholeTodo = new RegExp(`(?<!\\b(?:not|don't|never) )\\b${builds}(?: with)?(?: (?:all|whole|entire|full|of|open|tasks?|in|the))* ${theTodo}`, 'i');
+
+/** The phases a sentence asks for, or null. `strict` when it also says that there is nothing else. */
+function askedPhases(sentence) {
+  for (const { asks, todoFirst, pattern } of phaseRequests) {
+    const match = pattern.exec(sentence);
+    if (!match) continue;
+    const [text, lead, list, suffix] = match;
+    const tail = sentence.slice(text.length);
+    const ofTodo = namesTodo.test(suffix);
+    const strict = /\b(?:only|just)\b/i.test(lead) || /\b(?:only|alone)\b/i.test(suffix) || nothingMore.test(tail);
+    const [remark] = tail.split(/\b(?:so|because|since)\b/i);
+    const follows = nothingMore.test(tail) || sentenceEnd.test(tail) || (asks && ofTodo)
+      || ((strict || (ofTodo && !todoFirst)) && !states.test(remark) && (goesOn.test(tail) || (ofTodo && goesOnOfTodo.test(tail))));
+    if ((strict || (ofTodo && !/ with$/i.test(lead)) || todoFirst) && follows) return { list, strict, tail: tail.replace(nothingMore, ' ') };
+  }
+  return null;
+}
+
+function phaseNumbers(list) {
+  const numbers = new Set();
+  for (const [, from, to = from] of list.matchAll(/(\d+)(?:\s*(?:-|–|to|through)\s*(\d+))?/gi)) {
+    demand(Number(from) >= 1 && Number(to) >= Number(from) && Number(to) - Number(from) < 100, 'input', `Phases ${from}-${to} is not a range of phases`);
+    for (let number = Number(from); number <= Number(to); number += 1) numbers.add(number);
+  }
+  return [...numbers].sort((a, b) => a - b);
+}
+
+/**
+ * The phases the request limits itself to, or null for the whole todo. Only a sentence that asks for
+ * phases limits it ("Phase 2 of <todo>", "only phase 2", "phase 2 and nothing more"); a remark about
+ * one ("use two agents for phase 2 only") does not. With any doubt it is the whole todo, because the
+ * preview shows an item too many and nothing shows one that was lost.
+ */
+export function requestedPhases({ input, progressFile, progressText }) {
+  checkInput(input);
+  if (progressFile === null) return null;
+  demand(typeof progressText === 'string', 'progressText', 'Expected Markdown text');
+  const tasks = allTasks(progressText);
+  let text = input;
+  for (const { heading, number } of tasks.map(task => task.phase)) text = text.replaceAll(heading, `Phase ${number}`);
+  const prose = intentLines(text.replace(/`([^`]+\.md)`/gi, '$1').replaceAll(progressFile, 'TODOFILE')).join('\n')
+    .replace(/\(([^)]*)\)/g, (_, words) => /\bphases?\b|TODOFILE/i.test(words) || goesFurther.test(words) ? `, ${words}` : ' ')
+    .replace(/[^\S\n]+/g, ' ').replace(/ ,/g, ',')
+    // A line break ends a sentence only before a new line of its own; a wrapped line goes on.
+    .replace(/ ?\n ?(?=[a-z]|TODOFILE|Phases?\b)/g, ' ').replace(leftOut, ' ').trim();
+  const found = [];
+  let whole = false;
+  for (const part of prose.split(/(?<=[.!?])\s+|\n\s*(?=\n|[-*+#] |\d+[.)] )/)) {
+    const sentence = part.replace(/^\s*(?:[-*+] |#+ |\d+[.)] )?\s*/, '').trimEnd();
+    const asked = askedPhases(sentence);
+    const others = asked ? asked.tail : sentence;
+    if (goesFurther.test(others) || (asked ? comesBefore.test(others) : comesAfter.test(others))) return null;
+    if (wholeTodo.test(others)) {
+      if (found.length > 0 || asked) return null;
+      whole = true;
+    }
+    if (asked && whole && !asked.strict) return null;
+    if (asked) found.push(...phaseNumbers(asked.list));
+  }
+  if (found.length === 0) return null;
+  const phases = [...new Set(found)].sort((a, b) => a - b);
+  for (const number of phases) {
+    demand(tasks.some(task => task.phase.number === number), 'input', `Phase ${number} has no tasks in ${progressFile}`);
+  }
+  demand(tasks.some(task => task.open && phases.includes(task.phase.number)), 'input',
+    `Phase ${phases.join(', ')} of ${progressFile} has no open tasks`);
+  return phases;
 }
 
 const contextSection = /^(?:session notes|background|references|glossary|open questions)\b/i;
@@ -414,7 +517,7 @@ function isTodoOnly(input, progressFile) {
   return /^(?:(?:please\s+)?(?:build|complete|implement|finish|work through|follow|use|continue|deliver)(?:\s+(?:the|this|attached|following|remaining|open|todo|tasks|plan|from|in))*)?$/i.test(remainder);
 }
 
-export function readObligations({ input, progressFile, progressText, attachments }) {
+export function readObligations({ input, progressFile, progressText, attachments, phases = null }) {
   checkInput(input);
   demand(progressFile === null || isAdaptiveProgressPath(progressFile), 'progressFile', 'Expected a repository-relative Markdown path or null');
   demand(progressFile === null ? progressText === null : typeof progressText === 'string', 'progressText',
@@ -423,7 +526,7 @@ export function readObligations({ input, progressFile, progressText, attachments
 
   const items = anchored(requestItems(input, progressFile), 'request', sha256(input));
   if (progressFile !== null) {
-    const tasks = todoTasks(progressText).map(task => ({ ...task, section: safeText(task.phase.heading), phase: task.phase.number }));
+    const tasks = todoTasks(progressText, phases).map(task => ({ ...task, section: safeText(task.phase.heading), phase: task.phase.number }));
     items.push(...anchored(tasks, progressFile, sha256(progressText)));
   }
 

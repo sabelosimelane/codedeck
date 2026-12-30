@@ -215,6 +215,24 @@ describe('an Adaptive start', () => {
     expect(ctx.scheduled).toHaveLength(1);
   });
 
+  it('is limited to the phase the request names', async () => {
+    const ctx = await setup();
+    writeFileSync(path.join(ctx.home, TODO), `${TODO_TEXT}\n## Phase 3: Mail\n- [ ] Mail the rota\n\n## Phase 4: Acceptance\n- [ ] A1: Keep a year of rotas\n`);
+    ctx.git('commit', '-am', 'more phases');
+    const body = ctx.intent({ input: `Phase 3 of ${TODO} ("Mail") and nothing more.` });
+    const seen = await ctx.preview(body);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    expect(seen.body.adaptive).toMatchObject({ phase: { number: 3 } });
+    const response = await ctx.start(body, seen.body.digest);
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    const { definition } = ctx.runStore.get(response.body.id);
+    expect(definition.adaptive.phases).toEqual([3]);
+    expect(definition.adaptive.obligations.filter(item => item.source.path === TODO).map(item => item.text)).toEqual(['Mail the rota']);
+    const asked = ctx.runStore.quality.latestSnapshot(response.body.id).body.requirements.map(item => item.excerpt);
+    expect(asked).toContain('Mail the rota');
+    expect(asked.join('\n')).not.toMatch(/Write one row|Keep a year/);
+  });
+
   it('needs a preview', async () => {
     const ctx = await setup();
     const response = await request(ctx.app).post(RUNS).send(ctx.intent());
@@ -393,6 +411,13 @@ describe('what an Adaptive run refuses', () => {
       expect(response.body.traceId).toEqual(expect.any(String));
     }
     ctx.expectNothingLeft();
+  });
+
+  it('a phase the todo has not, said at the request that named it', async () => {
+    const ctx = await setup();
+    const response = await ctx.preview(ctx.intent({ input: `Phase 7 of ${TODO}` }));
+    expect(response.status).toBe(400);
+    expect(response.body.errors).toEqual([{ field: 'input', message: expect.stringContaining('Phase 7') }]);
   });
 
   it('a todo with no open task', async () => {

@@ -46,7 +46,7 @@ export async function reviewLaunch(options) {
   const bound = adaptive ? await bindRequest({...adaptive, input:options.input, roots:options.roots, host:options.host, fs:options.fs}) : null;
   const {dependencies,sources} = await discoverDependencies(options);
   const extracted = await extractRequirements(options);
-  const { requirements, coverage } = bound ? withObligations(extracted, bound.reviewed.obligations) : extracted;
+  const { requirements, coverage } = bound ? withObligations(extracted, bound.reviewed.obligations, bound.reviewed) : extracted;
   for (const label of choices.additions) {
     dependencies.push({id:hash(['owner',label]),label,source:'owner',critical:true,available:false,
       reason:'Owner identified a dependency',check:'Verify '+label});
@@ -78,7 +78,7 @@ export async function reviewLaunch(options) {
   // Lineage is provenance kept with the snapshot, not reviewed content: a new task gains it
   // between the source and destination inspections, so it stays out of the digest.
   // So do the items of attached files: only a start can read them, and the digest covers their bytes.
-  const body = { ...reviewed, ...(bound && withObligations(extracted, bound.pinned)), ...(lineage && { lineage }) };
+  const body = { ...reviewed, ...(bound && withObligations(extracted, bound.pinned, bound.reviewed)), ...(lineage && { lineage }) };
   return {digest:hash(reviewed),body,pendingCount,...(bound && {obligations:bound.pinned})};
 }
 

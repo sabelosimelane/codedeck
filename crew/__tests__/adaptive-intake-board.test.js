@@ -55,6 +55,23 @@ describe('the units of an adaptive brief', () => {
     expect(found.units.map(unit => unit.id)).toEqual(['B1']);
   });
 
+  it('keeps to the phases the request pinned, and names the later ones as not to be built', () => {
+    const files = { 'todo.md': PHASES };
+    const found = units(fileOf({ progressFile: 'todo.md', phases: [3] }), { files });
+    expect(found).toMatchObject({ heading: 'Phase 3: Reset', later: [] });
+    expect(units(fileOf({ progressFile: 'todo.md', phases: [2] }), { files })).toMatchObject({ heading: 'Phase 2: Logout', later: ['Phase 3: Reset'] });
+  });
+
+  it('is the brief itself once the pinned phases are ticked, though later ones are open', () => {
+    const found = units(fileOf({ progressFile: 'todo.md', phases: [2] }), { files: { 'todo.md': PHASES.replace('[ ] Add the button', '[x] Add the button') } });
+    expect(found).toMatchObject({ source: null, heading: null });
+    expect(found.units.map(unit => unit.id)).toEqual(['B1']);
+  });
+
+  it.each([[[]], [[0]], [[3, 2]], ['2'], [null]])('refuses the pinned phases %j', phases => {
+    expect(() => units(fileOf({ progressFile: 'todo.md', phases }), { files: { 'todo.md': PHASES } })).toThrow(/phases must be/);
+  });
+
   it('gives the obligations when the progress file has no phases', () => {
     expect(units(fileOf({ progressFile: 'todo.md' }), { files: { 'todo.md': '- [ ] Totals\n' } }).units).toHaveLength(3);
   });

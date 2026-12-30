@@ -156,6 +156,11 @@ and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run c
 previews the Develop assignment. The pipeline router applies the assignment at launch.
 `server/pipelines/development-assignment.js` resolves the remaining steps on team changes
 and Resume, respecting the run's saved opt-out.
+`crew/src/starters.js` is pure: whose turn it is to start a run. `crew/src/board/starter-records.js`
+checks the `starter` events and `crew/src/starters-page.js` answers `codedeck-crew starters` from them.
+`server/pipelines/crew-starters.js` puts beside each run what the independent check found, for
+`GET /api/crew-settings/starters`, by the rule in `shared/crew-starters.mjs`. `CrewStarters.jsx` shows it
+in Settings, and its warnings in the Run workflow dialog.
 See `server/agent-profiles/crew.js`, `server/__tests__/crew-profile.test.js`,
 `server/__tests__/crew-live.test.js` and `docs/specifications/2026-12-24-104004-crew-spec.md` §3.
 
@@ -602,7 +607,7 @@ One member develops a request, with a peer only where independent work finishes 
 - `server/pipelines/adaptive-verification.js` defines verifier eligibility, test-correction policy, failure ownership and the conditions that keep a run open. Both diagnosis and delivery require a separate verifier. `run-engine.js` checks eligibility at selection, terminal allocation, resume and closure. It checks both current and historical Develop terminals.
 - Test corrections compare active test identities and execution conditions before and after the edit. `lostCheck` in `test-inventory.js` also matches each live assertion of a test, with its conditions, one to one, so one that survives cannot hide the loss of another. `test-protocol.js` refuses lost, replaced or suppressed checks and ambiguous mappings before promotion. A correction can change the inputs or expectations of the same active check.
 - `server/pipelines/adaptive-learning.js` holds the trusted agents and the independent reviews of proposals. `improvements.js` records adoptions and undoes them, and `workflow-experiments.js` runs the trials with a pinned developer and verifier. The client side is `TrustedAgents.jsx`, `ProposalCorroboration.jsx` and `WorkflowExperiments.jsx` under `client/src/components/pipelines/builder/`, over `client/src/utils/adaptiveLearningApi.js`.
-- `server/pipelines/adaptive-intake.js` is pure: the intent, the todo and the items of a request. `adaptive-capability.js` is pure: why a run cannot be done by one member.
+- `server/pipelines/adaptive-intake.js` is pure: the intent, the todo and the items of a request. `requestedPhases` reads the phases a request limits itself to; they are pinned as `adaptive.phases` and in `obligations.json`, and `run-progress.js` and crew's `units.js` then count and build those alone. Without them a run is for the whole todo. `adaptive-capability.js` is pure: why a run cannot be done by one member.
 - `server/pipelines/adaptive-launch.js` binds the request, the attachments, the profile and the verifier into the launch review, and makes the block a run pins as `definition.adaptive`. `server/routes/pipelines.js` calls it for the preview and the start.
 - `server/crew-settings.js` `adaptiveAgent` gives the launch command of an adaptive round and the pinned profile. `development-assignment.js` asks for it again on Resume and after a team change.
 - `run-engine.js` writes `obligations.json` to the run notes before each step and refuses the signal of a diagnosis step while a file differs from the run's base. `step-guidance.js` names the file and its digest.

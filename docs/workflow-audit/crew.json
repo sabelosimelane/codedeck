@@ -2709,5 +2709,70 @@
         "cuts the reasons of"
       ]
     ]
+  },
+  {
+    "id": "starter-rotation",
+    "owner": "Crew board",
+    "rule": "Every agent of a profile starts one workflow run before any starts again, drawn at random whatever its place in the list. Later rounds and crew runs for the same workflow run keep their starter and use no turn.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/starters.js",
+      "crew/src/board/starter-records.js",
+      "crew/src/board/board.js",
+      "crew/src/staffing.js",
+      "crew/src/crew.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/starters.test.js",
+        "starts everyone once before anyone starts again, whatever is drawn"
+      ],
+      [
+        "crew/__tests__/starters.test.js",
+        "gives no place in the list an advantage"
+      ],
+      [
+        "crew/__tests__/starters-board.test.js",
+        "lets no other program write between the draw and its record"
+      ],
+      [
+        "crew/__tests__/starters-board.test.js",
+        "keeps whoever started it in a new crew run, and uses no turn"
+      ],
+      [
+        "crew/__tests__/starters-rounds.test.js",
+        "is started by the agent that was drawn, which builds it alone when no peer is needed"
+      ],
+      [
+        "crew/__tests__/starters-rounds.test.js",
+        "has a starter of its own"
+      ]
+    ]
+  },
+  {
+    "id": "starter-page",
+    "owner": "Crew journal",
+    "rule": "The read-only starters command names each workflow run once under the one agent that started it. A run that two agents started, or whose agent is no longer listed, counts for nobody. A damaged record is an error.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/starters-page.js",
+      "crew/src/board/starter-records.js",
+      "crew/src/effort.js",
+      "crew/bin/codedeck-crew.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/starters-page.test.js",
+        "are told once for each workflow run, with the agent time all members spent on it"
+      ],
+      [
+        "crew/__tests__/starters-page.test.js",
+        "leave out what an agent started that is no longer listed, and what two agents started"
+      ],
+      [
+        "crew/__tests__/starters-page.test.js",
+        "are refused when a stored "
+      ]
+    ]
   }
 ]

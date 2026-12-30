@@ -9,6 +9,7 @@ import { failureMessage } from './definitionForm';
 import './pipeline-settings.css';
 
 export { readDevelopmentAssignment } from './CrewSettings';
+export { StarterWarnings } from './CrewStarters';
 
 export default function AgentSettings({ onDirtyChange, active = false }) {
   const { showToast } = useToast();

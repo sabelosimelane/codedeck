@@ -65,6 +65,42 @@ describe('a completed turn in the foreground', () => {
     expect(bench.writes).toEqual([]);
   });
 
+  it('offers a prompt once when Claude finishes with a background shell still running', async () => {
+    const { terminal } = bench.terminal('app-1', 'claude', 1, [FIRST]);
+    terminal.screen = agentScreen('claude', { transcript: [FIRST[1]] });
+    terminal.screen.rows[terminal.screen.rows.length - 1] = '  ⏵⏵ auto mode on · 1 shell · ← 2 agents · ↓ to manage';
+    const { execution } = await bench.terminals.runtime.readDriverPane('app-1');
+    expect(execution).toMatchObject({ executionStatus: 'running', executionReason: 'agent_background_shells' });
+
+    const tab = await bench.look('app-1');
+    await until(() => tab.last(), 'the first suggestion state');
+    expect(tab.names()[0]).toBe('pending');
+    expect(await tab.shows('visible')).toMatchObject({ text: after(FIRST) });
+    await bench.pass();
+    expect(tab.names()).toEqual(['pending', 'visible']);
+    expect(bench.requests()).toEqual([FIRST[0]]);
+  });
+
+  it('keeps a suggestion insertable when a background shell is reported during and after inference', async () => {
+    bench.terminal('app-1', 'claude', 1, [FIRST]);
+    const { tab } = await held();
+    const reportShell = () => bench.service.activity('app-1', {
+      executionStatus: 'running', executionReason: 'agent_background_shells',
+    });
+    reportShell();
+    bench.release();
+    await until(() => tab.last().state !== 'pending', 'the advisor result');
+    expect(tab.last()).toMatchObject({ state: 'visible', text: after(FIRST) });
+    const { id } = tab.last();
+    reportShell();
+    tab.insert(id);
+    await tab.shows('finished');
+    expect(tab.frames.filter(frame => frame.type === 'suggestion_insert')).toEqual([
+      { type: 'suggestion_insert', id, inputGeneration: tab.generation },
+    ]);
+    expect(bench.requests()).toEqual([FIRST[0]]);
+  });
+
   it('starts none for Claude while its switch is off, and one after it is switched on', async () => {
     bench.configure({ off: ['claude'] });
     const claude = bench.terminal('app-1', 'claude', 1, [FIRST]);

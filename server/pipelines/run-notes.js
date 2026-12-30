@@ -387,8 +387,8 @@ export async function prepare({ worktreePath, definition, input, places, attachm
   await replaceFile(fs, folder, 'README.md', readme);
   // Written again for every step, so that a copy an agent edited is put right.
   if (definition.adaptive) {
-    const { intent, obligations, decisions } = definition.adaptive;
-    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, obligations, decisions }));
+    const { intent, phases, obligations, decisions } = definition.adaptive;
+    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, phases, obligations, decisions }));
     if (decisions) await replaceFile(fs, folder, 'asking.md', askingText(definition));
   }
   if (definition.steps.some(step => ['Test','Review & Test'].includes(step.name))) {

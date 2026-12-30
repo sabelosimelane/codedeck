@@ -468,6 +468,162 @@ describe('3.5 a reading the runtime did not answer while the driver only waits',
 const LITERAL = ['literal', 'demo-1', QUESTION];
 const ENTER = ['enter', 'demo-1'];
 describe('3.6 one turn', () => {
+  describe('a pinned Codex request', () => {
+    const line = 'Review each parser case. '.repeat(14) + 'Explain every failure.';
+    const literal = ['literal', 'demo-1', line];
+    const pinned = '› ' + 'Check the parser. '.repeat(10) + 'A…';
+    const answer = Array.from({ length: 35 }, (_, i) => (i % 4 === 3 ? '' : '  Case ' + i));
+
+    // The warnings row stays below the input. Wrapping takes two rows just below
+    // the pinned request, leaving 29 nonblank rows above the three-line draft.
+    function screen(draft, header = pinned) {
+      const transcript = [header, ...(draft ? [] : ['  Earlier result', '  Next result']), ...answer];
+      const view = agentScreen('codex', { width: 185, height: draft ? 43 : 44, transcript, draft });
+      if (!draft) view.rows.pop(); // replace the empty input's shortcut hint
+      view.rows.push('  2 warnings · f2 to view');
+      return view;
+    }
+
+    async function typeDraft(header) {
+      const terminal = bench.terminals.add('demo-1', { screen: screen(null, header) });
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = screen(line, header);
+      return { id, terminal };
+    }
+
+    it('submits a wrapped draft once when only the answer scrolls under the pinned request', async () => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      await bench.advance(1);
+      expect(bench.logger.warn.mock.calls).toEqual([]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      terminal.screen = null;
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+    });
+
+    it.each([
+      ['the pinned request', rows => { rows[0] += '?'; }],
+      ['the first visible answer row', rows => { rows[1] = '  A different result'; }],
+      ['the last visible answer row', rows => { rows[35] = '  New work'; }],
+      ['the footer', rows => { rows[43] = '  A different status'; }],
+      ['the pane width', (_rows, view) => { view.width += 1; }],
+      ['the number of rows scrolled', rows => { rows.splice(1, 1); rows.splice(35, 0, ''); }],
+    ])('withholds Enter if %s changes on the second reading', async (_name, change) => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(100);
+      expect(stored(id).question).toBeNull();
+      change(terminal.screen.rows, terminal.screen);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it('does not treat an arbitrary fixed first line as a pinned request', async () => {
+      const { id } = await typeDraft('• An ordinary line of output');
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+  });
+
+  describe('a disappearing Codex tip', () => {
+    const line = 'Verify the month display and layout. '.repeat(10) + 'Check all days.';
+    const literal = ['literal', 'demo-1', line];
+    const tip = '  └ Tip: Open the command menu.';
+    const pinned = '› Review the calendar widget…';
+    const answer = Array.from({ length: 35 }, (_, i) => (i % 4 === 1 ? '' : '  Result ' + i));
+
+    // The tip vanishes from just above the blank and rule. The three-line
+    // draft therefore costs only one other row under the pinned request.
+    function screen(draft, last = tip) {
+      const transcript = draft ? [pinned, ...answer] : [pinned, '', ...answer, last];
+      const view = agentScreen('codex', { width: 186, height: draft ? 43 : 44, transcript, draft });
+      const warnings = '⚠ 2 warnings · f2 to view';
+      if (draft) view.rows.push(warnings.padStart(view.width));
+      else view.rows[43] = view.rows[43].padEnd(view.width - warnings.length) + warnings;
+      return view;
+    }
+
+    async function typeDraft(last) {
+      const terminal = bench.terminals.add('demo-1', { screen: screen(null, last) });
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      terminal.screen = screen(line);
+      return { id, terminal };
+    }
+
+    it('submits once after two matching readings when typing hides only the tip', async () => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      expect(bench.logged('driver.input_doubted')).toEqual([]);
+      await bench.advance(1);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      terminal.screen = null;
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it.each(['  └ hook exited with code 1', '  Tip: A line of the answer.', '  └ Tip:'])('keeps checking a disappearing output row %s', async last => {
+      const { id } = await typeDraft(last);
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it.each([
+      ['a different request', rows => { rows[0] += '?'; }],
+      ['a changed answer', rows => { rows[35] = '  Different result'; }],
+      ['a new tip', rows => { rows[35] = '  └ Tip: Another tip.'; }],
+      ['a new warning', rows => { rows[36] = '⚠ Waiting for a decision'; }],
+      ['an extra row lost', rows => { rows.splice(1, 1); rows.splice(34, 0, ''); }],
+      ['a different warning count', rows => { rows[43] = '⚠ 3 warnings · f2 to view'; }],
+    ])('withholds Enter on the second reading with %s', async (_name, change) => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(100);
+      expect(stored(id).question).toBeNull();
+      change(terminal.screen.rows);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+  });
+
+  it('submits once when Codex wraps just the cursor under a full final row', async () => {
+    // At 189 columns the two-cell prompt and one-cell margin leave 186 cells.
+    // The blank cursor row is real screen space: four rows scroll under the pin.
+    const words = [180, 185, 185, 186].map(size => 'Calendar case. '.repeat(14).slice(0, size - 1) + '.');
+    const line = words.join(' ');
+    const pin = '› Review the calendar…';
+    const answer = Array.from({ length: 20 }, (_, i) => i % 5 === 3 ? '' : '  Result ' + i);
+    const idle = agentScreen('codex', { width: 189, height: 31, transcript: [pin, 'A', 'B', 'C', 'D', ...answer] });
+    const typed = agentScreen('codex', { width: 189, height: 30, transcript: [pin, ...answer], draft: [...words, ''] });
+    const warnings = '⚠ 2 warnings · f2 to view';
+    idle.rows[30] += '    ' + warnings;
+    typed.rows.push(warnings);
+    const terminal = bench.terminals.add('demo-1', { screen: idle });
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(line));
+    await bench.advance(50);
+    expect(terminal.draft).toBe(line);
+    terminal.screen = typed;
+    await bench.advance(199);
+    expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'literal']);
+    expect(bench.logged('driver.input_doubted')).toEqual([]);
+    await bench.advance(1);
+    terminal.screen = null;
+    await bench.advance(1_000);
+    expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'literal', 'enter']);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+  });
+
   describe('delayed Codex input', () => {
     const line = 'Check how the parser handles a long line that wraps across two rows and report the result.';
     const literal = ['literal', 'demo-1', line];

@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { ADAPTIVE_POLICY, DECISIONS_POLICY, obligationsFile } from '../../shared/adaptive-workflow.mjs';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, isSafeAttachmentName } from '../../shared/workflow-attachments.mjs';
-import { openPhase, progressFileOf, readObligations, requestIntent, toRequirements } from './adaptive-intake.js';
+import { openPhase, progressFileOf, readObligations, requestedPhases, requestIntent, toRequirements } from './adaptive-intake.js';
 import { createSafeDocReader } from './safe-doc-reader.js';
 
 const DIGEST = /^[a-f0-9]{64}$/;
@@ -80,9 +80,10 @@ export async function bindRequest({ input, request, roots, host, fs, attachments
       throw error;
     }
   }
+  const phases = requestedPhases({ input, progressFile, progressText });
   const from = texts => {
     try {
-      return readObligations({ input, progressFile, progressText, attachments: texts });
+      return readObligations({ input, progressFile, progressText, attachments: texts, phases });
     } catch (error) {
       // The owner typed the request, not the text of the todo it names.
       error.errors = error.errors?.map(item => (item.field === 'progressText' ? { ...item, field: 'input' } : item));
@@ -98,7 +99,8 @@ export async function bindRequest({ input, request, roots, host, fs, attachments
       intent,
       reason,
       progressFile,
-      phase: progressText === null ? null : openPhase(progressText),
+      phase: progressText === null ? null : openPhase(progressText, phases),
+      ...(phases && { phases }),
       obligations,
       attachments: attachments.map(({ name, sizeBytes, digest }) => ({ name, sizeBytes, digest })).sort(byName),
       profile,
@@ -108,11 +110,16 @@ export async function bindRequest({ input, request, roots, host, fs, attachments
   };
 }
 
-/** The original items beside the documents' own requirements: none of them twice, and no ID twice. */
-export function withObligations({ requirements, coverage }, obligations) {
+/**
+ * The original items beside the documents' own requirements: none of them twice, and no ID twice.
+ * What the todo says for a phase the request left out is not asked for.
+ */
+export function withObligations({ requirements, coverage }, obligations, { progressFile = null, phases = null } = {}) {
+  const leftOut = ({ source, phase }) => phases !== null && source.path === progressFile && phase !== null && !phases.includes(phase);
   const lines = new Set(obligations.map(({ source }) => `${source.path}\n${source.line}`));
   const used = new Set(obligations.map(({ id }) => id));
-  const others = requirements.filter(({ source }) => source.path !== 'request' && !lines.has(`${source.path}\n${source.line}`)).map(item => {
+  const others = requirements.filter(({ source }) => source.path !== 'request' && !lines.has(`${source.path}\n${source.line}`))
+    .filter(item => !leftOut(item)).map(item => {
     let id = item.id;
     for (let number = 2; used.has(id); number += 1) id = `${item.id}#${number}`;
     used.add(id);
@@ -126,9 +133,12 @@ export function withObligations({ requirements, coverage }, obligations) {
 
 /** The block a run's definition keeps (its steps and Resume read nothing else). */
 export function pinnedBlock({ adaptive, obligations }) {
-  const { intent, progressFile, profile: { name, revision, limits } } = adaptive;
-  const text = obligationsFile({ intent, progressFile, obligations, decisions: DECISIONS_POLICY });
-  return { policy: ADAPTIVE_POLICY, intent, obligations, obligationsDigest: createHash('sha256').update(text).digest('hex'), profile: { name, revision, limits }, decisions: DECISIONS_POLICY };
+  const { intent, progressFile, phases, profile: { name, revision, limits } } = adaptive;
+  const text = obligationsFile({ intent, progressFile, phases, obligations, decisions: DECISIONS_POLICY });
+  return {
+    policy: ADAPTIVE_POLICY, intent, ...(phases && { phases }), obligations, obligationsDigest: createHash('sha256').update(text).digest('hex'),
+    profile: { name, revision, limits }, decisions: DECISIONS_POLICY,
+  };
 }
 
 /** What the preview answers. */

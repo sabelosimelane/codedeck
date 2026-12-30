@@ -69,6 +69,34 @@ esac`);
   }, 120_000);
 });
 
+describe('a member retired by another while its first turn is prepared', () => {
+  it('gets no turn, and the crew goes on without it', async () => {
+    at = project({ mode: 'stepwise', staffing: 'self', plan: `${PHASE_1}- [ ] Lock the account\n`, limits: { active: 2, total: 2 } });
+    const [between, said] = ['between', 'said'].map(name => path.join(at.folder.root, name));
+    // m1 recruits m2 once, and retires it while the first turn of m2 is held in preparation.
+    at.beforeTurns(`case "$PWD" in
+*/m1) [ -f "${said}" ] || { crew recruit --config builder --reason r --handoff h >/dev/null 2>&1 && {
+  n=0; while [ ! -f "${between}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n+1)); done
+  crew retire m2 --reason r >"${said}.part" 2>&1; mv "${said}.part" "${said}"; }; };;
+esac`);
+    const services = createServices({ home: at.home });
+    const env = async (worktree, options) => {
+      if (path.basename(worktree) === 'm2' && at.rows('members').find(one => one.id === 'm2').status === 'idle' && !existsSync(between)) {
+        writeFileSync(between, '');
+        await vi.waitFor(() => expect(existsSync(said)).toBe(true), { timeout: 30_000, interval: 25 });
+      }
+      return services.env(worktree, options);
+    };
+
+    expect(await build(await at.crew({ services: { ...services, env } }))).toEqual({ status: 'complete' });
+
+    expect(readFileSync(said, 'utf8')).toContain('"retired": "m2"');
+    expect(at.rows('turns').filter(turn => turn.member_id === 'm2')).toEqual([]);
+    expect(members().map(member => [member.id, member.status])).toEqual([['m1', expect.stringMatching(/idle|waiting/)], ['m2', 'retired']]);
+    expect(at.rows('pieces').filter(piece => piece.kind === 'work').every(piece => piece.status === 'merged')).toBe(true);
+  }, 120_000);
+});
+
 describe('every member gone', () => {
   it('starts one of the first configuration while the limits allow, then asks, and never waits for ever', async () => {
     at = project({ mode: 'garbage', staffing: 'self', limits: { active: 1, total: 2 } });

@@ -54,7 +54,7 @@ choose it in **Run workflow**.
 - `staffing`: `fixed` adds a member when more pieces can be built side by side than members are free.
   In automatic Develop, `self` lets agents plan the split. The scheduler assigns a developer
   to each independent ready piece up to the configured limits, reusing free members before
-  adding more in model order. The model list repeats and `count` is ignored. Developers use disjoint files.
+  adding more in the order of the list, from [whoever starts](#who-starts-a-run). The list repeats and `count` is ignored. Developers use disjoint files.
   In a plan, `depends_on` lists pieces that must merge before development can start.
   Use `merge_after` when the developer can work from an agreed interface and only the
   final checks and merge need the implementation. For example, a browser test with
@@ -73,6 +73,17 @@ choose it in **Run workflow**.
   `turnsPerPiece` bounds one piece. `tokens: null` sets no token limit.
 
 Every field is checked and every problem is reported at once.
+
+#### Who starts a run
+
+The agents of a profile take turns. Everyone starts one run in random order. Then the next rotation begins, in a new random order, and whoever started last is not first in it. The place in the list decides nothing.
+
+- The starter gets the first place and the others follow in the order of the list, going round. In an adaptive round and in a manual `self` run it begins alone. Automatic development begins with it and those after it.
+- An agent is its provider, model and effort. One given another effort or model waits for a turn of its own. The same agent under two names, or with a `count` above 1, has one turn.
+- All rounds and crew runs for one workflow run keep the agent that started it, and use one turn. If that agent is no longer in the profile, another one's turn is used. In a terminal that is reused for another workflow run, the next one starts.
+- Each profile has turns of its own. The terminal says who starts and why, and `crew.db` keeps a `starter` event for each start.
+
+`codedeck-crew starters '{"profile":"standard","rotations":10}'` prints as JSON who may start next, and the runs that each agent started in the last 10 rotations. CodeDeck reads it to show [how each agent does](../docs/workflow-performance.md#agents-that-take-turns-to-start).
 
 ### 2. Enable automatic development in CodeDeck
 
@@ -157,11 +168,11 @@ It exits 0 when work is complete, 3 when work remains, 4 when a question needs a
 
 ### One member first: `--policy` and `--intent`
 
-`codedeck-crew run --profile standard --auto-checks --policy adaptive-v1 --intent deliver` starts one member, who builds the whole brief unless a peer pays off. CodeDeck adds these options for its [Adaptive workflow](../docs/steering/product.md#adaptive-workflow).
+`codedeck-crew run --profile standard --auto-checks --policy adaptive-v1 --intent deliver` starts one member, [the agent whose turn it is](#who-starts-a-run), who builds the whole brief unless a peer pays off. CodeDeck adds these options for its [Adaptive workflow](../docs/steering/product.md#adaptive-workflow).
 
 - Both options are needed together, with `--auto-checks`. The policy is `adaptive-v1` and the intent `deliver` or `diagnose`. Any other value is refused before a member starts.
 - The profile must use self staffing. Later rounds keep the profile of the first one.
-- The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. A file that does not match its digest is refused.
+- The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. When the file has `phases`, only those phases count. A file that does not match its digest is refused.
 - The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
 - `crew recruit --config <name> --reason <text> --piece <id> --handoff <text> --estimate '<json>'` asks for a peer for one open piece. Crew decides: it wakes a free peer, starts a new one, or keeps the assignment and says why. The piece is reserved for the peer at once, and its first message names the output and the stop condition of the estimate. Sending the same request again gives the same decision and starts nothing. When the reservation has ended since, `next` says so and how the piece stands.
 - A peer is added only when the piece waits for nothing, shares no path with work in hand, fits the limits of the profile, and the estimate shows an earlier finish. A profile with `active` 1 never gets one. Each later round begins with one member again.

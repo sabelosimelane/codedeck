@@ -91,8 +91,23 @@ export function closingStepNeedsPhases(definition) {
   return definition.steps.slice(0, last.repeat.toStepIndex).every(step => step.kind === 'setup');
 }
 
-export function parsePhaseProgress(markdown) {
-  const phases = parsePhaseBreakdown(markdown);
+/** The phases an adaptive run is limited to, by the request it pinned; every phase for any other run. */
+function phasesOfRun(run, phases) {
+  const named = run.definition?.adaptive?.phases;
+  return named === undefined ? phases : phases.filter(phase => named.includes(phase.number));
+}
+
+/** A reading of the whole file, as this run counts it. */
+function progressOfRun(run, progress) {
+  if (run.definition.adaptive?.phases === undefined || progress.phases === null) return progress;
+  const counted = progressOf(phasesOfRun(run, progress.phases).map(({ number, title, tasksDone, tasksTotal }) => ({ number, title, done: tasksDone, total: tasksTotal })));
+  const status = counted.phase ? 'in_progress' : counted.phaseCount ? 'all_done' : 'no_phases';
+  return { ...progress, ...counted, status, ...(status === 'no_phases' && { phaseCount: null, phases: null }) };
+}
+
+export const parsePhaseProgress = markdown => progressOf(parsePhaseBreakdown(markdown));
+
+function progressOf(phases) {
   const breakdown = phases.map((phase, index) => ({ number: phase.number, position: index + 1, title: phase.title, tasksDone: phase.done, tasksTotal: phase.total }));
   const index = phases.findIndex(phase => phase.done < phase.total);
   const current = index === -1 ? null : phases[index];
@@ -334,7 +349,7 @@ export async function readRunProgress({ run, workflowProgressFile, progressReade
   if (progress.tasksDone !== null && (!Number.isSafeInteger(progress.tasksDone) || progress.tasksDone < 0)) throw new TypeError('progressReader result.tasksDone must be null or a nonnegative integer');
   if (progress.tasksTotal !== null && (!Number.isSafeInteger(progress.tasksTotal) || progress.tasksTotal < 0)) throw new TypeError('progressReader result.tasksTotal must be null or a nonnegative integer');
   if (source.optional && ['missing', 'no_phases'].includes(progress.status)) return null;
-  return progress;
+  return progressOfRun(run, progress);
 }
 
 /**
@@ -361,6 +376,6 @@ export async function readRunPlanBreakdown({ run, fs = defaultFs } = {}) {
     if ((await fs.stat(target)).size > LIMIT) return unreadable('file exceeds 1 MiB');
     markdown = await fs.readFile(target, 'utf8');
   } catch (error) { return unreadable(error?.code ?? error?.message ?? 'read failed'); }
-  const phases = parsePhaseBreakdown(markdown);
+  const phases = phasesOfRun(run, parsePhaseBreakdown(markdown));
   return phases.length === 0 ? answer('no_phases') : answer('phased', phases);
 }

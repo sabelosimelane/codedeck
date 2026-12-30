@@ -42,8 +42,15 @@ function tokensOf(usage) {
 }
 
 export function read({ stdout }) {
-  const result = String(stdout).split('\n').map(parsed).findLast(line => line?.type === 'result');
-  if (!result || !isId(result.session_id) || typeof result.is_error !== 'boolean') return unreadable();
+  const lines = String(stdout).split('\n').map(parsed);
+  const result = lines.findLast(line => line?.type === 'result');
+  if (!result) {
+    // A turn ended before its result. Its start events name an id before anything is kept under it;
+    // once the agent has answered, the conversation is there to resume.
+    const answer = lines.findLast(line => line?.type === 'assistant');
+    return { ...unreadable(), conversationId: isId(answer?.session_id) ? answer.session_id : null };
+  }
+  if (!isId(result.session_id) || typeof result.is_error !== 'boolean') return unreadable();
   const tokens = tokensOf(result.usage);
   const cost = result.total_cost_usd ?? null;
   if (tokens === undefined || (cost !== null && !(Number.isFinite(cost) && cost >= 0))) return unreadable();

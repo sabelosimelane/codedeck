@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import React from 'react';
 const toast = vi.hoisted(() => vi.fn());
 const readDevelopmentAssignment = vi.hoisted(() => vi.fn(async () => null));
-vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment }));
+vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment, StarterWarnings: ({ profile }) => <p data-testid="starter-warnings">{profile}</p> }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 
 vi.mock('lucide-react', () => {
@@ -155,6 +155,18 @@ describe('RunWorkflowDialog', () => {
       fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
       await waitForPreview();
       expect(intents().at(-1)).not.toHaveProperty('developmentProfile');
+    });
+
+    it('warns about the agents of the one that will build it, and about none when the run opts out', async () => {
+      mockApi();
+      readDevelopmentAssignment.mockResolvedValueOnce(automatic);
+      await renderDialog();
+      const warned = () => screen.queryByTestId('starter-warnings')?.textContent ?? null;
+      expect(warned()).toBe('trial');
+      pick('fast');
+      expect(warned()).toBe('fast');
+      fireEvent.click(screen.getByLabelText('Automatic development'));
+      expect(warned()).toBeNull();
     });
 
     it('settles a saved agent whose own profile is gone', async () => {

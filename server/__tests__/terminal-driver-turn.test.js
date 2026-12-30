@@ -217,6 +217,19 @@ describe('3.4 the typed line before Enter', () => {
     expect(shows(seen({ width: 60, draft: LINE }))).toBe('shown');
   });
 
+  it.each(['Why?', LINE])('accepts a disappearing Codex tip without a pinned request for %s', line => {
+    const reply = '• The first check passed.';
+    const tip = '  └ Tip: Open the command menu.';
+    const idle = seen({ width: 60, transcript: [reply, tip] });
+    const after = seen({ width: 60, transcript: [reply], draft: line });
+    const check = before => doubtAboutTyped({ before, after, line, context: context() });
+    expect(check(idle)).toBeNull();
+    expect(check(seen({ width: 60, transcript: [tip, reply] }))).toBe('above');
+    expect(check(seen({ width: 60, transcript: [reply, tip, ''] }))).toBe('above');
+    expect(check(seen({ width: 60, transcript: [reply, '  └ Unrelated output.'] }))).toBe('above');
+    expect(check(seen({ width: 61, transcript: [reply, tip] }))).toBe('above');
+  });
+
   it('accepts a hint cut short below the input, as Claude draws it', () => {
     const claude = screen => observationOf(agentScreen('claude', { width: 60, ...screen }), { command: 'claude' });
     expect(showsTypedLine({ before: claude(), after: claude({ draft: LINE }), line: LINE, context: context({ driver: driver({ agentCli: 'claude' }) }) })).toBe('shown');

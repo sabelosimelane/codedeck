@@ -78,9 +78,12 @@ function inside(root, name) {
 
 const phasesOf = (root, relative) => phases(readFileSync(path.join(root, relative), 'utf8'));
 
-function currentPhase(root, relative) {
+const numberOf = heading => Number(/^Phase (\d+)/.exec(heading)[1]);
+
+/** The first open phase, among those with the numbers `only` when the request named them. */
+function currentPhase(root, relative, only = null) {
   const all = phasesOf(root, relative);
-  const at = all.findIndex(phase => phase.tasks.some(task => task.open));
+  const at = all.findIndex(phase => (only === null || only.includes(numberOf(phase.heading))) && phase.tasks.some(task => task.open));
   if (at < 0) return null;
   const units = all[at].tasks.filter(task => task.open).map((task, index) => {
     if (task.text === '' || task.text.length > 2000) throw new Error(`${relative}:${task.line} is a task that is empty or over 2000 characters`);
@@ -109,6 +112,11 @@ const OBLIGATIONS = {
   intent: [`must be ${INTENTS.join(' or ')}`, value => INTENTS.includes(value)],
   progressFile: ['must be text or null', value => value === null || textUpTo(1000)(value)],
   obligations: ['must be a list with at least one', value => Array.isArray(value) && value.length > 0],
+};
+/** Only in the file of a request that named the phases of the todo it is limited to. */
+const PHASES = {
+  phases: ['must be rising phase numbers', value => Array.isArray(value) && value.length > 0
+    && value.every((number, index) => wholeFrom1(number) && (index === 0 || number > value[index - 1]))],
 };
 
 /** Every field of `rules` is there and right, and no other is. The message names the field, never its value. */
@@ -142,10 +150,11 @@ export function readObligations(root, brief) {
     throw new TypeError(`${file} must be JSON`);
   }
   demand(isObject(value), `${file} must be a JSON object`);
-  const fields = Object.hasOwn(value, 'decisions')
-    ? { ...OBLIGATIONS, decisions: ['must be owner-v1', entry => entry === 'owner-v1'] }
-    : OBLIGATIONS;
-  checkFields(value, fields, file);
+  checkFields(value, {
+    ...OBLIGATIONS,
+    ...(Object.hasOwn(value, 'phases') && PHASES),
+    ...(Object.hasOwn(value, 'decisions') && { decisions: ['must be owner-v1', entry => entry === 'owner-v1'] }),
+  }, file);
   const ids = new Set();
   value.obligations.forEach((one, index) => {
     const at = `obligations[${index}]`;
@@ -165,13 +174,14 @@ const everything = () => ({ source: null, heading: null, later: [], units: [brie
 /**
  * The first open phase of the pinned progress file, or one unit per obligation. Other files the
  * brief names are only reading matter. Nothing is ticked for a diagnosis, which changes no file, so
- * it is given its obligations and no phase. With every phase ticked, what follows is a repair.
+ * it is given its obligations and no phase. With every phase ticked, or every one the request named,
+ * what follows is a repair.
  */
 function adaptiveUnits(root, brief) {
-  const { intent, progressFile, obligations, decisions } = readObligations(root, brief);
+  const { intent, progressFile, phases: only = null, obligations, decisions } = readObligations(root, brief);
   const capability = decisions === undefined ? {} : { decisions };
   if (intent === 'deliver' && progressFile !== null && phasesOf(root, progressFile).length > 0) {
-    return { ...(currentPhase(root, progressFile) ?? everything()), intent, ...capability };
+    return { ...(currentPhase(root, progressFile, only) ?? everything()), intent, ...capability };
   }
   const units = obligations.map((one, index) => {
     const told = `${one.id}: ${one.text}`;

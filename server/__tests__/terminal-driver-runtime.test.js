@@ -154,6 +154,30 @@ describe('3.1 the input of every agent', () => {
     }
   });
 
+  it('counts Codex cursor wrapping in cells and waits for an unfinished prefix', () => {
+    const line = 'a'.repeat(35) + '界';
+    const screen = agentScreen('codex', { width: 40, draft: [line, ''] });
+    const input = readInput('codex', { styled: '', ...screen }).input;
+    expect(showsLine(input, line, 0)).toBe(true);
+    expect(stillDrawing('codex', input, line)).toBe(false);
+    expect(showsLine(input, line + ' more', 0)).toBe(false);
+    expect(stillDrawing('codex', input, line + ' more')).toBe(true);
+    expect(showsLine(input, 'x' + line.slice(1), 0)).toBe(false);
+    expect(showsLine(readInput('codex', { styled: '', ...screen, cursorColumn: 3 }).input, line, 0)).toBe(false);
+  });
+
+  it('rejects real line breaks, mismatched rules and other agents at the Codex wrap boundary', () => {
+    const full = 'a'.repeat(37);
+    const read = (draft, layout = 'codex') => look(layout, { width: 40, draft }).input;
+    for (const text of [full.slice(1), full + 'a']) expect(showsLine(read([text, '']), text, 0)).toBe(false);
+    expect(showsLine(read([full, '', '']), full, 0)).toBe(false);
+    expect(showsLine(read(['first', '', full, '']), 'first ' + full, 0)).toBe(false);
+    expect(showsLine(read([full, ''], 'claude'), full, 0)).toBe(false);
+    const screen = agentScreen('codex', { width: 40, draft: [full, ''] });
+    screen.rows[screen.cursorRow + 1] = '─'.repeat(39);
+    expect(showsLine(readInput('codex', { styled: '', ...screen }).input, full, 0)).toBe(false);
+  });
+
   it.each([['Prüfe die Datei', 15], ['Cafe\u0301?', 5], ['ログを見て', 10], ['로그 확인', 9], ['Ship it 🚀', 10], ['👩‍💻 ok', 5], ['ﾛｸﾞ', 3], ['（ok）', 6]])('counts the cells of %s, not its characters', (draft, cells) => {
     const screen = agentScreen('codex', { draft: [draft] });
     const atEnd = cursorColumn => readInput('codex', { styled: '', ...screen, cursorColumn }).input.cursorAtEnd;

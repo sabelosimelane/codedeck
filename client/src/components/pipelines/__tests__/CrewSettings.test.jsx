@@ -24,7 +24,7 @@ const AGENTS = [
   { id: '2', name: 'Plain', launchCommand: 'codex --model gpt-6' },
 ];
 
-let stored, offered, refusal, puts, onDirtyChange;
+let stored, offered, refusal, puts, onDirtyChange, records;
 beforeEach(() => {
   stored = { enabled: true, revision: revision(1), providers: PROVIDERS, profiles: { small: profile(), solo: profile() }, example: { standard: profile() } };
   offered = [
@@ -33,12 +33,20 @@ beforeEach(() => {
     { id: 'opencode', models: ['lab/one', 'lab/two', 'shop/one'], problem: null },
   ];
   refusal = null;
+  records = [];
   puts = [];
   onDirtyChange = vi.fn();
   vi.stubGlobal('fetch', vi.fn(async (url, { method = 'GET', body } = {}) => {
     if (url.startsWith('/api/crew-settings/models')) {
       if (offered === null) return { ok: false, status: 500, json: async () => ({ message: 'The models could not be read' }) };
       return { ok: true, status: 200, json: async () => ({ data: offered, page: { currentPage: 0, size: 100, totalElements: offered.length, totalPages: 1, hasNextPage: false } }) };
+    }
+    if (url.startsWith('/api/crew-settings/starters')) {
+      const profile = new URL(url, 'http://localhost').searchParams.get('profile');
+      if (records === null) return { ok: false, status: 500, json: async () => ({ message: 'The records could not be read' }) };
+      return { ok: true, status: 200, json: async () => ({
+        asOf: '2026-01-05T09:00:00.000Z', profile, rotation: 2, data: records, page: { currentPage: 0, size: 100, totalElements: records.length, totalPages: records.length ? 1 : 0, hasNextPage: false },
+      }) };
     }
     if (method === 'PUT') puts.push(JSON.parse(body));
     if (refusal) return { ok: false, status: refusal.status, json: async () => refusal };
@@ -161,6 +169,41 @@ describe('Settings → Agents → Crew', () => {
     press('Save crew');
     await waitFor(() => expect(puts).toHaveLength(2));
     expect(puts[1]).toMatchObject({ enabled: false, revision: revision(2), profiles: { small: { limits: { active: 1 } } } });
+  });
+
+  it('shows how each agent did as they took turns to start, until its row is changed', async () => {
+    const record = more => ({ waiting: true, started: 6, sentBack: [1, 1, 1, 1, 1], completed: 5, agentMs: 600_000, othersAverage: 4, advice: null, nextEffort: null, ...more });
+    records = [
+      record({ name: 'builder', provider: 'claude', model: 'opus', effort: 'high', sentBack: [4, 4, 4, 4, 4], othersAverage: 1, advice: 'replace' }),
+      record({ name: 'second', provider: 'codex', model: 'gpt-6', effort: null }),
+    ];
+    await open();
+    const [first, second] = (await screen.findAllByText(/^Started 6 runs/)).map(one => one.closest('li'));
+    expect(within(first).getByLabelText('Name of member 1')).toBeTruthy();
+    expect(within(first).getByText(/Not holding its place.*Replace it with another agent/)).toBeTruthy();
+    expect(within(second).queryByText(/Not holding its place/)).toBeNull();
+    expect(screen.getByText(/take turns to start a run/)).toBeTruthy();
+
+    // What it did as one model says nothing about another.
+    type('Model of member 1', 'sonnet');
+    expect(within(first).queryByText(/Started|Not holding/)).toBeNull();
+    const reads = () => fetch.mock.calls.filter(([url]) => url.startsWith('/api/crew-settings/starters')).length;
+    const before = reads();
+    press('Save crew');
+    await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  it('asks nothing about a profile that is not saved, and still edits when the records cannot be read', async () => {
+    records = null;
+    await open();
+    expect((await screen.findByRole('alert')).textContent).toBe('How the agents did could not be read: The records could not be read');
+    type('Name of member 1', 'first');
+    expect(screen.getByRole('button', { name: 'Save crew' }).disabled).toBe(false);
+    press('New profile');
+    type('Name of the new profile', 'night');
+    press('Create profile');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(fetch.mock.calls.some(([url]) => url.includes('profile=night'))).toBe(false);
   });
 
   it('changes the line-up, and the reporter stays one of it', async () => {

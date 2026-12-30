@@ -11,6 +11,11 @@ import { SuggestionRecordError } from './settings-store.js';
 const TICK_MS = 1000;
 const RETRY_EVIDENCE_MS = 10000;
 
+// A shell can keep the terminal running between turns. Only new agent work invalidates advice.
+function isRunningTurn({ executionStatus, executionReason }) {
+  return executionStatus === 'running' && executionReason !== 'agent_background_shells';
+}
+
 function samePane(binding, sessionId, hostId, observation, provider) {
   return binding.sessionId === sessionId && binding.hostId === hostId
     && binding.paneId === observation.paneId && binding.incarnationId === observation.incarnationId
@@ -250,7 +255,7 @@ export function createSuggestionScheduler({
       if (!stillCurrent()) return;
       activation.unreadable = false;
     }
-    if (observation?.executionStatus === 'running') lastRunning.set(sessionId, { at: wallClock() });
+    if (observation !== null && isRunningTurn(observation)) lastRunning.set(sessionId, { at: wallClock() });
     function eligibilityOf(seen) {
       const paneMatches = seen !== null && seen.sessionId === sessionId && seen.incarnationId === incarnationId;
       return decideEligibility({
@@ -570,8 +575,8 @@ export function createSuggestionScheduler({
       // #endregion
       if (active.work !== null) invalidate(active, 'input');
     },
-    activity(sessionId, { executionStatus }) {
-      if (!closed && executionStatus === 'running') {
+    activity(sessionId, execution) {
+      if (!closed && isRunningTurn(execution)) {
         lastRunning.set(sessionId, { at: wallClock() });
         if (paused?.connection.sessionId === sessionId) deactivate();
         if (active?.connection.sessionId === sessionId) active.dirty = true;

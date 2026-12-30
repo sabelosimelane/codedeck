@@ -8,7 +8,7 @@
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, rmSync } from 'node:fs';
 import path from 'node:path';
-import { readCaseFile } from './case-files.js';
+import { readCaseFile, unpackTar } from './case-files.js';
 
 /** Builds the eval repository in an empty `workDir`; returns its path. */
 export async function buildEvalRepository({ casesRoot, caseId, manifest, workDir }) {
@@ -22,7 +22,7 @@ export async function buildEvalRepository({ casesRoot, caseId, manifest, workDir
   git(['init', '-qb', 'main']);
   git(['config', 'user.email', 'eval@codedeck.local']);
   git(['config', 'user.name', 'CodeDeck Eval']);
-  execFileSync('tar', ['-x', '-C', repoPath], { input: readCaseFile(casesRoot, caseId, 'source.tar') });
+  unpackTar(path.join(casesRoot, caseId, 'source.tar'), repoPath);
   git(['add', '-A']);
   git(['commit', '-qm', 'eval snapshot']);
   if (manifest.seed !== null && manifest.seed !== undefined) {

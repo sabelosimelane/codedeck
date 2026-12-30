@@ -180,7 +180,8 @@ export function withoutSuggestion(agentCli, screen) {
 
 /**
  * `{ input, around }` of a visible screen. `input` is `{ kind: 'empty' }`, `{ kind: 'draft', text, cursorAtEnd }`
- * with one line per row, `{ kind: 'scrolled', text, cursorAtEnd }` with the last rows of a longer draft, or
+ * with one line per row. A Codex draft also has `cursorWrapped: true` when only the cursor is on the last row.
+ * A scrolling input has `{ kind: 'scrolled', text, cursorAtEnd }` with the last rows of a longer draft, or
  * `{ kind: 'unreadable' }`. `around` has every row above it and the rows
  * below it that are not blank, and `free` counts the blank rows that end the screen. Captured rows have lost the spaces at their end, so `cursorAtEnd` says
  * whether the cursor stands right behind the last character that can be seen: past it, more was typed.
@@ -212,7 +213,15 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   const draft = text.join('\n');
   if (COLLAPSED_PASTE.test(draft)) return UNREADABLE;
   const endColumn = (text.length === 1 ? reader.first : reader.next.length) + cellsOf(text.at(-1));
-  return { input: { kind: scrolled ? 'scrolled' : 'draft', text: draft, cursorAtEnd: cursorRow === end - 1 && cursorColumn === endColumn }, around };
+  const cursorAtEnd = cursorRow === end - 1 && cursorColumn === endColumn;
+  const input = { kind: scrolled ? 'scrolled' : 'draft', text: draft, cursorAtEnd };
+  // Codex reserves one right margin cell. Filling the remaining cells pushes
+  // just the cursor to the next row. A typed newline adds another blank row.
+  if (agentCli === 'codex' && !needsPlaceholder && cursorAtEnd && text.length > 1 && text.at(-1) === ''
+      && rows[start - 1] === rows[end] && cellsOf(text.at(-2)) + reader.next.length + 1 === rows[end].length) {
+    input.cursorWrapped = true;
+  }
+  return { input, around };
 }
 
 const leadingSpaces = text => text.length - text.replace(/^ +/, '').length;
@@ -243,12 +252,16 @@ function startOf(draft, line) {
   return -1;
 }
 
+// Keep the physical row in input.text for the scroll check. Only comparisons
+// of the typed characters omit the row occupied by the cursor alone.
+const draftText = input => input.cursorWrapped ? input.text.slice(0, -1) : input.text;
+
 /**
  * Whether the input shows exactly this line, with the cursor at its end. `shown` is how much of the
  * line was seen this way before: what has scrolled out of sight since must be part of that.
  */
 export function showsLine(input, line, shown) {
-  if (input.kind === 'draft') return input.cursorAtEnd && draftShows(input.text, line);
+  if (input.kind === 'draft') return input.cursorAtEnd && draftShows(draftText(input), line);
   if (input.kind !== 'scrolled' || !input.cursorAtEnd) return false;
   const from = startOf(input.text, line);
   return from > 0 && from <= shown;
@@ -261,7 +274,7 @@ export function showsLine(input, line, shown) {
 export function showsPrefix(input, line) {
   if (input?.kind !== 'draft' || !input.cursorAtEnd || showsLine(input, line, 0)) return false;
   let rest = line;
-  for (const [index, row] of input.text.split('\n').entries()) {
+  for (const [index, row] of draftText(input).split('\n').entries()) {
     if (index > 0) {
       const hidden = leadingSpaces(rest) - leadingSpaces(row);
       if (hidden < 0) return false;

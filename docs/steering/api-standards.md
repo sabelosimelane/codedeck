@@ -72,6 +72,15 @@ Run with Node 22: `cd server && npx vitest run --maxWorkers=1`.
 
 `GET /api/crew-settings/models` lists the models each CLI offers, one entry for each CLI: `{ id, models, problem }`, where `problem` is `null` or says why `models` is empty. It is paged like every list and sorted by `id`. It can take some seconds.
 
+`GET /api/crew-settings/starters?profile=<name>` lists the agents of a saved profile as they take turns to start its runs: `{ asOf, profile, rotation, data, page }`, sorted by `name` (the only sort). `rotation` is the one the next start belongs to. A row holds:
+
+- `name`, `provider`, `model` and `effort` (null for the CLI's own), as they are saved now, and `waiting`: whether it may start the next run.
+- `started`: the runs it alone started in the last 10 rotations. `sentBack`: for each of them that has ended and was checked, how often the independent check sent it back. `completed` and `agentMs` cover those checked runs.
+- `othersAverage`: the average of the other agents' `sentBack`, null without any.
+- `advice`: null, `raise_effort` or `replace`, and `nextEffort`: the effort to raise to, null when there is none to name. It changes no setting. The rule is in `docs/workflow-performance.md`, *Agents that take turns to start*.
+
+It answers 400 on `profile` when it is missing or malformed, 404 for a profile that is not saved, 405 with `Allow: GET`, and 500 naming the run, step and attempt when the notes of a check cannot be read. It is not cached.
+
 `developmentProfile` (1–32 of a–z, 0–9 and `-`) on `POST /api/pipelines/runs` and its preflight names the saved crew profile for that run only; without it the run uses the one the saved Crew agent's command names. The review digest and the request identity cover it, the run's definition and view keep it, and Resume and team changes use it again. It answers 400 on `developmentProfile` for a malformed name, together with `developmentOptOut: true`, or for a run without a development step, and 409 when that profile is not saved, crews are off or the run is on another host. PUT `/runs/:id/team` does not take it.
 
 While crews are off, `POST /api/pipelines/runs` and `POST /api/pipelines/runs/preflight` answer 400 on `stepOverrides` for a local run in which a step's agent launches one.
@@ -626,7 +635,7 @@ A workflow saved from the built-in source `adaptive-workflow` is started under t
 
 | Route | For an adaptive workflow |
 |---|---|
-| POST `/runs/preflight` | Also accepts `attachments: [{ name, sizeBytes, digest }]`, up to 20, with the SHA-256 of each file. For another workflow the field is 400. The answer adds `adaptive: { policy, intent, progressFile, phase, obligationCount, obligations, attachments, profile, verifier }`. `intent` is `deliver` or `diagnose`; `progressFile` and `phase` (`{ number, heading }`) can be null; `obligations` holds the first 50 as `{ id, text, phase }`; `profile` is `{ name, limits }` and `verifier` is `{ name }`. |
+| POST `/runs/preflight` | Also accepts `attachments: [{ name, sizeBytes, digest }]`, up to 20, with the SHA-256 of each file. For another workflow the field is 400. The answer adds `adaptive: { policy, intent, progressFile, phase, obligationCount, obligations, attachments, profile, verifier }`. `intent` is `deliver` or `diagnose`; `progressFile` and `phase` (`{ number, heading }`) can be null; `obligations` holds the first 50 as `{ id, text, phase }`; `profile` is `{ name, limits }` and `verifier` is `{ name }`. A request that names phases of its todo ("Phase 2 of docs/todos/x.md", "only phase 2", "phase 2 and nothing more") is limited to them; a remark about a phase ("use two agents for phase 2") is not a limit, and neither is anything doubtful. `obligations` then holds their tasks alone and `phase` is the first open one among them. A named phase that has no tasks, or none open in all of those named, is 400 on `input`. |
 | POST `/runs` | `preflight` is required. Without it, or when its digest is not the current one, the answer is 409 with the code `dependency_review_required` and the preview path. The digest also covers the intent, the obligations, the profile revision, the verifier and the attachments, whatever their order. |
 
 **Refusals.** The preview and the start refuse the same things, before a task, worktree, run or terminal exists:

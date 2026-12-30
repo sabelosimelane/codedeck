@@ -26,6 +26,7 @@ import { recoveryAnswer } from '../src/recovery-answer.js';
 import { recoveryPage } from '../src/recovery-page.js';
 import { reusePage } from '../src/reuse-page.js';
 import { staffingPage } from '../src/staffing-page.js';
+import { startersPage } from '../src/starters-page.js';
 import { checkNativeModule } from '../src/start-check.js';
 import { requirePane } from '../src/terminal/pane-wire.js';
 import { runTerminal } from '../src/terminal/program.js';
@@ -304,7 +305,7 @@ async function main(args) {
     return;
   }
   if (args[0] === 'clean') return cleanCommand(args.slice(1));
-  if (['performance', 'effort', 'quality', 'activity', 'staffing', 'reuse', 'recovery'].includes(args[0])) {
+  if (['performance', 'effort', 'quality', 'activity', 'staffing', 'reuse', 'recovery', 'starters'].includes(args[0])) {
     if (args.length !== 2) throw new Error(`${args[0]} takes one query`);
     let query;
     try {
@@ -312,8 +313,13 @@ async function main(args) {
     } catch {
       throw new Error(`${args[0]} query must be JSON`);
     }
-    const page = { performance: performancePage, effort: effortPage, quality, activity: activityPage, staffing: staffingPage, reuse: reusePage, recovery: recoveryPage }[args[0]];
-    print(JSON.stringify(page(crewHome(), query)));
+    const page = {
+      performance: performancePage, effort: effortPage, quality, activity: activityPage, staffing: staffingPage, reuse: reusePage, recovery: recoveryPage,
+      starters: startersPage,
+    }[args[0]];
+    const reply = page(crewHome(), query);
+    print(JSON.stringify(reply));
+    if (reply.refused) process.exitCode = EXIT.failed;
     return;
   }
   if (args[0] === 'recovery-answer') {
@@ -339,7 +345,7 @@ async function main(args) {
     options(args.slice(1), []);
     return pruneCommand(services);
   }
-  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, activity, staffing, reuse, recovery, recovery-answer, clean, services, prune`);
+  throw new Error(`unknown command ${JSON.stringify(args[0] ?? '')}. Available: --version, init-profile, settings, models, run, board, stats, performance, effort, quality, activity, staffing, reuse, recovery, starters, recovery-answer, clean, services, prune`);
 }
 
 try {

@@ -10,11 +10,12 @@ import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
 import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
 import { validateQualitySource } from '../shared/crew-quality.mjs';
+import { STARTER_ROTATIONS, validateCrewStarters } from '../shared/crew-starters.mjs';
 import { crewStatuses, isCrewRunId, validateCrewActivityPage, validateCrewEffortSource, validateCrewPerformancePage, validateCrewRecoveryPage, validateCrewRecoveryReply, validateCrewReusePage, validateCrewStaffingPage } from '../shared/crew-performance.mjs';
 
 const PROGRAM = fileURLToPath(new URL('../crew/bin/codedeck-crew.mjs', import.meta.url));
 const TIMEOUT_MS = 15_000;
-const REFUSALS = { invalid: 400, changed: 409, unreadable: 409 };
+const REFUSALS = { invalid: 400, unknown: 404, changed: 409, unreadable: 409 };
 const REVISION = /^[0-9a-f]{64}$/;
 // The launch line of a saved agent that starts a crew, whatever checkout the program is in.
 const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
@@ -254,6 +255,13 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     return ask(['recovery-answer', JSON.stringify(request)], null, validateCrewRecoveryReply);
   }
 
+  /** The agents of a saved profile, whose turn it is to start a run, and the runs each started lately. */
+  async function starters(query) {
+    if (!isObject(query) || !isDevelopmentProfileName(query.profile)) throw new Error('crew starters: invalid profile');
+    const request = { profile: query.profile, rotations: STARTER_ROTATIONS };
+    return ask(['starters', JSON.stringify(request)], null, reply => validateCrewStarters(reply, request));
+  }
+
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
@@ -267,6 +275,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     /** Ordered records of the rules the members repair, of the questions about them and the owner's answers. */
     recovery: query => journalPage('recovery', query, validateCrewRecoveryPage),
     recoveryAnswer,
+    starters,
     isCrewLaunch,
     /** The same discovery that runs in a member's checkout, without executing any commands. */
     async checkDevelopRoot(root) {

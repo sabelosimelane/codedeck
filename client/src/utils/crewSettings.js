@@ -1,4 +1,6 @@
 /** Client for `/api/crew-settings`. The crew's own package owns the rules; only the shape is checked here. */
+import { validateStarterPage } from '../../../shared/crew-starters.mjs';
+
 const URL = '/api/crew-settings';
 const REVISION = /^[0-9a-f]{64}$/;
 const LIMITS = ['active', 'total', 'minutes', 'turnMinutes', 'turnsPerPiece'];
@@ -66,6 +68,13 @@ export function parseCrewModels(value) {
   }));
 }
 
+/** The agents of one profile as they take turns to start its runs, all on one page. */
+export function parseCrewStarters(value) {
+  const page = validateStarterPage(value);
+  if (page.page.hasNextPage) throw new Error('Invalid crew starters page');
+  return page;
+}
+
 async function request(parse, url, options) {
   const response = await fetch(url, options);
   let body;
@@ -84,6 +93,7 @@ async function request(parse, url, options) {
 
 export const readCrewSettings = () => request(parseCrewSettings, URL);
 export const readCrewModels = () => request(parseCrewModels, `${URL}/models?size=100`);
+export const readCrewStarters = (profile, { signal } = {}) => request(parseCrewStarters, `${URL}/starters?profile=${encodeURIComponent(profile)}&size=100`, { signal });
 
 export function saveCrewSettings({ enabled, profiles, revision }) {
   return request(parseCrewSettings, URL, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled, profiles, revision }) });

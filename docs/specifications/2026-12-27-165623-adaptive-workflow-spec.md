@@ -125,7 +125,7 @@ Members receive the objective, relevant checks, permitted files, current depende
 
 Use a validated `self` profile under the explicit Adaptive execution contract. Pin role and profile revisions. Adaptive owns staffing for its board, so automatic Develop must not also start members. A fixed profile or an adapter without the required capabilities is an actionable preflight conflict. Never convert a saved team or enable Crew implicitly.
 
-Start with one member. The first member may plan and perform the first task in the same turn. For every proposed assignment, in order:
+Start with one member: the agent whose turn it is (Crew specification §9.8). The first member may plan and perform the first task in the same turn. For every proposed assignment, in order:
 
 1. Reject stale authority, completed or cancelled scope, duplicate work, unmet dependencies, unsafe access and unresolved write conflicts. Return the existing work reference when applicable.
 2. Compare against keeping the work with its owner. Extend a compatible claim when that eliminates a handoff. Otherwise wake an eligible idle member before recruiting. A busy member does not reserve unrelated tasks indefinitely.

@@ -43,6 +43,14 @@ async function rangePatch(checkoutPath, range, what) {
 }
 
 /**
+ * Unpacks a tar file. `tar` gets the file and not its bytes: it stops reading at the end marker, and
+ * the padding left in a pipe then fails the call (EPIPE) although everything was unpacked.
+ */
+export function unpackTar(file, folder) {
+  execFileSync('tar', ['-x', '-f', file, '-C', folder]);
+}
+
+/**
  * `git apply` in a plain folder. Repository discovery stops at the folder, because
  * inside an enclosing repository (a dotfiles home, a worktree) Git skips every path
  * outside the current directory without an error, and nothing would be applied.
@@ -106,7 +114,9 @@ export async function buildCaseFiles({ checkoutPath, value, casesRoot, caseId })
     mkdirSync(snapshot);
     const archive = await runGitBuffer(['archive', '--format=tar', value.sourceCommit], { cwd: checkoutPath });
     checkSize(archive.length, CASE_FILE_BYTES_MAX, 'source.tar');
-    execFileSync('tar', ['-x', '-C', snapshot], { input: archive });
+    const sourceTar = path.join(staging, 'source.tar');
+    writeFileSync(sourceTar, archive);
+    unpackTar(sourceTar, snapshot);
 
     if (seedPatch) checkApplies(snapshot, seedPatch, 'seed');
     // The solution must apply to the seeded snapshot even when no check has a
@@ -135,7 +145,6 @@ export async function buildCaseFiles({ checkoutPath, value, casesRoot, caseId })
 
     const files = path.join(staging, 'files');
     const out = path.join(files, 'out');
-    writeFileSync(path.join(staging, 'source.tar'), archive);
     const names = [{ name: 'source.tar', bytes: archive.length }];
     if (seedPatch) {
       const bytes = Buffer.byteLength(seedPatch, 'utf8');
@@ -148,7 +157,7 @@ export async function buildCaseFiles({ checkoutPath, value, casesRoot, caseId })
       names.push({ name: 'solution.patch', bytes });
     }
     mkdirSync(out, { recursive: true });
-    execFileSync('cp', [path.join(staging, 'source.tar'), path.join(out, 'source.tar')]);
+    execFileSync('cp', [sourceTar, path.join(out, 'source.tar')]);
     if (seedPatch) writeFileSync(path.join(out, 'seed.patch'), seedPatch);
     if (solutionPatch) writeFileSync(path.join(out, 'solution.patch'), solutionPatch);
     // Hidden files are read from the hidden commit at their repository paths.
