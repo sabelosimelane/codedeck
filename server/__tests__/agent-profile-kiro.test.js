@@ -48,7 +48,7 @@ describe('Kiro CLI live profile', () => {
     expect(classify('kiro-cli', 'working.txt')).toMatchObject({ agentCli: 'kiro', executionStatus: 'running', executionReason: 'agent_working' });
   });
 
-  it.each(['idle-sidebar.txt', 'idle-pane.txt'])('reads %s as idle at a visible prompt, which is ready', name => {
+  it.each(['idle-sidebar.txt', 'idle-pane.txt'])('reads a boxed idle prompt as ready for %s', name => {
     const lines = screen(name);
     expect(kiro.promptVisible(lines)).toBe(true);
     expect(kiro.read(lines)).toEqual({ turn: 'idle', backgroundShells: 0 });

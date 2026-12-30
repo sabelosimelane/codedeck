@@ -65,7 +65,7 @@ describe('shared next prompt suggestion contracts', () => {
     expect(() => api.claimKey({ ...scope, paneId: '' })).toThrow(/paneId/);
     expect(api.SUGGESTION_PROVIDERS).toEqual(Object.keys(enabled));
     expect(api.SUGGESTION_STATES).toEqual([
-      'inactive', 'waiting', 'withheld', 'pending', 'visible', 'finished', 'failed',
+      'inactive', 'waiting', 'withheld', 'pending', 'visible', 'declined', 'finished', 'failed',
     ]);
     expect(api.WITHHELD_REASONS).toEqual([
       'unbound_session', 'missing_objective', 'incomplete_history', 'missing_reply',

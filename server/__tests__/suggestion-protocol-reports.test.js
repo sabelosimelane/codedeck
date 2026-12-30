@@ -37,7 +37,7 @@ describe('terminal protocol reports', () => {
   it.each([
     'x', '\r', '\x1b[A', '\x1b[B', '\x1b[3~', '\x1b[200~pasted text\x1b[201~',
     hover + 'x', leftPress + 'x', wheelUp + 'x', '\x1b[<64;55;8', '\x1b[<64;55M',
-  ])('treats %j as user input', data => {
+  ])('treats %j as user input rather than a report', data => {
     expect(preservesSuggestion(data)).toBe(false);
     expect(isPassiveTerminalReport(data)).toBe(false);
   });
