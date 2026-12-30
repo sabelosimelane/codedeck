@@ -58,7 +58,7 @@ CodeDeck offers it only while every safeguard has a local proof; local regressio
 
 1. In **Settings → Agents → Crew**, switch on automatic development with a saved profile that staffs itself. The team needs a Tester that is another agent than its Developer.
 2. In the workflow list, choose **Add** under **New built-in workflow: Adaptive Workflow**. It is never added, preselected or made a default by itself. **Dismiss** hides the offer; **Add workflow** still lists it.
-3. In **Run workflow**, choose who builds it (a Crew profile) and who checks it (one agent), then describe the work or name a todo. The preview shows the intent, the items that will be verified, the profile and the verifier. A request it cannot do is refused there, before anything is made.
+3. In **Run workflow**, choose who builds it (a Crew profile) and who checks it (one agent), then describe the work or name a todo. To build part of a todo, say which: "Phase 2 of docs/todos/x.md" stops after that phase, while the todo alone means all of its open phases. The preview shows the intent, the items that will be verified, the profile and the verifier. A request it cannot do is refused there, before anything is made.
 
 A diagnosis needs a different verifier from the developer and runs in a separate terminal. A request for a diagnosis alone authorizes investigation only, however it is worded. During delivery, Verify corrects and runs tests in a disposable copy of the candidate and its installed dependencies. A correction must keep every assertion that ran, and changed dependencies are refused. An accepted correction is applied to the candidate and checked in a fresh attempt. A refused correction leaves the candidate as it was.
 

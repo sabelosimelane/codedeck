@@ -344,8 +344,8 @@ export async function prepare({ worktreePath, definition, input, places, attachm
   await replaceFile(fs, folder, 'README.md', readme);
   // Written again for every step, so that a copy an agent edited is put right.
   if (definition.adaptive) {
-    const { intent, obligations } = definition.adaptive;
-    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, obligations }));
+    const { intent, phases, obligations } = definition.adaptive;
+    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, phases, obligations }));
   }
   if (definition.steps.some(step => ['Test','Review & Test'].includes(step.name))) {
     const verifier = await defaultFs.readFile(new URL('./gradle-proof.mjs', import.meta.url), 'utf8');

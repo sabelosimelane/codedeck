@@ -39,9 +39,13 @@ const sourcePath = (value) => value === 'request' || isAdaptiveProgressPath(valu
 const bounded = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 const intentOf = (value) => value === 'deliver' || value === 'diagnose';
 
-export function obligationsFile({ intent, progressFile, obligations }) {
-  return JSON.stringify({ version: 1, intent, progressFile, obligations }) + '\n';
+/** `phases` is there only when the request named the phases of the todo it is limited to. */
+export function obligationsFile({ intent, progressFile, phases, obligations }) {
+  return JSON.stringify({ version: 1, intent, progressFile, ...(phases !== undefined && { phases }), obligations }) + '\n';
 }
+
+const phaseNumbers = value => Array.isArray(value) && value.length > 0
+  && value.every((number, index) => bounded(number, 1) && (index === 0 || number > value[index - 1]));
 
 export function validateAdaptiveBlock(value) {
   const errors = [];
@@ -55,9 +59,10 @@ export function validateAdaptiveBlock(value) {
     return true;
   }
 
-  if (!object(value, '', ['policy', 'intent', 'obligations', 'obligationsDigest', 'profile'])) return errors;
+  if (!object(value, '', ['policy', 'intent', 'phases', 'obligations', 'obligationsDigest', 'profile'])) return errors;
   check(value.policy === ADAPTIVE_POLICY, 'policy', 'Expected adaptive-v1');
   check(intentOf(value.intent), 'intent', 'Expected deliver or diagnose');
+  check(value.phases === undefined || phaseNumbers(value.phases), 'phases', 'Expected rising phase numbers');
   check(isAdaptiveDigest(value.obligationsDigest), 'obligationsDigest', 'Expected a SHA-256 digest');
   check(Array.isArray(value.obligations) && value.obligations.length > 0, 'obligations', 'Expected at least one obligation');
   const ids = new Set();

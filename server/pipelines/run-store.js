@@ -263,8 +263,8 @@ function validateAdaptive(id, { adaptive, notesDir, progressFile }) {
   const [problem] = validateAdaptiveBlock(adaptive);
   if (problem) fieldError(id, `definition.adaptive.${problem.field}`, problem.message);
   if (notesDir === null) fieldError(id, 'definition.notesDir', 'is required for an adaptive run');
-  const { intent, obligations, obligationsDigest } = adaptive;
-  const text = obligationsFile({ intent, progressFile, obligations });
+  const { intent, phases, obligations, obligationsDigest } = adaptive;
+  const text = obligationsFile({ intent, progressFile, phases, obligations });
   if (createHash('sha256').update(text).digest('hex') !== obligationsDigest) {
     fieldError(id, 'definition.adaptive.obligationsDigest', 'does not match the obligations');
   }

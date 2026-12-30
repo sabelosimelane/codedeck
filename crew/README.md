@@ -161,7 +161,7 @@ It exits 0 when work is complete, 3 when work remains, 4 when a question needs a
 
 - Both options are needed together, with `--auto-checks`. The policy is `adaptive-v1` and the intent `deliver` or `diagnose`. Any other value is refused before a member starts.
 - The profile must use self staffing. Later rounds keep the profile of the first one.
-- The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. A file that does not match its digest is refused.
+- The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. When the file has `phases`, only those phases count. A file that does not match its digest is refused.
 - The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
 - `crew recruit --config <name> --reason <text> --piece <id> --handoff <text> --estimate '<json>'` asks for a peer for one open piece. Crew decides: it wakes a free peer, starts a new one, or keeps the assignment and says why. The piece is reserved for the peer at once, and its first message names the output and the stop condition of the estimate. Sending the same request again gives the same decision and starts nothing. When the reservation has ended since, `next` says so and how the piece stands.
 - A peer is added only when the piece waits for nothing, shares no path with work in hand, fits the limits of the profile, and the estimate shows an earlier finish. A profile with `active` 1 never gets one. Each later round begins with one member again.
