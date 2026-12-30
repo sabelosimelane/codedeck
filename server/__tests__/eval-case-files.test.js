@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCaseFiles, assertCaseReadable, listCaseFiles } from '../evals/case-files.js';
@@ -10,7 +10,10 @@ import { normalizeManifest, validateCreateBody } from '../../shared/eval-cases.m
 
 const COMMIT_LEN = 40;
 const cleanups = [];
-afterEach(() => cleanups.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true })));
+afterEach(() => {
+  vi.unstubAllEnvs();
+  cleanups.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }));
+});
 
 const temp = () => {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'codedeck-eval-'));
@@ -148,6 +151,29 @@ describe('buildCaseFiles', () => {
     await expect(buildCaseFiles({ checkoutPath: repo, value: body, casesRoot, caseId: 'case-1' }))
       .rejects.toMatchObject({ status: 422 });
     expect(listCaseFiles(casesRoot, 'case-1')).toEqual([]);
+  });
+});
+
+// `tar` stops reading at the end marker of an archive. What is left in a pipe then fails the call (EPIPE)
+// although everything was unpacked, and how much is left depends on how busy the machine is.
+describe('a tar that stops reading early', () => {
+  it('still unpacks the snapshot a new case is checked against', async () => {
+    const { repo, casesRoot, body } = setupCase();
+    const tar = execFileSync('/bin/sh', ['-c', 'command -v tar'], { encoding: 'utf8' }).trim();
+    const bin = temp();
+    writeFileSync(path.join(bin, 'tar'), `#!/bin/sh\nexec '${tar}' "$@" < /dev/null\n`, { mode: 0o755 });
+    vi.stubEnv('PATH', `${bin}${path.delimiter}${process.env.PATH}`);
+    const files = await buildCaseFiles({ checkoutPath: repo, value: body, casesRoot, caseId: 'case-1' });
+    expect(files.map((file) => file.name)).toEqual(['solution.patch', 'source.tar']);
+  });
+
+  it('still unpacks a stored case for its run', async () => {
+    const { repo, casesRoot, body } = setupCase();
+    await buildCaseFiles({ checkoutPath: repo, value: body, casesRoot, caseId: 'case-1' });
+    // More padding behind the end marker than any pipe holds.
+    appendFileSync(path.join(casesRoot, 'case-1', 'source.tar'), Buffer.alloc(1024 * 1024));
+    const { repoPath } = await buildEvalRepository({ casesRoot, caseId: 'case-1', manifest: normalizeManifest(body), workDir: path.join(temp(), 'w1') });
+    expect(readFileSync(path.join(repoPath, 'value.txt'), 'utf8')).toBe('1\n');
   });
 });
 

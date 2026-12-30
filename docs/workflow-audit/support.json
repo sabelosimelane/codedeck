@@ -1275,5 +1275,19 @@
       ["server/__tests__/crew-starters-api.test.js", "names the run whose evidence cannot be read, instead of judging without it"],
       ["server/__tests__/crew-starters-api.test.js", "reads the saved profile and what the program recorded"]
     ]
+  },
+  {
+    "id": "eval-case-unpack",
+    "owner": "Evaluation case store",
+    "rule": "A case is unpacked from its stored file. What tar leaves unread behind the end marker never refuses a new case or makes a stored one unreadable.",
+    "risk": "standard",
+    "sources": [
+      "server/evals/case-files.js",
+      "server/evals/eval-repository.js"
+    ],
+    "proof": [
+      ["server/__tests__/eval-case-files.test.js", "still unpacks the snapshot a new case is checked against"],
+      ["server/__tests__/eval-case-files.test.js", "still unpacks a stored case for its run"]
+    ]
   }
 ]
