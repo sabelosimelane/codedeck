@@ -72,6 +72,22 @@ function opencodeBox(rows) {
   return { start, end: last + 1 };
 }
 
+// Grok pads the draft up to a right rail. Only the full box and idle shortcut
+// bar identify this layout. A sidebar, suggestion, dialog or clipped box waits.
+function grokBox(rows) {
+  const start = lastRow(rows, /^  │ ❯ /u);
+  if (start < 1 || !/^  ╭─{10,}╮$/u.test(rows[start - 1])) return null;
+  const end = rowAfter(rows, start, row => !row.startsWith('  │   '));
+  if (end < 0 || !/^  ╰─+ Grok \d+(?:\.\d+)*(?: \([^)]+\))? · .+ ─╯$/u.test(rows[end])) return null;
+  const below = rows.slice(end + 1).filter(Boolean);
+  if (below.length !== 1 || !/^  Shift\+Tab:mode +│ +Ctrl\+x:shortcuts(?: +\[unified\])?$/u.test(below[0])) return null;
+  const width = rows[start - 1].length;
+  for (let row = start; row < end; row += 1) {
+    if (!rows[row].endsWith('│') || cellsOf(rows[row]) !== width) return null;
+  }
+  return { start, end };
+}
+
 // `box` finds the rows of the input, `first` is what precedes its text on the first row and `next`
 // on the others, and `placeholder` is what the CLI writes in an empty input.
 const READERS = {
@@ -79,6 +95,7 @@ const READERS = {
   codex: { box: rows => codexRuled(rows) ?? codexOpen(rows), first: 2, next: '  ', placeholder: /^Ask Codex to do anything$/u },
   muse: { box: ruledBox(/^❯(?: |$)/u, /^── Voice input \(alt\(option\)\+v to start\) ─+$/u), first: 2, next: '  ' },
   agy: { box: ruledBox(/^>(?: |$)/u, RULE), first: 2, next: '  ', placeholder: /^[A-Z][\w-]* mode: .*\(shift\+tab to cycle\)$/u },
+  grok: { box: grokBox, first: 6, next: '  │   ' },
   kiro: { box: kiroBox, first: 2, next: '  ', placeholder: /^ask a question,? or describe a task\b/iu },
   cursor: { box: openBox(/^ {2}→(?: |$)/u), first: 4, next: '    ', placeholder: /^(?:Add a follow-up|Plan, search, build anything)$/u },
   // Its screen reads as working while a draft stands in the input.
@@ -172,7 +189,7 @@ const UNREADABLE = Object.freeze({ input: Object.freeze({ kind: 'unreadable' }),
  * suggestion for the next prompt. Nobody typed that, and in plain text it reads like a draft.
  */
 export function withoutSuggestion(agentCli, screen) {
-  if (readInput(agentCli, screen).input.kind !== 'empty') return screen.rows;
+  if (agentCli === 'grok' || readInput(agentCli, screen).input.kind !== 'empty') return screen.rows;
   const reader = READERS[agentCli];
   const { start, end } = reader.box(screen.rows.map(row => row.replace(/\r/g, '').trimEnd()));
   return screen.rows.map((row, index) => (index === start ? row.slice(0, reader.first).trimEnd() : index > start && index < end ? '' : row));
@@ -199,17 +216,18 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
     if ((row > start || scrolled) && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
     // Only plain spaces are lost at the end of a captured row. The last row's end is for the cursor to prove.
     const drawn = row === end - 1 ? rows[row] : screen[row].replace(/\r/g, '').replace(/ +$/, '');
-    text.push(drawn.slice(row === start && !scrolled ? reader.first : reader.next.length));
+    const content = drawn.slice(row === start && !scrolled ? reader.first : reader.next.length);
+    text.push(agentCli === 'grok' ? content.slice(0, -1).replace(/ +$/, '') : content);
   }
   const shown = rows => rows.filter(row => row.trim() !== '');
   // The count in the rule of a scrolled box is not part of what stands around it.
   const above = scrolled ? [...rows.slice(0, start - 1), '─'.repeat(rows[start - 1].length)] : rows.slice(0, start);
   const around = { above, below: shown(rows.slice(end)), free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
   const atStart = !scrolled && cursorRow === start && cursorColumn === reader.first;
-  if (text.every(row => row.trim() === '')) {
+  if (text.every(row => (agentCli === 'grok' ? row : row.trim()) === '')) {
     return atStart && text.length === 1 && !needsPlaceholder ? { input: { kind: 'empty' }, around } : UNREADABLE;
   }
-  if (atStart && ((text.length === 1 && reader.placeholder?.test(text[0])) || isGhostText(rows, styled, box, reader))) return { input: { kind: 'empty' }, around };
+  if (agentCli !== 'grok' && atStart && ((text.length === 1 && reader.placeholder?.test(text[0])) || isGhostText(rows, styled, box, reader))) return { input: { kind: 'empty' }, around };
   const draft = text.join('\n');
   if (COLLAPSED_PASTE.test(draft)) return UNREADABLE;
   const endColumn = (text.length === 1 ? reader.first : reader.next.length) + cellsOf(text.at(-1));

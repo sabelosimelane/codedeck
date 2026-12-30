@@ -9,7 +9,7 @@ vi.mock('node-pty', () => ({ spawn: vi.fn(() => ({})) }));
 
 const { createTerminalRuntime } = await import('../terminal-runtime.js');
 const { findAgentProfilesByCommand } = await import('../agent-profiles/index.js');
-const { draftShows, hasInputReader, readInput, showsLine, showsPrefix, stillDrawing } = await import('../terminal-driver/input-readers.js');
+const { draftShows, hasInputReader, readInput, showsLine, showsPrefix, stillDrawing, withoutSuggestion } = await import('../terminal-driver/input-readers.js');
 const { createDriverPanes } = await import('../terminal-driver/pane.js');
 const { createTerminalTargets, TerminalUnavailableError } = await import('../terminal-driver/targets.js');
 
@@ -100,6 +100,7 @@ describe('3.1 the agents a foreground command names', () => {
     ['claude', 'claude'], ['2.1.321', 'claude'], ['codex', 'codex'], ['muse', 'muse'], ['muse-bin-1.4.25-R9361.1', 'muse'],
     // tmux on macOS cuts a process name at 15 characters.
     ['muse-bin-1.5.5-', 'muse'], ['muse-bin-1.5.5-R', 'muse'],
+    ['grok', 'grok'], ['agent-host', 'grok'], ['agent-host-2.0.', 'grok'], ['agent-host-2.0.31', 'grok'],
     ['kiro', 'kiro'], ['kiro-cli', 'kiro'], ['kiro-cli-chat', 'kiro'], ['agent', 'cursor'], ['cursor-agent', 'cursor'], ['aider', 'aider'], ['agy', 'agy'], ['opencode', 'opencode'],
   ])('%s is %s', (foregroundCommand, id) => {
     expect(findAgentProfilesByCommand(foregroundCommand).map(profile => profile.id)).toEqual([id]);
@@ -108,11 +109,6 @@ describe('3.1 the agents a foreground command names', () => {
 
   it.each(['zsh', 'bash', 'node', 'python3', 'Python', 'bun', 'vim', 'claude-old', 'muse-binary', ''])('%s names none', foregroundCommand => {
     expect(findAgentProfilesByCommand(foregroundCommand)).toEqual([]);
-  });
-
-  it.each(['grok', 'agent-host', 'agent-host-2.0.'])('%s names grok, which the driver cannot start because it has no input reader', foregroundCommand => {
-    expect(findAgentProfilesByCommand(foregroundCommand).map(profile => profile.id)).toEqual(['grok']);
-    expect(hasInputReader('grok')).toBe(false);
   });
 
   it('has no reader for an agent without input fixtures', () => {
@@ -356,6 +352,44 @@ describe('3.1 the input of every agent', () => {
 
   // Screens captured from the real CLIs, with the cursor put where their input starts.
   const captured = name => readFileSync(new URL(`./fixtures/agent-screens/${name}.txt`, import.meta.url), 'utf8').replace(/\n$/, '').split('\n').map(row => row.trimEnd());
+  it('reads only a complete empty Grok box at the insertion point and keeps its rails', () => {
+    const rows = captured('grok/turn-complete');
+    const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const screen = { rows, styled: '', cursorRow, cursorColumn: 6 };
+    const read = over => readInput('grok', { ...screen, ...over });
+    expect(read().input).toEqual({ kind: 'empty' });
+    expect(withoutSuggestion('grok', screen)).toEqual(rows);
+    expect(read({ cursorColumn: 7 }).input.kind).toBe('unreadable');
+    expect(read({ cursorRow: cursorRow + 1 }).input.kind).toBe('unreadable');
+    for (const [offset, change] of [
+      [-1, row => row.slice(1)], [0, row => row.slice(0, -1)], [0, row => row.slice(0, -2) + '│'],
+      [0, row => row.replace('❯ ', '❯x')], [0, row => row.replace('❯  ', '❯ \u00a0')],
+      [1, row => row.replace('Grok', 'Other')], [3, () => ''],
+    ]) {
+      const index = cursorRow + offset;
+      expect(read({ rows: rows.with(index, change(rows[index])) }).input.kind).not.toBe('empty');
+    }
+    expect(read({ rows: [...rows, 'Allow once', 'Reject once'] }).input.kind).toBe('unreadable');
+  });
+
+  it('proves the Grok draft and cursor without counting box padding as typed text', () => {
+    const rows = captured('grok/turn-complete');
+    const start = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const read = (contents, cursorColumn, cursorRow = start + contents.length - 1) => {
+      const body = contents.map((text, index) => (index ? '  │   ' : '  │ ❯ ') + text.padEnd(rows[start].length - 7) + '│');
+      return readInput('grok', { rows: rows.toSpliced(start, 1, ...body), styled: '', cursorRow, cursorColumn }).input;
+    };
+    expect(read(['Why?'], 10)).toEqual({ kind: 'draft', text: 'Why?', cursorAtEnd: true });
+    expect(read(['Why?'], 6).kind).toBe('draft');
+    expect(read(['Why? '], 11).cursorAtEnd).toBe(false);
+    const wrapped = read(['Explain the', 'failure'], 13);
+    expect(showsLine(wrapped, 'Explain the failure', 0)).toBe(true);
+    expect(showsLine(wrapped, 'Explain another failure', 0)).toBe(false);
+    expect(showsLine(read(['Explain the', 'failure'], 13, start), 'Explain the failure', 0)).toBe(false);
+    expect(read(['', ''], 6, start).kind).toBe('unreadable');
+    expect(read(['[Pasted text #1]'], 22).kind).toBe('unreadable');
+  });
+
   it.each([
     ['claude', 'claude/idle-fresh', '❯'], ['claude', 'claude/turn-complete', '❯'], ['claude', 'claude/subagent-pane-complete', '❯'], ['codex', 'codex/idle-fresh', '›'], ['codex', 'codex/turn-complete', '›'],
     ['muse', 'muse/idle-fresh', '❯'], ['muse', 'muse/idle-todo-checklist', '❯'], ['agy', 'agy/idle-fresh', '>'], ['agy', 'agy/idle-mode-hint', '>'], ['kiro', 'kiro/idle-fresh', '›'], ['kiro', 'kiro/turn-complete', '›'],
@@ -366,13 +400,15 @@ describe('3.1 the input of every agent', () => {
     expect(readInput(cli, { styled: '', rows, cursorRow, cursorColumn: marker.length + 1 }).input).toEqual({ kind: 'empty' });
   });
   it.each([
+    ['grok', 'grok/needs-input-trust'], ['grok', 'grok/needs-input-permission'], ['grok', 'grok/needs-input-plan'],
+    ['grok', 'grok/idle-draft'], ['grok', 'grok/working'], ['grok', 'grok/idle-sidebar'],
     ['claude', 'claude/needs-input-permission'], ['claude', 'claude/needs-input-trust'], ['claude', 'claude/draft-scrolled'], ['codex', 'codex/needs-input-approval'], ['codex', 'codex/needs-input-trust'], ['muse', 'muse/needs-input-trust'], ['muse', 'muse/draft-scrolled'],
     ['agy', 'agy/needs-input-approval'], ['agy', 'agy/needs-input-trust'], ['kiro', 'kiro/needs-input-permission'], ['kiro', 'kiro/draft-unsent'], ['kiro', 'kiro/working'], ['cursor', 'agent/needs-input-trust'],
     ['cursor', 'agent/idle-typed-input'], ['cursor', 'agent/working'], ['opencode', 'opencode/needs-input-permission'],
   ])('%s: never reads the captured screen %s as empty', (cli, name) => {
     const rows = captured(name);
     rows.forEach((_row, cursorRow) => {
-      for (const cursorColumn of [2, 4]) expect(readInput(cli, { styled: '', rows, cursorRow, cursorColumn }).input.kind).not.toBe('empty');
+      for (const cursorColumn of cli === 'grok' ? [6, 46] : [2, 4]) expect(readInput(cli, { styled: '', rows, cursorRow, cursorColumn }).input.kind).not.toBe('empty');
     });
   });
 });

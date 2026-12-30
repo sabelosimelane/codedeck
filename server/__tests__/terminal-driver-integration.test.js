@@ -7,6 +7,7 @@ import { createAgentStore } from '../pipelines/agent-store.js';
 import { isDriverPath } from '../routes/terminal-drivers.js';
 import { createDriverStore } from '../terminal-driver/driver-store.js';
 import { createTerminalDriverService, mountPrivateAccess } from '../terminal-driver/service.js';
+import { driverTarget } from '../terminal-driver/targets.js';
 import { backendWorld } from './helpers/backend.js';
 import { askOwner, benchClock, benchTerminals, deferred, done, prompt, settle } from './helpers/driver-bench.js';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
@@ -59,6 +60,41 @@ describe('4.6 the load of the trial, through the same composition', () => {
   });
   afterEach(async () => { await service.close(); db.close(); });
   const get = path => request(app).get(path).set('Host', 'localhost:43001');
+
+  it.each([
+    ['matching', FIRST, true],
+    ['changed', 'Different question?', false],
+  ])('starts a Codex driver on a Grok terminal and checks the %s draft before Enter', async (_name, echo, send) => {
+    const screen = (draft = '') => ({
+      width: 80, cursorRow: 2, cursorColumn: 6 + draft.length,
+      rows: [
+        '  Worked for 12s',
+        `  ╭${'─'.repeat(74)}╮`,
+        `  │ ❯ ${draft.padEnd(71)}│`,
+        `  ╰${' Grok 4.7 (medium) · default ─'.padStart(74, '─')}╯`,
+        '', '  Shift+Tab:mode  │  Ctrl+x:shortcuts', '',
+      ],
+    });
+    const terminal = terminals.add('demo-1', { command: 'agent-host-2.0.', screen: screen() });
+    terminals.hooks.after = async operation => {
+      if (operation === 'literal') terminal.screen = screen(echo);
+    };
+    service.start();
+    const response = await request(app).post(LIST).set('Host', 'localhost:43001').send({
+      sessionId: terminal.sessionId, objective: OBJECTIVE, agentId: agent.id, agentRevision: agent.revision,
+      effort: 'high', promptCap: 15, target: driverTarget(terminal),
+    });
+    expect(response.status, response.body.message).toBe(201);
+    expect(createDriverStore(db).active()[0].agentCli).toBe('grok');
+    expect(terminals.inputs).toEqual([]);
+    await clock.advance(5_000);
+    expect(calls).toHaveLength(1);
+    calls[0].resolve(JSON.stringify(prompt(FIRST)));
+    await clock.advance(1_000);
+    const expected = [['literal', 'demo-1', FIRST]];
+    if (send) expected.push(['enter', 'demo-1']);
+    expect(terminals.inputs).toEqual(expected);
+  });
 
   /** 1,000 drivers of the past over 20 terminals; the last one had 50 prompts. */
   function past() {

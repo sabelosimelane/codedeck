@@ -1283,6 +1283,20 @@
     ]
   },
   {
+    "id": "driver-grok-input",
+    "owner": "Terminal driver",
+    "rule": "The driver waits for an empty, intact Grok input box and checks the visible draft and cursor before pressing Enter.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/input-readers.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-runtime.test.js", "reads only a complete empty Grok box"],
+      ["server/__tests__/terminal-driver-runtime.test.js", "proves the Grok draft and cursor"],
+      ["server/__tests__/terminal-driver-integration.test.js", "starts a Codex driver on a Grok terminal"]
+    ]
+  },
+  {
     "id": "driver-prompt-drawn",
     "owner": "Driver scheduler",
     "rule": "The driver waits until Codex has finished drawing a typed prompt before treating the draft as shown.",

@@ -183,6 +183,8 @@ Choose a shared advisor for your local terminal agents and insert follow-ups whe
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.
 
+For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
+
 Claude Code can accept a prompt while its background tasks or shells keep running. The driver waits for an empty, stable prompt and ignores the elapsed time beside idle teammates. It still waits when Claude is working, explicitly waiting for background agents, showing a dialog, or holding a draft.
 
 If Claude rewraps or scrolls the conversation while the driver types, the driver checks the full draft and cursor twice, 100 ms apart. When both readings agree and the conversation still matches, it presses Enter once. If you type in CodeDeck during delivery, the driver stops sending keys.

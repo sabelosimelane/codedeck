@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-30] - Terminal drivers can start on Grok
+
+### Executive Summary
+* CodeDeck recognized an idle Grok session but refused to start its driver with “No verified agent prompt is available.” Hide Grok’s sidebar to show the full input box and shortcut bar. The driver waits for a stable empty prompt.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The driver lacked a Grok input reader. It now checks the box borders, Grok footer, shortcuts and cursor position. It reads the draft back before pressing Enter and leaves suggestions, dialogs and incomplete screens alone.
+* **🧪 Tests**
+  * The driver integration test reproduced HTTP 409 before the fix. It now verifies HTTP 201 and checks that only a matching draft receives Enter.
+  * Runtime tests cover direct Grok commands, wrapped drafts, misplaced cursors, damaged boxes and screens that require the driver to wait.
+
 ## [2026-12-30] - Workflow audit inventory matches the current agent and suggestion code
 
 ### Executive Summary
