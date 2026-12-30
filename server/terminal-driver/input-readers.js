@@ -72,7 +72,7 @@ function opencodeBox(rows) {
   return { start, end: last + 1 };
 }
 
-// Grok pads the draft up to a right rail. Only the full box and idle shortcut
+// Grok pads the draft up to a right rail. Only the full box and known shortcut
 // bar identify this layout. A sidebar, suggestion, dialog or clipped box waits.
 function grokBox(rows) {
   const start = lastRow(rows, /^  │ ❯ /u);
@@ -80,12 +80,17 @@ function grokBox(rows) {
   const end = rowAfter(rows, start, row => !row.startsWith('  │   '));
   if (end < 0 || !/^  ╰─+ Grok \d+(?:\.\d+)*(?: \([^)]+\))? · .+ ─╯$/u.test(rows[end])) return null;
   const below = rows.slice(end + 1).filter(Boolean);
-  if (below.length !== 1 || !/^  Shift\+Tab:mode +│ +Ctrl\+x:shortcuts(?: +\[unified\])?$/u.test(below[0])) return null;
+  if (below.length !== 1) return null;
+  const hints = below[0].match(/^  (Enter:send +│ +Opt\+Enter:newline +│ +)?(Shift\+Tab:mode +│ +Ctrl\+x:shortcuts)(?: +(\[unified\]))?$/u);
+  if (!hints) return null;
   const width = rows[start - 1].length;
   for (let row = start; row < end; row += 1) {
     if (!rows[row].endsWith('│') || cellsOf(rows[row]) !== width) return null;
   }
-  return { start, end };
+  // A draft adds two hints and shifts the padding before [unified]. Keep the
+  // stable hints and marker for the before/after check, and the model and mode verbatim.
+  const shortcuts = '  ' + hints[2] + (hints[3] ? ' [unified]' : '');
+  return { start, end, hasSendHints: Boolean(hints[1]), shortcuts };
 }
 
 // `box` finds the rows of the input, `first` is what precedes its text on the first row and `next`
@@ -222,10 +227,11 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   const shown = rows => rows.filter(row => row.trim() !== '');
   // The count in the rule of a scrolled box is not part of what stands around it.
   const above = scrolled ? [...rows.slice(0, start - 1), '─'.repeat(rows[start - 1].length)] : rows.slice(0, start);
-  const around = { above, below: shown(rows.slice(end)), free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
+  const below = agentCli === 'grok' ? [rows[end], box.shortcuts] : shown(rows.slice(end));
+  const around = { above, below, free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
   const atStart = !scrolled && cursorRow === start && cursorColumn === reader.first;
   if (text.every(row => (agentCli === 'grok' ? row : row.trim()) === '')) {
-    return atStart && text.length === 1 && !needsPlaceholder ? { input: { kind: 'empty' }, around } : UNREADABLE;
+    return atStart && text.length === 1 && !needsPlaceholder && !box.hasSendHints ? { input: { kind: 'empty' }, around } : UNREADABLE;
   }
   if (agentCli !== 'grok' && atStart && ((text.length === 1 && reader.placeholder?.test(text[0])) || isGhostText(rows, styled, box, reader))) return { input: { kind: 'empty' }, around };
   const draft = text.join('\n');

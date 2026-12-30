@@ -763,6 +763,37 @@ describe('3.6 one turn', () => {
       expect(stored(id)).toMatchObject({ state: 'driving', question: null });
     });
 
+    const hover = '\x1b[<35;55;8M';
+    const colour = '\x1b]11;rgb:ffff/eeee/aaaa\x1b\\';
+    const splitPrompt = async data => {
+      bench.terminals.add('demo-1');
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt('a'.repeat(450)));
+      await settle();
+      expect(typed()).toEqual(['a'.repeat(400)]);
+      bench.engine.ownerInput('demo-1', data);
+      await bench.advance(1_000);
+      return id;
+    };
+
+    it.each([hover, colour, '\x1b[I', hover + colour + '\x1b[O'])(
+      'finishes a split prompt once when the terminal reports %j between pieces', async data => {
+        const id = await splitPrompt(data);
+        expect(typed().map(piece => piece.length)).toEqual([400, 50]);
+        expect(bench.inputs.filter(([name]) => name === 'enter')).toHaveLength(1);
+        expect(stored(id)).toMatchObject({ state: 'driving', question: null });
+      });
+
+    it.each([
+      'x', '\r', '\x1b[A', '\x1b[200~paste\x1b[201~', hover + 'x', 'x' + hover, colour + '\r',
+      '\x1b[<0;55;8M', '\x1b[<0;55;8m', '\x1b[<1;55;8M', '\x1b[<2;55;8M', '\x1b[<32;55;8M',
+      '\x1b[<64;55;8M', '\x1b[<35;55;8', '\x1b]11;rgb:ffff/', '\x1b]0;title\x07',
+    ])('stops a split prompt on intentional or ambiguous input %j', async data => {
+      const id = await splitPrompt(data);
+      expect(bench.inputs).toEqual([['literal', 'demo-1', 'a'.repeat(400)]]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
     it('stops between two pieces when its owner switches it off', async () => {
       const id = await answered();
       await bench.engine.stopByOwner(id, { traceId: 'trace-1' });

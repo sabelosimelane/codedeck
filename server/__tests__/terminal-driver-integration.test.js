@@ -61,23 +61,53 @@ describe('4.6 the load of the trial, through the same composition', () => {
   afterEach(async () => { await service.close(); db.close(); });
   const get = path => request(app).get(path).set('Host', 'localhost:43001');
 
+  // At 189 columns Grok wraps the reply inside two rails, moves the transcript up,
+  // and adds send/newline hints to the left of the right-aligned [unified] marker.
+  const longLine = ['a'.repeat(178), 'b'.repeat(177), 'c'.repeat(93)].join(' ');
   it.each([
     ['matching', FIRST, true],
-    ['changed', 'Different question?', false],
-  ])('starts a Codex driver on a Grok terminal and checks the %s draft before Enter', async (_name, echo, send) => {
-    const screen = (draft = '') => ({
-      width: 80, cursorRow: 2, cursorColumn: 6 + draft.length,
-      rows: [
-        '  Worked for 12s',
-        `  ╭${'─'.repeat(74)}╮`,
-        `  │ ❯ ${draft.padEnd(71)}│`,
-        `  ╰${' Grok 4.7 (medium) · default ─'.padStart(74, '─')}╯`,
-        '', '  Shift+Tab:mode  │  Ctrl+x:shortcuts', '',
-      ],
-    });
+    ['changed', FIRST, false],
+    ['wrapped', longLine, true],
+    ['scrolled under header', longLine, true],
+    ['changed header', longLine, false],
+    ['missing header', longLine, false],
+    ['excess scroll', longLine, false],
+    ['truncated', longLine, false],
+    ['changed mode', longLine, false],
+    ['missing marker', longLine, false],
+    ['new output above', longLine, false],
+  ])('starts a Codex driver on a Grok terminal and checks the %s draft before Enter', async (scenario, line, send) => {
+    const screen = (draft = '', working = false) => {
+      const lines = line === FIRST ? [draft] : draft.split(' ');
+      const hints = draft ? 'Enter:send  │  Opt+Enter:newline  │  ' : '';
+      const shortcuts = working ? '  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts'
+        : '  ' + hints + 'Shift+Tab:mode  │  Ctrl+x:shortcuts';
+      const mode = draft && scenario === 'changed mode' ? 'plan' : 'default';
+      const branch = draft && scenario === 'changed header' ? 'other' : 'main';
+      const header = draft && scenario === 'missing header' ? '' : '  [Sidebar] ' + branch + ' ~/work/demo     39k / 256k';
+      const scrolled = ['scrolled under header', 'changed header', 'excess scroll', 'new output above'].includes(scenario);
+      const transcript = Array.from({ length: 21 }, (_, i) => '  Result ' + i);
+      if (draft && scenario === 'excess scroll') { transcript.shift(); transcript.push(''); }
+      return {
+        width: 189, cursorRow: 26, cursorColumn: 6 + lines.at(-1).length,
+        rows: [
+          '', header, '',
+          ...(scrolled ? transcript.slice(lines.length - 1) : Array(22 - lines.length).fill('')),
+          draft && scenario === 'new output above' ? '  Another result' : '  Worked for 12s',
+          '  ╭' + '─'.repeat(183) + '╮',
+          ...lines.map((text, i) => (i ? '  │   ' : '  │ ❯ ') + text.padEnd(180) + '│'),
+          '  ╰' + (' Grok 4.7 (medium) · ' + mode + ' ─').padStart(183, '─') + '╯',
+          '', draft && scenario === 'missing marker' ? shortcuts : shortcuts.padEnd(178) + '[unified]', '',
+        ],
+      };
+    };
     const terminal = terminals.add('demo-1', { command: 'agent-host-2.0.', screen: screen() });
     terminals.hooks.after = async operation => {
-      if (operation === 'literal') terminal.screen = screen(echo);
+      if (operation === 'enter') terminal.screen = screen('', true);
+      if (operation !== 'literal') return;
+      if (terminal.draft.length === 400) service.ownerInput('demo-1', '\x1b[<35;55;8M');
+      const echo = scenario === 'changed' ? 'Different question?' : terminal.draft;
+      terminal.screen = screen(scenario === 'truncated' ? echo.slice(0, 400) : echo);
     };
     service.start();
     const response = await request(app).post(LIST).set('Host', 'localhost:43001').send({
@@ -89,11 +119,14 @@ describe('4.6 the load of the trial, through the same composition', () => {
     expect(terminals.inputs).toEqual([]);
     await clock.advance(5_000);
     expect(calls).toHaveLength(1);
-    calls[0].resolve(JSON.stringify(prompt(FIRST)));
-    await clock.advance(1_000);
-    const expected = [['literal', 'demo-1', FIRST]];
+    calls[0].resolve(JSON.stringify(prompt(line)));
+    await clock.advance(2_000);
+    const expected = [['literal', 'demo-1', line.slice(0, 400)]];
+    if (line.length > 400) expected.push(['literal', 'demo-1', line.slice(400)]);
     if (send) expected.push(['enter', 'demo-1']);
     expect(terminals.inputs).toEqual(expected);
+    const { turns } = createDriverStore(db).history(response.body.id);
+    expect(turns[0].status).toBe(send ? 'sent' : 'unconfirmed');
   });
 
   /** 1,000 drivers of the past over 20 terminals; the last one had 50 prompts. */

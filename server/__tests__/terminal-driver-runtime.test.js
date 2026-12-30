@@ -372,6 +372,21 @@ describe('3.1 the input of every agent', () => {
     expect(read({ rows: [...rows, 'Allow once', 'Reject once'] }).input.kind).toBe('unreadable');
   });
 
+  it('requires visible text for the Grok send shortcuts and checks the cursor against that text', () => {
+    const rows = captured('grok/turn-complete');
+    const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const shortcuts = '  Enter:send  │  Opt+Enter:newline  │  Shift+Tab:mode  │  Ctrl+x:shortcuts';
+    const read = (text, cursorColumn, hints = shortcuts) => readInput('grok', {
+      rows: rows.with(cursorRow, '  │ ❯ ' + text.padEnd(rows[cursorRow].length - 7) + '│').with(cursorRow + 3, hints),
+      styled: '', cursorRow, cursorColumn,
+    }).input;
+    expect(read('', 6).kind).toBe('unreadable');
+    expect(read('Why?', 10, shortcuts.replace('Opt+Enter:newline', 'Other')).kind).toBe('unreadable');
+    expect(read('Why?', 10, shortcuts + '  │  More').kind).toBe('unreadable');
+    expect(showsLine(read('Why?', 9), 'Why?', 0)).toBe(false);
+    expect(showsLine(read('Why?', 10), 'Why?', 0)).toBe(true);
+  });
+
   it('proves the Grok draft and cursor without counting box padding as typed text', () => {
     const rows = captured('grok/turn-complete');
     const start = rows.findIndex(row => row.startsWith('  │ ❯ '));

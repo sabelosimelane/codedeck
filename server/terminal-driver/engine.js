@@ -15,6 +15,10 @@ import {
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
+// xterm sends reports over the same channel as keys. Ignore only complete no-button
+// motion, focus and colour replies. Clicks, drags, wheel, mixed or partial input still stop delivery.
+const TERMINAL_REPORTS = /^(?:\x1b\[<35;[1-9]\d*;[1-9]\d*M|\x1b\[[IO]|\x1b\]1[012];rgb:[\da-fA-F]{4}\/[\da-fA-F]{4}\/[\da-fA-F]{4}(?:\x07|\x1b\\))+$/;
+
 const agentChanged = ({ agentName }) => ({ reason: 'driver_failed', message: new DriverDecisionError('agent_unavailable', agentName, 'agent_changed').message });
 
 const DEPENDENCIES = {
@@ -609,7 +613,7 @@ export function createDriverEngine(dependencies) {
      */
     ownerInput(sessionId, data) {
       const watch = watchOf(sessionId);
-      if (watch?.phase === 'sending') watch.ownerTyped = true;
+      if (watch?.phase === 'sending' && !TERMINAL_REPORTS.test(data)) watch.ownerTyped = true;
       if (watch?.phase === 'blocked' && submits(data)) watch.ownerActed = true;
     },
     isDeciding: id => watches.get(id)?.phase === 'deciding',

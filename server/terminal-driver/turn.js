@@ -244,6 +244,21 @@ function redrawnConversation(before, after) {
   return now !== '' && was.slice(start).join(' ') === now;
 }
 
+// Grok keeps its project and context gauge fixed while the conversation scrolls
+// underneath. Only the rows displaced by wrapping may leave the visible transcript.
+function grokAbove(before, after, grown) {
+  if (before.screenRows !== after.screenRows || before.screenColumns !== after.screenColumns) return false;
+  const was = before.around.above;
+  const now = after.around.above;
+  const header = was[0] === '' ? 1 : 0;
+  if (!was[header]?.startsWith('  [Sidebar] ')) return onlyMoved(before.around, after.around, grown, false);
+  const start = header + 2;
+  if (!sameRows(was.slice(0, start), now.slice(0, start)) || was.length - now.length > grown) return false;
+  if (sameRows(was.filter(Boolean), now.filter(Boolean))) return true;
+  return grown > 0 && before.around.free <= FREE_WHEN_FULL && was[start - 1] === ''
+    && now.slice(start, -1).some(Boolean) && sameRows(was.slice(start + grown), now.slice(start));
+}
+
 // Codex can pin the request to row one while the answer scrolls under it.
 // Typing can also hide the one-line tip just above the blank and input rule.
 // That frees one row, so the draft displaces one fewer row of the answer.
@@ -280,8 +295,8 @@ export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, c
   if (!showsLine(after.input, line, shown)) return 'input';
   if (before.around === null) return 'above';
   const grown = after.input.text.split('\n').length - 1;
-  const moved = onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli))
-    || codexRedraw(before, after, grown);
+  const moved = before.agentCli === 'grok' ? grokAbove(before, after, grown)
+    : onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli)) || codexRedraw(before, after, grown);
   if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
     && redrawnConversation(before.around.above, after.around.above))) return 'above';
   return sameFooter(before, after, line, echo, context, grown, shown) ? null : 'below';

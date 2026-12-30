@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026-12-30] - Grok driver delivery across wrapped prompts
+
+### Executive Summary
+* CodeDeck could pause partway through a prompt even when nobody typed. A complete mouse hover, focus report or terminal colour reply now lets delivery continue. Keys, clicks, drags, scrolling and ambiguous input still stop it.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The driver counted all terminal reports as owner input. A simulated hover reproduced the stop at character 400 of 450. The original event recorded no packet details, so its exact trigger is unknown.
+  * Grok adds send and newline shortcuts while a draft is present. CodeDeck now recognizes that change and checks text scrolling under the fixed header. It verifies the full draft, cursor, visible conversation and mode before pressing Enter.
+* **🧪 Tests**
+  * The driver integration test sends two pieces, checks the three-row draft and confirms one Enter when the simulated Grok agent starts work. Truncated drafts, changed headers, modes or output and excess scrolling block Enter.
+  * A read-only check of the affected pane recognized the exact 400-character prefix and rejected it as a complete prompt. The driver did not retry it.
+
 ## [2026-12-30] - Terminal drivers can start on Grok
 
 ### Executive Summary

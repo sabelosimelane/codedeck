@@ -1283,15 +1283,30 @@
     ]
   },
   {
-    "id": "driver-grok-input",
+    "id": "driver-terminal-reports",
     "owner": "Terminal driver",
-    "rule": "The driver waits for an empty, intact Grok input box and checks the visible draft and cursor before pressing Enter.",
+    "rule": "During delivery, complete mouse hover, focus and colour reports allow typing to continue. Owner actions and ambiguous input stop further writes.",
     "risk": "standard",
     "sources": [
-      "server/terminal-driver/input-readers.js"
+      "server/terminal-driver/engine.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-engine.test.js", "finishes a split prompt once when the terminal reports"],
+      ["server/__tests__/terminal-driver-engine.test.js", "stops a split prompt on intentional or ambiguous input"]
+    ]
+  },
+  {
+    "id": "driver-grok-input",
+    "owner": "Terminal driver",
+    "rule": "The driver waits for an empty Grok input box, then checks the full draft, cursor and surrounding text even when the shortcut bar changes or the conversation scrolls under the header.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/input-readers.js",
+      "server/terminal-driver/turn.js"
     ],
     "proof": [
       ["server/__tests__/terminal-driver-runtime.test.js", "reads only a complete empty Grok box"],
+      ["server/__tests__/terminal-driver-runtime.test.js", "requires visible text for the Grok send shortcuts"],
       ["server/__tests__/terminal-driver-runtime.test.js", "proves the Grok draft and cursor"],
       ["server/__tests__/terminal-driver-integration.test.js", "starts a Codex driver on a Grok terminal"]
     ]
