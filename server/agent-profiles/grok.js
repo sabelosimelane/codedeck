@@ -26,6 +26,46 @@ const PLAN_CHANGES = /^s request changes$/u;
 const LIVE_ABOVE = 8;
 
 const isGrokCommand = name => typeof name === 'string' && COMMAND.test(name);
+const SIDEBAR_BAR = '│';
+const SIDEBAR_SHARE = 0.6;
+
+/**
+ * Grok can draw a session sidebar to the left of the conversation. The divider
+ * is a `│` in the same column on most rows. Hidden-sidebar screens only use
+ * that bar on the input box, so they keep the original lines.
+ */
+function sidebarColumn(raw) {
+  const nonempty = raw.filter(line => line.trim());
+  if (nonempty.length < 4) return -1;
+  const counts = new Map();
+  for (const line of nonempty) {
+    const seen = new Set();
+    for (let i = 0; i < line.length; i += 1) {
+      if (line[i] !== SIDEBAR_BAR || seen.has(i)) continue;
+      seen.add(i);
+      counts.set(i, (counts.get(i) || 0) + 1);
+    }
+  }
+  let column = -1;
+  let best = 0;
+  for (const [index, count] of counts) {
+    if (count > best) {
+      column = index;
+      best = count;
+    }
+  }
+  if (best < Math.ceil(nonempty.length * SIDEBAR_SHARE)) return -1;
+  if (!nonempty.some(line => line.slice(0, column).trim())) return -1;
+  return column;
+}
+
+/** Conversation rows with the sidebar removed, then trimmed like other profiles. */
+function paneLines(lines) {
+  const raw = lines.map(line => String(line).replace(/\r/g, ''));
+  const column = sidebarColumn(raw);
+  if (column < 0) return screenLines(lines);
+  return raw.map(line => line.slice(column + 1).trim());
+}
 
 function promptIndex(text) {
   for (let i = text.length - 1; i >= 0; i -= 1) {
@@ -47,11 +87,11 @@ function liveAbove(text, index) {
 }
 
 function needsInput(lines) {
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   const index = promptIndex(text);
   // A card still waiting sits at the bottom. Once the input box is back, the same
   // words above it are an answered card, not a live one.
-  const region = index < 0 ? dialogTail(lines) : text.slice(index).filter(Boolean);
+  const region = index < 0 ? dialogTail(text) : text.slice(index).filter(Boolean);
   const trust = region.some(line => TRUST_QUESTION.test(line)) && region.some(line => TRUST_HINT.test(line));
   const permission = region.some(line => PERMISSION_ALLOW.test(line)) && region.some(line => PERMISSION_CHOICE.test(line));
   const plan = region.some(line => PLAN_WAIT.test(line)) && region.some(line => PLAN_CHANGES.test(line));
@@ -60,18 +100,18 @@ function needsInput(lines) {
 
 export function matches({ foregroundCommand, lines }) {
   if (isGrokCommand(foregroundCommand)) return true;
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   return text.some(line => BOX_FOOTER.test(line)) && text.some(line => SHORTCUTS.test(line));
 }
 
 export function promptVisible(lines) {
-  return promptIndex(screenLines(lines)) >= 0;
+  return promptIndex(paneLines(lines)) >= 0;
 }
 
 export function read(lines) {
   if (needsInput(lines)) return { turn: 'needs_input', backgroundShells: 0 };
 
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   const index = promptIndex(text);
   const above = index < 0 ? [] : liveAbove(text, index);
   const below = index < 0 ? [] : text.slice(index + 1).filter(Boolean);

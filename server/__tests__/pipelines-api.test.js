@@ -430,8 +430,8 @@ describe('pipelines API — agents', () => {
     const codex = 'command codex --model gpt-6-sol';
     const agent = ctx.agentStore.create(agentBody({ name: 'Codex', launchCommand: codex }));
     createTeamStore(ctx.db).create({ name: 'Builders', members: [{ role: 'Developer', agentId: agent.id, effort: 'high' }] });
-    const toCursor = { name: 'Codex', launchCommand: 'command agent --model auto', resetCommand: '/clear', revision: agent.revision };
-    const refused = await request(ctx.app).put(`${base}/agents/${agent.id}`).send(toCursor);
+    const toKiro = { name: 'Codex', launchCommand: 'command kiro-cli chat --model auto', resetCommand: '/clear', revision: agent.revision };
+    const refused = await request(ctx.app).put(`${base}/agents/${agent.id}`).send(toKiro);
     expect(refused.status).toBe(409);
     expect(JSON.stringify(refused.body)).toMatch(/Builders · Developer · high/);
     expect(ctx.agentStore.get(agent.id).launchCommand).toBe(codex);
@@ -449,7 +449,7 @@ describe('pipelines API — agents', () => {
 
   it.each([
     ['Session naming', 'custom --model x', null, 'custom command'],
-    ['Session naming', 'command agent --model auto', 'high', 'effort'],
+    ['Session naming', 'command agent --model auto', 'none', 'effort'],
     ['Workflow reviewer', 'command agent --model auto', null, 'Claude or Codex'],
     ['Workflow reviewer', 'custom --model x', null, 'custom command'],
     ['Workflow reviewer', 'command codex --model gpt-6-sol', 'max', 'effort'],

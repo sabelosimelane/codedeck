@@ -369,6 +369,9 @@ Choose the Setup agent's effort in **Settings → Workflows → Defaults**, or p
 effort beside a step's agent in a run's **Change team** dialog. **CLI's default**
 uses the command without an effort flag. Effort choices are available for presets
 with a separate effort flag and are pinned when a run starts or changes teams.
+Cursor takes `--effort` (`low`, `medium`, `high`, `xhigh`, `max`); a saved Cursor
+agent such as `command agent --model example-model --force --trust` can be given one of
+those levels in Teams or Change team.
 
 **What a run's Claude Code agents start without.** A run starts a Claude Code agent with
 the advisor and your Claude account's connectors off and with skills listed by name only,

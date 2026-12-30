@@ -82,6 +82,11 @@ it.each([
   expect(file).toBe(executable);
   expect(args).toContain('chosen-model');
   expect(args).not.toContain('--effort');
+  if (provider === 'cursor') {
+    execute.mockClear();
+    expect(await client.generate({ agentId: agent.id, effort: 'high' }, '$ npm test\nfixing login redirect bug')).toBe('Fix login redirects');
+    expect(execute.mock.calls[0][1]).toEqual(expect.arrayContaining(['--effort', 'high']));
+  }
   if (provider === 'agy') {
     expect(args).toContain('--input-format');
     expect(args).toContain('--sandbox');
