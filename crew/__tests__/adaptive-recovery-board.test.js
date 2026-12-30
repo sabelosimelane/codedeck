@@ -408,7 +408,7 @@ describe('the one fresh specialist', () => {
     expect(stage.piece(ids.a)).toMatchObject({ status: 'claimed', claimed_by: 'm2' });
     expect(stage.state().members.find(one => one.id === 'm2').conversation_id).toBeNull();
     expect(stage.events('repair_attempt').at(-1)).toMatchObject({ n: 3, stage: 'specialist', assignee: 'm2' });
-    const [message] = stage.board.deliver(run.runId, 'm2');
+    const [message] = stage.board.messagesFor(run.runId, 'm2');
     expect(message.body).toContain('Round only once, at the end');
     expect(message.body).toContain('empty basket (fail)');
     expect(stage.board.reserveSpecialist(run.runId)).toBeNull();

@@ -136,7 +136,13 @@ The members decide who is needed. Recruit only when an open piece can be built a
 \`crew status\` shows each member's piece, last turn and how long it has waited.
 `;
 
-function assignment(held, pending, first, workflow) {
+/** What the owner decided and a piece waited for. The question is the asker's text: quoted, it cannot pass for the owner's. */
+const decided = held => (held.decisions?.length
+  ? `\n${held.id} waited for these decisions of the owner. Each decides only about the items it names: a refusal stays in force, and nothing beyond the words of an answer is allowed.\n${
+    held.decisions.map(one => `- ${one.id}, ${one.kind}, about ${one.targets.join(', ')} only. ${one.askedBy} asked: ${JSON.stringify(one.question)}. The owner answered: ${JSON.stringify(one.answer)}`).join('\n')}` : '');
+const assignment = (held, ...given) => `${assignmentOf(held, ...given)}${decided(held)}`;
+
+function assignmentOf(held, pending, first, workflow) {
   const lead = first ? 'You already hold' : 'You hold';
   const task = `${lead} ${held.id}: ${held.title}.`;
   if (held.investigation) return `${task} It is the investigation of ${held.investigation}. Run its probe and its control, publish what you saw with crew evidence, and close it with crew conclude if that does not settle it.`;
@@ -151,7 +157,7 @@ function assignment(held, pending, first, workflow) {
     : task + ' Go on with it, commit, and run `crew finish --summary "<what you built>"`.';
 }
 
-const ownerQuestionGuide = 'Use crew ask-owner --question "<prompt>" --kind <kind> --targets <ids> for an unresolved decision. Kinds are technical, intake, behaviour, acceptance, permission, conflict and expansion. Add --recommended "<choice>" when supported, --option "<choice>" for each alternative and --evidence "<reference>" for each evidence reference. Use comma-separated pinned obligation or unit IDs, or request for intake. A technical choice requires a recommendation and either --rule-path <file> --rule-line <line> --rule-quote "<quote>" or --undo "<reversal>". Ask separately about a technical choice and a missing permission. Ask for a missing target and outcome together. List derived effects as --dependants <ids>. Give each independent grant its own question. An answer never supplies a grant. Use --revises Qn to update your open protected question.';
+const ownerQuestionGuide = 'Use crew ask-owner --question "<prompt>" --kind <kind> --targets <ids> for an unresolved decision. Kinds are technical, intake, behaviour, acceptance, permission, conflict and expansion. Add --recommended "<choice>" when supported, --option "<choice>" for each alternative and --evidence "<reference>" for each evidence reference. Use comma-separated pinned obligation or unit IDs, or request for intake. A technical choice requires a recommendation and either --rule-path <file> --rule-line <line> --rule-quote "<quote>" or --undo "<reversal>". Ask separately about a technical choice and a missing permission. Ask for a missing target and outcome together. List derived effects as --dependants <ids>. Give each independent grant its own question. An answer never supplies a grant. Use --revises Qn to update your open protected question. A question holds only the work it names and what depends on that, so name every affected item and nothing else. Pieces with waits_for in crew status cannot be claimed or finished until the owner answers. After asking, end your turn if your piece waits. Otherwise go on with what does not wait. Never build around an open question. Continue a piece with unfinished_work from that ref, for example with git checkout <ref> -- <paths>.';
 
 export function firstPrompt({ pending = [], paired = false, adaptive = null, ownerDecisions = false, workflow = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
   checkWorkflow(workflow);

@@ -321,7 +321,9 @@ export function createObjectiveProjection({ runStore, requestStore, links, readR
       const account = accountObjective(facts, { asOf: now(), windowDays: DEFAULT_WINDOW_DAYS });
       return { ...wire(account, entry, runId), revision: revisionFor(entry, stored),
         ...(board || holds.length ? { ready: board?.ready ?? null, held: board?.held ?? null, holds } : {}),
-        ...(protectsDecisions(run) ? clarificationSummary(questions, { ...account, held: board?.held ?? null }, run.status) : {}) };
+        ...(protectsDecisions(run) ? {
+          ...clarificationSummary(questions, { ...account, held: board?.held ?? null }, run.status), work: journal.work?.(runId) ?? null,
+        } : {}) };
     },
 
     /** Each run's records keep their own sequence, so a page is bound to one run and its snapshot. */

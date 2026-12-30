@@ -254,7 +254,7 @@ describe('messages', () => {
     expect(woken()).toEqual([]);
     board.say(m1, { to: 'm2', text: 'The form is ready' });
     expect(woken()).toEqual(['m2']);
-    board.deliver(run.runId, 'm2');
+    board.startTurn(run.runId, 'm2', null, board.messagesFor(run.runId, 'm2').map(one => one.id));
     expect(woken()).toEqual([]);
   });
 

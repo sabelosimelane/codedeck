@@ -11,10 +11,10 @@ import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, ro
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
-import { insert, PATTERNS, readRows, update, workOf } from './rows.js';
-import { INTENTS, readObligations } from './units.js';
+import { insert, OWNER_QUESTION_DETAIL, PATTERNS, READY_KIND, readRows, update, workOf } from './rows.js';
+import { INTENTS, obligationsLine, readObligations } from './units.js';
 import { mixesAuthority, ownerQuestions } from './owner-questions.js';
-import { protectedKind } from './recovery-records.js';
+import { checkedRecord, detailOf, MOST_ITEMS, MOST_REASONS, protectedKind } from './recovery-records.js';
 import { changedRange, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
 import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
 import { recordHandoff } from '../ancestry.js';
@@ -26,6 +26,9 @@ import { forScheduling } from '../investigation.js';
 import { createInvestigations } from './investigations.js';
 import { createRecovery } from './recovery.js';
 import { roundBudget } from '../budget.js';
+import { ownerHolds } from '../owner-holds.js';
+import { fittedRecord, readyItems } from '../ready-scope.js';
+import { asksFor, LIMIT_REACHED } from '../service-questions.js';
 import { canonicalPaths } from './path-aliases.js';
 import { DECISION, OUTCOME, checkedDecision, checkedOutcome, decisionDetail, outcomeDetail } from './staffing-records.js';
 
@@ -35,6 +38,9 @@ const GONE = ['retired', 'failed'];
 const REPORTER = 'reporter';
 const MESSAGE = 2000;
 const SUPERSEDED = 'Closed without an answer: a new brief replaced this question.';
+/** The questions of the owner's a piece waits for; none where owner decisions are not pinned. */
+const waitsFor = piece => piece.waits_for ?? [];
+const waitingText = piece => `${piece.id} waits for the owner's answer to ${waitsFor(piece).join(', ')}`;
 const cut = (value, most) => (value.length <= most ? value : `${value.slice(0, most - 6)} (cut)`);
 
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -42,8 +48,8 @@ const digest = value => sha(JSON.stringify(value, (_key, entry) => isObject(entr
   ? Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]])) : entry));
 const number = id => Number(id.slice(1));
 const paged = (all, { page, size }, show) => ({ total: all.length, page, size, items: all.slice((page - 1) * size, page * size).map(show) });
-const summary = ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after, investigation }) => ({
-  id, kind, title, status, claimed_by, covers, depends_on, merge_after, ...(investigation !== undefined && { investigation }),
+const summary = ({ id, kind, title, status, claimed_by, covers, depends_on, merge_after, investigation, waits_for, decisions }) => ({
+  id, kind, title, status, claimed_by, covers, depends_on, merge_after, ...(investigation !== undefined && { investigation }), ...(waits_for && { waits_for }), ...(decisions && { decisions: decisions.map(one => one.id) }),
 });
 const shown = ({ run_id, ...row }) => row;
 
@@ -76,8 +82,65 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     demand(run, 'no such crew run');
     return run;
   };
-  /** In an adaptive round each piece says which hypothesis it investigates and which repair rule stops it, if any. */
-  const piecesOf = run => (adaptive ? recovery.marked(run, rawPieces(run)) : rawPieces(run));
+  /**
+   * In an adaptive round each piece says which hypothesis it investigates and what stops it, if anything: `held`, a
+   * repair rule or an open question. Where owner decisions are pinned, `waits_for` names every such question,
+   * and `decisions` gives what the owner has answered about it, to whoever builds it.
+   */
+  const piecesOf = run => {
+    if (!adaptive) return rawPieces(run);
+    const marked = recovery.marked(run, rawPieces(run));
+    if (!owners.pinned(run)) return marked;
+    const { pieces: waiting } = heldBy(run, marked);
+    const decisions = decisionsOn(run, marked);
+    const unfinished = unfinishedWork(run.id);
+    return marked.map(piece => {
+      const waits_for = waiting.get(piece.id) ?? [];
+      return { ...piece, held: piece.held ?? waits_for[0] ?? null, waits_for,
+        ...(decisions.has(piece.id) && { decisions: decisions.get(piece.id) }), ...(unfinished.has(piece.id) && { unfinished_work: unfinished.get(piece.id) }) };
+    });
+  };
+  // A brief pins its obligations by their digest, so what one brief says never changes.
+  const pinnedObligations = new Map();
+  function obligationsOf(run) {
+    const said = readFileSync(briefFile(run.id, run.round), 'utf8');
+    if (!pinnedObligations.has(said)) pinnedObligations.set(said, readObligations(run.run_worktree, said).obligations);
+    return pinnedObligations.get(said);
+  }
+  /** What the open questions of the owner's keep waiting: pieces, and units whether or not a piece covers them. */
+  function heldBy(run, pieces) {
+    return placed(run, pieces, openQuestions(run).map(one => one.id));
+  }
+  /** Which pieces and units the questions with these ids are about. */
+  function placed(run, pieces, ids) {
+    const typed = owners.latest(run);
+    const questions = ids.filter(id => typed.has(id)).map(id => {
+      const { kind, targets, dependants } = typed.get(id);
+      return { id, kind, targets, dependants, pieceId: owners.askedOver(run, id) };
+    });
+    if (questions.length === 0) return { pieces: new Map(), units: new Map() };
+    return ownerHolds({
+      units: unitsOf(run), pieces, obligations: obligationsOf(run), phase: { source: run.phase_source, heading: run.phase_heading }, questions,
+    });
+  }
+  /** What the owner decided about each unfinished piece. */
+  function decisionsOn(run, pieces) {
+    const answers = owners.decided(run);
+    if (answers.size === 0) return new Map();
+    const typed = owners.latest(run);
+    const askers = new Map(answeredQuestions(run.id).map(question => [question.id, question.asked_by]));
+    // It is shown wherever it was waited for, so that a refusal is seen there too; `targets` say what it decides.
+    const { pieces: about } = placed(run, pieces, [...answers.keys()]);
+    const decision = id => {
+      const { kind, targets, prompt } = typed.get(id);
+      return { id, kind, askedBy: askers.get(id), targets, question: prompt, answer: answers.get(id) };
+    };
+    return new Map([...about].map(([id, ids]) => [id, ids.map(decision)]));
+  }
+  const heldUnits = run => (adaptive && owners.pinned(run) ? [...heldBy(run, rawPieces(run)).units.keys()] : []);
+  const demandNotWaiting = (piece, then) => {
+    if (waitsFor(piece).length > 0) throw new Refused(`${waitingText(piece)}. ${then}`);
+  };
   const rawPieces = run => {
     const pieces = readRows(db, 'pieces', { run_id: run.id, round: run.round }).sort((a, b) => number(a.id) - number(b.id));
     if (!adaptive) return pieces;
@@ -225,6 +288,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       pinHistory(db, run, brief, link, event);
       if (adaptive) recovery.takeBrief(run, brief, link);
       owners.pin(run, plan.decisions);
+      const sameRequest = owners.pinned(run) && obligationsLine(brief) === obligationsLine(readFileSync(briefFile(runId, run.round), 'utf8'));
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -246,7 +310,9 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       // The owner still has to answer for a blocked repair, whatever the brief says now.
       const kept = adaptive ? recovery.asking(runId) : new Map();
       const typed = owners.pinned(run) ? owners.latest(run) : new Map();
-      for (const question of openQuestions(run).filter(one => !kept.has(one.id))) {
+      // So do they for a decision about the same request: only another request leaves it behind.
+      const stays = one => kept.has(one.id) || (sameRequest && typed.has(one.id) && typed.get(one.id).kind !== 'service');
+      for (const question of openQuestions(run).filter(one => !stays(one))) {
         owners.supersede(run, question, SUPERSEDED, typed.get(question.id));
         update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
       }
@@ -375,14 +441,16 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const going = new Set(pieces.flatMap(piece => (piece.status === 'dropped' ? [] : piece.covers)));
     const rested = resting();
     demand(rested instanceof Set, 'resting must return a Set of member ids');
-    const asking = new Set(openQuestions(run).map(question => question.asked_by));
+    const asking = owners.pinned(run) ? new Set(all.filter(piece => piece.held && piece.claimed_by).map(piece => piece.claimed_by))
+      : new Set(openQuestions(run).map(question => question.asked_by));
+    const waiting = new Set(heldUnits(run));
     const stops = adaptive ? investigations.stopping(run.id) : new Set();
     const members = membersOf(run.id).filter(isActive).map(({ id, status }) => ({
       id, status, resting: rested.has(id) || asking.has(id) || stops.has(id),
     }));
     const { limits } = run.profile;
     const started = startedIn(run.id);
-    const units = unitsOf(run).filter(unit => !unit.done && (going.has(unit.id) || !blocked.has(unit.id))).map(unit => unit.id);
+    const units = unitsOf(run).filter(unit => !unit.done && !waiting.has(unit.id) && (going.has(unit.id) || !blocked.has(unit.id))).map(unit => unit.id);
     const sharedPaths = comparable(run, run.project_config.sharedPaths);
     const budget = roundBudget({ db, runId: run.id, round: run.round, limits, answered: answeredQuestions(run.id), now: now() });
     const { minutes, tokens } = budget;
@@ -428,6 +496,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     validateEstimate(estimate);
     if (recovery.isRepair(run, piece)) throw new Refused(`${piece} repairs a rule that failed before: the crew decides who takes it`);
     const wanted = piecesOf(run).find(one => one.id === piece);
+    if (wanted) demandNotWaiting(wanted, 'Recruit for a piece that can be built now.');
     if (wanted?.held) throw new Refused(`${piece} waits for ${wanted.held}, which is blocked until the owner answers`);
     const { boardDigest, ...facts } = staffingFacts(run);
     const requestDigest = digest({ command: 'recruit', config: config.name, reason, piece, handoff, estimate });
@@ -646,6 +715,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demandBuilder(member);
       const split = piecesOf(run).find(piece => piece.kind === 'split');
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
+      demandNotWaiting(split, 'Plan nothing before it: end your turn.');
       if (currentLink() !== null) checkBaseline(readFileSync(briefFile(run.id,run.round),'utf8'),run.run_worktree);
       const pin = roundIssues(db, run);
       if (pin && scope !== 'follow_up') throw new Refused('Repair issues require scope follow_up and unit B1.');
@@ -878,7 +948,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       }
       const blocker = !piece.investigation && inTheWay(run, pieces, id, piece.paths);
       if (blocker) against.push(blocker);
-      const repair = adaptive ? recovery.claiming(run, member, piece) : null;
+      const repair = waitsFor(piece).length > 0 ? { problem: waitingText(piece) } : adaptive ? recovery.claiming(run, member, piece) : null;
       if (repair?.problem) against.push(repair.problem);
       if (adaptive) {
         const pending = pendingMerges(piece, pieces);
@@ -899,6 +969,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       }
       reservePiece(run, id, member.id, member.config);
       repair?.begins();
+      observeReady(run.id);
       return pieceNow(run, id);
     });
   }
@@ -980,6 +1051,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const piece = found(pieces, 'piece', id, 'crew piece list');
       demand(['claimed', 'merging'].includes(piece.status), 'merged: the piece must be claimed');
       demandMergeReady(piece, pieces);
+      demandNotWaiting(piece, 'It cannot be merged before that.');
       observeStaffing(run, piece, 'merged');
       setPiece(run, id, { status: 'merged', claimed_by: null, summary: told, merged_commit: commit });
       setRun(runId, { integration_commit: commit });
@@ -1000,6 +1072,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       // The queue advances its ref from this exact integration SHA. Capture
       // it before later deliveries or outside edits can move the baseline.
       event(runId, 'service', 'merged', id, JSON.stringify({ parentCommit: run.integration_commit, count: ranges.length }));
+      observeReady(runId);
       return marked.map(note => shown({ ...note, possibly_outdated_by: id }));
     });
   }
@@ -1103,7 +1176,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const typed = pinned ? owners.latest(run) : new Map();
     return {
       ...found_, pieces: recovery.withChains(run, found_.pieces), holds: recovery.openHolds(run),
-      ...(pinned && { ownerDecisions: true }),
+      ...(pinned && { ownerDecisions: true, heldUnits: heldUnits(run) }),
       questions: found_.questions.map(one => {
         const current = typed.get(one.id);
         if (current) return { ...one, decisionKind: current.kind, generation: current.generation, mixed: mixesAuthority(current) };
@@ -1115,7 +1188,93 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   function askOwner(who, given) {
     return transaction(() => {
       const { run, member } = context(who);
-      return { asked: owners.ask(run, member, given) };
+      const waiting = () => (owners.pinned(run) ? piecesOf(run).filter(piece => waitsFor(piece).length > 0) : []);
+      const before = new Set(waiting().map(piece => piece.id));
+      const asked = owners.ask(run, member, given, piecesOf(run).find(piece => piece.claimed_by === member.id)?.id ?? null);
+      // Whoever builds what must wait now learns it with the next turn; until then nothing of it can be merged.
+      for (const piece of waiting().filter(one => one.claimed_by && one.claimed_by !== member.id && !before.has(one.id))) {
+        post(run.id, 'service', piece.claimed_by, `${waitingText(piece)}. Commit what you have and end your turn.`);
+      }
+      observeReady(run.id);
+      return { asked };
+    });
+  }
+
+  /**
+   * Records what goes on, what waits and why, and what the round has used of its limits, when one of the first two changed.
+   * `asked` names the questions that were just put, and is empty when a turn starts; without it those still open stay as they
+   * were. A round that only waits therefore writes nothing, and neither does one that is taken up again with nothing new.
+   */
+  function observeReady(runId, { asked } = {}) {
+    return transaction(() => {
+      const run = runOf(runId);
+      if (!adaptive || !owners.pinned(run)) return false;
+      const questions = new Map(openQuestions(run).map(question => [question.id, question]));
+      for (const id of asked ?? []) demand(questions.has(id), `observeReady: ${id} is not an open question`);
+      const link = currentLink();
+      const row = readRows(db, 'events', { run_id: runId, kind: READY_KIND }).at(-1);
+      const last = row ? checkedRecord(row) : null;
+      const same = last?.round === run.round && digest(last.link) === digest(link);
+      const put = (asked ?? (same ? last.asked.filter(id => questions.has(id)) : [])).slice(0, MOST_REASONS);
+      const typed = owners.latest(run);
+      const waiting = put.length === 0 ? null
+        : put.some(id => asksFor(questions.get(id), LIMIT_REACHED)) ? 'limit'
+          : put.every(id => typed.get(id)?.kind === 'service') ? 'service' : 'answers';
+      const pieces = piecesOf(run);
+      const all = readyItems({ units: unitsOf(run), pieces, heldUnits: heldBy(run, rawPieces(run)).units });
+      const items = all.slice(0, MOST_ITEMS).map(item => ({
+        ...item, questionIds: item.questionIds.slice(0, MOST_REASONS), ruleIds: item.ruleIds.slice(0, MOST_REASONS), after: item.after.slice(0, MOST_REASONS),
+      }));
+      const whole = { waiting, asked: put, total: all.length, items };
+      // Measured as it is stored. The last record is compared as cut for its own budget, so an unchanged board writes nothing.
+      const cut = budget => fittedRecord(whole, candidate => JSON.stringify({ version: 1, link, round: run.round, ...candidate, budget }).length <= OWNER_QUESTION_DETAIL);
+      if (same && digest({ waiting: last.waiting, asked: last.asked, total: last.total, items: last.items }) === digest(cut(last.budget))) return false;
+      const { minutes, tokens } = roundBudget({ db, runId, round: run.round, limits: run.profile.limits, answered: answeredQuestions(runId), now: now() });
+      const budget = { minutesUsed: Math.floor(minutes.used), minutesLimit: minutes.limit, tokensUsed: tokens.used, tokensLimit: tokens.limit, unknownTurns: tokens.unknownTurns };
+      const record = cut(budget);
+      event(runId, 'service', READY_KIND, 'board', detailOf(READY_KIND, { link, round: run.round, ...record, budget }));
+      return true;
+    });
+  }
+
+  // ---- a claim that waits for the owner ----------------------------------------------------------
+
+  const suspended = runId => {
+    const settled = new Map(readRows(db, 'events', { run_id: runId, kind: 'hold_settled' }).map(row => [Number(row.subject), row.detail]));
+    return readRows(db, 'events', { run_id: runId, kind: 'hold_suspended' }).map(row => ({ id: row.id, pieceId: row.subject, memberId: row.detail, kept: settled.get(row.id) }));
+  };
+  /** Claims given back whose worktree still holds their work. Its member gets no turn before that is put away. */
+  const suspensions = runId => suspended(runId).filter(one => one.kept === undefined).map(({ id, memberId, pieceId }) => ({ id, memberId, pieceId }));
+  /** The refs with what was built of a piece before it had to wait. */
+  function unfinishedWork(runId) {
+    const refs = new Map();
+    for (const { pieceId, kept } of suspended(runId)) if (kept) refs.set(pieceId, [...refs.get(pieceId) ?? [], kept]);
+    return refs;
+  }
+
+  /** Opens a claimed piece that waits for the owner, so that its member can build something else. No release and no attempt is counted. */
+  function suspendHeld(runId, memberId) {
+    return transaction(() => {
+      const run = runOf(runId);
+      const piece = piecesOf(run).find(one => one.claimed_by === memberId && one.status === 'claimed');
+      if (!piece) throw new Refused(`${memberId} holds no piece to give back`);
+      if (waitsFor(piece).length === 0) throw new Refused(`${piece.id} waits for no answer`);
+      observeStaffing(run, piece, 'released');
+      setPiece(run, piece.id, { status: 'open', claimed_by: null });
+      event(runId, 'service', 'hold_suspended', piece.id, memberId);
+      return readRows(db, 'events', { run_id: runId, kind: 'hold_suspended', subject: piece.id }).at(-1).id;
+    });
+  }
+
+  /** `kept` is the ref its unfinished work is under, or null when there was none. */
+  function suspensionSettled(runId, id, kept) {
+    demand(kept === null || (typeof kept === 'string' && kept.trim() !== ''), 'suspensionSettled: kept must be a ref or null');
+    transaction(() => {
+      const one = suspended(runId).find(entry => entry.id === id);
+      demand(one, `suspensionSettled: there is no suspended claim ${id}`);
+      if (one.kept !== undefined) return;
+      event(runId, 'service', 'hold_settled', String(id), kept ?? '');
+      post(runId, 'service', one.memberId, `${one.pieceId} waits for the owner and is open again. ${kept ? `Your unfinished work on it is kept at ${kept}, and y` : 'Y'}our worktree is back at the merged work. Take a piece that can be built now.`);
     });
   }
 
@@ -1206,6 +1365,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       if (piece.kind === 'split') throw new Refused('the split piece is finished by `crew plan add`');
       if (piece.investigation) throw new Refused(`${piece.id} is an investigation and merges nothing: publish \`crew evidence\`, then \`crew conclude\``);
       if (piece.status === 'merging') throw new Refused(`${piece.id} is already being merged`);
+      demandNotWaiting(piece, 'Keep your claim, commit what you have and end your turn. The crew says when to go on.');
       demandMergeReady(piece, pieces);
       if (adaptive) recovery.demandFinishable(run, member, piece);
       if (paired && piece.kind === 'work') {
@@ -1250,17 +1410,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     question: cut(question, 1000), recommended: cut(recommended, 1000), options: [],
   }));
 
-  /** The messages a member has not seen, oldest first; they are delivered with its next turn (§8.5). */
-  function deliver(runId, memberId) {
-    return transaction(() => {
-      const waiting = readRows(db, 'messages', { run_id: runId, to_member: memberId }).filter(message => message.delivered_at === null);
-      for (const message of waiting) update(db, 'messages', { id: message.id }, { delivered_at: time() });
-      return waiting;
-    });
-  }
+  /** The messages a member has not seen, oldest first; the turn that carries them delivers them (§8.5). */
+  const messagesFor = (runId, memberId) => readRows(db, 'messages', { run_id: runId, to_member: memberId }).filter(message => message.delivered_at === null);
 
-  /** Records a turn and counts it against the piece held. Returns its number. */
-  function startTurn(runId, memberId, link = null) {
+  /** Records a turn, with the ids of the messages its prompt carries, and counts it against the piece held. Returns its number. */
+  function startTurn(runId, memberId, link = null, messageIds = []) {
     return transaction(() => {
       const run = runOf(runId);
       const { status: now_, config } = found(membersOf(runId), 'member', memberId, 'crew status');
@@ -1280,6 +1434,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const work = memberId === REPORTER ? REPORTER : held && workOf(held);
       if (work) record(runId, 'turn_work', [run.round, memberId, number_].join(':'), work);
       if (held) setPiece(run, held.id, { turns_used: held.turns_used + 1 });
+      for (const id of messageIds) {
+        const [message] = readRows(db, 'messages', { id });
+        demand(message?.run_id === runId && message.to_member === memberId, `startTurn: message ${id} is not for ${memberId}`);
+        if (message.delivered_at === null) update(db, 'messages', { id }, { delivered_at: time() });
+      }
       setMember(runId, memberId, { status: 'working' });
       return number_;
     });
@@ -1395,12 +1554,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     db, now, transaction, currentLink, resting, context, runOf, rawPieces, piecesOf, comparable, unitsOf, membersOf, demandBuilder,
     roundIssueIds: run => { const pin = roundIssues(db, run); return pin ? [...pin.issues.keys()] : null; },
     addQuestion, setPiece, setMember, post, newMember, reservePiece, nextNumber, event, startedIn, answeredQuestions, observeStaffing, addNote,
-    retireMember: (run, id, reason) => retireMember(run, 'service', id, reason), folderOf: (runId, id) => memberFolder(home, runId, id),
+    heldUnits, retireMember: (run, id, reason) => retireMember(run, 'service', id, reason), folderOf: (runId, id) => memberFolder(home, runId, id),
   });
   const owners = ownerQuestions({
     db, currentLink, event, addQuestion, openQuestions, post, time,
+    buildersOf: (run, id) => piecesOf(run).filter(piece => waitsFor(piece).includes(id) && piece.claimed_by).map(piece => piece.claimed_by),
     obligationIds: run => [
-      ...readObligations(run.run_worktree, readFileSync(briefFile(run.id, run.round), 'utf8')).obligations.map(one => one.id),
+      ...obligationsOf(run).map(one => one.id),
       ...unitsOf(run).map(one => one.id),
     ],
   });
@@ -1425,7 +1585,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   /** Whether this claim of the piece may still reach the integration branch. */
   function landable(runId, pieceId, generation) {
     const piece = found(piecesOf(runOf(runId)), 'piece', pieceId, 'crew piece list');
-    return ['claimed', 'merging'].includes(piece.status) && investigations.generationOf(runId, pieceId) === generation;
+    return ['claimed', 'merging'].includes(piece.status) && waitsFor(piece).length === 0 && investigations.generationOf(runId, pieceId) === generation;
   }
 
   return {
@@ -1435,9 +1595,14 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     diagnose: ofRecovery('diagnose'), unable: ofRecovery('unable'), reconcile: ofRecovery('reconcile'),
     reserveSpecialist: ofRecovery('reserveSpecialist'),
     recoveryAnswer: ofRecovery('recoveryAnswer', (runId, given) =>
-      transaction(() => owners.host(runOf(runId), given, recovery.recoveryAnswer))),
-    observeScope: ofRecovery('observeScope'),
-    adaptive, read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
+      transaction(() => {
+        const reply = owners.host(runOf(runId), given, recovery.recoveryAnswer);
+        if (reply.state === 'applied') observeReady(runId);
+        return reply;
+      })),
+    observeScope: ofRecovery('observeScope'), observeReady,
+    suspendHeld, suspensions, suspensionSettled,
+    adaptive, read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, messagesFor, startTurn, endTurn, record,
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,

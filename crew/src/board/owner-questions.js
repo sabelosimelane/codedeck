@@ -6,6 +6,7 @@ import { PATTERNS, readRows, update } from './rows.js';
 
 export const OWNER_FLAGS = ['kind', 'targets', 'dependants', 'evidence', 'rulePath', 'ruleLine', 'ruleQuote', 'undo', 'revises'];
 const PIN = 'owner_decisions_pin';
+const OVER = 'question_piece';
 const VERSION = 'owner-v1';
 const fold = prompt => prompt.trim().replace(/\s+/g, ' ');
 const sameIds = (left, right) => left.length === right.length && left.every(id => right.includes(id));
@@ -158,7 +159,7 @@ const conflict = reason => ({ state: 'conflict', reason });
 const applied = { state: 'applied', reason: null };
 const replayed = { state: 'replayed', reason: null };
 
-export function ownerQuestions({ db, currentLink, event, addQuestion, openQuestions, obligationIds, post, time }) {
+export function ownerQuestions({ db, currentLink, event, addQuestion, openQuestions, obligationIds, buildersOf, post, time }) {
   const rows = (runId, kind) => readRows(db, 'events', { run_id: runId, kind }).sort((a, b) => a.id - b.id);
   const records = (runId, kind) => rows(runId, kind).map(row => ({ id: row.subject, seq: row.id, body: checkedRecord(row) }));
   const latest = run => new Map(records(run.id, 'owner_question').filter(one => one.body.round === run.round)
@@ -184,7 +185,8 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
     return id;
   };
 
-  function ask(run, member, given) {
+  /** `over` is the piece the asker was working on, or null. */
+  function ask(run, member, given, over) {
     const { question, recommended, options = [], kind, targets, dependants = [], evidence = [], rulePath, ruleLine, ruleQuote, undo, revises } = given;
     if (!pinned(run)) {
       demand(!OWNER_FLAGS.some(name => given[name] !== undefined), 'typed owner question flags require pinned owner decisions');
@@ -214,7 +216,11 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
       return current?.kind === kind && fold(current.prompt) === fold(question) && sameIds(current.targets, targets);
     });
     if (revises === undefined) {
-      if (!duplicate) return add(run, member.id, body);
+      if (!duplicate) {
+        const id = add(run, member.id, body);
+        event(run.id, member.id, OVER, id, over ?? '');
+        return id;
+      }
       const revisable = protectedKind(kind) && duplicate.asked_by === member.id;
       demand(sameDecision(known.get(duplicate.id), body), `ask-owner: ${duplicate.id} already asks this with other effects or choices. ${
         revisable ? `Change it with --revises ${duplicate.id}` : 'Wait for its answer, or ask what differs in words of its own'}`);
@@ -232,6 +238,9 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
     return revises;
   }
 
+  /** What its asker was working on when a question was first put, or null when that is not known. */
+  const askedOver = (run, id) => readRows(db, 'events', { run_id: run.id, kind: OVER, subject: id })[0]?.detail || null;
+
   function service(run, { question, recommended, options }) {
     if (!pinned(run)) return addQuestion(run, 'service', { question, recommended, options });
     return add(run, 'service', {
@@ -245,11 +254,13 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
   }
 
   function settle(run, row, current, { operationId, action, answer, via }) {
+    const told = new Set([row.asked_by, ...buildersOf(run, row.id)].filter(id => id !== 'service'));
     write(run, 'owner', 'owner_answer', row.id, { generation: current.generation, operationId, action, answer, via }, current.link);
     update(db, 'questions', { run_id: run.id, id: row.id }, { answer, answered_at: time() });
-    if (row.asked_by !== 'service') {
-      post(run.id, 'owner', row.asked_by,
-        `The owner answered [${row.id}]. This answers only that question and grants no access: ${answer}`, { wakes: true });
+    // What it releases is work to give a turn for. Where another question still holds that, no turn is due.
+    for (const memberId of told) {
+      post(run.id, 'owner', memberId,
+        `The owner answered [${row.id}]. This answers only that question and grants no access: ${answer}`);
     }
   }
 
@@ -290,5 +301,8 @@ export function ownerQuestions({ db, currentLink, event, addQuestion, openQuesti
     return applied;
   }
 
-  return { ask, host, latest, pin, pinned, service, settle, supersede };
+  /** The decisions of this round, by question. A question that was replaced has none. */
+  const decided = run => new Map(records(run.id, 'owner_answer').filter(one => one.body.round === run.round).map(({ id, body }) => [id, body.answer]));
+
+  return { ask, askedOver, decided, host, latest, pin, pinned, service, settle, supersede };
 }

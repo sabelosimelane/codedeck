@@ -17,7 +17,7 @@ describe('adaptive-owner-question API', () => {
     const fetch = reply(withQuestions());
     await expect(getRunClarifications(RUN)).resolves.toEqual({
       supported: true, clarifications: [clarificationFixture()], openQuestions: 1, nextQuestionId: 'board-a:Q3', delivery: 'waiting',
-      requested: 3, verified: expect.any(Number), held: null, deferred: 0, extraVerified: 0,
+      requested: 3, verified: expect.any(Number), held: null, deferred: 0, extraVerified: 0, work: null,
     });
     expect(fetch.mock.calls[0][0]).toBe(`/api/pipelines/runs/${RUN}/adaptive`);
   });

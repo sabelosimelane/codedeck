@@ -34,17 +34,22 @@ function setup(decisions = 'owner-v1', ids = ['R1']) {
   const open = db => createBoard({ db, home: run.home, adaptive: { intent: 'deliver' }, currentLink: () => link });
   board = open(run.db);
   const worktree = board.read(run.runId).run.run_worktree;
-  const contents = JSON.stringify({
-    version: 1, intent: 'deliver', progressFile: 'docs/todo.md',
-    obligations: ids.map((id, index) => ({
-      id, text: 'Finish checkout', occurrence: 1, phase: 1,
-      source: { path: 'request', digest: digestOf('checkout'), line: index + 1, section: null },
-    })),
-    ...(decisions !== null && { decisions }),
-  });
-  writeFiles(worktree, { [file]: contents });
-  const brief = `Build checkout.\nOBLIGATIONS ${file} sha256=${digestOf(contents)}`;
-  const rebrief = () => board.rebrief(run.runId, { brief, found: readUnits({ brief, worktree, adaptive: true }) });
+  const briefFor = asked => {
+    const contents = JSON.stringify({
+      version: 1, intent: 'deliver', progressFile: 'docs/todo.md',
+      obligations: ids.map((id, index) => ({
+        id, text: asked, occurrence: 1, phase: 1,
+        source: { path: 'request', digest: digestOf('checkout'), line: index + 1, section: null },
+      })),
+      ...(decisions !== null && { decisions }),
+    });
+    writeFiles(worktree, { [file]: contents });
+    return `Build checkout.\nOBLIGATIONS ${file} sha256=${digestOf(contents)}`;
+  };
+  const rebrief = (asked = 'Finish checkout') => {
+    const brief = briefFor(asked);
+    board.rebrief(run.runId, { brief, found: readUnits({ brief, worktree, adaptive: true }) });
+  };
   rebrief();
   return {
     rebrief,
@@ -59,7 +64,7 @@ const ask = (given = {}) => board.askOwner(run.as('m1'), {
   question: 'Which checkout default?', kind: 'behaviour', targets: ['R1'], ...given,
 }).asked;
 const open = () => board.read(run.runId).questions;
-const journal = () => recoveryPage(run.home, { workflowRunId: link.workflowRunId, afterSeq: 0, size: 100 }).data;
+const journal = () => recoveryPage(run.home, { workflowRunId: link.workflowRunId, afterSeq: 0, size: 100 }).data.filter(one => one.kind !== 'ready_scope');
 const reply = (questionId, given = {}) => ({
   questionId, generation: 1, operationId: randomUUID(), action: 'answer', answer: 'Use delivery', via: 'host',
   questionSeq: journal().findLast(one => one.kind === 'owner_question' && one.subject === questionId)?.seq, ...given,
@@ -204,7 +209,7 @@ it('replays after reconnect and rejects changed retries and cross-question opera
   const { reconnect } = setup();
   const first = ask({ targets: ['T1'] });
   const other = ask({ targets: ['T2'] });
-  board.deliver(run.runId, 'm1');
+  const before = board.messagesFor(run.runId, 'm1').length;
   const given = reply(first);
   expect(apply(given)).toEqual({ state: 'applied', reason: null });
   run.db.close();
@@ -214,7 +219,7 @@ it('replays after reconnect and rejects changed retries and cross-question opera
   expect(apply({ ...given, questionId: other }).state).toBe('conflict');
   expect(apply(reply(first)).state).toBe('conflict');
   expect(open().map(one => one.id)).toEqual([other]);
-  const messages = board.deliver(run.runId, 'm1');
+  const messages = board.messagesFor(run.runId, 'm1').slice(before);
   expect(messages).toHaveLength(1);
   expect(messages[0].body).toContain(first);
   expect(messages[0].body).toMatch(/only.*grants no access/s);
@@ -296,15 +301,16 @@ async function openProject(question) {
   return { crew, answer };
 }
 
-it('puts a later technical question first, then waits on the protected question without a paid turn', async () => {
+it('puts a later technical question first, builds what it releases, then waits on the protected question without a paid turn', async () => {
   const { crew, answer } = await openProject();
   expect(await crew.advance()).toEqual({
     status: 'needs_input', questions: [{ question: '[Q2] Use the workspace runtime?', recommended: 'Use the pinned runtime' }],
   });
   expect(at.turns()[0].prompt).toContain('--targets <ids>');
-  const count = at.turns().length;
   const permission = { status: 'needs_input', questions: [{ question: '[Q1] May I open preview?', recommended: 'Allow' }] };
   expect(await answer('Use the pinned runtime. '.repeat(100).trim())).toEqual(permission);
+  const count = at.turns().length;
+  expect(at.rows('pieces').map(piece => [piece.covers, piece.status])).toEqual([[[], 'merged'], [['T1'], 'merged'], [['T2'], 'open']]);
   expect(at.rows('questions').find(one => one.id === 'Q2').answer).toMatch(/whole answer is in .*answer-Q2.md/);
   expect(await answer('Proceed with your recommendations')).toEqual(permission);
   expect(at.turns()).toHaveLength(count);
@@ -397,10 +403,10 @@ it('keeps the full scope when valid long target IDs exceed the repair detail lim
   expect(journal().at(-1)).toMatchObject({ subject: id, body: { targets, dependants } });
 });
 
-it('records superseded questions and refuses their answers after a new brief', () => {
+it('records superseded questions and refuses their answers after a brief with another request', () => {
   const { rebrief } = setup();
   const id = ask({ kind: 'intake', question: 'What should checkout change, and what result do you expect?', targets: ['request'] });
-  rebrief();
+  rebrief('Finish checkout and the receipt');
   expect(journal().at(-1)).toMatchObject({ kind: 'owner_superseded', subject: id, body: { generation: 1 } });
   expect(apply(reply(id)).state).toBe('conflict');
   expect(open()).toEqual([]);

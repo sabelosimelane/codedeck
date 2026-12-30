@@ -375,8 +375,10 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     await git(member.worktree, 'reset', '-q', '--hard');
     await git(member.worktree, 'clean', '-q', '-fd');
     await git(member.worktree, 'checkout', '-q', '--detach', commit);
+    return kept ? refName(runId, `kept/${member.id}-${kept.slice(0, 8)}`) : null;
   }
 
+  /** Returns the ref its unmerged work is kept under, or null when there was none. */
   const reset = member => queued(() => settle(member, state().run.integration_commit));
 
   /** `checks.final` at the integration commit, in a member's worktree (§11.2). */

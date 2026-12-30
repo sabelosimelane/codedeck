@@ -143,7 +143,7 @@ export function createRecoveryRelay(options) {
   /**
    * Lets the members go on once a question their terminal shows was decided. The board holds the decision; this text decides nothing.
    * Each board and each step counts its questions from Q1, so the number alone says nothing: the question has to be one of
-   * the board at work, asked in the step and attempt that waits, and shown in the words that were decided.
+   * the board at work, asked or put again in the step and attempt that waits, and shown in the words that were decided.
    */
   async function goOnDecided(runId) {
     const run = runStore.get(runId);
@@ -151,7 +151,8 @@ export function createRecoveryRelay(options) {
     const { attempt } = run.steps[run.currentStepIndex];
     const asked = journal.declared(runId).filter(one => one.boardId !== runId).sort((a, b) => a.askedAs - b.askedAs);
     const applied = journal.clarifications(runId).filter(one => one.boardId === asked.at(-1)?.boardId && one.state === 'applied'
-      && one.stepIndex === run.currentStepIndex && one.attempt >= attempt && isShown(run.inputRequest, one)
+      && one.stepIndex === run.currentStepIndex && isShown(run.inputRequest, one)
+      && (one.attempt >= attempt || journal.putIn(runId, one, { stepIndex: run.currentStepIndex, attempt }))
       && one.operationId !== null && !resumed.has(one.operationId));
     if (applied.length === 0) return;
     await resume(runId, `The owner answered ${applied.map(one => one.id).join(', ')}: the board has it. Go on with what is no longer held. ${GRANTS_NOTHING}`);

@@ -117,6 +117,13 @@ function checkFields(value, rules, file, at = '') {
   for (const [key, [what, test]] of Object.entries(rules)) demand(Object.hasOwn(value, key) && test(value[key]), `${file}: ${at}${key} ${what}`);
 }
 
+/** The OBLIGATIONS line of a brief, or null: two briefs with the same line are about the same request. */
+export function obligationsLine(brief) {
+  const lines = new Set([...brief.matchAll(OBLIGATIONS_LINE)].map(match => match[0]));
+  demand(lines.size <= 1, 'the brief has more than one OBLIGATIONS line, and they differ');
+  return [...lines][0] ?? null;
+}
+
 /** What the owner asked for, from the file the brief's OBLIGATIONS line pins by its SHA-256. */
 export function readObligations(root, brief) {
   const lines = new Map([...brief.matchAll(OBLIGATIONS_LINE)].map(match => [match[0], match]));

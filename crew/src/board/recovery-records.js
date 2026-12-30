@@ -5,15 +5,19 @@
 import { demand, isObject } from '../guard.js';
 import { eventData } from './accountability.js';
 import { pathProblem } from './paths.js';
-import { OWNER_QUESTION_DETAIL, OWNER_QUESTION_KINDS, PATTERNS, RECOVERY_KINDS, STAFFING_DETAIL } from './rows.js';
+import { OWNER_QUESTION_DETAIL, OWNER_QUESTION_KINDS, PATTERNS, READY_KIND, RECOVERY_KINDS, STAFFING_DETAIL } from './rows.js';
 
 export const KINDS = RECOVERY_KINDS;
-export const JOURNAL_KINDS = [...KINDS, ...OWNER_QUESTION_KINDS];
+export const JOURNAL_KINDS = [...KINDS, ...OWNER_QUESTION_KINDS, READY_KIND];
 export const DECISION_KINDS = ['technical', 'intake', 'behaviour', 'acceptance', 'permission', 'conflict', 'expansion'];
 export const OWNER_ACTIONS = ['answer', 'accept_recommendation'];
 export const protectedKind = kind => DECISION_KINDS.includes(kind) && kind !== 'technical';
 /** What an owner may answer: escaped, it still fits a detail. */
 export const MOST_ANSWER = 2000;
+/** The items one record lists; `total` counts them all. */
+export const MOST_ITEMS = 100;
+export const MOST_REASONS = 30;
+export const ITEM_STATES = ['ready', 'building', 'held', 'later', 'stuck', 'built'];
 /** The cases a rule collects over its attempts and other names. */
 const MOST_CASES = 100;
 export const isAnswer = value => prose(MOST_ANSWER)(value);
@@ -53,6 +57,7 @@ const rule = matching(/^R[1-9]\d*$/);
 const piece = matching(PATTERNS.piece);
 const member = matching(PATTERNS.member);
 const question = matching(PATTERNS.question);
+const unit = matching(PATTERNS.unit);
 const key = line(300);
 const risk = nullable(prose(1000));
 const stage = oneOf('repair', 'redesign', 'specialist', 'owner');
@@ -125,6 +130,15 @@ const schemas = {
   recovery_scope: [value => value === 'board', service, {
     ready: count, held: count, holds: list(0, 30, exact({ ruleId: rule, pieces, dependants: pieces, free: pieces }), entry => entry.ruleId),
   }],
+  ready_scope: [value => value === 'board', service, {
+    // Why the round waits for the owner, with the questions that were put; null while it works.
+    waiting: nullable(oneOf('answers', 'limit', 'service')), asked: list(0, MOST_REASONS, question), total: count,
+    items: list(0, MOST_ITEMS, exact({
+      id: unit, text: line(200), state: oneOf(...ITEM_STATES),
+      questionIds: list(0, MOST_REASONS, question), ruleIds: list(0, MOST_REASONS, rule), after: list(0, MOST_REASONS, unit),
+    }), entry => entry.id),
+    budget: exact({ minutesUsed: count, minutesLimit: positive, tokensUsed: count, tokensLimit: nullable(positive), unknownTurns: count }),
+  }],
 };
 
 function checkDetail(kind, value, at) {
@@ -143,6 +157,10 @@ function checkDetail(kind, value, at) {
     demand(value.kind !== 'service' || (value.targets.length === 1 && value.targets[0] === 'request'),
       `${at}.targets must be request for a service question`);
   }
+  if (kind === 'ready_scope') {
+    demand((value.waiting === null) === (value.asked.length === 0), `${at}.waiting is given exactly when questions were put`);
+    demand(value.total >= value.items.length, `${at}.total must count every item`);
+  }
   if (kind === 'owner_answer') {
     demand((value.operationId === null) === (value.via === 'terminal'), `${at}.operationId is required exactly for host answers`);
     demand(value.via === 'host' || value.action === 'answer', `${at}.action must be answer at the terminal`);
@@ -155,7 +173,7 @@ export function detailOf(kind, fields) {
   const value = { version: 1, ...fields };
   checkDetail(kind, value, kind);
   const detail = JSON.stringify(value);
-  const limit = kind === 'owner_question' ? OWNER_QUESTION_DETAIL : STAFFING_DETAIL;
+  const limit = ['owner_question', READY_KIND].includes(kind) ? OWNER_QUESTION_DETAIL : STAFFING_DETAIL;
   demand(detail.length <= limit, `${kind} detail must not exceed ${limit} characters`);
   return detail;
 }

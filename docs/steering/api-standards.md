@@ -737,6 +737,7 @@ A new adaptive work run pins `definition.adaptive.decisions: "owner-v1"`, also w
 | `requested` | The number of required criteria |
 | `deferred`, `extraVerified` | 0 for now |
 | `held` | As reported by the board, or else the number of items an undecided question affects |
+| `work` | What the members go on with and what waits, as their board last reported it, or null before it did |
 
 Each clarification has:
 
@@ -751,6 +752,18 @@ Each clarification has:
 | `targets`, `dependants` | The items it decides, at least one, and those that follow from it |
 | `action`, `answer` | What was decided, or null |
 | `seq`, `createdAt` | The record of its current version |
+
+`work` has:
+
+| Field | Meaning |
+|---|---|
+| `boardId`, `recordedAt` | The board that reported it, and when |
+| `waiting`, `asked` | Why nothing more can go on: `answers`, `limit` or `service`, with the board's IDs of the questions. Null and an empty list while there is work |
+| `items`, `total` | Items as `{ id, text, state, questionIds, ruleIds, after }`, and how many there are when not all are listed. `id` is the board's own (`T1`), not a requirement's |
+| `items[].state` | `ready`, `building`, `held` (by the questions and blocked rules named), `later` (after the items in `after`), `stuck` or `built` |
+| `budget` | `minutesUsed`, `minutesLimit`, `tokensUsed`, `tokensLimit` (null without a limit) and `unknownTurns`: with any of these the tokens are a minimum |
+
+The board reports a change, not the passing of time, so `budget` is as of `recordedAt`. An idle wait adds no record.
 
 GET `/runs/:id/adaptive/records` lists every version as a `hold` record with `type: "clarification"`. Its `state` is `blocked`, `answered`, `applied` or `superseded`, and `criterionId` finds it by any item it affects.
 

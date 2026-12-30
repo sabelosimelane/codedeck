@@ -39,7 +39,7 @@ describe('recruit', () => {
     const bodies = messagesFor('m2').map(message => message.body);
     expect(bodies.every(body => body.length <= 2000)).toBe(true);
     expect(bodies.join('')).toBe(handoff);
-    expect(run.board.deliver(run.runId, 'm2')).toHaveLength(bodies.length);
+    expect(run.board.messagesFor(run.runId, 'm2')).toHaveLength(bodies.length);
   });
 
   it('is refused at limits.active', () => {

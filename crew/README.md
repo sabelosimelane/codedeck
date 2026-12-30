@@ -363,6 +363,7 @@ The estimate is one JSON object, with times in milliseconds:
 | `repair_pending` | The specialist waits for a place |
 | `repair_hold`, `repair_answer` | The question to the owner with its generation, and the answer |
 | `recovery_scope` | How much work is ready and held, and what each hold stops |
+| `ready_scope` | Where the owner's decisions are protected: what each item is doing or waits for, the questions put to the owner, and the minutes and tokens used |
 
 `codedeck-crew recovery-answer '{"workflowRunId":"<uuid>","crewRunId":"<uuid>","questionId":"Q1","generation":1,"operationId":"<uuid>","answer":"<text>"}'` hands the owner's answer to the running crew. It prints `{"state","reason"}`: `applied`, `replayed` (the same operation again), `conflict` (another answer or an old generation) or `offline` (no crew is running, nothing was written). CodeDeck calls it; an answer has up to 2,000 characters.
 

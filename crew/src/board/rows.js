@@ -32,6 +32,8 @@ export const RECOVERY_KINDS = Object.freeze([
   'repair_reconciled', 'repair_pending', 'repair_hold', 'repair_answer', 'recovery_scope',
 ]);
 export const OWNER_QUESTION_KINDS = Object.freeze(['owner_question', 'owner_answer', 'owner_superseded']);
+/** What goes on and what waits in a round that protects its owner's decisions, and what the round has used. */
+export const READY_KIND = 'ready_scope';
 const LONG_DETAILS = new Set(['piece_add', 'repair', 'piece_units', 'repair_rule', 'staffing_decision', 'staffing_outcome', ...REUSE_KINDS, ...RECOVERY_KINDS, ...OWNER_QUESTION_KINDS]);
 const OUTCOMES = ['ok', 'failed', 'timed_out', 'stopped', 'usage_limit'];
 
@@ -165,7 +167,7 @@ const TABLES = {
     fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, OWNER_QUESTION_DETAIL) },
     // JSON escaping can expand a 1000-character reason to six times its original length.
     rules: row => {
-      const limit = row.kind === 'owner_question' ? OWNER_QUESTION_DETAIL : LONG_DETAILS.has(row.kind) ? STAFFING_DETAIL : 2000;
+      const limit = ['owner_question', READY_KIND].includes(row.kind) ? OWNER_QUESTION_DETAIL : LONG_DETAILS.has(row.kind) ? STAFFING_DETAIL : 2000;
       return [row.detail.length > limit && ['detail', `must not exceed ${limit} characters`]];
     },
   },

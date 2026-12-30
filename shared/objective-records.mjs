@@ -147,6 +147,7 @@ const shape = rules => (value, at) => {
 const ruleId = id(/^R[1-9]\d*$/);
 const boardQuestionId = id(QUESTION_ID);
 const memberId = id(/^(m[1-9]\d*|reporter)$/);
+const unitId = id(/^(T[1-9]\d*|B1)$/);
 const pieceIds = listed(id(/^P(0|[1-9]\d*)$/), { once: true });
 const stage = choice('repair', 'redesign', 'specialist', 'owner');
 const result = choice('merged', 'failed', 'unable', 'verified');
@@ -192,6 +193,17 @@ const RECOVERY_BODIES = {
   recovery_scope: [choice('board'), byBoard, {
     ready: leaf(count), held: leaf(count), holds: listed(shape({ ruleId, pieces: pieceIds, dependants: pieceIds, free: pieceIds })),
   }],
+  // What goes on, what waits and why, and what the members have used, where the owner's decisions are protected.
+  ready_scope: [choice('board'), byBoard, {
+    waiting: optional(choice('answers', 'limit', 'service')), asked: listed(boardQuestionId, { once: true }), total: leaf(count),
+    items: listed(shape({
+      id: unitId, text: said, state: choice('ready', 'building', 'held', 'later', 'stuck', 'built'),
+      questionIds: listed(boardQuestionId, { once: true }), ruleIds: listed(ruleId, { once: true }), after: listed(unitId, { once: true }),
+    })),
+    budget: shape({
+      minutesUsed: leaf(count), minutesLimit: natural, tokensUsed: leaf(count), tokensLimit: optional(natural), unknownTurns: leaf(count),
+    }),
+  }],
 };
 
 /** The path of the first field of one repair record that is wrong, or null. */
@@ -202,6 +214,8 @@ export function recoveryProblem({ kind, subject, actor, body }) {
   if (wrong) return wrong;
   if (kind === 'repair_chain' && body.reopens === subject) return 'body.reopens';
   if (kind === 'repair_reconciled' && body.sameAs === subject) return 'body.sameAs';
+  if (kind === 'ready_scope' && (body.waiting === null) !== (body.asked.length === 0)) return 'body.waiting';
+  if (kind === 'ready_scope' && body.total < body.items.length) return 'body.total';
   // An answer given here is known by its operation; one typed into the terminal has none.
   if (['repair_answer', 'owner_answer'].includes(kind) && body.via === 'host' && body.operationId === null) return 'body.operationId';
   return null;

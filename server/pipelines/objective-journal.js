@@ -494,6 +494,14 @@ export function createObjectiveJournal(db, { now }) {
       const last = recovery(runId).findLast(({ body }) => body.kind === 'recovery_scope');
       return last === undefined ? null : { ready: last.body.body.ready, held: last.body.body.held };
     },
+    /** What the board said last of what goes on, what waits and what it used, or null when it never said. */
+    work(runId) {
+      const last = recovery(runId).findLast(({ body }) => body.kind === 'ready_scope');
+      return last === undefined ? null : { boardId: last.body.boardId, recordedAt: last.body.at, ...last.body.body };
+    },
+    /** Whether the board put this question to the owner in that step and attempt, also one it first asked in an earlier attempt. */
+    putIn: (runId, { boardId, boardQuestionId }, { stepIndex, attempt }) => recovery(runId).some(({ body }) => body.kind === 'ready_scope'
+      && body.boardId === boardId && body.stepIndex === stepIndex && body.attempt >= attempt && body.body.asked.includes(boardQuestionId)),
     /** The answers the board has not confirmed yet, oldest first, each with the question it is for. */
     pendingAnswers(runId) {
       const waiting = new Map(holds(runId).filter(hold => hold.state === 'answered').map(hold => [hold.questionId, hold]));

@@ -63,7 +63,7 @@ export function recoveryLine(brief, link) {
 export function createRecovery({
   db, now, transaction, currentLink, resting, context, runOf, rawPieces, piecesOf, comparable, unitsOf, roundIssueIds, membersOf, demandBuilder,
   addQuestion, setPiece, setMember, post, newMember, retireMember, reservePiece, nextNumber, event, startedIn, answeredQuestions,
-  observeStaffing, addNote, folderOf,
+  observeStaffing, addNote, folderOf, heldUnits = () => [],
 }) {
   const time = () => now().toISOString();
 
@@ -459,7 +459,7 @@ export function createRecovery({
       const other = all.find(one => one.id === id);
       return other && !OVER.includes(other.status) && (guarded(id) || other.held);
     });
-    if (lost) throw new Refused(`${piece.id} must go on waiting for ${lost}, whose repair is still open`);
+    if (lost) throw new Refused(`${piece.id} must go on waiting for ${lost}, ${guarded(lost) ? 'whose repair is still open' : 'which waits for the owner'}`);
   }
 
   // ---- the member's commands ---------------------------------------------------------------------
@@ -698,7 +698,8 @@ export function createRecovery({
         all = issues.filter(id => of(id).length === 0 || of(id).some(piece => piece.status !== 'merged'))
           .map(id => blocked(piece => of(id).includes(piece)));
       } else {
-        all = unitsOf(run).filter(unit => unit.done === 0).map(unit => blocked(piece => piece.covers.includes(unit.id)));
+        const waiting = heldUnits(run);
+        all = unitsOf(run).filter(unit => unit.done === 0).map(unit => waiting.includes(unit.id) || blocked(piece => piece.covers.includes(unit.id)));
       }
       const held = all.filter(Boolean).length;
       const scope = { ready: all.length - held, held, holds: scopes(rawPieces(run), read(runId).live) };

@@ -157,11 +157,13 @@ function report() {
   crew('report', '--status', 'complete', '--summary', 'Every obligation of this round has its piece');
 }
 const ask = (...args) => crew('ask-owner', ...args);
+const holding = () => crew('status').holds;
+const explain = summary => crew('finish', '--summary', summary);
 const inbox = () => crew('inbox').items.map(one => one.text);
 const plan = (reason, planned) => crew('plan', 'add', ...file({ scope: 'phase', reason, pieces: planned }));
 const members = ${members.toString()};
 if (you === 'reporter') report();
-else await members({ you, status, crew, refusal, record, file, pause, until, mark, marked, once, git, pieces, deliver, recruit, ask, inbox, plan,
+else await members({ you, status, crew, refusal, record, file, pause, until, mark, marked, once, git, pieces, deliver, recruit, ask, inbox, plan, holding, explain,
   read: name => readFileSync(name, 'utf8'), write: (name, text) => writeFileSync(name, text), exit: code => process.exit(code) });
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01,
   usage: { input_tokens: 10, output_tokens: 5 } }) + '\\n');

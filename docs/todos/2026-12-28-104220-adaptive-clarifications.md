@@ -4,7 +4,7 @@
 **Schema**: `docs/schemas/schema.dbml`
 **Plan**: `docs/plans/2026-12-28-104220-adaptive-clarifications-design.md`
 **Status**: In Progress
-**Last completed**: Phase 1: Protect individual owner decisions
+**Last completed**: Phase 2: Keep eligible work moving (built, not yet independently verified)
 **Created**: 2026-12-28
 
 [Read the contract](../specifications/2026-12-28-104220-adaptive-clarifications-spec.md) · [Design and evidence](../plans/2026-12-28-104220-adaptive-clarifications-design.md) · [SQLite model](../schemas/schema.dbml)
@@ -36,10 +36,10 @@ Use Node 22. Each phase gives a test filter for its new cases. From each named w
 > **Outputs:** Safe subsequent turns and a durable idle state for the remaining blocked work.
 > **Closed when:** C04–C05 pass with a sole worker and with peers. Restart and waiting create no paid turns.
 
-- [ ] Start red with a held first item hiding a ready one. Cover colliding labels, two holds on one dependant, a direct claim racing a new hold, cycles, phase barriers, shared writes, distinct hypotheses and global stops (Spec §4, §7 and §12.2).
-- [ ] Map holds by stable IDs. Filter before ranking and recheck atomically for direct claims, reassignments and retries. Recompute on graph, decision, merge and stop events. Allow safe later turns, cancel redundant probes and fence late writes. Keep diagnosis read-only (Spec §3.2, §4 and §7).
-- [ ] Persist waiting, current reasons and budget. Reconcile durable operations with board acknowledgements after restart. Display ready and held work together without restarting the terminal (Spec §4, §9.1 and §11).
-- [ ] Run `adaptive-ready-work` in crew, server and client. Use temporary Git and a controlled clock for solo, in-flight peer and later-turn peer cases in both event orders. Prove ready integration before reply, prerequisite order, refusal, stop, no paid turns on idle reopen and no preview call or write during diagnosis (Spec §12 C04–C05 and §12.1–§12.2).
+- [x] Start red with a held first item hiding a ready one. Cover colliding labels, two holds on one dependant, a direct claim racing a new hold, cycles, phase barriers, shared writes, distinct hypotheses and global stops (Spec §4, §7 and §12.2).
+- [x] Map holds by stable IDs. Filter before ranking and recheck atomically for direct claims, reassignments and retries. Recompute on graph, decision, merge and stop events. Allow safe later turns, cancel redundant probes and fence late writes. Keep diagnosis read-only (Spec §3.2, §4 and §7).
+- [x] Persist waiting, current reasons and budget. Reconcile durable operations with board acknowledgements after restart. Display ready and held work together without restarting the terminal (Spec §4, §9.1 and §11).
+- [x] Run `adaptive-ready-work` in crew, server and client. Use temporary Git and a controlled clock for solo, in-flight peer and later-turn peer cases in both event orders. Prove ready integration before reply, prerequisite order, refusal, stop, no paid turns on idle reopen and no preview call or write during diagnosis (Spec §12 C04–C05 and §12.1–§12.2).
 
 ## Phase 3: Verify ready work once
 
@@ -135,5 +135,15 @@ Use Node 22. Each phase gives a test filter for its new cases. From each named w
 - **Resolved:** the audit register was refreshed and `node scripts/workflow-audit.mjs --check` passes.
 - **Gaps:** recipients and code objects are word lists. A recipient given only by its own name is found only when the object is not plainly code. An unlisted code object is held: sharing a fixture, a cache or a connection now waits for the owner, which it did not before. A held mixed question ends only by Stop and Resume.
 - **Next:** Phase 2, first task.
+
+**2026-12-30 · Phase 2 built, not yet independently verified**
+
+- **Red:** with the board and coordinator from before this phase under the new crew tests, 47 of 92 failed: all 8 rounds and 39 of 84 board tests. The other 45 are tests of the new pure files, or a control. On the same old crew code all 3 server journeys failed. With the host and client from before their change, 4 server and 27 client tests failed. These runs were made after the build, in throwaway copies.
+- **Green:** `adaptive-ready-work` passes in crew (92) and server (10, needs tmux). With `adaptive-owner-question` it passes in client (89).
+- **Rules now:** an open question holds the pieces of its targets and declared dependants, and what depends on those. It holds nothing else. An item two questions name waits for both. The hold is read again inside the transaction of a claim, a finish and a merge. A member whose piece waits gives it back without a release being counted, and its unfinished work is kept under a ref. Waiting starts no turn, also after a restart. An answer does not start a stopped run.
+- **Changed on purpose:** a repeated identical brief no longer closes open questions. An answered item is built while another question is open.
+- **Where:** `crew/src/owner-holds.js` (what waits), `crew/src/ready-scope.js` (what is shown), `board.js`, `crew.js` and `staffing.js` (`claimToSuspend`). The host serves it as `work`, and `RunClarificationsPanel.jsx` shows it.
+- **Gaps:** stopping redundant probes after a confirmed cause is the earlier behaviour. Its tests (`adaptive-reuse-rounds`, `-board`, `-integration`) pass, but none has an owner question open at the same time. The new list was tested in jsdom, not in a browser. Only scripted agents were used. The full suites and `workflow-audit --verify` were not run.
+- **Next:** Phase 3, first task.
 
 Append the phase, red assertion, passing evidence, actual scope, remaining gaps and next task after each session.

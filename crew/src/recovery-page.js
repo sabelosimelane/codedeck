@@ -1,6 +1,6 @@
 /** The ordered repair and owner decision events linked to a workflow run. */
 import { checkedRecord, JOURNAL_KINDS } from './board/recovery-records.js';
-import { OWNER_QUESTION_KINDS, PATTERNS, readRows } from './board/rows.js';
+import { OWNER_QUESTION_KINDS, PATTERNS, READY_KIND, readRows } from './board/rows.js';
 import { absolute, demand, integer, isObject } from './guard.js';
 import { readStore } from './performance.js';
 
@@ -16,7 +16,7 @@ function checkQuery(home, query) {
 
 /** The rule ids whose chains a record needs to have been written before it. */
 function chainsOf(kind, subject, body) {
-  if (OWNER_QUESTION_KINDS.includes(kind)) return [];
+  if (kind === READY_KIND || OWNER_QUESTION_KINDS.includes(kind)) return [];
   if (kind === 'recovery_scope') return body.holds.map(hold => hold.ruleId);
   if (kind === 'repair_chain') return body.reopens === null ? [] : [body.reopens];
   if (kind === 'repair_uncertain') return [subject, ...body.candidates];

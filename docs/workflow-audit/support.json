@@ -1311,5 +1311,43 @@
       ["server/__tests__/suggestion-protocol-reports.test.js", "claim control without counting as typing"],
       ["server/__tests__/suggestion-protocol-reports.test.js", "as user input rather than a report"]
     ]
+  },
+  {
+    "id": "ready-work-relay",
+    "owner": "Objective journal",
+    "risk": "critical",
+    "rule": "The host shows the last ready and held work its board reported, also after a restart, and refuses a damaged record. A decision lets the terminal go on only when the board put that question in the step and attempt that waits.",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/objective-projection.js",
+      "server/pipelines/recovery-relay.js",
+      "shared/objective-records.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "merges what is ready before any reply, waits without a turn over a restart and a crash"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "leaves a stopped run stopped when the answer comes, until Resume"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "diagnoses the clear symptom while a permission and an unclear request wait"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "shows the last ready and held work together, also after a restart of the server"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "stores nothing of a record with a wrong field"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "lets the terminal go on when the board put the question again there"
+      ]
+    ]
   }
 ]

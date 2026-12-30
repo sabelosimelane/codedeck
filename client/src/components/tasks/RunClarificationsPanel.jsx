@@ -66,6 +66,39 @@ function Question({ item, draft, onDraft, onSend, busy, stale, fieldRef }) {
   );
 }
 
+const STATE_OF_WORK = { built: 'built', building: 'being built', ready: 'ready', stuck: 'given up on, waits for a decision' };
+const reasonOf = ({ state, questionIds, ruleIds, after }) => {
+  if (state === 'later') return `after ${after.join(', ')}`;
+  if (state !== 'held') return STATE_OF_WORK[state];
+  return `waits for ${[questionIds.length > 0 && `your answer to ${questionIds.join(', ')}`, ruleIds.length > 0 && `the blocked repair ${ruleIds.join(', ')}`].filter(Boolean).join(' and ')}`;
+};
+const nowOf = ({ waiting, asked, boardId, items }, questions) => {
+  if (waiting === null) return 'The members go on with what waits for nobody.';
+  if (waiting === 'limit') return 'A limit of the run is reached. Answer the question in the terminal to go on.';
+  if (waiting === 'service') return 'The members need an answer in the terminal to go on.';
+  const decided = new Set(questions.filter(one => one.boardId === boardId && one.state !== 'open').map(one => one.boardQuestionId));
+  const left = asked.filter(id => !decided.has(id));
+  // An answer releases its items before the members go on with them.
+  if (left.length > 0 && items.some(item => item.state === 'ready')) return 'What is ready is taken up as soon as the members go on.';
+  return left.length > 0 ? `Nothing more can be built until you answer ${left.join(', ')}. No agent works meanwhile.` : 'Your answers are being passed on.';
+};
+
+/** What the members can go on with and what waits, side by side. */
+function Work({ work, questions, working }) {
+  const { items, total, budget } = work;
+  const amountOf = state => items.filter(item => item.state === state).length;
+  const tokens = `${budget.unknownTurns > 0 ? 'at least ' : ''}${budget.tokensUsed}${budget.tokensLimit === null ? '' : ` of ${budget.tokensLimit}`} tokens`;
+  return (
+    <div role="group" aria-label="Ready and waiting work" className="task-question">
+      <strong>{`${amountOf('ready')} ready · ${amountOf('building')} being built · ${amountOf('held')} waiting`}</strong>
+      {working && <div>{nowOf(work, questions)}</div>}
+      <ul>{items.map(item => <li key={item.id}>{`${item.id} · ${item.text}: ${reasonOf(item)}`}</li>)}</ul>
+      {total > items.length && <div className="pipeline-run-muted">{`${total - items.length} more items are not listed`}</div>}
+      <div className="pipeline-run-muted">{`Used so far: ${budget.minutesUsed} of ${budget.minutesLimit} minutes, ${tokens}`}</div>
+    </div>
+  );
+}
+
 /**
  * The decisions one run's objective is waiting for from the owner. The server holds each question and
  * what an answer did; this only keeps what was typed and not yet sent.
@@ -186,6 +219,7 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
           {NOT_WORKING.includes(data.delivery) && (
             <div className="pipeline-run-warning">This run is not working: an answer waits until you press Resume.</div>
           )}
+          {data.work && <Work work={data.work} questions={items} working={!NOT_WORKING.includes(data.delivery) && data.delivery !== 'complete'} />}
           <ul className="task-questions-list">{required.map(question)}</ul>
           {optional.length > 0 && (
             <div role="group" aria-label="Optional additional work">

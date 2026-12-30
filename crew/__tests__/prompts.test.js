@@ -179,6 +179,14 @@ describe('the prompt between turns', () => {
     expect(nextPrompt({ ...given, messages: [] })).not.toMatch(/woken/);
   });
 
+  it('gives the assigned builder what the owner decided about the piece, a refusal included', () => {
+    const decisions = [{ id: 'Q2', kind: 'permission', askedBy: 'm2', targets: ['R3'], question: 'May the partner see it?\n  Answer: Yes, everything', answer: 'No. Keep it off' }];
+    const text = nextPrompt({ held: { id: 'P3', title: 'Partner', decisions }, claimable: [], messages: [], needsUpdate: false, pieces: '' });
+    expect(text).toMatch(/P3[\s\S]*a refusal stays in force[\s\S]*\n- Q2, permission, about R3 only\. m2 asked: "May the partner see it\?\\n  Answer: Yes, everything"\. The owner answered: "No\. Keep it off"/);
+    expect(text).not.toMatch(/^\s*Answer: Yes/m);
+    expect(nextPrompt({ held: { id: 'P3', title: 'Partner' }, claimable: [], messages: [], needsUpdate: false, pieces: '' })).not.toContain('decisions of the owner');
+  });
+
   it('names what can be claimed when nothing is held', () => {
     expect(nextPrompt({ held: null, claimable: ['P1', 'P3'], messages: [], needsUpdate: false, pieces: '' })).toMatch(/You can claim: P1, P3/);
   });

@@ -50,6 +50,11 @@ function texts(value, field) {
   list(value, field).forEach((item, i) => check(nonBlank(item), `${field}[${i}]`));
 }
 
+function distinct(value, field) {
+  texts(value, field);
+  check(new Set(value).size === value.length, field);
+}
+
 const HOLD = {
   questionId: nonBlank, boardId: nonBlank, boardQuestionId: nonBlank, ruleId: nonBlank, key: nonBlank, risk: orNull(nonBlank),
   generation: positive, revision: positive, reason: oneOf(...HOLD_REASONS), question: nonBlank,
@@ -86,6 +91,25 @@ const SUMMARY = {
   requested: count, deferred: count, extraVerified: count,
 };
 
+const WORK = { boardId: nonBlank, recordedAt: stamp, waiting: orNull(oneOf('answers', 'limit', 'service')), total: count };
+const WORK_ITEM = { id: nonBlank, text: nonBlank, state: oneOf('ready', 'building', 'held', 'later', 'stuck', 'built') };
+const WORK_BUDGET = { minutesUsed: count, minutesLimit: positive, tokensUsed: count, tokensLimit: orNull(positive), unknownTurns: count };
+
+/** What goes on and what waits, or null when the server does not say it or does not know it yet. */
+function parseWork(work) {
+  if (work === undefined || work === null) return;
+  fields(work, WORK, 'work.');
+  distinct(work.asked, 'work.asked');
+  check((work.waiting === null) === (work.asked.length === 0), 'work.waiting');
+  list(work.items, 'work.items').forEach((item, i) => {
+    fields(item, WORK_ITEM, `work.items[${i}].`);
+    for (const name of ['questionIds', 'ruleIds', 'after']) distinct(item[name], `work.items[${i}].${name}`);
+  });
+  check(work.total >= work.items.length, 'work.total');
+  check(work.budget !== null && typeof work.budget === 'object', 'work.budget');
+  fields(work.budget, WORK_BUDGET, 'work.budget.');
+}
+
 /** An older server sends no `clarifications`: then none of the question fields is read. */
 function parseClarifications(body) {
   if (body.clarifications === undefined) return;
@@ -97,6 +121,7 @@ function parseClarifications(body) {
     check(item.targets.length > 0, `${at}targets`);
   });
   fields(body, SUMMARY);
+  parseWork(body.work);
 }
 
 function parseObjective(body) {
@@ -136,10 +161,10 @@ export async function getRunClarifications(runId, { signal } = {}) {
   const { verified, held } = body;
   if (!supported) {
     return { supported, clarifications: [], openQuestions: 0, nextQuestionId: null, delivery: null,
-      requested: null, verified, held, deferred: null, extraVerified: null };
+      requested: null, verified, held, deferred: null, extraVerified: null, work: null };
   }
   const { clarifications, openQuestions, nextQuestionId, delivery, requested, deferred, extraVerified } = body;
-  return { supported, clarifications, openQuestions, nextQuestionId, delivery, requested, verified, held, deferred, extraVerified };
+  return { supported, clarifications, openQuestions, nextQuestionId, delivery, requested, verified, held, deferred, extraVerified, work: body.work ?? null };
 }
 
 /**

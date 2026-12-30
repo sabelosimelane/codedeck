@@ -45,6 +45,10 @@ const bodies = [
   ['repair_hold', 'R1', 'service', row.body],
   ['repair_answer', 'R1', 'owner', { questionId: 'Q3', generation: 1, operationId, answer: 'Go on', via: 'host' }],
   ['recovery_scope', 'board', 'service', { ready: 1, held: 2, holds: [{ ruleId: 'R1', pieces: ['P1'], dependants: ['P2'], free: ['P3'] }] }],
+  ['ready_scope', 'board', 'service', {
+    waiting: 'answers', asked: ['Q1'], total: 1, items: [{ id: 'T1', text: 'Carton', state: 'held', questionIds: ['Q1'], ruleIds: [], after: [] }],
+    budget: { minutesUsed: 3, minutesLimit: 60, tokensUsed: 10, tokensLimit: null, unknownTurns: 0 },
+  }],
 ];
 
 describe('adaptive-recovery: the page the adapter accepts', () => {

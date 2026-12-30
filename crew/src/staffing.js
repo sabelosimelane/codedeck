@@ -106,11 +106,10 @@ export function parallelWork(pieces, sharedPaths, capacity, turnsPerPiece = Infi
 }
 
 /** How many of the claimable pieces can be built at the same time: the work there is for members. */
-function separate(pieces, sharedPaths) {
+const separate = (pieces, sharedPaths) => apart(claimableOf(pieces, sharedPaths).filter(one => !one.takers), sharedPaths);
+function apart(claimable, sharedPaths) {
   const taken = [];
-  for (const piece of claimableOf(pieces, sharedPaths).filter(one => !one.takers)) {
-    if (!taken.some(other => overlap(piece.paths, other.paths, sharedPaths))) taken.push(piece);
-  }
+  for (const piece of claimable) if (!taken.some(other => overlap(piece.paths, other.paths, sharedPaths))) taken.push(piece);
   return taken.length;
 }
 
@@ -179,4 +178,21 @@ export function turnsToGive({ members, pieces, sharedPaths, unread, asking, unco
     if (free) chosen.add(free.id);
   }
   return idle.filter(member => chosen.has(member.id)).map(member => member.id);
+}
+
+/**
+ * The member whose held claim is to be opened, or null: its piece waits for the owner, its turn is over, and there is
+ * more to build than members free to build it. A piece that keeps others off its files frees them this way as well.
+ */
+export function claimToSuspend({ pieces, members, sharedPaths, uncovered, running, resting }) {
+  const parked = pieces.filter(piece => piece.status === 'claimed' && piece.waits_for?.length > 0 && !running.has(piece.claimed_by) && !resting.has(piece.claimed_by));
+  if (parked.length === 0) return null;
+  const free = builders(members).filter(member => !GONE.includes(member.status) && !resting.has(member.id) && !holds(pieces, member.id)).length;
+  const mine = parked.find(piece => {
+    const opened = pieces.map(one => (one === piece ? { ...one, status: 'open', claimed_by: null } : one));
+    const work = claimableOf(opened, sharedPaths)
+      .filter(one => pendingMerges(one, opened).length === 0 && (!one.takers || one.takers.includes(piece.claimed_by)));
+    return apart(work, sharedPaths) + (uncovered > 0 ? 1 : 0) > free;
+  });
+  return mine?.claimed_by ?? null;
 }
