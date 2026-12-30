@@ -80,6 +80,7 @@ function buildRunView(run, decisionCount, runProgress, latestNotes, inheritedSes
     // Whether this run's agents settle their own questions, as the workflow said when it started.
     agentsDecide: run.definition.agentsDecide,
     ...(Object.hasOwn(run.definition, 'developmentOptOut') && { developmentOptOut: run.definition.developmentOptOut }),
+    ...(Object.hasOwn(run.definition, 'developmentProfile') && { developmentProfile: run.definition.developmentProfile }),
     decisionCount,
     notesDir: run.definition.notesDir,
     // The team this run is labelled with, or null; `changed` when its lineup was changed after it started.

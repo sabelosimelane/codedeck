@@ -20,6 +20,10 @@ describe('terminal control fencing',()=>{
   ['hover','\x1b[<35;120;6M'],
   ['foreground colour','\x1b]10;rgb:ffff/eeee/0000\x1b\\'],
   ['background colour','\x1b]11;rgb:0000/0000/0000\x1b\\'],
+  ['wheel','\x1b[<64;120;6M'],
+  ['right click','\x1b[<2;120;6M'],
+  ['focus','\x1b[I'],
+  ['cursor report','\x1b[12;34R'],
  ])('only the current controller forwards %s, without claiming or queuing it',(_,report)=>{
   const {c,sent}=setup();
   const delivered=vi.fn();

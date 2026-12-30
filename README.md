@@ -101,6 +101,14 @@ The highlight stays after copying. Selection alone does not copy, and terminal
 OSC 52 sequences cannot read or overwrite the clipboard. Clipboard failures
 appear as a toast. Resizing or reconnecting ends selection with a notice.
 
+## Links in the terminal
+
+Click a link to open it: a web address in a new browser tab, a file in your
+configured editor. **Right-click** it for more: **Open link** and **Copy link**, or
+**Open in editor**, **Open preview** and **Copy path**. This also works for links that
+show a title instead of their target, such as "developer handoff"; point at one to see
+where it goes. Other kinds of link can only be copied. File links work on the desktop.
+
 ## Tasks
 
 A task is a titled piece of work with its own copy of the project. CodeDeck creates a Git worktree and a branch for it from the project's current commit; you never name either. Tasks keep work apart, so several can be in progress at once, each with its own terminals and workflow runs.
@@ -361,6 +369,9 @@ Choose the Setup agent's effort in **Settings → Workflows → Defaults**, or p
 effort beside a step's agent in a run's **Change team** dialog. **CLI's default**
 uses the command without an effort flag. Effort choices are available for presets
 with a separate effort flag and are pinned when a run starts or changes teams.
+Cursor takes `--effort` (`low`, `medium`, `high`, `xhigh`, `max`); a saved Cursor
+agent such as `command agent --model example-model --force --trust` can be given one of
+those levels in Teams or Change team.
 
 **What a run's Claude Code agents start without.** A run starts a Claude Code agent with
 the advisor and your Claude account's connectors off and with skills listed by name only,
@@ -378,6 +389,11 @@ plugins it started with. The list applies to every agent whose saved command sta
 your environment and get no other switch). An agent whose saved command passes its own
 `--settings` cannot take the list: while the list has entries, a run stops at that agent
 and says so, until you remove `--settings` from the agent or empty the list.
+
+For a workflow step run by Crew, CodeDeck sends the current exclusions with each
+new attempt. Every Claude Code member, including the reporter, uses that list on
+each turn, retry and resume. A reused Crew terminal picks up changes on the next
+workflow attempt. Standalone Crew sessions, Codex and OpenCode are unaffected.
 
 Select a local Git repository project and click **Run workflow** beside **New task**,
 in the strip of Main and the project's tasks above the terminal tabs. Preflight blocks

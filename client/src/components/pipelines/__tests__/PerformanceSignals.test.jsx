@@ -229,6 +229,37 @@ it('counts earlier revisions only for live incidents and distinguishes stalls fr
   expect(screen.queryByText(/Slow run/)).toBeNull();
 });
 
+it('keeps elapsed time without a baseline inline across steps and still alerts on a stall', async () => {
+  vi.useFakeTimers();
+  const reason = 'At least 2 hours active without a timing baseline';
+  const timing = { ...incident, runId: 'r', reason, action: 'Check the latest step output for progress.' };
+  const stall = { ...incident, runId: 'r', reason: 'No screen change past the stall timeout' };
+  const sample = (...incidents) => page([{ ...card, timed: 0, medianActiveMs: null, incidents }]);
+  performanceCards
+    .mockResolvedValueOnce(sample({ ...timing, step: 'Develop' }))
+    .mockResolvedValueOnce(sample(timing))
+    .mockResolvedValueOnce(sample(stall, timing))
+    .mockResolvedValue(sample(timing));
+  const running = (issue) => page([{ id: 'r', status: 'running', issue, activeMs: 7200000 }]);
+  performanceRuns
+    .mockResolvedValueOnce(running(reason))
+    .mockResolvedValueOnce(running(reason))
+    .mockResolvedValueOnce(running(stall.reason))
+    .mockResolvedValue(running(reason));
+  show();
+  await act(async () => {});
+  const tick = () => act(() => vi.advanceTimersByTimeAsync(10000));
+  expect(screen.getByRole('status').textContent).toContain(reason);
+  expect(screen.queryByRole('alert')).toBeNull();
+  await tick();
+  expect(screen.queryByRole('alert')).toBeNull();
+  await tick();
+  expect(screen.getByRole('alert').textContent).toContain(stall.reason);
+  await tick();
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(screen.getByRole('status').textContent).toContain(reason);
+});
+
 it('surfaces new issues at the same count, respects dismissal, clears recovery and re-alerts on recurrence', async () => {
   vi.useFakeTimers();
   const sample = (...incidents) => page([{ ...card, active: 0, incidents }]);

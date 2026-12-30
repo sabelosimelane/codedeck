@@ -2,6 +2,9 @@ import { firstReassignableStep, isDevelopmentStep } from '../../shared/pipeline-
 import { attributedAgent } from './team-attribution.js';
 import { progressForAgent } from './run-machine.js';
 
+/** The profile chosen for one run, for the policy's selection; nothing when the saved one is used. */
+export const chosenProfile = name => (name === undefined ? {} : { profile: name });
+
 export const developmentNode = step => step.kind === 'node' && isDevelopmentStep(step);
 
 /** Resolve a stopped run against today's settings, including steps a later loop can revisit. */
@@ -9,7 +12,7 @@ export async function remainingDeveloper(run, policy, optOut = run.definition.de
   if (!policy || optOut || run.host !== 'local' || run.purpose !== 'work') return null;
   const first = firstReassignableStep(run.definition.steps, run.currentStepIndex);
   if (!run.definition.steps.slice(first).some(developmentNode)) return null;
-  const agent = run.definition.adaptive ? await singleMember(run, policy) : await policy.select({ host: run.host });
+  const agent = run.definition.adaptive ? await singleMember(run, policy) : await policy.select({ host: run.host, ...chosenProfile(run.definition.developmentProfile) });
   if (agent === null) return null;
   await policy.checkRoot(run.worktreeState === 'not_created' ? run.homePath : run.worktreePath);
   return attributedAgent(agent, 'override', null);
@@ -19,7 +22,7 @@ export async function remainingDeveloper(run, policy, optOut = run.definition.de
 async function singleMember(run, policy) {
   if (typeof policy.selectAdaptive !== 'function') throw new TypeError('developmentPolicy.selectAdaptive must be a function for an adaptive run');
   // Throws with status 409 when the saved profile no longer fits one member.
-  const chosen = await policy.selectAdaptive({ host: run.host, intent: run.definition.adaptive.intent });
+  const chosen = await policy.selectAdaptive({ host: run.host, intent: run.definition.adaptive.intent, ...chosenProfile(run.definition.developmentProfile) });
   if (!chosen?.agent) throw new TypeError('developmentPolicy.selectAdaptive must return an agent');
   return chosen.agent;
 }

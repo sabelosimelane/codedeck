@@ -19,6 +19,23 @@ const codexTurn = lines(
 );
 
 describe('the Claude Code adapter', () => {
+  it.each([false, true])('sets only the excluded plugins on each launch (resume %s)', resume => {
+    const options = { model: 'opus', effort: null, conversationId: ID, resume, visible: resume };
+    const agentPluginsOff = ['remember@claude-plugins-official', 'a.b_2@Hub'];
+    const args = claude.args({ ...options, agentPluginsOff });
+    expect(args.filter(arg => arg === '--settings')).toHaveLength(1);
+    expect(JSON.parse(args[args.indexOf('--settings') + 1])).toEqual({
+      enabledPlugins: { 'remember@claude-plugins-official': false, 'a.b_2@Hub': false },
+    });
+    expect(claude.args({ ...options, agentPluginsOff: [] })).toEqual(claude.args(options));
+    expect(claude.args(options)).not.toContain('--settings');
+    for (const adapter of [codex, adapterOf('opencode')]) {
+      expect(adapter.args({ ...options, agentPluginsOff })).toEqual(adapter.args(options));
+    }
+  });
+  it.each([null, 'a@b', ['bad id@hub'], ['a@b', 'a@b']])('rejects invalid launch exclusions %#', agentPluginsOff => {
+    expect(() => claude.args({ model: 'opus', effort: null, conversationId: ID, resume: false, agentPluginsOff })).toThrow(/plugin/i);
+  });
   it('starts a conversation with its own id, prompt on stdin, without sub-agents or permission prompts', () => {
     expect(claude.command).toBe('claude');
     expect(claude.newConversationId()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4/);

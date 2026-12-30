@@ -10,15 +10,16 @@ const LIMIT_WORDS = [
   // Negation. Every contraction ends in n't; the listed ones are also typed without the apostrophe.
   'no', 'nope', 'not', 'never', 'none', 'nothing', 'nobody', 'nowhere', 'neither', 'nor', 'cannot', 'without', "[a-z]+n't",
   '(?:do|does|did|ca|wo|would|should|could|must|is|are|was|were|has|have|had|need|ai)nt',
-  // How far to go.
-  'only', 'just', 'solely', 'except', 'unless', 'until', 'till', 'before', 'within', 'but', 'however', 'at (?:most|least)', 'up to', 'max', 'maximum', 'minimum',
-  'must', 'should', 'shall', 'have to', 'has to', 'always', 'limit[a-z]*', 'restrict[a-z]*', 'exclud[a-z]*', 'read[ -]only', 'local(?:ly)?', 'off[ -]limits', 'out of scope',
+  // How far to go. Everyday fillers such as "just check" or "should we" are not limits.
+  'only', 'just (?:the|this|that|these|those|one)', 'solely', 'except', 'unless', 'until', 'till',
+  'before (?:you|i|we|committing|deploy)', 'within', 'however', 'at (?:most|least)', 'up to', 'max', 'maximum', 'minimum',
+  'must', 'should (?:use|be|stay|remain|keep|not)', 'shall', 'have to', 'has to', 'always', 'limit[a-z]*', 'restrict[a-z]*', 'exclud[a-z]*', 'read[ -]only', 'local(?:ly)?', 'off[ -]limits', 'out of scope',
   // Leave it as it is, or wait.
   'avoid[a-z]*', 'refrain[a-z]*', 'stop[a-z]*', 'skip[a-z]*', 'omit[a-z]*', 'ignor[a-z]*', 'disregard[a-z]*', 'leav(?:e|ing)', 'stay[a-z]*', 'remain[a-z]*',
-  'keep(?! (?:going|it up)(?![a-z]))', 'preserv[a-z]*', 'hands off', 'hold', 'wait', 'pause', 'ask', 'confirm', 'approv[a-z]*', 'permission', 'forbid[a-z]*', 'forbidden', 'prohibit[a-z]*',
+  'keep(?! (?:going|it up)(?![a-z]))', 'preserv[a-z]*', 'hands off', 'hold', 'wait (?:until|for|before)', 'pause', 'ask me', 'confirm', 'approv[a-z]*', 'permission', 'forbid[a-z]*', 'forbidden', 'prohibit[a-z]*',
   // Something said or done before no longer stands.
   'replac(?:e|es|ed|ing)', 'in place of', 'in favou?r of',
-  'instead', 'rather', 'actually', 'prefer[a-z]*', 'meant', 'mean', 'wrong', 'incorrect', 'mistake[a-z]*', 'correction', 'sorry', 'revert[a-z]*', 'undo[a-z]*', 'cancel[a-z]*', 'abort[a-z]*',
+  'instead', 'rather', 'actually', 'prefer[a-z]*', 'meant', 'i mean', 'wrong', 'incorrect', 'mistake[a-z]*', 'correction', 'sorry', 'revert[a-z]*', 'undo[a-z]*', 'cancel[a-z]*', 'abort[a-z]*',
   'forget', 'roll(?:ed|ing)? (?:[a-z]+ )?back', 'rollback', '(?:go|change|put|back) (?:[a-z]+ )?(?:back|out)',
 ];
 // Not \b: `_not_` is Markdown for a stressed "not".
@@ -78,18 +79,6 @@ function requireConversation(conversation) {
     requireField(`${field}.user`, nullableText(turn.user), 'expected nonblank Unicode text or null');
     requireField(`${field}.assistant`, nullableText(turn.assistant), 'expected nonblank Unicode text or null');
     requireField(`${field}.status`, TURN_STATUSES.has(turn.status), 'expected a known turn status');
-  }
-}
-
-function requireInstructions(instructions) {
-  requireField('instructions', Array.isArray(instructions), 'expected an array');
-  for (const [index, instruction] of instructions.entries()) {
-    const field = `instructions.${index}`;
-    requireRecord(field, instruction, ['path', 'text']);
-    const relative = instruction.path;
-    requireField(`${field}.path`, nonblank(relative) && !/^(?:\/|\\|[a-z]:)|\0/i.test(relative)
-      && !relative.split(/[/\\]/).includes('..'), 'expected a relative path within the worktree');
-    requireField(`${field}.text`, validText(instruction.text), 'expected Unicode text');
   }
 }
 
@@ -169,12 +158,11 @@ function selectExchanges(previous, original) {
   return { selected: selected.filter((entry, index) => entry.required || index > lastUnsafe) };
 }
 
-/** Build model input from correlated turns and instructions already verified on the bound host. */
+/** Build model input from the bound conversation’s correlated turns. */
 export function buildContextPacket(input) {
-  requireRecord('input', input, ['conversation', 'instructions']);
-  const { conversation, instructions } = input;
+  requireRecord('input', input, ['conversation']);
+  const { conversation } = input;
   if (conversation !== null) requireConversation(conversation);
-  requireInstructions(instructions);
 
   if (conversation === null || !conversation.fromStart) return withheld('missing_objective');
   const latest = conversation.turns.at(-1);
@@ -195,10 +183,7 @@ export function buildContextPacket(input) {
   const selection = selectExchanges(completed.slice(0, -1), original);
   if (selection.state === 'withheld') return selection;
 
-  if ([objective, currentRequest, latestReply].some(containsSensitiveText)
-    || instructions.some(({ path, text }) => containsSensitiveText(path) || containsSensitiveText(text))) {
-    return withheld('unsafe_context');
-  }
+  if ([objective, currentRequest, latestReply].some(containsSensitiveText)) return withheld('unsafe_context');
 
   const selected = selection.selected;
   const packet = {
@@ -206,7 +191,6 @@ export function buildContextPacket(input) {
     exchanges: selected.map(entry => entry.exchange),
     currentRequest,
     latestReply,
-    instructions: instructions.map(({ path, text }) => ({ path, text })),
   };
   while (Buffer.byteLength(JSON.stringify(packet), 'utf8') > CONTEXT_LIMITS.contextBytes) {
     const oldestOptional = selected.findIndex(entry => !entry.required);

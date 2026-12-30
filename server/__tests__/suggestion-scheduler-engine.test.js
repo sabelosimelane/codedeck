@@ -14,6 +14,7 @@ const suggestion = { status: 'suggestion', text: 'Review this result', revisions
 const state = (value, fields) => ({ type: 'suggestion_state', state: value, ...fields });
 const inactive = state('inactive');
 const finished = state('finished');
+const declined = state('declined');
 const pending = state('pending');
 const visible = state('visible', { id: 'suggestion-id', text: suggestion.text });
 const empty = {
@@ -57,7 +58,7 @@ function fixture() {
   const current = vi.fn(async sessionId => bound[sessionId]);
   const suggest = vi.fn(() => new Promise(resolve => { resolution = resolve; }));
   const newId = vi.fn().mockReturnValueOnce(visible.id).mockReturnValue('next-suggestion-id');
-  const logger = { warn: vi.fn() };
+  const logger = { info: vi.fn(), warn: vi.fn() };
   const scheduler = createSuggestionScheduler({
     configuration: { current: () => currentConfig },
     panes: { observe },
@@ -196,6 +197,22 @@ describe('scheduler engine', () => {
     expect(f.signal().aborted).toBe(false);
   });
 
+  it('asks for a later resumed turn that finished between polls', async () => {
+    const f = fixture();
+    f.bound.a = { ...f.bound.a, origin: 'resume' };
+    f.focus();
+    await advance();
+    expect(frames(f.a)).toEqual([finished]);
+    f.turns.a = 2;
+    f.screen({ ...empty, text: 'reply then prompt' });
+    await advance(1000);
+    expect(f.claim).toHaveBeenCalledTimes(1);
+    f.resolve();
+    await advance();
+    expect(frames(f.a)).toEqual([finished, pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a visible result on the next draft observation', async () => {
     const f = fixture();
     f.focus();
@@ -207,6 +224,24 @@ describe('scheduler engine', () => {
     expect(frames(f.a)).toEqual([pending, visible, finished]);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.signal().aborted).toBe(true);
+  });
+
+  it('still delivers when the empty prompt redraws during the binding check', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    const bind = f.bind.getMockImplementation();
+    let finishBind;
+    f.bind.mockImplementationOnce(scope => new Promise(resolve => {
+      finishBind = () => resolve(bind(scope));
+    }));
+    f.resolve();
+    await advance();
+    f.screen({ ...empty, text: 'prompt redrawn after a clock tick' });
+    finishBind();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
   });
 
   it('drops a result if a draft appears during the binding check at delivery', async () => {
@@ -262,7 +297,7 @@ describe('scheduler engine', () => {
   });
 
   it.each([
-    [{ status: 'none', revisions }, finished],
+    [{ status: 'none', revisions }, declined],
     [{ status: 'failed', reason: 'timeout' }, state('failed', { reason: 'timeout' })],
   ])('delivers %j once and never pays again on refocus', async (result, expected) => {
     const f = fixture();
@@ -273,7 +308,8 @@ describe('scheduler engine', () => {
     f.focus(f.a, false);
     f.focus();
     await advance();
-    expect(frames(f.a)).toEqual([pending, expected, inactive, finished]);
+    expect(frames(f.a)).toEqual([pending, expected]);
+    expect(f.claim).toHaveBeenCalledTimes(1);
     expect(f.suggest).toHaveBeenCalledTimes(1);
     expect(f.signal().aborted).toBe(false);
   });
@@ -301,6 +337,116 @@ function pauseObservation(f) {
   return () => resume();
 }
 
+describe('a completed result while the pane is unfocused', () => {
+  it('retains an insertable suggestion across a mouse press and release while regaining focus', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.scheduler.input('a', '\x1b[<0;55;8M');
+    f.focus(f.a, true, 7);
+    f.scheduler.input('a', '\x1b[<0;55;8m');
+    await advance();
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('pauses polling and keeps one offer through blur and return, checking evidence again before insertion', async () => {
+    const f = await withVisibleSuggestion();
+    f.observe.mockClear();
+    f.read.mockClear();
+    f.focus(f.a, false, 7);
+    f.focus(f.a, false, 7);
+    await advance(30000);
+    expect(f.observe).not.toHaveBeenCalled();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(f.read).toHaveBeenCalledTimes(1);
+    expect(frames(f.a)).toEqual([pending, visible]);
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.claim).toHaveBeenCalledTimes(1);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a withheld reason, even when its retry comes due while blurred', async () => {
+    const f = fixture();
+    const missing = { state: 'withheld', reason: 'missing_reply' };
+    f.read.mockResolvedValue(missing);
+    f.focus();
+    await advance();
+    f.focus(f.a, false);
+    await advance(30000);
+    expect(f.read).toHaveBeenCalledTimes(1);
+    f.focus();
+    await advance();
+    expect(f.read).toHaveBeenCalledTimes(2);
+    expect(frames(f.a)).toEqual([state('withheld', { reason: missing.reason })]);
+    expect(f.suggest).not.toHaveBeenCalled();
+  });
+
+  it('ignores a stale pane read even if focus returned before it finished', async () => {
+    const f = await withVisibleSuggestion();
+    const resume = pauseObservation(f);
+    await advance(1000);
+    f.focus(f.a, false, 7);
+    f.focus(f.a, true, 7);
+    f.screen(draft);
+    resume();
+    f.screen(empty);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['input', f => f.scheduler.input('a', 'x')],
+    ['the next turn', f => f.scheduler.activity('a', { executionStatus: 'running' })],
+    ['a disconnect', f => f.scheduler.released(f.a)],
+    ['session end', f => f.scheduler.ended('a')],
+    ['a takeover', f => f.focus(f.contender)],
+    ['a new input generation', f => f.focus(f.a, true, 8)],
+    ['dismissal', f => f.scheduler.action(f.a, { ...insertAction, action: 'dismiss' })],
+  ])('discards a paused offer after %s', async (_name, change) => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    expect(f.signal().aborted).toBe(false);
+    change(f);
+    expect(f.signal().aborted).toBe(true);
+    f.focus(f.a, true, 8);
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).not.toContainEqual(expect.objectContaining({ type: 'suggestion_insert' }));
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not queue insertion while blurred', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.scheduler.action(f.a, insertAction);
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(frames(f.a)).not.toContainEqual(authorization);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
+  it('invalidates the offer on return when the turn changed behind an identical screen', async () => {
+    const f = await withVisibleSuggestion();
+    f.focus(f.a, false, 7);
+    f.turns.a += 1;
+    f.focus(f.a, true, 7);
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, finished, pending]);
+    f.scheduler.action(f.a, insertAction);
+    f.resolve();
+    await advance();
+    expect(frames(f.a).at(-1)).toMatchObject({ state: 'visible', id: 'next-suggestion-id' });
+    expect(frames(f.a)).not.toContainEqual(authorization);
+  });
+});
+
 function recordedTurn(number) {
   const turnId = `t${number}`;
   const seq = number * 3;
@@ -315,16 +461,9 @@ function recordedEvidence(f) {
   const cwd = '/repo/web';
   Object.assign(f.bound.a, { cwd, worktreeRoot: '/repo' });
   let record = { cwd, conversationId: f.bound.a.conversationId, fromStart: true, events: recordedTurn(1) };
-  const projectRules = [
-    { path: 'AGENTS.md', text: 'Review locally' },
-    { path: 'web/AGENTS.md', text: 'Use focused tests' },
-  ];
-  let rules = { instructions: projectRules };
   const context = createSuggestionContext({
     sessions: { current: f.current },
     readersFor: () => ({ codex: { conversation: () => record } }),
-    instructionsFor: () => rules,
-    instructionsNow: () => rules,
     report: vi.fn(),
   });
   f.read.mockImplementation(context.read);
@@ -333,14 +472,6 @@ function recordedEvidence(f) {
     'new turn': () => record.events.push(...recordedTurn(2)),
     'missing thread': () => { record = null; },
     gap: () => record.events.push({ kind: 'gap', seq: 9, turnId: 't2' }),
-    'unreadable instructions': () => { rules = { reason: 'instructions_unavailable' }; },
-    'restored instructions': () => { rules = { instructions: projectRules }; },
-    'revised instructions': () => { rules = { instructions: [{ path: 'AGENTS.md', text: 'Stop the review' }] }; },
-    'removed instructions': () => { rules = { instructions: [] }; },
-    'added instructions': () => {
-      rules = { instructions: [...projectRules, { path: 'web/AGENTS.override.md', text: 'Wait for approval' }] };
-    },
-    'reordered instructions': () => { rules = { instructions: [...projectRules].reverse() }; },
     'revised reply': () => { record.events[1].text = 'Reviewed a different change'; },
     'revised ordinal': () => f.read.mockImplementation(async (...args) => {
       const candidate = await context.read(...args);
@@ -351,7 +482,7 @@ function recordedEvidence(f) {
 }
 
 const evidenceChanges = [
-  'new turn', 'missing thread', 'gap', 'unreadable instructions', 'revised instructions',
+  'new turn', 'missing thread', 'gap',
   'revised reply', 'revised ordinal', 'unchanged turn',
 ];
 
@@ -386,29 +517,18 @@ function pauseCall(mock, callNumber = 2) {
 }
 
 describe('evidence before the first claim', () => {
-  const originalInstructions = [
-    { path: 'AGENTS.md', text: 'Review locally' },
-    { path: 'web/AGENTS.md', text: 'Use focused tests' },
-  ];
   describe.each([
     ['last pane capture', 'observe', 2],
     // The context read itself looks up the binding twice before the final lookup.
     ['final binding lookup', 'current', 3],
   ])('during %s', (_point, port, callNumber) => {
     it.each([
-      ['unreadable instructions', originalInstructions, 't1', 'Reviewed change 1'],
-      ['revised instructions', [{ path: 'AGENTS.md', text: 'Stop the review' }], 't1', 'Reviewed change 1'],
-      ['removed instructions', [], 't1', 'Reviewed change 1'],
-      ['added instructions', [
-        ...originalInstructions, { path: 'web/AGENTS.override.md', text: 'Wait for approval' },
-      ], 't1', 'Reviewed change 1'],
-      ['reordered instructions', [...originalInstructions].reverse(), 't1', 'Reviewed change 1'],
-      ['new turn', originalInstructions, 't2', 'Reviewed change 2'],
-      ['missing thread', null, null, null],
-      ['gap', null, null, null],
-      ['revised reply', originalInstructions, 't1', 'Reviewed a different change'],
-      ['unchanged turn', originalInstructions, 't1', 'Reviewed change 1'],
-    ])('checks %s before consuming the turn', async (change, instructions, turnId, latestReply) => {
+      ['new turn', 't2', 'Reviewed change 2'],
+      ['missing thread', null, null],
+      ['gap', null, null],
+      ['revised reply', 't1', 'Reviewed a different change'],
+      ['unchanged turn', 't1', 'Reviewed change 1'],
+    ])('checks %s before consuming the turn', async (change, turnId, latestReply) => {
       const f = fixture();
       const changes = recordedEvidence(f);
       const resume = pauseCall(f[port], callNumber);
@@ -426,13 +546,6 @@ describe('evidence before the first claim', () => {
         expect(frames(f.a)).toEqual([state('waiting')]);
         expect(f.claim).not.toHaveBeenCalled();
         expect(f.suggest).not.toHaveBeenCalled();
-        if (change === 'unreadable instructions') {
-          await advance(1000);
-          expect(frames(f.a).at(-1)).toEqual(state('withheld', { reason: 'instructions_unavailable' }));
-          expect(f.claim).not.toHaveBeenCalled();
-          expect(f.suggest).not.toHaveBeenCalled();
-          changes['restored instructions']();
-        }
       }
       await advance(12000);
       if (turnId === null) {
@@ -444,8 +557,9 @@ describe('evidence before the first claim', () => {
       } else {
         expect(f.claim).toHaveBeenCalledTimes(1);
         expect(f.claim.mock.calls[0][0].identity.turnId).toBe(turnId);
+        expect(f.suggest.mock.calls[0][0]).not.toHaveProperty('instructions');
         expect(f.suggest).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ instructions, latestReply }),
+          expect.objectContaining({ latestReply }),
           { signal: f.signal() },
         );
         f.resolve();
@@ -486,6 +600,17 @@ describe('evidence before the first claim', () => {
     expect(f.claim).not.toHaveBeenCalled();
     expect(f.suggest).not.toHaveBeenCalled();
     expect(frames(f.a)).toEqual([state('failed', { reason: 'execution_failed' })]);
+    await f.scheduler.close();
+  });
+
+  it('does not claim or suggest if confirmation no longer matches', async () => {
+    const f = fixture();
+    f.confirms.mockReturnValue(false);
+    f.focus();
+    await advance();
+    expect(f.claim).not.toHaveBeenCalled();
+    expect(f.suggest).not.toHaveBeenCalled();
+    expect(frames(f.a)).toEqual([state('waiting')]);
     await f.scheduler.close();
   });
 });
@@ -587,11 +712,6 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
       ['gap', state('withheld', { reason: 'incomplete_history' })],
       ['revised reply', finished],
       ['unchanged turn', visible],
-      ['unreadable instructions', state('withheld', { reason: 'instructions_unavailable' })],
-      ['revised instructions', finished],
-      ['removed instructions', finished],
-      ['added instructions', finished],
-      ['reordered instructions', finished],
       ...(checksAsyncOrdinal ? [['revised ordinal', finished]] : []),
     ])('checks %s before sending', async (change, outcome) => {
       const f = fixture();
@@ -678,7 +798,6 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
   };
   const paneChanges = [
     ['a draft', f => f.screen(draft)],
-    ['a redrawn prompt', f => f.screen({ ...empty, text: 'another prompt' })],
     ['a dialog', f => f.screen({ ...empty, needsInput: true })],
     ['running work', f => f.screen({ ...empty, executionStatus: 'running' })],
     ['another pane', f => observeOnly(f, { paneId: '%2' })],
@@ -720,6 +839,37 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
     });
   });
 
+  describe.each(['first', 'second'])('while only the pane changes during the %s read', which => {
+    it('still shows or authorizes over a redrawn empty prompt', async () => {
+      const f = fixture();
+      const check = await startEvidenceCheck(f, stage);
+      let resume;
+      if (which === 'second') resume = pauseCall(f.read);
+      else {
+        const read = f.read.getMockImplementation();
+        f.read.mockImplementationOnce(async (...args) => {
+          await new Promise(resolve => { resume = resolve; });
+          return read(...args);
+        });
+      }
+      check();
+      await advance();
+      expect(frames(f.a)).toEqual(initialFrames);
+      f.screen({ ...empty, text: 'another prompt' });
+      resume();
+      await advance(3000);
+
+      const sent = frames(f.a);
+      if (stage === 'insert') {
+        expect(sent).toEqual([pending, visible, authorization, finished]);
+      } else {
+        expect(sent).toEqual([pending, visible]);
+      }
+      expect(f.suggest).toHaveBeenCalledTimes(1);
+      await f.scheduler.close();
+    });
+  });
+
   it.each([
     ['a draft appears', f => f.screen(draft)],
     ['the binding changes', f => { f.bound.a = { ...f.bound.a, conversationId: 'second' }; }],
@@ -757,6 +907,18 @@ describe.each(['delivery', 'insert'])('evidence before %s', stage => {
     resume();
     await advance();
     expect(frames(f.a)).toEqual([...initialFrames, finished]);
+    await f.scheduler.close();
+  });
+
+  it('clears the offer when confirmation no longer matches', async () => {
+    const f = fixture();
+    const check = await startEvidenceCheck(f, stage);
+    f.confirms.mockReturnValue(false);
+    check();
+    await advance();
+    expect(frames(f.a)).toEqual([...initialFrames, finished]);
+    expect(f.signal().aborted).toBe(true);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
     await f.scheduler.close();
   });
 
@@ -836,6 +998,17 @@ describe('single-use suggestion insertion', () => {
     expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
   });
 
+  it.each(['\x1b[<64;55;8M', '\x1b[<2;55;8M', '\x1b[I', '\x1b[<64;55;8M\x1b[<65;55;8M'])(
+    'keeps Insert available through terminal report %j',
+    async data => {
+      const f = await withVisibleSuggestion();
+      f.scheduler.input('a', data);
+      f.scheduler.action(f.a, insertAction);
+      await advance();
+      expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    },
+  );
+
   it('ignores unknown IDs and authorizes concurrent and repeated actions only once after a new check', async () => {
     const f = await withVisibleSuggestion();
     f.scheduler.action(f.a, { ...insertAction, id: 'stale-or-unknown' });
@@ -909,9 +1082,27 @@ describe('single-use suggestion insertion', () => {
     expect(frames(f.a)).toEqual([pending, visible, finished]);
   });
 
+  it('still authorizes after an empty prompt redraws during the final check', async () => {
+    const f = await withVisibleSuggestion();
+    const observe = f.observe.getMockImplementation();
+    let resume;
+    f.observe.mockImplementationOnce(async sessionId => {
+      const first = await observe(sessionId);
+      await new Promise(resolve => { resume = resolve; });
+      return first;
+    });
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(resume).toBeTypeOf('function');
+    f.screen({ ...empty, text: 'changed prompt' });
+    resume();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible, authorization, finished]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['draft', f => f.screen(draft), finished],
-    ['screen change within the check', f => f.screen({ ...empty, text: 'changed prompt' }), finished],
     ['control takeover', f => f.a.controls.mockReturnValue(false), inactive],
     ['workflow or driver takeover', f => f.automatic(), finished],
     ['disconnect', f => f.scheduler.released(f.a), inactive],
@@ -1007,7 +1198,202 @@ describe('the reason of a failed request', () => {
     await advance(1000);
     f.screen({ ...empty, text: 'and again' });
     await advance(1000);
-    expect(frames(f.a)).toEqual([pending, finished, state('failed', { reason: 'execution_failed' }), finished]);
+    expect(frames(f.a)).toEqual([pending, declined, state('failed', { reason: 'execution_failed' }), finished]);
+    await f.scheduler.close();
+  });
+});
+
+describe('an advisor that declined', () => {
+  it('says so, and stays while the terminal only draws itself again, until the next turn', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    expect(frames(f.a)).toEqual([pending, declined]);
+
+    f.screen({ ...empty, text: 'prompt at another size' });
+    await advance(3000);
+    expect(frames(f.a)).toEqual([pending, declined]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+
+    f.turns.a += 1;
+    f.screen({ ...empty, text: 'next answer' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, declined, pending]);
+    f.resolve();
+    await f.scheduler.close();
+  });
+
+  it('does not outlive a draft', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    f.screen(draft);
+    await advance(1000);
+    f.screen(empty);
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, declined, state('waiting'), finished]);
+    await f.scheduler.close();
+  });
+});
+
+describe('a terminal that has not rendered a reply yet', () => {
+  it('waits and asks nobody', async () => {
+    const f = fixture();
+    f.bind.mockResolvedValue({ status: 'pending' });
+    f.focus();
+    await advance(12000);
+    expect(frames(f.a)).toEqual([state('waiting')]);
+    expect(f.suggest).not.toHaveBeenCalled();
+    await f.scheduler.close();
+  });
+});
+
+describe('a terminal with nothing new since the reply that was asked about', () => {
+  const unchanged = { status: 'unchanged' };
+
+  it('keeps what the request ended with, and asks nobody', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve({ status: 'none', revisions });
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'the output of a command of the owner' });
+    await advance(12000);
+    expect(frames(f.a)).toEqual([pending, declined]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('shows nothing where nothing was shown, and never that the conversation is not identified', async () => {
+    const f = fixture();
+    f.bind.mockResolvedValue(unchanged);
+    f.focus();
+    await advance(12000);
+    expect(frames(f.a)).toEqual([finished]);
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.claim).not.toHaveBeenCalled();
+    await f.scheduler.close();
+  });
+
+  it('keeps a suggestion that is on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'the output of a command of the owner' });
+    await advance(1000);
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('delivers a pending suggestion while the asked reply is no longer on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'an earlier part of the same reply' });
+    f.resolve();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('inserts a suggestion while the asked reply is no longer on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'an earlier part of the same reply' });
+    await advance();
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([
+      pending, visible,
+      { type: 'suggestion_insert', id: visible.id, inputGeneration: 0 },
+      finished,
+    ]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+});
+
+describe('the outcome of a request', () => {
+  const outcomes = f => f.logger.info.mock.calls;
+  const outcome = fields => ['suggestion.outcome', { sessionId: 'a', provider: 'codex', ...fields }];
+
+  it.each([
+    ['a suggestion', suggestion, { outcome: 'shown' }],
+    ['no suggestion', { status: 'none', revisions }, { outcome: 'declined' }],
+    ['a failure', { status: 'failed', reason: 'timeout' }, { outcome: 'failed', reason: 'timeout' }],
+    ['an advisor that was switched off', { status: 'inactive' }, { outcome: 'inactive' }],
+    ['an answer for other settings', { ...suggestion, revisions: { ...revisions, settingsRevision: 2 } }, { outcome: 'discarded', cause: 'changed' }],
+  ])('is logged once for %s, without its text', async (_name, result, fields) => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    expect(outcomes(f)).toEqual([]);
+    f.resolve(result);
+    await advance(3000);
+    expect(outcomes(f)).toEqual([outcome(fields)]);
+    expect(JSON.stringify(outcomes(f))).not.toContain(suggestion.text);
+    await f.scheduler.close();
+    expect(outcomes(f)).toEqual([outcome(fields)]);
+  });
+
+  it('is logged as failed for a request that threw', async () => {
+    const f = fixture();
+    f.suggest.mockRejectedValueOnce(new Error('private'));
+    f.focus();
+    await advance();
+    await advance();
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'failed', reason: 'execution_failed' })]);
+    expect(JSON.stringify(outcomes(f))).not.toContain('private');
+    await f.scheduler.close();
+  });
+
+  it.each([
+    ['the owner looked away', f => f.focus(f.a, false), 'left'],
+    ['the owner typed', f => f.scheduler.input('a', 'x'), 'input'],
+    ['the terminal ended', f => f.scheduler.ended('a'), 'left'],
+    ['the backend stopped', f => f.scheduler.close(), 'shutdown'],
+  ])('is logged as cancelled when %s before the answer', async (_name, stop, cause) => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    // Closing waits for the request, which the advisor ends when it is told to stop.
+    const stopping = stop(f);
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'cancelled', cause })]);
+    f.resolve();
+    await advance(1000);
+    await stopping;
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'cancelled', cause })]);
+    await f.scheduler.close();
+  });
+
+  it('is logged as discarded when the terminal changed before the answer could be shown', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.turns.a += 1;
+    f.screen({ ...empty, text: 'another answer' });
+    f.resolve();
+    await advance(1000);
+    expect(outcomes(f)[0]).toEqual(outcome({ outcome: 'discarded', cause: 'changed' }));
+    // The turn that replaced it is asked about in its place.
+    f.resolve();
+    await advance(1000);
+    expect(outcomes(f)).toEqual([outcome({ outcome: 'discarded', cause: 'changed' }), outcome({ outcome: 'shown' })]);
     await f.scheduler.close();
   });
 });

@@ -19,7 +19,7 @@ import { loadProjectConfig } from './config.js';
 import { discoverChecks } from './discover-checks.js';
 import { forScheduling } from './investigation.js';
 import { gitOutput } from './git.js';
-import { absolute, demand, isObject, text } from './guard.js';
+import { absolute, checkedPluginsOff, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
 import { loadProfile } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
@@ -190,6 +190,7 @@ export async function openCrew({
   const stays = new Set();
   let lastBrief = null;
   let workflowLink = null;
+  let agentPluginsOff = [];
   // A brief that could not be taken in yet; an answer tries it again.
   let refused = null;
   let later = [];
@@ -543,6 +544,8 @@ export async function openCrew({
       const input = inbox.shift();
       if (input.type === 'brief') {
         workflowLink = Object.hasOwn(input, 'link') ? input.link : null;
+        // A new brief replaces the policy. Answers, corrections and retries keep it.
+        agentPluginsOff = input.agentPluginsOff;
         await takeBrief(input.brief);
       } else if (input.type === 'answer') {
         const result = await takeAnswer(input.text);
@@ -568,7 +571,7 @@ export async function openCrew({
     let result = { conversationId, outcome: 'failed', exitCode: null, tokens: null, costUsd: null };
     try {
       result = await runTurn({
-        adapter, model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd,
+        adapter, model: member.config.model, effort: member.config.effort, conversationId, prompt, cwd, agentPluginsOff,
         visible: autoChecks && member.id !== REPORTER && env.TMUX_PANE !== undefined,
         role: 'builder',
         env: memberEnv(member.id, variables),
@@ -1081,8 +1084,14 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       const field = Object.hasOwn(INPUTS, input?.type) ? INPUTS[input.type] : null;
       demand(field !== null, 'post: type must be brief, correction or answer');
       text(input[field], `post: ${field}`);
-      if (input.type === 'brief' && Object.hasOwn(input, 'link')) {
-        inbox.push({ type: 'brief', brief: input.brief, link: checkedLink(input.link) });
+      const hasPlugins = Object.hasOwn(input, 'agentPluginsOff');
+      const linked = input.type === 'brief' && Object.hasOwn(input, 'link');
+      demand(!hasPlugins || linked, 'workflow plugins require a linked brief');
+      if (input.type === 'brief') {
+        inbox.push({
+          type: 'brief', brief: input.brief, ...(linked && { link: checkedLink(input.link) }),
+          agentPluginsOff: hasPlugins ? checkedPluginsOff(input.agentPluginsOff) : [],
+        });
       } else inbox.push(input);
       notify();
     },

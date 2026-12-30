@@ -31,11 +31,12 @@ export const AGENT_PRESETS = Object.freeze([
     id: 'cursor',
     label: 'Cursor',
     executable: 'agent',
-    // Cursor model names carry the effort (for example gpt-5.6-sol-high), so there is no effort argument.
-    efforts: Object.freeze([]),
-    effortArgs: null,
+    // The current CLI takes --effort. none and minimal stay out: they are model-specific, and a
+    // model that does not offer the chosen level stops the launch.
+    efforts: Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']),
+    effortArgs: effort => `--effort ${effort}`,
     skipPermissionsFlag: '--force --trust',
-    modelExample: 'gpt-5.6-sol-high',
+    modelExample: 'gpt-5.6-sol',
   }),
   Object.freeze({
     id: 'agy',

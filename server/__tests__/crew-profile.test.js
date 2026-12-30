@@ -75,6 +75,17 @@ describe('workflow attempt header', () => {
   it('identifies the exact workflow attempt on every new brief', () => {
     expect(crew.workflowHeader(run, 2, 3)).toBe('CodeDeck workflow attempt: run-' + run + '-2-3\n');
   });
+  it('puts the explicit plugin exclusions immediately after the attempt line, including an empty list', () => {
+    const firstLine = 'CodeDeck workflow attempt: run-' + run + '-2-3\n';
+    expect(crew.workflowHeader(run, 2, 3, ['remember@local', 'notes@example'])).toBe(
+      firstLine + 'CodeDeck workflow plugins off: ["remember@local","notes@example"]\n');
+    expect(crew.workflowHeader(run, 2, 3, [])).toBe(firstLine + 'CodeDeck workflow plugins off: []\n');
+  });
+  it('rejects invalid explicit plugin lists', () => {
+    for (const value of [undefined, null, 'notes@example', new Array(1), ['bad'], ['a@b', 'a@b']]) {
+      expect(() => crew.workflowHeader(run, 2, 3, value)).toThrow(/agentPluginsOff/);
+    }
+  });
   it.each([['bad', 0, 1], [run, -1, 1], [run, 33, 1], [run, 0, 0], [run, 0, 1.5]])
     ('rejects invalid attempt coordinates %s %i %i', (id, index, attempt) => {
       expect(() => crew.workflowHeader(id, index, attempt)).toThrow(/workflow/);

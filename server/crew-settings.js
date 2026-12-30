@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
-import { isUuid } from '../shared/pipeline-definitions.mjs';
+import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
 import { validateQualitySource } from '../shared/crew-quality.mjs';
 import { crewStatuses, isCrewRunId, validateCrewActivityPage, validateCrewEffortSource, validateCrewPerformancePage, validateCrewRecoveryPage, validateCrewRecoveryReply, validateCrewReusePage, validateCrewStaffingPage } from '../shared/crew-performance.mjs';
 
@@ -69,13 +69,24 @@ function launchersOf(agents) {
   });
 }
 
-/** The saved profile a launcher's command names, or a refusal the owner can act on. */
-function profileNameOf(command, profiles) {
+/**
+ * The command of a launcher and the saved profile it runs, or a refusal the owner can act on.
+ * `chosen`, a profile picked for one run, takes the place of the one the saved command names.
+ */
+function launchOf(command, profiles, chosen) {
   const launch = LAUNCHES.exec(command);
-  const args = command.slice(launch.index + launch[0].length).trim();
-  const name = INTERACTIVE.exec(args)?.[2];
-  if (!name || !Object.hasOwn(profiles, name)) throw new CrewSettingsError(NO_PROFILE, 409);
-  return name;
+  const start = command.slice(0, launch.index + launch[0].length).trimEnd();
+  const name = INTERACTIVE.exec(command.slice(start.length).trim())?.[2];
+  if (!name || (chosen === undefined && !Object.hasOwn(profiles, name))) throw new CrewSettingsError(NO_PROFILE, 409);
+  if (chosen === undefined) return { name, command };
+  if (!Object.hasOwn(profiles, chosen)) {
+    throw new CrewSettingsError(`Crew profile ${chosen} is not saved. Choose another, or add it in Settings → Agents.`, 409);
+  }
+  return { name: chosen, command: `${start} --profile ${chosen}` };
+}
+
+function checkChosen(selection) {
+  if (Object.hasOwn(selection, 'profile') && !isDevelopmentProfileName(selection.profile)) throw new Error(`crew settings: invalid profile. ${DEVELOPMENT_PROFILE_RULE}`);
 }
 
 /** Refuses a profile an adaptive run cannot pin, naming every field that is wrong. */
@@ -275,16 +286,22 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       const { host, agents } = selection;
       if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
       if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
+      checkChosen(selection);
+      const { profile } = selection;
+      // Without a crew the step keeps its own agent; a profile the owner chose is refused, not forgotten.
+      const none = why => {
+        if (profile !== undefined) throw new CrewSettingsError(`Crew profile ${profile} cannot be used: ${why}.`, 409);
+        return null;
+      };
       const launchers = launchersOf(agents);
-      if (host !== 'local') return null;
+      if (host !== 'local') return none(`crews work on this machine only, not on ${host}`);
       const { enabled, revision, profiles } = await read();
-      if (!enabled || revision === null) return null;
+      if (!enabled || revision === null) return none('crews are switched off in Settings → Agents');
       if (launchers.length !== 1) {
         throw new CrewSettingsError('Develop needs exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
       }
       const [agent] = launchers;
-      const command = agent.launchCommand;
-      profileNameOf(command, profiles);
+      const { command } = launchOf(agent.launchCommand, profiles, profile);
       return { ...agent, launchCommand: command + ' --auto-checks' };
     },
     /** The one saved agent an adaptive Develop step runs, with the profile to pin. Nothing is converted or enabled. */
@@ -294,6 +311,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
       if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
       if (!INTENTS.includes(intent)) throw new Error('crew settings: intent must be deliver or diagnose');
+      checkChosen(selection);
       const launchers = launchersOf(agents);
       if (host !== 'local') throw new CrewSettingsError(`Adaptive runs work on this machine only, not on ${host}.`, 409);
       const { enabled, revision, profiles } = await read();
@@ -303,12 +321,12 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
         throw new CrewSettingsError('Adaptive runs need exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
       }
       const [agent] = launchers;
-      const name = profileNameOf(agent.launchCommand, profiles);
+      const { name, command } = launchOf(agent.launchCommand, profiles, selection.profile);
       const profile = profiles[name];
       checkAdaptiveProfile(name, profile);
       const { active, total, minutes, turnMinutes, turnsPerPiece, tokens } = profile.limits;
       return {
-        agent: { ...agent, launchCommand: `${agent.launchCommand} --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}` },
+        agent: { ...agent, launchCommand: `${command} --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}` },
         profile: {
           name,
           revision: createHash('sha256').update(JSON.stringify(profile)).digest('hex'),

@@ -195,21 +195,25 @@ try {
   await losses();
   step('both buttons work with Enter and Space');
 
-  // Only the active pane has a bar. The other one gets its own when it becomes active.
-  await suggested();
+  // Switching panes keeps delivered advice in its own pane. New advice needs focus.
+  const retained = await suggested();
   stage.turn(RIGHT, 'Right task');
   await wait(300);
   assert.equal(await barIn(RIGHT).count(), 0);
   await card(RIGHT).locator('.xterm-screen').click();
   await barIn(RIGHT).getByText(advice('Right task'), { exact: true }).waitFor();
-  assert.equal(await bars.count(), 1);
+  assert.equal(await bars.count(), 2);
+  assert.ok(await barIn(LEFT).getByText(retained, { exact: true }).isVisible());
   assert.equal(await focusedIn(), RIGHT);
   await barIn(RIGHT).getByRole('button', { name: /^Insert/ }).click();
   await until(() => right.received.endsWith(PASTE(advice('Right task'))), 'the paste in the right terminal');
   assert.deepEqual(right.submissions, []);
   await card(LEFT).locator('.xterm-screen').click();
   await until(async () => await focusedIn() === LEFT, 'the keyboard back in the left terminal');
-  step('one bar for two panes');
+  assert.ok(await barIn(LEFT).getByText(retained, { exact: true }).isVisible());
+  await dismiss.click();
+  await noBar('after dismissing the retained advice');
+  step('each pane keeps its own delivered suggestion');
 
   // The bar would resize the terminal, which ends a selection: it waits until the owner is done.
   await suggested();
@@ -272,7 +276,7 @@ try {
     await barIn(LEFT).getByText(look).waitFor();
     await picture(name);
     assert.match(await barIn(LEFT).ariaSnapshot(), look);
-    assert.equal(await barIn(LEFT).getByRole('button').count(), 0);
+    assert.deepEqual(await barIn(LEFT).getByRole('button').allTextContents(), ['Dismiss']);
     assert.equal(await focusedIn(), LEFT);
     assert.equal(await readDuring(() => page.keyboard.press('Control+Space')), '\x00');
   }

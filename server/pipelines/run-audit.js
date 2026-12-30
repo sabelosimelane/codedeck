@@ -26,6 +26,11 @@ function checked(row) {
   return row;
 }
 
+function checkStoredEvent(row) {
+  check('id', Number.isSafeInteger(row.id) && row.id > 0);
+  checked(row);
+}
+
 // The retry is journalled on the attempt that ended, and names the next attempt.
 export function testRetryKind(detail, attempt) {
   if (detail?.startsWith('Test progress retry ' + attempt + ' ')) return 'progress';
@@ -81,6 +86,30 @@ export function createRunAudit(db) {
     acceptedVerificationAttempts(runId, stepIndex) {
       return acceptedAttempts(runId, stepIndex, null);
     },
+    // Resumes and agent restarts change the executing attempt, not the assignment.
+    repairAssignmentAttempt(runId, stepIndex) {
+      check('runId', isUuid(runId));
+      check('stepIndex', Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);
+      const start = db.prepare(`SELECT * FROM pipeline_run_audit WHERE runId=? AND stepIndex=?
+        AND kind='start' ORDER BY id DESC LIMIT 1`).get(runId, stepIndex);
+      if (!start) throw new Error(`Missing run audit start for run ${runId} step ${stepIndex}`);
+      checkStoredEvent(start);
+      check('start attempt', start.attempt > 0);
+      return start.attempt;
+    },
+    acceptedRepairContinue(runId, stepIndex, attempt, pass) {
+      check('runId', isUuid(runId));
+      check('stepIndex', Number.isInteger(stepIndex) && stepIndex >= 0 && stepIndex <= 32);
+      check('attempt', Number.isSafeInteger(attempt) && attempt > 0);
+      check('pass', Number.isSafeInteger(pass) && pass > 0);
+      // Read the run's tail before checking coordinates. Newer activity anywhere
+      // in the run invalidates an earlier failed handoff.
+      const rows = db.prepare('SELECT * FROM pipeline_run_audit WHERE runId=? ORDER BY id DESC LIMIT 2').all(runId);
+      rows.forEach(checkStoredEvent);
+      const [failure, signal] = rows;
+      return failure?.kind === 'error' && signal?.kind === 'signal_accepted' && signal.detail === 'CONTINUE'
+        && rows.every(row => row.stepIndex === stepIndex && row.attempt === attempt && row.pass === pass);
+    },
     timingEvents(runId) {
       check('runId',isUuid(runId));
       return db.prepare('SELECT stepIndex, kind, detail, createdAt FROM pipeline_run_audit WHERE runId=? ORDER BY id').all(runId);
@@ -115,10 +144,7 @@ export function createRunAudit(db) {
       const params = stepIndex === null ? [runId] : [runId,stepIndex];
       const total = db.prepare(`SELECT count(*) AS n FROM pipeline_run_audit ${where}`).get(...params).n;
       const data = db.prepare(`SELECT * FROM pipeline_run_audit ${where} ORDER BY id ${direction} LIMIT ? OFFSET ?`).all(...params,size,page*size);
-      for (const row of data) {
-        check('id',Number.isSafeInteger(row.id) && row.id > 0);
-        checked(row);
-      }
+      data.forEach(checkStoredEvent);
       return {data,page:{currentPage:page,size,totalElements:total,totalPages:Math.ceil(total/size),hasNextPage:(page+1)*size<total}};
     },
   };

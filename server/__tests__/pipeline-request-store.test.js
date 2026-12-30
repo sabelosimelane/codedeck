@@ -45,6 +45,15 @@ describe('pipeline request store', () => {
     expect(() => store.reserve('invalid-choice', JSON.stringify({...params,developmentOptOut:null}))).toThrow(/params.developmentOptOut/);
   });
 
+  it('keeps the development profile chosen for the run in the request identity', () => {
+    const { store } = setup();
+    const recorded = serializeStartParams({ ...params, newTask: {}, developmentProfile: 'fast' });
+    expect(JSON.parse(recorded).developmentProfile).toBe('fast');
+    expect(store.reserve('profile', recorded).params).toBe(recorded);
+    expect(JSON.parse(serializeStartParams({ ...params, newTask: {} }))).not.toHaveProperty('developmentProfile');
+    expect(() => store.reserve('invalid-profile', JSON.stringify({ ...JSON.parse(recorded), developmentProfile: 'A b' }))).toThrow(/params.developmentProfile/);
+  });
+
   describe('reservedAttachmentIdentities', () => {
     it('returns the ordered identities a reservation recorded', () => {
       const attachments = [{ name: 'a.txt', sizeBytes: 1, digest: DIGEST_A }, { name: 'a.txt', sizeBytes: 2, digest: DIGEST_B }];

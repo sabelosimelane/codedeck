@@ -5,7 +5,7 @@ import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import { readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DRIVER_BREAKER, DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { createDriverEvents } from './events.js';
-import { cellsKeptInSight, scrollsDraft, showsLine } from './input-readers.js';
+import { cellsKeptInSight, scrollsDraft, showsLine, stillDrawing } from './input-readers.js';
 import { agentStillFits, DriverDecisionError } from './model.js';
 import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
@@ -514,9 +514,10 @@ export function createDriverEngine(dependencies) {
       else if (watch.stale) watch.failure = askAboutInput();
       else if (after.observation === undefined) doubt(watch, 'reading');
       else {
-        // Until the first echo, only the original empty Codex prompt permits another read.
+        // Until the draft is complete, the original empty Codex prompt, a prefix of the line, and Codex's leftover placeholder permit another read.
         if (codex && !settling && reading < DRIVER_LIMITS.echoReadings && !after.failed
-            && compareStop(stop, after.observation, after.context) === 'same') continue;
+            && (compareStop(stop, after.observation, after.context) === 'same'
+              || stillDrawing(reserved.agentCli, after.observation?.input, prompt))) continue;
         const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, ...typed, context: after.context });
         // A terminal that ended leaves no second reading to count.
         if (unlike !== null) doubt(watch, unlike, after.observation === null ? null : whatDiffered({ before: before.observation, after: after.observation }));

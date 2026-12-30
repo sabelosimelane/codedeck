@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { render, act, cleanup, fireEvent, screen } from '@testing-library/react';
+import { render, act, cleanup, fireEvent, screen, within } from '@testing-library/react';
 import React from 'react';
 
 /** The suggestion bar in the real Terminal: only socket frames, keys and clicks go in, and only frames come out. */
@@ -159,6 +159,31 @@ describe('suggestion bar in the terminal', () => {
       expect(document.activeElement).toBe(term.textarea);
     });
 
+    it('keeps a reserved footer while the bar is hidden so showing it does not resize the terminal', () => {
+      const { container, ws } = open();
+      const slot = container.querySelector('[data-suggestion-slot]');
+      expect(slot).not.toBeNull();
+      expect(bar()).toBeNull();
+      const reserved = slot.getAttribute('data-reserved');
+      expect(slot.style.height).toBe('56px');
+      receive(ws, visible());
+      expect(bar()?.textContent).toContain(TEXT);
+      expect(slot.getAttribute('data-reserved')).toBe(reserved);
+      expect(slot.style.height).toBe('56px');
+      expect(slot.contains(bar())).toBe(true);
+    });
+
+    it('keeps the reserved footer height when a long suggestion wraps', () => {
+      const { container, ws } = open();
+      const slot = container.querySelector('[data-suggestion-slot]');
+      const wrapped = `${'Compare this failure with the same test on the base branch. '.repeat(7)}Keep the footer still.`;
+      expect(slot.style.height).toBe('56px');
+      receive(ws, visible('advice-wrap', wrapped));
+      expect(bar()?.textContent).toContain(wrapped);
+      expect(slot.style.height).toBe('56px');
+      expect(slot.style.overflow).toBe('hidden');
+    });
+
     it.each(['inactive', 'waiting', 'finished'])('shows nothing in state %s', name => {
       const { ws } = open();
       receive(ws, state(name));
@@ -166,13 +191,18 @@ describe('suggestion bar in the terminal', () => {
     });
 
     it('says why there is no suggestion', () => {
-      const { ws } = open();
+      const { ws, term } = open();
       receive(ws, { type: 'suggestion_state', state: 'withheld', reason: 'missing_objective' });
       expect(bar()?.textContent).toContain('Suggestion unavailable · Original request missing');
       expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+      fireEvent.click(button('Dismiss'));
+      expect(bar()).toBeNull();
+      expect(actions(ws)).toEqual([]);
+      expect(inputs(ws)).toEqual([]);
+      expect(document.activeElement).toBe(term.textarea);
     });
 
-    it('shows one bar for two panes, in the active one', () => {
+    it('keeps delivered bars in their own panes when switching focus', () => {
       const panes = active => (
         <>
           <section aria-label="left"><Terminal sessionId="demo-1" cwd="/srv/app" isVisible isActivePane={active === 'left'} /></section>
@@ -190,8 +220,12 @@ describe('suggestion bar in the terminal', () => {
       expect(screen.getByRole('region', { name: 'left' }).contains(bar())).toBe(true);
 
       rerender(panes('right'));
-      expect(bar()).toBeNull();
+      expect(screen.getByRole('region', { name: 'left' }).contains(bar())).toBe(true);
       receive(right, visible('advice-2'));
+      expect(screen.getAllByRole('status', { name: 'Suggested next prompt' })).toHaveLength(2);
+      fireEvent.click(within(screen.getByRole('region', { name: 'left' })).getByRole('button', { name: 'Dismiss' }));
+      expect(actions(left)).toEqual([{ ...insertAction, action: 'dismiss' }]);
+      expect(actions(right)).toEqual([]);
       expect(screen.getByRole('region', { name: 'right' }).contains(bar())).toBe(true);
     });
 
@@ -440,12 +474,20 @@ describe('suggestion bar in the terminal', () => {
       expect(bar()?.textContent).toContain(TEXT);
     });
 
-    it.each(['blur', 'inactive', 'waiting'])('hides expired advice on %s without ending the selection', event => {
+    it('keeps the bar and the selection on blur', () => {
+      const { container } = openVisible();
+      select(container);
+      const original = bar();
+      act(() => window.dispatchEvent(new Event('blur')));
+      expect(bar()).toBe(original);
+      screen.getByText(/Display paused for selection/);
+    });
+
+    it.each(['inactive', 'waiting'])('hides expired advice on %s without ending the selection', event => {
       const { ws, container, term } = openVisible();
       select(container);
       const original = bar();
-      if (event === 'blur') act(() => window.dispatchEvent(new Event('blur')));
-      else receive(ws, state(event));
+      receive(ws, state(event));
       expect(bar()).toBeNull();
       expect(original.isConnected).toBe(true); // keep the terminal's height until selection ends
       expect(getComputedStyle(original).visibility).toBe('hidden');

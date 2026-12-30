@@ -48,6 +48,23 @@ describe('Kiro CLI live profile', () => {
     expect(classify('kiro-cli', 'working.txt')).toMatchObject({ agentCli: 'kiro', executionStatus: 'running', executionReason: 'agent_working' });
   });
 
+  it.each(['idle-sidebar.txt', 'idle-pane.txt'])('reads a boxed idle prompt as ready for %s', name => {
+    const lines = screen(name);
+    expect(kiro.promptVisible(lines)).toBe(true);
+    expect(kiro.read(lines)).toEqual({ turn: 'idle', backgroundShells: 0 });
+    expect(kiro.draftPending(lines)).toBe(false);
+    const state = classify('bun', name);
+    expect(state).toMatchObject({ agentCli: 'kiro', executionStatus: 'idle', executionReason: 'agent_prompt_idle' });
+    expect(classifyReadiness({ ...state, lines, profile: findAgentProfile({ foregroundCommand: 'bun', lines }), isAlive: true, entryExists: true })).toBe('ready');
+  });
+
+  it('reads a working turn beside the open sidebar as working', () => {
+    const lines = screen('working-sidebar.txt');
+    expect(kiro.promptVisible(lines)).toBe(true);
+    expect(kiro.read(lines)).toEqual({ turn: 'working', backgroundShells: 0 });
+    expect(classify('kiro-cli', 'working-sidebar.txt')).toMatchObject({ agentCli: 'kiro', executionStatus: 'running', executionReason: 'agent_working' });
+  });
+
   it('reads the working line in the prompt row alone as working', () => {
     const lines = screen('turn-complete.txt').map(line => line.startsWith('› ') ? '› Kiro is working · 12s · Type to steer · Ctrl+S to queue' : line);
     expect(kiro.read(lines)).toEqual({ turn: 'working', backgroundShells: 0 });

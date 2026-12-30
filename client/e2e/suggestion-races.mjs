@@ -171,6 +171,103 @@ function journey(name, automation, { split = false } = {}) {
   });
 }
 
+// Playwright normally makes every page report focus. Let Chrome send actual window
+// blur and focus events while this terminal remains visible and connected.
+async function otherWindow(page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+  const other = await page.context().newPage();
+  await other.bringToFront();
+  await until(() => page.evaluate(() => !document.hasFocus()), 'window blur');
+  return async () => {
+    await page.bringToFront();
+    await until(() => page.evaluate(() => document.hasFocus()), 'window focus');
+  };
+}
+
+journey('a forwarded Command-Tab keeps the suggestion and sends no terminal input', async ({ stage, owner, turn, started }) => {
+  const request = turn(LEFT, 'App switch');
+  await started(LEFT, request);
+  await owner.visible(LEFT, request);
+  const bar = owner.bar(LEFT);
+  for (const shortcut of ['Meta+Tab', 'Meta+Shift+Tab']) {
+    await owner.page.keyboard.press(shortcut);
+    await stage.bench.pass();
+    assert.equal(stage.agent(LEFT).received, '', shortcut);
+    assert.ok(await bar.getByText(advice(request), { exact: true }).isVisible(), shortcut);
+  }
+  await owner.page.keyboard.press('Tab');
+  await until(() => stage.agent(LEFT).received.length > 0, 'ordinary Tab');
+  assert.equal(stage.agent(LEFT).received, '\t');
+  await bar.waitFor({ state: 'hidden' });
+});
+
+journey('a delivered suggestion survives window blur and inserts once after refocus', async ({ stage, owner, turn, started }) => {
+  const request = turn(LEFT, 'Focus');
+  await started(LEFT, request);
+  await owner.visible(LEFT, request);
+  const bar = owner.bar(LEFT);
+  const text = bar.getByText(advice(request), { exact: true });
+  const refocus = await otherWindow(owner.page);
+  await stage.bench.pass();
+  assert.ok(await text.isVisible(), 'window blur removed the delivered suggestion');
+  await refocus();
+  await stage.bench.pass();
+  assert.ok(await text.isVisible(), 'refocus removed the delivered suggestion');
+  await bar.getByRole('button', { name: /^Insert/ }).click();
+  await until(() => stage.agent(LEFT).received.length > 0, 'one paste after refocus');
+  await bar.waitFor({ state: 'hidden' });
+  assert.equal(stage.agent(LEFT).received, PASTE(advice(request)));
+  assert.equal(stage.agent(RIGHT).received, '');
+});
+
+journey('an SGR left click after window blur keeps the suggestion insertable', async ({ stage, owner, turn, started }) => {
+  const agent = stage.agent(LEFT);
+  const request = turn(LEFT, 'SGR focus');
+  await started(LEFT, request);
+  await owner.visible(LEFT, request);
+  agent.enableSgrMouse();
+  await owner.card(LEFT).locator('.xterm.enable-mouse-events').waitFor();
+  const refocus = await otherWindow(owner.page);
+  await refocus();
+  await owner.focus(LEFT);
+  await until(() => /\x1b\[<0;(\d+;\d+)M\x1b\[<0;\1m/.test(agent.received), 'SGR left press and release at the same cell');
+  await stage.bench.pass();
+  assert.equal(agent.terminal.draft, null);
+  const bar = owner.bar(LEFT);
+  assert.ok(await bar.getByText(advice(request), { exact: true }).isVisible(), 'the SGR focus click cleared the suggestion');
+  await bar.getByRole('button', { name: /^Insert/ }).click();
+  await until(() => agent.terminal.draft === advice(request), 'one insertion after the mouse reports');
+  await bar.waitFor({ state: 'hidden' });
+  assert.equal(agent.received.replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, ''), PASTE(advice(request)));
+});
+
+for (const state of ['withheld', 'failed']) {
+  journey(`an unavailable message survives window blur until ${state === 'withheld' ? 'dismissal' : 'typing'}`, async ({ stage, owner, turn, started }) => {
+    if (state === 'withheld') stage.bind(LEFT, false);
+    else stage.bench.advise('chatter');
+    const request = turn(LEFT, state);
+    if (state === 'failed') await started(LEFT, request);
+    const bar = owner.bar(LEFT);
+    const reason = bar.getByText(/^Suggestion unavailable · /);
+    await reason.waitFor();
+    assert.equal(await bar.getAttribute('data-state'), state);
+    const explanation = await reason.innerText();
+    const refocus = await otherWindow(owner.page);
+    await stage.bench.pass();
+    assert.ok(await reason.isVisible(), 'window blur removed the reason');
+    await refocus();
+    await stage.bench.pass();
+    assert.equal(await reason.innerText(), explanation);
+    if (state === 'withheld') await bar.getByRole('button', { name: 'Dismiss' }).click();
+    else await owner.page.keyboard.type('x');
+    await bar.waitFor({ state: 'hidden' });
+    await stage.bench.pass();
+    assert.equal(await bar.count(), 0, 'an old reason reappeared');
+    assert.equal(stage.agent(LEFT).received, state === 'withheld' ? '' : 'x');
+  });
+}
+
 journey('switching repository tabs and observing from another browser drops the old answer', async ({ stage, owner, open, hold, release, turn, started }) => {
   const observer = await open();
   await observer.page.bringToFront();

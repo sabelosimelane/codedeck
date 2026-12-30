@@ -1,9 +1,13 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
 import {
-  isPassiveTerminalReport, requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
+  preservesSuggestion, requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
 } from '../../../shared/suggestion-protocol.mjs';
 
 const isAdvice = state => state !== null && ['pending', 'visible'].includes(state.state);
+// A bar without a suggestion: why it could not be asked for, or that the advisor had none. It has no
+// ID, so a dismissed one is known by its reason, or by its state where it has no reason.
+const isNotice = state => ['withheld', 'failed', 'declined'].includes(state?.state);
+const noticeKey = state => state.reason ?? state.state;
 
 function requireField(field, valid, expected) {
   if (!valid) throw new TypeError(`prompt suggestions: ${field} must be ${expected}`);
@@ -20,6 +24,7 @@ function createReporter(show) {
   let inputGeneration = 0;
   let typing = false;
   let state = null;
+  let dismissedNotice = null;
   let accepted = null;
   let onInsert;
   let onRefused;
@@ -55,9 +60,13 @@ function createReporter(show) {
   }
   function update(windowFocused = document.hasFocus()) {
     const next = isForeground(windowFocused);
+    // Focus pauses the scheduler. Keep a delivered bar on its pane, but never
+    // carry a pending request or an insertion across a focus change.
+    if (!controller || !supported) dismissedNotice = null;
+    if (!next && state !== null && (!controller || !supported || accepted !== null
+      || (state.state !== 'visible' && !isNotice(state)))) clearForTerminalChange();
     if (next === active) return;
     active = next;
-    if (!active) clearForTerminalChange();
     report();
   }
   function forget(socket) {
@@ -65,12 +74,20 @@ function createReporter(show) {
     supported = false;
     controller = false;
     active = false;
+    dismissedNotice = null;
     clearForTerminalChange();
     outdated = false;
   }
 
   function sendAction(action) {
-    if (!canUseTerminal() || state?.state !== 'visible' || accepted !== null) return false;
+    // Unavailable messages have no suggestion ID or server-side action.
+    if (action === 'dismiss' && isNotice(state)) {
+      dismissedNotice = noticeKey(state);
+      clear();
+      return true;
+    }
+    if (state?.state !== 'visible' || accepted !== null || ws?.readyState !== WebSocket.OPEN) return false;
+    if (action === 'insert' && !canUseTerminal()) return false;
     const message = requireActionMessage({ type: 'suggestion_action', id: state.id, action });
     if (action === 'insert') accepted = { id: state.id, text: state.text, inputGeneration };
     try {
@@ -139,7 +156,11 @@ function createReporter(show) {
     /** Call it after the input was sent: a report never goes before a key. */
     userInput(data) {
       requireField('data', typeof data === 'string' && data !== '', 'nonempty text');
-      if (isPassiveTerminalReport(data)) return;
+      if (preservesSuggestion(data)) return;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H4',location:'usePromptSuggestions.js:userInput',message:'client cleared suggestion on input',data:{dataLength:data.length,state:state?.state??null,active},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+      dismissedNotice = null;
       clear();
       if (typing) return;
       typing = true;
@@ -152,7 +173,19 @@ function createReporter(show) {
         return;
       }
       const next = requireStateMessage(message);
-      if (!active) return;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H3',location:'usePromptSuggestions.js:handleMessage',message:'client received suggestion state',data:{state:next.state,reason:next.reason??null,active,previous:state?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+      if (!active) {
+        // The server can invalidate a retained offer while the pane is unfocused.
+        if (['inactive', 'finished', 'waiting'].includes(next.state)) {
+          dismissedNotice = null;
+          if (state !== null) clearForTerminalChange();
+        }
+        return;
+      }
+      if (isNotice(next) && noticeKey(next) === dismissedNotice) return;
+      dismissedNotice = null;
       if (next.state === 'pending') outdated = false;
       if (next.state === 'visible' && outdated) return;
       const refused = accepted !== null && (

@@ -361,6 +361,21 @@ describe('applyEvent — multi-step, stop, resume, continue, terminal (Spec §5,
     expect(next.finishedAt).toBeNull();
   });
 
+  it('closes only the exact failed repair attempt on a rechecked handoff without charging idle time', () => {
+    const state=run({status:'error',purpose:'work',error:'Repair proof: missing red receipt for Fabcdef12_'+'a'.repeat(64),
+      definition:{steps:[{approval:false,repeat:{mode:'once'}},{repeat:{mode:'loop_back',toStepIndex:0}}]},
+      steps:[step({status:'failed',attempt:3,iteration:1,elapsedMs:30}),step()]});
+    const event={type:'step_complete',recheckedAttempt:3,pass:1,at:AT};
+    expect(()=>applyEvent(state,{type:'step_complete',at:AT})).toThrow(/illegal/);
+    expect(()=>applyEvent(state,{...event,recheckedAttempt:2})).toThrow(/illegal/);
+    expect(()=>applyEvent(state,{...event,pass:2})).toThrow(/illegal/);
+    expect(()=>applyEvent({...state,error:'other'},event)).toThrow(/illegal/);
+    expect(applyEvent(state,event)).toMatchObject({status:'running',currentStepIndex:1,error:null,
+      steps:[{status:'complete',elapsedMs:30},{status:'pending'}]});
+    state.definition.steps[0].approval=true;
+    expect(()=>applyEvent(state,event)).toThrow(/illegal/);
+  });
+
   it('start launches the next pending step while the run is already running', () => {
     let state = applyEvent(twoStepRunning(), { type: 'step_complete', at: AT });
     state = applyEvent(state, { type: 'start', at: AT });

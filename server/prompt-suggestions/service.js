@@ -1,12 +1,11 @@
 // Next prompt suggestions as the backend runs them: what a terminal shows, the conversation it runs,
 // the claim, the advisor and the schedule, put together in one place.
 //
-// Only this machine has readers and instructions. A terminal on another host is never answered from
+// Only this machine has conversation readers. A terminal on another host is never answered from
 // files here, even where the same path exists.
 import Database from 'better-sqlite3';
 import nodeFs from 'node:fs';
 import path from 'node:path';
-import { createHostFs } from '../host-fs.js';
 import { LOCAL_HOST } from '../project-config.js';
 import { createDriverPanes } from '../terminal-driver/pane.js';
 import { createAdvisorService } from './advisor-service.js';
@@ -14,7 +13,6 @@ import { createClaimStore } from './claim-store.js';
 import { createSuggestionConfiguration } from './configuration.js';
 import { createSuggestionContext } from './context.js';
 import { createConversationBinder } from './conversation-binder.js';
-import { resolveInstructions, resolveInstructionsNow } from './instructions.js';
 import { createConversationReaders } from './readers/index.js';
 import { createSuggestionScheduler } from './scheduler.js';
 import { createSuggestionSessions } from './session-registry.js';
@@ -50,15 +48,9 @@ export function createPromptSuggestionService({
   const panes = createDriverPanes({ runtime, hostOf, monotonic: clock.now });
   const sessions = createSuggestionSessions({ identify: sessionIds => runtime.identifyDriverPanes(sessionIds) });
   const readers = createConversationReaders({ home, fs: nodeFs, Database });
-  const localFs = createHostFs();
   const context = createSuggestionContext({
     sessions,
     readersFor: hostId => (hostId === LOCAL_HOST ? readers : null),
-    instructionsFor: input => resolveInstructions(input, { hostId: LOCAL_HOST, fs: localFs }),
-    instructionsNow: input => resolveInstructionsNow(input, {
-      hostId: LOCAL_HOST,
-      fs: { lstat: nodeFs.lstatSync, realpath: nodeFs.realpathSync.native, readFile: nodeFs.readFileSync },
-    }),
     // The readers' messages name the file and the field, never what stands there.
     report: ({ sessionId, provider, error }) => logger.warn('suggestion.record_unreadable', { sessionId, provider, fault: error.message }),
   });

@@ -1,0 +1,9 @@
+                                       │  task/demo worktree ~/work/demo                                                
+ + New Agent                  [Hide]   │                                                                                
+ Sessions                              │     ❯ Capture the live Grok screen.                                  10:14 AM  
+ Parser retry notes          18h       │     I’ll start by capturing live Grok screens.                                 
+                                       │   ⠙ Capture the live Grok screen 0.1s                                      11s ⇣72k [↓][stop]
+                                       │  ╭──────────────────────────────────────────────────────────────────────────────╮
+                                       │  │ ❯                                                                            │
+                                       │  ╰──────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+ Search Ctrl + r                       │  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts               [unified] 

@@ -9,7 +9,7 @@ import { signalGroup, waitForGroupExit } from './processes.js';
 const GRACE_MS = 5000;
 const MOST_OUTPUT = 32 * 1024 * 1024;
 
-export async function runTurn({ adapter, model, effort, conversationId, prompt, cwd, env, logFile, timeoutMs, graceMs = GRACE_MS, signal, processes, visible = false, role, notice = () => {}, noticeMs }) {
+export async function runTurn({ adapter, model, effort, conversationId, prompt, cwd, env, logFile, timeoutMs, graceMs = GRACE_MS, signal, processes, visible = false, role, notice = () => {}, noticeMs, agentPluginsOff }) {
   demand(typeof visible === 'boolean', 'runTurn: visible must be a boolean');
   demand(isObject(env), 'runTurn: env must be an object');
   text(model, 'runTurn: model');
@@ -23,7 +23,7 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
   if (signal?.aborted) return stopped;
 
   const id = conversationId ?? adapter.newConversationId();
-  const args = adapter.args({ model, effort, conversationId: id, resume: conversationId !== null, visible });
+  const args = adapter.args({ model, effort, conversationId: id, resume: conversationId !== null, visible, agentPluginsOff });
   mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
   const log = openSync(logFile, 'a', 0o600);
   try {

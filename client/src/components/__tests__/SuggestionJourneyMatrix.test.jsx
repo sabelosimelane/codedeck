@@ -22,7 +22,6 @@ const bar = (state, props) => <SuggestionBar state={state} inserting={false} onI
 const status = () => screen.queryByRole('status', { name: 'Suggested next prompt' });
 // By role, so a button that only holds its place is not one: it cannot be seen, reached or pressed.
 const buttons = () => screen.queryAllByRole('button').map(item => item.textContent);
-const INSERT_AND_DISMISS = ['Insert Ctrl+Shift+Space', 'Dismiss'];
 const reasonsOf = state => Object.keys(REASON_MATRIX).filter(reason => REASON_MATRIX[reason].state === state);
 
 it('covers every provider, state and reason, and the bar has words for no other', () => {
@@ -46,7 +45,7 @@ describe.each(everyMessage)('%s', (_, state, expected) => {
     const { container } = render(bar(state));
     if (expected.bar) expect(status().dataset.state).toBe(state.state);
     else expect(container.innerHTML).toBe('');
-    expect(buttons()).toEqual(expected.buttons ? INSERT_AND_DISMISS : []);
+    expect(buttons()).toEqual(expected.buttons);
   });
 
   it('takes away the suggestion that was there before it', () => {
@@ -59,7 +58,7 @@ describe.each(everyMessage)('%s', (_, state, expected) => {
 
 it.each(Object.entries(REASON_MATRIX))('says why for %s, in words anybody can read', (reason, { state, words }) => {
   render(bar(message(state, { reason })));
-  expect(status().textContent).toBe(`Suggestion unavailable · ${words}`);
+  expect(within(status()).getByText(`Suggestion unavailable · ${words}`)).toBeTruthy();
   expect(status().textContent).not.toContain(reason);
 });
 
@@ -88,11 +87,14 @@ describe.each(Object.entries(PROVIDER_MATRIX))('%s', (_, { suggestion, missing }
     expect(within(status()).getByText(suggestion)).toBeTruthy();
   });
 
-  it(`only says why without the ${missing.field}`, () => {
-    render(bar(message('withheld', { reason: missing.reason })));
-    expect(status().textContent).toBe(`Suggestion unavailable · ${REASON_MATRIX[missing.reason].words}`);
+  it(`allows dismissal without the ${missing.field}`, () => {
+    const onDismiss = vi.fn();
+    render(bar(message('withheld', { reason: missing.reason }), { onDismiss }));
+    expect(within(status()).getByText(`Suggestion unavailable · ${REASON_MATRIX[missing.reason].words}`)).toBeTruthy();
     expect(screen.queryByText(suggestion)).toBeNull();
-    expect(buttons()).toEqual([]);
+    expect(buttons()).toEqual(['Dismiss']);
+    fireEvent.click(within(status()).getByRole('button', { name: 'Dismiss' }));
+    expect(onDismiss).toHaveBeenCalledOnce();
   });
 });
 

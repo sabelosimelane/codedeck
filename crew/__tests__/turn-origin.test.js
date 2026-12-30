@@ -8,12 +8,31 @@ const link = { workflowRunId: id, stepIndex: 2, attempt: 3 };
 const config = { provider: 'claude', model: 'opus', effort: null };
 const header = 'CodeDeck workflow attempt: run-' + id + '-2-3';
 const brief = 'Build\n' + header;
+const plugins = 'CodeDeck workflow plugins off: ';
 let run;
 afterEach(() => run?.close());
 
 it('accepts only the outer frame and keeps a standalone brief unlinked', () => {
   expect(origin.parseBrief(header + '\n' + brief)).toEqual({ link, brief });
   expect(origin.parseBrief(brief)).toEqual({ link: null, brief });
+});
+it('separates the workflow plugin list from the brief only in the host frame', () => {
+  const agentPluginsOff = ['remember@claude-plugins-official', 'a.b_2@Hub'];
+  const quoted = plugins + '[]\n' + brief;
+  expect(origin.parseBrief(header + '\r\n' + plugins + JSON.stringify(agentPluginsOff) + '\r\n' + quoted))
+    .toEqual({ link, agentPluginsOff, brief: quoted });
+  expect(origin.parseBrief(quoted)).toEqual({ link: null, brief: quoted });
+  expect(origin.parseBrief(header + '\n' + quoted)).toEqual({ link, agentPluginsOff: [], brief });
+});
+it.each(['', 'oops', 'null', '{}', '[null]', '[1]', '["bad"]', '["-a@b"]', '["a@b","a@b"]',
+  JSON.stringify(['a'.repeat(101) + '@b']), JSON.stringify(Array.from({ length: 21 }, (_, i) => i + '@b'))])
+('rejects malformed workflow plugin metadata %#', raw => {
+  expect(() => origin.parseBrief(header + '\n' + plugins + raw + '\n' + brief)).toThrow(/plugin/i);
+});
+it('requires a brief after workflow plugin metadata', () => {
+  for (const tail of ['[]', '[]\n ']) {
+    expect(() => origin.parseBrief(header + '\n' + plugins + tail)).toThrow(/plugin|brief/i);
+  }
 });
 it.each([null, '', header, header + '\n ', header + '-4\nx', header.replace(id, 'abc') + '\nx',
   header.replace('-2-3', '-33-1') + '\nx', header.replace('-2-3', '-1-0') + '\nx',

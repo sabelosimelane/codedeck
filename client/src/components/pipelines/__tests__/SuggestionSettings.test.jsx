@@ -125,7 +125,7 @@ describe('first use and the choice of an advisor', () => {
 
   it('says before saving who gets what: disclosure, agent, provider and model', async () => {
     await open();
-    expect(screen.getByText(/conversation text and project instructions.*may be sent to the chosen agent's provider/i)).toBeTruthy();
+    expect(screen.getByText(/only conversation text may be sent to the chosen agent's provider/i)).toBeTruthy();
     choose(CLAUDE.id);
     await loadedCommand();
     for (const text of ['Quick reviewer', 'Claude Code', 'opus']) expect(destination().textContent).toContain(text);

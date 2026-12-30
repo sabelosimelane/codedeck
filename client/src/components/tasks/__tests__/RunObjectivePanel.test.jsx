@@ -187,6 +187,9 @@ describe('adaptive-accounting result view', () => {
     expect(get).not.toHaveBeenCalled();
     cleanup();
     taskView(run({ objectiveId: RUN }));
+    expect(screen.queryByRole('region', { name: 'Objective result' })).toBeNull();
+    expect(get).not.toHaveBeenCalled();
+    fireEvent.click(button('Run details'));
     expect(await screen.findByTestId('objective-verified')).toBeTruthy();
     expect(get.mock.calls[0][0]).toBe(RUN);
   });

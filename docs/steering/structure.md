@@ -44,7 +44,7 @@ codedeck/
 │   ├── terminal-runtime.js # tmux-required terminal runtime + snapshot capture helpers
 │   ├── terminal-execution-classifier.js # Combines main pane, sub-agent panes, silence, and the status an agent reported over OSC 7501
 │   ├── program-status/  # OSC 7501 (Program Status Protocol): parser, per-pane records, `tmux pipe-pane | nc -U` watcher on ~/.codedeck/program-status.sock
-│   ├── agent-profiles/  # Pure live-screen readers for Codex, Claude, Cursor, agy, Muse, OpenCode mini (no permission-skip flag; /new reset), Kiro CLI (custom command only)
+│   ├── agent-profiles/  # Pure live-screen readers for Codex, Claude, Cursor, agy, Muse, OpenCode mini (no permission-skip flag; /new reset), Kiro CLI (custom command only), Grok (activity only; tmux names it agent-host)
 │   ├── agent-history/   # Read-only CLI history readers, merge/search, and resume command/service
 │   ├── terminal-waiting-store.js # SQLite store for per-tab waiting marks
 │   ├── terminal-session-worktree-store.js # Durable spawn-worktree mapping per session id
@@ -332,9 +332,11 @@ shows it, and the owner inserts or dismisses it. Contract: `docs/specifications/
 - `server/prompt-suggestions/service.js` puts the parts together; `server/index.js` gives it the backend's own and passes its
   `transport` to `ws-handler.js`. `scheduler.js` follows the one active pane and makes at most one request per completed turn,
   checking again before the claim and before the reply is sent. A terminal a workflow or a driver controls gets none.
+  It logs what became of each request once, as `suggestion.outcome`, in fixed words.
 - `eligibility.js` decides from the live screen, `configuration.js` reads the settings, advisor and background command as one
   value, and `terminal-processes.js` looks at the pane's processes and their open files. From these `conversation-binder.js`
   binds the terminal to the one conversation it runs, or to none: then, and on a remote host, the suggestion is withheld.
+  A shared Codex terminal that rendered no reply after the one it was asked about is `unchanged`: nothing is asked or said.
 - `claim-store.js` stores the last claimed turn of a terminal before the advisor is asked, so a reconnect or restart never asks
   twice. The claim is removed when the terminal really ends, not when a browser disconnects.
 - `shared/suggestion-protocol.mjs` checks the socket messages on both sides (see `/ws/terminal` in `api-standards.md`).

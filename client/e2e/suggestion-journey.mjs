@@ -149,7 +149,7 @@ try {
   await openSettings();
   assert.deepEqual(await switches(), FIRST_USE);
   assert.equal(await advisor.inputValue(), '');
-  assert.match(await section.innerText(), /conversation text and project instructions may be sent to the chosen agent's provider/);
+  assert.match(await section.innerText(), /only conversation text may be sent to the chosen agent's provider/);
   assert.deepEqual((await advisor.locator('option').allInnerTexts()).sort(), ['Advisor', 'No advisor (suggestions off)', 'Own launcher'].sort());
   await advisor.selectOption({ label: 'Advisor' });
   await destination.getByText(/Claude Code.*Model: opus/).waitFor();
@@ -237,7 +237,7 @@ try {
     await until(() => frames.at(-1)?.state === 'withheld', `${label}'s withheld suggestion`);
     assert.equal(frames.at(-1).reason, reason);
     await barIn(name).getByText(new RegExp(REASON_TEXT[reason])).waitFor();
-    assert.equal(await barIn(name).getByRole('button').count(), 0);
+    assert.deepEqual(await barIn(name).getByRole('button').allInnerTexts(), ['Dismiss']);
     await wait(300);
     assert.equal(bench.starts().length, calls, `${label}: an advisor was asked without evidence`);
     results.push({ provider: label, suggestion: 'inserted and submitted once', starts: 1, withheld: reason });
@@ -279,6 +279,9 @@ try {
     if (provider === 'codex') assert.ok(await savedNotification.isVisible(), 'Insert was clicked while the settings notification was visible');
     await until(() => agent.terminal.draft === customAdvice(request), 'the draft from the own advisor');
     assert.equal(agent.submissions.length, 1);
+  }
+  for (const { context } of ownStarts) {
+    assert.deepEqual(Object.keys(context).sort(), ['currentRequest', 'exchanges', 'latestReply', 'objective']);
   }
   assert.deepEqual(ownStarts.map(({ args, context: { currentRequest } }) => [args, currentRequest]),
     ['codex', 'aider'].map(provider => [OWN_ARGS, `Ask my own advisor about ${provider}`]));

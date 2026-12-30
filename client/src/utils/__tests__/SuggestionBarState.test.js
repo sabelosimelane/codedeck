@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { FAILURE_REASONS, SUGGESTION_STATES, WITHHELD_REASONS } from '../../../../shared/prompt-suggestions.mjs';
-import { HIDDEN_BAR, isInsertShortcut, REASON_TEXT, suggestionBarReducer } from '../suggestionBar.js';
+import { DECLINED_TEXT, HIDDEN_BAR, isInsertShortcut, REASON_TEXT, suggestionBarReducer } from '../suggestionBar.js';
 
 const TEXT = 'Compare the failure on the base branch.';
 const extra = {
@@ -17,6 +17,7 @@ describe('what the bar shows', () => {
   it.each([
     ['inactive', 'hidden'], ['waiting', 'hidden'], ['finished', 'hidden'],
     ['pending', 'pending'], ['visible', 'visible'], ['withheld', 'withheld'], ['failed', 'failed'],
+    ['declined', 'declined'],
   ])('shows the state %s as %s', (state, view) => {
     expect(run(show(state)).view).toBe(view);
     // Whatever was shown before.
@@ -37,7 +38,12 @@ describe('what the bar shows', () => {
     expect(run(show('visible'), { type: 'message', message: null })).toEqual(HIDDEN_BAR);
   });
 
-  it('hides when the advisor declined, which arrives as finished after pending', () => {
+  it('says so when the advisor declined, without a suggestion or a reason', () => {
+    expect(run(show('pending'), show('declined'))).toEqual({ ...HIDDEN_BAR, view: 'declined' });
+    expect(DECLINED_TEXT).toBe('No suggestion · The advisor sees nothing left to do in this request');
+  });
+
+  it('hides when the request ended otherwise, which arrives as finished after pending', () => {
     expect(run(show('pending'), show('finished'))).toEqual(HIDDEN_BAR);
   });
 
@@ -56,7 +62,7 @@ describe('inserting', () => {
     expect(suggestionBarReducer(inserting, { type: 'inserting', value: false }).inserting).toBe(false);
   });
 
-  it.each(['pending', 'withheld', 'failed', 'finished'])('means nothing in the state %s', state => {
+  it.each(['pending', 'withheld', 'failed', 'declined', 'finished'])('means nothing in the state %s', state => {
     expect(run(show(state), { type: 'inserting', value: true }).inserting).toBe(false);
   });
 
@@ -98,11 +104,12 @@ describe('what it refuses', () => {
 });
 
 describe('the words for a reason', () => {
-  it('has different plain words for each of the 13 reasons, and no others', () => {
+  it('has different plain words for every current reason, and no others', () => {
     const reasons = [...WITHHELD_REASONS, ...FAILURE_REASONS];
-    expect(reasons).toHaveLength(13);
+    expect(reasons).toHaveLength(12);
+    expect(reasons).not.toContain('instructions_unavailable');
     expect(Object.keys(REASON_TEXT).sort()).toEqual([...reasons].sort());
-    expect(new Set(Object.values(REASON_TEXT)).size).toBe(13);
+    expect(new Set(Object.values(REASON_TEXT)).size).toBe(reasons.length);
     for (const words of Object.values(REASON_TEXT)) expect(words).toMatch(/^[A-Z][^_]{5,60}[^.]$/);
     expect(REASON_TEXT.missing_objective).toBe('Original request missing');
   });

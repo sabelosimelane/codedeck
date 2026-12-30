@@ -43,13 +43,25 @@ Suggestion text is one trimmed line of plain text, up to 500 Unicode scalar valu
 
 ## What the advisor receives
 
-The selected advisor's provider may receive the original request, up to 6 earlier exchanges, the latest submitted request and its final reply, and applicable project instructions such as `AGENTS.md` and `CLAUDE.md`. Each exchange contains a submitted request and its final reply. Instructions include their worktree-relative paths and text. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
+The advisor receives conversation text only. CodeDeck includes the original request, up to 6 earlier exchanges, the latest submitted request and its final reply. It prioritizes user corrections and limits. CodeDeck does not read or attach project instruction files for suggestions. Instructions you type in the conversation remain part of that conversation. The packet is limited to 32768 bytes of context in UTF-8. CodeDeck withholds advice if required information cannot fit.
 
-The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text, instructions and advisor output are excluded from suggestion diagnostics.
+The packet excludes terminal captures, unsubmitted drafts, raw transcript files, other conversations, tool output and reasoning, and internal identifiers such as session IDs and absolute worktree paths. CodeDeck withholds context that triggers its secret checks. Conversation text and advisor output are excluded from suggestion diagnostics.
+
+Custom advisors receive four fields under `context` — `objective`, `exchanges`, `currentRequest` and `latestReply`. If your command expects `context.instructions`, update it to use the conversation alone. The fixed top-level `instruction` still describes how to suggest a follow-up.
 
 ## Use the suggestion
 
-Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible and the terminal has focus. Insert pastes once and never sends. Edit the text in the terminal if you like, then press **Enter** yourself to submit. Use **Dismiss** to discard the suggestion. Typing or pasting into the terminal also clears it.
+Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible and the terminal has focus. Insert pastes once and never sends. Edit the text in the terminal if you like, then press **Enter** yourself to submit.
+
+Switching windows, tabs or split panes keeps a suggestion, a “No suggestion” line or an unavailable message with its original terminal. You can click back into the terminal without clearing the bar. Choose **Dismiss** or start typing or pasting in that terminal to clear it. Each split pane can keep its own message.
+
+CodeDeck pauses checks when you switch away and cancels requests still in progress. It rechecks the original turn before inserting. A new turn, a disconnect or another client taking control can invalidate the old message.
+
+## When there is no suggestion
+
+**No suggestion · The advisor sees nothing left to do in this request** means the advisor was asked about this turn and declined. It is told to decline when the goal is met, when you asked to stop, or when no useful step remains within what you asked for. It is asked once per turn, so the line stays until you dismiss it, type, or the agent finishes another turn.
+
+A bar that stays hidden after a finished turn means the request was stopped before it could be shown, for example because you typed or looked away while it said “Preparing a suggestion…”, or the backend restarted. The backend log (`./server.sh logs`) has one `suggestion.outcome` line per request with the terminal and what became of it: `shown`, `declined`, `failed`, `inactive`, `cancelled` or `discarded`, the last two with the cause (`left`, `input`, `changed`, `shutdown` or `advisor`). It never contains the suggestion or the conversation.
 
 ## When a suggestion is unavailable
 
@@ -59,7 +71,6 @@ Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible an
 | Original request missing | The start of the conversation could not be established. Start a fresh conversation if you need suggestions. |
 | Conversation history incomplete | A required part of the history is missing or ambiguous. Try a fresh conversation if the transcript stays incomplete. |
 | Latest reply missing | The turn ended without a usable final reply. Continue manually and check again after the next completed turn. |
-| Project instructions could not be read | The applicable instructions could not be verified. Check that the files are readable and resolve within the worktree. |
 | Conversation may contain a secret | The context triggered a secret check. Use a fresh conversation with sensitive material removed. |
 | Conversation too long to send | The required context exceeds the size or exchange budget. Start a focused conversation. |
 | The advisor needs setup in Settings → Agents | Review the saved advisor and its background command before enabling it. |
@@ -72,7 +83,7 @@ Click **Insert**, or press **Ctrl+Shift+Space** while a suggestion is visible an
 ## Current limits
 
 - Remote terminals have no conversation readers. An agent that tmux reports as `node` may be inactive without a message.
-- With the shared Codex app server (tested on 0.180), CodeDeck matches the terminal's own rendering log against a single local thread, its final reply and the text above the prompt. It withholds suggestions when the log or thread index is unavailable, the visible reply cannot be matched, or the match is ambiguous. If two threads in the same folder update within a second of the reply, both must have readable completed answers and exactly one must match. Three or more candidates are withheld.
+- With the shared Codex app server (tested on 0.180), CodeDeck matches the terminal's own rendering log against a single local thread, its final reply and the text above the prompt. It withholds suggestions when the log or thread index is unavailable, the visible reply cannot be matched, or the match is ambiguous. If two threads in the same folder update within a second of the reply, both must have readable completed answers and exactly one must match. Three or more candidates are withheld. Codex starts a new rendering log when one is full, also in the middle of a reply; CodeDeck then reads the beginning of that reply from the terminal's log before it, and withholds when that log is gone. Output of your own commands, such as `/compact` or `/subagents`, below a reply that was already asked about is not a new answer: the bar then stays as it was and shows no message. After a backend restart CodeDeck no longer knows which reply it asked about, and shows “Conversation of this terminal not identified” until the agent answers again.
 - Cursor, Antigravity (`agy`), OpenCode and Kiro require command-line evidence that identifies the conversation.
 - Kiro's format is based on available log readers and has fixture coverage. Live Kiro behavior, including `/rewind` and cancellation records, still needs verification.
 - Extra retention for earlier scope limits uses English cue words. An instruction in another language can age out like any older exchange. Restate important limits in your current request.

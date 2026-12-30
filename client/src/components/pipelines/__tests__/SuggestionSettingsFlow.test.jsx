@@ -171,7 +171,7 @@ describe('Settings → Agents → Next prompt suggestions, over the real server 
     fill('Suggestion advisor', claude.id);
     await waitFor(() => expect(destination()).toMatch(/Fast helper.*Claude Code.*haiku/));
     expect(screen.getByRole('region', { name: 'Next prompt suggestions' }).textContent)
-      .toMatch(/conversation text.*project instructions.*provider/is);
+      .toMatch(/only conversation text may be sent to the chosen agent's provider/is);
     fireEvent.click(checkbox('kiro'));
     expect(saved()).toBeNull();
     await saveSettings();

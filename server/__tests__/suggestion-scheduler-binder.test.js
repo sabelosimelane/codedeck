@@ -158,11 +158,11 @@ describe('Aider', () => {
   });
 });
 
-// The rules of a project are those of the folder the agent works in now.
 describe('a changed working folder', () => {
   let old;
   let next;
   let context;
+  let read;
   beforeEach(() => {
     old = cwd;
     next = path.join(home, 'other');
@@ -172,21 +172,17 @@ describe('a changed working folder', () => {
       { turnId: 't1', kind: 'prompt', seq: 1, source: 'typed', text: 'Review the change' },
       { turnId: 't1', kind: 'reply', seq: 2, text: 'Reviewed' }, { turnId: 't1', kind: 'completed', seq: 3 },
     ];
-    const reader = { conversation: async asked => ({ ...asked, fromStart: true, events }) };
-    const instructions = ({ cwd: folder, worktreeRoot }) => ({
-      instructions: [{ path: 'AGENTS.md', text: `rules of ${folder} in ${worktreeRoot}` }],
-    });
+    read = vi.fn(async asked => ({ ...asked, fromStart: true, events }));
+    const reader = { conversation: read };
     context = createSuggestionContext({
       sessions, readersFor: () => new Proxy({}, { get: () => reader }), report: vi.fn(),
-      instructionsFor: instructions,
-      instructionsNow: instructions,
     });
   });
-  const rules = async () => {
+  const readFolder = async () => {
+    read.mockClear();
     const outcome = await context.read('demo-1', 'local');
-    return outcome.state === 'ready' ? outcome.packet.instructions.map(({ text }) => text) : outcome;
+    return outcome.state === 'ready' ? read.mock.calls[0][0].cwd : outcome;
   };
-  const rulesOf = folder => [`rules of ${folder} in ${folder}`];
   const WITHHELD = { state: 'withheld', reason: 'unbound_session' };
 
   // Each names the same conversation in every folder.
@@ -202,22 +198,22 @@ describe('a changed working folder', () => {
       run('%1', process_(100, argv()));
     });
 
-    it('gives another binding with the rules of the new folder, also on the way back', async () => {
+    it('reads the conversation from the new folder, also on the way back', async () => {
       const first = await bind();
       expect(first).toMatchObject({ status: 'bound', binding: { cwd: old, worktreeRoot: old } });
-      expect(await rules()).toEqual(rulesOf(old));
+      expect(await readFolder()).toEqual(old);
       cwd = next;
       const second = await bind();
       expect(second).toMatchObject({ status: 'bound', binding: { cwd: next, worktreeRoot: next, conversationId: first.binding.conversationId } });
       expect(second.binding).not.toBe(first.binding);
-      expect(await rules()).toEqual(rulesOf(next));
+      expect(await readFolder()).toEqual(next);
       expect((await bind()).binding).toBe(second.binding);
       expect(findRoot.mock.calls).toEqual([[old], [next]]);
       cwd = old;
       const third = await bind();
       expect(third.binding).not.toBe(first.binding);
       expect(third.binding).toEqual(first.binding);
-      expect(await rules()).toEqual(rulesOf(old));
+      expect(await readFolder()).toEqual(old);
     });
 
     it('leaves no binding while the root of the new folder cannot be found, and binds once it can', async () => {
@@ -225,9 +221,9 @@ describe('a changed working folder', () => {
       cwd = next;
       findRoot.mockRejectedValueOnce(new Error('git did not answer'));
       await expect(bind()).rejects.toThrow('git did not answer');
-      expect(await rules()).toEqual(WITHHELD);
+      expect(await readFolder()).toEqual(WITHHELD);
       expect(await bind()).toMatchObject({ status: 'bound', binding: { cwd: next } });
-      expect(await rules()).toEqual(rulesOf(next));
+      expect(await readFolder()).toEqual(next);
     });
   });
 
@@ -236,10 +232,10 @@ describe('a changed working folder', () => {
     await binder.bind(one());
     cwd = next;
     expect(await binder.bind(one())).toEqual(UNBOUND);
-    expect(await rules()).toEqual(WITHHELD);
+    expect(await readFolder()).toEqual(WITHHELD);
     record(100, A);
     expect(await binder.bind(one())).toMatchObject({ status: 'bound', binding: { cwd: next } });
-    expect(await rules()).toEqual(rulesOf(next));
+    expect(await readFolder()).toEqual(next);
   });
 
   it('is withheld for a running Muse that recorded the old folder', async () => {
@@ -251,7 +247,7 @@ describe('a changed working folder', () => {
     expect(await binder.bind(one({ provider: 'muse' }))).toMatchObject({ status: 'bound', binding: { cwd: old } });
     cwd = next;
     expect(await binder.bind(one({ provider: 'muse' }))).toEqual(UNBOUND);
-    expect(await rules()).toEqual(WITHHELD);
+    expect(await readFolder()).toEqual(WITHHELD);
   });
 
   it('gives Aider the conversation of the history file in the new folder', async () => {
@@ -263,7 +259,7 @@ describe('a changed working folder', () => {
     await binder.bind(one({ provider: 'aider' }));
     cwd = next;
     expect(await binder.bind(one({ provider: 'aider' }))).toMatchObject({ binding: { cwd: next, conversationId: `${next}/.aider.chat.history.md#2026-01-02 10:00:00` } });
-    expect(await rules()).toEqual(rulesOf(next));
+    expect(await readFolder()).toEqual(next);
   });
 });
 

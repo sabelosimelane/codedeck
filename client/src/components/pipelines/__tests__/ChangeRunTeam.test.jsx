@@ -45,6 +45,13 @@ it('previews automatic development on resume without a team or applying changes'
   expect(changeRunTeam).not.toHaveBeenCalled();
 });
 
+it('previews the development profile the run was started with', async () => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  open({ ...stopped, developmentProfile: 'fast' });
+  await screen.findByLabelText(auto.toggleLabel);
+  expect(readDevelopmentAssignment).toHaveBeenCalledWith(expect.anything(), 'fast');
+});
+
 it('keeps loop developers automatic and lets a team with only the other role apply its overrides', async () => {
   readDevelopmentAssignment.mockResolvedValueOnce(auto);
   const member = '11111111-1111-4111-8111-111111111111';

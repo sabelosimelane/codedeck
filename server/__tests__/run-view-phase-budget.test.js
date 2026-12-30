@@ -62,6 +62,11 @@ describe('run view with a phase budget', () => {
     expect(await builder(run)).not.toHaveProperty('developmentOptOut');
   });
 
+  it('exposes the development profile chosen for the run, and none for another run', async () => {
+    expect((await builder({ ...run, definition: { ...run.definition, developmentProfile: 'fast' } })).developmentProfile).toBe('fast');
+    expect(await builder(run)).not.toHaveProperty('developmentProfile');
+  });
+
   it('surfaces maintenance and timing alerts', async () => {
     expect(await builder({...run,status:'stopped',stopReason:'no_progress'})).toMatchObject({
       repairEscalated:true, testWarning:'Investigate suite'

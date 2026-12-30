@@ -55,6 +55,28 @@ describe('a status the program reported itself (OSC 7501)', () => {
       .toMatchObject({ agentCli: 'claude', executionReason: 'agent_working', statusSource: 'program' });
   });
 
+  it('lets a working or blocked Grok report decide, and leaves an idle report to the screen', () => {
+    // tmux names Grok by the truncated agent-host binary.
+    const grokIdle = [
+      'Worked for 17m33s',
+      '│ ❯',
+      'Grok 4.7 (medium) · always-approve',
+      'Shift+Tab:mode  │  Ctrl+x:shortcuts',
+    ].join('\n');
+    const grokWorking = [
+      '⠙ Capture the live Grok screen 0.1s  [stop]',
+      '│ ❯',
+      'Grok 4.7 (medium) · always-approve',
+      'Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+x:shortcuts',
+    ].join('\n');
+    expect(classify({ command: 'agent-host-2.0.', screen: grokIdle, reportedStatus: reported('working', { app: 'grok' }) }))
+      .toMatchObject({ agentCli: 'grok', executionReason: 'agent_working', statusSource: 'program' });
+    expect(classify({ command: 'agent-host-2.0.', screen: grokIdle, reportedStatus: reported('blocked', { app: 'grok', kind: 'permission' }) }))
+      .toMatchObject({ agentCli: 'grok', executionReason: 'agent_needs_input', needsInput: true, statusSource: 'program' });
+    expect(classify({ command: 'agent-host-2.0.', screen: grokWorking, reportedStatus: reported('idle', { app: 'grok' }) }))
+      .toMatchObject({ agentCli: 'grok', executionReason: 'agent_working', statusSource: 'screen' });
+  });
+
   it('ignores a report once a shell is back in the foreground', () => {
     expect(classify({ command: 'zsh', screen: shell, reportedStatus: reported('working') })).toMatchObject({
       executionStatus: 'idle', executionReason: 'shell_prompt', statusSource: 'screen',

@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createClaimStore } from '../prompt-suggestions/claim-store.js';
-import { RULES, createSuggestionBench, until } from './helpers/suggestion-bench.js';
+import { RULES, createSuggestionBench, onTranscriptRead, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 20_000 });
 
@@ -10,7 +10,7 @@ const MAIN = 'claim-main';
 const TURN = ['Review the schema', 'The schema is reviewed.'];
 const STOP = 'Stop the review.\n';
 const ADVICE = `Go on after: ${TURN[0]}`;
-const SETTLED = ['visible', 'finished', 'withheld', 'failed'];
+const SETTLED = ['visible', 'declined', 'finished', 'withheld', 'failed'];
 
 // What the project's rules become while the pane is captured, and what a reader then gets.
 const changes = {
@@ -37,9 +37,8 @@ afterEach(async () => {
   }
 });
 
-/** The rules each advisor process received, in the order they started. */
-const rulesSent = () => bench.starts().map(({ input }) =>
-  JSON.parse(input.slice(input.indexOf('{'))).context.instructions.map(({ text }) => text));
+const contextsSent = () => bench.starts().map(({ input }) =>
+  JSON.parse(input.slice(input.indexOf('{'))).context);
 
 describe('instructions during the capture before the first claim', () => {
   it.each(cases)('$name', async ({ advisor, change }) => {
@@ -63,12 +62,7 @@ describe('instructions during the capture before the first claim', () => {
     terminal.turn(...TURN);
 
     instructions = path.join(await fs.realpath(bench.cwd), 'AGENTS.md');
-    const readFile = fs.readFile;
-    vi.spyOn(fs, 'readFile').mockImplementation(async (file, ...args) => {
-      const contents = await readFile(file, ...args);
-      if (file === instructions) evidenceRead = true;
-      return contents;
-    });
+    onTranscriptRead(terminal.file, () => { evidenceRead = true; });
 
     const tab = await bench.look(MAIN);
     await until(() => changed, 'the capture after the first evidence read');
@@ -76,16 +70,12 @@ describe('instructions during the capture before the first claim', () => {
     await until(() => SETTLED.includes(tab.last()?.state), () => `an outcome, got ${JSON.stringify(tab.states())}`);
     await bench.pass(2);
 
-    if (change === 'denied') {
-      expect({ sent: rulesSent(), claimed: claimed() }).toEqual({ sent: [], claimed: false });
-      expect(tab.names()).not.toContain('pending');
-      await fs.chmod(instructions, 0o600);
-      await tab.shows('visible');
-    }
     // Nothing asks a second time, however long the terminal is looked at.
     await bench.pass();
 
-    expect(rulesSent()).toEqual([[change === 'revised' ? STOP : RULES]]);
+    expect(contextsSent()).toEqual([{
+      objective: TURN[0], currentRequest: TURN[0], latestReply: TURN[1], exchanges: [],
+    }]);
     expect(tab.last()).toMatchObject({ state: 'visible', text: ADVICE });
     expect(tab.names().filter(name => name === 'pending')).toHaveLength(1);
     expect(claimed()).toBe(true);

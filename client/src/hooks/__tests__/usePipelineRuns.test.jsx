@@ -427,12 +427,12 @@ describe('usePipelineRuns', () => {
     await waitFor(() => expect(global.fetch).toHaveBeenCalled());
 
     await act(async () => {
-      await result.current.startRun({ requestId: 'req-9', workflowId: 'w1', input: 'x', verificationRoles:{Revue:'review-v1'}, developmentOptOut: true });
+      await result.current.startRun({ requestId: 'req-9', workflowId: 'w1', input: 'x', verificationRoles:{Revue:'review-v1'}, developmentOptOut: true, developmentProfile: 'fast' });
     });
 
     const post = global.fetch.mock.calls.find(([, options]) => options?.method === 'POST');
     expect(JSON.parse(post[1].body)).toEqual({
-      requestId: 'req-9', workflowId: 'w1', project: 'Demo', input: 'x', verificationRoles:{Revue:'review-v1'}, developmentOptOut: true,
+      requestId: 'req-9', workflowId: 'w1', project: 'Demo', input: 'x', verificationRoles:{Revue:'review-v1'}, developmentOptOut: true, developmentProfile: 'fast',
     });
   });
 

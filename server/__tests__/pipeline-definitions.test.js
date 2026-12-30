@@ -400,6 +400,16 @@ describe('validateRunStartBody', () => {
     expect(validateTeamChange({ expectedUpdatedAt: '2026-11-25T09:00:00.000Z', developmentOptOut })).toEqual(errors);
   });
 
+  it('takes a saved development profile for one run, and only at its start', () => {
+    expect(validateRunStartBody({ ...valid, developmentProfile: 'fast-team' })).toEqual([]);
+    expect(fields(validateRunStartBody({ ...valid, developmentProfile: 'fast', developmentOptOut: true }))).toEqual(['developmentProfile']);
+    expect(validateTeamChange({ expectedUpdatedAt: '2026-11-25T09:00:00.000Z', teamId: UUID, developmentProfile: 'fast' })).toHaveLength(1);
+  });
+
+  it.each([null, undefined, '', 'Fast', 'a b', 'x; rm', '$(x)', 'a'.repeat(33), 1, []].map(value => [value]))('refuses %j as a development profile', developmentProfile => {
+    expect(fields(validateRunStartBody({ ...valid, developmentProfile }))).toEqual(['developmentProfile']);
+  });
+
   it('requires a team for a new start, but not when reading back an older reservation', () => {
     const legacy = { ...valid }; delete legacy.teamId;
     expect(fields(validateRunStartBody(legacy))).toContain('teamId');

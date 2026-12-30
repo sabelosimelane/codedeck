@@ -73,13 +73,37 @@ describe('Settings → Agents → Crew', () => {
   });
 
   it('uses the saved launch agent when enabled, and ignores unconfigured and disabled settings', async () => {
-    expect(await readDevelopmentAssignment(AGENTS)).toEqual({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
+    expect(await readDevelopmentAssignment(AGENTS)).toMatchObject({ label: 'Crew · Team of agents', toggleLabel: 'Use Crew', launcherIds: ['1'] });
     stored.enabled = false;
     expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
     stored.enabled = true;
     stored.revision = null;
     stored.profiles = {};
     expect(await readDevelopmentAssignment(AGENTS)).toBeNull();
+  });
+
+  it('offers every saved profile for one run, with why one cannot be used', async () => {
+    stored.profiles.solo.limits.active = 1;
+    const { profile: current, profiles } = await readDevelopmentAssignment(AGENTS);
+    expect(current).toBe('small');
+    expect(profiles).toEqual([
+      { name: 'small', staffing: 'fixed', agents: ['opus', 'gpt-6 ×2'], problem: null }, { name: 'solo', staffing: 'fixed', agents: ['opus', 'gpt-6 ×2'], problem: expect.stringMatching(/at least two agents/) },
+    ]);
+    expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toMatch(/at least two agents/);
+    expect((await readDevelopmentAssignment(AGENTS, 'gone')).problem).toMatch(/gone/);
+    delete stored.profiles.small;
+    stored.profiles.solo.limits.active = 2;
+    expect(await readDevelopmentAssignment(AGENTS)).toMatchObject({ profile: null, problem: expect.stringMatching(/profile/), profiles: [{ name: 'solo' }] });
+    expect((await readDevelopmentAssignment(AGENTS, 'solo')).problem).toBeUndefined();
+  });
+
+  it('names the agents of a profile by their model, without the plan it comes from', async () => {
+    stored.profiles.small.members = [
+      { name: 'a', provider: 'opencode', model: 'some-plan/model-one', effort: null, count: 1 },
+      { name: 'b', provider: 'codex', model: 'model-two', effort: null, count: 2 },
+    ];
+    const { profiles } = await readDevelopmentAssignment(AGENTS);
+    expect(profiles.find(item => item.name === 'small').agents).toEqual(['model-one', 'model-two ×2']);
   });
 
   it('reports a missing, ambiguous or unknown launch profile, and unavailable settings', async () => {
@@ -222,6 +246,56 @@ describe('Settings → Agents → Crew', () => {
     expect(puts[0].profiles.small.limits.active).toBe('many');
     expect(screen.getByLabelText('Most agents at once').value).toBe('many');
     expect(showToast).toHaveBeenCalledWith({ type: 'error', message: 'One or more fields failed validation.' });
+  });
+
+  it('adds a profile as a copy of the selected one, with what is typed in it, and saves it', async () => {
+    delete stored.profiles.solo;
+    await open();
+    type('Most agents at once', '3');
+    press('New profile');
+    type('Name of the new profile', ' large ');
+    press('Create profile');
+    expect(puts).toEqual([]);
+    expect(screen.getByLabelText('Crew profile').value).toBe('large');
+    expect(screen.queryByLabelText('Name of the new profile')).toBeNull();
+    expect(onDirtyChange).toHaveBeenLastCalledWith(true);
+    expect(screen.getByText(/no saved agent uses it/).textContent).toMatch(/your Crew agent.*run --profile large/);
+    type('Most agents started in a round', '6');
+    press('Save crew');
+    await waitFor(() => expect(puts).toHaveLength(1));
+    const limits = { ...profile().limits, active: 3 };
+    expect(puts[0].profiles).toEqual({ small: profile({ limits }), large: profile({ limits: { ...limits, total: 6 } }) });
+    await waitFor(() => expect(onDirtyChange).toHaveBeenLastCalledWith(false));
+    expect(screen.getByLabelText('Crew profile').value).toBe('large');
+  });
+
+  it.each([
+    ['', /1 to 32/], ['Two Words', /1 to 32/], ['a'.repeat(33), /1 to 32/], ['solo', /already/],
+  ])('refuses %j as the name of a new profile', async (name, reason) => {
+    await open();
+    press('New profile');
+    type('Name of the new profile', name);
+    press('Create profile');
+    expect(screen.getByText(reason)).toBeTruthy();
+    expect(screen.getByLabelText('Name of the new profile').getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByLabelText('Crew profile').value).toBe('small');
+    expect(screen.getByRole('button', { name: 'Save crew' }).disabled).toBe(true);
+  });
+
+  it('creates a new profile on Enter, and drops it on Cancel or Discard changes', async () => {
+    await open();
+    press('New profile');
+    type('Name of the new profile', 'large');
+    press('Cancel');
+    expect(screen.queryByLabelText('Name of the new profile')).toBeNull();
+    press('New profile');
+    expect(screen.getByLabelText('Name of the new profile').value).toBe('');
+    type('Name of the new profile', 'large');
+    fireEvent.keyDown(screen.getByLabelText('Name of the new profile'), { key: 'Enter' });
+    expect(screen.getByLabelText('Crew profile').value).toBe('large');
+    press('Discard changes');
+    expect(within(screen.getByLabelText('Crew profile')).getAllByRole('option').map(one => one.value)).toEqual(['small', 'solo']);
+    expect(screen.getByLabelText('Crew profile').value).toBe('small');
   });
 
   it('offers the example where no crew is set up', async () => {

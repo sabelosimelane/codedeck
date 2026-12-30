@@ -146,6 +146,37 @@
     ]
   },
   {
+    "id": "workflow-plugin-exclusions",
+    "owner": "Agent launcher",
+    "rule": "Each workflow attempt supplies its current plugin exclusions to every Claude Code member and reporter, including retries. Standalone sessions and other providers keep their own settings.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/agent-profiles/crew.js",
+      "server/terminal-workflow.js",
+      "crew/src/turn-origin.js",
+      "crew/src/guard.js",
+      "crew/src/driver.js",
+      "crew/src/crew.js",
+      "crew/src/turns.js",
+      "crew/src/adapters/claude.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "sends a gated step back into the same terminal"
+      ],
+      [
+        "crew/__tests__/reporter.test.js",
+        "inherits workflow exclusions across builder and reporter retries"
+      ],
+      [
+        "crew/__tests__/adapters.test.js",
+        "sets only the excluded plugins on each launch"
+      ]
+    ]
+  },
+  {
     "id": "state-actions",
     "owner": "Run coordinator",
     "rule": "Owner actions are restricted by run and worktree state. Exit clears the outstanding question.",
@@ -411,7 +442,7 @@
   {
     "id": "handoff",
     "owner": "Handoff validator",
-    "rule": "Large reports are scoped to one attempt and protect linked targets.",
+    "rule": "Large reports are scoped to one attempt and protect linked targets. Oversized repairs keep Crew records inline and preserve the full findings and regression requirements in a verified brief across restarts. If the records alone exceed the terminal limit, no dispatch is recorded.",
     "risk": "critical",
     "sources": [
       "server/pipelines/handoff-channel.js",
@@ -421,6 +452,14 @@
       [
         "server/__tests__/handoff-channel.test.js",
         "preserves large reports without terminal escape characters"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "keeps an oversized repeated repair within the terminal budget"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "does not record dispatch if oversized machine records"
       ]
     ]
   },
@@ -614,6 +653,39 @@
       [
         "server/__tests__/crew-performance.test.js",
         "keeps concurrent tied pages separate"
+      ]
+    ]
+  },
+  {
+    "id": "development-profile-choice",
+    "owner": "Performance reader",
+    "rule": "A profile chosen at the start is the one launched for that run, also on Resume and after a team change. It is refused, never dropped, where it cannot be used, and other runs keep the saved one.",
+    "risk": "critical",
+    "sources": [
+      "server/crew-settings.js",
+      "server/pipelines/development-assignment.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/crew-settings.test.js",
+        "launches the profile chosen for one run in place of the saved one"
+      ],
+      [
+        "server/__tests__/crew-settings.test.js",
+        "never drops a chosen profile silently where crews do not run"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "uses a development profile for one run only, in the preview, the start, the run and a team change"
+      ],
+      [
+        "server/__tests__/pipeline-run-engine.test.js",
+        "resumes with the development profile the run was started with"
+      ],
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "pins the profile chosen for one run and launches it"
       ]
     ]
   },
@@ -976,6 +1048,33 @@
       [
         "server/__tests__/pipeline-run-engine.test.js",
         "requires owner approval at the first failed verification boundary"
+      ]
+    ]
+  },
+  {
+    "id": "resumed-repair-proof",
+    "owner": "Run engine",
+    "rule": "Bind repair receipts to the audited assignment and verifier plan across resumes. Recheck an accepted handoff only for the exact failed attempt, archived note and current candidate. Keep the original red results and send the work to independent verification.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/proof-dispatch.js",
+      "server/pipelines/run-audit.js",
+      "server/pipelines/run-store.js",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-machine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "rechecks a legacy resumed handoff"
+      ],
+      [
+        "server/__tests__/pipeline-run-store.test.js",
+        "requires the exact final accepted CONTINUE"
+      ],
+      [
+        "server/__tests__/pipeline-run-machine.test.js",
+        "closes only the exact failed repair attempt"
       ]
     ]
   },

@@ -13,17 +13,15 @@ import {
 import {
   requireActionMessage, requireFocusMessage, requireInsertMessage, requireStateMessage,
 } from '../../shared/suggestion-protocol.mjs';
-import { createHostFs } from '../host-fs.js';
 import { createClaimStore } from '../prompt-suggestions/claim-store.js';
 import { createSuggestionContext } from '../prompt-suggestions/context.js';
 import { findConversation } from '../prompt-suggestions/conversation-binding.js';
-import { resolveInstructions, resolveInstructionsNow } from '../prompt-suggestions/instructions.js';
 import { buildContextPacket } from '../prompt-suggestions/packet.js';
 import { createConversationReaders } from '../prompt-suggestions/readers/index.js';
 import { InvalidReplyError, readAdvisoryReply } from '../prompt-suggestions/reply.js';
 import { createSuggestionSessions } from '../prompt-suggestions/session-registry.js';
 import {
-  ACCEPTED_TEXTS, MATRIX_ID, MATRIX_PACKET, MATRIX_RULES, MATRIX_TURNS, PROVIDER_MATRIX, REASON_MATRIX, REFUSED_TEXTS, STATE_MATRIX,
+  ACCEPTED_TEXTS, MATRIX_ID, MATRIX_PACKET, MATRIX_TURNS, PROVIDER_MATRIX, REASON_MATRIX, REFUSED_TEXTS, STATE_MATRIX,
 } from './helpers/suggestion-matrix.js';
 import { PROVIDER_FIXTURES } from './helpers/suggestion-providers.js';
 
@@ -49,7 +47,7 @@ describe('the table is complete', () => {
     const under = state => Object.keys(REASON_MATRIX).filter(reason => REASON_MATRIX[reason].state === state).sort();
     expect(under('withheld')).toEqual([...WITHHELD_REASONS].sort());
     expect(under('failed')).toEqual([...FAILURE_REASONS].sort());
-    expect(Object.keys(REASON_MATRIX)).toHaveLength(13);
+    expect(Object.keys(REASON_MATRIX)).toHaveLength(12);
     expect(Object.keys(STATE_MATRIX).sort()).toEqual([...SUGGESTION_STATES].sort());
   });
 });
@@ -63,7 +61,6 @@ beforeEach(() => {
   cwd = path.join(root, 'work', 'app');
   fs.mkdirSync(home);
   fs.mkdirSync(path.join(cwd, '.git'), { recursive: true });
-  fs.writeFileSync(path.join(cwd, 'AGENTS.md'), MATRIX_RULES);
   reported = [];
 });
 afterEach(() => fs.rmSync(path.dirname(home), { recursive: true, force: true }));
@@ -79,15 +76,9 @@ async function evidence(provider, turns, change = () => {}) {
   await sessions.bind({ ...PANE, provider, cwd, worktreeRoot: cwd, ...found });
   change(run.file);
   const readers = createConversationReaders({ home, fs, Database });
-  const hostFs = createHostFs({ kind: 'local' });
   return createSuggestionContext({
     sessions,
     readersFor: () => readers,
-    instructionsFor: input => resolveInstructions(input, { hostId: 'local', fs: hostFs }),
-    instructionsNow: input => resolveInstructionsNow(input, {
-      hostId: 'local',
-      fs: { lstat: fs.lstatSync, realpath: fs.realpathSync.native, readFile: fs.readFileSync },
-    }),
     report: fault => reported.push(fault),
   }).read(PANE.sessionId, PANE.hostId);
 }
@@ -177,8 +168,8 @@ it('keeps the claims of terminals with similar names apart', () => {
 describe('every reason to withhold has evidence that leads to it', () => {
   const turn = (index, user, assistant) => ({ turnId: `turn-${index}`, ordinal: index, user, assistant, status: 'completed' });
   const talk = (turns = MATRIX_TURNS, more = {}) => ({ conversationId: 'talk', cwd: '/srv/app', fromStart: true, continuous: true, turns: turns.map(([user, reply], index) => turn(index, user, reply)), ...more });
-  const packet = (conversation, text = MATRIX_RULES) => buildContextPacket({ conversation, instructions: [{ path: 'AGENTS.md', text }] });
-  const contextOf = (binding, instructions) => createSuggestionContext({
+  const packet = conversation => buildContextPacket({ conversation });
+  const contextOf = binding => createSuggestionContext({
     sessions: { current: async () => binding },
     readersFor: () => ({ codex: { conversation: () => ({
       conversationId: 'talk', cwd: '/srv/app', fromStart: true,
@@ -188,24 +179,21 @@ describe('every reason to withhold has evidence that leads to it', () => {
         { kind: 'completed', seq: 2, turnId: 't' },
       ],
     }) } }),
-    instructionsFor: async () => instructions,
-    instructionsNow: () => instructions,
     report: fault => reported.push(fault),
   }).read(PANE.sessionId, PANE.hostId);
   const binding = { ...PANE, provider: 'codex', conversationId: 'talk', cwd: '/srv/app', worktreeRoot: '/srv/app', origin: 'start' };
   const cases = {
-    unbound_session: () => contextOf(null, { instructions: [] }),
+    unbound_session: () => contextOf(null),
     missing_objective: () => packet(talk(MATRIX_TURNS, { fromStart: false })),
     incomplete_history: () => packet(talk(MATRIX_TURNS, { continuous: false })),
     missing_reply: () => packet(talk([...MATRIX_TURNS, ['And now?', null]])),
-    instructions_unavailable: () => contextOf(binding, { reason: 'instructions_unavailable' }),
     unsafe_context: () => packet(talk([['Use ghp_inventedinventedinvented', 'Done.']])),
-    context_too_large: () => packet(talk(), 'x'.repeat(32768)),
+    context_too_large: () => packet(talk([['Check this', 'x'.repeat(32768)]])),
   };
 
   it('starts from evidence that is enough', async () => {
     expect(packet(talk())).toEqual({ state: 'ready', turnId: 'turn-2', ordinal: 2, packet: MATRIX_PACKET });
-    expect(await contextOf(binding, { instructions: [] })).toMatchObject({ state: 'ready', ordinal: 2 });
+    expect(await contextOf(binding)).toMatchObject({ state: 'ready', ordinal: 2 });
   });
 
   it.each(WITHHELD_REASONS)('%s', async reason => {

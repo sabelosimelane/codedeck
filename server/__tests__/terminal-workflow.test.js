@@ -16,19 +16,30 @@ const signal = (id, status) => `[[CDW:${id}:${status}]]`;
 describe('terminal workflow', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
-  it('preserves the entire command budget across launch and recovery with a matching workflow frame', () => {
+  it.each(['', 'CodeDeck workflow plugins off: []\n', 'CodeDeck workflow plugins off: ["notes@example","remember@local"]\n'])(
+    'preserves the entire command budget across launch and recovery with a matching workflow frame %j', (plugins) => {
+      const requestId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
+      const header = 'CodeDeck workflow attempt: ' + requestId + '\n' + plugins;
+      const input = { ...request, requestId, command: header + 'x'.repeat(16384) };
+      const { workflow, write } = setup();
+      workflow.start(input);
+      expect(write.mock.calls[0][0]).toContain(input.command);
+      setup().workflow.reattach(workflow.exportState());
+      for (const invalid of [
+        { ...input, command: header + ' ' }, { ...input, command: input.command + 'x' },
+        { ...input, requestId: requestId.slice(0, -1) + '4' },
+        { ...request, command: 'CodeDeck workflow attempt: request-1\n' + 'x'.repeat(16384) },
+      ]) expect(() => setup().workflow.start(invalid)).toThrow(/Workflow command/);
+    });
+  it('rejects malformed or noncanonical plugin metadata before sending the brief', () => {
     const requestId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
-    const header = 'CodeDeck workflow attempt: ' + requestId + '\n';
-    const input = { ...request, requestId, command: header + 'x'.repeat(16384) };
+    const header = 'CodeDeck workflow attempt: ' + requestId + '\nCodeDeck workflow plugins off: ';
     const { workflow, write } = setup();
-    workflow.start(input);
-    expect(write.mock.calls[0][0]).toContain(input.command);
-    setup().workflow.reattach(workflow.exportState());
-    for (const invalid of [
-      { ...input, command: header + ' ' }, { ...input, command: input.command + 'x' },
-      { ...input, requestId: requestId.slice(0, -1) + '4' },
-      { ...request, command: 'CodeDeck workflow attempt: request-1\n' + 'x'.repeat(16384) },
-    ]) expect(() => setup().workflow.start(invalid)).toThrow(/Workflow command/);
+    for (const line of ['[', 'null', '["bad"]', '["a@b","a@b"]', ' [ ]', '["a@b"]\r', '["a@b"] trailing']) {
+      expect(() => workflow.start({ ...request, requestId, command: header + line + '\ncontinue' })).toThrow(/plugin/i);
+    }
+    expect(() => workflow.start({ ...request, requestId, command: header + '[]' })).toThrow(/plugin/i);
+    expect(write).not.toHaveBeenCalled();
   });
   it('requires positive integer timeout options', () => {
     const write = vi.fn();

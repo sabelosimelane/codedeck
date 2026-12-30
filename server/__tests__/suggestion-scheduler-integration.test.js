@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { claimKey } from '../../shared/prompt-suggestions.mjs';
 import { agentScreen } from './helpers/driver-screens.js';
-import { createSuggestionBench, RULES, until } from './helpers/suggestion-bench.js';
+import { createSuggestionBench, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 20_000 });
 
@@ -60,7 +60,6 @@ describe('a completed turn in the foreground', () => {
     expect(more).toEqual([]);
     expect(JSON.parse(input).context).toEqual({
       objective: FIRST[0], exchanges: [{ user: FIRST[0], assistant: FIRST[1] }], currentRequest: SECOND[0], latestReply: SECOND[1],
-      instructions: [{ path: 'AGENTS.md', text: RULES }],
     });
     for (const id of [codex.id, 'app-1', codex.terminal.incarnationId]) expect(input).not.toContain(id);
     expect(bench.writes).toEqual([]);
@@ -137,8 +136,8 @@ describe('turns in the background', () => {
 
     other.blur();
     other.focus();
-    await other.shows('finished');
     await bench.pass();
+    expect(other.names()).toEqual(['pending', 'visible']);
     expect(tab.names()).toEqual(['pending', 'visible']);
     expect(bench.starts()).toHaveLength(2);
   });
@@ -167,15 +166,16 @@ describe('no second request for the same turn', () => {
     expect(tab.names().filter(name => name === 'pending')).toHaveLength(1);
   });
 
-  it('when the tab is left and comes back, which shows no old advice either', async () => {
+  it('keeps the same offer when the tab is left and comes back', async () => {
     const tab = await shown();
+    const offer = tab.last();
     tab.blur();
     await bench.pass(3);
-    const before = tab.states().length;
+    expect(tab.last()).toEqual(offer);
     tab.focus();
     await onlyOnce();
-    expect(tab.names().slice(before)).not.toContain('visible');
-    expect(tab.names().slice(before)).not.toContain('pending');
+    expect(tab.names()).toEqual(['pending', 'visible']);
+    expect(tab.last()).toEqual(offer);
   });
 
   it('when the browser reconnects', async () => {
@@ -370,7 +370,7 @@ describe('evidence, answers and failures are told apart', () => {
   });
 
   it.each([
-    ['none', { state: 'finished' }],
+    ['none', { state: 'declined' }],
     ['crash', { state: 'failed', reason: 'execution_failed' }],
     ['chatter', { state: 'failed', reason: 'invalid_reply' }],
   ])('ends the turn after one call that answers with %s', async (mode, expected) => {

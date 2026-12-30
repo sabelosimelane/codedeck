@@ -60,7 +60,7 @@ function messageText(content, location) {
  * The model's own input (`response_item`, `compacted`) repeats them among injected text and summaries,
  * so it is never read as anybody's words.
  */
-function readRollout(fs, file, conversationId, cwd, onFinal) {
+function readRollout(fs, file, conversationId, cwd, observer) {
   const lines = fs.readFileSync(file, 'utf8').split('\n');
   lines.pop(); // Codex may still be writing this line.
   if (lines.length === 0) return null;
@@ -89,7 +89,7 @@ function readRollout(fs, file, conversationId, cwd, onFinal) {
       const text = messageText(item.content, location);
       if (item.phase === 'final_answer') {
         answers.set(turnId, text);
-        onFinal?.(turnId, timestamp);
+        observer?.final(turnId, timestamp);
       }
       emit('progress', turnId);
     }
@@ -134,6 +134,7 @@ function readRollout(fs, file, conversationId, cwd, onFinal) {
     else if (row.ordinal !== previous + 1) emit('gap', `${conversationId}:${row.ordinal}`);
     previous = row.ordinal;
     if (row.type === 'event_msg') readEvent(row.payload, location, row.timestamp);
+    observer?.row(row, location);
   }
   return previous === undefined ? null : { conversationId, cwd, fromStart, events };
 }
@@ -143,13 +144,28 @@ export function completedCodexReply({ fs, home, conversationId, cwd, at, windowM
   const file = findRollout(fs, path.join(home, '.codex/sessions'), conversationId);
   if (!file) return null;
   let matched = null;
-  const record = readRollout(fs, file, conversationId, cwd, (turnId, timestamp) => {
-    matched = typeof timestamp === 'string' && Math.abs(Date.parse(timestamp) - at) <= windowMs ? turnId : null;
+  let completed = null;
+  let settingsAt = null;
+  const record = readRollout(fs, file, conversationId, cwd, {
+    final(turnId, timestamp) {
+      matched = typeof timestamp === 'string' && Math.abs(Date.parse(timestamp) - at) <= windowMs ? turnId : null;
+    },
+    // Only a sequence of settings changes immediately after this completion can
+    // account for a later update to the index. A new task breaks that sequence.
+    row({ type, payload, timestamp }, location) {
+      if (type === 'event_msg' && payload.type === 'thread_settings_applied') {
+        check(location, 'timestamp', nonblank(timestamp) && whole(Date.parse(timestamp)));
+        settingsAt = Date.parse(timestamp);
+      } else {
+        completed = type === 'event_msg' && payload.type === 'task_complete' ? payload.turn_id : null;
+        settingsAt = null;
+      }
+    },
   });
   const last = record?.events.at(-1);
   const answer = record?.events.at(-2);
   return last?.kind === 'completed' && last.turnId === matched && answer?.kind === 'reply'
-    && answer.turnId === matched ? { turnId: matched, text: answer.text } : null;
+    && answer.turnId === matched ? { turnId: matched, text: answer.text, settingsAt: completed === matched ? settingsAt : null } : null;
 }
 
 export function createCodexReader({ home, fs, Database }) {

@@ -6,7 +6,7 @@ import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { FAILURE_REASONS, WITHHELD_REASONS } from '../../../../shared/prompt-suggestions.mjs';
-import { REASON_TEXT } from '../../utils/suggestionBar.js';
+import { DECLINED_TEXT, REASON_TEXT } from '../../utils/suggestionBar.js';
 import ShortcutsOverlay from '../ShortcutsOverlay.jsx';
 import SuggestionBar from '../SuggestionBar.jsx';
 
@@ -20,6 +20,11 @@ const status = () => screen.getByRole('status', { name: 'Suggested next prompt' 
 const button = name => screen.getByRole('button', { name });
 
 describe('what is shown', () => {
+  it('lists only supported reasons for conversation-only suggestions', () => {
+    expect(Object.keys(REASON_TEXT).sort()).toEqual([...WITHHELD_REASONS, ...FAILURE_REASONS].sort());
+    expect(REASON_TEXT).not.toHaveProperty('instructions_unavailable');
+  });
+
   it.each([
     ['nothing yet', null], ['inactive', message('inactive')],
     ['waiting', message('waiting')], ['finished', message('finished')],
@@ -47,11 +52,25 @@ describe('what is shown', () => {
     ...WITHHELD_REASONS.map(reason => ['withheld', reason]),
     ...FAILURE_REASONS.map(reason => ['failed', reason]),
   ])('%s: writes out the reason %s', (state, reason) => {
-    render(bar({ state: message(state, { reason }) }));
+    const onDismiss = vi.fn();
+    render(bar({ state: message(state, { reason }), onDismiss }));
     expect(status().dataset.state).toBe(state);
     expect(within(status()).getByText(`Suggestion unavailable · ${REASON_TEXT[reason]}`)).toBeTruthy();
     expect(status().querySelector('[title]')).toBeNull();
-    expect(screen.queryByRole('button')).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+    fireEvent.click(button('Dismiss'));
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
+  it('says that the advisor has no suggestion, with Dismiss alone', () => {
+    const onDismiss = vi.fn();
+    render(bar({ state: message('declined'), onDismiss }));
+    expect(status().dataset.state).toBe('declined');
+    expect(within(status()).getByText(DECLINED_TEXT)).toBeTruthy();
+    expect(status().textContent).not.toContain('unavailable');
+    expect(screen.queryByRole('button', { name: /^Insert/ })).toBeNull();
+    fireEvent.click(button('Dismiss'));
+    expect(onDismiss).toHaveBeenCalledOnce();
   });
 
   it('refuses a state or reason it does not know', () => {
@@ -180,10 +199,11 @@ describe('the layout', () => {
     expect(css).not.toMatch(/text-overflow|white-space: nowrap;[^}]*overflow: hidden/);
   });
 
-  it('leaves half of the pane to the terminal and scrolls instead', () => {
+  it('stays inside the reserved footer and scrolls instead of growing the terminal', () => {
     expect(rule('.suggestion-bar')).toMatch(/flex: none/);
-    expect(rule('.suggestion-bar')).toMatch(/max-height: 50%/);
+    expect(rule('.suggestion-bar')).toMatch(/max-height: 100%/);
     expect(rule('.suggestion-bar')).toMatch(/overflow-y: auto/);
+    expect(rule('.suggestion-bar')).not.toMatch(/max-height: 50%/);
   });
 
   it('already has the lines and the button row of a one-line suggestion while pending', () => {

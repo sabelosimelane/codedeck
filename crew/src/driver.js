@@ -62,8 +62,8 @@ export function createCrewDriver(crew, session, { onError = error => process.std
 
   return {
     brief: ({ brief: received }) => {
-      const { brief, link } = parseBrief(received);
-      give({ type: 'brief', brief, ...(link && { link }) });
+      const { link, ...input } = parseBrief(received);
+      give({ type: 'brief', ...input, ...(link && { link }) });
     },
     correction: ({ text }) => give({ type: 'correction', text }),
     answer: ({ text }) => give({ type: 'answer', text }),

@@ -16,12 +16,12 @@ describe('agent presets', () => {
     ]);
   });
 
-  it('lists the effort levels each CLI accepts; Cursor has none because its model names carry the effort', () => {
+  it('lists the effort levels each CLI accepts; Kiro has none because its command line takes no effort', () => {
     const efforts = Object.fromEntries(AGENT_PRESETS.map(preset => [preset.id, preset.efforts]));
     expect(efforts).toEqual({
       claude: ['low', 'medium', 'high', 'xhigh', 'max'],
       codex: ['low', 'medium', 'high', 'xhigh'],
-      cursor: [],
+      cursor: ['low', 'medium', 'high', 'xhigh', 'max'],
       agy: ['low', 'medium', 'high', 'xhigh', 'max'],
       muse: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
       opencode: ['low', 'high'],
@@ -44,6 +44,7 @@ describe('buildLaunchCommand', () => {
     ['muse', {}, 'command muse'],
     ['muse', { model: 'muse-spark-1.3-contributor', effort: 'high', skipPermissions: true }, 'command muse --model muse-spark-1.3-contributor --effort high --yolo'],
     ['cursor', {}, 'command agent'],
+    ['cursor', { model: 'gpt-5.6-sol-high', effort: 'high', skipPermissions: true }, 'command agent --model gpt-5.6-sol-high --effort high --force --trust'],
     ['cursor', { model: 'gpt-5.6-sol-high', skipPermissions: true }, 'command agent --model gpt-5.6-sol-high --force --trust'],
     ['opencode', {}, 'command opencode mini'],
     ['opencode', { model: 'openrouter/deepseek/deepseek-v4.1-flash' }, 'command opencode mini --model openrouter/deepseek/deepseek-v4.1-flash'],
@@ -83,7 +84,7 @@ describe('buildLaunchCommand', () => {
       command: null,
       errors: [{ field: 'effort', message: 'Choose an effort Codex accepts' }],
     });
-    expect(build('cursor', { effort: 'high' })).toEqual({
+    expect(build('cursor', { effort: 'none' })).toEqual({
       command: null,
       errors: [{ field: 'effort', message: 'Choose an effort Cursor accepts' }],
     });
@@ -138,7 +139,7 @@ describe('parseLaunchCommand', () => {
     ['claude', { effort: 'low' }],
     ['codex', { model: 'gpt-6.1-sol', effort: 'xhigh' }],
     ['codex', { skipPermissions: true }],
-    ['cursor', { model: 'cursor-grok-4.6-high-fast' }],
+    ['cursor', { model: 'cursor-grok-4.6-high-fast', effort: 'xhigh' }],
     ['cursor', { skipPermissions: true }],
     ['muse', { model: 'muse-spark-1.3-contributor', effort: 'high', skipPermissions: true }],
     ['opencode', {}],
@@ -170,7 +171,7 @@ describe('parseLaunchCommand', () => {
 });
 
 describe('team launch effort', () => {
-  it.each(['claude', 'codex', 'agy', 'muse'])('adds and replaces effort for %s while preserving launch options', provider => {
+  it.each(['claude', 'codex', 'cursor', 'agy', 'muse'])('adds and replaces effort for %s while preserving launch options', provider => {
     const fields = { model: 'test-model', skipPermissions: true };
     const bare = build(provider, fields).command;
     const medium = build(provider, { ...fields, effort: 'medium' }).command;
@@ -191,13 +192,22 @@ describe('team launch effort', () => {
   });
 
   it.each(['claude --extra-flag', 'command agent --model fable', 'command codex'])('rejects an unsupported effort for %s', command => {
-    const result = launchCommandAtEffort(command, 'max');
+    const effort = command.includes('agent') ? 'none' : 'max';
+    const result = launchCommandAtEffort(command, effort);
     expect(result.command).toBeNull();
     expect(result.errors).toEqual([{ field: 'effort', message: expect.any(String) }]);
     expect(launchCommandAtEffort(command, '')).toEqual({ command, errors: [] });
   });
 
-  it.each(['claude --extra-flag', 'command agent --model fable'])('lists no efforts for %s', command => {
-    expect(launchCommandEfforts(command)).toEqual([]);
+  it('lists no efforts for a command that is not a preset', () => {
+    expect(launchCommandEfforts('claude --extra-flag')).toEqual([]);
+  });
+
+  it('lists Cursor efforts for a saved agent command that has none of its own', () => {
+    expect(launchCommandEfforts('command agent --model fable')).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(launchCommandAtEffort('command agent --model fable --force --trust', 'high')).toEqual({
+      command: 'command agent --model fable --effort high --force --trust',
+      errors: [],
+    });
   });
 });

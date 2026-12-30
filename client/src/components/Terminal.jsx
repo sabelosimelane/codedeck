@@ -7,6 +7,9 @@ import { useTerminalWorkflow } from '../hooks/useTerminalWorkflow';
 import { usePromptSuggestions } from '../hooks/usePromptSuggestions';
 import { isInsertShortcut } from '../utils/suggestionBar';
 import SuggestionBar from './SuggestionBar';
+import TerminalLinkMenu from './TerminalLinkMenu';
+import { createTerminalLinks } from '../utils/terminalLink';
+import { openEditor } from '../utils/openEditor';
 import '@xterm/xterm/css/xterm.css';
 import { useToast } from './ToastContext';
 import { AlertTriangle, ChevronsDown } from 'lucide-react';
@@ -64,6 +67,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const termRef = useRef(null);
   const selectionRef = useRef(null);
   const [selectionState, setSelectionState] = useState('idle');
+  const [hoveredLink, setHoveredLink] = useState(null);
+  const [linkMenu, setLinkMenu] = useState(null);
+  const closeLinkMenu = useCallback(() => setLinkMenu(null), []);
   const retryRef = useRef(0);
   const retryTimerRef = useRef(null);
   const heartbeatRef = useRef(null);
@@ -99,9 +105,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const sessionReadyRef = useRef(false);
   const controlRef = useRef(null);
   const workflow = useTerminalWorkflow({ wsRef });
-  const suggestible = Boolean(isVisible && isActivePane && !readOnly && !mobile);
+  const showSuggestionBar = Boolean(isVisible && !readOnly && !mobile);
   const suggestions = usePromptSuggestions({
-    eligible: suggestible,
+    eligible: showSuggestionBar && isActivePane,
     onInsert: pasteSuggestion,
     onRefused: () => showToast({
       type: 'warning', message: 'The suggestion was not inserted because the terminal changed. Nothing was typed.',
@@ -141,6 +147,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
   const [isDragOver, setIsDragOver] = useState(false);
   const dragCounterRef = useRef(0);
   const { showToast } = useToast();
+  const openLink = ({ kind, target }) => {
+    if (kind === 'url') openLinkInNewTab(target);
+    else if (kind === 'file') void openEditor(target, uploadHostRef.current, showToast);
+    else showToast({ type: 'warning', message: 'CodeDeck opens only web and file links. Right-click the link to copy it.' });
+  };
   if (!controlRef.current) controlRef.current = createTerminalControl({
     dimensions: () => {
       const size = fitRef.current?.proposeDimensions();
@@ -588,6 +599,14 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     mountedRef.current = true;
     if (!containerRef.current) return;
 
+    const links = createTerminalLinks({
+      element: containerRef.current,
+      isSelecting: () => Boolean(selectionRef.current?.isHolding()),
+      onOpen: openLink,
+      onHover: setHoveredLink,
+      // A long press on the phone is a context menu too, and has its own meaning there.
+      onMenu: menu => { if (!mobile) setLinkMenu(menu); },
+    });
     const term = new XTerm({
       cursorBlink: true,
       cursorStyle: 'bar',
@@ -609,7 +628,14 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
       allowTransparency: true,
       // OSC 8 hyperlinks (agents label links, e.g. "MR !232"). xterm's default
       // handler interposes a confirm() dialog; open them like plain URLs.
-      linkHandler: { activate: (event, uri) => openLinkInNewTab(uri) },
+      linkHandler: {
+        activate: links.activate,
+        hover: links.hover,
+        leave: links.leave,
+        // Agents link files as file://<host>/<path>, which xterm ignores by default.
+        // parseTerminalLink refuses every other scheme. The phone has no editor.
+        allowNonHttpProtocols: !mobile,
+      },
     });
 
     const handleThemeChange = (event) => {
@@ -618,7 +644,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
     window.addEventListener(THEME_CHANGE_EVENT, handleThemeChange);
 
     const fitAddon = new FitAddon();
-    const webLinksAddon = new WebLinksAddon((event, url) => openLinkInNewTab(url));
+    const webLinksAddon = new WebLinksAddon(links.activate, { hover: links.hover, leave: links.leave });
     term.loadAddon(fitAddon);
     term.loadAddon(webLinksAddon);
     // Clipboard writes belong exclusively to an explicit browser copy action.
@@ -850,6 +876,11 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         }
       }
       if (event.type !== 'keydown') return true;
+      // A forwarded app switch would otherwise reach the agent as Tab or Backtab.
+      if (event.key === 'Tab' && event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        return false;
+      }
       if (shownSuggestionRef.current?.state === 'visible' &&
           shownSuggestionRef.current === latestSuggestionRef.current && isInsertShortcut(event)) {
         event.preventDefault();
@@ -1188,6 +1219,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         touchElement.removeEventListener('touchend',touchEnd,true);
         touchElement.removeEventListener('touchcancel',touchCancel,true);
       }
+      links.dispose();
       selection.dispose();
       selectionRef.current = null;
       clipboardGuard?.dispose();
@@ -1300,7 +1332,9 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
         )}
         <div
           ref={containerRef}
-          title="Hold Option/Alt and drag to select; Cmd+C copies; Esc resumes live output"
+          title={hoveredLink
+            ? `${hoveredLink.target}\nClick to open; right-click for more`
+            : 'Hold Option/Alt and drag to select; Cmd+C copies; Esc resumes live output'}
           onPointerDown={event => {
             if (mobile && event.pointerType === 'touch') return;
             controlRef.current.claim();
@@ -1317,6 +1351,7 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
             padding: '0 0 0 8px',
           }}
         />
+        {linkMenu && <TerminalLinkMenu {...linkMenu} host={host} onOpen={openLink} onClose={closeLinkMenu} />}
         {/* Scroll to bottom button */}
         {showScrollBtn && (
           <button
@@ -1335,12 +1370,15 @@ const Terminal = forwardRef(function Terminal({ sessionId, cwd, host = 'local', 
           </button>
         )}
       </div>
-      {suggestible && (
+      {showSuggestionBar && (
         <div
           ref={suggestionBarRef}
-          // The bar itself is the item of this column: its greatest height is a share of the terminal's.
+          data-suggestion-slot=""
+          data-reserved="true"
+          // Keep the footer height stable so showing, hiding, or wrapping the bar
+          // does not resize the terminal and redraw the agent.
           aria-hidden={expiredWhileSelecting || undefined}
-          style={{ display: 'contents', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
+          style={{ flex: 'none', height: 56, overflow: 'hidden', visibility: expiredWhileSelecting ? 'hidden' : undefined }}
           onKeyDownCapture={event => { barKeyRef.current = event.code; }}
           onKeyUpCapture={() => { barKeyRef.current = null; }}
         >

@@ -1,0 +1,16 @@
+  [Sidebar] task/demo worktree ~/work/demo                                                                       72k / 256k
+
+     ❯ Capture the live Grok screen and pin the idle and working markers.                                  10:14 AM
+
+     I’ll start by capturing live Grok screens and sanitizing them into fixtures.
+
+     ◈ Exploring 5 files, 1 search, ran 1 command
+
+
+   ⠙ Capture the live Grok screen 0.1s                                                                      11s ⇣72k [↓][stop]
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                            │
+  ╰────────────────────────────────────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+c:cancel  │  Ctrl+b:send to bg  │  Ctrl+x:shortcuts                           [unified]

@@ -1,6 +1,6 @@
 /** Claude Code, run for one turn, with intermediate events for a visible terminal. */
 import { randomUUID } from 'node:crypto';
-import { demand } from '../guard.js';
+import { checkedPluginsOff, demand } from '../guard.js';
 import { isCount, isId, LIMIT, parsed, unreadable } from './result.js';
 
 export const command = 'claude';
@@ -11,11 +11,14 @@ export const newConversationId = () => randomUUID();
 /** It has no command that lists its models. These names always mean the newest one of their kind. */
 export const models = async () => ['fable', 'opus', 'sonnet', 'haiku'];
 
-export function args({ model, effort, conversationId, resume, visible = false }) {
+export function args({ model, effort, conversationId, resume, visible = false, agentPluginsOff = [] }) {
   demand(typeof visible === 'boolean', 'claude: visible must be a boolean');
+  const plugins = checkedPluginsOff(agentPluginsOff);
+  const enabledPlugins = Object.fromEntries(plugins.map(id => [id, false]));
   return [
     '-p', '--output-format', ...(visible ? ['stream-json', '--verbose'] : ['json']),
     '--model', model, ...(effort ? ['--effort', effort] : []), '--dangerously-skip-permissions',
+    ...(plugins.length ? ['--settings', JSON.stringify({ enabledPlugins })] : []),
     // Its own sub-agents would work beside the crew, unseen by the board. One word, as the flag takes a list.
     '--disallowedTools=Task,Agent', resume ? '--resume' : '--session-id', conversationId,
   ];

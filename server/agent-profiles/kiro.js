@@ -7,13 +7,65 @@ export const skillPrefix = '/';
 // The pie glyph fills with the context used.
 const STATUS_ROW = / · [○◔◑◕●] \d+%/u;
 const PROMPT = /^[›>❯](?:\s|$)/u;
-const PLACEHOLDER = /^ask a question,? or describe a task\b/iu;
+const PLACEHOLDER = /^(?:ask a question,? or describe a task\b|\/ for commands\b)/iu;
 const WORKING_PROMPT = /^Kiro is working · /u;
 // `ᗣ Thinking... (esc to cancel)` between the transcript and the status row.
 const THINKING = /^(?:\S{1,2} )?Thinking\.\.\.(?: \(esc to cancel\))?$/u;
 const RULE = /^[─━\s]+$/u;
 const LINES_ABOVE_STATUS = 3;
-const CHROME = [/· \/quit to exit$/u, /^\/sessions to resume · /u];
+const CHROME = [/· \/quit to exit$/u, /^\/sessions to resume · /u, /^\/ for commands\b/u];
+const BAR = '│';
+const BOX_SHARE = 0.6;
+const MIN_PANE = 8;
+
+/**
+ * kmux draws a boxed Sessions sidebar and a boxed conversation pane. The pane
+ * is the right-hand box: frequent `│` columns mark its borders. A plain chat
+ * screen has no such columns and keeps the original lines.
+ */
+function barColumns(raw) {
+  const nonempty = raw.filter(line => line.trim());
+  if (nonempty.length < 4) return [];
+  const counts = new Map();
+  for (const line of nonempty) {
+    const seen = new Set();
+    for (let i = 0; i < line.length; i += 1) {
+      if (line[i] !== BAR || seen.has(i)) continue;
+      seen.add(i);
+      counts.set(i, (counts.get(i) || 0) + 1);
+    }
+  }
+  const min = Math.ceil(nonempty.length * BOX_SHARE);
+  return [...counts.entries()].filter(([, count]) => count >= min).map(([index]) => index).sort((a, b) => a - b);
+}
+
+function conversationBoxes(raw) {
+  const cols = barColumns(raw);
+  const boxes = [];
+  for (let i = 0; i < cols.length - 1; i += 1) {
+    if (cols[i + 1] - cols[i] >= MIN_PANE) boxes.push({ left: cols[i], right: cols[i + 1] });
+  }
+  return boxes;
+}
+
+function interior(raw, box) {
+  return raw.map(line => {
+    if (line.length <= box.left) return '';
+    const end = line[box.right] === BAR ? box.right : Math.min(line.length, box.right);
+    return line.slice(box.left + 1, end).trim();
+  });
+}
+
+function paneLines(lines) {
+  const raw = lines.map(line => String(line).replace(/\r/g, ''));
+  // Prefer the rightmost box that still holds Kiro's status row and prompt, so a
+  // Sessions sidebar on the left is skipped and a plain chat screen is unchanged.
+  for (const box of conversationBoxes(raw).reverse()) {
+    const text = interior(raw, box);
+    if (inputRow(text)) return text;
+  }
+  return screenLines(lines);
+}
 const DIALOGS = [
   /^Allow this action\?/u,
   /^Trust this workspace\?/u,
@@ -24,10 +76,10 @@ const DIALOGS = [
 
 export function matches({ foregroundCommand, lines }) {
   if (['kiro', 'kiro-cli', 'kiro-cli-chat'].includes(foregroundCommand)) return true;
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   return Boolean(inputRow(text))
     || text.some(line => CHROME.some(pattern => pattern.test(line)))
-    || dialogTail(lines).some(line => DIALOGS.some(pattern => pattern.test(line)));
+    || dialogTail(text).some(line => DIALOGS.some(pattern => pattern.test(line)));
 }
 
 // The prompt is the first prompt line after the last status row; transcript `>` lines come before it.
@@ -46,7 +98,7 @@ function inputRow(text) {
  * (`zsh (kiro-cli-term)`) hides Kiro from tmux; after Kiro exits, the shell prompt is below this.
  */
 export function liveAtBottom(lines) {
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   const row = inputRow(text);
   // Kiro draws its hint line under the input row; a shell prompt that looks like the row has none.
   const below = text.slice(row ? row.index + 1 : 0).filter(Boolean);
@@ -55,15 +107,15 @@ export function liveAtBottom(lines) {
 }
 
 export function promptVisible(lines) {
-  return inputRow(screenLines(lines)) !== null;
+  return inputRow(paneLines(lines)) !== null;
 }
 
 export function read(lines) {
-  const text = screenLines(lines);
+  const text = paneLines(lines);
   const row = inputRow(text);
   // A dialog replaces the input; one above the status row was answered already.
   const dialogFrom = row ? row.status + 1 : 0;
-  const tail = dialogTail(lines);
+  const tail = dialogTail(text);
   const dialogStart = text.filter(Boolean).length - tail.length;
   const nonBlank = text.map((line, index) => ({ line, index })).filter(({ line }) => line);
   const pendingDialog = tail.some((line, at) => nonBlank[dialogStart + at].index >= dialogFrom
@@ -77,6 +129,6 @@ export function read(lines) {
 
 /** A prompt still in the input row: Kiro took the Enter after the paste as ending the paste. */
 export function draftPending(lines) {
-  const row = inputRow(screenLines(lines));
+  const row = inputRow(paneLines(lines));
   return row !== null && row.input !== '' && !PLACEHOLDER.test(row.input) && !WORKING_PROMPT.test(row.input);
 }

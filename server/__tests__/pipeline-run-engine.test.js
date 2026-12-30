@@ -325,6 +325,7 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await vi.advanceTimersByTimeAsync(1500);
     await done;
     expect(ctx.writes[0].endsWith(` ${launchCommand} --settings '{"enabledPlugins":{"notes@example-market":false}}'`)).toBe(true);
+    expect(ctx.getWorkflowStartArgs().command).not.toContain('notes@example-market');
     expect(ctx.runStore.get(run.id).status).toBe('complete');
   });
 
@@ -837,7 +838,14 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
 
   it('sends a gated step back into the same terminal with feedback and a new attempt', async () => {
     const writeFeedback = vi.fn(async () => '.codedeck/runs/abcdef12/00-develop.feedback.md');
-    const ctx = setupEngine({ engineExtras: { prepareNotes: vi.fn(async () => {}), readNote: vi.fn(async () => ({ status: 'missing', content: null })), writeFeedback } });
+    let pluginsOff = ['remember@local'];
+    const workflowHeader = vi.fn(() => '');
+    const profile = { ...executionState().profile, workflowHeader };
+    const ctx = setupEngine({
+      readAgentPluginsOff: () => pluginsOff,
+      readExecutionState: async () => executionState({ profile }),
+      engineExtras: { prepareNotes: vi.fn(async () => {}), readNote: vi.fn(async () => ({ status: 'missing', content: null })), writeFeedback },
+    });
     const def = definition({ notesDir: '.codedeck/runs/abcdef12' });
     def.steps[0].approval = true;
     const run = ctx.runStore.create(validRun({ definition: def }));
@@ -846,10 +854,12 @@ describe('createRunEngine (Spec §8.3–§8.4)', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await first;
     expect(ctx.runStore.get(run.id).steps[0].sessionId).toBe('Demo-1');
+    pluginsOff = [];
     await ctx.engine.sendBack(run.id, 'Please add evidence');
     await vi.advanceTimersByTimeAsync(100);
     await vi.advanceTimersByTimeAsync(1000);
     expect(ctx.runStore.get(run.id).steps[0]).toMatchObject({ attempt: 2, sessionId: 'Demo-1' });
+    expect(workflowHeader.mock.calls).toEqual([[run.id, 0, 1, ['remember@local']], [run.id, 0, 2, []]]);
     expect(ctx.reviewStore.listSentBack(run.id, 0)).toMatchObject([{ comment: 'Please add evidence' }]);
     expect(writeFeedback).toHaveBeenCalledOnce();
     expect(ctx.getWorkflowStartArgs().guidance).toContain('The owner sent this step back: read .codedeck/runs/abcdef12/00-develop.feedback.md before you start.');
@@ -2924,6 +2934,14 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
       expect(ctx.writes).toContain(agent.launchCommand);
       expect(ctx.attachBackground).not.toHaveBeenCalledWith('Demo-9', expect.anything());
       expect(ctx.runStore.get(created.id).status).toBe('complete');
+    });
+    it('resumes with the development profile the run was started with', async () => {
+      const developmentPolicy = policy();
+      const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx, {}, { definition: definition({ developmentProfile: 'fast' }) });
+      const resumed = await ctx.engine.resume(created.id);
+      expect(developmentPolicy.select).toHaveBeenCalledWith({ host: 'local', profile: 'fast' });
+      expect(resumed.definition.developmentProfile).toBe('fast');
     });
     it('retains the solo session on an opted-out run', async () => {
       const developmentPolicy = policy();

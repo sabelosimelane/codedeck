@@ -38,6 +38,7 @@ const block = (attachments, over = {}) => ({
 });
 
 let refusal, over, startRefusal;
+let savedTeams = [team];
 function mockApi(workflows = [ordinary, adaptiveWorkflow]) {
   refusal = null; over = {}; startRefusal = null;
   global.fetch = vi.fn(async (url, options) => {
@@ -47,7 +48,7 @@ function mockApi(workflows = [ordinary, adaptiveWorkflow]) {
     if (target.endsWith('/pipelines/settings')) return json({ setupAgentId: null, setupEffort: null, defaultBaseBranch: null,
       timeouts: { agentReadySeconds: 120, resetSettleSeconds: 15, finalSignalIdleSeconds: 24, lostPromptSeconds: 30, stallWarningMinutes: 15 }, agentPluginsOff: [], revision: 1 });
     if (target.includes('/agents')) return list(agents);
-    if (target.includes('/teams')) return list([team]);
+    if (target.includes('/teams')) return list(savedTeams);
     if (target.includes('/workflows')) return list(workflows);
     if (target.includes('/runs/preflight')) {
       if (refusal) return json({ message: 'One or more fields failed validation.', errors: refusal }, 409);
@@ -85,7 +86,7 @@ async function adaptive() {
   return onStart;
 }
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); readDevelopmentAssignment.mockReset(); toast.mockReset(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); readDevelopmentAssignment.mockReset(); toast.mockReset(); savedTeams = [team]; });
 
 describe('the adaptive preview', () => {
   it('shows what will run before Start', async () => {
@@ -166,9 +167,74 @@ describe('the adaptive preview', () => {
     readDevelopmentAssignment.mockResolvedValue({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [] });
     await adaptive();
     expect(screen.queryByLabelText('Automatic development')).toBeNull();
-    fireEvent.click(screen.getByText('Step assignments'));
-    expect(screen.getByLabelText('Run Develop').disabled).toBe(true);
-    expect(screen.getByLabelText('Run Verify').disabled).toBe(true);
+    expect(screen.queryByText('Step assignments')).toBeNull();
+    expect(screen.queryByLabelText('Run Verify')).toBeNull();
+  });
+
+  describe('who checks it', () => {
+    const builder = { ...stamp, id: '11111111-1111-4111-8111-111111111119', name: 'Launcher', launchCommand: 'agent', resetCommand: '/clear' };
+    const checker = () => screen.getByLabelText('Who checks it?');
+    const matching = { ...team, name: 'Builders', id: '11111111-1111-4111-8111-222222222229',
+      members: [{ role: 'Developer', agentId: builder.id }, { role: 'Tester', agentId: agents[0].id, effort: 'high' }] };
+    const withBuilder = async () => {
+      agents.push(builder);
+      savedTeams = [team, matching];
+      readDevelopmentAssignment.mockResolvedValue({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [builder.id] });
+      return adaptive();
+    };
+    afterEach(() => { if (agents.at(-1) === builder) agents.pop(); });
+
+    it('asks for one agent in place of a team, starting on the tester of the team that builds this way', async () => {
+      const onStart = await withBuilder();
+      expect(screen.queryByLabelText('Team')).toBeNull();
+      expect(screen.queryByText(/Required roles/)).toBeNull();
+      expect(checker().selectedOptions[0].textContent).toBe('Dev · high (default)');
+      expect(previews().at(-1).intent.teamId).toBe(matching.id);
+      expect(previews().at(-1).intent).not.toHaveProperty('stepOverrides');
+      fireEvent.click(startButton());
+      await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ teamId: matching.id })));
+    });
+
+    it('sends another agent for Verify and never offers the one that builds', async () => {
+      await withBuilder();
+      expect([...checker().options].find(item => item.value === builder.id).disabled).toBe(true);
+      fireEvent.change(checker(), { target: { value: agents[1].id } });
+      await waitFor(() => expect(previews().at(-1).intent.stepOverrides).toEqual({ Verify: { agentId: agents[1].id, effort: null } }));
+      await ready();
+    });
+
+    it('uses the first team with a tester when none builds this way, and says when there is none', async () => {
+      await adaptive();
+      expect(checker().selectedOptions[0].textContent).toBe('Checker (default)');
+      cleanup();
+      savedTeams = [{ ...team, members: [team.members[0]] }];
+      await renderDialog();
+      choose(adaptiveWorkflow.id);
+      expect(screen.getByText(/No team covers all required roles/)).toBeTruthy();
+      expect(startButton().disabled).toBe(true);
+    });
+
+    it('gives the team back when another workflow is chosen', async () => {
+      await adaptive();
+      choose(ordinary.id);
+      expect(screen.getByLabelText('Team').value).toBe(team.id);
+      expect(screen.queryByLabelText('Who checks it?')).toBeNull();
+    });
+  });
+
+  it('offers only profiles whose agents decide, and refuses a default that does not fit', async () => {
+    readDevelopmentAssignment.mockResolvedValue({ label: 'Parallel team', toggleLabel: 'Automatic development', profileLabel: 'Team profile', launcherIds: [], profile: 'pair', profiles: [
+      { name: 'pair', staffing: 'fixed', agents: ['one', 'two'], problem: null }, { name: 'free', staffing: 'self', agents: ['three'], problem: null },
+    ] });
+    await renderDialog();
+    choose(adaptiveWorkflow.id);
+    describeWork('- First item');
+    const picker = screen.getByLabelText('Who builds it?');
+    expect([...picker.options].map(item => item.disabled)).toEqual([true, false]);
+    expect(startButton().disabled).toBe(true);
+    fireEvent.change(picker, { target: { value: 'free' } });
+    await ready();
+    expect(previews().at(-1).intent.developmentProfile).toBe('free');
   });
 
   it('is not selected until the owner chooses it', async () => {

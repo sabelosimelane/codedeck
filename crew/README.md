@@ -29,6 +29,9 @@ node crew/bin/codedeck-crew.mjs init-profile
 This creates a global profile in `~/.codedeck-crew/crew.db` and prints its launch command. Existing
 settings stay intact. On first use, Crew imports and validates a legacy `profiles.json` if present.
 Later changes go through **Settings → Agents → Crew**. Editing the old file has no effect.
+**New profile** there copies the selected profile under a new name; **Save crew** stores it. To use
+it for every run, end the command of your saved Crew agent in `run --profile <name>`. For one run,
+choose it in **Run workflow**.
 
 ```json
 {
@@ -99,6 +102,12 @@ To use a solo developer for one run, clear **Use Crew** in **Run workflow** or, 
 in **Change team**. If Crew was already assigned, select another agent or team. For a stopped
 run, choose **Apply to run** to save the change. The choice stays with the run across retries
 and repeat rounds. Recheck **Use Crew** and apply to opt back in.
+
+With more than one saved profile, **Run workflow** asks **Who builds it?** and lists each profile with its
+agents. It starts on the one the Crew agent's command names. Another choice counts for that run only, and the
+run keeps it on Resume. The Adaptive Workflow takes only profiles in which the agents decide. In place of a
+team it asks **Who checks it?**: the one agent that verifies the work. It starts on the Tester of the team
+whose Developer is the Crew agent, or else of the first team that has a Tester.
 
 ### 3. Check repository readiness
 
@@ -232,6 +241,12 @@ At the repository root, tracked by Git. Its commands are trusted as the project'
 Only `version` and `checks.piece` are required.
 
 - `setup` runs once in each new member worktree. `copy` lists files Git ignores that a member needs.
+  On macOS, when the only setup command is `npm ci --no-audit --no-fund`, Crew uses
+  `/usr/bin/python3` and APFS to share disk blocks with the first builder after each fresh install.
+  Every member still needs temporary space for its own install. Crew checks the root manifest and
+  lockfile, then compares the cloned bytes and permissions before replacing any new file of at
+  least 128 KiB under `node_modules`. Each member keeps its own writable files. This applies only
+  during preparation. Existing ready worktrees are never rewritten.
 - `ports` names variables that each get a free port from 20000 to 29999. `env` values may refer to
   them as `${ports.NAME}` and to a published service port as `${services.<service>.<port>}`.
 - `services.init` runs each time services come up, so those commands must be repeatable.

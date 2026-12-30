@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createSuggestionBench, until } from './helpers/suggestion-bench.js';
+import { createSuggestionBench, onTranscriptRead, until } from './helpers/suggestion-bench.js';
 
 vi.setConfig({ testTimeout: 40_000, hookTimeout: 20_000 });
 
@@ -23,8 +23,8 @@ afterEach(async () => {
 });
 
 const captures = [
-  { name: 'earlier', reads: 1, trace: ['capture', 'instructions read', 'capture'] },
-  { name: 'last', reads: 2, trace: ['capture', 'instructions read', 'capture', 'instructions read', 'capture'] },
+  { name: 'earlier', reads: 1, trace: ['capture', 'transcript read', 'capture'] },
+  { name: 'last', reads: 2, trace: ['capture', 'transcript read', 'capture', 'transcript read', 'capture'] },
 ];
 const cases = captures.flatMap(capture => ['claude', 'codex'].flatMap(provider =>
   ['removed', 'replaced', 'unchanged'].map(change => ({ ...capture, provider, change })),
@@ -74,14 +74,10 @@ describe.each(['delivery', 'insert'])('evidence during %s capture', stage => {
     terminal.turn(...T1);
 
     instructions = path.join(await fs.realpath(bench.cwd), 'AGENTS.md');
-    const readFile = fs.readFile;
-    vi.spyOn(fs, 'readFile').mockImplementation(async (file, ...args) => {
-      const contents = await readFile(file, ...args);
-      if (armed && file === instructions) {
-        evidenceReads += 1;
-        trace.push('instructions read');
-      }
-      return contents;
+    onTranscriptRead(terminal.file, () => {
+      if (!armed) return;
+      evidenceReads += 1;
+      trace.push('transcript read');
     });
 
     if (stage === 'delivery') bench.advise('hold');
@@ -99,11 +95,11 @@ describe.each(['delivery', 'insert'])('evidence during %s capture', stage => {
     else tab.insert(initial.id);
     await until(() => captureCompleted, () => `the selected capture, saw ${JSON.stringify(trace)}`);
     // While a released advisor exits, idle polling can add captures before the action starts.
-    const actionStart = trace.indexOf('instructions read') - 1;
-    expect(trace.slice(0, actionStart)).not.toContain('instructions read');
+    const actionStart = trace.indexOf('transcript read') - 1;
+    expect(trace.slice(0, actionStart)).not.toContain('transcript read');
     expect(trace.slice(actionStart)).toEqual(expectedTrace);
 
-    if (change === 'unchanged') {
+    if (change === 'unchanged' || Object.hasOwn(ruleChanges, change)) {
       if (stage === 'delivery') tab.insert((await tab.shows('visible')).id);
       const grant = await until(() => grants(tab)[0], 'the insertion grant');
       expect(tab.paste(grant)).toBe(true);

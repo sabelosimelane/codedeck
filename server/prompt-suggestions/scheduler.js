@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { SUGGESTION_PROVIDERS } from '../../shared/prompt-suggestions.mjs';
-import { isPassiveTerminalReport, requireInsertMessage, requireStateMessage } from '../../shared/suggestion-protocol.mjs';
+import { preservesSuggestion, requireInsertMessage, requireStateMessage } from '../../shared/suggestion-protocol.mjs';
 import { LOCAL_HOST } from '../project-config.js';
 import { TerminalUnavailableError } from '../terminal-driver/targets.js';
 import { sameConfiguration } from './configuration.js';
@@ -32,6 +32,7 @@ export function createSuggestionScheduler({
   const lastConversation = new Map();
   const requests = new Set();
   let active = null;
+  let paused = null;
   let timer;
   let evaluation = null;
   let requested = false;
@@ -43,6 +44,9 @@ export function createSuggestionScheduler({
     if (previous?.state === message.state && previous.reason === message.reason
       && previous.id === message.id && previous.text === message.text) return;
     if (sendToConnection(activation.connection, message)) activation.message = message;
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H2',location:'scheduler.js:send',message:'suggestion state sent',data:{sessionId:activation.connection.sessionId,state:message.state,reason:message.reason??null,hasId:Boolean(message.id),workPresent:activation.work!==null,previous:previous?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
   }
 
   function sendToConnection(connection, message) {
@@ -55,24 +59,54 @@ export function createSuggestionScheduler({
     }
   }
 
-  function stopWork(activation) {
-    if (activation.work === null) return;
-    const { controller } = activation.work;
-    activation.work = null;
-    controller.abort();
+  /**
+   * What became of one request, once: `shown`, `declined`, `failed` (with its reason), `inactive`,
+   * `cancelled` (stopped before the answer) or `discarded` (answered, and not shown), the last two
+   * with what stopped it. A hidden bar looks the same for all of them. Fixed words only, never text.
+   */
+  function record(work, fields) {
+    if (work.recorded) return;
+    work.recorded = true;
+    const { sessionId, provider } = work.binding;
+    logger.info('suggestion.outcome', { sessionId, provider, ...fields });
   }
 
-  function deactivate() {
-    if (active === null) return;
-    const previous = active;
+  function stopWork(activation, cause) {
+    if (activation.work === null) return;
+    const work = activation.work;
+    activation.work = null;
+    record(work, { outcome: work.outcome === null ? 'cancelled' : 'discarded', cause });
+    work.controller.abort();
+  }
+
+  function deactivate(cause = 'left') {
+    const previous = active ?? paused;
+    if (previous === null) return;
     active = null;
-    stopWork(previous);
+    paused = null;
+    stopWork(previous, cause);
     send(previous, { state: 'inactive' });
     clock.clearTimeout(timer);
   }
 
-  function invalidate(activation) {
-    stopWork(activation);
+  function blur(connection, inputGeneration) {
+    if (active?.connection !== connection) return;
+    const settled = ['visible', 'declined', 'withheld', 'failed'].includes(active.message?.state);
+    if (!settled || active.inputGeneration !== inputGeneration || !connection.controls()
+      || (active.work !== null && active.work.acceptedId !== null)) {
+      deactivate();
+      return;
+    }
+    // Only active is polled. A new activation object fences off a read still in
+    // flight on blur, even on immediate refocus. Recheck a retained offer's
+    // conversation on return, including when its terminal looks unchanged.
+    paused = { ...active, dirty: active.dirty || active.work !== null };
+    active = null;
+    clock.clearTimeout(timer);
+  }
+
+  function invalidate(activation, cause = 'changed') {
+    stopWork(activation, cause);
     send(activation, { state: 'finished' });
   }
 
@@ -88,7 +122,7 @@ export function createSuggestionScheduler({
       && sameConfiguration(config, configuration.current());
   }
 
-  function hasCompletionEvidence(binding, agentStartedAt) {
+  function hasCompletionEvidence(binding, agentStartedAt, turnId) {
     const previous = lastConversation.get(binding.sessionId);
     const sameInstance = previous?.binding.incarnationId === binding.incarnationId
       && previous.binding.paneId === binding.paneId && previous.binding.hostId === binding.hostId;
@@ -97,14 +131,17 @@ export function createSuggestionScheduler({
     let after = binding.origin === 'resume' ? agentStartedAt : null;
     if (sameConversation) after = previous.after;
     else if (sameInstance) after = previous.evaluatedAt;
-    lastConversation.set(binding.sessionId, { binding, after, evaluatedAt: wallClock() });
-    return after === null || lastRunning.get(binding.sessionId)?.at > after;
+    lastConversation.set(binding.sessionId, { binding, after, turnId, evaluatedAt: wallClock() });
+    if (after === null || lastRunning.get(binding.sessionId)?.at > after) return true;
+    // A resumed pane may finish a later turn between polls. The reopened turn
+    // itself is not new work; a different completed turnId is.
+    return sameConversation && previous.turnId !== undefined && turnId !== previous.turnId;
   }
 
   function startRequest(activation, binding, config, candidate) {
     const work = {
       binding, config, candidate, running: lastRunning.get(binding.sessionId),
-      controller: new AbortController(), outcome: null, delivered: false, acceptedId: null,
+      controller: new AbortController(), outcome: null, delivered: false, recorded: false, acceptedId: null,
     };
     activation.work = work;
     send(activation, { state: 'pending' });
@@ -145,10 +182,13 @@ export function createSuggestionScheduler({
       if (!sameConfiguration(config, result.revisions)) {
         invalidate(activation);
       } else if (result.status === 'suggestion') {
+        record(work, { outcome: 'shown' });
         send(activation, { state: 'visible', id: newId(), text: result.text });
       } else {
+        record(work, { outcome: 'declined' });
         activation.work = null;
-        send(activation, { state: 'finished' });
+        send(activation, { state: 'declined' });
+        activation.notice = activation.message;
       }
       return;
     }
@@ -158,8 +198,10 @@ export function createSuggestionScheduler({
       failed: { state: 'failed', reason: result.reason },
     }[result.status];
     if (outcome === undefined) throw new TypeError('Suggestion advisor status is invalid');
+    if (outcome.state === 'failed') record(work, { outcome: 'failed', reason: result.reason });
+    else record(work, { outcome: result.status, ...(result.status === 'cancelled' && { cause: 'advisor' }) });
     send(activation, outcome);
-    if (outcome.state === 'failed') activation.failure = activation.message;
+    if (outcome.state === 'failed') activation.notice = activation.message;
     activation.work = null;
   }
 
@@ -217,6 +259,9 @@ export function createSuggestionScheduler({
     }
     const eligibility = eligibilityOf(observation);
     if (eligibility.state !== 'eligible') {
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H1',location:'scheduler.js:evaluate',message:'pane not eligible',data:{sessionId,eligibility:eligibility.state,reason:eligibility.reason??null,inputKind:observation?.input?.kind??null,executionStatus:observation?.executionStatus??null,workPresent:work!==null,messageState:activation.message?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
       activation.dirty = true;
       if (work !== null) invalidate(activation);
       else send(activation, eligibility);
@@ -239,14 +284,56 @@ export function createSuggestionScheduler({
 
     const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId, screen });
     if (!stillCurrent()) return;
-    if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'A',location:'scheduler.js:bind',message:'suggestion bind status',data:{sessionId,provider,status:found.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    if (found.status === 'pending') {
+      // No completed reply yet: there is no turn to advise on, and the prompt stays clear.
+      if (work !== null) invalidate(activation);
+      else send(activation, { state: 'waiting' });
+      activation.lastRead = clock.now();
+      return;
+    }
+    let binding;
+    let agentStartedAt;
+    if (found.status === 'unchanged') {
+      // The asked reply is still the last one in the log. The screen may no longer show it
+      // after a scroll or the owner's own commands. There is no new turn to advise on.
+      // A request already in flight, or a suggestion already on the bar, stays.
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H2',location:'scheduler.js:unchanged',message:'bind unchanged after asked reply',data:{sessionId,workPresent:work!==null,messageState:activation.message?.state??null,inputKind:observation?.input?.kind??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+      if (work === null) {
+        if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
+        return;
+      }
+      binding = await sessions.current(sessionId, hostId);
+      if (!stillCurrent()) return;
+      if (binding === null || binding !== work.binding
+        || !samePane(binding, sessionId, hostId, observation, provider)) {
+        invalidate(activation);
+        return;
+      }
+      agentStartedAt = 0;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H2',location:'scheduler.js:unchanged',message:'kept request after unchanged bind',data:{sessionId,messageState:activation.message?.state??null,delivered:work.delivered,accepted:work.acceptedId!==null,outcomeReady:work.outcome!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+    } else if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
       if (work !== null) invalidate(activation);
       else send(activation, { state: 'withheld', reason: 'unbound_session' });
       activation.lastRead = clock.now();
       return;
+    } else {
+      ({ binding, agentStartedAt } = found);
     }
-    const { binding, agentStartedAt } = found;
-    const hasEvidence = hasCompletionEvidence(binding, agentStartedAt);
+    function paneReady(seen, liveBinding) {
+      const seenEligibility = eligibilityOf(seen);
+      if (seenEligibility.state !== 'eligible') return { ready: false, eligibility: seenEligibility };
+      if (liveBinding !== binding || !samePane(binding, sessionId, hostId, seen, seenEligibility.provider)) {
+        return { ready: false, unbound: true };
+      }
+      return { ready: true };
+    }
     function invalidateEvidence() {
       activation.invalidatedIdentity = work.candidate.identity;
       invalidate(activation);
@@ -295,7 +382,7 @@ export function createSuggestionScheduler({
         send(activation, outcome);
         return;
       }
-      if (!hasEvidence) {
+      if (!hasCompletionEvidence(binding, agentStartedAt, candidate.identity.turnId)) {
         send(activation, { state: 'finished' });
         return;
       }
@@ -312,24 +399,19 @@ export function createSuggestionScheduler({
       return;
     }
     if (!stillCurrent()) return;
-    const confirmed = eligibilityOf(fresh);
-    if (confirmed.state !== 'eligible') {
+    const confirmed = paneReady(fresh, live);
+    if (!confirmed.ready) {
       activation.dirty = true;
       if (work !== null) invalidate(activation);
-      else send(activation, confirmed);
-      return;
-    }
-    if (live !== binding || !samePane(binding, sessionId, hostId, fresh, confirmed.provider)) {
-      activation.dirty = true;
-      if (work !== null) invalidate(activation);
-      else send(activation, { state: 'withheld', reason: 'unbound_session' });
+      else if (confirmed.unbound) send(activation, { state: 'withheld', reason: 'unbound_session' });
+      else send(activation, confirmed.eligibility);
       return;
     }
     if (work !== null) {
       if (!await evidenceMatches() || !stillCurrent()) return;
       // That read takes time, and a draft typed in another tmux client sends no input event here. So the
-      // pane is captured again after that read. The conversation and applicable instructions are
-      // checked synchronously after the capture, before sending.
+      // pane is captured again after that read. Recheck the conversation synchronously after the capture,
+      // before sending.
       live = await sessions.current(sessionId, hostId);
       if (!stillCurrent()) return;
       let last;
@@ -340,15 +422,15 @@ export function createSuggestionScheduler({
         return;
       }
       if (!stillCurrent()) return;
-      const lastEligibility = eligibilityOf(last);
-      if (lastEligibility.state !== 'eligible' || last.text !== fresh.text || live !== binding
-        || !samePane(binding, sessionId, hostId, last, lastEligibility.provider)) {
+      // A redraw of an empty prompt is not a new draft. Another tmux client can
+      // still type without sending input here, so eligibility is checked again.
+      if (!paneReady(last, live).ready) {
         activation.dirty = true;
         invalidate(activation);
         return;
       }
     }
-    if (fresh.text !== screen || lastRunning.get(sessionId) !== running) {
+    if (lastRunning.get(sessionId) !== running) {
       activation.dirty = true;
       if (work !== null) invalidate(activation);
       else send(activation, { state: 'waiting' });
@@ -384,9 +466,9 @@ export function createSuggestionScheduler({
     const claim = claims.claim({ identity, ordinal }, { binding: live });
     if (claim === 'claimed') startRequest(activation, live, config, candidate);
     else if (claim === 'duplicate' || claim === 'stale') {
-      // The bar with the reason changes the terminal's size, and the agent draws itself again: the
-      // reason of this turn's failed request has to outlive that, until the next turn or a draft.
-      if (activation.failure === undefined || activation.message !== activation.failure) send(activation, { state: 'finished' });
+      // A redraw still re-evaluates this turn. What the request ended with, a failure
+      // or no suggestion, has to outlive that, until the next turn or a draft.
+      if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
     } else throw new TypeError('Suggestion claim status is invalid');
   }
 
@@ -408,10 +490,12 @@ export function createSuggestionScheduler({
             continue;
           }
           const requestFailed = activation.work !== null;
+          const outcome = errorState(error);
+          if (requestFailed) record(activation.work, { outcome: 'failed', reason: outcome.reason });
           stopWork(activation);
           logError(error);
-          send(activation, errorState(error));
-          if (requestFailed) activation.failure = activation.message;
+          send(activation, outcome);
+          if (requestFailed) activation.notice = activation.message;
         }
       }
     }).finally(() => {
@@ -423,27 +507,38 @@ export function createSuggestionScheduler({
   return {
     focus(connection, { active: focused, inputGeneration }) {
       if (closed) return;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H3',location:'scheduler.js:focus',message:'suggestion focus change',data:{sessionId:connection.sessionId,focused,inputGeneration,activeMessage:(active??paused)?.message?.state??null,paused:paused?.connection===connection,workPresent:((active??paused)?.work??null)!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
       if (!focused) {
-        if (active?.connection === connection) deactivate();
+        blur(connection, inputGeneration);
         return;
       }
       if (!connection.controls()) {
-        connection.send(requireStateMessage({ type: 'suggestion_state', state: 'inactive' }));
+        if ((active ?? paused)?.connection === connection) deactivate();
+        else connection.send(requireStateMessage({ type: 'suggestion_state', state: 'inactive' }));
         return;
       }
-      if (active?.connection !== connection) {
+      if (paused?.connection === connection && paused.inputGeneration === inputGeneration) {
+        active = paused;
+        paused = null;
+      } else if (active?.connection !== connection) {
         deactivate();
         active = { connection, inputGeneration, generation: 0, dirty: true, work: null, lastRead: 0 };
       } else if (inputGeneration > active.inputGeneration) {
         active.inputGeneration = inputGeneration;
         active.generation += 1;
         active.dirty = true;
-        if (active.work !== null) invalidate(active);
+        if (active.work !== null) invalidate(active, 'input');
       }
       schedule();
     },
     action(connection, { id, action }) {
       if (closed) return;
+      if (paused?.connection === connection) {
+        if (paused.message.id === id) deactivate();
+        return;
+      }
       if (active?.connection !== connection) {
         sendToConnection(connection, requireStateMessage({ type: 'suggestion_state', state: 'finished' }));
         return;
@@ -462,29 +557,34 @@ export function createSuggestionScheduler({
       }
     },
     released(connection) {
-      if (active?.connection === connection) deactivate();
+      if ((active ?? paused)?.connection === connection) deactivate();
     },
     input(sessionId, data) {
-      if (isPassiveTerminalReport(data)) return;
+      if (preservesSuggestion(data)) return;
+      if (paused?.connection.sessionId === sessionId) deactivate();
       if (active?.connection.sessionId !== sessionId) return;
       active.generation += 1;
       active.dirty = true;
-      if (active.work !== null) invalidate(active);
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H5',location:'scheduler.js:input',message:'suggestion input event',data:{sessionId,dataLength:typeof data==='string'?data.length:0,preserved:preservesSuggestion(data),messageState:active.message?.state??null,workPresent:active.work!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+      if (active.work !== null) invalidate(active, 'input');
     },
     activity(sessionId, { executionStatus }) {
       if (!closed && executionStatus === 'running') {
         lastRunning.set(sessionId, { at: wallClock() });
+        if (paused?.connection.sessionId === sessionId) deactivate();
         if (active?.connection.sessionId === sessionId) active.dirty = true;
       }
     },
     ended(sessionId) {
-      if (active?.connection.sessionId === sessionId) deactivate();
+      if ((active ?? paused)?.connection.sessionId === sessionId) deactivate();
       lastRunning.delete(sessionId);
       lastConversation.delete(sessionId);
     },
     async close() {
       closed = true;
-      deactivate();
+      deactivate('shutdown');
       await evaluation;
       await Promise.all(requests);
       lastRunning.clear();

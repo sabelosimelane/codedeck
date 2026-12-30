@@ -1,0 +1,15 @@
+  [Sidebar] main ~/work/demo                                                                                     88k / 256k
+
+     The test run is still going in the background.
+
+     Worked for 16m17s
+
+
+   ▾ Tasks 1
+   ⋅ Run Wait for the test suite to finish                                                                      2m24s
+
+  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+  │ ❯                                                                                                            │
+  ╰────────────────────────────────────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+
+  Shift+Tab:mode  │  Ctrl+x:shortcuts                                                                  [unified]

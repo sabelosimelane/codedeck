@@ -1,6 +1,6 @@
 import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
 import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
-import { checkProof, repairHistory, proofBrief, proofMarker, proofTask } from './proof-dispatch.js';
+import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
@@ -34,7 +34,7 @@ import { VERIFICATION_NOTE_PROMPTS, PREVIOUS_BUG_FIX_PROMPTS, PREVIOUS_VERIFICAT
  */
 
 import { developmentNode, remainingDeveloper, applyDevelopmentAssignment } from './development-assignment.js';
-import { applyEvent, computeActions, grantNamesPause, progressForAgent } from './run-machine.js';
+import { applyEvent, computeActions, grantNamesPause, progressForAgent, repairHandoffToken } from './run-machine.js';
 import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
@@ -623,6 +623,7 @@ export function createRunEngine({
       guidance: channel?.guidance,
       references,
       pinBrief: channel?.pinBrief,
+      pinRepairBrief: channel?.pinRepairBrief,
       pinDeliveries: channel?.pinDeliveries,
       restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
@@ -2516,7 +2517,8 @@ export function createRunEngine({
 
       if (handle.stopped) return;
 
-      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', readAgentPluginsOff());
+      const agentPluginsOff = readAgentPluginsOff();
+      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', agentPluginsOff);
       const launchAgent = async () => {
         attachment.write(launchCommand);
         await delay(launchEnterDelayMs, setTimeoutFn);
@@ -2620,15 +2622,16 @@ export function createRunEngine({
                 : 'Review only the changes for these checks.';
               const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
               if (dispatch) {
-                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt};
                 command += '\n'+issueMarkers(issueIds).join('\n');
+                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt,briefStart:command.length};
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
-                handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content);
+                handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content,runStore);
                 if (families.length) command += '\n' + history + regressionInstructions(families, attempt);
               }
               command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
               if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
+              if (dispatch) repairDispatch.briefEnd = command.length;
               if (stepIndex === closer) {
                 command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
@@ -2832,8 +2835,20 @@ export function createRunEngine({
         command = prefix + '\n\n' + command;
       }
       if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
+      // The receiving agent parses REPAIR_* records directly from the command. Move only the
+      // human-readable findings and regression requirements, after budgeting
+      // the proof plan, history and handoff guidance together.
+      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX && handoff?.pinRepairBrief) {
+        const {briefStart,briefEnd} = repairDispatch;
+        const reference = await handoff.pinRepairBrief(command.slice(briefStart,briefEnd));
+        if (handle.stopped) return;
+        command = command.slice(0,briefStart) + '\n' + reference + command.slice(briefEnd);
+      }
+      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX) {
+        throw new Error(`Repair command needs ${command.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
+      }
       if (ready.state.profile?.workflowHeader) {
-        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt) + command;
+        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt, agentPluginsOff) + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));
@@ -3065,6 +3080,38 @@ export function createRunEngine({
     return run;
   }
 
+  // Older versions changed case tokens on Resume. If the reporter already
+  // handed off, replay the original gates without relaunching development.
+  async function recheckRepairHandoff(run, token) {
+    const {id,currentStepIndex:index,definition} = run;
+    const {attempt,iteration:pass} = run.steps[index];
+    const closer = index+1;
+    const verifierAttempt = run.steps[closer].attempt;
+    if (!developmentNode(definition.steps[index]) || !isVerifierStep(definition,definition.steps[closer],closer)
+        || requiresClosingEvidence(run) || !runStore.acceptedRepairContinue(id,index,attempt,pass)) return false;
+    const {content} = previousProof(run,closer,verifierAttempt,false);
+    const task = proofTask(noteStore,run,index,attempt,closer,verifierAttempt,content,runStore);
+    if (!task || task.assignment === attempt) return false;
+    const pinned = noteStore.verificationObligations(id).filter(row=>row.stepIndex === closer && row.attempt === verifierAttempt);
+    if (!pinned.length || pinned.some(row=>!row.dispatchedAt) || !rejectedAttemptCase(task,token))
+      throw new Error('Repair handoff differs from the dispatched verification plan');
+    const archived = noteStore.latestByStep(id).get(index);
+    const disk = await readStepNote(run,index);
+    if (archived?.attempt !== attempt || archived.pass !== pass || !['written','unchanged'].includes(archived.status)
+        || disk.status !== 'present' || disk.content !== noteStore.lastContent(id,index))
+      throw new Error('Repair handoff note differs from the accepted attempt');
+    const handle = getHandle(id);
+    handle.proofTask = task;
+    handle.regressions = repeatedFailures(run,closer).families;
+    await captureHandoff(run,pass);
+    await inspectPlanHandoff(run,pass);
+    persistTransition(id,{type:'step_complete',recheckedAttempt:attempt,pass,at:now(),
+      cause:'Revalidated repair handoff against original assignment '+task.assignment+' on Resume'});
+    handle.stopped = false;
+    handle.stopRequested = false;
+    return true;
+  }
+
   /**
    * Starts the current step of a stopped run again: the owner's Resume (`resume`), or CodeDeck
    * after the tmux server died (`terminal_reopened`), which is recorded as such.
@@ -3096,6 +3143,19 @@ export function createRunEngine({
           const err = new Error('The worktree directory is missing');
           err.code = 'WORKTREE_MISSING';
           throw err;
+        }
+      }
+      const token = eventType === 'resume' && repairHandoffToken(run);
+      if (token) {
+        try {
+          if (await recheckRepairHandoff(run,token)) {
+            enqueue(runId, () => runStep(runId)).catch(err => {
+              console.error(`[pipeline-run] verification after rechecked handoff failed for ${runId}:`, err);
+            });
+            return runStore.get(runId);
+          }
+        } catch (err) {
+          throw Object.assign(err, { code:'ACTION_REFUSED' });
         }
       }
       // Resolve before looking up a terminal. A saved solo session belongs to the previous agent.
@@ -3592,17 +3652,24 @@ export function createRunEngine({
               if (closer < 0) throw new Error('Missing verifier for executable proof');
               const from = run.steps[closer].attempt;
               const {content} = previousProof(run,closer,from,true);
-              const task = proofTask(noteStore,run,stepIndex,step.attempt,closer,from,content);
+              const task = proofTask(noteStore,run,stepIndex,step.attempt,closer,from,content,runStore);
               if (!task || !sent.includes(proofMarker(task)) || !sent.includes('REPAIR_PLAN '+JSON.stringify(task.request)))
                 throw new Error('Executable repair plan changed during restart');
               handle.proofTask = task;
             }
-            if (developmentNode(defStep) && sent.some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
+            let repairText = savedState.request.command;
+            const repairPrefix = 'Repair brief SHA-256: ';
+            const repairRef = developmentNode(defStep) && sent.find(line => line.startsWith(repairPrefix));
+            if (repairRef) {
+              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved repair brief');
+              repairText = await handoff.restoreBrief(repairRef.slice(repairPrefix.length));
+            }
+            if (developmentNode(defStep) && repairText.split(/\r?\n/).some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
               const closer = run.definition.steps.findIndex((item, i) => item.repeat.mode === 'loop_back'
                 && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition, item, i));
               if (closer < 0) throw new Error('Missing verifier for saved design review');
               const {families} = repeatedFailures(run, closer);
-              if (!families.length || !savedState.request.command.includes(regressionInstructions(families,step.attempt)))
+              if (!families.length || !repairText.includes(regressionInstructions(families,step.attempt)))
                 throw new Error('Regression requirements changed during restart');
               getHandle(run.id).regressions = families;
             }

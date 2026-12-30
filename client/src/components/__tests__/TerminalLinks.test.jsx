@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   termOptions: null,
   showToast: vi.fn(),
   webLinksHandler: null,
+  webLinksOptions: null,
+  openEditor: vi.fn(),
+  openFilePreviewTab: vi.fn(),
 }));
 
 let resizeCallback;
@@ -49,7 +52,7 @@ vi.mock('@xterm/addon-fit', () => ({
 }));
 
 vi.mock('@xterm/addon-web-links', () => ({
-  WebLinksAddon: class MockWebLinksAddon { constructor(handler) { mocks.webLinksHandler = handler; } },
+  WebLinksAddon: class MockWebLinksAddon { constructor(handler, options) { mocks.webLinksHandler = handler; mocks.webLinksOptions = options; } },
 }));
 
 vi.mock('../../utils/terminalResume', () => ({
@@ -75,10 +78,13 @@ vi.mock('../ToastContext', () => ({
   useToast: () => ({ showToast: mocks.showToast }),
 }));
 
+vi.mock('../../utils/openEditor', () => ({ openEditor: mocks.openEditor }));
+vi.mock('../../utils/fileActions', () => ({ openFilePreviewTab: mocks.openFilePreviewTab }));
+
 import Terminal from '../Terminal';
 
-function mountTerminal() {
-  render(<Terminal sessionId="s1" cwd="/tmp" isVisible={true} runtimeType="pty" />);
+function mountTerminal(props = {}) {
+  render(<Terminal sessionId="s1" cwd="/tmp" isVisible={true} runtimeType="pty" {...props} />);
   vi.advanceTimersByTime(16);
 }
 
@@ -97,6 +103,8 @@ describe('Terminal link activation', () => {
     mocks.term = null;
     mocks.termOptions = null;
     mocks.showToast = vi.fn();
+    mocks.openEditor.mockReset();
+    mocks.openFilePreviewTab.mockReset();
 
     class WsMock {
       constructor() {
@@ -129,7 +137,6 @@ describe('Terminal link activation', () => {
     const opened = spyOnLinkOpens();
     mountTerminal();
     const { linkHandler } = mocks.termOptions;
-    expect(linkHandler.allowNonHttpProtocols).not.toBe(true);
     linkHandler.activate(new MouseEvent('mouseup'), 'https://gitlab.com/org/repo/-/merge_requests/232');
     expect(confirm).not.toHaveBeenCalled();
     expect(opened).toEqual([{ href: 'https://gitlab.com/org/repo/-/merge_requests/232', target: '_blank', rel: 'noopener' }]);
@@ -140,5 +147,132 @@ describe('Terminal link activation', () => {
     mountTerminal();
     mocks.webLinksHandler(new MouseEvent('mouseup'), 'https://example.com/path');
     expect(opened).toEqual([{ href: 'https://example.com/path', target: '_blank', rel: 'noopener' }]);
+  });
+
+  const FILE_URI = 'file://laptop.example/tmp/handoff.md';
+  const hover = uri => act(() => mocks.termOptions.linkHandler.hover(new MouseEvent('mousemove'), uri));
+  const rightClick = () => {
+    const press = new MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 2 });
+    const reachedXterm = vi.fn();
+    const inner = mocks.term.element.appendChild(document.createElement('div'));
+    inner.addEventListener('mousedown', reachedXterm);
+    act(() => { inner.dispatchEvent(press); });
+    fireEvent.contextMenu(inner, { clientX: 40, clientY: 50 });
+    return { reachedXterm, press };
+  };
+  const stubClipboard = writeText => Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+  it('opens a file link in the editor on the host of the terminal', () => {
+    const opened = spyOnLinkOpens();
+    mountTerminal({ host: 'devbox' });
+    const { linkHandler } = mocks.termOptions;
+    expect(linkHandler.allowNonHttpProtocols).toBe(true);
+    linkHandler.activate(new MouseEvent('mouseup'), FILE_URI);
+    expect(mocks.openEditor).toHaveBeenCalledExactlyOnceWith('/tmp/handoff.md', 'devbox', mocks.showToast);
+    expect(opened).toEqual([]);
+  });
+
+  it('leaves file links off on the phone, which has no editor', () => {
+    mountTerminal({ mobile: true });
+    expect(mocks.termOptions.linkHandler.allowNonHttpProtocols).toBe(false);
+  });
+
+  it('never opens a link of another kind, and says so', () => {
+    const opened = spyOnLinkOpens();
+    mountTerminal();
+    mocks.termOptions.linkHandler.activate(new MouseEvent('mouseup'), 'javascript:alert(1)');
+    expect(opened).toEqual([]);
+    expect(mocks.openEditor).not.toHaveBeenCalled();
+    expect(mocks.showToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
+  });
+
+  it.each([{ button: 2 }, { button: 0, ctrlKey: true }, { button: 0, altKey: true }])('does not open a link for %o', init => {
+    const opened = spyOnLinkOpens();
+    mountTerminal();
+    mocks.termOptions.linkHandler.activate(new MouseEvent('mouseup', init), FILE_URI);
+    mocks.webLinksHandler(new MouseEvent('mouseup', init), 'https://example.com/');
+    expect(mocks.openEditor).not.toHaveBeenCalled();
+    expect(opened).toEqual([]);
+  });
+
+  it('shows where a link goes while the pointer is on it', () => {
+    mountTerminal();
+    const before = mocks.term.element.title;
+    hover(FILE_URI);
+    expect(mocks.term.element.title).toContain('/tmp/handoff.md');
+    act(() => mocks.termOptions.linkHandler.leave());
+    expect(mocks.term.element.title).toBe(before);
+  });
+
+  it('copies the path of a file link from its menu, without the press reaching the agent', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard(writeText);
+    mountTerminal();
+    hover(FILE_URI);
+    const { reachedXterm } = rightClick();
+    expect(reachedXterm).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy path' })); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('/tmp/handoff.md');
+    expect(mocks.showToast).toHaveBeenCalledWith({ type: 'success', message: 'Path copied' });
+    expect(screen.queryByRole('button', { name: 'Copy path' })).toBeNull();
+  });
+
+  it('opens a file link from its menu, in the editor or as a preview', () => {
+    mountTerminal();
+    hover(FILE_URI);
+    rightClick();
+    fireEvent.click(screen.getByRole('button', { name: 'Open in editor' }));
+    expect(mocks.openEditor).toHaveBeenCalledWith('/tmp/handoff.md', 'local', mocks.showToast);
+    rightClick();
+    fireEvent.click(screen.getByRole('button', { name: 'Open preview' }));
+    expect(mocks.openFilePreviewTab).toHaveBeenCalledWith('/tmp/handoff.md', 'local');
+  });
+
+  it('opens and copies a plain-text URL from its menu', async () => {
+    const opened = spyOnLinkOpens();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    stubClipboard(writeText);
+    mountTerminal();
+    act(() => mocks.webLinksOptions.hover(new MouseEvent('mousemove'), 'https://example.com/path'));
+    rightClick();
+    fireEvent.click(screen.getByRole('button', { name: 'Open link' }));
+    expect(opened).toHaveLength(1);
+    rightClick();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy link' })); });
+    expect(writeText).toHaveBeenCalledExactlyOnceWith('https://example.com/path');
+  });
+
+  it('reports a clipboard that refuses', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    stubClipboard(vi.fn().mockRejectedValue(new Error('denied')));
+    mountTerminal();
+    hover(FILE_URI);
+    rightClick();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy path' })); });
+    expect(mocks.showToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('closes the menu on Escape, which does not interrupt the agent', () => {
+    mountTerminal();
+    hover(FILE_URI);
+    rightClick();
+    const reachedXterm = vi.fn();
+    mocks.term.element.addEventListener('keydown', reachedXterm);
+    fireEvent.keyDown(mocks.term.element, { key: 'Escape' });
+    expect(screen.queryByRole('button', { name: 'Copy path' })).toBeNull();
+    expect(reachedXterm).not.toHaveBeenCalled();
+  });
+
+  it('keeps the keyboard in the terminal while its menu opens', () => {
+    mountTerminal();
+    hover(FILE_URI);
+    expect(rightClick().press.defaultPrevented).toBe(true);
+  });
+
+  it('leaves a right click beside a link to the terminal', () => {
+    mountTerminal();
+    const { reachedXterm } = rightClick();
+    expect(reachedXterm).toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Copy path' })).toBeNull();
   });
 });

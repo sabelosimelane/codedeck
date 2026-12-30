@@ -1,5 +1,124 @@
 # Changelog
 
+## [2026-12-30] - Workflow audit inventory matches the current agent and suggestion code
+
+### Executive Summary
+* GitHub CI failed because the workflow inventory still described older agent, driver and suggestion sources, and because the suggestion-state pin omitted `declined`. The snapshot now includes the Grok profile, Cursor effort arguments, sidebar prompt reading, Codex drawing waits and terminal-report suggestion checks, those operations are linked to the tests that already cover them, and the stored-state contract includes `declined`.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** `npm run audit:workflow` refused the published sources with `Review workflow inventory changes` in `server/agent-profiles/grok.js`, `server/agent-profiles/kiro.js`, `server/terminal-driver/input-readers.js`, `shared/agent-presets.mjs` and `shared/suggestion-protocol.mjs`. Grok’s profile was also missing from the coverage register. After that check, the linked proof `pins storage keys, enums and limits` still expected the suggestion states without `declined`.
+  * **Solution:** Regenerated `docs/workflow-audit/operations.json`, classified the Grok profile with the other agent classifiers, recorded the new prompt, drawing and suggestion-report rules with their existing tests, and pinned `declined` in the stored-state contract.
+* **🛠️ Codebase:**
+  * `docs/workflow-audit/operations.json` — current named operations for the drifted sources.
+  * `docs/workflow-audit/support.json` and `register.md` — Grok classification plus the sidebar-prompt, Codex-drawing and terminal-report premises.
+  * `server/__tests__/suggestion-context-contracts.test.js` — the stored suggestion states now include `declined`.
+
+## [2026-12-30] - Kiro CLI is prompted when kmux draws a sidebar or pane box
+
+### Executive Summary
+* A Kiro CLI session in kmux sat at its prompt while CodeDeck waited for a ready screen it could not see. kmux draws a Sessions sidebar and a boxed conversation pane, so the prompt line starts with `│` instead of `›`. CodeDeck now reads the conversation pane and treats that idle prompt as ready.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Kiro CLI 3.12 and later can open kmux, which boxes the chat and can keep a Sessions sidebar on the left. The live prompt then appears as `│ ›` or `│ … │ ›`, so `promptVisible` stayed false.
+  * **Solution:** `server/agent-profiles/kiro.js` finds the boxed conversation pane from the frequent `│` columns, reads that pane, and still treats `/ for commands` as an empty prompt. Plain chat screens keep the previous line shapes.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/kiro.js` — read the kmux conversation pane beside the sidebar.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-kiro.test.js` — a sidebar screen and a boxed pane are ready, and a working sidebar screen is working.
+  * `server/__tests__/fixtures/agent-screens/kiro/idle-sidebar.txt`, `idle-pane.txt` and `working-sidebar.txt` — invented kmux screens for those cases.
+
+## [2026-12-30] - Grok Build is prompted when its sidebar is open
+
+### Executive Summary
+* A workflow step that launched Grok Build waited until the ready timeout and never typed the prompt, even though Grok was sitting at an empty input. With the session sidebar open, every row is prefixed by that sidebar, so CodeDeck did not recognise the prompt. It now reads the conversation pane beside the sidebar and treats that idle prompt as ready.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Grok Build 2.0.31 can keep a left sidebar open. The live prompt then appears as `│  │ ❯` instead of `│ ❯`, so `promptVisible` stayed false. The step failed with `did not become ready within 120 seconds` while the CLI was idle at the prompt.
+  * **Solution:** `server/agent-profiles/grok.js` detects the sidebar divider when a `│` stands in the same column on most rows, then reads the pane to the right of it. Hidden-sidebar screens keep the previous line shapes.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/grok.js` — strip the open sidebar before matching the prompt, working markers and footer.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-grok.test.js` — an idle sidebar screen is ready, and a working sidebar screen is working.
+  * `server/__tests__/fixtures/agent-screens/grok/idle-sidebar.txt` and `working-sidebar.txt` — invented sidebar screens for those cases.
+
+## [2026-12-30] - Cursor agents can take a reasoning effort
+
+### Executive Summary
+* Choosing a Cursor agent in Change team or a team left Effort locked on CLI's default. The Cursor preset now offers `low`, `medium`, `high`, `xhigh` and `max`, and launches `--effort` with the chosen level. Existing Cursor commands such as `command agent --model example-model --force --trust` keep working and gain the effort picker.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** The Cursor preset had an empty effort list, on the old assumption that Cursor model names carried the effort. A saved Cursor agent therefore disabled the Effort field.
+  * **Solution:** `shared/agent-presets.mjs` gives Cursor `--effort` and the five levels above. Session naming passes the same flag. Saved Cursor commands without an effort still parse, so the picker appears without rewriting the agent.
+* **🛠️ Codebase:**
+  * `shared/agent-presets.mjs` — Cursor efforts and `--effort`.
+  * `shared/naming-providers.mjs` — naming passes `--effort` for Cursor.
+* **🧪 Tests:**
+  * `server/__tests__/agent-presets.test.js` — Cursor builds, parses and applies `--effort`.
+  * `client/src/components/pipelines/__tests__/PipelineSettings.test.jsx` — the Cursor model caption no longer says the name includes the effort.
+  * `server/__tests__/pipelines-api.test.js` — a team effort of `high` is refused when the agent is switched to Kiro, which still has no effort flag.
+
+## [2026-12-29] - The driver waits for Codex to finish drawing a prompt
+
+### Executive Summary
+* The driver stopped with "Input could not be confirmed" after typing a long prompt into Codex, even though the full prompt then stood in the terminal. Codex can show only the first character, or leave its placeholder on screen, for about a tenth of a second. The driver now waits for the finished draft, and still presses Enter only when the whole line is there.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** After typing, the driver treated the first changed Codex screen as the finished draft. A one-character prefix or the leftover placeholder `Ask Codex to do anything` failed the draft check, so Enter was never pressed.
+  * **Solution:** `stillDrawing` in `input-readers.js` recognises a prefix of the typed line and Codex's placeholder. `engine.js` keeps reading those screens for the same echo window already used while the prompt is still empty.
+* **🛠️ Codebase:**
+  * `server/terminal-driver/input-readers.js` — adds `showsPrefix` and `stillDrawing`.
+  * `server/terminal-driver/engine.js` — waits through those unfinished Codex echoes before confirming the draft.
+* **🧪 Tests:**
+  * `server/__tests__/terminal-driver-engine.test.js` — a first character, then the full line, is sent; a leftover placeholder, then the full line, is sent; a prefix that never finishes is left unconfirmed.
+  * `server/__tests__/terminal-driver-runtime.test.js` — prefix and placeholder drawing checks.
+
+## [2026-12-29] - Prompt suggestions survive redraws, reports, and wrapping
+
+### Executive Summary
+* Next-prompt suggestions were disappearing for ordinary terminal activity: mouse and focus reports, everyday wording in the conversation, Codex status lines, a resumed turn that finished between polls, and the bar itself resizing the pane. Those brittle proofs are relaxed. Wrong conversation, secrets, typing, and incomplete evidence still withhold advice.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Complete xterm reports such as wheel, right-click, focus, and cursor replies were treated as typing and cancelled a visible suggestion. Everyday words such as “just” and “should we” made ordinary packets `context_too_large`. Unknown Codex `•` / `└` status lines broke reply matching. A resumed turn that finished between polls never got advice. Showing the bar resized the terminal, and a later redraw of the same empty prompt wiped the offer.
+  * **Solution:** `shared/suggestion-protocol.mjs` treats a chunk as a report only when every byte is a complete terminal reply; mixed text is still typing. `packet.js` keeps real limits and stops treating fillers as limits. `shared-codex.js` drops unknown trailing status lines that are not the reply. The scheduler accepts a later resumed `turnId`, and rechecks eligibility instead of requiring the screen text to stay identical. The suggestion footer is a fixed 56px slot, so showing, hiding, or wrapping the bar no longer resizes the terminal.
+* **🛠️ Codebase:**
+  * `shared/suggestion-protocol.mjs` — scans complete SGR mouse, focus, CSI, and OSC reports; a left click still claims control without counting as typing.
+  * `server/prompt-suggestions/packet.js` — narrows `LIMIT_WORDS` so ordinary conversation packets stay ready.
+  * `server/prompt-suggestions/shared-codex.js` — strips unknown trailing Codex status lines above the prompt.
+  * `server/prompt-suggestions/scheduler.js` — records resumed turn identity, uses `paneReady()` for confirmation, and keeps fail-closed identity checks.
+  * `client/src/components/Terminal.jsx` — reserves a 56px suggestion slot with overflow hidden.
+  * `client/src/components/suggestion-bar.css` — keeps the bar inside that slot and scrolls instead of growing the pane.
+* **🧪 Tests:**
+  * `server/__tests__/suggestion-protocol-reports.test.js` — complete reports preserve a suggestion; mixed report-plus-text is typing.
+  * `client/src/hooks/usePromptSuggestions.test.jsx` and `client/src/utils/__tests__/terminalControl.test.js` — wheel, click, focus, and cursor reports do not cancel advice or claim control.
+  * `server/__tests__/suggestion-context-packet.test.js` — everyday request wording still builds a ready packet.
+  * `server/__tests__/suggestion-journey-shared-codex.test.js` — an unknown Codex status line still identifies the reply.
+  * `server/__tests__/suggestion-scheduler-engine.test.js` — a later resumed turn, a redrawn empty prompt, and protocol reports keep the offer; a failed confirmation still withholds it.
+  * `client/src/components/__tests__/SuggestionBarTerminal.test.jsx` and `client/src/components/__tests__/SuggestionBar.test.jsx` — the reserved footer stays 56px when the bar is hidden, shown, or wrapping.
+
+## [2026-12-29] - Idle Grok terminals are marked idle at the prompt
+
+### Executive Summary
+* A Grok terminal that had been sitting at its prompt for hours still showed as busy in the sidebar. CodeDeck now reads the Grok screen and marks the pane idle, working, waiting for input, or busy with a background task.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** tmux names the Grok process `agent-host-2.0.`, and there was no Grok screen profile, so an idle pane stayed `running` / `foreground_command`. Grok also redraws while idle, so last-output time never went stale.
+  * **Solution:** `server/agent-profiles/grok.js` matches `grok`, `agent-host`, and names starting with `agent-host-`. It reads idle, working, background tasks and needs-input from the live prompt region, including a footer such as `Grok 4.7 (medium) · always-approve`.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/index.js` — registers the Grok profile last, after the other CLIs.
+  * `docs/steering/structure.md` — lists Grok among the live-screen readers.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-grok.test.js` and `server/__tests__/fixtures/agent-screens/grok/` — idle, draft, working, background, needs-input, quoted markers, and OSC 7501 `app=grok`.
+  * `server/__tests__/agent-screen-fixtures.test.js` — classifies the Grok fixtures with command `agent-host-2.0.`.
+  * `server/__tests__/terminal-driver-runtime.test.js` — `agent-host-2.0.` names Grok, and the driver still cannot start because there is no input reader.
+  * `server/__tests__/program-status-classifier.test.js` — a working or blocked Grok report decides; an idle report leaves the decision to the screen.
+
 ## [2026-12-27] - Active Antigravity turns stay marked as running
 
 CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time such as `13s`. The detector still requires the `esc to cancel` footer. Regression tests cover seconds, minutes and hours with both busy and idle footers.

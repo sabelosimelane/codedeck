@@ -80,7 +80,8 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
   const guidance = hints+'Before submitting a handoff, from the worktree root run node '+notesDir+
     '/validate-handoff.mjs with your proposed status (CONTINUE or COMPLETE) if Node is available. Fix rejected evidence before submitting. READY applies only to this stage. Record an essential check you cannot run as skipped, with what you tried. Never substitute a skip for a pass.';
   const request = path.join(worktreePath,notesDir,'handoff-request.txt');
-  // Keep large blind briefs separate from both earlier conclusions and mutable feedback.
+  // A step has either an independent brief or a repair brief. Both must survive
+  // previews and restarts without being overwritten by proof instructions.
   const briefName = 'handoff-brief-'+scope+'.txt';
   const digest = text => createHash('sha256').update(text).digest('hex');
   let briefDigest;
@@ -90,26 +91,36 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
     const handle = await fs.open(path.join(folder,briefName),constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
       const stat = await handle.stat();
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1048576) throw new Error('Unsafe independent brief');
-      if (digest(await handle.readFile('utf8')) !== briefDigest) throw new Error('Independent brief changed during verification');
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1048576) throw new Error('Unsafe handoff brief');
+      const text = await handle.readFile('utf8');
+      if (digest(text) !== briefDigest) throw new Error('Handoff brief changed during verification');
+      return text;
     } finally { await handle.close(); }
+  }
+  async function pin(text) {
+    if (typeof text !== 'string' || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw new TypeError('Invalid handoff brief');
+    await write(briefName,text);
+    briefDigest = digest(text);
+    await verifyBrief();
   }
   let lastNonce, lastRequest;
   return {
     guidance,
     verifyBrief,
     async restoreBrief(value) {
-      if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new TypeError('Invalid independent brief digest');
+      if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) throw new TypeError('Invalid handoff brief digest');
       briefDigest = value;
-      await verifyBrief();
+      return verifyBrief();
     },
     async pinBrief(text) {
-      if (typeof text !== 'string' || !text.trim() || /[\x00-\x08\x0b-\x1f\x7f]/.test(text)) throw new TypeError('Invalid independent brief');
-      await write(briefName,text);
-      briefDigest = digest(text);
-      await verifyBrief();
+      await pin(text);
       return 'Independent brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
         ' in full first. All its instructions and requirements apply. Do not read earlier notes, brief.md or verdicts before reconciliation. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
+    },
+    async pinRepairBrief(text) {
+      await pin(text);
+      return 'Repair brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
+        ' in full before editing. Follow all findings and any DESIGN and REGRESSION requirements. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
     },
     async pinDeliveries(text) {
       const name = 'handoff-deliveries-'+scope+'.txt';

@@ -1,6 +1,7 @@
 /** The reporter (Spec §12): the note, what it may change, reopening, a missing report, a correction. */
 import { afterEach, describe, expect, it } from 'vitest';
 import { git } from '../test-support/repo.js';
+import { createCrewDriver } from '../src/driver.js';
 import { BRIEF, project, TWO_PHASES } from '../test-support/project.js';
 
 let at;
@@ -15,6 +16,45 @@ const brief = async (crew, text = WITH_NOTE) => {
 };
 
 describe('the reporter', () => {
+  it('inherits workflow exclusions across builder and reporter retries and clears them on the next standalone brief', async () => {
+    at = project({ mode: 'two-turns', reporter: 'silent-once', plan: TWO_PHASES });
+    at.env.STANDIN_FOCUSED = '1';
+    const crew = await at.crew();
+    const reports = [];
+    const driver = createCrewDriver(crew, { report: status => reports.push(status), ask: questions => reports.push(questions) });
+    driver.brief({ brief: 'CodeDeck workflow attempt: run-01000000-0000-4000-8000-000000000002-0-1\n'
+      + 'CodeDeck workflow plugins off: ["remember@claude-plugins-official"]\n' + WITH_NOTE });
+    await driver.settled();
+    expect(reports).toEqual(['continue']);
+    const first = at.turns();
+    for (const member of ['m1', 'reporter']) {
+      const turns = first.filter(turn => turn.member === member);
+      expect(turns[0].argv).toContain('--session-id');
+      expect(turns[1].argv).toContain('--resume');
+    }
+    for (const { argv, prompt } of first) {
+      expect(argv).toContain('--settings');
+      expect(JSON.parse(argv[argv.indexOf('--settings') + 1])).toEqual({ enabledPlugins: { 'remember@claude-plugins-official': false } });
+      expect(prompt).not.toMatch(/CodeDeck workflow plugins off|remember@claude/);
+    }
+    driver.brief({ brief: WITH_NOTE });
+    await driver.settled();
+    expect(reports).toEqual(['continue', 'complete']);
+    const next = at.turns().slice(first.length);
+    expect(next.map(t => t.member)).toContain('reporter');
+    for (const { argv } of next) expect(argv).not.toContain('--settings');
+  }, 120_000);
+
+  it('refuses unlinked or malformed plugin exclusions before starting any turn', async () => {
+    at = project();
+    const crew = await at.crew();
+    const link = { workflowRunId: '01000000-0000-4000-8000-000000000002', stepIndex: 0, attempt: 1 };
+    const input = { type: 'brief', brief: WITH_NOTE };
+    expect(() => crew.post({ ...input, agentPluginsOff: [] })).toThrow(/plugin/i);
+    expect(() => crew.post({ ...input, link, agentPluginsOff: null })).toThrow(/plugin/i);
+    expect(() => crew.post({ ...input, link, agentPluginsOff: ['bad'] })).toThrow(/plugin/i);
+    expect(at.turns()).toEqual([]);
+  });
   it('is a new session in the run worktree that gets the brief, the summaries, the checks and the notes, and writes the note', async () => {
     at = project({ plan: TWO_PHASES });
     const outcome = await brief(await at.crew());

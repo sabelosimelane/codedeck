@@ -14,14 +14,11 @@ const turn = (seq, id, user, assistant) => [
   { kind: 'completed', seq: seq + 2, turnId: id },
 ];
 const conversation = (extra = {}) => ({ conversationId: 'conv-1', cwd: '/srv/app/web', fromStart: true, events: turn(0, 'a', 'Find the leak', 'Found it.'), ...extra });
-const RULES = [{ path: 'AGENTS.md', text: 'Stay local.' }];
 
-function setup({ read = () => conversation(), current = async () => binding, readersFor, instructionsFor, instructionsNow } = {}) {
+function setup({ read = () => conversation(), current = async () => binding, readersFor } = {}) {
   const ports = {
     sessions: { current: vi.fn(current) },
     readersFor: vi.fn(readersFor ?? (() => ({ codex: { conversation: read } }))),
-    instructionsFor: vi.fn(instructionsFor ?? (async () => ({ instructions: RULES }))),
-    instructionsNow: vi.fn(instructionsNow ?? (() => ({ instructions: RULES }))),
     report: vi.fn(),
   };
   const context = createSuggestionContext(ports);
@@ -43,46 +40,6 @@ describe('synchronous evidence confirmation', () => {
     read.mockImplementation(record);
 
     expect(context.confirms(binding, candidate)).toBe(expected);
-    expect(context.instructionsFor).toHaveBeenCalledOnce();
-    expect(context.report).not.toHaveBeenCalled();
-  });
-
-  const inheritedRules = [...RULES, { path: 'web/AGENTS.md', text: 'Run focused tests.' }];
-
-  it.each([
-    ['unchanged', { instructions: structuredClone(inheritedRules) }, true],
-    ['revised', { instructions: [RULES[0], { path: 'web/AGENTS.md', text: 'Stop.' }] }, false],
-    ['removed', { instructions: RULES }, false],
-    ['added', { instructions: [...inheritedRules, { path: 'web/AGENTS.override.md', text: 'Wait.' }] }, false],
-    ['reordered', { instructions: [...inheritedRules].reverse() }, false],
-    ['unavailable', { reason: 'instructions_unavailable' }, false],
-  ])('checks %s instructions for the bound worktree after reading the transcript', async (_name, answer, expected) => {
-    const read = vi.fn(() => conversation());
-    const context = setup({
-      read,
-      instructionsFor: async () => ({ instructions: inheritedRules }),
-      instructionsNow: () => answer,
-    });
-    const candidate = await context.read();
-    read.mockClear();
-
-    expect(context.confirms(binding, candidate)).toBe(expected);
-    expect(context.instructionsNow).toHaveBeenCalledExactlyOnceWith({
-      hostId: binding.hostId, provider: binding.provider, cwd: binding.cwd, worktreeRoot: binding.worktreeRoot,
-    });
-    expect(read).toHaveBeenCalledBefore(context.instructionsNow);
-    expect(context.instructionsFor).toHaveBeenCalledOnce();
-  });
-
-  it.each([
-    ['fulfilled promise', async () => ({ instructions: RULES }), 'instructionsNow must be synchronous'],
-    ['rejected promise', async () => { throw new Error('async failure'); }, 'instructionsNow must be synchronous'],
-    ['invalid answer', () => ({ reason: 'unknown' }), 'instructions must be a list'],
-    ['defect', () => { throw new TypeError('port defect'); }, 'port defect'],
-  ])('surfaces %s from the instruction port', async (_name, instructionsNow, message) => {
-    const context = setup({ instructionsNow });
-    const candidate = await context.read();
-    expect(() => context.confirms(binding, candidate)).toThrow(message);
     expect(context.report).not.toHaveBeenCalled();
   });
 
@@ -123,15 +80,26 @@ describe('synchronous evidence confirmation', () => {
 });
 
 describe('suggestion context', () => {
+  it('never looks up project files to read or confirm a conversation-only suggestion', async () => {
+    const instructionsFor = vi.fn(() => ({ instructions: [] }));
+    const instructionsNow = vi.fn(() => ({ instructions: [] }));
+    const { sessions, readersFor, report } = setup();
+    const context = createSuggestionContext({ sessions, readersFor, report, instructionsFor, instructionsNow });
+    const result = await context.read('app-1', 'local');
+    expect(context.confirms(binding, result)).toBe(true);
+    expect(instructionsFor).not.toHaveBeenCalled();
+    expect(instructionsNow).not.toHaveBeenCalled();
+    expect(result.packet).not.toHaveProperty('instructions');
+  });
+
   it('gives the packet and the identity of the turn it was built from', async () => {
     const context = setup();
     expect(await context.read()).toEqual({
       state: 'ready', ordinal: 2,
       identity: { hostId: 'local', sessionId: 'app-1', paneId: '%1', incarnationId: binding.incarnationId, provider: 'codex', conversationId: 'conv-1', turnId: 'a' },
-      packet: { objective: 'Find the leak', exchanges: [], currentRequest: 'Find the leak', latestReply: 'Found it.', instructions: RULES },
+      packet: { objective: 'Find the leak', exchanges: [], currentRequest: 'Find the leak', latestReply: 'Found it.' },
     });
     expect(context.sessions.current).toHaveBeenCalledWith('app-1', 'local');
-    expect(context.instructionsFor).toHaveBeenCalledWith({ hostId: 'local', provider: 'codex', cwd: '/srv/app/web', worktreeRoot: '/srv/app' });
     expect(context.report).not.toHaveBeenCalled();
   });
 
@@ -139,7 +107,6 @@ describe('suggestion context', () => {
     const context = setup({ current: async () => null });
     expect(await context.read()).toEqual({ state: 'withheld', reason: 'unbound_session' });
     expect(context.readersFor).not.toHaveBeenCalled();
-    expect(context.instructionsFor).not.toHaveBeenCalled();
   });
 
   it.each([['gone', null], ['another pane', { ...binding, incarnationId: '22222222-2222-4222-8222-222222222222' }], ['another conversation', { ...binding, conversationId: 'conv-2' }]])('drops the answer when the terminal is %s by the time it is ready', async (_name, later) => {
@@ -152,14 +119,9 @@ describe('suggestion context', () => {
     ['the host has no readers', { readersFor: () => null }, { state: 'withheld', reason: 'missing_objective' }],
     ['the turn still runs', { read: () => conversation({ events: turn(0, 'a', 'Find it', null).slice(0, 1) }) }, { state: 'waiting' }],
     ['the reply is missing', { read: () => conversation({ events: turn(0, 'a', 'Find it', null) }) }, { state: 'withheld', reason: 'missing_reply' }],
-  ])('looks for no instructions when %s', async (_name, ports, expected) => {
+  ])('reports the correct state when %s', async (_name, ports, expected) => {
     const context = setup(ports);
     expect(await context.read()).toEqual(expected);
-    expect(context.instructionsFor).not.toHaveBeenCalled();
-  });
-
-  it('withholds when the instructions could not be established', async () => {
-    expect(await setup({ instructionsFor: async () => ({ reason: 'instructions_unavailable' }) }).read()).toEqual({ state: 'withheld', reason: 'instructions_unavailable' });
   });
 
   it('says invalid data for a malformed record, and reports which one', async () => {
@@ -190,14 +152,13 @@ describe('suggestion context', () => {
   it.each([
     ['conversationId', { read: () => conversation({ conversationId: 'conv-2' }) }], ['cwd', { read: () => conversation({ cwd: '/srv/app' }) }],
     ['readers', { readersFor: () => ({}) }], ['readers', { readersFor: () => undefined }],
-    ['instructions', { instructionsFor: async () => null }], ['instructions', { instructionsFor: async () => ({ reason: 'other' }) }], ['instructions', { instructionsFor: async () => ({ instructions: RULES, reason: 'instructions_unavailable' }) }],
   ])('refuses a port that answers with a wrong %s', async (field, ports) => {
     await expect(setup(ports).read()).rejects.toThrow(field);
   });
 
-  it.each(['sessions', 'readersFor', 'instructionsFor', 'instructionsNow', 'report'])('needs %s', name => {
-    const { sessions, readersFor, instructionsFor, instructionsNow, report } = setup();
-    expect(() => createSuggestionContext({ sessions, readersFor, instructionsFor, instructionsNow, report, [name]: undefined })).toThrow(name);
+  it.each(['sessions', 'readersFor', 'report'])('needs %s', name => {
+    const { sessions, readersFor, report } = setup();
+    expect(() => createSuggestionContext({ sessions, readersFor, report, [name]: undefined })).toThrow(name);
   });
 });
 

@@ -49,7 +49,7 @@ async function claimed(provider, stage) {
   const shown = await tab.shows(stage);
   await bench.started(1);
   expect(packets()).toEqual([expect.objectContaining({ currentRequest: FIRST[0], latestReply: FIRST[1] })]);
-  expect(packets()[0].instructions.map(({ text }) => text)).toEqual([RULES]);
+  expect(packets()[0]).not.toHaveProperty('instructions');
   const seen = tab.states().length;
   return {
     terminal, tab, seen,
@@ -91,24 +91,29 @@ describe.each(STAGES)('evidence that changed while advice was %s', stage => {
     ['a removed conversation', 'claude', terminal => fs.rmSync(terminal.file), { state: 'withheld', reason: 'missing_objective' }],
     ['a gap in the record', 'codex', terminal => terminal.damage(), { state: 'withheld', reason: 'incomplete_history' }],
     ['a malformed record', 'claude', terminal => fs.appendFileSync(terminal.file, 'timer, not JSON\n'), { state: 'failed', reason: 'invalid_data' }],
-    ['unreadable instructions', 'claude', () => { fs.rmSync(rulesFile()); fs.mkdirSync(rulesFile()); }, { state: 'withheld', reason: 'instructions_unavailable' }],
-    ['revised instructions', 'claude', () => fs.writeFileSync(rulesFile(), NEW_RULES), { state: 'finished' }],
   ])('drops it on %s', async (_change, provider, change, expected) => {
     const { terminal, tab, seen, proceed, shownBefore } = await claimed(provider, stage);
     change(terminal);
     proceed();
+    // Unlike a move, this is seen only once the advisor's answer is in, and that takes real time the
+    // scheduler's clock does not shorten: the runner first looks through the process table.
+    await until(() => tab.states().length > seen, () => `news of the first turn, got ${JSON.stringify(tab.states())}`);
     await bench.pass();
 
     expect(visible(tab)).toEqual(shownBefore);
     expect(grants(tab)).toEqual([]);
-    expect(tab.states().length).toBeGreaterThan(seen);
     expect(tab.last()).toEqual(expected);
     // The same turn is never asked about again, whatever became of its evidence.
     expect(bench.starts()).toHaveLength(1);
   });
 
-  it('keeps advice whose evidence is unchanged', async () => {
+  it.each([
+    ['unchanged', () => {}],
+    ['unreadable', () => { fs.rmSync(rulesFile()); fs.mkdirSync(rulesFile()); }],
+    ['revised', () => fs.writeFileSync(rulesFile(), NEW_RULES)],
+  ])('keeps advice when project instructions are %s', async (_change, change) => {
     const { tab, proceed } = await claimed('claude', stage);
+    change();
     proceed();
     if (stage === 'pending') tab.insert((await tab.shows('visible')).id);
     const grant = await until(() => grants(tab)[0], 'the insertion');
@@ -136,7 +141,7 @@ describe.each(STAGES)('evidence that changed while advice was %s', stage => {
 });
 
 describe('a resumed conversation in another project', () => {
-  it.each(MOVING)('gives the advisor only the new rules once %s works there', async provider => {
+  it.each(MOVING)('omits both projects’ instructions when %s resumes there', async provider => {
     const { terminal, tab } = await claimed(provider, 'visible');
     terminal.moveTo(anotherProject());
     terminal.turn(...NEXT);
@@ -144,7 +149,8 @@ describe('a resumed conversation in another project', () => {
     await bench.pass();
 
     expect(bench.requests()).toEqual([FIRST[0], NEXT[0]]);
-    expect(packets()[1].instructions.map(({ text }) => text)).toEqual([NEW_RULES]);
+    expect(packets()[1]).not.toHaveProperty('instructions');
+    expect(bench.starts()[1].input).not.toContain(NEW_RULES.trim());
     expect(bench.starts()[1].input).not.toContain(RULES.trim());
   });
 

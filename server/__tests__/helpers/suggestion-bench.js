@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import { vi } from 'vitest';
 import { WebSocket, WebSocketServer } from 'ws';
 import { requireStateMessage } from '../../../shared/suggestion-protocol.mjs';
 import { SUGGESTION_PROVIDERS } from '../../../shared/prompt-suggestions.mjs';
@@ -21,6 +22,16 @@ export const RULES = 'Reproduce a defect before fixing it.\n';
 const SPEED = 20;
 const PATIENCE = 12_000;
 const wait = ms => new Promise(resolve => { setTimeout(resolve, ms); });
+
+/** Synchronize pane changes with the Claude or Codex reader, without replacing the transcript. */
+export function onTranscriptRead(transcript, afterRead) {
+  const readFile = fs.readFileSync;
+  vi.spyOn(fs, 'readFileSync').mockImplementation((file, ...args) => {
+    const contents = readFile(file, ...args);
+    if (file === transcript) afterRead();
+    return contents;
+  });
+}
 
 /** Waits until `look` gives something, and says what was waited for when it never does. */
 export async function until(look, what) {

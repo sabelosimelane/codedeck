@@ -149,7 +149,32 @@ function applyInputReceived(run, event) {
   return run;
 }
 
+// Only a one-pass handoff to a pending verifier can close after a receipt error.
+// The engine must separately authenticate the signal, plan, note and proof.
+export function repairHandoffToken(run) {
+  if (run.status !== 'error' || run.purpose !== 'work') return null;
+  const index = run.currentStepIndex;
+  const step = currentStep(run);
+  const def = run.definition?.steps[index];
+  const repeat = run.definition?.steps[index+1]?.repeat;
+  if (step.status !== 'failed' || step.attempt < 2 || step.iteration !== 1 ||
+      def?.repeat?.mode !== 'once' || def.approval !== false || def.nextAgent ||
+      repeat?.mode !== 'loop_back' || repeat.toStepIndex !== index || run.steps[index+1]?.status !== 'pending') return null;
+  return /^Repair proof: missing red receipt for ([PF][a-f0-9]{8}_[a-f0-9]{64})$/.exec(run.error)?.[1] ?? null;
+}
+
 function applyStepComplete(run, event, approved = false) {
+  if (Object.hasOwn(event,'recheckedAttempt')) {
+    const step = currentStep(run);
+    if (approved || !repairHandoffToken(run) || step.attempt !== event.recheckedAttempt || step.iteration !== event.pass)
+      illegal(run.status,event.type);
+    run.status = 'running';
+    run.error = null;
+    run.finishedAt = null;
+    step.status = 'running';
+    // The error transition already accounted for this attempt's worked time.
+    approved = true;
+  }
   if (run.status !== 'running') illegal(run.status, event.type);
   const step = currentStep(run);
   if (step.status !== 'running') illegal(`step:${step.status}`, event.type);
