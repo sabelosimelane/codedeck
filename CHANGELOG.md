@@ -1,5 +1,19 @@
 # Changelog
 
+## [2026-12-30] - Workflow audit inventory matches the current agent and suggestion code
+
+### Executive Summary
+* GitHub CI failed because the workflow inventory still described older agent, driver and suggestion sources, and because the suggestion-state pin omitted `declined`. The snapshot now includes the Grok profile, Cursor effort arguments, sidebar prompt reading, Codex drawing waits and terminal-report suggestion checks, those operations are linked to the tests that already cover them, and the stored-state contract includes `declined`.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** `npm run audit:workflow` refused the published sources with `Review workflow inventory changes` in `server/agent-profiles/grok.js`, `server/agent-profiles/kiro.js`, `server/terminal-driver/input-readers.js`, `shared/agent-presets.mjs` and `shared/suggestion-protocol.mjs`. Grok’s profile was also missing from the coverage register. After that check, the linked proof `pins storage keys, enums and limits` still expected the suggestion states without `declined`.
+  * **Solution:** Regenerated `docs/workflow-audit/operations.json`, classified the Grok profile with the other agent classifiers, recorded the new prompt, drawing and suggestion-report rules with their existing tests, and pinned `declined` in the stored-state contract.
+* **🛠️ Codebase:**
+  * `docs/workflow-audit/operations.json` — current named operations for the drifted sources.
+  * `docs/workflow-audit/support.json` and `register.md` — Grok classification plus the sidebar-prompt, Codex-drawing and terminal-report premises.
+  * `server/__tests__/suggestion-context-contracts.test.js` — the stored suggestion states now include `declined`.
+
 ## [2026-12-30] - Kiro CLI is prompted when kmux draws a sidebar or pane box
 
 ### Executive Summary

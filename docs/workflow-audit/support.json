@@ -123,6 +123,7 @@
       "server/agent-profiles/codex.js",
       "server/agent-profiles/crew.js",
       "server/agent-profiles/cursor.js",
+      "server/agent-profiles/grok.js",
       "server/agent-profiles/index.js",
       "server/agent-profiles/kiro.js",
       "server/agent-profiles/live-region.js",
@@ -1193,6 +1194,50 @@
         "server/__tests__/suggestion-context-contracts.test.js",
         "reports independent violations without echoing command data"
       ]
+    ]
+  },
+  {
+    "id": "provider-sidebar-prompt",
+    "owner": "Agent status classifier",
+    "rule": "An idle Grok or Kiro prompt stays ready when a sidebar or boxed pane prefixes the conversation.",
+    "risk": "standard",
+    "sources": [
+      "server/agent-profiles/grok.js",
+      "server/agent-profiles/kiro.js"
+    ],
+    "proof": [
+      ["server/__tests__/agent-profile-grok.test.js", "reads an idle prompt beside the open sidebar as ready"],
+      ["server/__tests__/agent-profile-kiro.test.js", "reads a boxed idle prompt as ready"]
+    ]
+  },
+  {
+    "id": "driver-prompt-drawn",
+    "owner": "Driver scheduler",
+    "rule": "The driver waits until Codex has finished drawing a typed prompt before treating the draft as shown.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/engine.js",
+      "server/terminal-driver/input-readers.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-runtime.test.js", "Codex is still drawing while its placeholder or a prefix is on screen"],
+      ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Codex first draws only the start of the line"],
+      ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Codex still shows its placeholder after the line was typed"]
+    ]
+  },
+  {
+    "id": "suggestion-terminal-reports",
+    "owner": "Prompt suggestions",
+    "rule": "A complete terminal report keeps a visible suggestion. Typing still dismisses it, and a left click may claim control without counting as typing.",
+    "risk": "standard",
+    "sources": [
+      "shared/suggestion-protocol.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/suggestion-protocol-reports.test.js", "preserves a suggestion for complete report"],
+      ["server/__tests__/suggestion-protocol-reports.test.js", "must not claim control"],
+      ["server/__tests__/suggestion-protocol-reports.test.js", "claim control without counting as typing"],
+      ["server/__tests__/suggestion-protocol-reports.test.js", "as user input rather than a report"]
     ]
   }
 ]
