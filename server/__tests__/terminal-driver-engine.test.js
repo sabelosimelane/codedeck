@@ -596,6 +596,34 @@ describe('3.6 one turn', () => {
     });
   });
 
+  it('submits once when Codex wraps just the cursor under a full final row', async () => {
+    // At 189 columns the two-cell prompt and one-cell margin leave 186 cells.
+    // The blank cursor row is real screen space: four rows scroll under the pin.
+    const words = [180, 185, 185, 186].map(size => 'Calendar case. '.repeat(14).slice(0, size - 1) + '.');
+    const line = words.join(' ');
+    const pin = '› Review the calendar…';
+    const answer = Array.from({ length: 20 }, (_, i) => i % 5 === 3 ? '' : '  Result ' + i);
+    const idle = agentScreen('codex', { width: 189, height: 31, transcript: [pin, 'A', 'B', 'C', 'D', ...answer] });
+    const typed = agentScreen('codex', { width: 189, height: 30, transcript: [pin, ...answer], draft: [...words, ''] });
+    const warnings = '⚠ 2 warnings · f2 to view';
+    idle.rows[30] += '    ' + warnings;
+    typed.rows.push(warnings);
+    const terminal = bench.terminals.add('demo-1', { screen: idle });
+    const { id } = await deciding();
+    bench.calls[0].answer(prompt(line));
+    await bench.advance(50);
+    expect(terminal.draft).toBe(line);
+    terminal.screen = typed;
+    await bench.advance(199);
+    expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'literal']);
+    expect(bench.logged('driver.input_doubted')).toEqual([]);
+    await bench.advance(1);
+    terminal.screen = null;
+    await bench.advance(1_000);
+    expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'literal', 'enter']);
+    expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+  });
+
   describe('delayed Codex input', () => {
     const line = 'Check how the parser handles a long line that wraps across two rows and report the result.';
     const literal = ['literal', 'demo-1', line];
