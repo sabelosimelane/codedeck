@@ -87,9 +87,9 @@ export function createPromptSuggestionService({
       released: connection => schedulers.get(connection.sessionId)?.released(connection),
       input: (sessionId, data) => schedulers.get(sessionId)?.input(sessionId, data),
     },
-    activity(sessionId, { executionStatus }) {
+    activity(sessionId, { executionStatus, executionReason }) {
       if (executionStatus === 'running') {
-        guarded('activity', sessionId, () => schedulerFor(sessionId)?.activity(sessionId, { executionStatus }));
+        guarded('activity', sessionId, () => schedulerFor(sessionId)?.activity(sessionId, { executionStatus, executionReason }));
       }
     },
     /**
