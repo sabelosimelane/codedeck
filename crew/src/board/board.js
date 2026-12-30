@@ -12,7 +12,9 @@ import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, PATTERNS, readRows, update, workOf } from './rows.js';
-import { INTENTS } from './units.js';
+import { INTENTS, readObligations } from './units.js';
+import { mixesAuthority, ownerQuestions } from './owner-questions.js';
+import { protectedKind } from './recovery-records.js';
 import { changedRange, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
 import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
 import { recordHandoff } from '../ancestry.js';
@@ -156,6 +158,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     pinIssues(db, run, brief, link, event);
     pinHistory(db, run, brief, link, event);
     if (adaptive) recovery.takeBrief(run, brief, link);
+    owners.pin(run, plan.decisions);
     const { id: runId, round } = run;
     keepBrief(runId, round, brief);
     for (const unit of plan.units) insert(db, 'units', { run_id: runId, round, ...unit, done: 0 });
@@ -221,6 +224,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       pinIssues(db, run, brief, link, event);
       pinHistory(db, run, brief, link, event);
       if (adaptive) recovery.takeBrief(run, brief, link);
+      owners.pin(run, plan.decisions);
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -241,7 +245,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       }
       // The owner still has to answer for a blocked repair, whatever the brief says now.
       const kept = adaptive ? recovery.asking(runId) : new Map();
-      for (const question of openQuestions(run).filter(one => !kept.has(one.id))) update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
+      const typed = owners.pinned(run) ? owners.latest(run) : new Map();
+      for (const question of openQuestions(run).filter(one => !kept.has(one.id))) {
+        owners.supersede(run, question, SUPERSEDED, typed.get(question.id));
+        update(db, 'questions', { run_id: runId, id: question.id }, { answer: SUPERSEDED, answered_at: time() });
+      }
       for (const member of membersOf(runId).filter(one => !GONE.includes(one.status))) {
         post(runId, 'service', member.id, 'The brief changed: read it again with `crew brief`, and check the units with `crew status`.');
       }
@@ -1091,16 +1099,23 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const found_ = { run, units: unitsOf(run), pieces: piecesOf(run), members: membersOf(runId), questions: openQuestions(run) };
     if (!adaptive) return found_;
     const asking = recovery.asking(runId);
+    const pinned = owners.pinned(run);
+    const typed = pinned ? owners.latest(run) : new Map();
     return {
       ...found_, pieces: recovery.withChains(run, found_.pieces), holds: recovery.openHolds(run),
-      questions: found_.questions.map(one => (asking.has(one.id) ? { ...one, generation: asking.get(one.id) } : one)),
+      ...(pinned && { ownerDecisions: true }),
+      questions: found_.questions.map(one => {
+        const current = typed.get(one.id);
+        if (current) return { ...one, decisionKind: current.kind, generation: current.generation, mixed: mixesAuthority(current) };
+        return asking.has(one.id) ? { ...one, generation: asking.get(one.id) } : one;
+      }),
     };
   }
 
-  function askOwner(who, { question, recommended, options = [] }) {
+  function askOwner(who, given) {
     return transaction(() => {
       const { run, member } = context(who);
-      return { asked: addQuestion(run, member.id, { question, recommended, options }) };
+      return { asked: owners.ask(run, member, given) };
     });
   }
 
@@ -1125,10 +1140,20 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       const run = runOf(runId);
       demand(!adaptive || !ids.some(id => recovery.asking(runId).has(id)), 'answer: a blocked repair is answered with recoveryAnswer');
       const asked = openQuestions(run).filter(question => ids.includes(question.id));
+      const typed = owners.pinned(run) ? owners.latest(run) : new Map();
+      demand(!asked.some(question => protectedKind(typed.get(question.id)?.kind)), 'answer: a protected owner question requires a bound host answer');
+      demand(!asked.some(question => typed.has(question.id) && mixesAuthority(typed.get(question.id))),
+        'answer: a technical question also asks for access or for leave to delete something or for leave to pass data on, or would let more people see or use something. Ask for permission in a question of its own');
       for (const question of asked) {
+        const current = typed.get(question.id);
+        if (current) {
+          owners.settle(run, question, current, { operationId: null, action: 'answer', answer: given, via: 'terminal' });
+          continue;
+        }
         update(db, 'questions', { run_id: runId, id: question.id }, { answer: cut(given, 4000), answered_at: time() });
         if (question.asked_by !== 'service') post(runId, 'owner', question.asked_by, `The owner answered your question "${cut(question.question, 500)}": ${given}`, { wakes: true });
       }
+      if (asked.length > 0 && asked.every(question => typed.get(question.id)?.kind === 'technical')) return;
       addNote(runId, 'owner', { kind: 'owner', body: cut(note, 2000), paths: [] });
       for (const piece of piecesOf(run).filter(one => one.status === 'stuck')) setPiece(run, piece.id, { status: 'open', releases: 0, turns_used: 0 });
       setRun(runId, { reopened: 0 });
@@ -1221,7 +1246,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   }
 
   /** A question of the service's own for the owner (§11.4). */
-  const ask = (runId, { question, recommended }) => transaction(() => addQuestion(runOf(runId), 'service', {
+  const ask = (runId, { question, recommended }) => transaction(() => owners.service(runOf(runId), {
     question: cut(question, 1000), recommended: cut(recommended, 1000), options: [],
   }));
 
@@ -1372,9 +1397,16 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     addQuestion, setPiece, setMember, post, newMember, reservePiece, nextNumber, event, startedIn, answeredQuestions, observeStaffing, addNote,
     retireMember: (run, id, reason) => retireMember(run, 'service', id, reason), folderOf: (runId, id) => memberFolder(home, runId, id),
   });
-  const ofRecovery = name => (...given) => {
+  const owners = ownerQuestions({
+    db, currentLink, event, addQuestion, openQuestions, post, time,
+    obligationIds: run => [
+      ...readObligations(run.run_worktree, readFileSync(briefFile(run.id, run.round), 'utf8')).obligations.map(one => one.id),
+      ...unitsOf(run).map(one => one.id),
+    ],
+  });
+  const ofRecovery = (name, operation = recovery[name]) => (...given) => {
     if (!adaptive) throw new Refused('the repair ledger is part of an Adaptive round only');
-    return recovery[name](...given);
+    return operation(...given);
   };
   const inAdaptive = name => (who, given) => {
     demandAdaptive();
@@ -1401,7 +1433,10 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     pendingStops: investigations.pendingStops, stopConfirmed: investigations.stopConfirmed, stopUnconfirmed: investigations.stopUnconfirmed,
     authoriseCheck, landable,
     diagnose: ofRecovery('diagnose'), unable: ofRecovery('unable'), reconcile: ofRecovery('reconcile'),
-    reserveSpecialist: ofRecovery('reserveSpecialist'), recoveryAnswer: ofRecovery('recoveryAnswer'), observeScope: ofRecovery('observeScope'),
+    reserveSpecialist: ofRecovery('reserveSpecialist'),
+    recoveryAnswer: ofRecovery('recoveryAnswer', (runId, given) =>
+      transaction(() => owners.host(runOf(runId), given, recovery.recoveryAnswer))),
+    observeScope: ofRecovery('observeScope'),
     adaptive, read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,

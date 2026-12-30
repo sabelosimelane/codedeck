@@ -172,6 +172,22 @@ These commands exist in adaptive rounds only.
 - `crew conclude --result refuted|inconclusive --reason <text>` closes the investigation you hold, after you published evidence for it.
 - `crew piece add ... --assumes H2` marks a fix that only makes sense if `H2` is true, so that it is cancelled with it.
 
+### Decisions of the owner
+
+When the obligations file has `"decisions":"owner-v1"`, every question names what it is about. Without that field `crew ask-owner` works as before and refuses the flags below.
+
+```sh
+crew ask-owner --kind behaviour --targets R1 --dependants R2 --question "Keep or remove old exports?" \
+  --recommended "Keep them" --option "Keep them" --option "Remove them" --evidence "docs/exports.md names no period"
+```
+
+- `--kind` is `intake`, `behaviour`, `acceptance`, `permission`, `conflict` or `expansion` for a decision of the owner, or `technical`. `--targets` names the items it decides and `--dependants` those that follow from it. An intake question may name `request`.
+- A technical question needs one reason why it may be settled without the owner: `--rule-path`, `--rule-line` and `--rule-quote`, or `--undo "<how to reverse it>"`. The other kinds take none, and `--recommended` is optional for them.
+- The same question about the same items gives the open question again, in whatever order the items are named. With other dependants, options, recommendation or basis it is refused: change your own with `--revises`. The same words about other items are another question.
+- `--revises Q3` changes your own open question. An answer to the earlier version is then refused.
+- Never ask for access, or for leave to delete, share or change something that is kept, inside a technical question. To delete a piece of code is technical. No text answers such a question, and it stays open until a new brief supersedes it. Ask for the permission in a question of its own.
+- Text typed at the prompt never answers a decision of the owner. The answer comes through `codedeck-crew recovery-answer`, bound to one question and version, and is applied once. It has to name `questionSeq`, the `seq` of the `owner_question` record it is about; without it, or with an older one, nothing changes. An answer to a blocked repair has no `questionSeq`. It reaches the member that asked, grants no access and uses no repair attempt.
+
 ### Repairs that fail again
 
 An adaptive round that builds (`--intent deliver`) keeps a ledger with one chain per broken product rule. The rule keeps its number (`R1`), cases and used attempts when the work gets another name, file, check or member. Rounds without `--policy adaptive-v1` have no ledger and keep their own rules.

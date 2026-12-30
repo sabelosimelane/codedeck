@@ -51,7 +51,8 @@ export function filterAndPageRecords(records, query = {}) {
     .filter(record => record.seq <= throughSeq
       && (query.kind === undefined || record.kind === query.kind)
       && (query.state === undefined || recordState(record) === query.state)
-      && (query.criterionId === undefined || record.criterionId === query.criterionId)
+      && (query.criterionId === undefined || record.criterionId === query.criterionId
+        || record.targets?.includes(query.criterionId) || record.dependants?.includes(query.criterionId))
       && (query.memberId === undefined || (record.memberId ?? record.assignee) === query.memberId)
       && (query.round === undefined || record.round === query.round))
     .sort((a, b) => (direction === 'desc' ? b.seq - a.seq : a.seq - b.seq) || a.id.localeCompare(b.id));

@@ -4,9 +4,14 @@
  */
 import { demand, isObject } from '../guard.js';
 import { eventData } from './accountability.js';
-import { PATTERNS, RECOVERY_KINDS, STAFFING_DETAIL } from './rows.js';
+import { pathProblem } from './paths.js';
+import { OWNER_QUESTION_DETAIL, OWNER_QUESTION_KINDS, PATTERNS, RECOVERY_KINDS, STAFFING_DETAIL } from './rows.js';
 
 export const KINDS = RECOVERY_KINDS;
+export const JOURNAL_KINDS = [...KINDS, ...OWNER_QUESTION_KINDS];
+export const DECISION_KINDS = ['technical', 'intake', 'behaviour', 'acceptance', 'permission', 'conflict', 'expansion'];
+export const OWNER_ACTIONS = ['answer', 'accept_recommendation'];
+export const protectedKind = kind => DECISION_KINDS.includes(kind) && kind !== 'technical';
 /** What an owner may answer: escaped, it still fits a detail. */
 export const MOST_ANSWER = 2000;
 /** The cases a rule collects over its attempts and other names. */
@@ -76,6 +81,12 @@ const reconcile = { rule, sameAs: nullable(rule), reason: prose(1000) };
 const service = value => value === 'service';
 const theirs = value => member(value) || service(value);
 const owner = value => value === 'owner';
+const ruleBasis = exact({
+  type: oneOf('rule'), path: value => pathProblem(value) === null && !value.endsWith('/'),
+  line: positive, quote: prose(1000),
+});
+const reversibleBasis = exact({ type: oneOf('reversible'), undo: prose(1000) });
+const basis = (value, at) => (value?.type === 'rule' ? ruleBasis : reversibleBasis)(value, at);
 
 // kind: [subject, actor, fields]
 const schemas = {
@@ -100,6 +111,17 @@ const schemas = {
   repair_answer: [rule, owner, {
     questionId: question, generation: positive, operationId: nullable(uuid), answer: isAnswer, via: oneOf('host', 'terminal'),
   }],
+  owner_question: [question, theirs, {
+    generation: positive, kind: oneOf(...DECISION_KINDS, 'service'), prompt: prose(1000),
+    recommendation: nullable(prose(1000)), options: list(0, 6, prose(200)),
+    targets: list(1, 50, line(200)), dependants: list(0, 50, line(200)),
+    evidence: list(0, 10, line(300)), basis: nullable(basis),
+  }],
+  owner_answer: [question, owner, {
+    generation: positive, operationId: nullable(uuid), action: oneOf(...OWNER_ACTIONS),
+    answer: isAnswer, via: oneOf('host', 'terminal'),
+  }],
+  owner_superseded: [question, theirs, { generation: positive, reason: prose(1000) }],
   recovery_scope: [value => value === 'board', service, {
     ready: count, held: count, holds: list(0, 30, exact({ ruleId: rule, pieces, dependants: pieces, free: pieces }), entry => entry.ruleId),
   }],
@@ -113,22 +135,35 @@ function checkDetail(kind, value, at) {
     exact(shared)({ version, link: scope, round }, at);
     linkTarget(target, at);
   } else exact({ ...shared, ...schemas[kind][2] })(value, at);
+  if (kind === 'owner_question') {
+    const technical = value.kind === 'technical';
+    demand(technical === (value.basis !== null), `${at}.basis is required exactly for technical questions`);
+    demand(!technical || value.recommendation !== null, `${at}.recommendation is required for technical questions`);
+    demand(!value.targets.some(id => value.dependants.includes(id)), `${at}.targets and dependants must not overlap`);
+    demand(value.kind !== 'service' || (value.targets.length === 1 && value.targets[0] === 'request'),
+      `${at}.targets must be request for a service question`);
+  }
+  if (kind === 'owner_answer') {
+    demand((value.operationId === null) === (value.via === 'terminal'), `${at}.operationId is required exactly for host answers`);
+    demand(value.via === 'host' || value.action === 'answer', `${at}.action must be answer at the terminal`);
+  }
 }
 
 export function detailOf(kind, fields) {
-  demand(KINDS.includes(kind), 'recovery record kind is invalid');
+  demand(JOURNAL_KINDS.includes(kind), 'recovery record kind is invalid');
   demand(isObject(fields), `${kind} detail must be an object`);
   const value = { version: 1, ...fields };
   checkDetail(kind, value, kind);
   const detail = JSON.stringify(value);
-  demand(detail.length <= STAFFING_DETAIL, `${kind} detail must not exceed ${STAFFING_DETAIL} characters`);
+  const limit = kind === 'owner_question' ? OWNER_QUESTION_DETAIL : STAFFING_DETAIL;
+  demand(detail.length <= limit, `${kind} detail must not exceed ${limit} characters`);
   return detail;
 }
 
 export function checkedRecord(row) {
   const { kind, subject, actor } = row;
   const at = `events row ${row.id}: ${kind}`;
-  demand(KINDS.includes(kind), `${at} kind is invalid`);
+  demand(JOURNAL_KINDS.includes(kind), `${at} kind is invalid`);
   const [validSubject, validActor] = schemas[kind];
   demand(validSubject(subject), `${at} subject is invalid`);
   demand(validActor(actor), `${at} actor is invalid`);

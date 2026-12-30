@@ -6,6 +6,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
 import { isUuid } from '../shared/pipeline-definitions.mjs';
 import { validateQualitySource } from '../shared/crew-quality.mjs';
@@ -229,14 +230,16 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
   async function recoveryAnswer(input) {
     const invalid = field => new Error(`crew recovery-answer: invalid ${field}`);
     if (!isObject(input)) throw invalid('input');
-    const { workflowRunId, boardId, questionId, generation, operationId, answer } = input;
+    const { workflowRunId, boardId, questionId, generation, operationId, answer, action, questionSeq } = input;
     if (!isUuid(workflowRunId)) throw invalid('workflowRunId');
     if (!isCrewRunId(boardId)) throw invalid('boardId');
     if (typeof questionId !== 'string' || !/^Q[1-9]\d*$/.test(questionId)) throw invalid('questionId');
     if (!Number.isSafeInteger(generation) || generation < 1) throw invalid('generation');
     if (!isUuid(operationId)) throw invalid('operationId');
     if (!isOwnerAnswer(answer)) throw invalid('answer');
-    const request = { workflowRunId, crewRunId: boardId, questionId, generation, operationId, answer };
+    if (action !== undefined && !ANSWER_ACTIONS.includes(action)) throw invalid('action');
+    if (questionSeq !== undefined && (!Number.isSafeInteger(questionSeq) || questionSeq < 1)) throw invalid('questionSeq');
+    const request = { workflowRunId, crewRunId: boardId, questionId, generation, operationId, answer, ...(action && { action }), ...(questionSeq && { questionSeq }) };
     return ask(['recovery-answer', JSON.stringify(request)], null, validateCrewRecoveryReply);
   }
 

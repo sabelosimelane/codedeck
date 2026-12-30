@@ -3,19 +3,21 @@
  * of the work done for it and what its owner said of the result. Only a run that asked for it has any.
  * What Verify reused is kept here too (`reuse`), and so are the repair records of the board of members
  * (`recovery`) with the owner's answers to its questions (`answer`): apart from what `read` returns and
- * the figures count.
+ * the figures count. The questions of a run that protects its owner's decisions come from the board or, for
+ * a step without one, from the host (`clarification`); one journal holds both and the owner's decisions.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
-import { ANSWER_KIND, OBJECTIVE_KINDS, RECOVERY_KIND, REQUEST_CRITERION, REUSE_KIND, validateObjectiveRecord, validateObjectiveStart } from '../../shared/objective-records.mjs';
+import { affectedIds, isAcceptable, isProtected } from '../../shared/owner-questions.mjs';
+import { ANSWER_KIND, CLARIFICATION_KIND, isOwnerAnswer, QUESTION_KINDS, OBJECTIVE_KINDS, RECOVERY_KIND, REQUEST_CRITERION, REUSE_KIND, validateObjectiveRecord, validateObjectiveStart } from '../../shared/objective-records.mjs';
 
 import { BOARD_RECORD_KIND } from './board-records.js';
 
 /** For the older readers of the journal, which do not know these kinds. */
-export const NOT_OBJECTIVE = `e.kind NOT IN (${[...OBJECTIVE_KINDS, REUSE_KIND, RECOVERY_KIND, ANSWER_KIND, BOARD_RECORD_KIND].map(kind => `'${kind}'`).join(', ')})`;
+export const NOT_OBJECTIVE = `e.kind NOT IN (${[...OBJECTIVE_KINDS, REUSE_KIND, RECOVERY_KIND, ANSWER_KIND, CLARIFICATION_KIND, BOARD_RECORD_KIND].map(kind => `'${kind}'`).join(', ')})`;
 const INTAKE = 'objective:intake';
-const ACTORS = { objective: 'server', measurement: 'server', acceptance: 'owner', [REUSE_KIND]: 'server', [RECOVERY_KIND]: 'server', [ANSWER_KIND]: 'owner' };
+const ACTORS = { objective: 'server', measurement: 'server', acceptance: 'owner', [REUSE_KIND]: 'server', [RECOVERY_KIND]: 'server', [ANSWER_KIND]: 'owner', [CLARIFICATION_KIND]: 'server' };
 // What the opened and the closed receipt of one turn must agree on. Not its role: a member may take up
 // its work while the turn runs, so the closed receipt says what the turn was for.
 const TURN_FIELDS = ['container', 'stepIndex', 'attempt', 'boardId', 'round', 'memberId', 'turn', 'startedAt', 'supersedes'];
@@ -54,6 +56,7 @@ export function createObjectiveJournal(db, { now }) {
   const selectReuse = db.prepare(`SELECT * FROM quality_events WHERE run_id = ? AND kind = '${REUSE_KIND}' ORDER BY seq`);
   const selectRecovery = db.prepare(`SELECT * FROM quality_events WHERE run_id = ? AND kind = '${RECOVERY_KIND}' ORDER BY seq`);
   const selectAnswers = db.prepare(`SELECT * FROM quality_events WHERE run_id = ? AND kind = '${ANSWER_KIND}' ORDER BY seq`);
+  const selectClarifications = db.prepare(`SELECT * FROM quality_events WHERE run_id = ? AND kind = '${CLARIFICATION_KIND}' ORDER BY seq`);
   const recoveryMark = db.prepare(`SELECT MAX(json_extract(body, '$.sourceSeq')) FROM quality_events WHERE run_id = ? AND kind = '${RECOVERY_KIND}'`).pluck();
   // A board outlives a run: what it says of a rule may have been recorded for the run before this one.
   const selectRule = db.prepare(`SELECT * FROM quality_events WHERE kind = '${RECOVERY_KIND}' AND json_extract(body, '$.boardId') = ?
@@ -339,8 +342,107 @@ export function createObjectiveJournal(db, { now }) {
     });
   }
 
+  /** What the board and the host recorded about questions, in order. One of the host names no board. */
+  const questionEvents = runId => {
+    checkRunId(runId);
+    return [...selectClarifications.all(runId).map(hydrate), ...recovery(runId).filter(({ body }) => QUESTION_KINDS.includes(body.kind))].sort((a, b) => a.seq - b.seq);
+  };
+
+  /**
+   * Every question that was declared in the run, at its latest version. A question put again keeps its
+   * ID, and a decision about an earlier version of it is not one about this.
+   */
+  function declared(runId) {
+    const found = new Map();
+    for (const { seq, createdAt, body: { boardId = runId, sourceSeq = null, kind, subject, actor, stepIndex, attempt, body } } of questionEvents(runId)) {
+      const questionId = `${boardId}:${subject}`;
+      if (kind === 'owner_question') {
+        found.set(questionId, { ...body, id: subject, questionId, boardId, boardQuestionId: subject, revision: seq, askedAs: seq, sourceSeq, askedBy: actor, stepIndex, attempt,
+          state: 'open', action: null, answer: null, operationId: null, seq, createdAt });
+        continue;
+      }
+      const question = found.get(questionId);
+      if (!question || question.generation !== body.generation || question.state !== 'open') continue;
+      if (kind === 'owner_answer') Object.assign(question, { state: 'applied', action: body.action, answer: body.answer, operationId: body.operationId });
+      else question.state = 'superseded';
+    }
+    for (const { seq, body } of answersOf(runId)) {
+      const question = body.version === 2 ? found.get(body.questionId) : undefined;
+      if (!question || question.generation !== body.generation || question.askedAs !== body.revision) continue;
+      question.revision = seq;
+      if (question.state === 'open') Object.assign(question, { state: 'answered', action: body.action, answer: body.answer, operationId: body.operationId });
+    }
+    return [...found.values()];
+  }
+  /** Those the owner has to decide. */
+  const clarifications = runId => declared(runId).filter(isProtected);
+
+  /**
+   * The protected questions a step without a board asks now. One that says the same as before stays as it
+   * is, answered or not; other words are a new generation, another recommendation or effect a new revision.
+   */
+  const syncClarifications = db.transaction((runId, { stepIndex, attempt, questions }) => {
+    const { body: { objectiveId } } = requireOpening(runId);
+    for (const { id, ...asked } of questions) {
+      const last = clarifications(runId).find(one => one.boardId === runId && one.id === id);
+      const live = last && ['open', 'answered'].includes(last.state);
+      const samePrompt = last !== undefined && last.prompt === asked.prompt && last.kind === asked.kind;
+      const same = samePrompt && Object.keys(asked).every(field => isDeepStrictEqual(last[field], asked[field]));
+      if (live && same) continue;
+      const generation = last === undefined ? 1 : last.generation + (live && samePrompt ? 0 : 1);
+      const body = checked(CLARIFICATION_KIND, { version: 1, objectiveId, kind: 'owner_question', subject: id, actor: 'verifier', stepIndex, attempt, at: now(), body: { generation, ...asked } });
+      append(runId, latestSnapshot.get(runId).id, CLARIFICATION_KIND, `clarification:${id}:${maxSeq.get(runId) + 1}`, body);
+    }
+  });
+
+  /** Closes every question of a step that `declared`, what its questions file says now, no longer holds in the same words and scope. */
+  const retireClarifications = db.transaction((runId, { stepIndex, attempt, declared: current }) => {
+    const { body: { objectiveId } } = requireOpening(runId);
+    for (const question of clarifications(runId)) {
+      if (question.boardId !== runId || question.stepIndex !== stepIndex || !['open', 'answered'].includes(question.state)) continue;
+      const kept = current.find(one => one.id === question.id);
+      if (kept && Object.keys(kept).every(field => isDeepStrictEqual(kept[field], question[field]))) continue;
+      append(runId, latestSnapshot.get(runId).id, CLARIFICATION_KIND, `clarification:${question.id}:${maxSeq.get(runId) + 1}`, checked(CLARIFICATION_KIND, {
+        version: 1, objectiveId, kind: 'owner_superseded', subject: question.id, actor: 'service', stepIndex, attempt, at: now(),
+        body: { generation: question.generation, reason: 'The step changed or withdrew this question' } }));
+    }
+  });
+
+  /** The step has been given this decision. Said once, however often it is confirmed. */
+  const acknowledge = db.transaction((runId, operationId) => {
+    const { body: { objectiveId } } = requireOpening(runId);
+    const question = clarifications(runId).find(one => one.boardId === runId && one.operationId === operationId) ?? conflict('operationId', 'is no decision that waits');
+    if (question.state === 'applied') return;
+    const { id, generation, action, answer, stepIndex, attempt } = question;
+    append(runId, latestSnapshot.get(runId).id, CLARIFICATION_KIND, `clarified:${operationId}`, checked(CLARIFICATION_KIND, {
+      version: 1, objectiveId, kind: 'owner_answer', subject: id, actor: 'owner', stepIndex, attempt, at: now(), body: { generation, operationId, action, answer, via: 'host' } }));
+  });
+
+  function decide(runId, objectiveId, question, input) {
+    if (selectRun.get(runId).status === 'complete') conflict('runId', 'this run is closed');
+    if (question.state !== 'open') conflict('questionId', 'this question is no longer open. Reload it.');
+    if (question.generation !== input.generation) conflict('generation', 'the question was asked again since. Reload it.');
+    if (question.revision !== input.revision) conflict('revision', 'the question changed. Reload it.');
+    const accepts = input.action === 'accept_recommendation';
+    if (accepts && !isAcceptable(question, isOwnerAnswer)) conflict('action', 'this question has no recommendation that can be accepted. Answer it in words.');
+    const { action = 'answer', ...rest } = input;
+    const body = checked(ANSWER_KIND, { ...rest, version: 2, objectiveId, action, answer: accepts ? question.recommendation : input.answer, affectedIds: affectedIds(question) });
+    const event = append(runId, latestSnapshot.get(runId).id, ANSWER_KIND, 'answer:' + body.operationId, body);
+    return { replayed: false, event, revision: event.seq };
+  }
+
   const appendAnswer = db.transaction((runId, input) => {
     const { body: { objectiveId } } = requireOpening(runId);
+    const earlier = isUuid(input.operationId) ? byKey(runId, 'answer:' + input.operationId) : null;
+    if (earlier?.body.version === 2) {
+      const { action = 'answer', answer = action === 'answer' ? undefined : earlier.body.answer, ...rest } = input;
+      const same = isDeepStrictEqual({ ...rest, action, answer, version: 2, objectiveId, affectedIds: earlier.body.affectedIds }, earlier.body);
+      if (!same) conflict('operationId', 'was used for another answer');
+      return { replayed: true, event: earlier, revision: earlier.seq };
+    }
+    const question = earlier === null ? clarifications(runId).find(one => one.questionId === input.questionId) : undefined;
+    if (question) return decide(runId, objectiveId, question, input);
+    if (Object.hasOwn(input, 'action')) refuse(earlier ? 409 : 404, 'questionId', 'this run has no such question');
     const body = checked(ANSWER_KIND, { ...input, version: 1, objectiveId });
     const key = 'answer:' + body.operationId;
     const stored = byKey(runId, key);
@@ -372,6 +474,14 @@ export function createObjectiveJournal(db, { now }) {
     },
     appendRecovery: appendRecovery.immediate,
     appendAnswer: appendAnswer.immediate,
+    questionEvents,
+    declared,
+    clarifications,
+    syncClarifications: syncClarifications.immediate,
+    retireClarifications: retireClarifications.immediate,
+    acknowledge: acknowledge.immediate,
+    /** The decisions nobody confirmed yet, oldest first, each with the question it is about. */
+    pendingDecisions: runId => clarifications(runId).filter(({ state }) => state === 'answered').sort((a, b) => a.revision - b.revision),
     /** The repair records of the board, in the order they were read. */
     recovery,
     /** The last repair record read for the run: where reading more of them goes on. */

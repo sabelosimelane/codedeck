@@ -12,7 +12,8 @@ import { validateFindings } from '../repair-findings.js';
 import { ProblemsError } from '../errors.js';
 import { validateEstimate } from '../admission.js';
 import { validateCheck } from '../check-identity.js';
-import { isAnswer, MOST_ANSWER, validateDiagnosis, validateReconcile, validateUnable } from '../board/recovery-records.js';
+import { DECISION_KINDS, isAnswer, MOST_ANSWER, OWNER_ACTIONS, validateDiagnosis, validateReconcile, validateUnable } from '../board/recovery-records.js';
+import { OWNER_FLAGS } from '../board/owner-questions.js';
 import { validateEvidence, validateHypothesis } from '../investigation.js';
 
 const KEY = /^[a-z0-9-]{1,32}$/;
@@ -114,6 +115,8 @@ const answerFields = {
   questionId: required(matching(PATTERNS.question, 'must be a question, such as Q1')),
   generation: required(test('must be a whole number of at least 1', value => Number.isSafeInteger(value) && value >= 1)),
   operationId: required(uuid), answer: required(test(`must be text of 1 to ${MOST_ANSWER} characters, with no control character but a line break or tab`, isAnswer)),
+  action: optional(oneOf(OWNER_ACTIONS)),
+  questionSeq: optional(test('must be a positive journal sequence', value => Number.isSafeInteger(value) && value >= 1)),
 };
 const changes = fields => Object.fromEntries(Object.entries(fields).map(([name, field]) => [name, optional(field.check)]));
 const memberId = matching(MEMBER, 'must be a member, such as m2');
@@ -168,7 +171,14 @@ const COMMANDS = {
   check: { run: 'check', fields: {}, long: true },
   'ask-owner': {
     run: 'askOwner',
-    fields: { question: required(textOf(1000)), recommended: required(textOf(1000)), options: optional(list(0, 6, textOf(200)), []) },
+    fields: {
+      question: required(textOf(1000)), recommended: optional(textOf(1000)), options: optional(list(0, 6, textOf(200)), []),
+      kind: optional(oneOf(DECISION_KINDS)), targets: optional(list(1, 50, textOf(200, true))),
+      dependants: optional(list(0, 50, textOf(200, true))), evidence: optional(list(0, 10, textOf(300, true))),
+      rulePath: optional(path), ruleLine: optional(test('must be a whole number of at least 1', value => Number.isSafeInteger(value) && value >= 1)),
+      ruleQuote: optional(textOf(1000)), undo: optional(textOf(1000)),
+      revises: optional(matching(PATTERNS.question, 'must be a question, such as Q1')),
+    },
   },
   report: { run: 'report', fields: { status: required(oneOf(['complete', 'continue', 'needs_input'])), summary: required(textOf(4000)) } },
 };
@@ -211,6 +221,9 @@ export function readCommand(command, args) {
   // even on failure, or a retry could silently shed the rejected fields.
   const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
   const found = read(input, fields, '', problems);
+  if (command === 'ask-owner' && args.recommended === undefined && !OWNER_FLAGS.some(name => Object.hasOwn(args, name))) {
+    problems.push(['recommended', 'is required']);
+  }
   if (command === 'piece.add') {
     const issue = issueProblem(input);
     if (issue && !problems.length) problems.push(['piece.add', issue]);

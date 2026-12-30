@@ -3,7 +3,8 @@
  * run's definition snapshot. One line; the loop engine adds it to the prompt of every pass.
  */
 import path from 'node:path';
-import { notePath, feedbackPath, NOTES_DIR } from './run-notes.js';
+import { notePath, feedbackPath, NOTES_DIR, askingPath } from './run-notes.js';
+import { DECISIONS_POLICY } from '../../shared/adaptive-workflow.mjs';
 import { checksAlone } from './run-progress.js';
 
 const DECIDE = 'The owner is not available during this run. Do not stop for a decision you can make yourself: choose the option you would recommend, write down the decision and your reason where this project keeps such notes, and continue. Use NEEDS_INPUT only when you cannot continue at all.';
@@ -32,6 +33,13 @@ const MOVE_OWNER_CHECKS = 'When a task of the plan or todo is only such a check,
 
 const DISCUSS_DEPENDENCIES = 'Settle which dependencies need local checks, which need independent contracts and which are rollout checks. Raise only unresolved choices that affect scope or feasibility with the owner.';
 const SPEC_DEPENDENCIES = 'Resolve dependencies now. In the spec (or plan.md if there is no separate spec), when needed add ## Dependency decisions with one unique bullet per dependency. Use "- Local check: name | method or simulation | expected result" for locally testable behaviour, "- Contract: relative/path.json" for an independent repository contract, "- Optional dependency: follow-up" for rollout only, or "- Required dependency: missing prerequisite" for a genuine blocker. Use at most 500 characters per field without extra pipes. Local checks still require proof. Never waive a required check or authorise live work. Mark separate integration checklists "Tracking — not a phase gate" only for rollout. Link the spec from the todo or plan.md with a standalone Spec: docs/specifications/filename.md line using its actual repository-relative path.';
+
+// In place of DECIDE_ALONE where the owner's decisions are protected: a check still never waits.
+const CHECK_ALONE = 'This step does not wait for the owner over a check: make your best attempt at every one. When a check needs what no agent here can have (a physical device, a real account or recipient, production), verify the closest thing you can here and record the check as not verified: what you tried, what you verified instead, and exactly what the owner should do and expect after the run. Never count it as passed.';
+
+/** What a step of a run that protects its owner's decisions is told; how to ask is in a file of its own. */
+const questionGuidance = notesDir => 'Owner decisions are protected in this run. Settle only what a documented rule or an easily undone technical choice resolves. '
+  + `Never guess or take as given what the product should do, what is accepted, a missing target, more scope or a permission: finish what does not depend on it, then ask as ${askingPath(notesDir)} says. A request put in any other way is not answered.`;
 
 /**
  * What a step built pass after pass is told about handing over: every pass starts in a cleared
@@ -179,7 +187,9 @@ export function buildStepGuidance(definition, stepIndex, options) {
   // A step that may change the worktree sets up what its checks need; a read-only step only reads what is recorded.
   const alone = !inEvalRepo && checksAlone(definition, step);
   if (step.kind === 'node' && step.readOnly !== true) parts.push(OWN_ENVIRONMENT, ...(alone ? [] : [ASK_LAST]));
-  if (alone) parts.push(DECIDE_ALONE, ...(step.readOnly === true ? [] : [MOVE_OWNER_CHECKS]));
+  const asks = step.kind === 'node' && !inEvalRepo && definition.adaptive?.decisions === DECISIONS_POLICY;
+  if (asks) parts.push(questionGuidance(definition.notesDir));
+  if (alone) parts.push(asks ? CHECK_ALONE : DECIDE_ALONE, ...(step.readOnly === true ? [] : [MOVE_OWNER_CHECKS]));
   if (definition.notesDir !== null) {
     const record = environmentPath(definition.notesDir);
     if (step.kind === 'setup') parts.push(`Write the test environment record your instructions ask for to ${record}.`);

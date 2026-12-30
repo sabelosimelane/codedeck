@@ -1,0 +1,10 @@
+.task-questions-box { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.task-view button.task-questions-indicator { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; }
+.task-view button.task-questions-indicator[data-waiting="true"] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.task-questions { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; min-width: 0; max-height: 40vh; overflow-y: auto; }
+.task-questions ul { margin: 0; padding-left: 18px; }
+.task-questions ul.task-questions-list { list-style: none; padding-left: 0; display: flex; flex-direction: column; gap: 10px; }
+.task-question, .task-question form { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.task-question-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.task-question-scope, .task-question-actions { display: flex; flex-wrap: wrap; gap: 4px 16px; }
+.task-question textarea { width: 100%; box-sizing: border-box; }

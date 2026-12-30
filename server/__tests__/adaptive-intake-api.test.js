@@ -201,8 +201,8 @@ describe('an Adaptive start', () => {
       ['Write one row per shift', TODO, 2], ['Refuse an empty rota', TODO, 2],
     ]);
     expect(block).toEqual({
-      policy: 'adaptive-v1', intent: 'deliver', profile: ctx.profile,
-      obligationsDigest: sha(obligationsFile({ intent: 'deliver', progressFile: TODO, obligations })),
+      policy: 'adaptive-v1', intent: 'deliver', profile: ctx.profile, decisions: 'owner-v1',
+      obligationsDigest: sha(obligationsFile({ intent: 'deliver', progressFile: TODO, obligations, decisions: 'owner-v1' })),
     });
     expect(definition.progressFile).toBe(TODO);
     const developer = definition.steps.find(step => step.name === 'Develop').agent;

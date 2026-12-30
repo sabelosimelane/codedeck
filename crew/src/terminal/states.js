@@ -30,8 +30,9 @@ function checkQuestions(questions) {
     throw new Error('terminal state: questions must be a list of 1 to 5');
   }
   for (const item of questions) {
-    requireText(item?.question, 'a question', 1000);
-    requireText(item.recommended, 'the recommended answer of a question', 1000);
+    const prefix = /^\[Q[1-9]\d*\] /.exec(item?.question)?.[0];
+    requireText(prefix ? item.question.slice(prefix.length) : item?.question, 'a question', 1000);
+    if (!prefix || item.recommended !== null) requireText(item.recommended, 'the recommended answer of a question', 1000);
     if (item.options === undefined) continue;
     if (!Array.isArray(item.options) || item.options.length > 6) throw new Error('terminal state: options must be a list of at most 6');
     for (const option of item.options) requireText(option, 'an option', 200);

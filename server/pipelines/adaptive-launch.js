@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { ADAPTIVE_POLICY, obligationsFile } from '../../shared/adaptive-workflow.mjs';
+import { ADAPTIVE_POLICY, DECISIONS_POLICY, obligationsFile } from '../../shared/adaptive-workflow.mjs';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, isSafeAttachmentName } from '../../shared/workflow-attachments.mjs';
 import { openPhase, progressFileOf, readObligations, requestIntent, toRequirements } from './adaptive-intake.js';
 import { createSafeDocReader } from './safe-doc-reader.js';
@@ -127,8 +127,8 @@ export function withObligations({ requirements, coverage }, obligations) {
 /** The block a run's definition keeps (its steps and Resume read nothing else). */
 export function pinnedBlock({ adaptive, obligations }) {
   const { intent, progressFile, profile: { name, revision, limits } } = adaptive;
-  const text = obligationsFile({ intent, progressFile, obligations });
-  return { policy: ADAPTIVE_POLICY, intent, obligations, obligationsDigest: createHash('sha256').update(text).digest('hex'), profile: { name, revision, limits } };
+  const text = obligationsFile({ intent, progressFile, obligations, decisions: DECISIONS_POLICY });
+  return { policy: ADAPTIVE_POLICY, intent, obligations, obligationsDigest: createHash('sha256').update(text).digest('hex'), profile: { name, revision, limits }, decisions: DECISIONS_POLICY };
 }
 
 /** What the preview answers. */

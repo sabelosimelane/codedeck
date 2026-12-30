@@ -14,6 +14,7 @@ import { openDatabase } from './board/db.js';
 import { roundBudget } from './budget.js';
 import { internalRepair, readRows } from './board/rows.js';
 import { readUnits } from './board/units.js';
+import { MOST_ANSWER, protectedKind } from './board/recovery-records.js';
 import { loadProjectConfig } from './config.js';
 import { discoverChecks } from './discover-checks.js';
 import { forScheduling } from './investigation.js';
@@ -78,10 +79,17 @@ const behind = (worktree, integration) => gitOutput(worktree, ['merge-base', '--
   if (error.code !== 1) throw error;
   return true;
 });
+/** What no text typed at the terminal answers. */
+const needsMoreThanText = question => protectedKind(question.decisionKind) || question.mixed === true;
 /** The questions that are put now: a reached limit or a blocked repair alone, so that the answer is about nothing else. */
-const putOf = questions => {
+const putOf = (questions, ownerDecisions) => {
   const alone = [LIMIT_REACHED, RECOVERY].map(opening => questions.find(question => asksFor(question, opening))).find(Boolean);
-  return alone ? [alone] : questions.slice(0, MOST_QUESTIONS);
+  if (alone) return [alone];
+  if (!ownerDecisions) return questions.slice(0, MOST_QUESTIONS);
+  const direct = questions.filter(question => !needsMoreThanText(question));
+  if (direct.length > 0) return direct.slice(0, MOST_QUESTIONS);
+  // One that mixes a technical choice with access can be answered by nobody, so it hides no decision.
+  return [questions.find(question => !question.mixed) ?? questions[0]].filter(Boolean);
 };
 const asksForPlace = question => asksFor(question, LIMIT_REACHED) && question.question.includes(' members ');
 /** A question about one blocked rule or one more member: what is not blocked goes on meanwhile. */
@@ -89,7 +97,9 @@ const leavesWorkFree = question => asksFor(question, RECOVERY) || asksForPlace(q
 /** What the reporter writes its REDESIGN lines from: each diagnosis of each rule once. */
 const diagnosesOf = pieces => [...new Map(pieces.filter(piece => piece.recovery).map(piece => [piece.recovery.id, piece.recovery])).values()]
   .flatMap(chain => chain.diagnoses.map(diagnosis => ({ rule: chain.id, ...diagnosis })));
-const shownQuestion = ({ question, recommended, options }) => ({ question, recommended, ...(options.length > 0 && { options }) });
+const shownQuestion = ({ id, question, recommended, options }, bound) => ({
+  question: bound ? `[${id}] ${question}` : question, recommended, ...(options.length > 0 && { options }),
+});
 
 export async function openCrew({
   worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
@@ -152,6 +162,7 @@ export async function openCrew({
   let lastFailure = '';
   // Turns of members without a piece that changed nothing, since anything last changed.
   let stalled = 0;
+  let lastPut = null;
   let changed = false;
   let wake = null;
   const notify = () => {
@@ -271,7 +282,7 @@ export async function openCrew({
         board: () => ownerBoard(db, runId),
         recoveryAnswer: ({ workflowRunId, crewRunId, ...given }) => {
           demand(crewRunId === runId, 'recovery.answer: the answer is meant for another crew run');
-          const result = board.recoveryAnswer(runId, { ...given, via: 'host' });
+          const result = board.recoveryAnswer(runId, { ...given, workflowRunId, via: 'host' });
           notify();
           return result;
         },
@@ -412,6 +423,7 @@ export async function openCrew({
 
   async function takeBrief(brief) {
     lastBrief = brief;
+    lastPut = null;
     if (!runId) return prepare(brief);
     refused = brief;
     await serve();
@@ -456,8 +468,17 @@ export async function openCrew({
     await serve();
     // The answer to a refused round: it is tried again.
     if (refused !== null) return takeBrief(refused);
-    const { run, questions } = state();
-    const put = putOf(questions);
+    const { run, questions, ownerDecisions } = state();
+    const shown = ownerDecisions ? (lastPut ?? []) : putOf(questions);
+    const put = ownerDecisions ? shown.filter(previous => questions.some(question =>
+      question.id === previous.id && question.generation === previous.generation)) : shown;
+    const unanswered = shown.filter(previous => needsMoreThanText(previous) && questions.some(question => question.id === previous.id));
+    if (unanswered.length > 0) {
+      const mixed = unanswered.find(question => question.mixed);
+      if (mixed) print(`${mixed.id} also asks for access or for leave to delete something, so no text answers it. Stop and resume the run: the permission has to be a question of its own.`);
+      return questionsForTheOwner();
+    }
+    lastPut = null;
     stalled = 0;
     if (put.some(question => asksFor(question, ALL_FAILED) || (paired && asksFor(question, PAIR_UNAVAILABLE)))) {
       // Those a lowered limit or count leaves no room for go on sitting the round out.
@@ -466,16 +487,22 @@ export async function openCrew({
     if (put.length === 1 && asksFor(put[0], RECOVERY)) return takeRecoveryAnswer(put[0], answer);
     if (put.length === 0) {
       // The answer to a failure: the round goes on.
-      if (run.status !== 'reported') board.setRun(runId, { status: 'working' });
+      if (run.status !== 'reported') {
+        const reporting = shown.some(question => question.asked_by === REPORTER) && finished(state());
+        board.setRun(runId, { status: reporting ? 'reporting' : 'working' });
+      }
       return undefined;
     }
+    let given = answer;
     let note = `The owner answered "${put.map(question => question.question).join('" and "').slice(0, 500)}": ${answer}`;
-    if (note.length > 2000) {
+    if (note.length > MOST_ANSWER) {
       const file = path.join(home, 'runs', runId, `answer-${put[0].id}.md`);
       writeFileSync(file, answer, { mode: 0o600 });
-      note = `${note.slice(0, 1800)} (cut; the whole answer is in ${file})`;
+      const reference = ` (cut; the whole answer is in ${file})`;
+      note = `${note.slice(0, 1800)}${reference}`;
+      if (ownerDecisions && answer.length > MOST_ANSWER) given = `${answer.slice(0, MOST_ANSWER - reference.length)}${reference}`;
     }
-    board.answer(runId, { ids: put.map(question => question.id), text: answer, note });
+    board.answer(runId, { ids: put.map(question => question.id), text: given, note });
     board.setRun(runId, { status: put.some(question => question.asked_by === REPORTER) && finished(state()) ? 'reporting' : 'working' });
     return undefined;
   }
@@ -517,7 +544,10 @@ export async function openCrew({
       if (input.type === 'brief') {
         workflowLink = Object.hasOwn(input, 'link') ? input.link : null;
         await takeBrief(input.brief);
-      } else if (input.type === 'answer') await takeAnswer(input.text);
+      } else if (input.type === 'answer') {
+        const result = await takeAnswer(input.text);
+        if (result !== undefined) return result;
+      }
       else await takeCorrection(input.text);
     }
   }
@@ -579,12 +609,12 @@ export async function openCrew({
     let prompt;
     if (member.conversation_id === null) {
       prompt = firstPrompt({
-        pending, paired, adaptive, workflow: workflowLink !== null, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        pending, paired, adaptive, ownerDecisions: current.ownerDecisions, workflow: workflowLink !== null, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held: assigned, selfStaffed,
       });
     } else {
-      prompt = nextPrompt({ adaptive, selfStaffed: adaptive === null ? null : selfStaffed, workflow: workflowLink !== null, pending, held: assigned, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+      prompt = nextPrompt({ adaptive, ownerDecisions: current.ownerDecisions, selfStaffed: adaptive === null ? null : selfStaffed, workflow: workflowLink !== null, pending, held: assigned, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
     }
     if (paired) {
       const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
@@ -693,10 +723,10 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         const diagnoses = adaptive === null ? [] : diagnosesOf(state().pieces);
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            workflow, adaptive, runId, internalRepairs, diagnoses, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
             planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
           })
-          : reporterAgainPrompt({ workflow, adaptive, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
+          : reporterAgainPrompt({ workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
         const ran = await turn({ member, prompt, cwd: root, variables: {}, signal });
         if (signal?.aborted) return null;
         if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
@@ -713,7 +743,10 @@ The same unit may be covered twice. Crew starts the other developer automaticall
 
   function questionsForTheOwner() {
     board.setRun(runId, { status: 'asking' });
-    return { status: 'needs_input', questions: putOf(state().questions).map(shownQuestion) };
+    const { questions, ownerDecisions } = state();
+    const put = putOf(questions, ownerDecisions);
+    if (ownerDecisions) lastPut = put;
+    return { status: 'needs_input', questions: put.map(question => shownQuestion(question, ownerDecisions)) };
   }
 
   async function reported(status) {
@@ -829,7 +862,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             start(stop.memberId, confirmStop(stop, via));
           }
         }
-        await takeInputs();
+        const waiting = await takeInputs();
+        if (waiting !== undefined) return waiting;
         demand(runId !== null, 'there is no round to go on with: send a brief');
         await serve();
         count();

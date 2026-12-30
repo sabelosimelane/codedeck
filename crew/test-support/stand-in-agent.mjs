@@ -17,7 +17,7 @@ const investigating = mode === 'investigate';
 // STANDIN_RECOVERY: {plan, issue, priorApproach, succeed: [attempt], lose, split}. One action a turn. A piece
 // whose paths begin `src/a` is the failing one; each turn on it that acts is added to STANDIN_LOG.attempts.
 const recovering = mode === 'recovery';
-const adaptive = recovering || investigating || staffing || mode === 'adaptive' || mode === 'adaptive-interrupted';
+const adaptive = recovering || investigating || staffing || mode === 'adaptive' || mode === 'adaptive-interrupted' || mode === 'owner-decisions';
 const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
 
 const done = () => process.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01, usage: { input_tokens: Number(process.env.STANDIN_TOKENS || 10), output_tokens: 5 } })}\n`);
@@ -414,6 +414,12 @@ async function build() {
       const split = pieces.find(piece => piece.kind === 'split');
       if (adaptive && now.holds?.id !== split.id) throw new Error('The first adaptive turn must already hold the split');
       if (!now.holds) crew('claim', split.id);
+      if (mode === 'owner-decisions' && once('asked-owner-decisions')) {
+        crew('ask-owner', '--question', 'May I open preview?', '--kind', 'permission', '--targets', 'T2', '--recommended', 'Allow');
+        crew('ask-owner', '--question', process.env.STANDIN_QUESTION ?? 'Use the workspace runtime?', '--kind', 'technical', '--targets', 'T1',
+          '--recommended', 'Use the pinned runtime', '--rule-path', 'docs/todo.md', '--rule-line', '2', '--rule-quote', 'Add the form');
+        return;
+      }
       if (mode === 'ask-seven' && !answered()) {
         for (let n = 1; n <= 7; n += 1) crew('ask-owner', '--question', `Question ${n}?`, '--recommended', 'yes');
         return;

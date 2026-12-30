@@ -38,6 +38,8 @@ import { applyEvent, computeActions, grantNamesPause, progressForAgent } from '.
 import { findPassSignal, WORKFLOW_COMMAND_MAX } from '../terminal-workflow.js';
 import { applySkillPrefix } from './skill-prefix.js';
 import { extractQuestions } from './input-request.js';
+import { asksOnly, isProtected, mixesAuthority } from '../../shared/owner-questions.mjs';
+import { protectsDecisions } from './owner-decisions.js';
 import { buildStepGuidance } from './step-guidance.js';
 import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
 import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
@@ -60,6 +62,8 @@ const verificationPrompts = new Set([
 ]);
 // How often one pass of a review or verification step is answered when it asks: an agent still asking after that is not helped by another answer.
 const MAX_ANSWERS_PER_PASS = 3;
+// Grants nothing and names no question: a request that is not bound to a declared one has no answer.
+const UNBOUND_ANSWER = 'CodeDeck did not answer this request, and nothing in it was approved: it is not bound to a declared question. Declare each question as your instructions say, list only declared ones and in the declared words, and ask again; or go on with what needs no decision of the owner.';
 const VERIFY_YOURSELF = 'Nobody answers or decides during this run, so make your best attempt to verify each of these yourself now. '
   + 'Set up what it needs on this machine: a throw-away database or container on 127.0.0.1, test data, a test sign-in, a browser, an emulator or simulator, a local stand-in for an outside service. '
   + 'Run it and replace its PROOF with what you saw. For a flaky check, make the comparison with the base. '
@@ -68,6 +72,7 @@ const VERIFY_YOURSELF = 'Nobody answers or decides during this run, so make your
 const listed = names => names.slice(0, 12).join(', ') + (names.length > 12 ? ' and ' + (names.length - 12) + ' more' : '');
 const DEFAULT_POLL_MS = 1000;
 const DEFAULT_ENTER_DELAY_MS = 100;
+const CLEAR_KEY_DELAY_MS = 20;
 const DEFAULT_DIALOG_POLL_MS = 2000;
 const AIDER_WORKFLOW_SCRIPT = fileURLToPath(new URL('../../scripts/aider-workflow.py', import.meta.url));
 
@@ -216,6 +221,8 @@ export function createRunEngine({
   runStore,
   developmentPolicy,
   recoveryHolds,
+  // What may be answered for the owner in a run that protects their decisions (owner-decisions.js).
+  ownerDecisions,
   verificationDeliveries,
   createWorktree,
   startSession,
@@ -320,10 +327,16 @@ export function createRunEngine({
     const current = runStore.get(run.id);
     const verifierEligible = current.definition.steps.every((step, index) => !step.testCapability
       || verifierEligibility(current, index, current.steps[index].sessionId)?.eligible !== false);
-    // A diagnosis holds no repair: only an ineligible verifier is judged beyond the ordinary close.
-    if (!adaptiveDelivery(run)) return verifierEligible ? null : { verifierEligible, openQuestions: 0 };
+    const undecided = protectsDecisions(run) ? await requireDecisions().open(run) : 0;
+    // A diagnosis holds no repair: only an ineligible verifier or an open question is judged beyond the ordinary close.
+    if (!adaptiveDelivery(run)) return verifierEligible && undecided === 0 ? null : { verifierEligible, openQuestions: undecided };
     if (!recoveryHolds) throw new Error('Cannot close an adaptive run: the recovery hold reader is not configured');
-    return { verifierEligible, openQuestions: (await recoveryHolds(run.id)).length };
+    return { verifierEligible, openQuestions: (await recoveryHolds(run.id)).length + undecided };
+  }
+
+  function requireDecisions() {
+    if (!ownerDecisions) throw new Error('this run protects its owner\'s decisions, and the reader of its questions is not configured');
+    return ownerDecisions;
   }
 
   async function checkExit(run, stage) {
@@ -1531,6 +1544,44 @@ export function createRunEngine({
   }
 
   /**
+   * The one way an answer is typed and sent: one bracketed paste, then a separate Enter, as the loop submits its own
+   * prompts. `check` throws when the answer no longer fits what is asked. It runs after the last wait, and from there
+   * to Enter nothing is waited for. An answer that is not sent is taken out of the input again and leaves no record.
+   * @returns {Promise<boolean>} false when the agent no longer waits for an answer
+   */
+  async function submitAnswer(runId, { workflow, attachment }, answer, { waits, check, record }) {
+    // The loop adds a new identifier for the rest of the pass, so the answered request is never read again as a new one.
+    const typed = workflow.answerText(answer);
+    const asked = runStore.get(runId).inputRequest;
+    attachment.write(`\x1b[200~${typed}\x1b[201~`);
+    await delay(launchEnterDelayMs, setTimeoutFn);
+    if (!waits()) return false;
+    try {
+      await check(asked);
+    } catch (error) {
+      if (waits()) await clearTyped(attachment, typed, waits);
+      throw error;
+    }
+    if (!waits()) return false;
+    // Recorded before it is submitted: an answer is never sent without its record.
+    record();
+    attachment.write('\r');
+    // The loop resumes on an answer; its running snapshot moves the run out of needs_input.
+    workflow.input(typed);
+    // Writing it takes time in which the question could change, so the brief follows the answer.
+    await refreshBrief(runId);
+    return true;
+  }
+
+  /** Takes a text out of an agent's input. Ctrl+U takes a line and then the break before it; it stops no agent and does nothing in an empty input. */
+  async function clearTyped(attachment, typed, waits) {
+    for (let left = 2 * typed.split('\n').length; left > 0 && waits(); left -= 1) {
+      attachment.write('\x15');
+      await delay(Math.min(CLEAR_KEY_DELAY_MS, launchEnterDelayMs), setTimeoutFn);
+    }
+  }
+
+  /**
    * Answer an agent's request instead of pausing the run, and record what was asked and answered.
    * A review or verification step is always answered, whatever the workflow or the step says and also
    * without a list of questions: checking the work never waits for the owner. Any other step is answered with its
@@ -1545,10 +1596,14 @@ export function createRunEngine({
     const verifies = run.purpose !== 'eval' && checksAlone(run.definition, defStep);
     // A request without a list has no recommendation to accept. A step marked to always ask the
     // owner keeps its questions for the owner.
-    if (!verifies && (!run.definition.agentsDecide || defStep.askOwner === true || inputRequest.questions === null)) return false;
+    const protects = protectsDecisions(run);
+    // Such a run tells an agent what is wrong with its request, whoever decides in it.
+    if (!protects && !verifies && (!run.definition.agentsDecide || defStep.askOwner === true || inputRequest.questions === null)) return false;
     const handle = getHandle(runId);
     const { workflow, attachment } = handle;
     const identifier = workflow.signalIdentifier();
+    const moved = () => handle.stopped || handle.stopRequested || handle.workflow !== workflow || workflow.signalIdentifier() !== identifier
+      || runStore.get(runId)?.status !== 'running';
     if (!verifies && adaptiveDelivery(run) && developmentNode(defStep)) {
       try {
         if (!recoveryHolds) throw new Error('the recovery hold reader is not configured');
@@ -1557,41 +1612,74 @@ export function createRunEngine({
         console.warn(`[pipeline-run] recovery holds unavailable for ${runId}: ${error.message}`);
         return false;
       }
-      if (handle.stopped || handle.stopRequested || handle.workflow !== workflow || workflow.signalIdentifier() !== identifier
-        || runStore.get(runId)?.status !== 'running') return true;
+      if (moved()) return true;
+    }
+    let refusal = null;
+    let review = null;
+    if (protects) {
+      try {
+        review = await requireDecisions().review(run, stepIndex, inputRequest);
+      } catch (error) {
+        console.warn(`[pipeline-run] questions of ${runId} cannot be told apart, so they wait for the owner: ${error.message}`);
+        return false;
+      }
+      if (moved()) return true;
+      if (review.verdict === 'owner') return false;
+      if (review.verdict === 'refused') refusal = `${UNBOUND_ANSWER} What is wrong: ${review.problem}.`;
+      else if (!run.definition.agentsDecide || defStep.askOwner === true) return false;
     }
     const pass = `${stepIndex}:${run.steps[stepIndex].attempt}:${snapshot.iteration}`;
     const answered = handle.testerAnswers?.pass === pass ? handle.testerAnswers.count : 0;
     // An agent that asks again in the same pass was not helped by the first answer.
-    if (verifies ? answered >= MAX_ANSWERS_PER_PASS : handle.decidedIdentifier === identifier) return false;
-    const answer = verifies ? VERIFY_ALONE_ANSWER : ACCEPT_RECOMMENDATIONS_ANSWER;
+    if (verifies || refusal ? answered >= MAX_ANSWERS_PER_PASS : handle.decidedIdentifier === identifier) return false;
+    const answer = refusal ?? (verifies ? VERIFY_ALONE_ANSWER : ACCEPT_RECOMMENDATIONS_ANSWER);
 
-    // The loop adds a new identifier for the rest of the pass, so the answered request is never read again as a new one.
-    const typed = workflow.answerText(answer);
-    attachment.write(`\x1b[200~${typed}\x1b[201~`);
-    await delay(launchEnterDelayMs, setTimeoutFn);
     // Stop, a closed terminal or the agent moving on ends the wait; nothing is submitted then.
-    if (handle.stopped || handle.workflow !== workflow || workflow.snapshot().status !== 'needs_input'
-      || runStore.get(runId)?.status !== 'running') {
-      return true;
+    const waits = () => !handle.stopped && !handle.stopRequested && handle.workflow === workflow && workflow.snapshot().status === 'needs_input'
+      && runStore.get(runId)?.status === 'running';
+    const changed = new Error('the declared questions changed');
+    let sent;
+    try {
+      sent = await submitAnswer(runId, handle, answer, {
+        waits,
+        // Only an answer that settles something has to fit the questions as they are declared now.
+        async check() {
+          if (review?.verdict === 'automatic' && !isDeepStrictEqual(await requireDecisions().review(run, stepIndex, inputRequest), review)) throw changed;
+        },
+        record() {
+          decisionStore.add({
+            runId,
+            stepIndex,
+            stepName: defStep.name,
+            pass: snapshot.iteration,
+            questions: inputRequest.questions ?? 'The agent asked for input without listing its questions.',
+            truncated: inputRequest.truncated,
+            answer,
+          });
+          if (verifies || refusal) handle.testerAnswers = { pass, count: answered + 1 };
+        },
+      });
+    } catch (error) {
+      if (review?.verdict !== 'automatic') throw error;
+      if (moved()) return true;
+      if (error === changed) return decideForOwner(runId, run, inputRequest, snapshot);
+      console.warn(`[pipeline-run] questions of ${runId} could not be read again, so they wait for the owner: ${error.message}`);
+      return false;
     }
-    // Recorded before it is submitted: an answer is never sent without its record.
-    decisionStore.add({
-      runId,
-      stepIndex,
-      stepName: defStep.name,
-      pass: snapshot.iteration,
-      questions: inputRequest.questions ?? 'The agent asked for input without listing its questions.',
-      truncated: inputRequest.truncated,
-      answer,
-    });
-    if (verifies) handle.testerAnswers = { pass, count: answered + 1 };
-    await refreshBrief(runId);
-    attachment.write('\r');
-    workflow.input(typed);
     // The identifier the agent now signals under: asking again under it is asking again in this pass.
-    handle.decidedIdentifier = workflow.signalIdentifier();
+    if (sent) handle.decidedIdentifier = workflow.signalIdentifier();
     return true;
+  }
+
+  async function refuseBlanketAnswer(run, unavailable) {
+    const request = run.inputRequest;
+    // A question about one blocked repair keeps its own way, but only when nothing else is asked with it.
+    if (adaptiveDelivery(run) && request?.questions && recoveryHolds
+      && (await recoveryHolds(run.id)).some(hold => asksOnly(request, hold))) return;
+    const { verdict, questions } = await requireDecisions().review(run, run.currentStepIndex, request);
+    if (verdict === 'refused') throw unavailable('This request is not bound to a declared question, so no answer can be given to it. Stop and resume the run to have it put again.');
+    if (questions.some(mixesAuthority)) throw unavailable('A technical question in this request also asks for access or for leave to delete something or for leave to pass data on, or would let more people see or use something. Stop and resume the run so the agent can ask for permission in a question of its own.');
+    if (questions.some(isProtected)) throw unavailable('These questions are answered one by one, under Needs your input.');
   }
 
   // Read the exact attempt: a note from a previous failed round cannot substantiate this one.
@@ -3249,7 +3337,7 @@ export function createRunEngine({
      * Type the owner's answer into the terminal of an agent that signalled NEEDS_INPUT.
      * Never enqueued behind runStep, which is awaiting that same loop.
      */
-    async answer(runId, answer) {
+    async answer(runId, answer, { decided = false } = {}) {
       if (typeof answer !== 'string' || !answer.trim()) {
         throw new Error('pipeline run: answer must be a non-empty string');
       }
@@ -3265,28 +3353,43 @@ export function createRunEngine({
 
       handle.answering = true;
       try {
-        // One bracketed paste, then a separate Enter, as the loop submits its own prompts.
-        // The loop adds a new identifier for the rest of the pass, so the answered request is never read again as a new one.
-        const typed = workflow.answerText(answer);
-        attachment.write(`\x1b[200~${typed}\x1b[201~`);
-        await delay(launchEnterDelayMs, setTimeoutFn);
-        if (handle.workflow !== workflow || workflow.snapshot().status !== 'needs_input') {
-          throw unavailable('The agent stopped waiting while the answer was being sent.');
-        }
-        // Recorded before it is submitted, so every later step can read what was asked and answered.
-        const asked = runStore.get(runId);
-        answerStore.add({
-          runId,
-          stepIndex: asked.currentStepIndex,
-          stepName: asked.definition.steps[asked.currentStepIndex].name,
-          pass: workflow.snapshot().iteration,
-          questions: asked.inputRequest?.questions ?? null,
-          answer,
+        // A text for the whole request would answer every question in it. `decided` is one made of single decisions.
+        const protects = protectsDecisions(runStore.get(runId));
+        const fits = async () => {
+          const asking = runStore.get(runId);
+          if (!decided) {
+            await refuseBlanketAnswer(asking, unavailable);
+            return [];
+          }
+          const { problem, operations } = await requireDecisions().delivery(asking);
+          if (problem !== null) throw unavailable(`The stored answers no longer fit what the step asks: ${problem}.`);
+          return operations;
+        };
+        const waits = () => !handle.stopped && !handle.stopRequested && handle.workflow === workflow && workflow.snapshot().status === 'needs_input';
+        const first = protects ? await fits() : [];
+        // Reading took a moment: the agent may have moved on, or asked something else.
+        if (!waits()) throw unavailable('The agent is no longer waiting for an answer.');
+        const sent = await submitAnswer(runId, { workflow, attachment }, answer, {
+          waits,
+          async check(asked) {
+            const operations = protects ? await fits() : [];
+            if (!isDeepStrictEqual(runStore.get(runId).inputRequest, asked)) throw unavailable('The agent asked something else while the answer was being sent.');
+            if (!isDeepStrictEqual(operations, first)) throw unavailable('The stored answers changed while they were being sent.');
+          },
+          // Every later step can read what was asked and answered.
+          record() {
+            const asked = runStore.get(runId);
+            answerStore.add({
+              runId,
+              stepIndex: asked.currentStepIndex,
+              stepName: asked.definition.steps[asked.currentStepIndex].name,
+              pass: workflow.snapshot().iteration,
+              questions: asked.inputRequest?.questions ?? null,
+              answer,
+            });
+          },
         });
-        await refreshBrief(runId);
-        attachment.write('\r');
-        // The loop resumes on an answer; its running snapshot moves the run out of needs_input.
-        workflow.input(typed);
+        if (!sent) throw unavailable('The agent stopped waiting while the answer was being sent.');
         await handle.transitions;
       } finally {
         handle.answering = false;

@@ -611,7 +611,7 @@ Measures the effort and the result of one objective over its retries and repairs
 | GET `/api/pipelines/runs/:id/adaptive` | 200, the objective of that run: identity and run IDs, `revision`, `asOf`, scope and criteria counts, times in milliseconds, roles, coverage, tokens, costs, `complete`, `gaps` and `outcome` (verification, owner decision, reopenings). `ready` and `held` are null, except in an adaptive run whose board has reported: see [blocked repairs](#blocked-repairs). 404 for an unknown run or one without an objective. |
 | GET `/api/pipelines/runs/:id/adaptive/records` | 200, a page of the objective's records. `kind` is `decision`, `work`, `hold`, `hypothesis`, `measurement`, `proof` or `progress` (`work` is empty for now; see [board records](#board-records)). Optional filters: `state` (a state of the given `kind`), `criterionId`, `memberId` and `round`. `page` 0 to 100000, `size` 1 to 100 (default 20), `sort=seq,asc` (default) or `seq,desc`. The answer repeats `throughSeq`; send it back to page one snapshot. |
 | POST `/api/pipelines/runs/:id/adaptive/acceptance` | The owner's decision `{ operationId, verificationId, revision, decision: "accepted"\|"withdrawn", reason? }`. `reason` (up to 1,000 characters) is required to withdraw. 201, or 200 for a replay of the same operation, with `{ verificationId, revision, decision }`. 403 unless the request comes from the owner's browser. 409 for an operation ID reused with other values, a stale revision, a superseded or unverified result, or withdrawing what is not accepted. It never changes the run or the verification. |
-| POST `/api/pipelines/runs/:id/adaptive/answers` | The owner's answer to a blocked repair: see [blocked repairs](#blocked-repairs). |
+| POST `/api/pipelines/runs/:id/adaptive/answers` | The owner's answer to a blocked repair, or decision about one protected question: see [blocked repairs](#blocked-repairs) and [owner decisions](#owner-decisions). |
 | GET `/api/pipelines/improvements/objectives` | 200, `{ asOf, windowDays, summary, data, page }`. Filters `project`, `workflowId`, `purpose` (`work` by default, or `eval`), `from` (included) and `to` (excluded) on the intake time, and `windowDays` 0 to 365 (default 30). `sort=registeredAt,desc` (default) or `registeredAt,asc`. `summary` covers the whole filtered cohort, not the page. |
 
 **Owner check.** The acceptance and answers routes check only that `Origin` is present and `Sec-Fetch-Site` is `same-origin`. It keeps ordinary agent and script requests out. A local process can send both headers, so it is no authentication: CodeDeck has no owner sign-in.
@@ -718,6 +718,46 @@ When the members cannot repair a product rule, they hold it and ask the owner. T
 | 413 | A body over 16 KB |
 
 The answer is stored first and the reply does not wait until the members have it, so 201 does not say that it was applied: read the hold's `state`. One answer allows one attempt. A stopped, failed or complete run is handed nothing; the answer waits for Resume.
+
+### Owner decisions
+
+A new adaptive work run pins `definition.adaptive.decisions: "owner-v1"`, also written to `obligations.json`. Each question for the owner is then stored and decided by itself. A run without the field, and an eval run, keeps the older rules, and its responses have none of the fields below.
+
+**Reading.** GET `/runs/:id/adaptive` of such a run adds:
+
+| Field | Meaning |
+|---|---|
+| `clarifications` | Every open or answered question, and the latest 20 settled ones |
+| `openQuestions`, `nextQuestionId` | How many nobody has answered, and the first of them or null |
+| `delivery` | `working`, `waiting` (for the owner), `complete`, `failed` or `stopped` |
+| `requested` | The number of required criteria |
+| `deferred`, `extraVerified` | 0 for now |
+| `held` | As reported by the board, or else the number of items an undecided question affects |
+
+Each clarification has:
+
+| Field | Meaning |
+|---|---|
+| `questionId`, `boardId`, `boardQuestionId` | As for a hold. In a step without a board `boardId` is the run's ID |
+| `generation`, `revision` | What a decision has to name. Other words raise the generation; every change raises the revision |
+| `kind` | `intake`, `behaviour`, `acceptance`, `permission`, `conflict` or `expansion` |
+| `state` | `open`, `answered` (stored, not yet taken by the board or step), `applied` or `superseded` |
+| `prompt`, `options`, `evidence` | The text, up to 6 suggested answers, and what was checked |
+| `recommendation`, `acceptable` | The advice or null, and whether it can be accepted as it stands. Never for a `permission` or an `expansion` |
+| `targets`, `dependants` | The items it decides, at least one, and those that follow from it |
+| `action`, `answer` | What was decided, or null |
+| `seq`, `createdAt` | The record of its current version |
+
+GET `/runs/:id/adaptive/records` lists every version as a `hold` record with `type: "clarification"`. Its `state` is `blocked`, `answered`, `applied` or `superseded`, and `criterionId` finds it by any item it affects.
+
+**Deciding.** POST `/runs/:id/adaptive/answers` takes one decision about one question:
+
+- `{ operationId, questionId, generation, revision, answer }`, optionally with `action: "answer"`
+- `{ operationId, questionId, generation, revision, action: "accept_recommendation" }`, without `answer`. The recommendation of that revision is stored as the answer.
+
+The statuses are those of a blocked repair. A changed version, a question that is no longer open, a recommendation that cannot be accepted, a complete run, and an operation ID used for another question or other values are each 409 and store nothing. Another question may change without affecting this one. A question that its step withdraws or changes after the decision gets nothing: it becomes `superseded`, or `open` again when only its scope or evidence changed. That holds until the answer is sent: one that already stands in the terminal's input is taken out again. A decision grants no access: permissions keep their own mechanism.
+
+**The older answer route.** POST `/runs/:id/answer` is 409 while the terminal shows a protected question, a request that names no declared question, or a technical question that also asks for access or for leave to delete, share or change something kept. The last one is settled by no answer: stop and resume the run, so that the permission is put as a question of its own. A request with only plain technical questions is answered there as before. It is 409 as well when the request changes while the answer is being typed; nothing is stored then.
 
 ## Workflow performance
 

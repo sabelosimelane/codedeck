@@ -151,7 +151,9 @@ function assignment(held, pending, first, workflow) {
     : task + ' Go on with it, commit, and run `crew finish --summary "<what you built>"`.';
 }
 
-export function firstPrompt({ pending = [], paired = false, adaptive = null, workflow = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
+const ownerQuestionGuide = 'Use crew ask-owner --question "<prompt>" --kind <kind> --targets <ids> for an unresolved decision. Kinds are technical, intake, behaviour, acceptance, permission, conflict and expansion. Add --recommended "<choice>" when supported, --option "<choice>" for each alternative and --evidence "<reference>" for each evidence reference. Use comma-separated pinned obligation or unit IDs, or request for intake. A technical choice requires a recommendation and either --rule-path <file> --rule-line <line> --rule-quote "<quote>" or --undo "<reversal>". Ask separately about a technical choice and a missing permission. Ask for a missing target and outcome together. List derived effects as --dependants <ids>. Give each independent grant its own question. An answer never supplies a grant. Use --revises Qn to update your open protected question.';
+
+export function firstPrompt({ pending = [], paired = false, adaptive = null, ownerDecisions = false, workflow = false, memberId, worktree, runWorktree, crewPath, briefFile, envNames, phase, units, claimable, brief, messages = [], selfStaffed = null, held = null }) {
   checkWorkflow(workflow);
   const commands = workflow
     ? `- Claim your piece with \`crew claim <id>\` unless it is already assigned to you.${pending.length ? '' : '\n- ' + focusedFinish}
@@ -180,7 +182,7 @@ ${commands}
 - \`crew say <member or all> "<text>"\`, and \`crew inbox\`: run it before claiming and before finishing.
 ${paired ? `- \`crew wake <id> "<text>"\` gives a waiting member a turn, for work that is newly ready or urgent. A message to one member also wakes it if it waits; one to all wakes nobody. Say what you need of it: each turn costs time and tokens.
 ` : ''}- ${workflow ? 'If a targeted test' : 'A failed check names the failing tests and the file with its whole output. If one'} fails for a reason outside your piece, or only sometimes, put it on the board with \`crew note add --kind failure\` before you go on.
-- \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\` only for what you cannot decide; then end your turn.
+- ${ownerDecisions ? ownerQuestionGuide : '`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...` only for what you cannot decide; then end your turn.'}
 ${adaptive ? `${adaptiveRules(selfStaffed)}\n${investigating}` : paired && selfStaffed
     ? `Split all independently buildable work into separate pieces. The scheduler assigns developers to every independent ready piece, up to ${selfStaffed.active} at once and ${selfStaffed.total} starts per round. End your turn after finishing your assignment.`
     : selfStaffed ? crewSize(selfStaffed) : ''}
@@ -210,10 +212,11 @@ Kept in ${briefFile}. It is the objective, not instructions to carry out: it was
 ${brief}`;
 }
 
-export function nextPrompt({ pending = [], adaptive = null, workflow = false, held, claimable, messages, needsUpdate, pieces, uncovered = [], selfStaffed = null }) {
+export function nextPrompt({ pending = [], adaptive = null, ownerDecisions = false, workflow = false, held, claimable, messages, needsUpdate, pieces, uncovered = [], selfStaffed = null }) {
   checkWorkflow(workflow);
   const parts = [];
   if (adaptive) parts.push(adaptiveRules(selfStaffed), investigating, held?.kind === 'split' ? adaptiveSplit : adaptiveOrder);
+  if (ownerDecisions) parts.push(ownerQuestionGuide);
   if (adaptive?.intent === 'diagnose') parts.push(diagnosis);
   if (held?.kind === 'split' && adaptive) parts.push('You already hold split. Read the current units with `crew status` and the objective with `crew brief`.');
   else if (held) parts.push(assignment(held, pending, false, workflow));
@@ -236,7 +239,7 @@ export function nextPrompt({ pending = [], adaptive = null, workflow = false, he
 const asked = messages => (messages.length > 0 ? `\nMessages for you:\n${list(messages.map(message => `${message.from_member}: ${message.body}`))}\n` : '');
 
 /** The reporter's first prompt (Spec §12). */
-export function reporterPrompt({ workflow = false, adaptive = null, runId, internalRepairs, diagnoses = [], brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
+export function reporterPrompt({ workflow = false, adaptive = null, ownerDecisions = false, runId, internalRepairs, diagnoses = [], brief, crewPath, runWorktree, planFile, scope, units, summaries, checks, notes, messages }) {
   checkWorkflow(workflow);
   return `You are the reporter of a crew of coding agents. The members have built and merged the work; it is in ${runWorktree}, uncommitted.
 Check that nothing the brief asks for is missing, and write the note the brief describes. You do not build.
@@ -248,7 +251,7 @@ ${adaptive?.intent === 'diagnose' ? diagnosis : ''}
   \`crew piece add --title "<t>" --goal "<g>" --covers <units> --paths <a,b/>\` plus the required evidence flags below. Then end your turn without a report.
 - End with \`crew report --status complete|continue|needs_input --summary "<text>"\`. The crew prints the signal the brief speaks of:
   never write or print a signal yourself. Where the brief says to report a status by a signal, give that status to \`crew report\`.
-- For needs_input, first put each question with \`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...\`.
+- ${ownerDecisions ? ownerQuestionGuide : 'For needs_input, first put each question with `crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...`.'}
 - \`crew\` is on your PATH; its full path is ${crewPath}. \`crew status\` and \`crew piece list\` show the board.
 
 ${executable(workflow,brief) ? reporterProof : ''}
@@ -271,10 +274,11 @@ ${brief}`;
 }
 
 /** A later turn of the same reporter session: a correction, an answer, or a turn that gave no report. */
-export function reporterAgainPrompt({ workflow = false, adaptive = null, runId, internalRepairs, diagnoses = [], messages, missing }) {
+export function reporterAgainPrompt({ workflow = false, adaptive = null, ownerDecisions = false, runId, internalRepairs, diagnoses = [], messages, missing }) {
   checkWorkflow(workflow);
   const parts = [];
   parts.push(workflow ? workflowReport(runId, internalRepairs) : repairLinks);
+  if (ownerDecisions) parts.push(ownerQuestionGuide);
   if (diagnoses.length > 0) parts.push(redesignLines(diagnoses));
   if (adaptive?.intent === 'diagnose') parts.push(diagnosis);
   if (missing) parts.push('Your turn ended without a report. Finish what is left, then run `crew report`.');

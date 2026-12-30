@@ -18,6 +18,7 @@ import QuestionsPanel from './QuestionsPanel.jsx';
 import RunQualityPanel from './RunQualityPanel.jsx';
 import RunObjectivePanel from './RunObjectivePanel.jsx';
 import RunHoldsPanel from './RunHoldsPanel.jsx';
+import RunClarificationsPanel from './RunClarificationsPanel.jsx';
 import RunAdaptiveRecordsPanel from './RunAdaptiveRecordsPanel.jsx';
 import '../pipelines/pipeline-runs.css';
 import './task-view.css';
@@ -334,6 +335,7 @@ export default function TaskView({
         <RunPerformance key={`performance:${run.id}`} run={run} />
         <RunQualityPanel key={`quality:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
         {run.objectiveId && <RunObjectivePanel key={`objective:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
+        {run.objectiveId && <RunClarificationsPanel key={`clarifications:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
         {run.objectiveId && <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />}
         {run.objectiveId && <RunAdaptiveRecordsPanel key={`records:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />}
         {pause && run.actions?.continue && (

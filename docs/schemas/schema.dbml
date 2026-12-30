@@ -965,3 +965,68 @@ Table terminal_driver_settings {
 Ref: terminal_driver_turns.driver_id > terminal_drivers.id [delete: cascade]
 Ref: terminal_driver_questions.(driver_id, seq) > terminal_driver_turns.(driver_id, seq) [delete: cascade]
 Ref: terminal_driver_replies.(driver_id, seq) > terminal_driver_questions.(driver_id, seq) [delete: cascade]
+
+// -- Proposed Adaptive deferred work, 2026-12-28 --
+// The server validates UUID primary keys, UTC ISO timestamps and ownership on write and read.
+// Update both the journal and these rows in one transaction, checking the expected revision.
+
+Table adaptive_deferred_items {
+  id text [pk, not null]
+  project text [not null]
+  purpose text [not null]
+  origin_run text [not null]
+  origin_snapshot_id text [not null]
+  criterion_id text [not null]
+  deferral_event_id text [not null]
+  state text [not null]
+  revision integer [not null, default: 1]
+  created_at text [not null]
+  updated_at text [not null]
+
+  checks {
+    `purpose IN ('work','eval')`
+    `state IN ('deferred','claimed','resolved')`
+    `revision >= 1`
+  }
+
+  indexes {
+    (origin_run, criterion_id) [unique]
+    (project, purpose, state, updated_at, id) [name: 'adaptive_deferred_items_backlog']
+  }
+
+  Note: 'One original occurrence across all attempts. Project, purpose, snapshot and deferral event must belong to the originating run.'
+}
+
+Table adaptive_deferred_links {
+  id text [pk, not null]
+  item_id text [not null]
+  run_id text [not null]
+  mode text [not null]
+  state text [not null]
+  revision integer [not null, default: 1]
+  proof_event_id text
+  created_at text [not null]
+  updated_at text [not null]
+
+  checks {
+    `mode IN ('selected','extra','approved')`
+    `state IN ('active','released','verified')`
+    `revision >= 1`
+    `(state = 'verified') = (proof_event_id IS NOT NULL)`
+  }
+
+  indexes {
+    (run_id, item_id) [name: 'adaptive_deferred_links_run']
+  }
+
+  // CREATE UNIQUE INDEX adaptive_deferred_links_one_active ON adaptive_deferred_links (item_id) WHERE state = 'active'
+
+  Note: 'Keep all attempts. The handling run must match the project and purpose of the item. Proof belongs to this run, including a comparison event for reused evidence.'
+}
+
+Ref: adaptive_deferred_items.origin_run > pipeline_runs.id [delete: restrict]
+Ref: adaptive_deferred_items.origin_snapshot_id > quality_snapshots.id [delete: restrict]
+Ref: adaptive_deferred_items.deferral_event_id > quality_events.id [delete: restrict]
+Ref: adaptive_deferred_links.item_id > adaptive_deferred_items.id [delete: restrict]
+Ref: adaptive_deferred_links.run_id > pipeline_runs.id [delete: restrict]
+Ref: adaptive_deferred_links.proof_event_id > quality_events.id [delete: restrict]

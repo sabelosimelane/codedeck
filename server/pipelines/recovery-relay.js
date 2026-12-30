@@ -3,7 +3,12 @@
  * reads what the board recorded into the journal of the run, and hands the stored answers over.
  * An answer keeps its operation, so handing it over again applies it once. A failure is warned about
  * and tried again, and never reaches the run.
+ * The owner's decisions about protected questions take the same way. One asked by a step without a board
+ * is typed into its terminal, when everything it asked at once is decided.
  */
+import { asksOnly, isShown } from '../../shared/owner-questions.mjs';
+import { protectsDecisions } from './owner-decisions.js';
+
 const PAGE_SIZE = 50;
 const INTERVAL_MS = 5000;
 // A run that ended gets no answer: Stop is the owner's own word, and only their Resume takes it back.
@@ -13,16 +18,19 @@ const BLOCKED = 'Repairblocked';
 
 // A terminal wraps what it shows.
 const packed = text => text.replace(/\s+/g, '');
+const shownIds = text => [...text.matchAll(/^\s*\d{1,3}[.)]\s*\[(Q[1-9]\d*)\]/gm)].map(match => match[1]);
+const GRANTS_NOTHING = 'This answers only the questions it names and grants no access or permission by itself.';
 const waits = hold => hold.state === 'open' || hold.state === 'answered';
 
 export function createRecoveryRelay(options) {
-  const { runStore, board, resume, now, warn, intervalMs = INTERVAL_MS } = options ?? {};
+  const { runStore, board, resume, typed = () => false, now, warn, intervalMs = INTERVAL_MS } = options ?? {};
   const required = (ok, name) => {
     if (!ok) throw new Error(`recovery relay: ${name} is required`);
   };
   required(typeof runStore?.get === 'function' && runStore.quality?.objectives, 'runStore');
   required(typeof board?.recovery === 'function' && typeof board.recoveryAnswer === 'function', 'board');
   required(typeof resume === 'function', 'resume');
+  required(typeof typed === 'function', 'typed');
   required(typeof now === 'function', 'now');
   required(typeof warn === 'function', 'warn');
   required(Number.isInteger(intervalMs) && intervalMs > 0, 'intervalMs');
@@ -81,17 +89,19 @@ export function createRecoveryRelay(options) {
   /** Hands over what the board has not confirmed. Returns the answers it took. */
   async function handOver(runId) {
     const taken = [];
-    for (const pending of journal.pendingAnswers(runId)) {
-      const { operationId, questionId, boardId, boardQuestionId, generation, answer } = pending;
+    const decisions = journal.pendingDecisions(runId).filter(one => one.boardId !== runId);
+    for (const pending of [...journal.pendingAnswers(runId), ...decisions]) {
+      const { operationId, questionId, boardId, boardQuestionId, generation, answer, action } = pending;
       if (refused.has(operationId)) continue;
       // Read again each time: the owner may have stopped the run meanwhile.
       if (stopped || ENDED.has(runStore.get(runId).status)) break;
-      const { state, reason } = await board.recoveryAnswer({ workflowRunId: runId, boardId, questionId: boardQuestionId, generation, operationId, answer });
+      const { state, reason } = await board.recoveryAnswer({ workflowRunId: runId, boardId, questionId: boardQuestionId, generation, operationId, answer,
+        ...(action && { action, questionSeq: pending.sourceSeq }) });
       if (state === 'offline') break;
       if (state === 'conflict') {
         refused.add(operationId);
         warn(`recovery relay: ${now()} run ${runId}: the answer to ${questionId} was not used: ${reason}`);
-      } else taken.push(pending);
+      } else if (!action) taken.push(pending);
     }
     return taken;
   }
@@ -99,8 +109,11 @@ export function createRecoveryRelay(options) {
   /** The answered question the terminal of the run still shows, or null. */
   function shownAnswer(run, holds, taken) {
     const asks = run.inputRequest?.questions ? packed(run.inputRequest.questions) : null;
-    const shown = asks === null ? undefined : holds.findLast(hold => asks.includes(packed(hold.question)));
+    const protects = protectsDecisions(run);
+    // Where single decisions are protected, an answer to a hold is no answer to what is asked beside it.
+    const shown = asks === null ? undefined : holds.findLast(hold => (protects ? asksOnly(run.inputRequest, hold) : asks.includes(packed(hold.question))));
     if (shown) return shown.state === 'applied' ? shown : null;
+    if (protects && (asks !== null || journal.clarifications(run.id).some(waits))) return null;
     // It cannot be told which question that is. It is this one only when no other is open.
     const [only] = taken;
     if (taken.length !== 1 || holds.some(hold => waits(hold) && hold.questionId !== only.questionId)) return null;
@@ -127,14 +140,53 @@ export function createRecoveryRelay(options) {
     resumed.add(hold.questionId);
   }
 
+  /**
+   * Lets the members go on once a question their terminal shows was decided. The board holds the decision; this text decides nothing.
+   * Each board and each step counts its questions from Q1, so the number alone says nothing: the question has to be one of
+   * the board at work, asked in the step and attempt that waits, and shown in the words that were decided.
+   */
+  async function goOnDecided(runId) {
+    const run = runStore.get(runId);
+    if (stopped || run.status !== 'needs_input' || !run.inputRequest?.questions) return;
+    const { attempt } = run.steps[run.currentStepIndex];
+    const asked = journal.declared(runId).filter(one => one.boardId !== runId).sort((a, b) => a.askedAs - b.askedAs);
+    const applied = journal.clarifications(runId).filter(one => one.boardId === asked.at(-1)?.boardId && one.state === 'applied'
+      && one.stepIndex === run.currentStepIndex && one.attempt >= attempt && isShown(run.inputRequest, one)
+      && one.operationId !== null && !resumed.has(one.operationId));
+    if (applied.length === 0) return;
+    await resume(runId, `The owner answered ${applied.map(one => one.id).join(', ')}: the board has it. Go on with what is no longer held. ${GRANTS_NOTHING}`);
+    for (const { operationId } of applied) resumed.add(operationId);
+  }
+
+  /** Types the decisions a step without a board waits for; `resume` refuses when the step no longer declares what was decided. A decision it was given before a crash is only confirmed. */
+  async function tellStep(runId) {
+    const waiting = journal.pendingDecisions(runId).filter(one => one.boardId === runId);
+    if (waiting.length === 0 || stopped) return;
+    const run = runStore.get(runId);
+    if (run.status !== 'needs_input') {
+      for (const { operationId } of waiting) if (typed(runId, operationId)) journal.acknowledge(runId, operationId);
+      return;
+    }
+    if (!run.inputRequest?.questions) return;
+    const ids = shownIds(run.inputRequest.questions);
+    const told = waiting.filter(one => one.stepIndex === run.currentStepIndex && ids.includes(one.id));
+    const open = journal.clarifications(runId).some(one => one.boardId === runId && one.state === 'open' && ids.includes(one.id));
+    if (told.length === 0 || open) return;
+    const lines = told.map(({ id, generation, operationId, answer }) => `[${id}] (version ${generation}, decision ${operationId}): ${answer}`);
+    await resume(runId, `The owner decided:\n${lines.join('\n')}\n${GRANTS_NOTHING}`);
+    for (const { operationId } of told) journal.acknowledge(runId, operationId);
+  }
+
   const sync = runId => inTurn(syncs, runId, async () => {
     try {
       const run = adaptiveRun(runId);
       if (run === null) return;
       await readBoard(runId);
       const taken = await handOver(runId);
-      if (taken.length > 0 || journal.pendingAnswers(runId).length > 0) await readBoard(runId);
+      if (taken.length > 0 || journal.pendingAnswers(runId).length > 0 || journal.pendingDecisions(runId).length > 0) await readBoard(runId);
       await goOn(runId, taken);
+      await goOnDecided(runId);
+      await tellStep(runId);
       warned.delete(runId);
       if (ENDED.has(run.status)) settled.set(runId, run.updatedAt);
       else settled.delete(runId);
@@ -174,6 +226,12 @@ export function createRecoveryRelay(options) {
       if (adaptiveRun(runId) === null) return [];
       await readBoard(runId);
       return journal.holds(runId).filter(waits);
+    },
+    /** The questions the board has put and nobody answered or closed, technical ones too. Read anew. */
+    async openQuestions(runId) {
+      if (adaptiveRun(runId) === null) return [];
+      await readBoard(runId);
+      return journal.declared(runId).filter(one => one.boardId !== runId && waits(one));
     },
     start() {
       if (timer) return;

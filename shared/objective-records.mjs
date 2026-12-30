@@ -1,4 +1,5 @@
 /** The journal records of one measured objective, checked where they are written and where they are read. */
+import { QUESTION_ID, ANSWER_ACTIONS, isAffectedList, questionProblem } from './owner-questions.mjs';
 import { isUuid, objectiveStartErrors } from './pipeline-definitions.mjs';
 
 export const OBJECTIVE_KINDS = Object.freeze(['objective', 'measurement', 'acceptance']);
@@ -7,6 +8,8 @@ export const REUSE_KIND = 'reuse';
 /** What the board of members recorded about a rule it repairs, and what the owner answered to a question about it. No part of the figures either. */
 export const RECOVERY_KIND = 'recovery';
 export const ANSWER_KIND = 'answer';
+/** A question a step asked its owner without a board, and what became of it. The board's own are recovery records. */
+export const CLARIFICATION_KIND = 'clarification';
 /** The one criterion of a request whose documents list none: the request itself. */
 export const REQUEST_CRITERION = 'request';
 
@@ -142,13 +145,27 @@ const shape = rules => (value, at) => {
 };
 
 const ruleId = id(/^R[1-9]\d*$/);
-const boardQuestionId = id(/^Q[1-9]\d*$/);
+const boardQuestionId = id(QUESTION_ID);
 const memberId = id(/^(m[1-9]\d*|reporter)$/);
 const pieceIds = listed(id(/^P(0|[1-9]\d*)$/), { once: true });
 const stage = choice('repair', 'redesign', 'specialist', 'owner');
 const result = choice('merged', 'failed', 'unable', 'verified');
 const byBoard = (value, at) => (value === 'service' ? null : memberId(value, at));
+// The questions of a run whose owner decisions are protected, on a board or in the notes of a step.
+const byAsker = (value, at) => (value === 'verifier' ? null : byBoard(value, at));
+const QUESTION_BODIES = {
+  owner_question: [boardQuestionId, byAsker, (value, at) => {
+    const wrong = questionProblem(value);
+    return wrong === null ? null : `${at}.${wrong}`;
+  }],
+  owner_answer: [boardQuestionId, choice('owner'), shape({
+    generation: natural, operationId: optional(leaf(isUuid)), action: choice(...ANSWER_ACTIONS), answer: said, via: choice('host', 'terminal'),
+  })],
+  owner_superseded: [boardQuestionId, byAsker, shape({ generation: natural, reason: said })],
+};
+export const QUESTION_KINDS = Object.freeze(Object.keys(QUESTION_BODIES));
 const RECOVERY_BODIES = {
+  ...QUESTION_BODIES,
   repair_chain: [ruleId, byBoard, {
     key: said, risk: optional(said), episode: natural, reopens: optional(ruleId), source: choice('verify', 'board'), originalOwner: optional(memberId),
     used: leaf(value => count(value) && value <= 3), priorFailed: listed(shape({ stage, approach: said })),
@@ -181,12 +198,12 @@ const RECOVERY_BODIES = {
 export function recoveryProblem({ kind, subject, actor, body }) {
   if (typeof kind !== 'string' || !Object.hasOwn(RECOVERY_BODIES, kind)) return 'kind';
   const [validSubject, validActor, rules] = RECOVERY_BODIES[kind];
-  const wrong = validSubject(subject, 'subject') ?? validActor(actor, 'actor') ?? shape(rules)(body, 'body');
+  const wrong = validSubject(subject, 'subject') ?? validActor(actor, 'actor') ?? (typeof rules === 'function' ? rules : shape(rules))(body, 'body');
   if (wrong) return wrong;
   if (kind === 'repair_chain' && body.reopens === subject) return 'body.reopens';
   if (kind === 'repair_reconciled' && body.sameAs === subject) return 'body.sameAs';
   // An answer given here is known by its operation; one typed into the terminal has none.
-  if (kind === 'repair_answer' && body.via === 'host' && body.operationId === null) return 'body.operationId';
+  if (['repair_answer', 'owner_answer'].includes(kind) && body.via === 'host' && body.operationId === null) return 'body.operationId';
   return null;
 }
 
@@ -194,11 +211,17 @@ const RECOVERY = {
   version: oneOf(1), objectiveId: isUuid, boardId: isUuid, sourceSeq: positive, kind: value => typeof value === 'string', subject: value => typeof value === 'string',
   actor: value => typeof value === 'string', round: positive, stepIndex: value => count(value) && value <= 32, attempt: positive, at: time, body: plain,
 };
+const CLARIFICATION = {
+  version: oneOf(1), objectiveId: isUuid, kind: oneOf(...QUESTION_KINDS), subject: value => typeof value === 'string',
+  actor: value => typeof value === 'string', stepIndex: value => count(value) && value <= 32, attempt: positive, at: time, body: plain,
+};
 const ANSWER = {
   version: oneOf(1), objectiveId: isUuid, operationId: isUuid,
   questionId: value => typeof value === 'string' && isUuid(value.slice(0, 36)) && /^:Q[1-9]\d*$/.test(value.slice(36)),
   generation: positive, revision: positive, answer: isOwnerAnswer,
 };
+/** A decision about a protected question also keeps how it was made and all that it is about. */
+const DECISION = { ...ANSWER, version: oneOf(2), action: oneOf(...ANSWER_ACTIONS), affectedIds: isAffectedList };
 
 export function validateObjectiveRecord(kind, body) {
   if (kind === 'measurement') return validateReceipt(body);
@@ -207,7 +230,12 @@ export function validateObjectiveRecord(kind, body) {
     checkFields(kind, body, ACCEPTANCE);
     demand(body.decision === 'accepted' || body.reason !== null, kind, 'reason: a withdrawal needs one');
   } else if (kind === REUSE_KIND) checkReuse(body);
-  else if (kind === ANSWER_KIND) checkFields(kind, body, ANSWER);
+  else if (kind === ANSWER_KIND) checkFields(kind, body, body?.version === 2 ? DECISION : ANSWER);
+  else if (kind === CLARIFICATION_KIND) {
+    checkFields(kind, body, CLARIFICATION);
+    const wrong = recoveryProblem(body);
+    demand(wrong === null, kind, wrong);
+  }
   else if (kind === RECOVERY_KIND) {
     checkFields(kind, body, RECOVERY);
     const wrong = recoveryProblem(body);

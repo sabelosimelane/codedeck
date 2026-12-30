@@ -76,6 +76,8 @@ import { createObjectiveCollector } from './pipelines/objective-collector.js';
 import { createBoardRecords } from './pipelines/board-records.js';
 import { createObjectiveProjection } from './pipelines/objective-projection.js';
 import { createRecoveryRelay } from './pipelines/recovery-relay.js';
+import { createCommittedRuleReader, createOwnerDecisions } from './pipelines/owner-decisions.js';
+import { readQuestions } from './pipelines/run-notes.js';
 import { createObjectivesRouter } from './routes/objectives.js';
 import { createAgentPluginsRouter } from './routes/agent-plugins.js';
 import { createCrewSettings, verificationDeliveries } from './crew-settings.js';
@@ -954,11 +956,19 @@ const developmentPolicy = {
   checkRoot: crewSettings.checkDevelopRoot,
   owns: crewSettings.isCrewLaunch,
 };
+// A rule is read as the run found it, so that no step can write the rule it cites.
+const readCommittedRule = createCommittedRuleReader({ execFileOn: host => resolveHostTools(host).execFile });
 const pipelineRunEngine = createRunEngine({
   developmentPolicy,
   verificationDeliveries: run => verificationDeliveries(run, pipelineNoteStore, crewSettings),
   // What waits for the owner's own word, so that the engine does not answer it for them.
   recoveryHolds: runId => recoveryRelay.openHolds(runId),
+  ownerDecisions: createOwnerDecisions({
+    journal: pipelineRunStore.quality.objectives,
+    boardQuestions: runId => recoveryRelay.openQuestions(runId),
+    readDeclarations: (run, stepIndex) => readQuestions({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, fs: resolveHostTools(run.host).fs }),
+    readRule: readCommittedRule,
+  }),
   resolveHostTools,
   runStore: pipelineRunStore,
   onNoteWritten: note => {
@@ -1138,7 +1148,8 @@ const pipelineAttachmentStagingRoot = attachmentStagingRootFor(db.name);
 const recoveryRelay = createRecoveryRelay({
   runStore: pipelineRunStore,
   board: crewSettings,
-  resume: (runId, answer) => pipelineRunEngine.answer(runId, answer),
+  resume: (runId, answer) => pipelineRunEngine.answer(runId, answer, { decided: true }),
+  typed: (runId, operationId) => pipelineAnswerStore.list(runId).some(({ answer }) => answer.includes(operationId)),
   now: () => new Date().toISOString(),
   warn: message => console.warn(message),
 });

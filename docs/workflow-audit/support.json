@@ -1190,5 +1190,77 @@
         "reports independent violations without echoing command data"
       ]
     ]
+  },
+  {
+    "id": "owner-question-decision",
+    "owner": "Objective journal and relay",
+    "risk": "critical",
+    "rule": "A decision binds one operation to the exact version of one question. It is stored before it is delivered, applied once across lost replies and restarts, and leaves every other question open. It reaches only the request it is about, as that step declares and shows it at that moment: this is checked again after the last wait before Enter, and a text that no longer fits is taken out of the input and leaves no record. A request that was cut wakes nothing.",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/recovery-relay.js",
+      "server/routes/objectives.js",
+      "shared/owner-questions.mjs",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/owner-decisions.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "answers one of two questions with the same words"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "settles a race of identical retries"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "stores the exact recommendation that was shown"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "names the exact version the owner saw to the board"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "applies a decision once when the reply of the board is lost"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "hands a stopped run nothing"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-journey.test.js",
+        "takes one decision at a time to the board, once"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "a decision the board has wakes"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "takes both forms of a decision about a question ID"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "types nothing once the question was"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question.test.js",
+        "lets only an intake question name the request"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "takes a typed answer back when its question was"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "waits for nothing between the last check and Enter"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "as often as it is whole"
+      ]
+    ]
   }
 ]

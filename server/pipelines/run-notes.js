@@ -39,6 +39,49 @@ export function notePath(definition, stepIndex) {
   return definition.notesDir === null || step.kind === 'setup' ? null : `${definition.notesDir}/${noteFileName(stepIndex, step.name)}`;
 }
 
+/** Where a step without a board declares the questions it asks in its terminal. */
+export function questionsPath(definition, stepIndex) {
+  const file = notePath(definition, stepIndex);
+  return file === null ? null : file.replace(/\.md$/, '.questions.json');
+}
+
+export const askingPath = notesDir => `${notesDir}/asking.md`;
+
+/** How to put a question in a run that protects its owner's decisions (owner-decisions.js reads what is written). */
+function askingText(definition) {
+  const files = definition.steps.map((step, index) => [step, questionsPath(definition, index)]).filter(([, file]) => file !== null);
+  return `# How to ask the owner
+
+Settle a choice yourself when a documented rule or a technical choice that is easily undone resolves it. What the product should do, what is accepted, a missing target, a conflict between instructions, more scope and every permission are the owner's: never guess them, never take silence, a recommendation or a general go-ahead for an answer, and do not build a way around an open question.
+
+- First finish and record everything that does not depend on the question.
+- Ask for the smallest decision. A missing target and outcome are one question. One choice that several items share is one question. Every permission is a question of its own.
+- What follows from a choice is a dependant of it, not another question.
+- Never put a technical choice and a permission into one question.
+- An answer names the question it is for. It settles no other and grants no access by itself.
+
+A step whose program has a command to put a question to the owner uses that command. Any other step writes its questions file first:
+
+${files.map(([step, file]) => `- ${step.name}: ${file}`).join('\n')}
+
+\`\`\`json
+{"version":1,"questions":[{"id":"Q1","kind":"behaviour","prompt":"...","recommendation":"...","options":["..."],"targets":["R1"],"dependants":["R2"],"evidence":["what you checked"],"basis":null}]}
+\`\`\`
+
+- \`kind\`: intake, behaviour, acceptance, permission, conflict or expansion. A technical question has the kind technical and a basis: \`{"type":"rule","path":"docs/rules.md","line":1,"quote":"..."}\` for a rule committed before this run, or \`{"type":"reversible","undo":"..."}\`.
+- \`targets\` and \`dependants\`: IDs from ${definition.notesDir}/obligations.json. Only an intake question may name "request".
+- \`recommendation\`: null when there is none. \`options\`: up to 6, or [].
+
+Then end the pass with NEEDS_INPUT. In the list before it, start each item with its ID and repeat the declared words exactly. Say nothing else in that list:
+
+\`\`\`text
+1. [Q1] The declared prompt
+a) The first option
+Recommended: The declared recommendation, or none
+\`\`\`
+`;
+}
+
 export function feedbackPath(definition, stepIndex) {
   const file = notePath(definition, stepIndex);
   return file === null ? null : file.replace(/\.md$/, '.feedback.md');
@@ -344,8 +387,9 @@ export async function prepare({ worktreePath, definition, input, places, attachm
   await replaceFile(fs, folder, 'README.md', readme);
   // Written again for every step, so that a copy an agent edited is put right.
   if (definition.adaptive) {
-    const { intent, obligations } = definition.adaptive;
-    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, obligations }));
+    const { intent, obligations, decisions } = definition.adaptive;
+    await replaceFile(fs, folder, 'obligations.json', obligationsFile({ intent, progressFile: definition.progressFile, obligations, decisions }));
+    if (decisions) await replaceFile(fs, folder, 'asking.md', askingText(definition));
   }
   if (definition.steps.some(step => ['Test','Review & Test'].includes(step.name))) {
     const verifier = await defaultFs.readFile(new URL('./gradle-proof.mjs', import.meta.url), 'utf8');
@@ -376,6 +420,12 @@ export async function readNote({ worktreePath, definition, stepIndex, fs = defau
   const file = notePath(definition, stepIndex);
   if (file === null) return { status: 'missing', content: null };
   return readRunFile(worktreePath,file,fs);
+}
+
+export async function readQuestions({ worktreePath, definition, stepIndex, fs = defaultFs }) {
+  requireWorktree(worktreePath);
+  const file = questionsPath(definition, stepIndex);
+  return file === null ? { status: 'missing', content: null } : readRunFile(worktreePath, file, fs);
 }
 
 async function readRunFile(worktreePath,file,fs) {

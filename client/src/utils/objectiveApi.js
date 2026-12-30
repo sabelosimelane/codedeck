@@ -9,6 +9,10 @@ const HOLD_REASONS = ['specialist_failed', 'no_specialist', 'owner_attempt_faile
 const HOLD_STATES = ['open', 'answered', 'applied', 'superseded'];
 const STAGES = ['repair', 'redesign', 'specialist', 'owner'];
 const RESULTS = ['merged', 'failed', 'unable', 'verified'];
+const QUESTION_KINDS = ['intake', 'behaviour', 'acceptance', 'permission', 'conflict', 'expansion'];
+const QUESTION_STATES = ['open', 'answered', 'applied', 'superseded'];
+const ACTIONS = ['answer', 'accept_recommendation'];
+const DELIVERY = ['working', 'waiting', 'complete', 'failed', 'stopped'];
 
 const nonBlank = value => typeof value === 'string' && value.trim() !== '';
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -71,6 +75,30 @@ function parseHolds(value) {
   return value;
 }
 
+const CLARIFICATION = {
+  questionId: nonBlank, boardId: nonBlank, boardQuestionId: nonBlank, generation: positive, revision: positive,
+  kind: oneOf(...QUESTION_KINDS), state: oneOf(...QUESTION_STATES), prompt: nonBlank, recommendation: orNull(nonBlank),
+  acceptable: value => typeof value === 'boolean', action: orNull(oneOf(...ACTIONS)), answer: orNull(nonBlank),
+  seq: positive, createdAt: stamp,
+};
+const SUMMARY = {
+  openQuestions: count, nextQuestionId: orNull(nonBlank), delivery: oneOf(...DELIVERY),
+  requested: count, deferred: count, extraVerified: count,
+};
+
+/** An older server sends no `clarifications`: then none of the question fields is read. */
+function parseClarifications(body) {
+  if (body.clarifications === undefined) return;
+  list(body.clarifications, 'clarifications').forEach((item, i) => {
+    const at = `clarifications[${i}].`;
+    fields(item, CLARIFICATION, at);
+    check(!item.acceptable || item.recommendation !== null, `${at}acceptable`);
+    for (const name of ['options', 'targets', 'dependants', 'evidence']) texts(item[name], `${at}${name}`);
+    check(item.targets.length > 0, `${at}targets`);
+  });
+  fields(body, SUMMARY);
+}
+
 function parseObjective(body) {
   fields(body, OBJECTIVE);
   check(list(body.runIds, 'runIds').length > 0 && body.runIds.every(nonBlank), 'runIds');
@@ -89,6 +117,7 @@ function parseObjective(body) {
   list(body.outcome.reopenings, 'outcome.reopenings')
     .forEach((item, i) => fields(item, { id: nonBlank, sourceRun: nonBlank, at: stamp, severity: nonBlank }, `outcome.reopenings[${i}].`));
   parseHolds(body.holds);
+  parseClarifications(body);
   return body;
 }
 
@@ -99,6 +128,37 @@ export async function getRunObjective(runId, { signal } = {}) {
 export async function getRunHolds(runId, { signal } = {}) {
   const { ready, held, holds } = await getRunObjective(runId, { signal });
   return { ready, held, holds: holds ?? [] };
+}
+
+export async function getRunClarifications(runId, { signal } = {}) {
+  const body = await getRunObjective(runId, { signal });
+  const supported = body.clarifications !== undefined;
+  const { verified, held } = body;
+  if (!supported) {
+    return { supported, clarifications: [], openQuestions: 0, nextQuestionId: null, delivery: null,
+      requested: null, verified, held, deferred: null, extraVerified: null };
+  }
+  const { clarifications, openQuestions, nextQuestionId, delivery, requested, deferred, extraVerified } = body;
+  return { supported, clarifications, openQuestions, nextQuestionId, delivery, requested, verified, held, deferred, extraVerified };
+}
+
+/**
+ * Decides one version of one protected question: a typed answer, or its displayed recommendation.
+ * A repeat with the same operationId and body answers the same.
+ */
+export async function answerClarification(runId, { operationId, questionId, generation, revision, answer, action }) {
+  const path = `${runPath(runId)}/answers`;
+  const require = (ok, field) => { if (!ok) throw new PipelineApiError(`Objective answer: ${field} is invalid`); };
+  require(isUuid(operationId), 'operationId');
+  require(nonBlank(questionId), 'questionId');
+  require(positive(generation), 'generation');
+  require(positive(revision), 'revision');
+  require(action === undefined || action === 'accept_recommendation', 'action');
+  require(action === undefined ? nonBlank(answer) && answer.length <= ANSWER_MAX : answer === undefined, 'answer');
+  const decision = action === undefined ? { answer } : { action };
+  const body = await pipelinesRequest(path, { method: 'POST', body: { operationId, questionId, generation, revision, ...decision } });
+  fields(body, { questionId: value => value === questionId, revision: positive, state: value => value === 'answered' });
+  return body;
 }
 
 /** Answers one open question of one generation; a repeat with the same operationId answers the same. */

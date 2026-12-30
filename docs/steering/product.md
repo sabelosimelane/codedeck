@@ -75,6 +75,17 @@ This belongs to the [Adaptive workflow](#adaptive-workflow). When the same produ
 - CodeDeck never answers this question itself, also not with "let agents decide". An answer in the terminal counts too, but a bare "yes" does not.
 - Stop is stronger than an answer: an answer sent to a stopped run waits until **Resume**.
 
+## Needs your input
+
+This belongs to the [Adaptive workflow](#adaptive-workflow). What the product should do, what counts as done, a missing target, conflicting instructions, more scope and every permission are the owner's to decide. A new run asks about each of them separately. The task view shows **Needs your input** with the number of open questions and the first item affected.
+
+- Each question shows what it decides, what follows from it and what was checked. Answer it in words, or press **Accept recommendation** where that is offered. It is never offered for a permission or more scope.
+- One answer settles one question. The others stay open, and a general "go ahead" in the terminal settles none.
+- An answer grants no access by itself. No answer is not taken as consent.
+- With "let agents decide" on, agents still settle technical choices that are easily undone or follow a documented rule. With it off, those wait for you as well.
+- When a question changed while you were writing, the answer is refused and your draft is kept.
+- As with a blocked repair, an answer sent to a stopped run waits until **Resume**.
+
 ## Remote hosts
 
 A **host** identifies where a checkout lives and where its terminal commands run. The built-in `local` host is permanent. Settings stores each remote host by `name` with an `sshTarget` and optional `defaultRoot`. The display name can differ from the SSH alias.
