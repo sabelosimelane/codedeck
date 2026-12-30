@@ -1,5 +1,52 @@
 # Changelog
 
+## [2026-12-30] - Kiro CLI is prompted when kmux draws a sidebar or pane box
+
+### Executive Summary
+* A Kiro CLI session in kmux sat at its prompt while CodeDeck waited for a ready screen it could not see. kmux draws a Sessions sidebar and a boxed conversation pane, so the prompt line starts with `│` instead of `›`. CodeDeck now reads the conversation pane and treats that idle prompt as ready.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Kiro CLI 3.12 and later can open kmux, which boxes the chat and can keep a Sessions sidebar on the left. The live prompt then appears as `│ ›` or `│ … │ ›`, so `promptVisible` stayed false.
+  * **Solution:** `server/agent-profiles/kiro.js` finds the boxed conversation pane from the frequent `│` columns, reads that pane, and still treats `/ for commands` as an empty prompt. Plain chat screens keep the previous line shapes.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/kiro.js` — read the kmux conversation pane beside the sidebar.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-kiro.test.js` — a sidebar screen and a boxed pane are ready, and a working sidebar screen is working.
+  * `server/__tests__/fixtures/agent-screens/kiro/idle-sidebar.txt`, `idle-pane.txt` and `working-sidebar.txt` — invented kmux screens for those cases.
+
+## [2026-12-30] - Grok Build is prompted when its sidebar is open
+
+### Executive Summary
+* A workflow step that launched Grok Build waited until the ready timeout and never typed the prompt, even though Grok was sitting at an empty input. With the session sidebar open, every row is prefixed by that sidebar, so CodeDeck did not recognise the prompt. It now reads the conversation pane beside the sidebar and treats that idle prompt as ready.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** Grok Build 2.0.31 can keep a left sidebar open. The live prompt then appears as `│  │ ❯` instead of `│ ❯`, so `promptVisible` stayed false. The step failed with `did not become ready within 120 seconds` while the CLI was idle at the prompt.
+  * **Solution:** `server/agent-profiles/grok.js` detects the sidebar divider when a `│` stands in the same column on most rows, then reads the pane to the right of it. Hidden-sidebar screens keep the previous line shapes.
+* **🛠️ Codebase:**
+  * `server/agent-profiles/grok.js` — strip the open sidebar before matching the prompt, working markers and footer.
+* **🧪 Tests:**
+  * `server/__tests__/agent-profile-grok.test.js` — an idle sidebar screen is ready, and a working sidebar screen is working.
+  * `server/__tests__/fixtures/agent-screens/grok/idle-sidebar.txt` and `working-sidebar.txt` — invented sidebar screens for those cases.
+
+## [2026-12-30] - Cursor agents can take a reasoning effort
+
+### Executive Summary
+* Choosing a Cursor agent in Change team or a team left Effort locked on CLI's default. The Cursor preset now offers `low`, `medium`, `high`, `xhigh` and `max`, and launches `--effort` with the chosen level. Existing Cursor commands such as `command agent --model example-model --force --trust` keep working and gain the effort picker.
+
+### Technical Details
+* **🐛 Bug Fix:**
+  * **Problem:** The Cursor preset had an empty effort list, on the old assumption that Cursor model names carried the effort. A saved Cursor agent therefore disabled the Effort field.
+  * **Solution:** `shared/agent-presets.mjs` gives Cursor `--effort` and the five levels above. Session naming passes the same flag. Saved Cursor commands without an effort still parse, so the picker appears without rewriting the agent.
+* **🛠️ Codebase:**
+  * `shared/agent-presets.mjs` — Cursor efforts and `--effort`.
+  * `shared/naming-providers.mjs` — naming passes `--effort` for Cursor.
+* **🧪 Tests:**
+  * `server/__tests__/agent-presets.test.js` — Cursor builds, parses and applies `--effort`.
+  * `client/src/components/pipelines/__tests__/PipelineSettings.test.jsx` — the Cursor model caption no longer says the name includes the effort.
+  * `server/__tests__/pipelines-api.test.js` — a team effort of `high` is refused when the agent is switched to Kiro, which still has no effort flag.
+
 ## [2026-12-29] - The driver waits for Codex to finish drawing a prompt
 
 ### Executive Summary

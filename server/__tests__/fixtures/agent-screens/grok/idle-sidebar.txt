@@ -1,0 +1,16 @@
+                                       │                                                                                
+ + New Agent                  [Hide]   │  task/demo worktree ~/work/demo                                                
+                                       │                                                                                
+ Projects                        [+]   │                                                                                
+ No Projects yet                       │                              Hooks loaded.                                     
+                                       │                                                                                
+ Sessions                              │   Worked for 1m25s                                                             
+ Yesterday                             │                                                                                
+ Parser retry notes          18h       │                                                                                
+ Fixture capture             19h       │   Tip: Try out workflows using /workflows.                                     
+                                       │                                                                                
+                                       │  ╭──────────────────────────────────────────────────────────────────────────────╮
+                                       │  │ ❯                                                                            │
+                                       │  ╰──────────────────────────────────────── Grok 4.7 (medium) · always-approve ─╯
+                                       │                                                                                
+ Search Ctrl + r                       │  demo ▾  task/demo ▾  Worktree ▾                                     [unified] 

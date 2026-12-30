@@ -539,13 +539,15 @@ describe('PipelineSettings agent presets', () => {
     expect(command().value).toBe('command codex --model gpt-6-sol --dangerously-bypass-approvals-and-sandbox');
   });
 
-  it('has no effort choice for Cursor, whose model names carry it', async () => {
+  it('builds a Cursor command without an agent-form effort, which is chosen where the agent is used', async () => {
     await renderSettings();
     click('Add agent');
     type('Provider', 'cursor');
     expect(screen.queryByLabelText('Effort')).toBeNull();
-    type('Model', 'gpt-5.6-sol-high');
-    expect(command().value).toBe('command agent --model gpt-5.6-sol-high');
+    expect(screen.getByLabelText('Model').closest('.pipeline-field').textContent).toMatch(/CLI's default/);
+    expect(screen.getByLabelText('Model').closest('.pipeline-field').textContent).not.toMatch(/name includes the effort/);
+    type('Model', 'gpt-5.6-sol');
+    expect(command().value).toBe('command agent --model gpt-5.6-sol');
   });
 
   it('offers OpenCode mini without permission skipping and defaults new-agent reset to /new', async () => {
@@ -691,13 +693,17 @@ describe('PipelineSettings setup agent', () => {
     expect(backend.mutations()[0].body.roundLimits).toEqual({ max: 50, roundsPerPhase: 5, noProgressRounds: 4 });
   });
   it('chooses setup effort and clears an unsupported effort when the agent changes', async () => {
-    await renderSettings({ agents: [codex(), cursor()], settings: { setupAgentId: A1, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
+    const customId = '55555555-5555-4555-8555-555555555555';
+    const custom = { ...cursor(), id: customId, name: 'Custom', launchCommand: 'agent --other' };
+    await renderSettings({ agents: [codex(), cursor(), custom], settings: { setupAgentId: A1, setupEffort: null, defaultBaseBranch: null, timeouts: TIMEOUTS, revision: 1 } });
     type('Setup effort', 'high');
     expect(screen.getByLabelText('Setup agent').disabled).toBe(true);
     expect(screen.getByLabelText('Setup effort').disabled).toBe(true);
     await waitFor(() => expect(backend.mutations()[0].body).toMatchObject({ setupAgentId: A1, setupEffort: 'high' }));
     type('Setup agent', A2);
-    await waitFor(() => expect(backend.mutations()[1].body).toMatchObject({ setupAgentId: A2, setupEffort: null }));
+    await waitFor(() => expect(backend.mutations()[1].body).toMatchObject({ setupAgentId: A2, setupEffort: 'high' }));
+    type('Setup agent', customId);
+    await waitFor(() => expect(backend.mutations()[2].body).toMatchObject({ setupAgentId: customId, setupEffort: null }));
   });
 
   it('saves the chosen setup agent with the settings revision', async () => {
@@ -1746,6 +1752,23 @@ it('sets, displays, reopens, and clears a team role fallback in workflow setting
   expect(await screen.findByText('Developer: codex-high')).toBeTruthy();
   expect(backend.mutations().at(-1).body.members).toEqual([{ role: 'Developer', agentId: A1, fallbackAgentId: null }]);
   expect(backend.state.teams[0].members).toEqual([{ role: 'Developer', agentId: A1 }]);
+});
+
+it('offers Cursor effort levels for a saved Cursor agent', async () => {
+  await renderSettings({ agents: [cursor()] }, { tab: 'Teams' });
+  click('Add team');
+  type('Team name', 'Daily');
+  type('Member 1 role', 'Developer');
+  type('Member 1 agent', A2);
+  const effort = screen.getByLabelText('Member 1 effort');
+  expect(effort.disabled).toBe(false);
+  expect(within(effort).getAllByRole('option').map(option => option.textContent))
+    .toEqual(["CLI's default", 'low', 'medium', 'high', 'xhigh', 'max']);
+  type('Member 1 effort', 'high');
+  click('Save team');
+  expect(await screen.findByText('Developer: cursor-fable · high')).toBeTruthy();
+  expect(backend.mutations().at(-1).body.members)
+    .toEqual([{ role: 'Developer', agentId: A2, effort: 'high', fallbackAgentId: null }]);
 });
 
 it('sets and clears team effort overrides independently for each assigned agent', async () => {

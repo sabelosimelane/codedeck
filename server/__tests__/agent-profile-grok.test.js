@@ -61,9 +61,26 @@ describe('Grok live profile', () => {
     expect(classifyReadiness({ ...state, lines, profile: findAgentProfile({ foregroundCommand: 'agent-host-2.0.', lines }), isAlive: true, entryExists: true })).toBe('ready');
   });
 
+  it('reads an idle prompt beside the open sidebar as ready', () => {
+    const lines = screen('idle-sidebar.txt');
+    expect(findAgentProfile({ foregroundCommand: 'agent-host-2.0.', lines })?.id).toBe('grok');
+    expect(grok.promptVisible(lines)).toBe(true);
+    expect(grok.read(lines)).toEqual({ turn: 'idle', backgroundShells: 0 });
+    const state = classify('agent-host-2.0.', 'idle-sidebar.txt');
+    expect(state).toMatchObject({ agentCli: 'grok', executionStatus: 'idle', executionReason: 'agent_prompt_idle' });
+    expect(classifyReadiness({ ...state, lines, profile: findAgentProfile({ foregroundCommand: 'agent-host-2.0.', lines }), isAlive: true, entryExists: true })).toBe('ready');
+  });
+
   it('reads a turn in progress as working', () => {
     expect(grok.read(screen('working.txt'))).toEqual({ turn: 'working', backgroundShells: 0 });
     expect(classify('agent-host-2.0.', 'working.txt')).toMatchObject({ agentCli: 'grok', executionStatus: 'running', executionReason: 'agent_working' });
+  });
+
+  it('reads a working turn beside the open sidebar as working', () => {
+    const lines = screen('working-sidebar.txt');
+    expect(grok.promptVisible(lines)).toBe(true);
+    expect(grok.read(lines)).toEqual({ turn: 'working', backgroundShells: 0 });
+    expect(classify('agent-host-2.0.', 'working-sidebar.txt')).toMatchObject({ agentCli: 'grok', executionStatus: 'running', executionReason: 'agent_working' });
   });
 
   it('ignores a cancel hint and a task list quoted above a finished turn', () => {
