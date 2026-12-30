@@ -72,6 +72,18 @@ describe('a turn', () => {
     expect(alive(Number(readFileSync(path.join(folder.root, 'child'), 'utf8')))).toBe(false);
   });
 
+  it.each(['timed_out', 'stopped'])('that began a conversation and was %s keeps it, so that the next turn resumes it', async how => {
+    agent(`id=$(echo "$@" | sed 's/.*--session-id //'); echo "$id" > "$OUT/id"; echo '{"type":"assistant","session_id":"'"$id"'"}'; echo > "$OUT/answered"; exec sleep 30`);
+    const stop = new AbortController();
+    const turn = take({ graceMs: 200, signal: stop.signal, timeoutMs: how === 'timed_out' ? 1500 : 30_000 });
+    if (how === 'stopped') {
+      await expect.poll(() => existsSync(path.join(folder.root, 'answered')), { timeout: 10_000 }).toBe(true);
+      await soon();
+      stop.abort();
+    }
+    expect(await turn).toMatchObject({ outcome: how, conversationId: readFileSync(path.join(folder.root, 'id'), 'utf8').trim() });
+  });
+
   it.each([
     ['claude', 'stopped'], ['claude', 'timed_out'], ['codex', 'stopped'], ['opencode', 'stopped'],
   ])('of %s that was %s before the CLI reported a conversation keeps none', async (provider, how) => {

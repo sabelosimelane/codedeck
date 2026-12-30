@@ -90,6 +90,21 @@ describe('the Claude Code adapter', () => {
     expect(claude.read({ stdout })).toEqual({ conversationId: null, outcome: 'failed', tokens: null, costUsd: null });
   });
 
+  const event = (type, more = {}) => JSON.stringify({ type, session_id: ID, ...more });
+
+  it('names the conversation of a turn that ended before its result, once the agent has answered in it', () => {
+    const stdout = [event('system', { subtype: 'init' }), event('assistant'), event('user'), '{"type":"assis'].join('\n');
+    expect(claude.read({ stdout })).toEqual({ conversationId: ID, outcome: 'failed', tokens: null, costUsd: null });
+  });
+
+  it.each([
+    ['only started', event('system', { subtype: 'init' })],
+    ['answered without naming its conversation', event('assistant', { session_id: undefined })],
+    ['answered with a conversation that is no id', event('assistant', { session_id: '../x y' })],
+  ])('names no conversation for a turn without a result that %s', (_, stdout) => {
+    expect(claude.read({ stdout }).conversationId).toBeNull();
+  });
+
   it('gives its shell the time of a whole turn, for the checks of a merge', () => {
     expect(claude.env({ timeoutMs: 2_700_000 })).toEqual({ BASH_DEFAULT_TIMEOUT_MS: '2700000', BASH_MAX_TIMEOUT_MS: '2700000' });
   });
