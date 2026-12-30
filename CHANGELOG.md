@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-31] - Start automatic turns in full-screen OpenCode
+
+### Executive Summary
+* CodeDeck could show an active driver at 0/30 while OpenCode waited for its first prompt. The driver now recognizes the full-screen welcome card and the input beside a conversation.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The reader previously understood only OpenCode Mini. It now checks the full input frame, shortcut row and cursor, and distinguishes OpenCode’s styled welcome example from typed text.
+  * Before Enter, the driver checks the complete wrapped draft and the surrounding conversation, sidebar and model. The interrupt indicator under the input confirms when OpenCode begins work.
+* **🧪 Tests**
+  * Driver tests cover both layouts, one Enter on a complete match, incomplete or changed drafts, a moved cursor, whitespace, lookalike hints and changes outside the input.
+
 ## [2026-12-31] - Antigravity driver waits for a complete draft
 
 ### Executive Summary

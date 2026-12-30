@@ -1312,6 +1312,22 @@
     ]
   },
   {
+    "id": "driver-opencode-input",
+    "owner": "Terminal driver",
+    "rule": "The driver recognizes a complete idle OpenCode welcome or conversation input, checks the draft and its surroundings before Enter, and reads the live interrupt indicator after submission.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/input-readers.js",
+      "server/agent-profiles/opencode.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-opencode.test.js", "recognizes an idle welcome card"],
+      ["server/__tests__/terminal-driver-opencode.test.js", "distinguishes a styled hint"],
+      ["server/__tests__/terminal-driver-opencode.test.js", "checks the full draft before one Enter"],
+      ["server/__tests__/terminal-driver-opencode.test.js", "recognizes the interrupt footer only under the live input"]
+    ]
+  },
+  {
     "id": "driver-prompt-drawn",
     "owner": "Driver scheduler",
     "rule": "The driver waits for Codex and Antigravity to finish drawing the prompt. An exact prefix can permit another read. Only a verified full draft permits Enter.",

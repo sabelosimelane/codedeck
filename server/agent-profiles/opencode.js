@@ -29,8 +29,10 @@ export function read(lines) {
     return { turn: 'needs_input', backgroundShells: 0 };
   }
   const { below } = promptRegion(lines, line => PROMPT.test(line));
+  // In the full UI the spinner sits under the bottom edge of the live input.
+  const interrupt = /^╹▀{10,}/u.test(below[0]) && /^(?:\S+ +)?esc interrupt(?: |$)/u.test(below[1]);
   return {
-    turn: below.some(line => WORKING_FOOTER.test(line)) ? 'working' : 'idle',
+    turn: interrupt || below.some(line => WORKING_FOOTER.test(line)) ? 'working' : 'idle',
     backgroundShells: 0,
   };
 }

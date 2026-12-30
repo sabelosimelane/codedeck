@@ -63,7 +63,7 @@ export function agentScreen(name, { transcript = ['• The parser test fails on 
 export const INCARNATION = '22222222-2222-4222-8222-222222222222';
 
 /** What a pane showing this screen is observed as: the real classifier and input reader over invented rows. */
-export function observationOf({ rows, cursorRow, cursorColumn, width = 80 }, over = {}) {
+export function observationOf({ rows, cursorRow, cursorColumn, width = 80, styled = '' }, over = {}) {
   const { command = 'codex', sessionId = 'demo-1', incarnationId = INCARNATION, paneId = '%3', observedAt = 0, dead = false, quietSeconds = 0, history = [], ...rest } = over;
   const { executionStatus, executionReason, agentCli, needsInput, backgroundAgents, backgroundShells, foregroundCommand } = classifyTerminalExecution({
     paneCurrentCommand: command, paneDead: dead ? '1' : '0', snapshotText: rows.join('\n'), subagentPanes: [], quietSeconds,
@@ -72,6 +72,6 @@ export function observationOf({ rows, cursorRow, cursorColumn, width = 80 }, ove
     sessionId, incarnationId, paneId, observedAt, text: `${[...history, ...rows].join('\n')}\n`, historyOmitted: false, cursorRow, cursorColumn, inMode: false, inputDisabled: false, dead,
     foregroundCommand, agentCli, executionStatus, executionReason, needsInput, backgroundAgents, backgroundShells,
     screenRows: rows.length, screenColumns: width,
-    ...readInput(agentCli, { rows, styled: '', cursorRow, cursorColumn }), ...rest,
+    ...readInput(agentCli, { rows, styled, cursorRow, cursorColumn }), ...rest,
   };
 }

@@ -189,12 +189,76 @@ export function cellsOf(text) {
 
 const UNREADABLE = Object.freeze({ input: Object.freeze({ kind: 'unreadable' }), around: null });
 
+const OPENCODE_BORDER = /^( {2,})╹▀{10,}/u;
+const OPENCODE_HINT = /^Ask anything… "[^"]+"$/u;
+
+// Full OpenCode centers its welcome card, then docks the input alongside the
+// conversation. The bottom rule measures the card, including the shortcut row.
+function fullOpenCodeInput(screen, bottom, styled, cursorRow, cursorColumn) {
+  const rows = screen.map(row => row.replace(/\r/g, '').replace(/ +$/, ''));
+  const [rule, indent] = rows[bottom].match(OPENCODE_BORDER);
+  const home = indent.length > 2;
+  const bar = indent + '┃';
+  const prefix = bar + '  ';
+  const end = bottom - 2;
+  if (end < 2 || bottom + 1 >= rows.length) return UNREADABLE;
+
+  // Keep the fixed sidebar in the comparison even where the input grows over
+  // its rows. Never split a draft at an uncertain column or across the gutter.
+  const sidebar = [];
+  if (!home) {
+    for (let i = 1; i < rows.length; i += 1) {
+      if (cellsOf(rows[i]) <= rule.length) continue;
+      const main = rows[i].slice(0, rule.length);
+      const side = rows[i].slice(rule.length);
+      if (cellsOf(main) !== rule.length || !side.startsWith('    ')) return UNREADABLE;
+      sidebar.push(i + side);
+      rows[i] = main.replace(/ +$/, '');
+    }
+  }
+  const footer = rows[bottom + 1];
+  if (rows[bottom] !== rule || cellsOf(footer) !== rule.length
+      || !footer.endsWith('shift+tab agents  ctrl+p commands') || /\besc interrupt\b/u.test(footer)
+      || !rows[end + 1].startsWith(prefix) || !/^(?:Build|Plan) · \S/u.test(rows[end + 1].slice(prefix.length))
+      || rows[end] !== bar) return UNREADABLE;
+
+  let top = end;
+  while (top > 0 && rows[top - 1].startsWith(bar)) top -= 1;
+  const start = top + 1;
+  if (rows[top] !== bar || start >= end) return UNREADABLE;
+  const input = rows.slice(start, end);
+  if (input.some(row => (row !== bar && !row.startsWith(prefix)) || cellsOf(row) > rule.length)) return UNREADABLE;
+  const text = input.map(row => row.slice(prefix.length)).join('\n');
+  const around = {
+    above: rows.slice(0, start),
+    below: [...rows.slice(end).filter(Boolean), ...sidebar],
+    free: rows.length - 1 - rows.findLastIndex(row => row !== ''),
+  };
+  const atStart = cursorRow === start && cursorColumn === prefix.length;
+  if (atStart && input.length === 1) {
+    // A typed copy with the cursor moved Home looks identical in plain text.
+    // OpenCode changes foreground colour just for the example, then restores it.
+    const drawn = styled.split('\n')[start];
+    const example = home && OPENCODE_HINT.test(text) && drawn?.replace(ESCAPES, '').trimEnd() === input[0]
+      && drawn.match(/\x1b\[38;[\d;]+m(Ask anything… "[^"]+")\x1b\[38;[\d;]+m/u)?.[1] === text;
+    if (example || (!home && text === '')) return { input: { kind: 'empty' }, around };
+  }
+  if (!text.trim() || COLLAPSED_PASTE.test(text)) return UNREADABLE;
+  const cursorAtEnd = cursorRow === end - 1 && cursorColumn === cellsOf(input.at(-1));
+  return { input: { kind: 'draft', text, cursorAtEnd }, around };
+}
+
 /**
  * The rows of a screen without what its CLI itself wrote into an empty input: a placeholder, or a
  * suggestion for the next prompt. Nobody typed that, and in plain text it reads like a draft.
  */
 export function withoutSuggestion(agentCli, screen) {
   if (agentCli === 'grok' || readInput(agentCli, screen).input.kind !== 'empty') return screen.rows;
+  if (agentCli === 'opencode' && screen.cursorColumn > 2) {
+    const { rows, cursorRow, cursorColumn } = screen;
+    if (!OPENCODE_HINT.test(rows[cursorRow].slice(cursorColumn).trimEnd())) return rows;
+    return rows.map((row, i) => i === cursorRow ? row.slice(0, cursorColumn).trimEnd() : row);
+  }
   const reader = READERS[agentCli];
   const { start, end } = reader.box(screen.rows.map(row => row.replace(/\r/g, '').trimEnd()));
   return screen.rows.map((row, index) => (index === start ? row.slice(0, reader.first).trimEnd() : index > start && index < end ? '' : row));
@@ -213,6 +277,10 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   if (!hasInputReader(agentCli)) return UNREADABLE;
   const reader = READERS[agentCli];
   const rows = screen.map(row => row.replace(/\r/g, '').trimEnd());
+  if (agentCli === 'opencode') {
+    const bottom = lastRow(rows, OPENCODE_BORDER);
+    if (bottom !== -1) return fullOpenCodeInput(screen, bottom, styled, cursorRow, cursorColumn);
+  }
   const box = reader.box(rows);
   if (box === null) return UNREADABLE;
   const { start, end, needsPlaceholder = false, scrolled = false } = box;
