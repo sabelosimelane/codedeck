@@ -244,6 +244,18 @@ function redrawnConversation(before, after) {
   return now !== '' && was.slice(start).join(' ') === now;
 }
 
+// Codex can pin an earlier request to row one while the answer scrolls
+// underneath it. Keep the request and match every remaining row, blanks included.
+function scrolledUnderRequest(before, after, grown) {
+  if (before.agentCli !== 'codex' || grown === 0 || before.around.free > FREE_WHEN_FULL
+      || before.screenRows !== after.screenRows || before.screenColumns !== after.screenColumns) return false;
+  const was = before.around.above;
+  const now = after.around.above;
+  return was[0]?.startsWith('› ') && was[0] === now[0]
+    && now.slice(1, -1).some(row => row !== '')
+    && sameRows(was.slice(1 + grown), now.slice(1));
+}
+
 /**
  * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
  * Enter may be pressed: the first of `pane`, `state`, `input`, `above` and `below` that differs, for the log.
@@ -256,7 +268,8 @@ export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, c
   if (!showsLine(after.input, line, shown)) return 'input';
   if (before.around === null) return 'above';
   const grown = after.input.text.split('\n').length - 1;
-  const moved = onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli));
+  const moved = onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli))
+    || scrolledUnderRequest(before, after, grown);
   if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
     && redrawnConversation(before.around.above, after.around.above))) return 'above';
   return sameFooter(before, after, line, echo, context, grown, shown) ? null : 'below';

@@ -468,6 +468,70 @@ describe('3.5 a reading the runtime did not answer while the driver only waits',
 const LITERAL = ['literal', 'demo-1', QUESTION];
 const ENTER = ['enter', 'demo-1'];
 describe('3.6 one turn', () => {
+  describe('a pinned Codex request', () => {
+    const line = 'Review each parser case. '.repeat(14) + 'Explain every failure.';
+    const literal = ['literal', 'demo-1', line];
+    const pinned = '› ' + 'Check the parser. '.repeat(10) + 'A…';
+    const answer = Array.from({ length: 35 }, (_, i) => (i % 4 === 3 ? '' : '  Case ' + i));
+
+    // The warnings row stays below the input. Wrapping takes two rows just below
+    // the pinned request, leaving 29 nonblank rows above the three-line draft.
+    function screen(draft, header = pinned) {
+      const transcript = [header, ...(draft ? [] : ['  Earlier result', '  Next result']), ...answer];
+      const view = agentScreen('codex', { width: 185, height: draft ? 43 : 44, transcript, draft });
+      if (!draft) view.rows.pop(); // replace the empty input's shortcut hint
+      view.rows.push('  2 warnings · f2 to view');
+      return view;
+    }
+
+    async function typeDraft(header) {
+      const terminal = bench.terminals.add('demo-1', { screen: screen(null, header) });
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = screen(line, header);
+      return { id, terminal };
+    }
+
+    it('submits a wrapped draft once when only the answer scrolls under the pinned request', async () => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      await bench.advance(1);
+      expect(bench.logger.warn.mock.calls).toEqual([]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      terminal.screen = null;
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+    });
+
+    it.each([
+      ['the pinned request', rows => { rows[0] += '?'; }],
+      ['the first visible answer row', rows => { rows[1] = '  A different result'; }],
+      ['the last visible answer row', rows => { rows[35] = '  New work'; }],
+      ['the footer', rows => { rows[43] = '  A different status'; }],
+      ['the pane width', (_rows, view) => { view.width += 1; }],
+      ['the number of rows scrolled', rows => { rows.splice(1, 1); rows.splice(35, 0, ''); }],
+    ])('withholds Enter if %s changes on the second reading', async (_name, change) => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(100);
+      expect(stored(id).question).toBeNull();
+      change(terminal.screen.rows, terminal.screen);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it('does not treat an arbitrary fixed first line as a pinned request', async () => {
+      const { id } = await typeDraft('• An ordinary line of output');
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+  });
+
   describe('delayed Codex input', () => {
     const line = 'Check how the parser handles a long line that wraps across two rows and report the result.';
     const literal = ['literal', 'demo-1', line];
