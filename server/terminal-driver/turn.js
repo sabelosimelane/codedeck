@@ -244,16 +244,28 @@ function redrawnConversation(before, after) {
   return now !== '' && was.slice(start).join(' ') === now;
 }
 
-// Codex can pin an earlier request to row one while the answer scrolls
-// underneath it. Keep the request and match every remaining row, blanks included.
-function scrolledUnderRequest(before, after, grown) {
-  if (before.agentCli !== 'codex' || grown === 0 || before.around.free > FREE_WHEN_FULL
-      || before.screenRows !== after.screenRows || before.screenColumns !== after.screenColumns) return false;
+// Codex can pin the request to row one while the answer scrolls under it.
+// Typing can also hide the one-line tip just above the blank and input rule.
+// That frees one row, so the draft displaces one fewer row of the answer.
+function codexRedraw(before, after, grown) {
+  if (before.agentCli !== 'codex' || before.screenRows !== after.screenRows
+      || before.screenColumns !== after.screenColumns) return false;
   const was = before.around.above;
   const now = after.around.above;
-  return was[0]?.startsWith('› ') && was[0] === now[0]
-    && now.slice(1, -1).some(row => row !== '')
-    && sameRows(was.slice(1 + grown), now.slice(1));
+  const tipGone = before.input.kind === 'empty' && /^  └ Tip: \S/u.test(was.at(-3))
+    && was.at(-2) === '' && now.at(-2) === '' && /^─{10,}$/u.test(was.at(-1))
+    && !/^  └ Tip: /u.test(now.at(-3));
+  const prior = tipGone ? [...was.slice(0, -3), ...was.slice(-2)] : was;
+  if (tipGone && prior.length <= now.length) return sameRows(prior.filter(Boolean), now.filter(Boolean));
+
+  const scroll = grown - (tipGone ? 1 : 0);
+  if (scroll <= 0 || before.around.free > FREE_WHEN_FULL) return false;
+  const pinned = prior[0]?.startsWith('› ');
+  if (!pinned && !tipGone) return false;
+  if (pinned && prior[0] !== now[0]) return false;
+  const start = pinned ? 1 : 0;
+  return now.slice(start, -1).some(row => row !== '')
+    && sameRows(prior.slice(start + scroll), now.slice(start));
 }
 
 /**
@@ -269,7 +281,7 @@ export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, c
   if (before.around === null) return 'above';
   const grown = after.input.text.split('\n').length - 1;
   const moved = onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli))
-    || scrolledUnderRequest(before, after, grown);
+    || codexRedraw(before, after, grown);
   if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
     && redrawnConversation(before.around.above, after.around.above))) return 'above';
   return sameFooter(before, after, line, echo, context, grown, shown) ? null : 'below';

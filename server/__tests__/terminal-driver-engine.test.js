@@ -532,6 +532,70 @@ describe('3.6 one turn', () => {
     });
   });
 
+  describe('a disappearing Codex tip', () => {
+    const line = 'Verify the month display and layout. '.repeat(10) + 'Check all days.';
+    const literal = ['literal', 'demo-1', line];
+    const tip = '  └ Tip: Open the command menu.';
+    const pinned = '› Review the calendar widget…';
+    const answer = Array.from({ length: 35 }, (_, i) => (i % 4 === 1 ? '' : '  Result ' + i));
+
+    // The tip vanishes from just above the blank and rule. The three-line
+    // draft therefore costs only one other row under the pinned request.
+    function screen(draft, last = tip) {
+      const transcript = draft ? [pinned, ...answer] : [pinned, '', ...answer, last];
+      const view = agentScreen('codex', { width: 186, height: draft ? 43 : 44, transcript, draft });
+      const warnings = '⚠ 2 warnings · f2 to view';
+      if (draft) view.rows.push(warnings.padStart(view.width));
+      else view.rows[43] = view.rows[43].padEnd(view.width - warnings.length) + warnings;
+      return view;
+    }
+
+    async function typeDraft(last) {
+      const terminal = bench.terminals.add('demo-1', { screen: screen(null, last) });
+      const { id } = await deciding();
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      terminal.screen = screen(line);
+      return { id, terminal };
+    }
+
+    it('submits once after two matching readings when typing hides only the tip', async () => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(199);
+      expect(bench.inputs).toEqual([literal]);
+      expect(bench.logged('driver.input_doubted')).toEqual([]);
+      await bench.advance(1);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      terminal.screen = null;
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it.each(['  └ hook exited with code 1', '  Tip: A line of the answer.', '  └ Tip:'])('keeps checking a disappearing output row %s', async last => {
+      const { id } = await typeDraft(last);
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it.each([
+      ['a different request', rows => { rows[0] += '?'; }],
+      ['a changed answer', rows => { rows[35] = '  Different result'; }],
+      ['a new tip', rows => { rows[35] = '  └ Tip: Another tip.'; }],
+      ['a new warning', rows => { rows[36] = '⚠ Waiting for a decision'; }],
+      ['an extra row lost', rows => { rows.splice(1, 1); rows.splice(34, 0, ''); }],
+      ['a different warning count', rows => { rows[43] = '⚠ 3 warnings · f2 to view'; }],
+    ])('withholds Enter on the second reading with %s', async (_name, change) => {
+      const { id, terminal } = await typeDraft();
+      await bench.advance(100);
+      expect(stored(id).question).toBeNull();
+      change(terminal.screen.rows);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+  });
+
   describe('delayed Codex input', () => {
     const line = 'Check how the parser handles a long line that wraps across two rows and report the result.';
     const literal = ['literal', 'demo-1', line];
