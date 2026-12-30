@@ -4,7 +4,7 @@
 **Schema**: `docs/schemas/schema.dbml`
 **Plan**: `docs/plans/2026-12-28-104220-adaptive-clarifications-design.md`
 **Status**: In Progress
-**Last completed**: Phase 2: Keep eligible work moving (built, not yet independently verified)
+**Last completed**: Phase 2: Keep eligible work moving (independently verified on 30 December 2026)
 **Created**: 2026-12-28
 
 [Read the contract](../specifications/2026-12-28-104220-adaptive-clarifications-spec.md) · [Design and evidence](../plans/2026-12-28-104220-adaptive-clarifications-design.md) · [SQLite model](../schemas/schema.dbml)
@@ -144,6 +144,15 @@ Use Node 22. Each phase gives a test filter for its new cases. From each named w
 - **Changed on purpose:** a repeated identical brief no longer closes open questions. An answered item is built while another question is open.
 - **Where:** `crew/src/owner-holds.js` (what waits), `crew/src/ready-scope.js` (what is shown), `board.js`, `crew.js` and `staffing.js` (`claimToSuspend`). The host serves it as `work`, and `RunClarificationsPanel.jsx` shows it.
 - **Gaps:** stopping redundant probes after a confirmed cause is the earlier behaviour. Its tests (`adaptive-reuse-rounds`, `-board`, `-integration`) pass, but none has an owner question open at the same time. The new list was tested in jsdom, not in a browser. Only scripted agents were used. The full suites and `workflow-audit --verify` were not run.
+- **Next:** Phase 3, first task.
+
+**2026-12-30 · Phase 2 verified, repaired and brought together with `main`**
+
+- **Verified:** the first independent check returned three defects, which a second run repaired and an independent agent then passed. A requirement of another phase, or one whose own line has another task with the same words, no longer holds that task. The task view refuses the same work summaries as the crew and the server. The progress record of a large round always fits.
+- **Repaired after a review of the commit:** both red first, checked by tests only. A piece that waited only through work already built could be released by taking that dependency away; it goes on waiting (`demandStillWaiting` in `board.js`). An answer given to one request was shown after the round went on with another, also on a requirement that had taken over its number; `decided` now starts anew there.
+- **With `main`:** a request can be limited to phases and protect its decisions at the same time, which `adaptive-intake-board` covers. A member that was retired, or whose piece came to wait, while it was prepared gets no turn.
+- **Green on the merged code:** server 16,606, crew 2,999, `npm run audit:workflow`, and `client/e2e/adaptive-intake.mjs` in Chrome. Client 4,578, with 4 failures that `main` has as well: three in `TerminalFileDrop`, and `TerminalAreaMaximize`, which presses its shortcut before the handler is there when the computer is busy. Needs your input was looked at in Chrome at 1280 and 390 pixels.
+- **Gaps:** only scripted agents have asked a protected question so far. No live run has used it.
 - **Next:** Phase 3, first task.
 
 Append the phase, red assertion, passing evidence, actual scope, remaining gaps and next task after each session.
