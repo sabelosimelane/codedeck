@@ -1256,5 +1256,24 @@
       ["server/__tests__/adaptive-phase-scope.test.js", "counts its phases alone, and is done when they are"],
       ["crew/__tests__/adaptive-intake-board.test.js", "is the brief itself once the pinned phases are ticked, though later ones are open"]
     ]
+  },
+  {
+    "id": "starter-standing",
+    "owner": "Crew settings",
+    "rule": "An agent is judged only by runs it alone started that have ended and were checked independently, and by how often each was sent back. Nothing is said before it and the others together have five each. The advice changes no setting.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/crew-starters.js",
+      "server/crew-settings.js",
+      "server/routes/crew-settings.js",
+      "shared/crew-starters.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/crew-starters.test.js", "is none until it and the others together have enough checked runs"],
+      ["server/__tests__/crew-starters.test.js", "counts how often the independent check sent the work back, not how much it found"],
+      ["server/__tests__/crew-starters.test.js", "is unknown while the run goes on, before anyone checked it, for an eval and for a run of another CodeDeck"],
+      ["server/__tests__/crew-starters-api.test.js", "names the run whose evidence cannot be read, instead of judging without it"],
+      ["server/__tests__/crew-starters-api.test.js", "reads the saved profile and what the program recorded"]
+    ]
   }
 ]

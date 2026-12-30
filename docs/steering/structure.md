@@ -156,6 +156,11 @@ and nothing there imports from it (`scripts/check-crew-boundary.mjs`, `npm run c
 previews the Develop assignment. The pipeline router applies the assignment at launch.
 `server/pipelines/development-assignment.js` resolves the remaining steps on team changes
 and Resume, respecting the run's saved opt-out.
+`crew/src/starters.js` is pure: whose turn it is to start a run. `crew/src/board/starter-records.js`
+checks the `starter` events and `crew/src/starters-page.js` answers `codedeck-crew starters` from them.
+`server/pipelines/crew-starters.js` puts beside each run what the independent check found, for
+`GET /api/crew-settings/starters`, by the rule in `shared/crew-starters.mjs`. `CrewStarters.jsx` shows it
+in Settings, and its warnings in the Run workflow dialog.
 See `server/agent-profiles/crew.js`, `server/__tests__/crew-profile.test.js`,
 `server/__tests__/crew-live.test.js` and `docs/specifications/2026-12-24-104004-crew-spec.md` §3.
 

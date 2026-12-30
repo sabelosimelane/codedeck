@@ -63,8 +63,9 @@ export function project({ plan = PHASE_1, checks = { piece: ['true'] }, mode = '
     },
     run: (args = ['--brief', 'brief.md', '--profile', 'standard'], cwd = worktree) =>
       spawnSync(process.execPath, [BIN, 'run', ...args], { cwd, env, encoding: 'utf8', timeout: 100_000 }),
+    /** The agent listed first starts, unless the test gives another `random`. */
     async crew(more = {}) {
-      const crew = await openCrew({ worktree, home, profileName: 'standard', env, print: line => printed.push(line), ...more });
+      const crew = await openCrew({ worktree, home, profileName: 'standard', env, print: line => printed.push(line), random: () => 0, ...more });
       opened.push(crew);
       return crew;
     },

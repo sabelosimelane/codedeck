@@ -7,7 +7,7 @@ import { useToast } from '../ToastContext';
 import { parseTeam, parseAgent, parseWorkflow, parsePreflight, parseRunPlan, parseSettings, parseWorktree, parseWorktreeSuggestions } from '../../utils/pipelineRecords';
 import { openWorkflowBuilder } from '../../utils/workflowBuilder';
 import { assignedAgentId, BRANCH_NAME_RULE, isBranchName, isDevelopmentStep, isTeamCompatible, loopTargetIndex, missingTeamRoles, requiredWorkflowRoles, teamMemberForRole, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
-import { readDevelopmentAssignment } from './AgentSettings';
+import { readDevelopmentAssignment, StarterWarnings } from './AgentSettings';
 import { Button, Dialog, Field, Note, SegmentedControl, Select, TextArea, TextInput } from '../ui/index.jsx';
 import { TASK_TITLE_MAX, TaskRepositories, TaskTitleInput } from '../tasks/NewTaskFields.jsx';
 import { useWorkflowFile, workflowFileNames } from './useWorkflowFile.js';
@@ -771,6 +771,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
                 </option>)}
               </Select>
             </Field>}
+            {assignedSteps.length > 0 && usedProfile && <StarterWarnings profile={usedProfile.name} />}
             {checkedNode && <Field label="Who checks it?" hint={`One agent that did not build it reviews and tests the work in ${checkedNode.name}.`}>
               <Select label="Who checks it?" value={overrides[checkedNode.name]?.agentId ?? ''} disabled={!team} onChange={value => assignAgent(checkedNode, value)}>
                 <option value="">{defaultChecker ? `${[defaultChecker.name, checkedMember.effort].filter(Boolean).join(' · ')} (default)` : 'No tester'}</option>

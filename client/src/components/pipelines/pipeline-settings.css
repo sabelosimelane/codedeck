@@ -36,6 +36,8 @@
 .pipeline-node-row { display: flex; gap: 10px; }
 .pipeline-team-member { flex-wrap: wrap; align-items: start; margin-bottom: 10px; }
 .pipeline-team-member > .pipeline-field { flex: 1 1 120px; }
+/* What a member has to show for the runs it started, close under its fields. */
+.pipeline-starter-record { display: block; margin: -10px 0 10px; line-height: 1.5; }
 .pipeline-team-agent { flex: 2 1 230px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 /* The pickers share a row; the agent takes the room, the effort keeps a readable width. */
 .pipeline-team-pick > .pipeline-field:first-child { flex: 1 1 140px; min-width: 0; }

@@ -13,10 +13,12 @@ import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, PATTERNS, readRows, update, workOf } from './rows.js';
 import { INTENTS } from './units.js';
-import { changedRange, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
-import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf } from '../staffing.js';
+import { changedRange, eventData, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
+import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf, standingAt } from '../staffing.js';
+import { agentKey, drawStarter, startingWith } from '../starters.js';
+import { checkedStarter, PROFILE_NAME, STARTER, starterDetail } from './starter-records.js';
 import { recordHandoff } from '../ancestry.js';
-import { turnOrigin } from '../turn-origin.js';
+import { checkedOrigin, turnOrigin } from '../turn-origin.js';
 import { checkRepairLinks, reporterEvidence } from '../repair-findings.js';
 import { isReady } from '../worktrees.js';
 import { admit, relatedPiece, validateEstimate } from '../admission.js';
@@ -126,19 +128,48 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   const comparablePieces = (run, pieces) => adaptive
     ? forScheduling(pieces).map(piece => ({ ...piece, paths: comparable(run, piece.paths) })) : pieces;
 
-  function createRun({ runWorktree, gitDir, profile, projectConfig, tree, commit }) {
+  const demandTurns = (turns, what) => demand(turns === null
+    || (isObject(turns) && typeof turns.profileName === 'string' && PROFILE_NAME.test(turns.profileName) && typeof turns.random === 'function'),
+  `${what}: turns must be null or have a profileName and a random function`);
+  const startsBy = where => readRows(db, 'events', { kind: STARTER, ...where }).map(checkedStarter);
+  /** Who started the workflow run this crew run is at work for, or null for one from before agents took turns. */
+  const starterOf = runId => startsBy({ run_id: runId }).at(-1) ?? null;
+  const recordStarter = (runId, profileName, start) => event(runId, 'service', STARTER, profileName, starterDetail(start));
+
+  /**
+   * Who starts a workflow run: the agent that has already started it, or else the one drawn from those
+   * whose turn it is. Call it in the write transaction that records the answer.
+   */
+  function whoStarts({ profileName, random }, { members }, workflowRunId) {
+    const starts = startsBy({ subject: profileName });
+    const before = workflowRunId === null ? undefined : starts.findLast(start => start.workflowRunId === workflowRunId);
+    const same = before && members.find(member => agentKey(member) === agentKey(before.agent));
+    if (same) return { workflowRunId, rotation: before.rotation, reason: 'kept', agent: same };
+    const { rotation, agent } = drawStarter({ members, turns: starts.filter(start => start.reason === 'turn'), random });
+    return { workflowRunId, rotation, reason: 'turn', agent };
+  }
+
+  /** With `turns` the agents of the profile take turns to start. The run's own copy of the profile lists its starter first. */
+  function createRun({ runWorktree, gitDir, profile, projectConfig, tree, commit, turns = null, link = currentLink() }) {
     absolute(runWorktree, 'createRun: runWorktree');
     absolute(gitDir, 'createRun: gitDir');
     demand(isObject(profile), 'createRun: profile must be an object');
     demand(isObject(projectConfig), 'createRun: projectConfig must be an object');
     text(tree, 'createRun: tree');
     text(commit, 'createRun: commit');
+    demandTurns(turns, 'createRun');
     const id = randomUUID();
     const at = time();
-    insert(db, 'crew_runs', {
-      id, run_worktree: runWorktree, git_dir: gitDir, round: 1, status: 'preparing', phase_source: null, phase_heading: null, scope: null,
-      profile, project_config: projectConfig, last_applied_tree: tree, integration_commit: commit, reopened: 0, worked_ms: 0, created_at: at, updated_at: at,
-    });
+    // It holds the write lock from its first read: two crews that begin at once never take the same turn.
+    db.transaction(() => {
+      const start = turns && whoStarts(turns, profile, link?.workflowRunId ?? null);
+      insert(db, 'crew_runs', {
+        id, run_worktree: runWorktree, git_dir: gitDir, round: 1, status: 'preparing', phase_source: null, phase_heading: null, scope: null,
+        profile: start ? startingWith(profile, start.agent) : profile,
+        project_config: projectConfig, last_applied_tree: tree, integration_commit: commit, reopened: 0, worked_ms: 0, created_at: at, updated_at: at,
+      });
+      if (start) recordStarter(id, turns.profileName, start);
+    }).immediate();
     return id;
   }
 
@@ -178,14 +209,28 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     });
   }
 
-  /** The round after a reported one: notes and earlier pieces stay, conversations and counts start again (§10.2). */
-  function newRound(runId, { brief, found: plan, profile, projectConfig, link = currentLink() }) {
+  /** Whether a brief comes from another workflow run than what the crew run last worked for. */
+  function forAnotherRun(runId, link) {
+    if (link === null) return false;
+    const last = readRows(db, 'events', { run_id: runId, kind: 'turn_origin' }).at(-1);
+    return !last || checkedOrigin(eventData(last)).workflowRunId !== link.workflowRunId;
+  }
+
+  /**
+   * The round after a reported one: notes and earlier pieces stay, conversations and counts start again (§10.2).
+   * Whoever started keeps the first place. Another workflow run has a starter of its own, and seats the members anew.
+   */
+  function newRound(runId, { brief, found: plan, profile: saved, projectConfig, link = currentLink(), turns = null }) {
     demandPlan(brief, plan, 'newRound');
-    demand(isObject(profile), 'newRound: profile must be an object');
+    demand(isObject(saved), 'newRound: profile must be an object');
     demand(isObject(projectConfig), 'newRound: projectConfig must be an object');
-    transaction(() => {
+    demandTurns(turns, 'newRound');
+    db.transaction(() => {
       const run = runOf(runId);
       demand(run.status === 'reported', 'newRound: the last round must be reported');
+      const start = turns && forAnotherRun(runId, link) ? whoStarts(turns, saved, link.workflowRunId) : null;
+      const profile = startingWith(saved, start?.agent ?? run.profile.members[0]);
+      if (start) recordStarter(runId, turns.profileName, start);
       const round = run.round + 1;
       update(db, 'crew_runs', { id: runId }, { round, reopened: 0, worked_ms: 0, profile, project_config: projectConfig, updated_at: time() });
       let room = profile.limits.active;
@@ -194,7 +239,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         && (isReady(member.worktree) || !existsSync(member.worktree)));
       const places = [...kept.filter(one => isReady(one.worktree)), ...kept.filter(one => !isReady(one.worktree))].map(one => one.id);
       for (const member of membersOf(runId)) {
-        setMember(runId, member.id, { config: configFor(member, profile, places.indexOf(member.id)), conversation_id: null, failed_turns: 0 });
+        const place = places.indexOf(member.id);
+        // An adaptive round begins with one member: that is the agent that starts the run, whoever sat there before.
+        const seated = start ? place >= 0 : adaptive && place === 0;
+        const config = seated ? standingAt(profile, place) : configFor(member, profile, place);
+        setMember(runId, member.id, { config, conversation_id: null, failed_turns: 0 });
         // Those it starts with count towards the round's limit, as the recruited ones do.
         const starts = adaptive ? member.id === places[0]
           : member.id !== REPORTER && member.status !== 'retired' && isReady(member.worktree) && room > 0;
@@ -206,7 +255,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       begin({ ...run, round, scope: null }, plan, brief, link);
       if (adaptive) recovery.renewHolds({ ...run, round });
       record(runId, 'round', String(round));
-    });
+    }).immediate();
   }
 
   /**
@@ -221,6 +270,11 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       pinIssues(db, run, brief, link, event);
       pinHistory(db, run, brief, link, event);
       if (adaptive) recovery.takeBrief(run, brief, link);
+      // Another workflow run that takes over an unfinished round goes on under whoever leads it.
+      const starter = starterOf(runId);
+      if (starter && link !== null && starter.workflowRunId !== link.workflowRunId) {
+        recordStarter(runId, starter.profile, { ...starter, workflowRunId: link.workflowRunId, reason: 'kept' });
+      }
       keepBrief(runId, run.round, brief);
       const units = unitsOf(run);
       if (run.scope !== 'follow_up' && units.some(unit => unit.done === 0)) {
@@ -1404,7 +1458,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     reserveSpecialist: ofRecovery('reserveSpecialist'), recoveryAnswer: ofRecovery('recoveryAnswer'), observeScope: ofRecovery('observeScope'),
     adaptive, read, setRun, beginFinish, refuseFinish, endUnfinishedTurns, addRepair, ask, deliver, startTurn, endTurn, record,
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
-    createRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
+    createRun, starterOf, forAnotherRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
     noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn, startFailed, resumeStarts,
   };

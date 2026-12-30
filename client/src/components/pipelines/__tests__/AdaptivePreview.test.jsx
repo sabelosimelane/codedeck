@@ -5,7 +5,7 @@ import React from 'react';
 import { createHash } from 'node:crypto';
 const toast = vi.hoisted(() => vi.fn());
 const readDevelopmentAssignment = vi.hoisted(() => vi.fn(async () => null));
-vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment }));
+vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment, StarterWarnings: () => null }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 vi.mock('lucide-react', () => {
   const Icon = () => null;

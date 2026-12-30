@@ -273,6 +273,22 @@ In Adaptive delivery, Verify runs a test correction in its disposable workspace,
 
 A disputed or insufficient review withholds the proposal. An unchanged proposal is not reviewed again to get another answer, and a reviewer that failed is not asked again for it until the list of trusted agents changes. Reviews share the limit of six workflow review calls a day.
 
+### Agents that take turns to start
+
+The agents of a Crew profile [take turns](../crew/README.md#who-starts-a-run) to start a run. That makes them comparable: over time each gets a similar mix of easy and hard work. **Settings → Agents → Crew** shows under each agent what it has to show for the runs it started, and marks one that is not holding its place. **Run workflow** repeats the mark for the profile that will build.
+
+| Shown | Meaning |
+| --- | --- |
+| Sent back per run | The measure: how often the independent check returned the work for repair, on average. A round counts once, however many defects it found |
+| Completed | Checked runs that completed. Stopped and failed ones stay in the total |
+| Time a run | The time all members spent, added up. Read it beside the measure: an agent can be sent back less because it costs more |
+
+- **What counts.** Runs of the last 10 rotations that one agent started alone, that have ended and that the independent check has judged at least once. Evals, runs in progress and briefs typed by hand count as started only.
+- **When an agent is marked.** It has at least 5 checked runs, the others have at least 5 together, its runs are sent back at least twice as often as theirs, and at least once more per run.
+- **What to do.** Raise its effort. If the same model already started with less effort in this profile, or there is no higher one, replace it. Both make a new agent, which starts without a record. CodeDeck changes nothing by itself.
+
+The thresholds are provisional. They were chosen by simulation from seven runs, all started by one agent. If future runs vary like those, about 1 in 25 profiles of three equal agents gets a wrong mark within 10 rotations, and an agent that is sent back twice as often is marked in about half the cases after 5 rotations and 7 in 10 after 10. When single runs vary far more, wrong marks become common. Review the thresholds once each agent has 5 checked runs, and look at the marked runs before you replace an agent. A result shared with peers says less about the starter than one it built alone. A checker may also be milder on work of its own model family, so use the same checker for all of them and read a small lead of its relatives with care.
+
 ### What is not covered
 
 - The four journeys run with scripted members and a scripted verifier, not with real agent CLIs. They show that the rules hold, not that the workflow is faster or better.

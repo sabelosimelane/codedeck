@@ -17,6 +17,12 @@ export function configFor(member, profile, place = Number(member.id.slice(1)) - 
   return slotsOf(profile)[place] ?? named(member.config.name) ?? profile.members[0];
 }
 
+/** Who sits at a place when a crew run is staffed anew: the line-up in its order, going round. */
+export function standingAt(profile, place) {
+  const line = profile.staffing === 'self' ? profile.members : slotsOf(profile);
+  return line[place % line.length];
+}
+
 export const pendingMerges = ({ merge_after = [] }, pieces) =>
   merge_after.filter(id => !pieces.some(other => other.id === id && other.status === 'merged'));
 

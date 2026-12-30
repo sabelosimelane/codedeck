@@ -4,6 +4,7 @@ import { Button, IconButton, Note, SegmentedControl } from '../ui/index.jsx';
 import { readCrewModels, readCrewSettings, saveCrewSettings } from '../../utils/crewSettings';
 import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName } from '../../../../shared/pipeline-definitions.mjs';
 import { useToast } from '../ToastContext';
+import { StarterRecord, StarterRule, useCrewStarters } from './CrewStarters';
 import { OtherErrors, SelectField, TextField, errorsByField, failureMessage } from './definitionForm';
 
 const STAFFING = [
@@ -202,6 +203,8 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
     );
     return () => { current = false; };
   }, [active, showToast]);
+  // A profile that is only a draft has started nothing.
+  const starters = useCrewStarters(active && saved !== null && selected !== null && Object.hasOwn(saved.profiles, selected) ? selected : null, saved?.revision);
   const offerOf = (provider) => {
     if (offered === null) return undefined;
     return typeof offered === 'string' ? { models: [], problem: offered } : offered.get(provider) ?? { models: [], problem: `No models are listed for ${provider}` };
@@ -315,6 +318,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
           {sizeInWords(form) && <Note role="status">{sizeInWords(form)} One more writes the report at the end of a round.</Note>}
 
           <h4 style={{ marginTop: 14 }}>{form.staffing === 'self' ? 'Developer models for automatic assignment' : 'Line-up'}</h4>
+          <StarterRule starters={starters} />
           <ul className="pipeline-nodes">
             {form.members.map((member, index) => {
               const n = index + 1;
@@ -341,6 +345,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
                     )}
                     {form.members.length > 1 && <IconButton tone="danger" aria-label={`Remove member ${n}`} onClick={() => removeMember(index)}><Trash2 size={13} /></IconButton>}
                   </div>
+                  <StarterRecord starters={starters} member={member} />
                 </li>
               );
             })}

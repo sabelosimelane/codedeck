@@ -55,6 +55,13 @@ const ALLOWED_WORD = new Set([
   'client/src/components/pipelines/builder/CrewPerformance.jsx',
   'client/src/components/pipelines/builder/__tests__/CrewPerformance.test.jsx',
   'client/e2e/workflow-performance.mjs',
+  // Who started the runs of a profile and how each did, from what the crew program answers.
+  'shared/crew-starters.mjs',
+  'server/pipelines/crew-starters.js',
+  'server/__tests__/crew-starters.test.js',
+  'server/__tests__/crew-starters-api.test.js',
+  'client/src/components/pipelines/CrewStarters.jsx',
+  'client/src/components/pipelines/__tests__/CrewStarters.test.jsx',
   'server/routes/crew-settings.js',
   'server/index.js',
   'server/__tests__/crew-settings.test.js',

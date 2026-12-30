@@ -178,7 +178,7 @@ export async function reuseRun(options) {
       try {
         const halt = new AbortController();
         const driver = await openCrew({
-          worktree: fixture.worktree, home: fixture.home, profileName: 'builder', print: () => {},
+          worktree: fixture.worktree, home: fixture.home, profileName: 'builder', print: () => {}, random: () => 0,
           env: { PATH: fixture.folder.root },
           autoChecks: true, adaptive: { intent: 'deliver' }, onCounts: () => halt.abort(),
           services: { any: () => false, has: () => false, up: async () => {}, env: async () => ({}) },

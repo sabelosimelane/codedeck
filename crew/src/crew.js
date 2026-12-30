@@ -30,6 +30,7 @@ import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
 import { claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
+import { agentKey } from './starters.js';
 import { checkedLink } from './turn-origin.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
@@ -93,7 +94,7 @@ const shownQuestion = ({ question, recommended, options }) => ({ question, recom
 
 export async function openCrew({
   worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
-  now = () => new Date(), usageRestMs = USAGE_REST_MS, autoChecks = false, adaptive = null, stopMs = 15_000,
+  now = () => new Date(), usageRestMs = USAGE_REST_MS, autoChecks = false, adaptive = null, stopMs = 15_000, random = Math.random,
 }) {
   absolute(worktree, 'openCrew: worktree');
   demand(typeof autoChecks === 'boolean', 'openCrew: autoChecks must be a boolean');
@@ -107,6 +108,7 @@ export async function openCrew({
   demand(typeof onCounts === 'function', 'openCrew: onCounts must be a function');
   demand(isObject(env), 'openCrew: env must be an object');
   demand(typeof now === 'function', 'openCrew: now must be a function');
+  demand(typeof random === 'function', 'openCrew: random must be a function');
   demand(Number.isInteger(usageRestMs) && usageRestMs >= 1, 'openCrew: usageRestMs must be a whole number of at least 1');
 
   demand(Number.isInteger(stopMs) && stopMs > 0 && stopMs <= 2 ** 31 - 1, 'openCrew: stopMs must be a positive timer interval');
@@ -114,7 +116,7 @@ export async function openCrew({
   const root = await checkWorktree(worktree);
   const checkAdaptiveProfile = given => demand(adaptive === null || given.staffing === 'self',
     `Adaptive development profile ${profileName} must use self staffing.`);
-  /** Pin the repository checks for each round and retain the first Adaptive profile. */
+  /** Pin the repository checks for each round. An Adaptive run keeps the profile it began with. */
   async function readSettings(pinnedProfile) {
     const read = { profile: pinnedProfile ?? loadProfile(home, profileName), config: autoChecks ? discoverChecks(root) : loadProjectConfig(root) };
     checkAdaptiveProfile(read.profile);
@@ -366,12 +368,24 @@ export async function openCrew({
     up.add(memberId);
   }
 
+  /** The agents of the profile take turns to start: who does now, where somebody else could have. */
+  function sayWhoStarts(id) {
+    if (new Set(profile.members.map(agentKey)).size === 1) return;
+    const { agent, reason, rotation } = board.starterOf(id);
+    print(reason === 'turn' ? `${agent.name} starts this run: its turn in rotation ${rotation}.` : `${agent.name} goes on with this run, which it started.`);
+  }
+
   async function prepare(brief) {
     useSettings(await readSettings());
     const gitDir = (await gitOutput(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
     const plan = unitsOf(brief);
     const start = await commitSnapshot(root, 'crew: the run worktree at the start');
-    const id = board.createRun({ runWorktree: root, gitDir, profile, projectConfig: config, tree: start.tree, commit: start.commit });
+    const id = board.createRun({
+      runWorktree: root, gitDir, profile, projectConfig: config, tree: start.tree, commit: start.commit, turns: { profileName, random },
+    });
+    // From here on the run's own copy counts: it lists whoever starts first.
+    useSettings({ profile: board.read(id).run.profile, config });
+    sayWhoStarts(id);
     try {
       await gitOutput(root, ['update-ref', refName(id, 'integration'), start.commit, '']);
       board.startRound(id, { brief, found: plan, link: workflowLink });
@@ -419,7 +433,8 @@ export async function openCrew({
     const { run } = state();
     if (run.status === 'reported') {
       // Invalid settings refuse the round, and the last one stays reported.
-      const next = await readSettings(adaptive === null ? undefined : run.profile);
+      const another = board.forAnotherRun(runId, workflowLink);
+      const next = await readSettings(adaptive === null || another ? undefined : run.profile);
       // What a review step or the owner changed since is in the new round's start (§10.2).
       await merge.takeInOutsideChanges();
       const plan = unitsOf(brief);
@@ -428,7 +443,7 @@ export async function openCrew({
       const going = adaptive === null ? [] : kept.slice(1);
       // Before the round is recorded: one that cannot be put at its start refuses the round, and an answer tries it whole.
       for (const member of kept.filter(one => ready(one) && !going.includes(one))) await merge.reset(member);
-      board.newRound(runId, { brief, found: plan, profile: next.profile, projectConfig: next.config });
+      board.newRound(runId, { brief, found: plan, profile: next.profile, projectConfig: next.config, turns: { profileName, random } });
       refused = null;
       useStored();
       later = plan.later;
@@ -440,6 +455,7 @@ export async function openCrew({
       resting.clear();
       stalled = 0;
       print(`Round ${state().run.round} starts.`);
+      if (another) sayWhoStarts(runId);
     } else {
       const plan = unitsOf(brief);
       board.rebrief(runId, { brief, found: plan });

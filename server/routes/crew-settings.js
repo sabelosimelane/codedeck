@@ -4,9 +4,11 @@ import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { CrewSettingsError } from '../crew-settings.js';
 import { assignmentAt, pinnedAssignment, qualityReport, deliveryOrigins } from '../pipelines/crew-quality.js';
+import { checkedOutcome, scoreStarters } from '../pipelines/crew-starters.js';
 import { InvalidVerificationEvidence, verificationRequests } from '../pipelines/verification-requests.js';
 import { qualityDimensions, validateQualityPage } from '../../shared/crew-quality.mjs';
-import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { validateStarterPage } from '../../shared/crew-starters.mjs';
+import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName, isUuid } from '../../shared/pipeline-definitions.mjs';
 import { crewStatuses, isCrewRunId, validateCrewEffortPage } from '../../shared/crew-performance.mjs';
 import { DEFAULT_SIZE, MAX_SIZE, paginate, parseCollectionQuery } from './collection-query.js';
 
@@ -195,10 +197,20 @@ async function qualityPage({ page, size, direction, source: filter, field, ...sc
   return validateQualityPage({ asOf, source: filter, summary, ...paginate(rows, { page, size, direction, field }) });
 }
 
+const starterQuery = {
+  sortFields: ['name'], defaultSort: 'name,asc',
+  filters: [{ name: 'profile', parse: (value) => {
+    if (!isDevelopmentProfileName(value)) throw fieldError('profile', DEVELOPMENT_PROFILE_RULE);
+    return value;
+  } }],
+};
+
 /**
  * `GET` and `PUT /api/crew-settings`: whether crews are switched on and their profiles. The crew
  * program validates every field and holds the revision; this passes on what it says.
  * `GET /api/crew-settings/models`: the models each CLI offers, one entry for each CLI.
+ * `GET /api/crew-settings/starters`: the agents of a profile as they take turns to start a run, how
+ * often the independent check sent their runs back, and which of them is not holding its place.
  * `PUT /api/crew-performance/quality/review`: save a versioned decision about an observed repair.
  * `GET /api/crew-performance/effort`: member measurements linked to exact assignment attempts.
  * `GET /api/crew-performance`: a page of local run measurements, computed by the crew program.
@@ -292,6 +304,23 @@ export function createCrewSettingsRouter({ service, pipelineRunStore, noteStore,
   router.all(`${BASE}/models`, (_req, res, next) => {
     res.set('Allow', 'GET');
     next(new CrewSettingsError('Use GET to read the models', 405));
+  });
+  router.get(`${BASE}/starters`, route(async (req, res, next) => {
+    if (req.method !== 'GET') return next();
+    const query = parseCollectionQuery(req.query, starterQuery, fieldError);
+    const { profile } = query.filters;
+    if (profile === undefined) throw fieldError('profile', 'Name a crew profile');
+    if (typeof pipelineRunStore?.get !== 'function' || typeof noteStore?.list !== 'function') {
+      throw new Error('crew starters: a run store and note store are required');
+    }
+    const reply = await service.starters({ profile });
+    const rows = scoreStarters(reply, id => checkedOutcome(pipelineRunStore.get(id), noteStore));
+    res.set('Cache-Control', 'no-store')
+      .json(validateStarterPage({ asOf: reply.asOf, profile, rotation: reply.rotation, ...paginate(rows, query) }));
+  }));
+  router.all(`${BASE}/starters`, (_req, res, next) => {
+    res.set('Allow', 'GET');
+    next(new CrewSettingsError('Use GET to read who starts the runs', 405));
   });
   router.use(BASE, (_req, _res, next) => next(new CrewSettingsError('Crew settings endpoint not found', 404)));
 
