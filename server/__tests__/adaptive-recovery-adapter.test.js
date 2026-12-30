@@ -1,6 +1,8 @@
 /** The repair records as CodeDeck reads them from the crew program, and the owner's answer handed to it. */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import { validateCrewRecoveryPage } from '../../shared/crew-performance.mjs';
+import { HOLD_ADVICE } from '../../shared/owner-questions.mjs';
 import { createCrewSettings } from '../crew-settings.js';
 
 const workflowRunId = '00000000-0000-4000-8000-000000000051';
@@ -20,6 +22,16 @@ const answering = reply => vi.fn((_file, _args, _options, callback) => {
 const named = ({ crewRunId, ...fields }) => ({ ...fields, boardId: crewRunId });
 const read = (rows, extra) => validateCrewRecoveryPage(page(rows, extra), query);
 
+it('adaptive-owner-question: knows the advice for a blocked repair as the crew program gives it', () => {
+  expect(readFileSync(new URL('../../crew/src/board/recovery.js', import.meta.url), 'utf8')).toContain(`recommended: '${HOLD_ADVICE}'`);
+});
+
+it('adaptive-owner-question: finds a request for authority by the same words as the crew program', () => {
+  const words = file => /\/\/ <authority words>\n([^]*)\/\/ <\/authority words>/.exec(readFileSync(new URL(file, import.meta.url), 'utf8'))?.[1];
+  expect(words('../../shared/owner-questions.mjs')).toContain('mixesAuthority');
+  expect(words('../../crew/src/board/owner-questions.js')).toBe(words('../../shared/owner-questions.mjs'));
+});
+
 const bodies = [
   ['repair_chain', 'R2', 'm1', { key: 'session.fresh', risk: null, episode: 2, reopens: 'R1', source: 'verify', originalOwner: 'm1', used: 0, priorFailed: [{ stage: 'repair', approach: 'Retry' }] }],
   ['repair_link', 'R1', 'service', { type: 'alias', value: 'session.current' }],
@@ -33,6 +45,10 @@ const bodies = [
   ['repair_hold', 'R1', 'service', row.body],
   ['repair_answer', 'R1', 'owner', { questionId: 'Q3', generation: 1, operationId, answer: 'Go on', via: 'host' }],
   ['recovery_scope', 'board', 'service', { ready: 1, held: 2, holds: [{ ruleId: 'R1', pieces: ['P1'], dependants: ['P2'], free: ['P3'] }] }],
+  ['ready_scope', 'board', 'service', {
+    waiting: 'answers', asked: ['Q1'], total: 1, items: [{ id: 'T1', text: 'Carton', state: 'held', questionIds: ['Q1'], ruleIds: [], after: [] }],
+    budget: { minutesUsed: 3, minutesLimit: 60, tokensUsed: 10, tokensLimit: null, unknownTurns: 0 },
+  }],
 ];
 
 describe('adaptive-recovery: the page the adapter accepts', () => {
@@ -113,6 +129,15 @@ describe('adaptive-recovery: handing over an answer', () => {
     const [command, body] = execFile.mock.calls[0][1].slice(1);
     expect(command).toBe('recovery-answer');
     expect(JSON.parse(body)).toEqual(input);
+  });
+
+  it('passes the version of a typed question on, and refuses one that is no sequence', async () => {
+    const execFile = answering({ state: 'applied', reason: null });
+    const settings = createCrewSettings({ execFile });
+    await settings.recoveryAnswer({ ...given, action: 'accept_recommendation', questionSeq: 7 });
+    expect(JSON.parse(execFile.mock.calls[0][1][2])).toEqual({ ...input, action: 'accept_recommendation', questionSeq: 7 });
+    for (const questionSeq of [0, 1.5, '7', null]) await expect(settings.recoveryAnswer({ ...given, questionSeq })).rejects.toThrow(/questionSeq/);
+    expect(execFile).toHaveBeenCalledTimes(1);
   });
 
   it.each([null, {}, { state: 'done', reason: null }, { state: 'conflict', reason: 3 }, { state: 'applied' }])('refuses the reply %j', async reply => {

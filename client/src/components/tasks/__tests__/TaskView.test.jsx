@@ -45,7 +45,7 @@ describe('TaskView', () => {
     const holds = await screen.findByRole('region', { name: 'Blocked work' });
     expect(screen.queryByRole('region', { name: 'Objective result' })).toBeNull();
     expect(screen.queryByRole('region', { name: 'Adaptive activity' })).toBeNull();
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2); // blocked work and the questions for the owner; the closed details read nothing
     const toggle = screen.getByRole('button', { name: 'Run details', expanded: false });
     expect(screen.getByText('Check the fixture')).toBeTruthy();
     fireEvent.click(toggle);

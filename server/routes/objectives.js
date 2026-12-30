@@ -1,6 +1,7 @@
 import express from 'express';
 import { randomUUID } from 'node:crypto';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { ANSWER_ACTIONS } from '../../shared/owner-questions.mjs';
 import { DEFAULT_WINDOW_DAYS } from '../pipelines/objective-projection.js';
 import { RECORD_KINDS, RECORD_STATES, filterAndPageRecords } from '../pipelines/adaptive-visibility.js';
 import { paginate, parseCollectionQuery } from './collection-query.js';
@@ -126,13 +127,20 @@ function answerText(value, maximum) {
     && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
 }
 
+/** One decision: an answer in words, or the recommendation as it is shown. */
 function parseAnswer(body) {
   if (body === null || typeof body !== 'object' || Array.isArray(body)) {
     throw invalid([{ field: 'body', message: 'Send a JSON object' }]);
   }
-  const errors = Object.keys(body).filter(field => !Object.hasOwn(ANSWER_FIELDS, field))
+  const accepts = body.action === 'accept_recommendation';
+  const errors = Object.keys(body).filter(field => field !== 'action' && !Object.hasOwn(ANSWER_FIELDS, field))
     .map(field => ({ field, message: 'Unknown field' }));
+  if (Object.hasOwn(body, 'action') && !ANSWER_ACTIONS.includes(body.action)) errors.push({ field: 'action', message: `Use one of: ${ANSWER_ACTIONS.join(', ')}` });
   for (const [field, [check, message]] of Object.entries(ANSWER_FIELDS)) {
+    if (field === 'answer' && accepts) {
+      if (Object.hasOwn(body, 'answer')) errors.push({ field, message: 'Leave the answer out to accept the recommendation' });
+      continue;
+    }
     if (!Object.hasOwn(body, field) || !check(body[field])) errors.push({ field, message });
   }
   if (errors.length) throw invalid(errors);
@@ -230,9 +238,9 @@ export function createObjectivesRouter({ runStore, projection, onAnswer }) {
     try {
       result = journal.appendAnswer(runId, input);
     } catch (error) {
-      if (error.status === 404) throw new ObjectiveError('This run has no matching recovery question', 404);
-      if (error.status === 409) throw conflict('This recovery answer conflicts with an existing operation or question. Read the question again.');
-      if (error.status === 400) throw invalid([{ field: 'body', message: 'The recovery answer is invalid' }]);
+      if (error.status === 404) throw new ObjectiveError('This run has no matching question', 404);
+      if (error.status === 409) throw conflict('This answer conflicts with an existing operation or a newer question. Read the question again.');
+      if (error.status === 400) throw invalid([{ field: 'body', message: 'The answer is invalid' }]);
       throw error;
     }
     if (!result.replayed && onAnswer) {

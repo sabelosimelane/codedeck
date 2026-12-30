@@ -125,8 +125,15 @@ function checkFields(value, rules, file, at = '') {
   for (const [key, [what, test]] of Object.entries(rules)) demand(Object.hasOwn(value, key) && test(value[key]), `${file}: ${at}${key} ${what}`);
 }
 
+/** The OBLIGATIONS line of a brief, or null: two briefs with the same line are about the same request. */
+export function obligationsLine(brief) {
+  const lines = new Set([...brief.matchAll(OBLIGATIONS_LINE)].map(match => match[0]));
+  demand(lines.size <= 1, 'the brief has more than one OBLIGATIONS line, and they differ');
+  return [...lines][0] ?? null;
+}
+
 /** What the owner asked for, from the file the brief's OBLIGATIONS line pins by its SHA-256. */
-function readObligations(root, brief) {
+export function readObligations(root, brief) {
   const lines = new Map([...brief.matchAll(OBLIGATIONS_LINE)].map(match => [match[0], match]));
   demand(lines.size > 0, 'the brief has no OBLIGATIONS line, which an adaptive round needs');
   demand(lines.size === 1, 'the brief has more than one OBLIGATIONS line, and they differ');
@@ -143,7 +150,11 @@ function readObligations(root, brief) {
     throw new TypeError(`${file} must be JSON`);
   }
   demand(isObject(value), `${file} must be a JSON object`);
-  checkFields(value, Object.hasOwn(value, 'phases') ? { ...OBLIGATIONS, ...PHASES } : OBLIGATIONS, file);
+  checkFields(value, {
+    ...OBLIGATIONS,
+    ...(Object.hasOwn(value, 'phases') && PHASES),
+    ...(Object.hasOwn(value, 'decisions') && { decisions: ['must be owner-v1', entry => entry === 'owner-v1'] }),
+  }, file);
   const ids = new Set();
   value.obligations.forEach((one, index) => {
     const at = `obligations[${index}]`;
@@ -167,15 +178,16 @@ const everything = () => ({ source: null, heading: null, later: [], units: [brie
  * what follows is a repair.
  */
 function adaptiveUnits(root, brief) {
-  const { intent, progressFile, phases: only = null, obligations } = readObligations(root, brief);
+  const { intent, progressFile, phases: only = null, obligations, decisions } = readObligations(root, brief);
+  const capability = decisions === undefined ? {} : { decisions };
   if (intent === 'deliver' && progressFile !== null && phasesOf(root, progressFile).length > 0) {
-    return { ...(currentPhase(root, progressFile, only) ?? everything()), intent };
+    return { ...(currentPhase(root, progressFile, only) ?? everything()), intent, ...capability };
   }
   const units = obligations.map((one, index) => {
     const told = `${one.id}: ${one.text}`;
     return { id: `T${index + 1}`, text: told, line: null, digest: digestOf(told) };
   });
-  return { source: null, heading: null, later: [], units, intent };
+  return { source: null, heading: null, later: [], units, intent, ...capability };
 }
 
 export function readUnits({ brief, worktree, adaptive = false }) {

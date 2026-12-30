@@ -1792,5 +1792,66 @@
         "cannot close the run once Develop has had its terminal"
       ]
     ]
+  },
+  {
+    "id": "owner-question-no-automatic-answer",
+    "owner": "Workflow engine",
+    "risk": "critical",
+    "rule": "In a run that protects its owner decisions, only declared technical choices are answered automatically. A mixed or undeclared request approves nothing, and one text never answers protected questions or a technical one that also asks for access or for leave to delete, share or change something kept. An automatic answer is sent only while the questions are declared as they were judged. Older runs keep their rules.",
+    "sources": [
+      "server/pipelines/owner-decisions.js",
+      "shared/owner-questions.mjs",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "answers no request that mixes it with access to something restricted"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "refuses one text for all of it, and takes the single answers"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "refuses an unbound request, says why and approves nothing"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "leaves the technical choice to the owner when agents do not decide"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "opens no way for one text to answer the rest"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "answers a run that pinned nothing as it always did"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question.test.js",
+        "holds a question of kind"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question.test.js",
+        "classifies disclosure requests:"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "answers no request to read something private or confidential"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "sends no general answer to a request that mixes it with access"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "sends nothing for a request to delete or erase something"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "settles no technical choice that became a request for permission before Enter"
+      ]
+    ]
   }
 ]

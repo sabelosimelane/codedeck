@@ -1197,6 +1197,78 @@
     ]
   },
   {
+    "id": "owner-question-decision",
+    "owner": "Objective journal and relay",
+    "risk": "critical",
+    "rule": "A decision binds one operation to the exact version of one question. It is stored before it is delivered, applied once across lost replies and restarts, and leaves every other question open. It reaches only the request it is about, as that step declares and shows it at that moment: this is checked again after the last wait before Enter, and a text that no longer fits is taken out of the input and leaves no record. A request that was cut wakes nothing.",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/recovery-relay.js",
+      "server/routes/objectives.js",
+      "shared/owner-questions.mjs",
+      "server/pipelines/run-engine.js",
+      "server/pipelines/owner-decisions.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "answers one of two questions with the same words"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "settles a race of identical retries"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "stores the exact recommendation that was shown"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "names the exact version the owner saw to the board"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "applies a decision once when the reply of the board is lost"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "hands a stopped run nothing"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-journey.test.js",
+        "takes one decision at a time to the board, once"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "a decision the board has wakes"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "takes both forms of a decision about a question ID"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "types nothing once the question was"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question.test.js",
+        "lets only an intake question name the request"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "takes a typed answer back when its question was"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-engine.test.js",
+        "waits for nothing between the last check and Enter"
+      ],
+      [
+        "server/__tests__/adaptive-owner-question-host.test.js",
+        "as often as it is whole"
+      ]
+    ]
+  },
+  {
     "id": "provider-sidebar-prompt",
     "owner": "Agent status classifier",
     "rule": "An idle Grok or Kiro prompt stays ready when a sidebar or boxed pane prefixes the conversation.",
@@ -1238,6 +1310,44 @@
       ["server/__tests__/suggestion-protocol-reports.test.js", "must not claim control"],
       ["server/__tests__/suggestion-protocol-reports.test.js", "claim control without counting as typing"],
       ["server/__tests__/suggestion-protocol-reports.test.js", "as user input rather than a report"]
+    ]
+  },
+  {
+    "id": "ready-work-relay",
+    "owner": "Objective journal",
+    "risk": "critical",
+    "rule": "The host shows the last ready and held work its board reported, also after a restart, and refuses a damaged record. A decision lets the terminal go on only when the board put that question in the step and attempt that waits.",
+    "sources": [
+      "server/pipelines/objective-journal.js",
+      "server/pipelines/objective-projection.js",
+      "server/pipelines/recovery-relay.js",
+      "shared/objective-records.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "merges what is ready before any reply, waits without a turn over a restart and a crash"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "leaves a stopped run stopped when the answer comes, until Resume"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work-journey.test.js",
+        "diagnoses the clear symptom while a permission and an unclear request wait"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "shows the last ready and held work together, also after a restart of the server"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "stores nothing of a record with a wrong field"
+      ],
+      [
+        "server/__tests__/adaptive-ready-work.test.js",
+        "lets the terminal go on when the board put the question again there"
+      ]
     ]
   },
   {

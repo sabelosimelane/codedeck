@@ -1,4 +1,5 @@
 /** Holds read from the board of members, and the owner's answers handed back to it once. */
+import { HOLD_ADVICE } from '../../shared/owner-questions.mjs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
@@ -75,7 +76,7 @@ function program() {
   return self;
 }
 
-function world({ adaptive = true, objective = { version: 'objective-v1', continuesRunId: null } } = {}) {
+function world({ adaptive = true, decisions = null, objective = { version: 'objective-v1', continuesRunId: null } } = {}) {
   const db = new Database(':memory:');
   cleanup.push(() => db.close());
   const runStore = createRunStore(db, { now: () => START, interruptOnStart: false });
@@ -96,7 +97,7 @@ function world({ adaptive = true, objective = { version: 'objective-v1', continu
   const journal = runStore.quality.objectives;
   // Only the status, the request and the revision of the run matter here.
   const over = { status: 'running', inputRequest: null, updatedAt: START };
-  const definition = { ...run.definition, ...(adaptive && { adaptive: { policy: 'adaptive-v1' } }) };
+  const definition = { ...run.definition, ...(adaptive && { adaptive: { policy: 'adaptive-v1', ...(decisions && { decisions }) } }) };
   const seen = { get: id => (id === run.id ? { ...run, definition, ...over } : null), quality: runStore.quality };
   const board = program();
   const warn = vi.fn();
@@ -113,6 +114,33 @@ function world({ adaptive = true, objective = { version: 'objective-v1', continu
   return { run, id: run.id, journal, over, board, warn, resume, relay: relayOf(), relayOf, waits, answer, holdOf };
 }
 const states = w => w.journal.holds(w.id).map(hold => [hold.boardQuestionId, hold.state]);
+
+describe('adaptive-owner-question: a hold beside another question', () => {
+  const HOLD = `1. [Q1] Repair blocked: what about R1?\n   a) Go on\n   Recommended: ${HOLD_ADVICE}`;
+  const answered = async questions => {
+    const w = world({ decisions: 'owner-v1' });
+    w.board.hold(w.id, 'Q1', 'R1');
+    await w.relay.sync(w.id);
+    w.waits(questions);
+    w.answer('Q1', 'Use the other parser');
+    await w.relay.sync(w.id);
+    expect(w.holdOf('Q1').state).toBe('applied');
+    return w;
+  };
+
+  it('lets the terminal go on when it asks about the hold alone', async () => {
+    const w = await answered(HOLD);
+    expect(w.resume.mock.calls).toEqual([[w.id, 'Use the other parser']]);
+  });
+
+  it.each([
+    ['an undeclared one', '2. May I read the ledger?\n   Recommended: Yes'],
+    ['a technical one', '2. [Q2] Array or map?\n   Recommended: A map'],
+  ])('types nothing into a terminal that asks %s with it', async (_name, other) => {
+    const w = await answered(`${HOLD}\n${other}`);
+    expect(w.resume).not.toHaveBeenCalled();
+  });
+});
 
 describe('adaptive-recovery relay: reading the board', () => {
   it('imports every page in order once and goes on from the last row', async () => {
@@ -406,7 +434,7 @@ describe('adaptive-recovery relay in the real backend', () => {
       await spied.router.onAnswer(spied.runId);
       expect(spied.order.at(-1)).toEqual(['deliver', spied.runId]);
       await spied.relay.resume(spied.runId, 'Go on');
-      expect(spied.order.at(-1)).toEqual(['answer', spied.runId, 'Go on']);
+      expect(spied.order.at(-1)).toEqual(['answer', spied.runId, 'Go on', { decided: true }]);
       // It talks to the program through the real adapter.
       expect(await spied.relay.board.recoveryAnswer({ workflowRunId: spied.runId, boardId: BOARD, questionId: 'q', generation: 1, operationId: BOARD, answer: 'Go on' }).catch(error => error.message)).toMatch(/invalid questionId/);
       deck.signal();

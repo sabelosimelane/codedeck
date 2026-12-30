@@ -17,7 +17,11 @@ const investigating = mode === 'investigate';
 // STANDIN_RECOVERY: {plan, issue, priorApproach, succeed: [attempt], lose, split}. One action a turn. A piece
 // whose paths begin `src/a` is the failing one; each turn on it that acts is added to STANDIN_LOG.attempts.
 const recovering = mode === 'recovery';
-const adaptive = recovering || investigating || staffing || mode === 'adaptive' || mode === 'adaptive-interrupted';
+// `ready` works one piece a turn as the file STANDIN_READY says: {ask, plan, recruit, diagnose, pieces: {title: {ask, gate, preview, summary}}}.
+// `preview` stands for opening a preview: a file outside the project that shows it was opened.
+// What it saw and was refused goes to STANDIN_LOG.ready.
+const readying = mode === 'ready';
+const adaptive = recovering || readying || investigating || staffing || mode === 'adaptive' || mode === 'adaptive-interrupted' || mode === 'owner-decisions';
 const reporting = (process.env.STANDIN_REPORTER || 'report').split(',');
 
 const done = () => process.stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01, usage: { input_tokens: Number(process.env.STANDIN_TOKENS || 10), output_tokens: 5 } })}\n`);
@@ -148,10 +152,10 @@ async function meet(you, round) {
 const MINUTE = 60_000;
 /** Asks for a peer for the first piece nobody holds, and keeps the reply for the test. */
 function askForPeer(pieceId) {
-  const unfinished = crew('status').pieces.items.filter(piece => piece.kind !== 'split' && !['merged', 'dropped'].includes(piece.status));
+  const unfinished = crew('status').pieces.items.filter(piece => piece.kind !== 'split' && !['merged', 'dropped'].includes(piece.status) && !piece.waits_for?.length);
   const free = unfinished.find(piece => piece.status === 'open' && (!pieceId || piece.id === pieceId));
   if (!free) return;
-  const second = mode === 'staffing' || investigating ? 6 : 1;
+  const second = mode === 'staffing' || investigating || readying ? 6 : 1;
   const estimate = {
     basis: { kind: 'judgement', evidence: 'Two folders of about the same size.' },
     work: unfinished.map((piece, index) => ({ piece: piece.id, ms: (index === 0 ? 8 : second) * MINUTE })),
@@ -392,7 +396,50 @@ function recover() {
   appendFileSync(log, `${JSON.stringify(seen)}\n`);
 }
 
+async function readyWork() {
+  const script = JSON.parse(readFileSync(process.env.STANDIN_READY, 'utf8'));
+  const say = found => appendFileSync(`${process.env.STANDIN_LOG}.ready`, `${JSON.stringify({ member: status.you, ...found })}\n`);
+  const ask = (list, name) => { if (list && once(name)) { for (const args of list) crew('ask-owner', ...args); return true; } return false; };
+  let now = crew('status');
+  if (now.pieces.items.some(piece => piece.kind === 'split' && piece.status !== 'merged')) {
+    ask(script.ask, 'asked');
+    const refused = refusal(...(([, ...file]) => ['plan', 'add', ...file])(commandFile('plan', script.plan)));
+    if (refused) { say({ plan: refused }); return; }
+    now = crew('status');
+  }
+  const pieces = now.pieces.items;
+  const titled = title => pieces.find(piece => piece.title === title);
+  if (now.you === 'm1' && script.recruit && once('recruited')) askForPeer(titled(script.recruit).id);
+  for (const piece of pieces.filter(one => one.status === 'open' && one.waits_for.length > 0)) say({ claim: piece.title, refused: refusal('claim', piece.id) });
+  if (!now.holds) {
+    const free = pieces.find(piece => piece.status === 'open' && piece.waits_for.length === 0 && refusal('claim', piece.id) === null);
+    if (!free) return;
+    now = crew('status');
+  }
+  const held = now.holds;
+  const step = script.pieces?.[held.title] ?? {};
+  const [folder] = held.paths;
+  if (step.ask && once(`asked-${held.id}`)) {
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(path.join(folder, 'half.txt'), 'half done\n');
+    if (step.askGate) await until(step.askGate, () => existsSync(step.askGate));
+    for (const args of step.ask) crew('ask-owner', ...args);
+    say({ finish: held.title, refused: refusal('finish', '--summary', 'too early', '--tested', 'node --test early.test.cjs | 1 passed') });
+    return;
+  }
+  if (held.unfinished_work) git('checkout', held.unfinished_work.at(-1), '--', folder);
+  if (step.gate) {
+    writeFileSync(`${step.gate}.waits`, '');
+    await until(step.gate, () => existsSync(step.gate));
+  }
+  say({ built: held.title });
+  if (step.preview) writeFileSync(step.preview, '');
+  if (script.diagnose || step.summary) crew('finish', '--summary', step.summary ?? 'Cause, evidence and scope', ...(script.diagnose ? [] : ['--tested', 'node --test none.test.cjs | 1 passed']));
+  else deliver(held);
+}
+
 async function build() {
+  if (readying) return readyWork();
   if (recovering) return recover();
   if (mode === 'grow' && crew('status').you === 'm2') {
     const open = crew('piece', 'list').items.find(piece => piece.status === 'open');
@@ -414,6 +461,12 @@ async function build() {
       const split = pieces.find(piece => piece.kind === 'split');
       if (adaptive && now.holds?.id !== split.id) throw new Error('The first adaptive turn must already hold the split');
       if (!now.holds) crew('claim', split.id);
+      if (mode === 'owner-decisions' && once('asked-owner-decisions')) {
+        crew('ask-owner', '--question', 'May I open preview?', '--kind', 'permission', '--targets', 'T2', '--recommended', 'Allow');
+        crew('ask-owner', '--question', process.env.STANDIN_QUESTION ?? 'Use the workspace runtime?', '--kind', 'technical', '--targets', 'T1',
+          '--recommended', 'Use the pinned runtime', '--rule-path', 'docs/todo.md', '--rule-line', '2', '--rule-quote', 'Add the form');
+        return;
+      }
       if (mode === 'ask-seven' && !answered()) {
         for (let n = 1; n <= 7; n += 1) crew('ask-owner', '--question', `Question ${n}?`, '--recommended', 'yes');
         return;
@@ -482,7 +535,7 @@ async function build() {
       if (pieces.some(piece => piece.id === 'P2' && piece.status === 'open')) crew('piece', 'drop', 'P2');
       return;
     }
-    const next = now.holds ?? pieces.find(piece => piece.status === 'open');
+    const next = now.holds ?? pieces.find(piece => piece.status === 'open' && !piece.waits_for?.length);
     if (!next) {
       const covered = new Set(pieces.filter(piece => piece.status !== 'dropped').flatMap(piece => piece.covers));
       const missing = now.units.filter(unit => !unit.done && !covered.has(unit.id));

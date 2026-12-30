@@ -14,6 +14,7 @@ import { openDatabase } from './board/db.js';
 import { roundBudget } from './budget.js';
 import { internalRepair, readRows } from './board/rows.js';
 import { readUnits } from './board/units.js';
+import { MOST_ANSWER, protectedKind } from './board/recovery-records.js';
 import { loadProjectConfig } from './config.js';
 import { discoverChecks } from './discover-checks.js';
 import { forScheduling } from './investigation.js';
@@ -29,7 +30,7 @@ import { ALL_FAILED, asksFor, FINAL_CHECK, isBareAcceptance, LIMIT_REACHED, plac
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
-import { claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
+import { claimToSuspend, claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
 import { agentKey } from './starters.js';
 import { checkedLink } from './turn-origin.js';
 import { runTurn } from './turns.js';
@@ -69,28 +70,41 @@ async function checkWorktree(folder) {
 }
 
 const finished = ({ units, pieces }) => units.every(unit => unit.done === 1) && pieces.every(piece => ['merged', 'dropped'].includes(piece.status));
-function uncoveredOf({ units, pieces }) {
+/** The units no piece covers yet, without those that wait for the owner. */
+function uncoveredOf({ units, pieces, heldUnits = [] }) {
   if (pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) return [];
   const covered = new Set(forScheduling(pieces).filter(piece => piece.status !== 'dropped').flatMap(piece => piece.covers));
-  return units.filter(unit => unit.done === 0 && !covered.has(unit.id));
+  return units.filter(unit => unit.done === 0 && !covered.has(unit.id) && !heldUnits.includes(unit.id));
 }
-const boardLines = pieces => pieces.map(piece => `- ${piece.id} ${piece.status}: ${piece.title}`).join('\n');
+const boardLines = pieces => pieces.map(piece => `- ${piece.id} ${piece.status}${waitsForOwner(piece) ? `, waits for ${piece.waits_for.join(', ')}` : ''}: ${piece.title}`).join('\n');
 const behind = (worktree, integration) => gitOutput(worktree, ['merge-base', '--is-ancestor', integration, 'HEAD']).then(() => false, error => {
   if (error.code !== 1) throw error;
   return true;
 });
+/** What no text typed at the terminal answers. */
+const needsMoreThanText = question => protectedKind(question.decisionKind) || question.mixed === true;
 /** The questions that are put now: a reached limit or a blocked repair alone, so that the answer is about nothing else. */
-const putOf = questions => {
+const putOf = (questions, ownerDecisions) => {
   const alone = [LIMIT_REACHED, RECOVERY].map(opening => questions.find(question => asksFor(question, opening))).find(Boolean);
-  return alone ? [alone] : questions.slice(0, MOST_QUESTIONS);
+  if (alone) return [alone];
+  if (!ownerDecisions) return questions.slice(0, MOST_QUESTIONS);
+  const direct = questions.filter(question => !needsMoreThanText(question));
+  if (direct.length > 0) return direct.slice(0, MOST_QUESTIONS);
+  // Together, so that the decision about any of them lets its work go on. One that mixes a technical choice with
+  // access can be answered by nobody, so it hides no decision.
+  const bound = questions.filter(question => !question.mixed);
+  return bound.length > 0 ? bound.slice(0, MOST_QUESTIONS) : questions.slice(0, 1);
 };
 const asksForPlace = question => asksFor(question, LIMIT_REACHED) && question.question.includes(' members ');
-/** A question about one blocked rule or one more member: what is not blocked goes on meanwhile. */
-const leavesWorkFree = question => asksFor(question, RECOVERY) || asksForPlace(question);
+/** A decision of the owner's, a blocked rule or one more member: what does not wait for it goes on meanwhile. */
+const leavesWorkFree = question => asksFor(question, RECOVERY) || asksForPlace(question) || (question.decisionKind !== undefined && question.decisionKind !== 'service');
+const waitsForOwner = piece => (piece.waits_for?.length ?? 0) > 0;
 /** What the reporter writes its REDESIGN lines from: each diagnosis of each rule once. */
 const diagnosesOf = pieces => [...new Map(pieces.filter(piece => piece.recovery).map(piece => [piece.recovery.id, piece.recovery])).values()]
   .flatMap(chain => chain.diagnoses.map(diagnosis => ({ rule: chain.id, ...diagnosis })));
-const shownQuestion = ({ question, recommended, options }) => ({ question, recommended, ...(options.length > 0 && { options }) });
+const shownQuestion = ({ id, question, recommended, options }, bound) => ({
+  question: bound ? `[${id}] ${question}` : question, recommended, ...(options.length > 0 && { options }),
+});
 
 export async function openCrew({
   worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
@@ -154,6 +168,7 @@ export async function openCrew({
   let lastFailure = '';
   // Turns of members without a piece that changed nothing, since anything last changed.
   let stalled = 0;
+  let lastPut = null;
   let changed = false;
   let wake = null;
   const notify = () => {
@@ -224,6 +239,15 @@ export async function openCrew({
     dispatchedStops.delete(stop.id);
   }
 
+  /** Puts the unfinished work of a claim that waits for the owner under a ref, so that its member can build something else. */
+  async function putAway({ id, memberId }) {
+    const member = state().members.find(one => one.id === memberId);
+    const gone = ['retired', 'failed'].includes(member.status);
+    if (!gone) await Promise.allSettled(memberChecks.get(memberId) ?? []);
+    // Whoever left the crew has its work kept with its worktree.
+    board.suspensionSettled(runId, id, gone ? null : await merge.reset(member));
+  }
+
   function test(who, check) {
     // The shared check service asks for its signal after async identity reads.
     const active = activeTurns.get(who.memberId);
@@ -274,7 +298,7 @@ export async function openCrew({
         board: () => ownerBoard(db, runId),
         recoveryAnswer: ({ workflowRunId, crewRunId, ...given }) => {
           demand(crewRunId === runId, 'recovery.answer: the answer is meant for another crew run');
-          const result = board.recoveryAnswer(runId, { ...given, via: 'host' });
+          const result = board.recoveryAnswer(runId, { ...given, workflowRunId, via: 'host' });
           notify();
           return result;
         },
@@ -427,6 +451,7 @@ export async function openCrew({
 
   async function takeBrief(brief) {
     lastBrief = brief;
+    lastPut = null;
     if (!runId) return prepare(brief);
     refused = brief;
     await serve();
@@ -473,8 +498,24 @@ export async function openCrew({
     await serve();
     // The answer to a refused round: it is tried again.
     if (refused !== null) return takeBrief(refused);
-    const { run, questions } = state();
-    const put = putOf(questions);
+    const { run, questions, ownerDecisions } = state();
+    const shown = ownerDecisions ? (lastPut ?? []) : putOf(questions);
+    const put = ownerDecisions ? shown.filter(previous => questions.some(question =>
+      question.id === previous.id && question.generation === previous.generation)) : shown;
+    const unanswered = shown.filter(previous => needsMoreThanText(previous) && questions.some(question => question.id === previous.id));
+    if (unanswered.length > 0 && unanswered.length < shown.length) {
+      // One of them was decided: what waited for it alone goes on, and the others are put again when nothing is left.
+      lastPut = null;
+      stalled = 0;
+      board.setRun(runId, { status: 'working' });
+      return undefined;
+    }
+    if (unanswered.length > 0) {
+      const mixed = unanswered.find(question => question.mixed);
+      if (mixed) print(`${mixed.id} also asks for access or for leave to delete something, so no text answers it. Stop and resume the run: the permission has to be a question of its own.`);
+      return questionsForTheOwner();
+    }
+    lastPut = null;
     stalled = 0;
     if (put.some(question => asksFor(question, ALL_FAILED) || (paired && asksFor(question, PAIR_UNAVAILABLE)))) {
       // Those a lowered limit or count leaves no room for go on sitting the round out.
@@ -483,16 +524,22 @@ export async function openCrew({
     if (put.length === 1 && asksFor(put[0], RECOVERY)) return takeRecoveryAnswer(put[0], answer);
     if (put.length === 0) {
       // The answer to a failure: the round goes on.
-      if (run.status !== 'reported') board.setRun(runId, { status: 'working' });
+      if (run.status !== 'reported') {
+        const reporting = shown.some(question => question.asked_by === REPORTER) && finished(state());
+        board.setRun(runId, { status: reporting ? 'reporting' : 'working' });
+      }
       return undefined;
     }
+    let given = answer;
     let note = `The owner answered "${put.map(question => question.question).join('" and "').slice(0, 500)}": ${answer}`;
-    if (note.length > 2000) {
+    if (note.length > MOST_ANSWER) {
       const file = path.join(home, 'runs', runId, `answer-${put[0].id}.md`);
       writeFileSync(file, answer, { mode: 0o600 });
-      note = `${note.slice(0, 1800)} (cut; the whole answer is in ${file})`;
+      const reference = ` (cut; the whole answer is in ${file})`;
+      note = `${note.slice(0, 1800)}${reference}`;
+      if (ownerDecisions && answer.length > MOST_ANSWER) given = `${answer.slice(0, MOST_ANSWER - reference.length)}${reference}`;
     }
-    board.answer(runId, { ids: put.map(question => question.id), text: answer, note });
+    board.answer(runId, { ids: put.map(question => question.id), text: given, note });
     board.setRun(runId, { status: put.some(question => question.asked_by === REPORTER) && finished(state()) ? 'reporting' : 'working' });
     return undefined;
   }
@@ -536,7 +583,10 @@ export async function openCrew({
         // A new brief replaces the policy. Answers, corrections and retries keep it.
         agentPluginsOff = input.agentPluginsOff;
         await takeBrief(input.brief);
-      } else if (input.type === 'answer') await takeAnswer(input.text);
+      } else if (input.type === 'answer') {
+        const result = await takeAnswer(input.text);
+        if (result !== undefined) return result;
+      }
       else await takeCorrection(input.text);
     }
   }
@@ -546,8 +596,9 @@ export async function openCrew({
   });
 
   /** One turn of a member or of the reporter, recorded. */
-  async function turn({ member, prompt, cwd, variables, signal }) {
-    const number = board.startTurn(runId, member.id, workflowLink);
+  async function turn({ member, prompt, messages, cwd, variables, signal }) {
+    const number = board.startTurn(runId, member.id, workflowLink, messages.map(message => message.id));
+    board.observeReady(runId, { asked: [] });
     const controller = new AbortController();
     const turnSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     activeTurns.set(member.id, { number, controller, signal: turnSignal });
@@ -575,7 +626,7 @@ export async function openCrew({
   async function memberTurn(memberId, signal) {
     let current = state();
     const member = current.members.find(one => one.id === memberId);
-    const split = adaptive !== null && current.pieces.find(piece => piece.kind === 'split' && piece.status === 'open');
+    const split = adaptive !== null && current.pieces.find(piece => piece.kind === 'split' && piece.status === 'open' && !waitsForOwner(piece));
     if (split) {
       board.claim({ runId, memberId }, { id: split.id });
       current = state();
@@ -592,7 +643,7 @@ export async function openCrew({
     const offDuty = () => state().members.find(one => one.id === member.id).status === 'retired'
       || pendingStops().some(stop => stop.memberId === member.id);
     if (offDuty()) return;
-    const messages = board.deliver(runId, member.id);
+    const messages = board.messagesFor(runId, member.id);
     const { run, units } = current;
     // What the owner said about this rule, for the one attempt that answer allows.
     const asked = held?.recovery?.hold?.questionId;
@@ -602,12 +653,12 @@ export async function openCrew({
     let prompt;
     if (member.conversation_id === null) {
       prompt = firstPrompt({
-        pending, paired, adaptive, workflow: workflowLink !== null, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
+        pending, paired, adaptive, ownerDecisions: current.ownerDecisions, workflow: workflowLink !== null, memberId: member.id, worktree: member.worktree, runWorktree: root, crewPath: crewPath(), briefFile: briefFile(run.round),
         envNames: Object.keys(variables), phase: { source: run.phase_source, heading: run.phase_heading, later },
         units, claimable, brief: board.brief({ runId, memberId: member.id }).brief, messages, held: assigned, selfStaffed,
       });
     } else {
-      prompt = nextPrompt({ adaptive, selfStaffed: adaptive === null ? null : selfStaffed, workflow: workflowLink !== null, pending, held: assigned, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
+      prompt = nextPrompt({ adaptive, ownerDecisions: current.ownerDecisions, selfStaffed: adaptive === null ? null : selfStaffed, workflow: workflowLink !== null, pending, held: assigned, claimable, messages, uncovered, needsUpdate: await behind(member.worktree, run.integration_commit), pieces: boardLines(current.pieces) });
     }
     if (paired) {
       const work = current.pieces.filter(piece => piece.kind === 'work' && piece.status !== 'dropped');
@@ -629,11 +680,11 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim()]);
     };
     const before = await marks();
-    // Again, after the last await before startTurn.
-    if (offDuty()) return;
+    // Again, after the last await before startTurn. By now its piece can also have come to wait for the owner.
+    if (offDuty() || state().pieces.some(piece => piece.claimed_by === member.id && waitsForOwner(piece))) return;
     let result;
     try {
-      result = await turn({ member, prompt, cwd: member.worktree, variables, signal });
+      result = await turn({ member, prompt, messages, cwd: member.worktree, variables, signal });
     } finally {
       const head = (await gitOutput(member.worktree, ['rev-parse', 'HEAD'])).trim();
       await gitOutput(member.worktree, ['update-ref', refName(runId, `members/${member.id}`), head]);
@@ -710,16 +761,16 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     try {
       for (let attempt = 1; attempt <= REPORTER_TURNS; attempt += 1) {
         const member = state().members.find(one => one.id === REPORTER);
-        const messages = board.deliver(runId, REPORTER);
+        const messages = board.messagesFor(runId, REPORTER);
         const internalRepairs = state().pieces.filter(internalRepair).length;
         const diagnoses = adaptive === null ? [] : diagnosesOf(state().pieces);
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            workflow, adaptive, runId, internalRepairs, diagnoses, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
             planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
           })
-          : reporterAgainPrompt({ workflow, adaptive, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
-        const ran = await turn({ member, prompt, cwd: root, variables: {}, signal });
+          : reporterAgainPrompt({ workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
+        const ran = await turn({ member, prompt, messages, cwd: root, variables: {}, signal });
         if (signal?.aborted) return null;
         if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
         if (reporting.result) return reporting.result;
@@ -735,7 +786,11 @@ The same unit may be covered twice. Crew starts the other developer automaticall
 
   function questionsForTheOwner() {
     board.setRun(runId, { status: 'asking' });
-    return { status: 'needs_input', questions: putOf(state().questions).map(shownQuestion) };
+    const { questions, ownerDecisions } = state();
+    const put = putOf(questions, ownerDecisions);
+    if (ownerDecisions) lastPut = put;
+    board.observeReady(runId, { asked: put.map(question => question.id) });
+    return { status: 'needs_input', questions: put.map(question => shownQuestion(question, ownerDecisions)) };
   }
 
   async function reported(status) {
@@ -843,7 +898,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           needsRecovery = false;
         }
         const stopping = runId === null ? [] : pendingStops();
-        const blocked = new Set(stopping.map(stop => stop.memberId));
+        const leaving = runId === null || adaptive === null ? [] : board.suspensions(runId);
+        const blocked = new Set([...stopping, ...leaving].map(one => one.memberId));
+        for (const one of leaving) if (!running.has(one.memberId)) start(one.memberId, putAway(one));
         for (const stop of stopping) {
           dispatchStop(stop);
           if (!running.has(stop.memberId)) {
@@ -851,7 +908,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             start(stop.memberId, confirmStop(stop, via));
           }
         }
-        await takeInputs();
+        const waiting = await takeInputs();
+        if (waiting !== undefined) return waiting;
         demand(runId !== null, 'there is no round to go on with: send a brief');
         await serve();
         count();
@@ -866,6 +924,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             board.ask(runId, { question: placesQuestion(members.limit), recommended: 'yes' });
           }
           board.observeScope(runId);
+          board.observeReady(runId);
           current = state();
         }
         const builders = () => state().members.filter(one => one.id !== REPORTER);
@@ -919,6 +978,16 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
         current = state();
         const shared = current.run.project_config.sharedPaths;
+        // A member that waits with its piece for the owner builds something else, when there is work nobody else is free for.
+        const parked = claimToSuspend({
+          pieces: current.pieces, members: current.members, sharedPaths: shared, uncovered: uncoveredOf(current).length,
+          running: new Set(running.keys()), resting: new Set([...resting.keys(), ...blocked]),
+        });
+        if (parked) {
+          board.suspendHeld(runId, parked);
+          print(`${parked} takes other work while its piece waits for the owner`);
+          continue;
+        }
         // A submission can outlive its turn. Dispatch independent work before
         // draining the queue, but never declare a stall or ask for help mid-merge.
         const integrating = current.pieces.some(piece => piece.status === 'merging');
@@ -935,7 +1004,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             }
             return questionsForTheOwner();
           }
-          const freeWork = current.pieces.some(piece => piece.status === 'claimed' && !piece.held);
+          const freeWork = current.pieces.some(piece => piece.status === 'claimed' && !piece.held) || (current.ownerDecisions === true && uncoveredOf(current).length > 0);
           if (current.questions.length > 0 && !(freeWork && current.questions.every(leavesWorkFree))) return questionsForTheOwner();
         }
 
@@ -981,7 +1050,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         let chosen = turnsToGive({
           ready: readyWork,
           members: current.members, pieces: current.pieces, sharedPaths: shared, unread: autoChecks ? woken : board.unread(runId),
-          asking: new Set(current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
+          // Where decisions are pinned only a piece that waits stops its member; those are taken out below.
+          asking: new Set(current.ownerDecisions ? [] : current.questions.map(one => one.asked_by)), uncovered: uncoveredOf(current).length,
           running: new Set(running.keys()), resting: new Set([...resting.keys(), ...blocked]),
         });
         // Reserve the files before the new turns see the board. The planner's existing

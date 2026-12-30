@@ -42,6 +42,10 @@ const cases = [
   ['repair_answer', 'R1', 'owner', answer],
   ['recovery_scope', 'board', 'service', { ready: 1, held: 2, holds: [{ ruleId: 'R1', pieces: ['P1'], dependants: ['P2'], free: ['P3'] }] }],
 ];
+const readyCase = ['ready_scope', 'board', 'service', {
+  waiting: 'answers', asked: ['Q1'], total: 1, items: [{ id: 'T1', text: 'Carton', state: 'held', questionIds: ['Q1'], ruleIds: [], after: [] }],
+  budget: { minutesUsed: 3, minutesLimit: 60, tokensUsed: 10, tokensLimit: null, unknownTurns: 0 },
+}];
 const records = () => import('../src/board/recovery-records.js');
 const event = (kind, subject, actor, value) => ({ id: 7, run_id: workflowRunId, at, kind, actor, subject, detail: JSON.stringify(value) });
 const fieldsOf = body => ({ link, round: 1, ...body });
@@ -52,7 +56,7 @@ describe('recovery journal records', () => {
     expect((await records()).KINDS).toEqual(RECOVERY_KINDS);
   });
 
-  it.each(cases)('round-trips %s and rejects every missing, malformed or unknown field on write and read', async (kind, subject, actor, body) => {
+  it.each([...cases, readyCase])('round-trips %s and rejects every missing, malformed or unknown field on write and read', async (kind, subject, actor, body) => {
     const { detailOf, checkedRecord } = await records();
     const fields = fieldsOf(body);
     const stored = { version: 1, ...fields };

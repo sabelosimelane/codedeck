@@ -1,6 +1,8 @@
 import { isSafeAttachmentName } from './workflow-attachments.mjs';
 
 export const ADAPTIVE_POLICY = 'adaptive-v1';
+/** Pinned on a run whose owner decisions are protected (owner-questions.mjs). A run from before has none. */
+export const DECISIONS_POLICY = 'owner-v1';
 
 const guidance = 'Read {input} and the pinned obligations.json file. Apply the request to its original scope: a small edit, diagnosis, defect list or phased feature. For diagnosis, forbid product changes and report evidence. Preserve each original obligation and its order, and do not commit.';
 const node = (name, role, prompt, repeat, readOnly = false) =>
@@ -39,9 +41,9 @@ const sourcePath = (value) => value === 'request' || isAdaptiveProgressPath(valu
 const bounded = (value, min, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(value) && value >= min && value <= max;
 const intentOf = (value) => value === 'deliver' || value === 'diagnose';
 
-/** `phases` is there only when the request named the phases of the todo it is limited to. */
-export function obligationsFile({ intent, progressFile, phases, obligations }) {
-  return JSON.stringify({ version: 1, intent, progressFile, ...(phases !== undefined && { phases }), obligations }) + '\n';
+/** `phases` is there only when the request named the phases of the todo it is limited to, `decisions` only when the owner's are protected. */
+export function obligationsFile({ intent, progressFile, phases, obligations, decisions }) {
+  return JSON.stringify({ version: 1, intent, progressFile, ...(phases !== undefined && { phases }), obligations, ...(decisions !== undefined && { decisions }) }) + '\n';
 }
 
 const phaseNumbers = value => Array.isArray(value) && value.length > 0
@@ -59,8 +61,9 @@ export function validateAdaptiveBlock(value) {
     return true;
   }
 
-  if (!object(value, '', ['policy', 'intent', 'phases', 'obligations', 'obligationsDigest', 'profile'])) return errors;
+  if (!object(value, '', ['policy', 'intent', 'phases', 'obligations', 'obligationsDigest', 'profile', 'decisions'])) return errors;
   check(value.policy === ADAPTIVE_POLICY, 'policy', 'Expected adaptive-v1');
+  check(!Object.hasOwn(value, 'decisions') || value.decisions === DECISIONS_POLICY, 'decisions', 'Expected owner-v1');
   check(intentOf(value.intent), 'intent', 'Expected deliver or diagnose');
   check(value.phases === undefined || phaseNumbers(value.phases), 'phases', 'Expected rising phase numbers');
   check(isAdaptiveDigest(value.obligationsDigest), 'obligationsDigest', 'Expected a SHA-256 digest');

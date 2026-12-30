@@ -28,7 +28,7 @@ function signalLines({ identifier, status, questions }) {
     ...questions.flatMap((item, index) => [
       `${index + 1}. ${clean(item.question)}`,
       ...(item.options ?? []).map((option, at) => `   ${'abcdef'[at]}) ${clean(option)}`),
-      `   Recommended: ${clean(item.recommended)}`,
+      ...(item.recommended === null ? [] : [`   Recommended: ${clean(item.recommended)}`]),
     ]),
     marker('NEEDS_INPUT'),
   ];

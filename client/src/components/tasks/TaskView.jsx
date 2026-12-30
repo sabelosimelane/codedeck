@@ -18,6 +18,7 @@ import QuestionsPanel from './QuestionsPanel.jsx';
 import RunQualityPanel from './RunQualityPanel.jsx';
 import RunObjectivePanel from './RunObjectivePanel.jsx';
 import RunHoldsPanel from './RunHoldsPanel.jsx';
+import RunClarificationsPanel from './RunClarificationsPanel.jsx';
 import RunAdaptiveRecordsPanel from './RunAdaptiveRecordsPanel.jsx';
 import '../pipelines/pipeline-runs.css';
 import './task-view.css';
@@ -351,7 +352,10 @@ export default function TaskView({
         <PhaseProgress key={`progress:${run.id}`} progress={run.progress} line={progress} />
         <PhaseTrack progress={run.progress} tone={status.tone} />
         {adaptive ? (
-          <RunHoldsPanel key={run.id} runId={run.id} updatedAt={run.updatedAt} status={run.status} />
+          <>
+            <RunClarificationsPanel key={`clarifications:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
+            <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />
+          </>
         ) : (
           <>
             <RunPerformance key={`performance:${run.id}`} run={run} />

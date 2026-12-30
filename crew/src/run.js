@@ -8,7 +8,7 @@ export const EXIT = { complete: 0, failed: 1, remaining: 3, owner: 4 };
 const questionLines = questions => questions.flatMap((item, index) => [
   `${index + 1}. ${item.question}`,
   ...(item.options ?? []).map((option, at) => `   ${'abcdef'[at]}) ${option}`),
-  `   Recommended: ${item.recommended}`,
+  ...(item.recommended === null ? [] : [`   Recommended: ${item.recommended}`]),
 ]);
 
 export async function runBrief({ brief, print, signal, ...given }) {

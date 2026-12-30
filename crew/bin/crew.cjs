@@ -51,7 +51,12 @@ const COMMANDS = {
   update: {},
   check: {},
   finish: { flags: { '--summary': ['summary', String], '--tested': ['tested', String] } },
-  'ask-owner': { flags: { '--question': ['question', String], '--recommended': ['recommended', String], '--option': ['options', String, 'each'] } },
+  'ask-owner': { flags: {
+    '--question': ['question', String], '--recommended': ['recommended', String], '--option': ['options', String, 'each'],
+    '--kind': ['kind', String], '--targets': ['targets', list], '--dependants': ['dependants', list],
+    '--evidence': ['evidence', String, 'each'], '--rule-path': ['rulePath', String], '--rule-line': ['ruleLine', number],
+    '--rule-quote': ['ruleQuote', String], '--undo': ['undo', String], '--revises': ['revises', String],
+  } },
   report: { flags: { '--status': ['status', String], '--summary': ['summary', String] } },
 };
 

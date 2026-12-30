@@ -1,6 +1,8 @@
 import { openCheckIds } from '../../shared/closure-evidence.mjs';
-import { REQUEST_CRITERION } from '../../shared/objective-records.mjs';
+import { affectedIds, isAcceptable } from '../../shared/owner-questions.mjs';
+import { isOwnerAnswer, REQUEST_CRITERION } from '../../shared/objective-records.mjs';
 import { isUuid } from '../../shared/pipeline-definitions.mjs';
+import { protectsDecisions } from './owner-decisions.js';
 import { accountCohort, accountObjective } from './objective-accounting.js';
 import { projectReuseRecords, projectStaffingRecords } from './adaptive-visibility.js';
 
@@ -84,6 +86,57 @@ function recoveryRecords(events, answers) {
   for (const event of answers) {
     const hold = known.get(event.body.questionId);
     if (hold) rows.push({ ...hold, ...recoveryRow(event), state: 'answered', revision: event.seq });
+  }
+  return rows;
+}
+
+const CLARIFICATION_FIELDS = ['questionId', 'boardId', 'boardQuestionId', 'generation', 'revision', 'kind', 'state', 'prompt', 'options',
+  'recommendation', 'targets', 'dependants', 'evidence', 'action', 'answer', 'seq', 'createdAt'];
+// Every open question is shown; of the settled ones, the latest. The records hold them all.
+const SETTLED_SHOWN = 20;
+const shownClarification = question => ({ ...pick(question, CLARIFICATION_FIELDS), acceptable: isAcceptable(question, isOwnerAnswer) });
+
+/** What the summary says of the owner's questions; `state` is that of the objective. */
+function clarificationSummary(questions, { state, required, held }, runStatus) {
+  const open = questions.filter(unresolved);
+  const next = open.find(question => question.state === 'open') ?? null;
+  const settled = questions.filter(question => !unresolved(question)).slice(-SETTLED_SHOWN);
+  const shown = new Set([...open, ...settled]);
+  return {
+    clarifications: questions.filter(question => shown.has(question)).map(shownClarification),
+    openQuestions: open.filter(question => question.state === 'open').length,
+    nextQuestionId: next?.questionId ?? null,
+    delivery: state !== 'open' ? state === 'complete' ? 'complete' : state === 'stopped' ? 'stopped' : 'failed'
+      : next !== null && OWNER_WAIT.has(runStatus) ? 'waiting' : 'working',
+    requested: required, deferred: 0, extraVerified: 0,
+    held: held ?? new Set(open.flatMap(affectedIds)).size,
+  };
+}
+
+/** The versions of each question and what was decided, as records of kind `hold`. */
+function clarificationRecords(events, decisions, runId) {
+  const rows = [];
+  const asked = new Map();
+  for (const event of [...events, ...decisions].sort((a, b) => a.seq - b.seq)) {
+    const { kind, body, subject, boardId = runId, round = null } = event.body;
+    const questionId = event.body.questionId ?? holdIdentity(boardId, subject);
+    const previous = asked.get(questionId);
+    let row = null;
+    if (kind === 'owner_question') {
+      if (body.kind === 'technical' || body.kind === 'service') continue;
+      if (previous && previous.state === 'blocked') rows.push({ ...previous, ...recoveryRow(event), id: `${event.id}:superseded`, state: 'superseded' });
+      row = { ...recoveryRow(event), kind: 'hold', type: 'clarification', state: 'blocked', round, questionId, questionKind: body.kind,
+        generation: body.generation, revision: event.seq, criterionId: body.targets[0], targets: body.targets, dependants: body.dependants,
+        targetCount: body.targets.length, dependentCount: body.dependants.length, prompt: body.prompt, recommendation: body.recommendation, evidence: body.evidence };
+    } else if (previous && kind === undefined) {
+      const { operationId, action, answer, affectedIds: affected } = event.body;
+      row = { ...previous, ...recoveryRow(event), state: 'answered', revision: event.seq, operationId, action, answer, affectedIds: affected };
+    } else if (previous && previous.generation === body.generation) {
+      row = { ...previous, ...recoveryRow(event), state: kind === 'owner_answer' ? 'applied' : 'superseded' };
+    }
+    if (row === null) continue;
+    asked.set(questionId, row);
+    rows.push(row);
   }
   return rows;
 }
@@ -257,7 +310,9 @@ export function createObjectiveProjection({ runStore, requestStore, links, readR
       const entry = factsOf(stored.objectiveId);
       const holds = journal.holds?.(runId) ?? [];
       const board = journal.board?.(runId) ?? null;
-      const blocked = holds.some(unresolved);
+      const questions = journal.clarifications?.(runId) ?? [];
+      const run = runOf(runId);
+      const blocked = [...holds, ...questions].some(unresolved);
       const facts = blocked ? {
         ...entry.facts, verification: { ...NO_VERIFICATION, status: 'blocked' }, owner: NO_OWNER,
         ...(entry.facts.state === 'complete' ? { state: 'open', finishedAt: null } : {}),
@@ -265,7 +320,10 @@ export function createObjectiveProjection({ runStore, requestStore, links, readR
       } : entry.facts;
       const account = accountObjective(facts, { asOf: now(), windowDays: DEFAULT_WINDOW_DAYS });
       return { ...wire(account, entry, runId), revision: revisionFor(entry, stored),
-        ...(board || holds.length ? { ready: board?.ready ?? null, held: board?.held ?? null, holds } : {}) };
+        ...(board || holds.length ? { ready: board?.ready ?? null, held: board?.held ?? null, holds } : {}),
+        ...(protectsDecisions(run) ? {
+          ...clarificationSummary(questions, { ...account, held: board?.held ?? null }, run.status), work: journal.work?.(runId) ?? null,
+        } : {}) };
     },
 
     /** Each run's records keep their own sequence, so a page is bound to one run and its snapshot. */
@@ -280,7 +338,8 @@ export function createObjectiveProjection({ runStore, requestStore, links, readR
       }));
       return [
         ...records,
-        ...recoveryRecords(journal.recovery?.(runId) ?? [], journal.answers?.(runId) ?? []),
+        ...recoveryRecords(journal.recovery?.(runId) ?? [], (journal.answers?.(runId) ?? []).filter(event => event.body.version === 1)),
+        ...clarificationRecords(journal.questionEvents?.(runId) ?? [], (journal.answers?.(runId) ?? []).filter(event => event.body.version === 2), runId),
         ...(boardRecords ? boardRecords.read(runId) : [
           ...projectStaffingRecords(readStaffing(runId)),
           ...projectReuseRecords(readReuse(runId)),
@@ -294,7 +353,7 @@ export function createObjectiveProjection({ runStore, requestStore, links, readR
       if (!stored) return null;
       const entry = factsOf(stored.objectiveId);
       const { facts } = entry;
-      const blocked = facts.runIds.some(id => journal.holds?.(id)?.some(unresolved));
+      const blocked = facts.runIds.some(id => [...(journal.holds?.(id) ?? []), ...(journal.clarifications?.(id) ?? [])].some(unresolved));
       const decisions = journal.runsOf(stored.objectiveId)
         .flatMap(id => journal.read(id).records).filter(record => record.kind === 'acceptance');
       return {

@@ -22,6 +22,7 @@ export const MEMBER_STATUS = ['preparing', 'idle', 'working', 'waiting', 'retire
 export const RUN_STATUS = ['preparing', 'working', 'asking', 'reporting', 'reported', 'paused', 'failed', 'finished'];
 /** The longest detail of a staffing event: a decision keeps its whole estimate. */
 export const STAFFING_DETAIL = 6500;
+export const OWNER_QUESTION_DETAIL = 65536;
 export const REUSE_KINDS = Object.freeze([
   'hypothesis', 'hypothesis_state', 'evidence', 'stop_requested', 'stop_unconfirmed', 'stop_confirmed',
   'piece_cancelled', 'assumption', 'check_run', 'check_result', 'check_use',
@@ -30,7 +31,10 @@ export const RECOVERY_KINDS = Object.freeze([
   'repair_chain', 'repair_link', 'repair_example', 'repair_attempt', 'repair_diagnosis', 'repair_outcome', 'repair_uncertain',
   'repair_reconciled', 'repair_pending', 'repair_hold', 'repair_answer', 'recovery_scope',
 ]);
-const LONG_DETAILS = new Set(['piece_add', 'repair', 'piece_units', 'repair_rule', 'staffing_decision', 'staffing_outcome', ...REUSE_KINDS, ...RECOVERY_KINDS]);
+export const OWNER_QUESTION_KINDS = Object.freeze(['owner_question', 'owner_answer', 'owner_superseded']);
+/** What goes on and what waits in a round that protects its owner's decisions, and what the round has used. */
+export const READY_KIND = 'ready_scope';
+const LONG_DETAILS = new Set(['piece_add', 'repair', 'piece_units', 'repair_rule', 'staffing_decision', 'staffing_outcome', ...REUSE_KINDS, ...RECOVERY_KINDS, ...OWNER_QUESTION_KINDS]);
 const OUTCOMES = ['ok', 'failed', 'timed_out', 'stopped', 'usage_limit'];
 
 export const PATTERNS = {
@@ -139,7 +143,7 @@ const TABLES = {
     fields: {
       run_id: matches('uuid'), round: whole(1), id: matches('question'), asked_by: either(member, oneOf(['service'])), question: string(1, 1000),
       options: listOf('a list of 0 to 6 texts of 1 to 200 characters', 0, 6, option => typeof option === 'string' && option.length >= 1 && option.length <= 200),
-      recommended: string(1, 1000), answer: orNull(string(1, 4000)), created_at: time, answered_at: orNull(time),
+      recommended: orNull(string(1, 1000)), answer: orNull(string(1, 4000)), created_at: time, answered_at: orNull(time),
     },
     rules: row => [(row.answer === null) !== (row.answered_at === null) && ['answer', 'is set exactly when answered_at is']],
   },
@@ -160,10 +164,12 @@ const TABLES = {
     },
   },
   events: {
-    fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, 6500) },
+    fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, OWNER_QUESTION_DETAIL) },
     // JSON escaping can expand a 1000-character reason to six times its original length.
-    rules: row => [row.detail.length > 2000 && !LONG_DETAILS.has(row.kind)
-      && ['detail', 'must not exceed 2000 characters']],
+    rules: row => {
+      const limit = ['owner_question', READY_KIND].includes(row.kind) ? OWNER_QUESTION_DETAIL : LONG_DETAILS.has(row.kind) ? STAFFING_DETAIL : 2000;
+      return [row.detail.length > limit && ['detail', `must not exceed ${limit} characters`]];
+    },
   },
   counters: { fields: { run_id: matches('uuid'), name: string(1, 32, true), next: whole(1) } },
 };

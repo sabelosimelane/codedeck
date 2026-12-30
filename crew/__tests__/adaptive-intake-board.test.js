@@ -68,6 +68,15 @@ describe('the units of an adaptive brief', () => {
     expect(found.units.map(unit => unit.id)).toEqual(['B1']);
   });
 
+  it('keeps the pinned phases and the protection of the owner\'s decisions together', () => {
+    const both = { progressFile: 'todo.md', phases: [3], decisions: 'owner-v1' };
+    const read = (more, todo = PHASES) => units(fileOf({ ...both, ...more }), { files: { 'todo.md': todo } });
+    expect(read()).toMatchObject({ heading: 'Phase 3: Reset', later: [], decisions: 'owner-v1' });
+    expect(read({}, PHASES.replace('[ ] Add the mail', '[x] Add the mail'))).toMatchObject({ heading: null, decisions: 'owner-v1' });
+    expect(() => read({ phases: [0] })).toThrow(/phases must be/);
+    expect(() => read({ decisions: 'owner-v2' })).toThrow(/decisions must be owner-v1/);
+  });
+
   it.each([[[]], [[0]], [[3, 2]], ['2'], [null]])('refuses the pinned phases %j', phases => {
     expect(() => units(fileOf({ progressFile: 'todo.md', phases }), { files: { 'todo.md': PHASES } })).toThrow(/phases must be/);
   });

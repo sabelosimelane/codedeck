@@ -1,6 +1,6 @@
-/** The ordered repair ledger events linked to a workflow run. */
-import { checkedRecord, KINDS } from './board/recovery-records.js';
-import { PATTERNS, readRows } from './board/rows.js';
+/** The ordered repair and owner decision events linked to a workflow run. */
+import { checkedRecord, JOURNAL_KINDS } from './board/recovery-records.js';
+import { OWNER_QUESTION_KINDS, PATTERNS, READY_KIND, readRows } from './board/rows.js';
 import { absolute, demand, integer, isObject } from './guard.js';
 import { readStore } from './performance.js';
 
@@ -16,6 +16,7 @@ function checkQuery(home, query) {
 
 /** The rule ids whose chains a record needs to have been written before it. */
 function chainsOf(kind, subject, body) {
+  if (kind === READY_KIND || OWNER_QUESTION_KINDS.includes(kind)) return [];
   if (kind === 'recovery_scope') return body.holds.map(hold => hold.ruleId);
   if (kind === 'repair_chain') return body.reopens === null ? [] : [body.reopens];
   if (kind === 'repair_uncertain') return [subject, ...body.candidates];
@@ -24,7 +25,7 @@ function chainsOf(kind, subject, body) {
 }
 
 function rowsOf(db, runId, workflowRunId) {
-  const events = KINDS.flatMap(kind => readRows(db, 'events', { run_id: runId, kind }))
+  const events = JOURNAL_KINDS.flatMap(kind => readRows(db, 'events', { run_id: runId, kind }))
     .sort((left, right) => left.id - right.id);
   const chains = new Set();
   const rows = [];
@@ -44,10 +45,10 @@ function rowsOf(db, runId, workflowRunId) {
 
 function boardsOf(db, workflowRunId) {
   // Corrupt details must reach checkedRecord rather than disappear during filtering.
-  const slots = KINDS.map(() => '?').join(', ');
+  const slots = JOURNAL_KINDS.map(() => '?').join(', ');
   const ids = db.prepare(`SELECT DISTINCT run_id FROM events WHERE kind IN (${slots}) AND CASE WHEN json_valid(detail)
     THEN json_extract(detail, '$.link.workflowRunId') = ? OR json_type(detail, '$.link') IS NOT 'null'
-      AND json_type(detail, '$.link.workflowRunId') IS NOT 'text' ELSE 1 END`).pluck().all(...KINDS, workflowRunId);
+      AND json_type(detail, '$.link.workflowRunId') IS NOT 'text' ELSE 1 END`).pluck().all(...JOURNAL_KINDS, workflowRunId);
   demand(ids.every(id => typeof id === 'string' && PATTERNS.uuid.test(id)), 'recovery events run_id must be a UUID');
   return ids;
 }

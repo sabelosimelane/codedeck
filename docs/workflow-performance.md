@@ -243,7 +243,7 @@ A run started with the `objective` field is counted under one objective together
 
 ### Rollback limit
 
-Accounting adds no tables: it appends the kinds `objective`, `measurement` and `acceptance` to the quality journal, and `reuse`, `recovery`, `answer` and `board_visibility` for adaptive runs. An older build does not know these kinds and reports the quality records of runs that opted in as corrupt. Runs that did not opt in are unaffected. Keep the database and go forward again to read them.
+Accounting adds no tables: it appends the kinds `objective`, `measurement` and `acceptance` to the quality journal, and `reuse`, `recovery`, `answer`, `clarification` and `board_visibility` for adaptive runs. An older build does not know these kinds and reports the quality records of runs that opted in as corrupt. Runs that did not opt in are unaffected. Keep the database and go forward again to read them.
 
 ## Adaptive workflow
 

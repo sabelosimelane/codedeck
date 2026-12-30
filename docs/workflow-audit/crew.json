@@ -2559,6 +2559,166 @@
     ]
   },
   {
+    "id": "owner-question-board",
+    "owner": "Board",
+    "risk": "critical",
+    "rule": "A protected question names its exact targets and version. Raw terminal text never answers it, nor a technical question that asks for access or for leave to delete something, one host operation that names its journal sequence answers it once, also after a reopened database, and no repair attempt is used. An answer is shown only to the request it was given for.",
+    "sources": [
+      "crew/src/board/owner-questions.js",
+      "crew/src/board/board.js",
+      "crew/src/board/recovery-records.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "shows a decision only to the request it was made for"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "binds identical wording to exact targets"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "separates technical and permission choices and refuses raw answers"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "replays after reconnect and rejects changed retries and cross-question operations"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "rejects stale recommendations and generations"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "rejects a displayed revision after an effect change"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "keeps unpinned questions on the legacy path"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "refuses a repeated question with"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "changes nothing for a command with the"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "refuses one text for a batch with a technical question that asks to"
+      ],
+      [
+        "crew/__tests__/adaptive-owner-question.test.js",
+        "takes no raw Yes, alone or in a batch"
+      ]
+    ]
+  },
+  {
+    "id": "ready-work-holds",
+    "owner": "Crew board",
+    "risk": "critical",
+    "rule": "An open owner question holds the pieces of its targets and what depends on them, and nothing else. An item two questions name waits for both. What is already built still holds what depends on it, and taking that dependency away releases nothing. The hold is checked again inside the transaction of a direct claim, a finish and a merge, so a claim or a late result never passes a question that was asked first. Equal tasks are told apart only when their lines and order agree; otherwise all of them wait.",
+    "sources": [
+      "crew/src/owner-holds.js",
+      "crew/src/board/board.js",
+      "crew/src/board/owner-questions.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "keeps a piece waiting through what is already built, whatever dependency is taken away"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "claims the first ready piece behind a held one"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "holds declared dependants, and an item two questions name for both"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "checks a direct claim against a hold another connection has just written"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "fences a merge that was on its way when the question was asked"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "holds no unit for a requirement of another phase"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "R2 with T1 on line 40 and T2 on line 41"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "R2 with T2 on line 40 listed before T1 on line 41"
+      ]
+    ]
+  },
+  {
+    "id": "ready-work-idle",
+    "owner": "Crew coordinator",
+    "risk": "critical",
+    "rule": "Work that waits for nobody is built and merged over later turns while a question is open. With nothing left the round waits without a turn, also after a restart. Neither an answer nor time starts a stopped round.",
+    "sources": [
+      "crew/src/crew.js",
+      "crew/src/staffing.js",
+      "crew/src/prompts.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-ready-work-rounds.test.js",
+        "builds everything that waits for nobody over later turns"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work-rounds.test.js",
+        "lets a peer at work finish and take another turn"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work-rounds.test.js",
+        "stays stopped: neither the answer nor the time starts anything"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work-rounds.test.js",
+        "diagnoses what is clear while the rest waits, and changes nothing"
+      ]
+    ]
+  },
+  {
+    "id": "ready-work-record",
+    "owner": "Crew board",
+    "risk": "standard",
+    "rule": "The board records what each item does or waits for, the questions put and the budget used once per change, and nothing while it waits. A record too large to store names fewer reasons per item, never none, and is still counted in full.",
+    "sources": [
+      "crew/src/ready-scope.js",
+      "crew/src/board/units.js",
+      "crew/src/board/recovery-records.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "tells ready, building, waiting, later, stuck and built apart"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "records what goes on, what waits and the budget once per change"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "keeps a large round going on a record that fits"
+      ],
+      [
+        "crew/__tests__/adaptive-ready-work.test.js",
+        "cuts the reasons of"
+      ]
+    ]
+  },
+  {
     "id": "starter-rotation",
     "owner": "Crew board",
     "rule": "Every agent of a profile starts one workflow run before any starts again, drawn at random whatever its place in the list. Later rounds and crew runs for the same workflow run keep their starter and use no turn.",

@@ -31,6 +31,7 @@ import { createTaskChanges } from '../../tasks/task-changes.js';
 import { createTaskLanding } from '../../tasks/task-landing.js';
 import { createTaskService } from '../../tasks/task-service.js';
 import { createTaskStore } from '../../tasks/task-store.js';
+import { localOwnerDecisions } from './owner-questions.js';
 
 const execFile = promisify(execFileCallback);
 const RUNS = '/api/pipelines/runs';
@@ -179,6 +180,7 @@ async function boot(stage) {
     reviewStore, phaseRoundStore, pathExists, readProgress, readRoundLimits,
     readProgressCount: async run => loopProgressCount(await readProgress(run)),
     readTimeouts: () => settingsStore.get().timeouts, readAgentPluginsOff: () => [], recoveryHolds: async () => [],
+    ownerDecisions: localOwnerDecisions({ runStore, execFile }),
     createWorktree: run => createWorktree({ homePath: run.homePath, projectPath: stage.repo,
       worktreePath: run.worktreePath, branch: run.worktreeBranch, execFile, mkdir: fs.mkdir }),
     listRunPlaces,

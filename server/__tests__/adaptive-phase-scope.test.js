@@ -175,7 +175,7 @@ describe('what a bounded request binds', () => {
     const block = pinnedBlock({ adaptive: reviewed, obligations: pinned });
     expect(block.phases).toEqual([3]);
     expect(validateAdaptiveBlock(block)).toEqual([]);
-    const file = obligationsFile({ intent: 'deliver', progressFile: TODO, phases: [3], obligations: pinned });
+    const file = obligationsFile({ intent: 'deliver', progressFile: TODO, phases: [3], obligations: pinned, decisions: 'owner-v1' });
     expect(JSON.parse(file).phases).toEqual([3]);
     expect(block.obligationsDigest).toBe(sha(file));
   });
@@ -186,7 +186,7 @@ describe('what a bounded request binds', () => {
     expect(pinned.map(one => one.phase)).toEqual([2, 2, 3, 4]);
     const block = pinnedBlock({ adaptive: reviewed, obligations: pinned });
     expect(block).not.toHaveProperty('phases');
-    expect(block.obligationsDigest).toBe(sha(`${JSON.stringify({ version: 1, intent: 'deliver', progressFile: TODO, obligations: pinned })}\n`));
+    expect(block.obligationsDigest).toBe(sha(`${JSON.stringify({ version: 1, intent: 'deliver', progressFile: TODO, obligations: pinned, decisions: 'owner-v1' })}\n`));
   });
 
   it.each([[[]], [[0]], [[3, 2]], [[2, 2]], ['2'], [null]])('refuses pinned phases %j', async value => {

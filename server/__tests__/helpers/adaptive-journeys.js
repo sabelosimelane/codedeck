@@ -32,10 +32,14 @@ import { createDecisionStore } from '../../pipelines/decision-store.js';
 import { createRoleStore, createStepPresetStore, createTeamStore, createTemplateStore } from '../../pipelines/library-store.js';
 import { createNoteStore } from '../../pipelines/note-store.js';
 import { createPhaseRoundStore } from '../../pipelines/phase-round-store.js';
+import { localOwnerDecisions } from './owner-questions.js';
+import { createObjectiveProjection } from '../../pipelines/objective-projection.js';
+import { createQualityLinks } from '../../pipelines/quality-links.js';
 import { createRecoveryRelay } from '../../pipelines/recovery-relay.js';
 import { sourceFingerprint } from '../../pipelines/repair-evidence.js';
 import { createRequestStore } from '../../pipelines/request-store.js';
 import { createReviewStore } from '../../pipelines/review-store.js';
+import { createRunClock } from '../../pipelines/run-clock.js';
 import { createRunEngine } from '../../pipelines/run-engine.js';
 import { initialReviewPath, notePath } from '../../pipelines/run-notes.js';
 import { createRunPlaces } from '../../pipelines/run-places.js';
@@ -47,6 +51,7 @@ import { createTerminalInFolder } from '../../pipelines/terminal-folder.js';
 import { createWorkflowStore } from '../../pipelines/workflow-store.js';
 import { createProgramStatusRecords } from '../../program-status/records.js';
 import { createPaneStatusWatcher } from '../../program-status/watcher.js';
+import { createObjectivesRouter } from '../../routes/objectives.js';
 import { createPipelinesRouter } from '../../routes/pipelines.js';
 import { createTaskService } from '../../tasks/task-service.js';
 import { createTaskStore } from '../../tasks/task-store.js';
@@ -151,22 +156,27 @@ function report() {
   writeFileSync(note, '# Built\\n\\n' + summaries.join('\\n') + '\\n');
   crew('report', '--status', 'complete', '--summary', 'Every obligation of this round has its piece');
 }
+const ask = (...args) => crew('ask-owner', ...args);
+const holding = () => crew('status').holds;
+const explain = summary => crew('finish', '--summary', summary);
+const inbox = () => crew('inbox').items.map(one => one.text);
+const plan = (reason, planned) => crew('plan', 'add', ...file({ scope: 'phase', reason, pieces: planned }));
 const members = ${members.toString()};
 if (you === 'reporter') report();
-else await members({ you, status, crew, refusal, record, file, pause, until, mark, marked, once, git, pieces, deliver, recruit,
+else await members({ you, status, crew, refusal, record, file, pause, until, mark, marked, once, git, pieces, deliver, recruit, ask, inbox, plan, holding, explain,
   read: name => readFileSync(name, 'utf8'), write: (name, text) => writeFileSync(name, text), exit: code => process.exit(code) });
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: session, total_cost_usd: 0.01,
   usage: { input_tokens: 10, output_tokens: 5 } }) + '\\n');
 `;
 
 /** `files` is the product under work, by path. `members` runs in the member's own process: it sees only its argument. */
-export async function startStage({ files, members }) {
+export async function startStage({ files, members, agentsDecide = true }) {
   const root = mkdtempSync('/tmp/journeys-');
   const file = name => path.join(root, name);
   const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX };
   delete process.env.TMUX;
   process.env.TMUX_TMPDIR = root;
-  const stage = { root, repo: file('demo'), home: file('home'), saved, port: 0, started: [], scripted: new Set(), verifying: [], warnings: [], dispatches: [] };
+  const stage = { root, repo: file('demo'), home: file('home'), saved, port: 0, started: [], scripted: new Set(), verifying: [], warnings: [], dispatches: [], agentsDecide };
   try {
     for (const [name, text] of Object.entries({
       '.gitignore': '.codedeck/\n',
@@ -227,6 +237,10 @@ async function boot(stage, first = false) {
     ] });
     settingsStore.update({ ...settingsStore.get(), setupAgentId: stage.verifier.id });
     stage.workflow = installAdaptiveTestDefinition({ workflows: workflowStore });
+    if (!stage.agentsDecide) {
+      const { id, revision, name, kind, description, progressFile, nodes } = stage.workflow;
+      stage.workflow = workflowStore.update(id, { revision, name, kind, description, progressFile, nodes, agentsDecide: false });
+    }
   }
   const { program, runtime, scripted } = stage;
   // As server/index.js puts it together.
@@ -261,6 +275,7 @@ async function boot(stage, first = false) {
   const engine = createRunEngine({
     ...stores, runStore, developmentPolicy, pathExists, readProgress, listRunPlaces, readScreen,
     recoveryHolds: runId => backend.relay.openHolds(runId),
+    ownerDecisions: localOwnerDecisions({ runStore, execFile, boardQuestions: runId => backend.relay.openQuestions(runId) }),
     readAgentPluginsOff: () => [], readTimeouts: () => TIMEOUTS, readRoundLimits: () => settingsStore.get().roundLimits,
     readProgressCount: async run => loopProgressCount(await readProgress(run)),
     createWorktree: run => createWorktree({ homePath: run.homePath, projectPath: stage.repo, worktreePath: run.worktreePath,
@@ -303,10 +318,14 @@ async function boot(stage, first = false) {
     },
     readinessPollMs: 100, launchEnterDelayMs: 50, dialogPollMs: 200,
   });
-  const relay = createRecoveryRelay({ runStore, board: program, resume: (runId, answer) => engine.answer(runId, answer),
+  const relay = createRecoveryRelay({ runStore, board: program, resume: (runId, answer) => engine.answer(runId, answer, { decided: true }),
+    typed: (runId, operationId) => stores.answerStore.list(runId).some(({ answer }) => answer.includes(operationId)),
     now: () => new Date().toISOString(), warn: message => stage.warnings.push(message), intervalMs: 500 });
   const app = express();
   app.use((req, res, next) => { res.set('Connection', 'close'); next(); });
+  const projection = createObjectiveProjection({ runStore, requestStore, readRunClock: createRunClock(db), now: () => new Date().toISOString(),
+    links: createQualityLinks({ db, runs: runStore, onChange: () => {} }) });
+  app.use(createObjectivesRouter({ runStore, projection, onAnswer: runId => relay.deliver(runId) }));
   app.use(createPipelinesRouter({
     ...stores, db, agentStore, workflowStore, settingsStore, runStore, requestStore, taskStore, teamStore, roleStore, engine, execFile,
     developmentPolicy, launchRefusal: program.refusalToStart, taskService, findProject,
@@ -366,6 +385,10 @@ export const preview = (stage, input, requestId = randomUUID()) => supertest(sta
 export const start = (stage, input, { digest, requestId = randomUUID() }) => supertest(stage.url).post(RUNS)
   .send({ ...intentOf(stage, input, requestId), preflight: { digest, decisions: [], additions: [] } });
 export const action = (stage, name) => supertest(stage.url).post(`${RUNS}/${stage.runId}/${name}`).send({});
+/** What the task view shows of the run's questions, and the owner's decision about one of them. */
+export const shown = async stage => (await supertest(stage.url).get(`${RUNS}/${stage.runId}/adaptive`).expect(200)).body;
+export const decide = (stage, body) => supertest(stage.url).post(`${RUNS}/${stage.runId}/adaptive/answers`).set('Origin', stage.url).set('Sec-Fetch-Site', 'same-origin').send(body);
+export const answerAll = (stage, answer) => supertest(stage.url).post(`${RUNS}/${stage.runId}/answer`).send({ answer });
 export const run = stage => stage.backend.runStore.get(stage.runId);
 export const runs = stage => stage.backend.runStore.list();
 /** A file of the task's worktree, where the members' work is merged. */
@@ -479,6 +502,13 @@ const processes = () => execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { en
   const [, pid, ppid, command] = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
   return { pid: Number(pid), ppid: Number(ppid), command };
 });
+/** The processes of a stage: named by its folder, or started by the program's launcher, which marks their environment. */
+export function processesOf({ root }) {
+  const marked = execFileSync('ps', ['eww', '-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+    .split('\n').filter(line => line.split(/\s+/).includes(`JOURNEY_STAGE=${root}`)).map(line => Number.parseInt(line, 10));
+  const named = processes().filter(one => one.pid !== process.pid && one.command.includes(root)).map(one => one.pid);
+  return [...new Set([...marked, ...named])];
+}
 function killIfOurs(stage, pid) {
   const found = spawnSync('ps', ['eww', '-p', String(pid), '-o', 'command='], { encoding: 'utf8', timeout: 1000 });
   if (found.status !== 0 || !found.stdout.split(/\s+/).includes(`JOURNEY_STAGE=${stage.root}`)) return;
@@ -499,6 +529,13 @@ async function halt(backend) {
     entry.workflowObservers.length = 0;
   }
   if (backend.server) await new Promise(resolve => backend.server.close(resolve));
+}
+
+/** Only the server ends and starts again: the members' program goes on in its terminal. */
+export async function restart(stage) {
+  await halt(stage.backend);
+  stage.backend.db.close();
+  await boot(stage);
 }
 
 /** The server, the members' program and every turn die at once, and the server starts over what they left on disk. */
@@ -530,7 +567,8 @@ export async function close(stage) {
     }
     for (const { pid } of turns(stage)) killIfOurs(stage, pid);
     // The program hands the cleanup of its Git worktrees to a process of its own when its terminal closes.
-    await until(() => !processes().some(one => one.pid !== process.pid && one.command.includes(stage.root)), 'the processes of the stage to end', 10_000);
+    // A call of the server to that program shows the stage only in its environment, and would write the folder again.
+    await until(() => processesOf(stage).length === 0, 'the processes of the stage to end', 10_000);
     stage.backend?.db.close();
   } finally {
     for (const [name, value] of Object.entries(stage.saved)) {
