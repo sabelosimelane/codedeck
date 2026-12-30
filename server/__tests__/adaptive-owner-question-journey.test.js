@@ -94,7 +94,8 @@ describe('adaptive-owner-question journey', () => {
     expect(turns(stage)).toHaveLength(before);
     if (run(stage).status === 'interrupted') expect((await action(stage, 'resume')).status).toBe(200);
 
-    await asks('May the partner');
+    // The terminal goes on with the first answer before the second is given: until then it still shows both.
+    await whileAsking(() => { const { questions } = run(stage).inputRequest ?? {}; return questions?.includes('May the partner') && !questions.includes('Keep or remove'); });
     expect((await decide(stage, command(await question('May'), 'No'))).status).toBe(201);
     await whileAsking(() => run(stage).status !== 'needs_input');
     const judged = await verify(stage, { proofs: { R1: 'The file says that old exports are removed' } });

@@ -504,7 +504,8 @@ const processes = () => execFileSync('ps', ['-axo', 'pid=,ppid=,command='], { en
 });
 /** The processes of a stage: named by its folder, or started by the program's launcher, which marks their environment. */
 export function processesOf({ root }) {
-  const marked = execFileSync('ps', ['eww', '-axo', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+  // All letters in one word without a dash: the ps of Linux refuses `eww` followed by `-axo`.
+  const marked = execFileSync('ps', ['axeww', '-o', 'pid=,command='], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
     .split('\n').filter(line => line.split(/\s+/).includes(`JOURNEY_STAGE=${root}`)).map(line => Number.parseInt(line, 10));
   const named = processes().filter(one => one.pid !== process.pid && one.command.includes(root)).map(one => one.pid);
   return [...new Set([...marked, ...named])];
