@@ -7,6 +7,7 @@ const PROVIDERS = ['claude', 'codex', 'cursor', 'agy', 'opencode', 'muse', 'kiro
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const UNBOUND = Object.freeze({ status: 'unbound' });
 const UNCHANGED = Object.freeze({ status: 'unchanged' });
+const PENDING = Object.freeze({ status: 'pending' });
 // Arguments that open an earlier conversation, also when they do not say which.
 const REOPENS = /^(?:resume|fork|-c|-r|-s|--(?:continue|resume|resume-id|session|conversation|fork-session|fork|from-pr)(?:=.*)?)$/;
 // How conversation-binding.js reports a record that is not what its CLI writes: file, line, field.
@@ -99,7 +100,8 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
 
   return {
     /**
-     * `{ status: 'bound', binding, agentStartedAt }`, `{ status: 'unbound' }` or `{ status: 'unchanged' }`:
+     * `{ status: 'bound', binding, agentStartedAt }`, `{ status: 'unbound' }`, `{ status: 'pending' }`
+     * when a shared Codex terminal has not rendered a reply yet, or `{ status: 'unchanged' }`:
      * the terminal shows nothing after the reply it was last asked about, and keeps the binding it had.
      * While the conversation and its folder stay the same, so does the binding object. A malformed record throws SuggestionConversationError;
      * a terminal that could not be looked at throws too, and keeps the binding it had.
@@ -111,6 +113,13 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
       if (found === null) {
         sessions.reset({ hostId, sessionId });
         return UNBOUND;
+      }
+      if (found.pending) {
+        // #region agent log
+        fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'conversation-binder.js:bind',message:'binder pending from found',data:{sessionId,hasPending:Boolean(found.pending),keys:Object.keys(found)},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+        // #endregion
+        sessions.reset({ hostId, sessionId });
+        return PENDING;
       }
       if (found.unchanged) return UNCHANGED;
       const { conversationId, origin, cwd, agentStartedAt } = found;

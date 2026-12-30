@@ -9,6 +9,7 @@ const time = '2026-01-02T03:04:08.100123Z';
 const notices = '\n\n• Model changed to gpt-6.3-astra xhigh for this session only'.repeat(2);
 const recap = '\n\n  ↳ Recap: Narrowed down the failure\n           to a path conversion.\n           Next: Check the input format.';
 const hookFailure = '\n\n• Hook failed\n  └ hook exited with code 1';
+const execBlock = '\n\n▸ npm test\n\n• Ran npm test\n  └ 12 tests passed';
 const modelChanges = ['2026-01-02T03:05:04.034Z', '2026-01-02T03:05:18.386Z'];
 const delta = text => `${time} TRACE push_delta: ${JSON.stringify(text)}\n`;
 const end = `${time} DEBUG ConsolidateAgentMessage: replacing cells [1..4] with AgentMarkdownCell\n`;
@@ -80,6 +81,13 @@ it.each([
   expect(bench.requests()).toEqual(['Locate the failing test']);
 });
 
+it('waits without a message when the shared terminal has not rendered a reply', async () => {
+  await shared({ logs: () => [idle], screen: '› Ask Codex to do anything' });
+  const tab = await bench.look('app-1');
+  expect(await tab.shows('waiting')).toMatchObject({ state: 'waiting' });
+  expect(bench.starts()).toHaveLength(0);
+});
+
 it('withholds when three chats could have rendered the reply', async () => {
   await shared({ duplicate: true, otherCount: 2, otherReply: 'Unrelated reply' });
   const tab = await bench.look('app-1');
@@ -101,6 +109,7 @@ it.each([
   ['a recap with a wrapped next step and model notices', { screen: answer + recap + '\n           Then rerun the test.' + notices }],
   ['a hook failure before the tip and timer', { screen: answer + hookFailure + '\n  └ Tip: Open the menu.\n\n  Worked for 4s • 03:04' }],
   ['a hook failure without a tip or timer', { screen: answer + hookFailure }],
+  ['a finished command block after the reply', { screen: answer + execBlock }],
   ['settings move the thread timestamp', shifted],
   ['both model notices and a later timestamp', { ...shifted, screen: answer + notices }],
 ])('identifies the shared reply after %s', async (_, options) => {
@@ -174,6 +183,7 @@ it.each([
   ['a recap without a displayed answer', { screen: recap.replace('Check the input format.', answer) }],
   ['a different answer before a hook failure', { screen: 'Another task finished.' + hookFailure }],
   ['a hook failure followed by other output', { screen: answer + hookFailure + '\nOther output.' }],
+  ['a background terminal block followed by other output', { screen: answer + execBlock + '\nA different reply' }],
   ['a hook failure with unexpected details', { screen: answer + hookFailure + ' during a new task' }],
   ['wrong screen', { screen: 'An unrelated conversation was opened.' }],
   ['wrong event time', { timestamp: '2026-01-02T03:04:05.000Z' }],
@@ -197,6 +207,26 @@ it('stays quiet when only the owner\'s own commands follow a reply it already as
   bench.terminals.get('app-1').transcript = (answer + ownCommands).split('\n');
   await bench.pass();
   expect(tab.names().slice(from).filter(name => name !== 'finished')).toEqual([]);
+  expect(bench.starts()).toHaveLength(1);
+});
+
+it('keeps a visible suggestion when the asked reply is no longer on the screen', async () => {
+  await shared();
+  const tab = await bench.look('app-1');
+  const shown = await tab.shows('visible');
+  bench.terminals.get('app-1').transcript = ['Earlier output from the same reply.'];
+  await bench.pass();
+  expect(tab.last()).toEqual(shown);
+  expect(bench.starts()).toHaveLength(1);
+});
+
+it('keeps a visible suggestion when only the owner\'s own commands follow the asked reply', async () => {
+  await shared();
+  const tab = await bench.look('app-1');
+  const shown = await tab.shows('visible');
+  bench.terminals.get('app-1').transcript = (answer + ownCommands).split('\n');
+  await bench.pass();
+  expect(tab.last()).toEqual(shown);
   expect(bench.starts()).toHaveLength(1);
 });
 
@@ -258,6 +288,24 @@ it('refuses Insert when the terminal has begun rendering another answer', async 
   await tab.shows('finished');
   expect(tab.frames.filter(frame => frame.type === 'suggestion_insert')).toEqual([]);
   expect(bench.starts()).toHaveLength(1);
+});
+
+it.each([
+  ['fe0f', '\uFE0F', '"\\u{fe0f}"'],
+  ['200c', '\u200C', '"\\u{200c}"'],
+  ['feff', '\uFEFF', '"\\u{feff}"'],
+])('reads a reply whose Codex log wrote a scalar as a Rust Unicode escape %s', async (_, scalar, payload) => {
+  const reply = `${answer}${scalar}`;
+  await shared({
+    reply,
+    screen: reply,
+    logs: () => [delta(answer) + `${time} TRACE push_delta: ${payload}\n` + end],
+  });
+  const tab = await bench.look('app-1');
+  const state = await until(() => tab.states().find(s => s.state === 'pending' || s.state === 'withheld'), 'decision');
+  expect(state.state, state.reason).toBe('pending');
+  await tab.shows('visible');
+  expect(bench.requests()).toEqual(['Locate the failing test']);
 });
 
 it('matches a fenced code answer when the TUI hides the language tag', async () => {

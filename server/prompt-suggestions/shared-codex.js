@@ -20,6 +20,33 @@ export function isCodexLog(home, file) {
 
 const NOTHING = Object.freeze({ text: '', reply: null });
 
+/** Codex writes some scalars as Rust `\u{...}` escapes, which JSON.parse rejects. */
+function parseDelta(payload) {
+  try {
+    const chunk = JSON.parse(payload);
+    return typeof chunk === 'string' ? chunk : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  if (typeof payload !== 'string') return null;
+  const rewritten = payload.replace(/\\u\{([0-9a-fA-F]{1,6})\}/g, (match, hex) => {
+    const code = Number.parseInt(hex, 16);
+    if (!Number.isInteger(code) || code > 0x10FFFF) return match;
+    return JSON.stringify(String.fromCodePoint(code)).slice(1, -1);
+  });
+  if (rewritten === payload) return null;
+  try {
+    const chunk = JSON.parse(rewritten);
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H7',location:'shared-codex.js:parseDelta',message:'recovered rust unicode delta',data:{recovered:typeof chunk==='string'},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    return typeof chunk === 'string' ? chunk : null;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    return null;
+  }
+}
+
 /** The lines at the end of one rendering log, and whether they are the `whole` log. A cut reading begins after an ended stream. */
 function readLog(fs, file) {
   if (!fs.existsSync(file) || fs.realpathSync(file) !== file || !fs.lstatSync(file).isFile()) return null;
@@ -44,16 +71,16 @@ function readLog(fs, file) {
 /** Follows the streams in `lines` on from `start`: the text of the open one, the last complete reply and how many ended. */
 function follow(lines, start) {
   let { text, reply } = start;
-  let ended = 0;
+  // Carry ended streams from the earlier log so a rotated idle file is not mistaken for a first reply.
+  let ended = start.ended ?? 0;
   for (const line of lines) {
     const record = /^(\S+) (TRACE push_delta|DEBUG ConsolidateAgentMessage): (.*)$/.exec(line);
     if (!record) continue;
     const at = Date.parse(record[1]);
     if (!Number.isFinite(at)) return null;
     if (record[2] === 'TRACE push_delta') {
-      let chunk;
-      try { chunk = JSON.parse(record[3]); } catch { return null; }
-      if (typeof chunk !== 'string') return null;
+      const chunk = parseDelta(record[3]);
+      if (chunk === null) return null;
       reply = null;
       text += chunk;
     } else {
@@ -68,20 +95,42 @@ function follow(lines, start) {
 // Only the last complete stream matters. A partial write or a new delta invalidates it.
 // Codex starts the next numbered log when one is full, also in the middle of a stream. Where this
 // log alone cannot say how its first stream began, the terminal's log before it has to.
-function renderedReply(fs, file) {
+function renderedState(fs, file) {
   const log = readLog(fs, file);
-  if (!log) return null;
+  if (!log) return { status: 'unreadable' };
   const alone = follow(log.lines, NOTHING);
-  if (!alone) return null;
+  if (!alone) return { status: 'unreadable' };
   const number = Number(/\.(\d+)\.log$/.exec(file)[1]);
   // A second ended stream, or a reading that began after one, began in this log.
-  if (!log.whole || alone.ended > 1 || number <= 1) return alone.reply;
+  if (!log.whole || alone.ended > 1 || number <= 1) {
+    const state = replyState(alone);
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H1',location:'shared-codex.js:renderedState',message:'rendered state from this log alone',data:{number,whole:log.whole,aloneEnded:alone.ended,hasAloneReply:Boolean(alone.reply),status:state.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    return state;
+  }
   const earlier = readLog(fs, file.replace(/\.\d+\.log$/, `.${number - 1}.log`));
-  if (!earlier) return null;
+  if (!earlier) return { status: 'unreadable' };
   const start = follow(earlier.lines, NOTHING);
   // That log must settle its own last streams in the same way: a third log is never read.
-  if (!start || (earlier.whole && number > 2 && start.ended < 2)) return null;
-  return follow(log.lines, start)?.reply ?? null;
+  if (!start || (earlier.whole && number > 2 && start.ended < 2)) return { status: 'unreadable' };
+  const followed = follow(log.lines, start);
+  const state = followed ? replyState(followed) : { status: 'unreadable' };
+  // #region agent log
+  fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H1',location:'shared-codex.js:renderedState',message:'rendered state across rotation',data:{number,aloneEnded:alone.ended,hasAloneReply:Boolean(alone.reply),startEnded:start.ended,hasStartReply:Boolean(start.reply),followedEnded:followed?.ended??null,hasFollowedReply:Boolean(followed?.reply),status:state.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+  // #endregion
+  return state;
+}
+
+/** A rendering that has never ended a stream is still waiting for the first answer. */
+function replyState(followed) {
+  if (followed.reply) return { status: 'ready', reply: followed.reply };
+  return followed.ended === 0 ? { status: 'pending' } : { status: 'unreadable' };
+}
+
+function renderedReply(fs, file) {
+  const rendered = renderedState(fs, file);
+  return rendered.status === 'ready' ? rendered.reply : null;
 }
 
 function displayed(screen, text) {
@@ -100,8 +149,8 @@ function displayed(screen, text) {
     .replace(/\n\n• Hook failed\n  └ hook exited with code [1-9]\d*$/, '').trimEnd()
     .replace(RECAP, '');
   // Unknown Codex status lines sit between the answer and the prompt. Drop a
-  // trailing bullet or tip that is not the reply itself; leave prose so a later
-  // different answer still fails the match.
+  // trailing bullet, command header or tip that is not the reply itself; leave
+  // prose so a later different answer still fails the match.
   const shortLine = visible.replaceAll('`', '').trim();
   while (before) {
     const lines = before.split('\n');
@@ -112,10 +161,11 @@ function displayed(screen, text) {
       continue;
     }
     // Known notices keep their exact endings. Extra text on those lines is a
-    // different screen, not chrome. Other trailing bullets may be new status.
+    // different screen, not chrome. Other trailing bullets and command headers
+    // may be new status, including a background terminal block.
     if (/^• (?:Model changed to |Hook failed)/.test(trimmed) || /^└ hook exited/.test(trimmed)) break;
-    if (!/^[•└] /.test(trimmed)) break;
-    if (suffix.length < 12 && trimmed.replace(/^• +/, '') === shortLine) break;
+    if (!/^[•└▸] /.test(trimmed)) break;
+    if (suffix.length < 12 && trimmed.replace(/^[•▸] +/, '') === shortLine) break;
     if (suffix.length >= 12 && plain(trimmed).length >= 12 && suffix.endsWith(plain(trimmed).slice(-Math.min(plain(trimmed).length, suffix.length)))) break;
     before = lines.slice(0, -1).join('\n').trimEnd();
   }
@@ -181,12 +231,30 @@ export const UNCHANGED = Object.freeze({ unchanged: true });
  */
 export function sharedCodex({ fs, home, cwd, screen, file, asked }) {
   if (typeof screen !== 'string') return null;
-  const reply = renderedReply(fs, file);
-  if (!reply) return null;
+  const rendered = renderedState(fs, file);
+  // A readable log with no finished reply is a session that has not answered yet.
+  if (rendered.status === 'pending') {
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'shared-codex.js:sharedCodex',message:'shared codex pending',data:{fileNumber:Number(/\.(\d+)\.log$/.exec(file)?.[1]??0)},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    return { pending: true };
+  }
+  const reply = rendered.status === 'ready' ? rendered.reply : null;
+  if (!reply) {
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'shared-codex.js:sharedCodex',message:'shared codex unbound',data:{fileNumber:Number(/\.(\d+)\.log$/.exec(file)?.[1]??0),rendered:rendered.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    return null;
+  }
   const before = asked?.get(file);
-  const unproven = before?.at === reply.at && before.text === reply.text ? UNCHANGED : null;
-  if (!displayed(screen, reply.text)) return unproven;
-  const match = indexedThread(fs, home, cwd, reply);
+  const askedMatch = before?.at === reply.at && before.text === reply.text;
+  const unproven = askedMatch ? UNCHANGED : null;
+  const onScreen = displayed(screen, reply.text);
+  const match = onScreen ? indexedThread(fs, home, cwd, reply) : null;
+  // #region agent log
+  fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H6',location:'shared-codex.js:sharedCodex',message:'shared codex reply proof',data:{askedPresent:before!==undefined,askedMatch,onScreen,indexed:Boolean(match),promptCount:(screen.match(/^›/gm)||[]).length,result:!onScreen||!match?(unproven?'unchanged':'unbound'):'bound'},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+  // #endregion
+  if (!onScreen) return unproven;
   if (!match) return unproven;
   const { conversationId, turnId } = match;
   return {

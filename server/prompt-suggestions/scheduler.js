@@ -44,6 +44,9 @@ export function createSuggestionScheduler({
     if (previous?.state === message.state && previous.reason === message.reason
       && previous.id === message.id && previous.text === message.text) return;
     if (sendToConnection(activation.connection, message)) activation.message = message;
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H2',location:'scheduler.js:send',message:'suggestion state sent',data:{sessionId:activation.connection.sessionId,state:message.state,reason:message.reason??null,hasId:Boolean(message.id),workPresent:activation.work!==null,previous:previous?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
   }
 
   function sendToConnection(connection, message) {
@@ -256,6 +259,9 @@ export function createSuggestionScheduler({
     }
     const eligibility = eligibilityOf(observation);
     if (eligibility.state !== 'eligible') {
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H1',location:'scheduler.js:evaluate',message:'pane not eligible',data:{sessionId,eligibility:eligibility.state,reason:eligibility.reason??null,inputKind:observation?.input?.kind??null,executionStatus:observation?.executionStatus??null,workPresent:work!==null,messageState:activation.message?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
       activation.dirty = true;
       if (work !== null) invalidate(activation);
       else send(activation, eligibility);
@@ -278,20 +284,48 @@ export function createSuggestionScheduler({
 
     const found = await binder.bind({ sessionId, hostId, provider, paneId: observation.paneId, incarnationId, screen });
     if (!stillCurrent()) return;
-    if (found.status === 'unchanged') {
-      // Only the owner's own commands stand after the reply that was already asked about. There is
-      // no turn to advise on and nothing to report: what that request ended with stays.
+    // #region agent log
+    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'A',location:'scheduler.js:bind',message:'suggestion bind status',data:{sessionId,provider,status:found.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+    // #endregion
+    if (found.status === 'pending') {
+      // No completed reply yet: there is no turn to advise on, and the prompt stays clear.
       if (work !== null) invalidate(activation);
-      else if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
+      else send(activation, { state: 'waiting' });
+      activation.lastRead = clock.now();
       return;
     }
-    if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
+    let binding;
+    let agentStartedAt;
+    if (found.status === 'unchanged') {
+      // The asked reply is still the last one in the log. The screen may no longer show it
+      // after a scroll or the owner's own commands. There is no new turn to advise on.
+      // A request already in flight, or a suggestion already on the bar, stays.
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H2',location:'scheduler.js:unchanged',message:'bind unchanged after asked reply',data:{sessionId,workPresent:work!==null,messageState:activation.message?.state??null,inputKind:observation?.input?.kind??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+      if (work === null) {
+        if (activation.notice === undefined || activation.message !== activation.notice) send(activation, { state: 'finished' });
+        return;
+      }
+      binding = await sessions.current(sessionId, hostId);
+      if (!stillCurrent()) return;
+      if (binding === null || binding !== work.binding
+        || !samePane(binding, sessionId, hostId, observation, provider)) {
+        invalidate(activation);
+        return;
+      }
+      agentStartedAt = 0;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H2',location:'scheduler.js:unchanged',message:'kept request after unchanged bind',data:{sessionId,messageState:activation.message?.state??null,delivered:work.delivered,accepted:work.acceptedId!==null,outcomeReady:work.outcome!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
+    } else if (found.status !== 'bound' || !samePane(found.binding, sessionId, hostId, observation, provider)) {
       if (work !== null) invalidate(activation);
       else send(activation, { state: 'withheld', reason: 'unbound_session' });
       activation.lastRead = clock.now();
       return;
+    } else {
+      ({ binding, agentStartedAt } = found);
     }
-    const { binding, agentStartedAt } = found;
     function paneReady(seen, liveBinding) {
       const seenEligibility = eligibilityOf(seen);
       if (seenEligibility.state !== 'eligible') return { ready: false, eligibility: seenEligibility };
@@ -473,6 +507,9 @@ export function createSuggestionScheduler({
   return {
     focus(connection, { active: focused, inputGeneration }) {
       if (closed) return;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H3',location:'scheduler.js:focus',message:'suggestion focus change',data:{sessionId:connection.sessionId,focused,inputGeneration,activeMessage:(active??paused)?.message?.state??null,paused:paused?.connection===connection,workPresent:((active??paused)?.work??null)!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
       if (!focused) {
         blur(connection, inputGeneration);
         return;
@@ -528,6 +565,9 @@ export function createSuggestionScheduler({
       if (active?.connection.sessionId !== sessionId) return;
       active.generation += 1;
       active.dirty = true;
+      // #region agent log
+      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H5',location:'scheduler.js:input',message:'suggestion input event',data:{sessionId,dataLength:typeof data==='string'?data.length:0,preserved:preservesSuggestion(data),messageState:active.message?.state??null,workPresent:active.work!==null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+      // #endregion
       if (active.work !== null) invalidate(active, 'input');
     },
     activity(sessionId, { executionStatus }) {

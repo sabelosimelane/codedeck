@@ -1240,6 +1240,18 @@ describe('an advisor that declined', () => {
   });
 });
 
+describe('a terminal that has not rendered a reply yet', () => {
+  it('waits and asks nobody', async () => {
+    const f = fixture();
+    f.bind.mockResolvedValue({ status: 'pending' });
+    f.focus();
+    await advance(12000);
+    expect(frames(f.a)).toEqual([state('waiting')]);
+    expect(f.suggest).not.toHaveBeenCalled();
+    await f.scheduler.close();
+  });
+});
+
 describe('a terminal with nothing new since the reply that was asked about', () => {
   const unchanged = { status: 'unchanged' };
 
@@ -1268,7 +1280,7 @@ describe('a terminal with nothing new since the reply that was asked about', () 
     await f.scheduler.close();
   });
 
-  it('withdraws a suggestion that is on the screen', async () => {
+  it('keeps a suggestion that is on the screen', async () => {
     const f = fixture();
     f.focus();
     await advance();
@@ -1277,7 +1289,41 @@ describe('a terminal with nothing new since the reply that was asked about', () 
     f.bind.mockResolvedValue(unchanged);
     f.screen({ ...empty, text: 'the output of a command of the owner' });
     await advance(1000);
-    expect(frames(f.a)).toEqual([pending, visible, finished]);
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('delivers a pending suggestion while the asked reply is no longer on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'an earlier part of the same reply' });
+    f.resolve();
+    await advance();
+    expect(frames(f.a)).toEqual([pending, visible]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
+    await f.scheduler.close();
+  });
+
+  it('inserts a suggestion while the asked reply is no longer on the screen', async () => {
+    const f = fixture();
+    f.focus();
+    await advance();
+    f.resolve();
+    await advance();
+    f.bind.mockResolvedValue(unchanged);
+    f.screen({ ...empty, text: 'an earlier part of the same reply' });
+    await advance();
+    f.scheduler.action(f.a, insertAction);
+    await advance();
+    expect(frames(f.a)).toEqual([
+      pending, visible,
+      { type: 'suggestion_insert', id: visible.id, inputGeneration: 0 },
+      finished,
+    ]);
+    expect(f.suggest).toHaveBeenCalledTimes(1);
     await f.scheduler.close();
   });
 });

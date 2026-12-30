@@ -164,6 +164,9 @@ export function createSuggestionAdvisor({ resolver, runner, buildInput, readRepl
         const advice = await circuit.fire(invocation, input, stop);
         if (signal?.aborted) return { status: 'cancelled' };
         const revisions = { agentId, agentRevision, backgroundRevision, settingsRevision };
+        // #region agent log
+        fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-approval-fix',hypothesisId:'B',location:'advisor.js:suggest',message:'advisor advice kind',data:{kind:advice.kind,hasText:typeof advice.text==='string'},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
+        // #endregion
         return advice.kind === 'none' ? { status: 'none', revisions } : { status: 'suggestion', text: advice.text, revisions };
       } catch (error) {
         // The breaker gave up on a runner that did not keep its own limit.
