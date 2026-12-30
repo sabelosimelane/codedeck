@@ -1,7 +1,7 @@
 // What one turn does, decided without touching a terminal, a store or a clock.
 import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import { DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
-import { cellsOf, draftReadsWorking, draftShows, hasNoticeRow, showsLine } from './input-readers.js';
+import { cellsOf, draftReadsWorking, draftShows, hasNoticeRow, showsLine, showsPrefix } from './input-readers.js';
 import { isReadyForInput, sameScreen, stableRows, whoHasPane } from './stop-detector.js';
 
 // How a driver closes for good: `{ reason, message }`, as the store's `stop` takes it.
@@ -297,21 +297,24 @@ function codexRedraw(before, after, grown) {
 
 /**
  * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
- * Enter may be pressed: the first of `pane`, `state`, `input`, `above` and `below` that differs, for the log.
+ * Enter may be pressed. A 'prefix' permits another reading only while Antigravity is drawing
+ * the expected line and the rest of the screen still checks out.
  * `before` is the last reading before the line was typed, and `shown` how much of the line was read
  * back while it was typed: only that may be out of sight now.
  */
 export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, context }) {
   if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
   if (!isReadyForInput(after, isOwnDraft(after, line))) return 'state';
-  if (!showsLine(after.input, line, shown)) return 'input';
+  const prefix = after.agentCli === 'agy' && showsPrefix(after.input, line);
+  if (!prefix && !showsLine(after.input, line, shown)) return 'input';
   if (before.around === null) return 'above';
   const grown = after.input.text.split('\n').length - 1;
   const moved = before.agentCli === 'grok' ? grokAbove(before, after, grown)
     : onlyMoved(before.around, after.around, grown, hasNoticeRow(after.agentCli)) || codexRedraw(before, after, grown);
   if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
     && redrawnConversation(before.around.above, after.around.above))) return 'above';
-  return sameFooter(before, after, line, echo, context, grown, shown) ? null : 'below';
+  if (!sameFooter(before, after, line, echo, context, grown, shown)) return 'below';
+  return prefix ? 'prefix' : null;
 }
 
 /**

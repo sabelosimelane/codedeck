@@ -1314,13 +1314,17 @@
   {
     "id": "driver-prompt-drawn",
     "owner": "Driver scheduler",
-    "rule": "The driver waits until Codex has finished drawing a typed prompt before treating the draft as shown.",
+    "rule": "The driver waits for Codex and Antigravity to finish drawing the prompt. An exact prefix can permit another read. Only a verified full draft permits Enter.",
     "risk": "standard",
     "sources": [
       "server/terminal-driver/engine.js",
+      "server/terminal-driver/turn.js",
       "server/terminal-driver/input-readers.js"
     ],
     "proof": [
+      ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Antigravity finishes drawing"],
+      ["server/__tests__/terminal-driver-engine.test.js", "blocks a persistent Antigravity prefix on the tenth read"],
+      ["server/__tests__/terminal-driver-engine.test.js", "while Antigravity draws the draft"],
       ["server/__tests__/terminal-driver-runtime.test.js", "Codex is still drawing while its placeholder or a prefix is on screen"],
       ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Codex first draws only the start of the line"],
       ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Codex still shows its placeholder after the line was typed"]

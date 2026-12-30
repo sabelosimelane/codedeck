@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-31] - Antigravity driver waits for a complete draft
+
+### Executive Summary
+* CodeDeck could pause before pressing Enter while Antigravity was still drawing a prompt. The driver now checks again when the visible draft matches the beginning of the saved prompt.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * In a local replay, the first check at 100 ms saw 155 of 196 characters. The full two-row draft was visible on the next sample at 129 ms.
+  * The driver reads up to ten times without retyping. It checks the pane, cursor, visible text and surrounding output on every read. Only a complete match permits Enter.
+* **🧪 Tests**
+  * The driver test covers one-row and wrapped prefixes, completion on the second and tenth reads, an incomplete draft at the limit, changed text, a moved cursor, new output, a changed footer and owner input.
+
 ## [2026-12-30] - Grok driver delivery below a pinned question
 
 ### Executive Summary

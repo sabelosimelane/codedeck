@@ -523,8 +523,12 @@ export function createDriverEngine(dependencies) {
             && (compareStop(stop, after.observation, after.context) === 'same'
               || stillDrawing(reserved.agentCli, after.observation?.input, prompt))) continue;
         const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, ...typed, context: after.context });
+        if (unlike === 'prefix' && !after.failed && reading < DRIVER_LIMITS.echoReadings) continue;
         // A terminal that ended leaves no second reading to count.
-        if (unlike !== null) doubt(watch, unlike, after.observation === null ? null : whatDiffered({ before: before.observation, after: after.observation }));
+        if (unlike !== null) {
+          const by = unlike === 'prefix' ? 'input' : unlike;
+          doubt(watch, by, after.observation === null ? null : whatDiffered({ before: before.observation, after: after.observation }));
+        }
       }
       if (ends(watch, after)) return;
       // Codex may treat Enter as a newline just after drawing a paste. Verify it again one interval later.

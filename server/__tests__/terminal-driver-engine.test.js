@@ -624,6 +624,72 @@ describe('3.6 one turn', () => {
     expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
   });
 
+  describe('delayed Antigravity input', () => {
+    // At 189 columns agy showed 155 of 196 characters on the first read.
+    // The complete draft wraps after 185 characters, hiding the space.
+    const first = 'a'.repeat(185);
+    const short = [first, 'b'.repeat(10)];
+    const partial = [first.slice(0, 155)];
+    const screen = draft => agentScreen('agy', { width: 189, height: 32, draft });
+    async function typing(rows = short) {
+      const terminal = bench.terminals.add('demo-1', { command: 'agy', screen: screen(null) });
+      const { id } = await deciding('demo-1', { agentCli: 'agy' });
+      const line = rows.join(' ');
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      const literal = ['literal', 'demo-1', line];
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = screen(partial);
+      return { id, terminal, literal, line };
+    }
+
+    it.each([
+      [2, partial, short],
+      [10, short, [first, 'b'.repeat(94)]],
+    ])('presses Enter once when Antigravity finishes drawing on read %i', async (reading, prefix, rows) => {
+      const { id, terminal, literal, line } = await typing(rows);
+      terminal.screen = screen(prefix);
+      await bench.advance((reading - 1) * 100);
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = screen(rows);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      terminal.screen = agentScreen('agy', { transcript: ['⣻  Generating... 13s'] });
+      terminal.screen.rows[terminal.screen.rows.length - 1] = 'esc to cancel     Gemini 3.8 Flash · medium';
+      await bench.advance(1_000);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+    });
+
+    it('blocks a persistent Antigravity prefix on the tenth read without retyping', async () => {
+      const { id, literal, line } = await typing();
+      await bench.advance(999);
+      expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'pending']]]);
+      await bench.advance(1);
+      expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', line, 'unconfirmed']));
+      expect(bench.logged('driver.input_doubted')).toMatchObject([{ by: 'input' }]);
+      expect(bench.inputs).toEqual([literal]);
+    });
+
+    it.each([
+      ['an edit', terminal => { terminal.screen = screen(['different text']); }],
+      ['a moved cursor', terminal => { terminal.screen.cursorColumn -= 1; }],
+      ['new output', terminal => { terminal.screen.rows[0] = 'New question'; }],
+      ['a changed footer', terminal => { terminal.screen.rows[31] = 'Different mode'; }],
+      ['owner input', () => { bench.engine.ownerInput('demo-1', 'x'); }],
+    ])('stops on %s while Antigravity draws the draft', async (_name, change) => {
+      const { id, terminal, literal } = await typing();
+      await bench.advance(100);
+      expect(stored(id).question).toBeNull();
+      change(terminal);
+      await bench.advance(100);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+      terminal.screen = screen(short);
+      await bench.advance(1_000);
+      expect(bench.inputs).toEqual([literal]);
+    });
+  });
+
   describe('delayed Codex input', () => {
     const line = 'Check how the parser handles a long line that wraps across two rows and report the result.';
     const literal = ['literal', 'demo-1', line];
