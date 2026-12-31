@@ -4,9 +4,13 @@ import { findAgentProfilesByCommand } from '../agent-profiles/index.js';
 import { isReadyForInput } from '../terminal-driver/stop-detector.js';
 import { parseDriverPreset } from '../../shared/terminal-driver.mjs';
 import { DriverRedactionError } from '../terminal-driver/redaction.js';
+import { formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import { buildTaskDriverPacket } from './brief.js';
 import { parseTaskDecision } from './decision.js';
 import { gateAction } from './gates.js';
+
+const CONTINUE = 'Reply here to continue the run.';
+const askText = (message, reason, recommendation = CONTINUE) => formatDriverQuestion({ message, reason, recommendation });
 
 const LAUNCH_WAIT_MS = 60_000;
 const LAUNCH_POLL_MS = 500;
@@ -89,7 +93,7 @@ export function createTaskDriverEngine({
       const decision = parseTaskDecision(raw);
       const refused = gateAction(store.get(driver.id), decision);
       if (refused !== null) {
-        store.ask(driver.id, { message: refused, reason: decision.reason });
+        store.ask(driver.id, { message: askText(refused, decision.reason), reason: decision.reason });
         return;
       }
       await apply(watch, store.get(driver.id), decision);
@@ -98,7 +102,7 @@ export function createTaskDriverEngine({
       const message = error instanceof DriverRedactionError
         ? 'A worker terminal holds a secret that cannot be shown to the driver. Look at the terminals.'
         : 'The driver could not decide. Look at the terminals.';
-      store.ask(driver.id, { message, reason: 'Decision failed' });
+      store.ask(driver.id, { message: askText(message, 'Decision failed'), reason: 'Decision failed' });
     } finally {
       watch.busy = false;
       watch.sample = null;
@@ -148,7 +152,7 @@ export function createTaskDriverEngine({
         store.markWorker(driver.id, decision.role, {
           sessionId: null, incarnationId: null, paneId: null, agentCli: null, status: 'idle',
         });
-        store.ask(driver.id, { message: 'The worker did not start. Look at the task.', reason: 'Launch failed' });
+        store.ask(driver.id, { message: askText('The worker did not start. Look at the task.', 'Launch failed'), reason: 'Launch failed' });
       }
       return;
     }

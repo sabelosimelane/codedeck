@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026-12-31] - Keep Defect fix from stranding a blocked run
+
+### Executive Summary
+* An investigation prompt may mention commit, ship, deploy, merge or push without being treated as a ship attempt. If a Defect fix run does block, the driver dialog shows the question and a reply box, including when the blocked text is a gate message.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The ship gate refuses only a prompt that tells the worker to ship now. Outline and investigation wording can continue.
+  * A blocked task run shows **Your reply** for a gate message as well as a formatted question. New gate blocks are stored as that question.
+
 ## [2026-12-31] - Diagnose Grok drafts that remain after Enter
 
 ### Executive Summary

@@ -38,6 +38,24 @@ describe('Defect fix gates', () => {
     expect(gateAction({ ...current, reviewAccepted: true }, { action: 'prompt', role: 'fixer', prompt: 'Commit and deploy the fix' })).toBeNull();
   });
 
+  it('lets an investigation prompt mention the outline or past commits', () => {
+    const current = driver({
+      workers: [
+        worker('investigator', { status: 'settled', sessionId: 'a-1', promptsSent: 0 }),
+        worker('fixer'), worker('reviewer'),
+      ],
+    });
+    const prompts = [
+      'Look at the code and form a hypothesis. Then check logs and, if this looks like a regression, the past commits that could have caused it.',
+      'Establish the actual symptom. Only after the reviewer accepts: commit, ship, and deploy.',
+      'Do not commit or deploy yet. Find which change caused the production failure.',
+      'Check the last deploy logs against the symptom.',
+    ];
+    for (const prompt of prompts) {
+      expect(gateAction(current, { action: 'prompt', role: 'investigator', prompt }), prompt).toBeNull();
+    }
+  });
+
   it('refuses done before review is accepted', () => {
     expect(gateAction(driver(), { action: 'done' })).toMatch(/reviewer/);
   });

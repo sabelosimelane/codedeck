@@ -58,4 +58,22 @@ describe('Defect fix driver dialog', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'Chat' }));
     await waitFor(() => expect(screen.getByText(/including the workers it opened/)).toBeTruthy());
   });
+
+  it('shows a reply box when the block is a gate message', async () => {
+    const onReply = vi.fn(async () => {});
+    const message = 'Ship waits for the reviewer to accept the fix';
+    const reason = 'The investigator is open and ready. Establish the actual symptom and verify its cause before opening the fixer.';
+    const blocked = { ...driver, message, promptsSent: 0, questionSeq: 2 };
+    render(<DriverPanel title="Save button" record={{ driver: blocked, turns: [
+      turns[0],
+      { seq: 2, action: 'ask_owner', role: null, prompt: null, message, reason, status: 'applied' },
+    ], turnsError: null }} stale={null} stopping={false} busy={false}
+      run={{ workers, reviewAccepted: false }} chat={chat} onReply={onReply} onStop={vi.fn()} onDriveAgain={vi.fn()} onClose={vi.fn()} />);
+    expect(screen.getByTestId('driver-state').textContent).toBe('Needs you');
+    expect(screen.getByTestId('driver-message').textContent).toBe(message);
+    expect(screen.getByText(reason)).toBeTruthy();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your reply' }), { target: { value: 'Keep investigating. Do not ship.' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send reply' }));
+    await waitFor(() => expect(onReply).toHaveBeenCalledWith(blocked, 2, 'Keep investigating. Do not ship.'));
+  });
 });

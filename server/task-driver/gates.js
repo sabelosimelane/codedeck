@@ -1,5 +1,26 @@
 // Mechanical gates of Defect fix. The driver still judges the investigation; these only refuse a step that cannot be true yet.
-const SHIP = /\b(commit|ship|deploy|merge|push)\b/i;
+const SHIP_VERB = 'commit|ship|deploy|merge|push';
+// A mention of the outline, of history, or of a prohibition is not an order to ship now.
+const NOT_SHIP_NOW = new RegExp([
+  String.raw`\b(?:do not|don't|never|not yet|without)\b[^.!?\n]{0,60}\b(?:${SHIP_VERB})\b`,
+  String.raw`\b(?:only after|after the reviewer|before (?:you )?(?:${SHIP_VERB})|until)\b[^.!?\n]{0,80}\b(?:${SHIP_VERB})\b`,
+  String.raw`\b(?:past|previous|recent|last|earlier|which|what)\s+(?:${SHIP_VERB})s?\b`,
+  String.raw`\b(?:${SHIP_VERB})s?\s+(?:that|which|history|logs?|message|hash)\b`,
+  String.raw`\b(?:outline|reviewer accepts)\b[^.!?\n]{0,120}\b(?:${SHIP_VERB})\b`,
+].join('|'), 'gi');
+const SHIP_NOW = new RegExp([
+  String.raw`(?:^|[.!?]\s+)(?:please\s+|now\s+)?(?:${SHIP_VERB})\b`,
+  String.raw`\b(?:please|now|then|go ahead and)\s+(?:${SHIP_VERB})\b`,
+  String.raw`\b(?:${SHIP_VERB})\s+(?:and\s+(?:${SHIP_VERB})\s+)?(?:the|this|it|them)\b`,
+  String.raw`\b(?:${SHIP_VERB})\s+now\b`,
+].join('|'), 'i');
+
+/** True when the prompt tells the worker to commit, ship, deploy, merge or push now. */
+export function isShipAttempt(prompt) {
+  if (typeof prompt !== 'string' || !new RegExp(String.raw`\b(?:${SHIP_VERB})\b`, 'i').test(prompt)) return false;
+  const remainder = prompt.replace(NOT_SHIP_NOW, ' ');
+  return SHIP_NOW.test(remainder);
+}
 
 export function gateAction(driver, decision) {
   const worker = role => driver.workers.find(entry => entry.role === role);
@@ -24,7 +45,7 @@ export function gateAction(driver, decision) {
     const target = worker(decision.role);
     if (target.sessionId === null || target.status === 'closed' || target.status === 'idle') return 'That worker is not open';
     if (target.status !== 'settled') return 'That worker is not ready for a prompt';
-    if (SHIP.test(decision.prompt) && !driver.reviewAccepted) return 'Ship waits for the reviewer to accept the fix';
+    if (isShipAttempt(decision.prompt) && !driver.reviewAccepted) return 'Ship waits for the reviewer to accept the fix';
     if (driver.promptsSent >= driver.promptCap) return 'The prompt limit is reached';
     return null;
   }

@@ -34,10 +34,21 @@ const STATUSES = { pending: 'Pending', unconfirmed: 'Unconfirmed', not_accepted:
 
 const textOf = turn => (turn.action === 'prompt' ? turn.prompt : turn.message ?? CLOSINGS[turn.action] ?? TASK_ACTIONS[turn.action]?.(turn.role) ?? turn.action);
 const taskQuestionSeq = ({ driver, turns, turnsError }) => {
-  if (turnsError !== null || driver.activity !== 'blocked' || !readDriverQuestion(driver.message)) return null;
+  if (turnsError !== null || driver.activity !== 'blocked' || typeof driver.message !== 'string' || driver.message === '') return null;
   const last = turns?.at(-1);
   if (last?.action !== 'ask_owner' || last.message !== driver.message || last.seq !== driver.questionSeq) return null;
   return last.seq;
+};
+const taskAsk = (driver, turns) => {
+  const parsed = readDriverQuestion(driver.message);
+  if (parsed) return parsed;
+  if (typeof driver.message !== 'string' || driver.message === '') return null;
+  const last = turns?.at(-1);
+  return {
+    message: driver.message,
+    reason: last?.action === 'ask_owner' && last.message === driver.message ? last.reason : null,
+    recommendation: 'Reply here to continue the run.',
+  };
 };
 const HISTORY_LABELS = { decision: 'Asked you', delivery: 'Delivery issue', paused: 'Paused' };
 function labelOf(driver, turn) {
@@ -49,14 +60,18 @@ function OwnerDecision({ question, children }) {
   return (
     <section className="driver-review driver-decision" aria-label="Your decision">
       <p className="driver-text" data-testid="driver-message">{question.message}</p>
-      <div>
-        <h3>Why it matters</h3>
-        <p className="driver-text">{question.reason}</p>
-      </div>
-      <div className="driver-message">
-        <h3>Recommendation</h3>
-        <p className="driver-text">{question.recommendation}</p>
-      </div>
+      {question.reason && (
+        <div>
+          <h3>Why it matters</h3>
+          <p className="driver-text">{question.reason}</p>
+        </div>
+      )}
+      {question.recommendation && (
+        <div className="driver-message">
+          <h3>Recommendation</h3>
+          <p className="driver-text">{question.recommendation}</p>
+        </div>
+      )}
       {children}
     </section>
   );
@@ -125,7 +140,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
   const actionable = blocked && (task || driver.currentTerminal) && !stopping && stale === null;
   const review = !task && actionable && turnsError === null ? deliveryToReview(driver, turns) : null;
   const attention = driverAttention(driver);
-  const question = attention === 'decision' && readDriverQuestion(driver.message);
+  const question = attention === 'decision' && (task ? taskAsk(driver, turns) : readDriverQuestion(driver.message));
   const seq = question && actionable && onReply ? (task ? taskQuestionSeq(record) : decisionSeq(record)) : null;
   const states = { decision: question ? 'Needs you' : ACTIVITIES.blocked, delivery: 'Delivery issue', paused: 'Driver paused' };
   const stopLabel = task ? TASK_STOPS[driver.stopReason] ?? driver.stopReason : DRIVER_STOP_LABELS[driver.stopReason];
