@@ -308,8 +308,8 @@ async function main(args) {
     return;
   }
   if (args[0] === 'checks') {
-    const { worktree, intent } = runOptions(args.slice(1), [], ['--worktree', '--intent']);
-    const result = checkProject(worktree, intent);
+    const { worktree, intent, base } = runOptions(args.slice(1), [], ['--worktree', '--intent', '--base']);
+    const result = checkProject(worktree, intent, base);
     print(JSON.stringify(result));
     if (result.refused) process.exitCode = EXIT.failed;
     return;

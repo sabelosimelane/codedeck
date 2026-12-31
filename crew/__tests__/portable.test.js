@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync, writeFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync } from 'node:zlib';
 import path from 'node:path';
-import { temporaryFolder } from '../test-support/repo.js';
+import { repository, temporaryFolder } from '../test-support/repo.js';
 
 const cli = fileURLToPath(new URL('../bin/codedeck-crew.mjs', import.meta.url));
 
@@ -39,6 +39,14 @@ describe('portable Crew', () => {
       writeFileSync(path.join(cwd, 'package.json'), '{"scripts":{"test":"node --test"}}');
       expect(JSON.parse(run('checks', '--worktree', cwd, '--intent', 'diagnose'))).toEqual({ ready: true });
       expect(readdirSync(home.root)).toEqual(['docs only']);
+      const project = repository(home.root, {
+        'package.json': JSON.stringify({ workspaces: ['packages/*', 'apps/*'],
+          scripts: { 'check:imports': 'depcruise', 'check:repo': 'node scripts/check.js', test: 'vitest run --maxWorkers=1' } }),
+        'packages/contracts/package.json': '{}', 'apps/server/package.json': '{"scripts":{"start":"node index.js"}}',
+      }, 'workspace');
+      expect(JSON.parse(run('checks', '--worktree', project))).toEqual({ ready: true });
+      writeFileSync(path.join(project, 'package.json'), '{');
+      expect(JSON.parse(run('checks', '--worktree', project, '--base', 'HEAD'))).toEqual({ ready: true });
     } finally { home.remove(); }
   }, 15000);
 

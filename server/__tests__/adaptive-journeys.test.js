@@ -4,6 +4,8 @@
  * event and one control that must be refused. The scripts of the members run in processes of their own,
  * so they use nothing from this file.
  */
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -253,3 +255,37 @@ test('the export names its rows', () => assert.match(read(), /^rows=/));
     expect([workers(), mainStatus(stage)]).toEqual([['m1'], '']);
   }, 90_000);
 });
+
+it('starts a new task from committed workspaces when Main has no runnable test, and finishes Phase 0', async () => {
+  const todo = 'docs/todos/publish.md';
+  stage = await startStage({
+    files: {
+      [todo]: '# Publish\n\n## Phase 0: Drafts\n- [ ] AC1: Show a new draft as unpublished\n',
+      'package.json': JSON.stringify({ private: true, workspaces: ['packages/*', 'apps/*'] }),
+      'packages/contracts/package.json': '{"name":"contracts"}',
+      'apps/server/package.json': '{"name":"server","scripts":{"test":"node --test"}}',
+      'apps/server/draft.txt': 'unknown\n',
+    },
+    members: async ({ crew, file, deliver }) => {
+      const { pieces } = crew('plan', 'add', ...file({ scope: 'phase', reason: 'Initial draft state', pieces: [
+        { key: 'draft', title: 'Draft status', goal: 'New drafts are unpublished', covers: ['T1'],
+          paths: ['apps/server/draft.txt', 'apps/server/tests/'], depends_on: [] },
+      ] }));
+      deliver(pieces.draft, { test: 'apps/server/tests/draft.test.cjs',
+        body: "test('draft status', () => assert.equal(read(require('node:path').join(__dirname, '..', 'draft.txt')).trim(), 'unpublished'));\n",
+        change: { 'apps/server/draft.txt': 'unpublished\n' } });
+    },
+  });
+  const manifest = path.join(stage.repo, 'package.json');
+  writeFileSync(manifest, '{}');
+  const { adaptive } = await launch(todo);
+  expect(adaptive.phase.number).toBe(0);
+  const judged = await verify(stage, { proofs: { AC1: 'The draft is unpublished' } });
+  expect(product(stage, 'apps/server/draft.txt')).toBe('unpublished\n');
+  expect(product(stage, todo)).toContain('- [x] AC1');
+  await judged.pass();
+  await waitForRun(stage, ['complete', 'needs_input', 'error', 'stopped']);
+  expect(run(stage).status, run(stage).error).toBe('complete');
+  expect(merged()).toHaveLength(1);
+  expect(readFileSync(manifest, 'utf8')).toBe('{}');
+}, 90_000);

@@ -144,8 +144,13 @@ CodeDeck adds `--auto-checks` to the launch command. The Crew program discovers 
 the repository at preview, launch and the beginning of each round. No project settings file is needed.
 Run `codedeck-crew checks --worktree /path/to/checkout` to test discovery without running the checks.
 
-- Discovery finds npm test and check scripts, plus build scripts for the combined result. Literal
-  workspace paths and declared Vitest runners with a config file are supported.
+For a new Adaptive task, Preview and Start inspect the selected commit. After creation, CodeDeck
+checks the actual task files again. To inspect a commit directly, add `--base HEAD` or
+`--base refs/heads/<branch>`. Uncommitted changes in Main stay out of a new task.
+
+- Discovery finds npm test and check scripts, plus build scripts for the combined result. It accepts
+  literal workspace directories and single-level patterns such as `apps/*` and `packages/*`.
+  Declared Vitest runners with a config file are supported.
 - Maven and Gradle projects use their wrappers. A Makefile can supply a `test` target.
 - For Python projects with `uv.lock`, discovery selects `uv run --locked pytest` when
   `pyproject.toml` declares pytest directly in project dependencies or in an enabled

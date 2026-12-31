@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { promises as fs, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { promises as fs, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
@@ -87,8 +87,11 @@ async function setup({ adaptiveSafeguards, host = 'local' } = {}) {
   };
   const project = { name: 'Demo', path: home, host, repositories: [{ name: 'reports', path: reports.home }] };
   const findProject = name => (name === project.name ? project : null);
+  const hostTools = host === 'local' ? {} : {
+    resolveHostTools: () => ({ host, execFile, fs, realpath: fs.realpath, pathExists: async target => existsSync(target), mkdir: fs.mkdir, rmdir: fs.rmdir }),
+  };
   const taskService = createTaskService({
-    taskStore: stores.taskStore, findProject, execFile, pathExists: async target => existsSync(target), startSession: vi.fn(),
+    ...hostTools, taskStore: stores.taskStore, findProject, execFile, pathExists: async target => existsSync(target), startSession: vi.fn(),
     isRunWorking: () => false, listRuns: () => stores.runStore.list(), reservedWorktreePaths: () => new Set(),
   });
   const engine = { start: vi.fn(async () => {}), stop: vi.fn(async id => stores.runStore.update(id, { status: 'stopped', stopReason: 'user', error: null, finishedAt: new Date().toISOString() })) };
@@ -97,7 +100,7 @@ async function setup({ adaptiveSafeguards, host = 'local' } = {}) {
     db, ...stores, taskService, findProject, engine, developmentPolicy: policy, closeRunTerminals: vi.fn(async () => ({ closed: [], notClosed: [] })),
     scheduleStart: start => scheduled.push(start), attachmentStagingRoot: path.join(root, 'staging'),
     ...(adaptiveSafeguards && { adaptiveSafeguards }),
-    ...(host !== 'local' && { resolveHostTools: () => ({ execFile, fs, realpath: fs.realpath }) }),
+    ...hostTools,
   });
   const app = await loopbackTestServer(express().use(router));
   const workflow = installAdaptiveTestDefinition({ workflows: stores.workflowStore });
@@ -129,6 +132,42 @@ async function setup({ adaptiveSafeguards, host = 'local' } = {}) {
 }
 
 describe('the Adaptive preview', () => {
+  it.each(['local', 'build-host'])('reviews the committed todo and descriptors for a new task on %s', async host => {
+    const ctx = await setup({ host });
+    writeFileSync(path.join(ctx.home, TODO), TODO_TEXT.replaceAll('[ ]', '[x]'));
+    writeFileSync(path.join(ctx.home, 'package.json'), '{"dependencies":{"local":"file:../draft"}}');
+    const body = ctx.intent({ input: TODO, host, skipSync: true });
+    const seen = await ctx.preview(body);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    expect(seen.body).toMatchObject({ ready: true, pendingCount: 0, adaptive: { phase: { number: 2 }, obligationCount: 2 } });
+    const started = await ctx.start(body, seen.body.digest);
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(ctx.git('status', '--porcelain')).toContain('?? package.json');
+  });
+
+  it('reads a plan unique to the selected branch through preview and task creation', async () => {
+    const ctx = await setup();
+    ctx.git('branch', 'release');
+    ctx.git('mv', TODO, 'docs/todos/other.md');
+    ctx.git('commit', '-m', 'rename the plan on main');
+    const body = ctx.intent({ input: TODO, newTask: { title: 'Export', baseBranch: 'release' } });
+    const started = await ctx.launch(body);
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+  });
+
+  it('rejects a symlink in the selected commit even if Main has replaced it with a regular file', async () => {
+    const ctx = await setup();
+    ctx.git('mv', TODO, 'docs/todos/original.md');
+    symlinkSync('original.md', path.join(ctx.home, TODO));
+    ctx.git('add', TODO);
+    ctx.git('commit', '-m', 'linked todo');
+    ctx.git('branch', 'linked');
+    ctx.git('checkout', 'HEAD~1', '--', TODO);
+    const seen = await ctx.preview(ctx.intent({ input: TODO, newTask: { title: 'Export', baseBranch: 'linked' } }));
+    expect(seen.status).toBe(400);
+    expect(JSON.stringify(seen.body)).toMatch(/symlink/i);
+  });
+
   it.each([
     [null, undefined, 'HEAD'],
     ['release/default', undefined, 'refs/heads/release/default'],

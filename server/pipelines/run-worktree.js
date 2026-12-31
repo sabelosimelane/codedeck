@@ -5,7 +5,7 @@
 
 import path from 'node:path';
 import fs from 'node:fs';
-import { isProgressFilePath } from '../../shared/pipeline-definitions.mjs';
+import { isBranchName, isProgressFilePath } from '../../shared/pipeline-definitions.mjs';
 import { isTransportFailure } from '../command-runner.js';
 
 const GIT_TIMEOUT_MS = 30_000;
@@ -126,11 +126,17 @@ export function runGit(execFile, args, { timeout = GIT_TIMEOUT_MS, env } = {}) {
   });
 }
 
-/** A new worktree copies HEAD, so only a blob in that commit qualifies. */
-export async function hasCommittedFile({ repoPath, progressFile, execFile } = {}) {
+function taskBaseRef(baseBranch) {
+  if (baseBranch === null) return 'HEAD';
+  if (!isBranchName(baseBranch)) throw new TypeError('baseBranch must be a valid local branch name');
+  return 'refs/heads/' + baseBranch;
+}
+
+/** Only a regular blob on the branch the task will copy qualifies. */
+export async function hasCommittedFile({ repoPath, progressFile, execFile, baseBranch = null } = {}) {
   if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');
   if (typeof progressFile !== 'string' || !progressFile) throw new TypeError('progressFile must be a non-empty string');
-  const { stdout } = await runGit(execFile, ['-C', repoPath, 'ls-tree', '-z', 'HEAD', '--', progressFile]);
+  const { stdout } = await runGit(execFile, ['-C', repoPath, 'ls-tree', '-z', taskBaseRef(baseBranch), '--', progressFile]);
   return stdout.split('\0').some(entry => entry.split('\t')[1] === progressFile && /^100(?:644|755) blob /.test(entry));
 }
 
@@ -185,11 +191,11 @@ export async function findTodosNamingSpec({ repoPath, spec, committed, execFile 
   return [...todos].sort();
 }
 
-/** The text of a Markdown file as it is at HEAD in `repoPath`. The caller has checked that it is there. */
-export async function readCommittedFile({ repoPath, file, execFile } = {}) {
+/** Read the Markdown blob at the same task base checked by hasCommittedFile. */
+export async function readCommittedFile({ repoPath, file, execFile, baseBranch = null } = {}) {
   if (typeof repoPath !== 'string' || !path.isAbsolute(repoPath)) throw new TypeError('repoPath must be an absolute path');
   if (!isProgressFilePath(file, 512)) throw new TypeError('file must be the path of a .md file inside the repository');
-  const { stdout } = await runGit(execFile, ['-C', repoPath, 'cat-file', 'blob', `HEAD:${file}`]);
+  const { stdout } = await runGit(execFile, ['-C', repoPath, 'cat-file', 'blob', `${taskBaseRef(baseBranch)}:${file}`]);
   return stdout;
 }
 

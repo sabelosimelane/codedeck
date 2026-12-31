@@ -5,6 +5,12 @@ import { parse, TomlError } from 'smol-toml';
 import { validateProjectConfig } from './config.js';
 import { isObject } from './guard.js';
 
+const checkout = {
+  stat: file => lstatSync(file, { throwIfNoEntry: false }),
+  entries: folder => readdirSync(folder, { withFileTypes: true }),
+  read: file => readFileSync(file, 'utf8'),
+};
+
 export class CheckDiscoveryError extends Error {}
 
 function requireCheck(condition, message) {
@@ -12,12 +18,12 @@ function requireCheck(condition, message) {
 }
 
 /** Only a new repository of plans and supporting reference material may defer discovery. */
-export function canBootstrap(root) {
+export function canBootstrap(root, files = checkout) {
   requireCheck(typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0'), 'Expected an absolute checkout path.');
   requireCheck(lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), 'Expected a checkout directory.');
   const git = lstatSync(path.join(root, '.git'), { throwIfNoEntry: false });
   if (!git?.isFile() && !git?.isDirectory()) return false;
-  const docsOnly = folder => readdirSync(folder, { withFileTypes: true }).every(entry => {
+  const docsOnly = folder => files.entries(folder).every(entry => {
     const { name } = entry;
     if (folder === root) {
       if (name === '.git') return true;
@@ -31,24 +37,24 @@ export function canBootstrap(root) {
   return docsOnly(root);
 }
 
-function regular(file) {
-  const stat = lstatSync(file, { throwIfNoEntry: false });
+function regular(files, file) {
+  const stat = files.stat(file);
   if (!stat) return false;
   requireCheck(stat.isFile(), 'A check manifest or runner must be a regular file.');
   return true;
 }
 
-function readText(file) {
-  requireCheck(lstatSync(file).size <= 262144, 'Check manifest exceeds the size limit of 256 KiB.');
-  return readFileSync(file, 'utf8');
+function readText(files, file) {
+  requireCheck(files.stat(file).size <= 262144, 'Check manifest exceeds the size limit of 256 KiB.');
+  return files.read(file);
 }
 
-function readPackage(folder) {
+function readPackage(files, folder) {
   const file = path.join(folder, 'package.json');
-  requireCheck(regular(file), 'Each listed workspace needs a package.json.');
+  requireCheck(regular(files, file), 'Each listed workspace needs a package.json.');
   let value;
   try {
-    value = JSON.parse(readText(file));
+    value = JSON.parse(readText(files, file));
   } catch (error) {
     if (error instanceof SyntaxError) throw new CheckDiscoveryError('Invalid JSON in package.json.');
     throw error;
@@ -62,20 +68,51 @@ function readPackage(folder) {
   return value;
 }
 
-// Use only literal workspace directories. Check each component before descending into it.
-function workspaces(root, pkg) {
+// The shell only receives validated literal names. Expand a final * here, one level deep.
+function workspaces(files, root, pkg) {
   if (!Object.hasOwn(pkg, 'workspaces')) return [];
   requireCheck(Array.isArray(pkg.workspaces), 'Expected a list of package.json workspaces.');
-  return pkg.workspaces.map((name, index) => {
-    const error = 'Expected a literal directory inside the checkout at package.json workspaces[' + index + '].';
-    requireCheck(typeof name === 'string' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(?:\/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)*$/.test(name), error);
+  const component = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/;
+  const packages = new Map();
+  const add = folder => {
+    const name = path.relative(root, folder);
+    if (!packages.has(name)) packages.set(name, { name, folder, pkg: readPackage(files, folder) });
+  };
+  for (const [index, pattern] of pkg.workspaces.entries()) {
+    const error = 'Expected a directory in the checkout or a final * at package.json workspaces[' + index + '].';
+    requireCheck(typeof pattern === 'string', error);
+    const parts = pattern.split('/');
+    const expand = parts.at(-1) === '*';
+    if (expand) parts.pop();
+    requireCheck(parts.every(part => component.test(part)), error);
     let folder = root;
-    for (const part of name.split('/')) {
+    for (const part of parts) {
       folder = path.join(folder, part);
-      requireCheck(lstatSync(folder, { throwIfNoEntry: false })?.isDirectory(), error);
+      const entry = files.stat(folder);
+      if (expand && !entry) {
+        // Git does not keep empty directories. A pattern may match no packages.
+        folder = null;
+        break;
+      }
+      requireCheck(entry?.isDirectory(), error);
     }
-    return { name, folder, pkg: readPackage(folder) };
-  });
+    if (folder === null) continue;
+    if (!expand) {
+      add(folder);
+      continue;
+    }
+    const names = files.entries(folder).map(entry => entry.name).sort();
+    for (const name of names) {
+      if (name.startsWith('.') || name === 'node_modules') continue;
+      const child = path.join(folder, name);
+      const entry = files.stat(child);
+      requireCheck(entry && !entry.isSymbolicLink(), error);
+      if (!entry.isDirectory()) continue;
+      requireCheck(component.test(name), error);
+      if (regular(files, path.join(child, 'package.json'))) add(child);
+    }
+  }
+  return [...packages.values()];
 }
 
 /** Do not append runner arguments to an unrelated command in a compound script. */
@@ -97,11 +134,11 @@ function limitWorkers(script) {
   return ' -- ' + run + '--maxWorkers=' + cap;
 }
 
-function npmChecks(root, piece, builds, setup) {
-  const pkg = readPackage(root);
-  const packages = [{ name: '', folder: root, pkg }, ...workspaces(root, pkg)];
+function npmChecks(files, root, piece, builds, setup) {
+  const pkg = readPackage(files, root);
+  const packages = [{ name: '', folder: root, pkg }, ...workspaces(files, root, pkg)];
   const declares = (item, tool) => Boolean(item.devDependencies?.[tool] || item.dependencies?.[tool]);
-  const locked = regular(path.join(root, 'package-lock.json')) || regular(path.join(root, 'npm-shrinkwrap.json'));
+  const locked = regular(files, path.join(root, 'package-lock.json')) || regular(files, path.join(root, 'npm-shrinkwrap.json'));
   if (locked) setup.push('npm ci --no-audit --no-fund');
   else if (packages.some(item => Object.keys(item.pkg.dependencies ?? {}).length || Object.keys(item.pkg.devDependencies ?? {}).length)) {
     setup.push('npm install --no-package-lock --no-audit --no-fund');
@@ -118,7 +155,7 @@ function npmChecks(root, piece, builds, setup) {
       requireCheck(!/no test specified/i.test(scripts.test), 'Replace the placeholder package.json test script.');
       piece.push('npm test' + workspace + limitWorkers(scripts.test));
     } else if ((declares(pkg, 'vitest') || declares(item.pkg, 'vitest'))
-      && ['js', 'ts', 'mjs', 'mts', 'cjs', 'cts'].some(ext => regular(path.join(folder, 'vitest.config.' + ext)))) {
+      && ['js', 'ts', 'mjs', 'mts', 'cjs', 'cts'].some(ext => regular(files, path.join(folder, 'vitest.config.' + ext)))) {
       const prefix = name && declares(pkg, 'vitest') ? '../'.repeat(name.split('/').length) : './';
       const command = prefix + 'node_modules/.bin/vitest run --maxWorkers=1';
       piece.push(name ? '(cd ' + name + ' && ' + command + ')' : command);
@@ -129,9 +166,9 @@ function npmChecks(root, piece, builds, setup) {
   return Boolean(pkg.scripts?.['crew:changed']);
 }
 
-function readToml(root, name) {
+function readToml(files, root, name) {
   try {
-    return parse(readText(path.join(root, name)));
+    return parse(readText(files, path.join(root, name)));
   } catch (error) {
     if (error instanceof TomlError) throw new CheckDiscoveryError('Invalid TOML in ' + name + '.');
     throw error;
@@ -139,8 +176,8 @@ function readToml(root, name) {
 }
 
 // Recognise direct, unconditional requirements only. Never put manifest text into the command.
-function uvPytest(root) {
-  const doc = readToml(root, 'pyproject.toml');
+function uvPytest(files, root) {
+  const doc = readToml(files, root, 'pyproject.toml');
   for (const field of ['project', 'dependency-groups', 'tool', 'tool.uv']) {
     const value = field === 'tool.uv' ? doc.tool?.uv : doc[field];
     requireCheck(value === undefined || (isObject(value) && !(value instanceof Date)),
@@ -156,7 +193,7 @@ function uvPytest(root) {
     'Expected a list of requirements or group references at pyproject.toml dependency-groups.dev.');
 
   // A separate uv.toml takes precedence over [tool.uv]. By default uv installs the dev group.
-  const settings = regular(path.join(root, 'uv.toml')) ? readToml(root, 'uv.toml') : doc.tool?.uv;
+  const settings = regular(files, path.join(root, 'uv.toml')) ? readToml(files, root, 'uv.toml') : doc.tool?.uv;
   const groups = settings?.['default-groups'];
   requireCheck(groups === undefined || groups === 'all' || (Array.isArray(groups) && groups.every(text)),
     'Expected uv default-groups to be "all" or a list of group names.');
@@ -169,13 +206,13 @@ function uvPytest(root) {
   return dependencies?.some(pytest) || (installsDev && dev?.some(pytest));
 }
 
-export function discoverChecks(root) {
+export function discoverChecks(root, files = checkout) {
   requireCheck(typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0'), 'Expected an absolute checkout path.');
   const setup = [], piece = [], builds = [];
   try {
     requireCheck(lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), 'Expected a checkout directory.');
-    const has = file => regular(path.join(root, file));
-    const changed = has('package.json') && npmChecks(root, piece, builds, setup);
+    const has = file => regular(files, path.join(root, file));
+    const changed = has('package.json') && npmChecks(files, root, piece, builds, setup);
     const final = [...piece, ...builds];
     if (has('pom.xml') && has('mvnw')) {
       piece.push('./mvnw test');
@@ -185,11 +222,11 @@ export function discoverChecks(root) {
       piece.push('./gradlew test');
       final.push('./gradlew build');
     }
-    if (has('Makefile') && /^test\s*:/m.test(readText(path.join(root, 'Makefile')))) {
+    if (has('Makefile') && /^test\s*:/m.test(readText(files, path.join(root, 'Makefile')))) {
       piece.push('make test');
       final.push('make test');
     }
-    if (has('pyproject.toml') && has('uv.lock') && uvPytest(root)) {
+    if (has('pyproject.toml') && has('uv.lock') && uvPytest(files, root)) {
       piece.push('uv run --locked pytest');
       final.push('uv run --locked pytest');
     }

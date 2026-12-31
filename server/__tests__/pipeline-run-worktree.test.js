@@ -4,6 +4,25 @@ import { buildSetupPrompt, buildSetupPromptForRepositories, create, findFileOnUp
 const RUN_ID = '0d9e4b1a-1111-4111-8111-111111111111';
 const HOME = '/Users/me/git/codedeck';
 
+describe('selected task base', () => {
+  const file = 'docs/todo.md';
+  it('checks and reads the same plan at the selected task base', async () => {
+    const execFile = vi.fn(async () => ({ stdout: '100644 blob abc\tdocs/todo.md\0' }));
+    const opts = { repoPath: HOME, baseBranch: 'release/next', execFile };
+    await hasCommittedFile({ ...opts, progressFile: file });
+    await readCommittedFile({ ...opts, file });
+    expect(execFile.mock.calls[0][1]).toContain('refs/heads/release/next');
+    expect(execFile.mock.calls[1][1]).toContain('refs/heads/release/next:' + file);
+  });
+  it('refuses invalid task base names before invoking Git', async () => {
+    const execFile = vi.fn(async () => ({ stdout: '' }));
+    const opts = { repoPath: HOME, baseBranch: 'bad:ref', execFile };
+    await expect(hasCommittedFile({ ...opts, progressFile: file })).rejects.toThrow(/baseBranch/);
+    await expect(readCommittedFile({ ...opts, file })).rejects.toThrow(/baseBranch/);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+});
+
 describe('hasCommittedFile preconditions', () => {
   const execFile = vi.fn();
   it.each([undefined, '', 'relative', 7])('rejects repoPath %s', async repoPath => {

@@ -67,6 +67,7 @@ import {
   removeUnpublishedAttachments as defaultRemoveManagedAttachments,
 } from '../pipelines/attachment-publisher.js';
 import os from 'node:os';
+import { committedDocumentFs } from '../pipelines/committed-documents.js';
 import { createRunProgressReader, isProgressFileInWorktree, closingStepNeedsPhases, parsePhaseBreakdown } from '../pipelines/run-progress.js';
 import { applyMainChanges, clearMainChanges, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
 import { feedbackPath } from '../pipelines/run-notes.js';
@@ -2020,7 +2021,12 @@ export function createPipelinesRouter(deps) {
       }
       let result;
       try {
-        result = await reviewLaunch({input:body.input, progressFile, host:runHost, fs:deps.dependencyFs ?? runFs, roots, choices, identity, lineage, ...(adaptive && {adaptive})});
+        // Adaptive tasks have one repository. Review the same plan and manifests the
+        // task will receive, then compare the actual worktree to that review after creation.
+        const reviewFs = deps.dependencyFs ?? (fromCommit && adaptive
+          ? committedDocumentFs({ root: roots[0], head: identity.revisions[0].head, baseBranch, execFile: runExecFile })
+          : runFs);
+        result = await reviewLaunch({input:body.input, progressFile, host:runHost, fs:reviewFs, roots, choices, identity, lineage, ...(adaptive && {adaptive})});
       } catch (error) {
         if (error.status === 400) throw error.errors ? fieldErrors(error.errors) : fieldError(error.field ?? 'preflight',error.message);
         if ([409,503].includes(error.status)) throw new PipelineError(error.message,error.status);
@@ -2241,7 +2247,7 @@ export function createPipelinesRouter(deps) {
         : moveMain
           // A retry whose task was already made has the changes in that task, and Main is clear of them.
           ? isProgressFileInWorktree({ worktreePath: task ? names.worktreePath : checkoutPath, progressFile: file, fs: runFs })
-          : hasCommittedFile({ repoPath: checkoutPath, progressFile: file, execFile: runExecFile }));
+          : hasCommittedFile({ repoPath: checkoutPath, progressFile: file, execFile: runExecFile, baseBranch }));
       if (!(await present(definition.progressFile))) {
         // The owner may have typed the file's whole path, not only the part that replaces {input}.
         // Read that way the progress file is the input itself, and the run starts with the part.
@@ -2287,7 +2293,7 @@ export function createPipelinesRouter(deps) {
       if (closingStepNeedsPhases(definition)) {
         const folder = useExisting ? names.worktreePath : moveMain ? (task ? names.worktreePath : checkoutPath) : null;
         const text = folder === null
-          ? await readCommittedFile({ repoPath: checkoutPath, file: definition.progressFile, execFile: runExecFile })
+          ? await readCommittedFile({ repoPath: checkoutPath, file: definition.progressFile, execFile: runExecFile, baseBranch })
           : await runFs.readFile(path.join(folder, definition.progressFile), 'utf8');
         if (parsePhaseBreakdown(text).length === 0) {
           const todos = await findTodosNamingSpec({ repoPath: folder ?? checkoutPath, spec: definition.progressFile, committed: folder === null, execFile: runExecFile });

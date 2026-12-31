@@ -66,6 +66,69 @@ describe('discoverChecks', () => {
     expect(config.checks.final).toEqual([...config.checks.piece, 'npm run build --workspace ./client']);
   });
 
+  it('expands one-level workspace patterns in declaration order and runs each real package once', () => {
+    manifest({ workspaces: ['packages/*', 'apps/*', 'packages/contracts', 'apps/*'],
+      scripts: { 'check:repo': 'node check.js', test: 'vitest run --maxWorkers=1' }, devDependencies: { vitest: '^4' } });
+    put({
+      'package-lock.json': '{}',
+      'apps/server/package.json': '{"scripts":{"test":"vitest run","build":"tsc"}}',
+      'apps/client/package.json': '{}', 'apps/client/vitest.config.ts': '',
+      'packages/contracts/package.json': '{"scripts":{"test":"node --test"}}',
+      'packages/README.md': '', 'packages/notes/README.md': '', 'packages/notes/deeper/package.json': '{',
+      'apps/.cache/package.json': '{', 'apps/node_modules/package.json': '{',
+    });
+    const { setup, checks } = discoverChecks(root);
+    expect(setup).toEqual(['npm ci --no-audit --no-fund']);
+    expect(checks.piece).toEqual(['npm run check:repo', 'npm test', 'npm test --workspace ./packages/contracts',
+      '(cd apps/client && ../../node_modules/.bin/vitest run --maxWorkers=1)', 'npm test --workspace ./apps/server -- --maxWorkers=1']);
+    expect(checks.final).toEqual([...checks.piece, 'npm run build --workspace ./apps/server']);
+  });
+
+  it('discovers only direct packages for * and still requires an actual check', () => {
+    manifest({ workspaces: ['*'] });
+    put({ 'docs/intro.md': '', 'docs/deep/package.json': '{"scripts":{"test":"node --test"}}' });
+    refused(/No supported test/);
+    put({ 'web/package.json': '{"scripts":{"test":"node --test"}}' });
+    expect(discoverChecks(root).checks.piece).toEqual(['npm test --workspace ./web']);
+  });
+
+  it.each(['packages/**', '*/server', '../*', 'packages/*/sub', '/apps/*', 'apps//*', 'apps/../*'])(
+    'rejects unsupported or escaping workspace pattern %s', pattern => {
+      manifest({ workspaces: [pattern], scripts: { test: 'node --test' } });
+      refused(/workspaces\[0\]/);
+    });
+
+  it('allows an unmatched wildcard when Git has no directory yet and an actual test exists', () => {
+    manifest({ workspaces: ['apps/*', 'packages/library/*'], scripts: { test: 'node --test' } });
+    expect(discoverChecks(root).checks.piece).toEqual(['npm test']);
+    manifest({ workspaces: ['apps/*'] });
+    refused(/No supported test/);
+    manifest({ workspaces: ['apps/server'], scripts: { test: 'node --test' } });
+    refused(/workspaces/);
+  });
+
+  it('validates the names and manifests found by a wildcard', () => {
+    manifest({ workspaces: ['apps/*'], scripts: { test: 'node --test' } });
+    put({ 'apps/client/package.json': '{' });
+    refused(/JSON/);
+    put({ 'apps/client/package.json': '{}', 'apps/untrusted;SENSITIVE/package.json': '{}' });
+    refused(/workspaces\[0\]/);
+  });
+
+  it.each(['apps', 'apps/server', 'apps/server/package.json'])('refuses a symlink at %s in wildcard discovery', name => {
+    manifest({ workspaces: ['apps/*'], scripts: { test: 'node --test' } });
+    put({ 'other/server/package.json': '{}' });
+    mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+    symlinkSync(path.join(root, name.endsWith('.json') ? 'other/server/package.json' : 'other'), path.join(root, name));
+    refused(/workspaces\[0\]|regular file/);
+  });
+
+  it('keeps the check limit after expanding workspaces', () => {
+    manifest({ workspaces: ['packages/*'] });
+    put(Object.fromEntries(Array.from({ length: 11 }, (_, i) => ['packages/p' + i + '/package.json', '{"scripts":{"test":"node --test"}}'])));
+    refused(/10 checks/);
+  });
+
   it.each([
     ['vitest run', 'npm test -- --maxWorkers=1'],
     ['vitest', 'npm test -- run --maxWorkers=1'],
