@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import { createSessionAttention } from '../session-attention.js';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createTaskDriverEngine } from '../task-driver/engine.js';
 import { createTaskDriverStore } from '../task-driver/store.js';
@@ -17,6 +18,8 @@ function ready(sessionId) {
 
 describe('task driver engine', () => {
   let db;
+  let attention;
+  let dependencies;
   let store;
   let engine;
   let panes;
@@ -39,7 +42,9 @@ describe('task driver engine', () => {
     vi.useFakeTimers();
     const clock = { now: () => performance.now(), setTimeout, clearTimeout };
     decide = vi.fn(async () => '{"action":"open_worker","role":"investigator","reason":"Start looking"}');
-    engine = createTaskDriverEngine({
+    attention = createSessionAttention({ db, now: Date.now, onLanded: vi.fn() });
+    dependencies = {
+      attention,
       store, panes, agentStore: agents, clock, logger: { error: vi.fn() },
       client: { decide },
       startSession: vi.fn(async () => {
@@ -49,7 +54,8 @@ describe('task driver engine', () => {
       }),
       deleteSession: vi.fn(async () => {}),
       typeLine: vi.fn(async () => {}),
-    });
+    };
+    engine = createTaskDriverEngine(dependencies);
     const record = store.start({
       taskId: uuid(9), project: 'demo', worktreePath: '/srv/app/task', workflowId: 'defect-fix',
       objective: 'The save button stays disabled', outline: 'Investigate first',
@@ -70,6 +76,82 @@ describe('task driver engine', () => {
 
   const prompt = JSON.stringify({ action: 'prompt', role: 'investigator', prompt: 'Check the save button', reason: 'Investigate' });
   const idle = (kind = 'unreadable') => ({ ...ready('sess-1'), input: { kind }, text: 'private screen' });
+
+  describe('worker tab status', () => {
+    const openFixer = JSON.stringify({ action: 'open_worker', role: 'fixer', reason: 'Apply the fix' });
+
+    beforeEach(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      const { id } = store.listDriving()[0];
+      store.markWorker(id, 'investigator', { promptsSent: 1 });
+      decide.mockResolvedValue(openFixer);
+    });
+
+    it('mutes the previous tab without clearing finished work and restores it when prompted again', async () => {
+      attention.observe({ sessionId: 'sess-1', status: 'running', activityHint: 1 });
+      attention.observe({ sessionId: 'sess-1', status: 'idle' });
+      const finished = attention.state('sess-1');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(started).toEqual(['sess-1', 'sess-2']);
+      expect(attention.state('sess-1')).toEqual({ ...finished, muted: true });
+
+      decide.mockResolvedValue(prompt);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(store.turns(store.listDriving()[0].id).at(-1)).toMatchObject({ action: 'prompt', role: 'investigator', status: 'sent' });
+      expect(attention.state('sess-1').muted).toBe(false);
+      expect(attention.state('sess-2').muted).toBe(true);
+    });
+
+    it('mutes the outgoing worker even before a client has polled its status', async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(attention.state('sess-1')).toMatchObject({ muted: true });
+      const { id } = store.listDriving()[0];
+      store.markWorker(id, 'fixer', { promptsSent: 1 });
+      decide.mockResolvedValue(JSON.stringify({ action: 'open_worker', role: 'reviewer', reason: 'Check the fix' }));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(started).toEqual(['sess-1', 'sess-2', 'sess-3']);
+      expect(attention.state('sess-1').muted).toBe(true);
+      expect(attention.state('sess-2').muted).toBe(true);
+      expect(attention.state('sess-3')?.muted).not.toBe(true);
+    });
+
+    it('keeps the current tab visible if a prompt to the previous worker is discarded', async () => {
+      await vi.advanceTimersByTimeAsync(10_000);
+      decide.mockImplementation(async () => {
+        panes.observe.mockResolvedValueOnce({ ...ready('sess-1'), text: 'changed during decision' });
+        return prompt;
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(decide).toHaveBeenCalledTimes(3);
+      expect(panes.typeLiteral).not.toHaveBeenCalled();
+      expect(attention.state('sess-1').muted).toBe(true);
+      expect(attention.state('sess-2').muted).toBe(false);
+    });
+
+    it('keeps the current tab visible when the new worker fails to launch', async () => {
+      attention.observe({ sessionId: 'sess-1', status: 'idle', activityHint: 1 });
+      panes.observe.mockImplementation(async id => {
+        if (id === 'sess-2') throw new Error('Worker unavailable');
+        return ready(id);
+      });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store.openQuestion(store.listDriving()[0].id)).not.toBeNull();
+      expect(attention.state('sess-1').muted).toBe(false);
+    });
+
+    it('leaves a manual mute alone when prompting the same worker', async () => {
+      attention.observe({ sessionId: 'sess-1', status: 'idle', activityHint: 1 });
+      attention.setMuted('sess-1', true);
+      decide.mockResolvedValue(prompt);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect(panes.pressEnter).toHaveBeenCalledOnce();
+      expect(attention.state('sess-1').muted).toBe(true);
+    });
+  });
+
+  it.each(['knows', 'observe', 'setMuted'])('requires attention.%s', method => {
+    expect(() => createTaskDriverEngine({ ...dependencies, attention: { ...attention, [method]: null } })).toThrow('attention.' + method);
+  });
 
   it.each(['unreadable', 'draft'])('blocks once after 30 seconds of idle %s input and resumes on the same worker', async kind => {
     await vi.advanceTimersByTimeAsync(0);

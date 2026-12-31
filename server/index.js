@@ -885,6 +885,7 @@ const taskDrivers = createTaskDriverService({
   startSession: ({ project, cwd, host }) => startSessionWithWorktree(project, { cwd, host, skipSync: true }),
   deleteSession: deleteTerminalSession,
   pathExists: worktreePathExists,
+  attention: sessionAttention,
 });
 taskDriversRef.current = taskDrivers;
 app.use(createTaskDriversRouter({ store: taskDrivers.store, rules: taskDrivers.rules, engine: taskDrivers.engine, chat: taskDrivers.chat, chats: taskDrivers.chats }));

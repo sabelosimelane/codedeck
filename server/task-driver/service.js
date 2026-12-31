@@ -14,6 +14,7 @@ const PROCESS_CLOCK = {
 };
 
 export function createTaskDriverService({
+  attention,
   db, logger, runtime, client, agentStore, taskStore, runStore, hostOf, startSession, deleteSession, pathExists, clock = PROCESS_CLOCK,
 }) {
   const store = createTaskDriverStore(db);
@@ -24,7 +25,7 @@ export function createTaskDriverService({
   const engine = createTaskDriverEngine({
     store, panes, agentStore, client, startSession, deleteSession,
     typeLine: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
-    clock, logger,
+    clock, logger, attention,
   });
   const rules = createTaskDriverStartRules({
     agentStore, taskStore, runStore, pathExists, store,

@@ -21,10 +21,15 @@ const samePane = (worker, observation) => observation !== null && !observation.d
 const ready = (worker, observation) => observation.agentCli === worker.agentCli && isReadyForInput(observation);
 
 export function createTaskDriverEngine({
+  attention,
   store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger,
 }) {
   for (const [name, value] of Object.entries({ store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger })) {
     if (value === undefined) throw new Error(`task driver engine: ${name} is required`);
+  }
+
+  for (const method of ['knows', 'observe', 'setMuted']) {
+    if (typeof attention?.[method] !== 'function') throw new Error(`task driver engine: attention.${method} must be a function`);
   }
 
   const watches = new Map();
@@ -91,6 +96,10 @@ export function createTaskDriverEngine({
       screens[worker.role] = observation.text;
       const idle = ready(worker, observation);
       const settled = idle && observation.input.kind === 'empty';
+      // The driver can run before any client has polled this terminal.
+      if (settled && !attention.knows(worker.sessionId)) {
+        attention.observe({ sessionId: worker.sessionId, status: observation.executionStatus, activityHint: Date.now() });
+      }
       if (!settled) watch.sample = null;
       store.markWorker(driver.id, worker.role, { status: settled ? 'settled' : 'working' });
       if (inputBlocked(watch, worker, observation, idle)) return;
@@ -123,7 +132,8 @@ export function createTaskDriverEngine({
         stop(driver.id, { reason: 'driver_failed', message: 'The saved driver agent changed' });
         return;
       }
-      const turns = store.turns(driver.id).map(turn => ({
+      const history = store.turns(driver.id);
+      const turns = history.map(turn => ({
         seq: turn.seq, action: turn.action, role: turn.role, prompt: turn.prompt, message: turn.message, reason: turn.reason,
       }));
       const raw = await client.decide(
@@ -137,7 +147,18 @@ export function createTaskDriverEngine({
         store.ask(driver.id, { message: askText(refused, decision.reason), reason: decision.reason });
         return;
       }
-      await apply(watch, store.get(driver.id), decision, screens);
+      const sessionId = await apply(watch, store.get(driver.id), decision, screens);
+      if (watch.revoked || !sessionId) return;
+
+      // Only a successful launch or delivery moves attention. Use the recorded
+      // turns so a restart or an owner question doesn't lose the previous tab.
+      const previous = history.findLast(turn =>
+        (turn.action === 'open_worker' && turn.status === 'applied') ||
+        (turn.action === 'prompt' && turn.status === 'sent'));
+      if (!previous || previous.role === decision.role) return;
+      const outgoing = driver.workers.find(worker => worker.role === previous.role);
+      if (outgoing.sessionId !== null && outgoing.sessionId !== sessionId) attention.setMuted(outgoing.sessionId, true);
+      if (decision.action === 'prompt') attention.setMuted(sessionId, false);
     } catch (error) {
       logger.error('task_driver.decision_failed', { id: driver.id, fault: error.name, time: new Date().toISOString() });
       const message = error instanceof DriverRedactionError
@@ -180,6 +201,7 @@ export function createTaskDriverEngine({
           sessionId: started.id, incarnationId: ready.incarnationId, paneId: ready.paneId, agentCli: ready.agentCli, status: 'settled',
         });
         store.addTurn(driver.id, { action: 'open_worker', role: decision.role, reason: decision.reason, status: 'applied' });
+        return started.id;
       } catch (error) {
         logger.error('task_driver.launch_failed', { id: driver.id, role: decision.role, fault: error.name, time: new Date().toISOString() });
         if (started !== null) {
@@ -218,6 +240,7 @@ export function createTaskDriverEngine({
       await panes.pressEnter(observation.paneId);
       store.markWorker(driver.id, decision.role, { status: 'working', promptsSent: worker.promptsSent + 1 });
       store.addTurn(driver.id, { action: 'prompt', role: decision.role, prompt: decision.prompt, reason: decision.reason, status: 'sent' });
+      return worker.sessionId;
     }
   }
 
