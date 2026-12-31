@@ -47,6 +47,32 @@ const waitUntil = async fn => {
   throw new Error('Timed out waiting for test agent');
 };
 describe('automatic worker terminals', () => {
+  describe.each(['agy', 'cursor', 'grok'])('%s in a visible terminal', provider => {
+    const original = 'afd5dae6-9265-4c34-9614-659962ac41a9';
+    const other = '362ca9f2-def7-4569-9c09-184a55426b87';
+    it.each([[original, 'ok'], [other, 'failed']])('checks the resumed session %s', async (id, outcome) => {
+      const adapter = adapterOf(provider);
+      const flag = provider === 'agy' ? '--conversation' : '--resume';
+      const result = provider === 'agy'
+        ? { event: 'result', result: { status: 'SUCCESS', conversation_id: id, duration_seconds: 1, num_turns: 1,
+          response: 'ok', usage: { input_tokens: 1, output_tokens: 2, total_tokens: 3, thinking_tokens: 0, cache_read_tokens: 0 } } }
+        : { type: 'result', subtype: 'success', is_error: false, result: 'ok', duration_ms: 1, duration_api_ms: 1, session_id: id };
+      writeFiles(folder.root, { [adapter.command]: `#!${process.execPath}
+        if (process.argv[2] === '--help') {
+          console.log('Usage: cursor-agent [options]\\nStart the Cursor Agent');
+          process.exit(0);
+        }
+        const input = require('node:fs').readFileSync(0, 'utf8');
+        const prompt = '${provider}' === 'agy' ? JSON.parse(input).message.content[0].text : input;
+        if (prompt !== 'private test prompt' || process.argv.slice(-2).join(' ') !== '${flag} ${original}') process.exit(2);
+        console.log(${JSON.stringify(JSON.stringify(result))});
+      ` });
+      chmodSync(path.join(folder.root, adapter.command), 0o755);
+      expect(await take('m1', { adapter, model: 'auto', conversationId: original }))
+        .toMatchObject({ outcome, exitCode: 0, conversationId: original });
+    });
+  });
+
   it('runs both agents on distinct visible TTYs while the coordinator stays selected',async()=>{
     const jobs=['m1','m2'].map(id=>take(id));
     try {

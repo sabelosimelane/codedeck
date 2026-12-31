@@ -9,6 +9,9 @@ describe('worker terminal boundary',()=>{
   ])('refuses invalid launch %s',(key,value)=>{
     expect(()=>launchPacket({...packet,[key]:value})).toThrow(new RegExp(key,'i'));
   });
+  it.each(['agy', 'cursor-agent', 'grok'])('accepts the registered %s command', command => {
+    expect(launchPacket({ ...packet, command }).command).toBe(command);
+  });
   it('accepts a member launch',()=>expect(launchPacket(packet)).toEqual(packet));
   it.each(['{}','null','bad','["out",3]','["err","?"]','["exit",-1]','["exit",false]','["other",2]'])('refuses invalid output %s',line=>{
     expect(()=>readFrame(line)).toThrow(/frame/);

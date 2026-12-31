@@ -136,8 +136,9 @@ export async function openCrew({
     const read = { profile: pinnedProfile ?? loadProfile(home, profileName), config: autoChecks ? discoverChecks(root) : loadProjectConfig(root) };
     checkAdaptiveProfile(read.profile);
     for (const provider of new Set(read.profile.members.map(member => member.provider))) {
-      const { command } = adapterOf(provider);
+      const { command, preflight } = adapterOf(provider);
       if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);
+      if (preflight) await preflight(env);
     }
     await services.preflight(root, { active: read.profile.limits.active, config: read.config });
     return read;

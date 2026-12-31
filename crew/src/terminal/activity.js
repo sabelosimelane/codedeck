@@ -4,11 +4,11 @@ import { demand } from '../guard.js';
 // Only fixed labels reach the pane. Even tool names can contain user-controlled text.
 function toolLabel(name) {
   switch (name) {
-    case 'Read': case 'read': return 'Reading a file';
-    case 'Write': case 'write': return 'Writing a file';
+    case 'Read': case 'read': case 'view_file': return 'Reading a file';
+    case 'Write': case 'write': case 'write_file': return 'Writing a file';
     case 'Edit': case 'edit': case 'apply_patch': return 'Editing a file';
     case 'Glob': case 'glob': case 'Grep': case 'grep': return 'Searching files';
-    case 'Bash': case 'bash': return 'Running a command';
+    case 'Bash': case 'bash': case 'shell': case 'run_command': return 'Running a command';
     default: return null;
   }
 }
@@ -24,7 +24,27 @@ function assistantLabel(content) {
 export function activityLine(line) {
   demand(typeof line === 'string', 'activityLine: line must be a string');
   const event = parsed(line);
+  switch (event?.event) {
+    case 'init': return typeof event.conversation_id === 'string' ? 'Session started' : null;
+    case 'step_update': {
+      const step = event.step_update;
+      if (step?.step_type === 'tool' && step.state === 'ACTIVE') return toolLabel(step.tool_name);
+      return step?.step_type === 'agent_response' && step.state === 'DONE' && typeof step.text_delta === 'string'
+        ? 'Agent message' : null;
+    }
+    case 'result':
+      if (event.result?.status === 'SUCCESS') return 'Turn finished';
+      return event.result?.status === 'ERROR' ? 'Turn failed' : null;
+  }
   switch (event?.type) {
+    case 'tool_call': {
+      if (event.subtype !== 'started') return null;
+      const call = event.tool_call;
+      if (call?.shellToolCall) return 'Running a command';
+      if (call?.writeToolCall) return 'Writing a file';
+      if (call?.readToolCall) return 'Reading a file';
+      return toolLabel(call?.function?.name);
+    }
     case 'system': return event.subtype === 'init' ? 'Session started' : null;
     case 'assistant': return assistantLabel(event.message?.content);
     case 'result':

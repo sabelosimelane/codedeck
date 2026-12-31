@@ -206,6 +206,28 @@ describe('Settings → Agents → Crew', () => {
     expect(fetch.mock.calls.some(([url]) => url.includes('profile=night'))).toBe(false);
   });
 
+  it('distinguishes native Cursor, its Grok Build successor and Antigravity in a self-staffed crew', async () => {
+    stored.providers = [...PROVIDERS, { id: 'agy', efforts: ['medium'] }, { id: 'cursor', efforts: [] }, { id: 'grok', efforts: ['high'] }];
+    stored.profiles.small.staffing = 'self';
+    offered.push({ id: 'agy', models: ['gemini-4-neon-medium'], problem: null },
+      { id: 'cursor', models: [], problem: 'cursor-agent opens Grok Build. Select Grok Build.' },
+      { id: 'grok', models: ['grok-4.7'], problem: null });
+    await open();
+    const options = within(screen.getByLabelText('CLI of member 1'));
+    expect(options.getByRole('option', { name: 'Antigravity (agy)' }).value).toBe('agy');
+    expect(options.getByRole('option', { name: 'Cursor (native)' }).value).toBe('cursor');
+    expect(options.getByRole('option', { name: 'Grok Build' }).value).toBe('grok');
+    type('CLI of member 1', 'cursor');
+    expect(await screen.findByText(/cursor-agent opens Grok Build/)).toBeTruthy();
+    type('CLI of member 1', 'grok');
+    type('Model of member 1', 'grok-4.7');
+    type('CLI of member 2', 'agy');
+    type('Model of member 2', 'gemini-4-neon-medium');
+    press('Save crew');
+    await waitFor(() => expect(puts).toHaveLength(1));
+    expect(puts[0].profiles.small.members.map(m => m.provider)).toEqual(['grok', 'agy']);
+  });
+
   it('changes the line-up, and the reporter stays one of it', async () => {
     await open();
     type('Name of member 1', 'lead');

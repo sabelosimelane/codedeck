@@ -307,6 +307,11 @@ describe('enriched effort page contract', () => {
     const { validateCrewEffortPage } = await import('../../shared/crew-performance.mjs');
     return validateCrewEffortPage(snapshot([{ ...member, ...assigned, ...changes }]));
   };
+  it.each([['agy', 'none'], ['grok', 'high'], ['cursor', null]])('includes %s in per-member effort', async (provider, effort) => {
+    const row = { ...member, ...assigned, provider, effort };
+    expect(await check({ provider, effort })).toEqual(snapshot([row]));
+    await expect(check({ provider, effort: 'bogus' })).rejects.toThrow('effort');
+  });
   it.each(Object.keys(assigned))('requires nullable identity field %s', async key => {
     await expect(check({ [key]: undefined })).rejects.toThrow(key);
   });
@@ -339,6 +344,12 @@ describe('member activity (adaptive-accounting)', () => {
   };
   const closed = { ...opened, seq: 7, phase: 'closed', endedAt: asOf, outcome: 'ok', inputTokens: 10, outputTokens: 5, costUsd: 0.5 };
   const page = (data = [opened, closed], extra = {}) => ({ asOf, afterSeq: 4, throughSeq: 9, hasMore: false, data, ...extra });
+
+  it.each([['agy', 'medium'], ['grok', 'max'], ['cursor', null]])('accepts %s workflow activity', (provider, effort) => {
+    const row = { ...closed, provider, effort };
+    expect(validateCrewActivityPage(page([row]), request).data[0]).toMatchObject({ provider, effort });
+    expect(() => validateCrewActivityPage(page([{ ...row, effort: 'bogus' }]), request)).toThrow('effort');
+  });
 
   it('asks the program for one page and returns only the public fields', async () => {
     const execFile = vi.fn((_file, _args, _options, callback) => {

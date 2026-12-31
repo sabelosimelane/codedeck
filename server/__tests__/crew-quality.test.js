@@ -103,6 +103,12 @@ const page = {
 
 describe('quality data boundaries', () => {
   const check = (s) => validateQualitySource(s, selection);
+  it.each(['agy', 'cursor', 'grok'])('preserves %s ownership in the verified work history', provider => {
+    const worker = { ...owner, provider, model: 'example' };
+    const data = { ...source, pieces: [{ ...piece, owner: worker, initialOwner: worker }] };
+    expect(check(data).pieces[0].owner).toEqual(worker);
+    expect(() => check({ ...source, pieces: [{ ...piece, owner: { ...worker, provider: 'unknown' } }] })).toThrow(/provider/);
+  });
   it('requires a valid source, matching totals and a complete original on work pages', () => {
     const row = {
       id: entry.id,

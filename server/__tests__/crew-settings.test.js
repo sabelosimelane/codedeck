@@ -109,12 +109,15 @@ describe('GET and PUT /api/crew-settings', () => {
     writeFileSync(path.join(user, '.codex', 'models_cache.json'), JSON.stringify({ models: [{ slug: 'gpt-new', visibility: 'list' }] }));
     const { body } = await api.get(`${URL_}/models`).expect(200);
     expect(body.data).toEqual([
+      { id: 'agy', models: [], problem: expect.stringMatching(/not installed/) },
       { id: 'claude', models: expect.arrayContaining(['opus']), problem: null },
       { id: 'codex', models: ['gpt-new'], problem: null },
+      { id: 'cursor', models: [], problem: expect.stringMatching(/not installed/) },
+      { id: 'grok', models: [], problem: expect.stringMatching(/not installed/) },
       { id: 'opencode', models: [], problem: expect.stringMatching(/not installed/) },
     ]);
-    expect(body.page).toEqual({ currentPage: 0, size: 20, totalElements: 3, totalPages: 1, hasNextPage: false });
-    expect((await api.get(`${URL_}/models?size=1&page=1&sort=id,desc`)).body.data.map(one => one.id)).toEqual(['codex']);
+    expect(body.page).toEqual({ currentPage: 0, size: 20, totalElements: 6, totalPages: 1, hasNextPage: false });
+    expect((await api.get(`${URL_}/models?size=1&page=1&sort=id,desc`)).body.data.map(one => one.id)).toEqual(['grok']);
 
     const refused = await api.get(`${URL_}/models?size=0`);
     expect(refused.status).toBe(400);

@@ -1,6 +1,6 @@
 import { validateRepairProof } from './repair-proof.mjs';
 import { AGENT_ASSIGNMENT_SOURCES, isUuid } from './pipeline-definitions.mjs';
-import { checkedPage, isCrewRunId } from './crew-performance.mjs';
+import { checkedPage, isCrewProvider, isCrewRunId } from './crew-performance.mjs';
 export const qualityDimensions = Object.freeze(['crew', 'team', 'agent', 'member', 'model']);
 
 export const designPauseAssessments = Object.freeze(['useful', 'unnecessary']);
@@ -57,7 +57,7 @@ function worker(row, check, isPiece, acrossAttempts = false) {
     stepIndex === null ? attempt === null : positive(attempt) || (acrossAttempts && attempt === null),
     'attempt',
   );
-  check(provider === null || ['claude', 'codex', 'opencode'].includes(provider), 'provider');
+  check(provider === null || isCrewProvider(provider), 'provider');
   check(
     provider === null
       ? model === null

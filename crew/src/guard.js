@@ -33,3 +33,6 @@ export function absolute(value, what) {
   demand(typeof value === 'string' && path.isAbsolute(value) && !value.includes('\0'), `${what} must be an absolute path`);
   return value;
 }
+
+export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export const isModel = value => typeof value === 'string' && MODEL.test(value);

@@ -62,10 +62,15 @@ function checkedRun(row, requireField) {
 }
 
 const effortLevels = {
+  agy: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
+  cursor: [],
+  grok: ['low', 'medium', 'high', 'xhigh', 'max'],
   claude: ['low', 'medium', 'high', 'xhigh', 'max'],
   codex: ['minimal', 'low', 'medium', 'high', 'xhigh'],
   opencode: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
 };
+
+export const isCrewProvider = provider => typeof provider === 'string' && Object.hasOwn(effortLevels, provider);
 
 function checkedMember(row, requireField) {
   const { crewRunId, workflowRunId, stepIndex, attempt, round, memberId, provider, model, effort } = row;
@@ -75,7 +80,7 @@ function checkedMember(row, requireField) {
   requireField(workflowRunId === null ? attempt === null : positive(attempt), 'attempt');
   requireField(positive(round), 'round');
   requireField(typeof memberId === 'string' && /^(m[1-9]\d*|reporter)$/.test(memberId), 'memberId');
-  requireField(provider === null || (typeof provider === 'string' && Object.hasOwn(effortLevels, provider)), 'provider');
+  requireField(provider === null || isCrewProvider(provider), 'provider');
   requireField(provider === null ? model === null
     : typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model), 'model');
   requireField(effort === null || (provider !== null && effortLevels[provider].includes(effort)), 'effort');
@@ -143,7 +148,7 @@ function checkedActivity(row, workflowRunId, requireField) {
   requireField(positive(round), 'round');
   requireField(typeof memberId === 'string' && /^(m[1-9]\d*|reporter)$/.test(memberId), 'memberId');
   requireField(positive(turn), 'turn');
-  requireField(provider === null || (typeof provider === 'string' && Object.hasOwn(effortLevels, provider)), 'provider');
+  requireField(provider === null || isCrewProvider(provider), 'provider');
   requireField(provider === null ? model === null
     : typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(model), 'model');
   requireField(effort === null || (provider !== null && effortLevels[provider].includes(effort)), 'effort');

@@ -7,6 +7,12 @@ import { useToast } from '../ToastContext';
 import { StarterRecord, StarterRule, useCrewStarters } from './CrewStarters';
 import { OtherErrors, SelectField, TextField, errorsByField, failureMessage } from './definitionForm';
 
+const cliLabels = new Map([
+  ['agy', 'Antigravity (agy)'],
+  ['cursor', 'Cursor (native)'],
+  ['grok', 'Grok Build'],
+]);
+
 const STAFFING = [
   { value: 'fixed', label: 'You choose the line-up' },
   { value: 'self', label: 'The agents decide' },
@@ -332,7 +338,7 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
                     <SelectField label={`CLI of member ${n}`} caption="CLI" value={member.provider} error={memberError('provider')}
                       // Models and efforts belong to one CLI.
                       onChange={id => setMember(index, { provider: id, model: '', effort: null })}>
-                      {saved.providers.map(one => <option key={one.id} value={one.id}>{one.id}</option>)}
+                      {saved.providers.map(one => <option key={one.id} value={one.id}>{cliLabels.get(one.id) ?? one.id}</option>)}
                     </SelectField>
                     <ModelField key={`${selected} ${member.provider} ${form.members.length}`} n={n} value={member.model} offer={offerOf(member.provider)} onChange={model => setMember(index, { model })} error={memberError('model')} />
                     <SelectField label={`Effort of member ${n}`} caption="Effort" value={member.effort ?? ''} error={memberError('effort')}

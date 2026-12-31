@@ -238,6 +238,15 @@ describe('run --brief', () => {
       refused(/submodules/);
     });
 
+    it('a native Cursor profile whose command launches Grok Build', () => {
+      setup();
+      const members = [{ name: 'builder', provider: 'cursor', model: 'auto', effort: null, count: 1 }];
+      writeFiles(home, { 'profiles.json': JSON.stringify({ version: 1, profiles: { standard: profile({ members }) } }) });
+      writeFiles(folder.root, { 'bin/cursor-agent': '#!' + process.execPath + '\nconsole.log("Grok Build TUI")\n' });
+      chmodSync(path.join(folder.root, 'bin/cursor-agent'), 0o755);
+      refused(/cursor-agent opens Grok Build/);
+    });
+
     it('a provider whose CLI is not installed', () => {
       setup();
       writeFiles(home, { 'profiles.json': JSON.stringify({ version: 1, profiles: { standard: profile({ members: [{ name: 'builder', provider: 'codex', model: 'gpt-6-sol', effort: null, count: 1 }] }) } }) });

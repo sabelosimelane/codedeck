@@ -41,8 +41,23 @@ describe('the settings of a crew', () => {
   it('name the providers a member can have, with their efforts', () => {
     store();
     const { providers } = readSettings(home);
-    expect(providers.map(one => one.id)).toEqual(['claude', 'codex', 'opencode']);
-    for (const one of providers) expect(one.efforts).toContain('high');
+    expect(providers.map(one => one.id)).toEqual(['claude', 'codex', 'opencode', 'agy', 'cursor', 'grok']);
+    for (const one of providers) {
+      if (one.id === 'cursor') expect(one.efforts).toEqual([]);
+      else expect(one.efforts).toContain('high');
+    }
+  });
+
+  it('round-trips both new CLIs in a self-staffed profile, including reporter selection', () => {
+    const members = [
+      { name: 'first', provider: 'agy', model: 'gemini-4-neon-medium', effort: 'medium', count: 1 },
+      { name: 'second', provider: 'cursor', model: 'auto', effort: null, count: 1 },
+    ];
+    const team = profile({ staffing: 'self', members, reporter: 'second' });
+    saveSettings(home, change({ profiles: { team } }));
+    expect(loadProfile(home, 'team')).toEqual(team);
+    members[1].effort = 'high';
+    expect(() => validateProfiles({ version: 1, profiles: { team } })).toThrow(/effort/);
   });
 
   it('without a file have no profile and offer the example to start from', () => {

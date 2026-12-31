@@ -15,3 +15,9 @@ export const parsed = line => {
 };
 
 export const LIMIT = /usage limit|hit your (?:session |weekly |5-hour )?limit/i;
+
+export function failure(conversationId, message) {
+  const failed = { ...unreadable(), conversationId };
+  const limited = typeof message === 'string' && (LIMIT.test(message) || /quota (?:exceeded|exhausted)|rate limit exceeded/i.test(message));
+  return limited ? { ...failed, outcome: 'usage_limit', retryAt: null } : failed;
+}

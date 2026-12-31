@@ -22,6 +22,11 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
   const stopped = { conversationId, outcome: 'stopped', exitCode: null, tokens: null, costUsd: null };
   if (signal?.aborted) return stopped;
 
+  if (adapter.preflight) {
+    await adapter.preflight(env);
+    if (signal?.aborted) return stopped;
+  }
+  const input = adapter.input ? text(adapter.input(prompt), 'runTurn: input') : prompt;
   const id = conversationId ?? adapter.newConversationId();
   const args = adapter.args({ model, effort, conversationId: id, resume: conversationId !== null, visible, agentPluginsOff });
   mkdirSync(path.dirname(logFile), { recursive: true, mode: 0o700 });
@@ -41,7 +46,7 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
     const { code, ended } = visible ? await paneTurn({
       packet: {
         command: adapter.command, args, env: Object.fromEntries(Object.entries(variables).filter(([, v]) => v !== undefined)),
-        member: path.basename(path.dirname(logFile)), model, role, prompt,
+        member: path.basename(path.dirname(logFile)), model, role, prompt: input,
       },
       cwd, timeoutMs, signal, processes, output, notice, noticeMs,
     }) : await new Promise((resolve, reject) => {
@@ -81,9 +86,9 @@ export async function runTurn({ adapter, model, effort, conversationId, prompt, 
         };
         finished().then(resolve, reject);
       });
-      child.stdin.end(prompt);
+      child.stdin.end(input);
     });
-    const found = adapter.read({ stdout: Buffer.concat(out).toString('utf8') });
+    const found = adapter.read({ stdout: Buffer.concat(out).toString('utf8'), conversationId });
     if (ended) {
       // An id named at the start may never have been created: only one the CLI reported, or one resumed, is kept.
       return { ...found, outcome: ended, exitCode: code, conversationId: found.conversationId ?? conversationId };

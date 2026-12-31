@@ -1,3 +1,4 @@
+import { adapterOf, PROVIDERS } from '../adapters/index.js';
 import { demand, integer, isObject, text } from '../guard.js';
 
 export function requirePane(id) {
@@ -16,7 +17,7 @@ export function panePid(raw) {
 }
 
 export function launchPacket(packet) {
-  demand(isObject(packet) && ['claude','codex','opencode'].includes(packet.command), 'Invalid worker command');
+  demand(isObject(packet) && PROVIDERS.some(id => adapterOf(id).command === packet.command), 'Invalid worker command');
   demand(Array.isArray(packet.args) && packet.args.every(arg => typeof arg === 'string' && !arg.includes('\0')), 'Invalid worker args');
   demand(isObject(packet.env) && typeof packet.env.PATH === 'string' && packet.env.PATH.length > 0, 'Invalid worker env PATH');
   for (const [key, value] of Object.entries(packet.env)) {

@@ -5,12 +5,12 @@ import { openDatabase } from './board/db.js';
 import path from 'node:path';
 import { adapterOf, PROVIDERS } from './adapters/index.js';
 import { ProblemsError } from './errors.js';
-import { absolute, demand, isObject, text } from './guard.js';
+import { MODEL, absolute, demand, isObject, text } from './guard.js';
 
 export const REVISION = /^[0-9a-f]{64}$/;
 export const PROFILES_FILE = 'profiles.json';
 const NAME = /^[a-z0-9-]{1,32}$/;
-export const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
+export { MODEL };
 const FIELDS = ['staffing', 'members', 'reporter', 'skipPermissions', 'limits'];
 const MEMBER_FIELDS = ['name', 'provider', 'model', 'effort', 'count'];
 const NO_SKIP = 'must be true: a member runs without a terminal and cannot ask for permission, so its CLI runs with its skip-permissions flag, '

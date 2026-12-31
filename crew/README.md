@@ -13,10 +13,17 @@ Separate worktrees keep their files apart. They are not a permission boundary.
 
 - Node 22 or later, Git, and `npm install` at the repository root
 - tmux for interactive automatic development
-- The CLI of each provider in your profile, signed in: `claude`, `codex` or `opencode`
+- Sign in to each CLI in your profile (`claude`, `codex`, `opencode`, `agy`, `cursor-agent` or `grok`)
 - Docker with Compose 2.24.4 or later, only when `crew.json` has `services`
 
 A crew works only in a **linked** Git worktree (`git worktree add`), such as a CodeDeck task.
+
+In **Settings → Agents → Crew**, choose **Antigravity (agy)** for `agy`,
+**Cursor (native)** for the original `cursor-agent`, or **Grok Build** for `grok`.
+If `cursor-agent --help` shows Grok Build, select **Grok Build**. Crew checks
+the executable before sending work to native Cursor and never switches providers
+on your behalf. The corresponding profile IDs are `agy`, `cursor` and `grok`.
+For native Cursor, choose a model variant and leave `effort` set to `null`.
 
 ## Set up
 

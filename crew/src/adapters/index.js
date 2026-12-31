@@ -2,8 +2,11 @@
 import * as claude from './claude.js';
 import * as codex from './codex.js';
 import * as opencode from './opencode.js';
+import * as agy from './agy.js';
+import * as cursor from './cursor.js';
+import * as grok from './grok.js';
 
-const ADAPTERS = { claude, codex, opencode };
+const ADAPTERS = { claude, codex, opencode, agy, cursor, grok };
 export const PROVIDERS = Object.keys(ADAPTERS);
 
 export function adapterOf(provider) {

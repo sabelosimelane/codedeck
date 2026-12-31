@@ -13,6 +13,34 @@ beforeEach(() => {
 });
 afterEach(() => folder.remove());
 
+it('frames the entire multiline Antigravity prompt as a single user event on stdin', async () => {
+  writeFiles(folder.root, { 'bin/agy': '#!' + process.execPath + '\n' + "require('fs').writeFileSync('input',require('fs').readFileSync(0))" });
+  chmodSync(path.join(folder.root, 'bin/agy'), 0o755);
+  const prompt = 'one\ntwo';
+  const result = await take({ adapter: adapterOf('agy'), prompt });
+  expect(result.outcome).toBe('failed');
+  expect(readFileSync(path.join(folder.root, 'input'), 'utf8')).toEqual(JSON.stringify({
+    event: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] },
+  }) + '\n');
+});
+
+it('never submits work to a Grok replacement installed as cursor-agent', async () => {
+  writeFiles(folder.root, { 'bin/cursor-agent': '#!' + process.execPath + '\n' +
+    "if (process.argv[2] === '--help') console.log('Grok Build TUI'); else require('fs').writeFileSync('unexpected','ran')" });
+  chmodSync(path.join(folder.root, 'bin/cursor-agent'), 0o755);
+  await expect(take({ adapter: adapterOf('cursor'), model: 'auto' })).rejects.toThrow(/Grok Build/);
+  expect(existsSync(path.join(folder.root, 'unexpected'))).toBe(false);
+});
+
+it('honours a stop received while checking the provider before starting a turn', async () => {
+  const controller = new AbortController();
+  const adapter = { ...adapterOf('claude'), preflight: async () => controller.abort(), args: () => {
+    throw new Error('unexpected launch after stop');
+  } };
+  await expect(take({ adapter, signal: controller.signal })).resolves.toMatchObject({ outcome: 'stopped', exitCode: null });
+  expect(existsSync(log)).toBe(false);
+});
+
 const agent = script => {
   writeFiles(folder.root, { 'bin/claude': `#!/bin/sh\n${script}\n` });
   chmodSync(path.join(folder.root, 'bin/claude'), 0o755);

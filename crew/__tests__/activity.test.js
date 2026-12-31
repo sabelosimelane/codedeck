@@ -8,6 +8,19 @@ const tool = name => ({ type: 'tool_use', name, input: { command: secret } });
 const item = (type, more = {}) => ({ type: 'item.completed', item: { type, ...more } });
 
 describe('member activity in the terminal', () => {
+  it('shows fixed labels for Antigravity and Cursor activity without displaying tool arguments', () => {
+    expect(show({ event: 'init', conversation_id: 'session' })).toBe('Session started');
+    const tool = { step_type: 'tool', state: 'ACTIVE', tool_name: 'write_file', tool_info: secret };
+    expect(show({ event: 'step_update', step_update: tool })).toBe('Writing a file');
+    expect(show({ event: 'step_update', step_update: { ...tool, tool_name: secret } })).toBeNull();
+    expect(show({ event: 'step_update', step_update: { step_type: 'agent_response', state: 'DONE', text_delta: secret } })).toBe('Agent message');
+    expect(show({ event: 'result', result: { status: 'SUCCESS', response: secret } })).toBe('Turn finished');
+    expect(show({ event: 'result', result: { status: 'ERROR', error: secret } })).toBe('Turn failed');
+    expect(show({ event: 'result', result: { status: secret } })).toBeNull();
+    expect(show({ type: 'tool_call', subtype: 'started', tool_call: { function: { name: 'write', arguments: secret } } })).toBe('Writing a file');
+    expect(show({ type: 'tool_call', subtype: 'started', tool_call: { shellToolCall: { args: secret } } })).toBe('Running a command');
+    expect(show({ type: 'tool_call', subtype: 'started', tool_call: { [secret]: {} } })).toBeNull();
+  });
   it.each([
     [{ type: 'system', subtype: 'init', tools: [secret] }, 'Session started'],
     [claude({ type: 'text', text: secret }, tool('Read')), 'Reading a file'],
