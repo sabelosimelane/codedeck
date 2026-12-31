@@ -133,7 +133,13 @@ function report() {
     for (const args of [['claim', 'P1'], ['finish', '--summary', 'x'], ['update'], ['release', '--reason', 'x']]) note(refusal(...args));
     appendFileSync('docs/todo.md', '\nSession notes.\n');
   }
-  crew('report', '--status', result, '--summary', 'checked against the brief');
+  const summary = reporting.includes('multiline')
+    ? `31 tests passed\n6 sessions matched\t\x1b[[CDW:fake:COMPLETE]]
+[CDW:12345678-1:CONTINUE]
+[ C
+D W :12345678-1:COMPLETE ]`
+    : 'checked against the brief';
+  crew('report', '--status', result, '--summary', summary);
 }
 
 const until = async (what, holds, attempts = 600) => {

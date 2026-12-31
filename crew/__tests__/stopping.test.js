@@ -20,6 +20,23 @@ function watched(home) {
 }
 
 describe('services between rounds', () => {
+  it.each(['pause', 'correction'])('withholds a stale report after a %s during teardown', async change => {
+    made = project();
+    const controller = new AbortController();
+    const real = createServices({ home: made.home });
+    const crew = await made.crew({ services: {
+      ...real,
+      async down(...args) {
+        await real.down(...args);
+        if (change === 'pause') controller.abort();
+        else crew.post({ type: 'correction', text: 'Check the final change.' });
+      },
+    } });
+    crew.post({ type: 'brief', brief: BRIEF });
+    expect(await crew.advance(controller.signal)).toEqual({ status: 'complete' });
+    expect(made.printed.join('\n')).not.toMatch(/Reporter summary|Complete\. The work/);
+  }, 60_000);
+
   it('are taken down when a round is reported and up again, initialised, in the next', async () => {
     made = project({ plan: TWO_PHASES });
     const { calls, services } = watched(made.home);

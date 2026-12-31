@@ -25,6 +25,7 @@ import { loadProfile } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
 import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
+import { clean as cleanLine } from './terminal/screen.js';
 import { boardLines as ownerBoard, removeOwnerFile, writeOwnerFile } from './report.js';
 import { ALL_FAILED, asksFor, FINAL_CHECK, isBareAcceptance, LIMIT_REACHED, placesQuestion, RECOVERY } from './service-questions.js';
 import { createCrewServer, socketPathFor } from './service/server.js';
@@ -793,11 +794,17 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     return { status: 'needs_input', questions: put.map(question => shownQuestion(question, ownerDecisions)) };
   }
 
-  async function reported(status) {
+  async function reported({ status, summary }) {
     await merge.applyIntegration();
     board.setRun(runId, { status: 'reported' });
     // The round is reported whether or not Docker lets go: what it holds is said, and `clean` tries again.
     await takeDown().catch(error => print(`The services could not be taken down: ${error.message}`));
+    // A pause or correction can arrive while integration or service shutdown is pending.
+    if (currentSignal?.aborted || inbox.length > 0) return { status };
+    // The host accepts single brackets and ignores whitespace, even across lines.
+    const lines = summary.split('\n').map(line => cleanLine(line.replaceAll('\t', '  ')));
+    const shown = lines.join('\n').replace(/\[(?=\s*C\s*D\s*W\s*:)/g, '［');
+    print(`Reporter summary\n${shown}`);
     print(status === 'complete' ? `Complete. The work is in ${root}, uncommitted.` : `Work remains. The work so far is in ${root}, uncommitted.`);
     return { status };
   }
@@ -965,7 +972,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           }
           if (result.status === 'needs_input') return questionsForTheOwner();
           count();
-          return reported(result.status);
+          return reported(result);
         }
 
         if (current.run.status !== 'working') board.setRun(runId, { status: 'working' });

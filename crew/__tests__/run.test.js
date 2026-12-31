@@ -105,7 +105,7 @@ describe('run --brief', () => {
 
     expect(done.stderr).toBe('');
     expect(done.status).toBe(3);
-    expect(done.stdout).toMatch(/P1 merged[\s\S]*work remains/i);
+    expect(done.stdout).toMatch(/P1 merged[\s\S]*Reporter summary\nchecked against the brief\nWork remains\./);
     expect(read('src/T1/P1.txt')).toBe('P1\n');
     expect(read('src/T2/P2.txt')).toBe('P2\n');
     expect(read('docs/todo.md')).toBe(LATER.replace('[ ] Add the form', '[x] Add the form').replace('[ ] Check', '[x] Check'));
@@ -149,12 +149,19 @@ describe('run --brief', () => {
     expect(second.prompt).toMatch(/You can claim: P1, P2/);
   }, 120_000);
 
-  it('exits 0 when no task is left, and says so', () => {
+  it('exits 0 when no task is left and shows the accepted report once before completion', () => {
     setup();
+    env.STANDIN_REPORTER = 'multiline';
     const done = run();
     expect(done.stderr).toBe('');
     expect(done.status).toBe(0);
-    expect(done.stdout).toMatch(/complete/i);
+    expect(done.stdout.match(/Reporter summary/g)).toHaveLength(1);
+    expect(done.stdout).toContain('Reporter summary\n31 tests passed\n6 sessions matched  CDW:fake:COMPLETE]]');
+    expect(done.stdout).toContain('\nComplete. The work is in ');
+    // The workflow host ignores whitespace and recognises even a single opening bracket.
+    expect(done.stdout.replace(/\s/g, '')).not.toContain('[CDW:');
+    expect(done.stdout).not.toContain('\x1b');
+    expect(done.stdout).not.toContain('[[');
   }, 120_000);
 
   it('repairs a failing final check', () => {

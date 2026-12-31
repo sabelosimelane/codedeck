@@ -53,7 +53,7 @@ export function createReporting({ board, runId }) {
       const open = board.read(runId).questions.length;
       if (status === 'needs_input' && open === 0) throw new Refused('there is no question for the owner: put it with `crew ask-owner` first');
       if (status !== 'needs_input' && open > 0) throw new Refused('a question for the owner is open: report needs_input');
-      session.result = { status };
+      session.result = { status, summary };
       board.record(runId, 'report', status, summary);
       return { reported: status };
     },
