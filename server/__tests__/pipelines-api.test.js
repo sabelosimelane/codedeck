@@ -2668,17 +2668,83 @@ describe('pipelines API — worktrees', () => {
       await expect(setup({ routerDeps: { developmentPolicy } })).rejects.toThrow('developmentPolicy.' + method);
     });
 
-    async function configured() {
+    async function configured(routerDeps = {}) {
       const policy = {
         select: vi.fn(async ({ agents }) => agents.find(agent => agent.name === 'Builders')),
         checkRoot: vi.fn(async () => {}),
         owns: command => command === 'builders run',
       };
-      const ctx = await setupWorktrees(undefined, { routerDeps: { developmentPolicy: policy } });
+      const ctx = await setupWorktrees(undefined, { routerDeps: { developmentPolicy: policy, ...routerDeps } });
       const { agent, team, workflow } = await seedReady(ctx);
       const builders = ctx.agentStore.create(agentBody({ name: 'Builders', launchCommand: 'builders run' }));
       return { ctx, agent, team, workflow, policy, builders };
     }
+
+    async function remoteDevelopment() {
+      const host = 'devbox';
+      const launchRefusal = vi.fn(async () => null);
+      const fixture = await configured({ launchRefusal, resolveHostTools: () => ({ execFile: vi.fn(), fs: fsPromises }) });
+      const { ctx, builders, policy, workflow, team } = fixture;
+      ctx.projects.set(PROJECT.name, { ...PROJECT, locations: [PROJECT, { ...PROJECT, host }] });
+      const launchCommand = 'builders run --profile fast';
+      policy.select.mockResolvedValue({ ...builders, launchCommand });
+      policy.owns = command => command === launchCommand;
+      const intent = startBody(workflow, { host, skipSync: true, teamId: team.id, developmentProfile: 'fast' });
+      return { ...fixture, host, launchCommand, launchRefusal, intent };
+    }
+
+    it('checks the selected host and pins the resolved command on Start', async () => {
+      const { ctx, agent, policy, host, launchCommand, launchRefusal, intent } = await remoteDevelopment();
+      const seen = await request(ctx.app).post(base+'/runs/preflight').send({ intent, decisions: [], additions: [] });
+      expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+      expect(policy.select).toHaveBeenCalledWith(expect.objectContaining({ host, profile: 'fast' }));
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path, { host, intent: 'deliver', launchCommand });
+      expect(launchRefusal).toHaveBeenCalledWith({ host, launchCommand });
+      const start = digest => request(ctx.app).post(base+'/runs').send({ ...intent, preflight: { digest, decisions: [], additions: [] } });
+      expect((await start('f'.repeat(64))).status).toBe(409);
+      policy.checkRoot.mockClear();
+      const started = await start(seen.body.digest);
+      expect(started.status, JSON.stringify(started.body)).toBe(201);
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path, { host, intent: 'deliver', launchCommand });
+      const run = ctx.runStore.get(started.body.id);
+      expect(run.host).toBe(host);
+      expect(run.definition.steps[0].agent.launchCommand).toBe(launchCommand);
+      expect((await start(seen.body.digest)).status).toBe(200);
+      expect((await request(ctx.app).get(base+'/runs/'+run.id)).status).toBe(200);
+      const change = () => request(ctx.app).put(base+'/runs/'+run.id+'/team').send({
+        expectedUpdatedAt: ctx.runStore.get(run.id).updatedAt, stepOverrides: { Develop: agent.id },
+      });
+      expect((await change()).status).toBe(409);
+      await ctx.engine.stop(run.id);
+      policy.checkRoot.mockClear();
+      expect((await change()).status).toBe(409);
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path, { host, intent: 'deliver', launchCommand });
+    });
+
+    it.each([409, 503])('reports remote check failure %s in preview and Start', async status => {
+      const { ctx, policy, intent } = await remoteDevelopment();
+      policy.checkRoot.mockRejectedValue(Object.assign(new Error('Developer unavailable'), { status }));
+      for (const response of [
+        await request(ctx.app).post(base+'/runs/preflight').send({ intent, decisions: [], additions: [] }),
+        await request(ctx.app).post(base+'/runs').send(intent),
+      ]) {
+        expect(response.status).toBe(status);
+        expect(response.body).toMatchObject({ traceId: expect.any(String), detail: 'Developer unavailable' });
+      }
+      expect(ctx.runStore.list()).toEqual([]);
+      expect(ctx.scheduled).toEqual([]);
+    });
+
+    it('reports remote development unavailability on Resume', async () => {
+      const { ctx, intent } = await remoteDevelopment();
+      const started = await request(ctx.app).post(base+'/runs').send(intent);
+      expect(started.status, JSON.stringify(started.body)).toBe(201);
+      await ctx.engine.stop(started.body.id);
+      ctx.engine.resume.mockRejectedValue(Object.assign(new Error('Developer unavailable'), { code: 'DEVELOPMENT_UNAVAILABLE' }));
+      const result = await request(ctx.app).post(base+'/runs/'+started.body.id+'/resume').send({});
+      expect(result.status).toBe(503);
+      expect(result.body).toMatchObject({ traceId: expect.any(String), detail: 'Developer unavailable' });
+    });
 
     it('opts out on one launch only and keeps it in the preview and request identity', async () => {
       const { ctx, policy, workflow, agent, builders, team } = await configured();
@@ -2748,7 +2814,7 @@ describe('pipelines API — worktrees', () => {
       expect(developer()).toBe(agent.id);
       expect((await change({teamId:team.id})).status).toBe(200);
       expect(developer()).toBe(builders.id);
-      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path);
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path, { host: 'local', intent: 'deliver', launchCommand: builders.launchCommand });
       expect((await change({developmentOptOut:true})).status).toBe(409);
       const optedOut = await change({developmentOptOut:true, stepOverrides:{Develop:agent.id}});
       expect(optedOut.status).toBe(200);
@@ -2805,7 +2871,7 @@ describe('pipelines API — worktrees', () => {
         [builders.id, 'builders run', 'override'], [builders.id, 'builders run', 'override'], [agent.id, agent.launchCommand, 'team'],
       ]);
       expect(policy.select).toHaveBeenCalledWith({ host: 'local', agents: expect.arrayContaining([builders]) });
-      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path);
+      expect(policy.checkRoot).toHaveBeenCalledWith(FEATURE_WT.path, { host: 'local', intent: 'deliver', launchCommand: builders.launchCommand });
       policy.select.mockResolvedValue(null);
       const retried = await request(ctx.app).post(`${base}/runs`).send(body);
       expect(retried.status).toBe(200);

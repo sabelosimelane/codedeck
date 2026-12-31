@@ -10,13 +10,14 @@ import { activityPage } from '../src/activity-page.js';
 import { openDatabase } from '../src/board/db.js';
 import { cleanRun, forgetKept, pruneRuns, runsOf } from '../src/clean.js';
 import { openCrew } from '../src/crew.js';
-import { CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
+import { checkProject } from './checks.mjs';
+import { inflateRawSync } from 'node:zlib';
 import { createCrewDriver } from '../src/driver.js';
 import { quality } from '../src/quality.js';
 import { effortPage } from '../src/effort.js';
 import { performancePage } from '../src/performance.js';
 import { offeredModels } from '../src/models.js';
-import { writeExample } from '../src/profiles.js';
+import { validateProfiles, writeExample } from '../src/profiles.js';
 import { askBoard, statsLines, statsOf } from '../src/report.js';
 import { EXIT, runBrief } from '../src/run.js';
 import { settingsReply } from '../src/settings.js';
@@ -186,9 +187,23 @@ async function pruneCommand(services) {
  * With `--brief <file>` it is one round for a person at the terminal (§10.1).
  */
 async function runCommand(args) {
-  const found = runOptions(args, ['--auto-checks'], ['--brief', '--profile', '--policy', '--intent']);
+  const found = runOptions(args, ['--auto-checks'], ['--brief', '--profile', '--profile-data', '--policy', '--intent']);
   const autoChecks = found['auto-checks'] === true;
   if (!found.profile) throw new Error('run needs --profile <name>');
+  // A workflow can pin one validated profile for this run without changing saved settings.
+  let suppliedProfile;
+  const data = found['profile-data'];
+  if (data !== undefined) {
+    try {
+      if (!autoChecks || !/^[a-zA-Z0-9_-]{1,2048}$/.test(data)) throw new Error();
+      const bytes = Buffer.from(data, 'base64url');
+      if (bytes.toString('base64url') !== data) throw new Error();
+      const profile = JSON.parse(inflateRawSync(bytes, { maxOutputLength: 65536 }).toString('utf8'));
+      suppliedProfile = validateProfiles({ version: 1, profiles: { [found.profile]: profile } })[found.profile];
+    } catch {
+      throw new Error('Invalid workflow profile. Check the selected profile in Settings.');
+    }
+  }
   let adaptive = null;
   if (found.policy !== undefined || found.intent !== undefined) {
     if (found.policy !== 'adaptive-v1') throw new Error('Adaptive development needs --policy adaptive-v1');
@@ -196,7 +211,7 @@ async function runCommand(args) {
     if (!autoChecks) throw new Error('Adaptive development needs --auto-checks');
     adaptive = { intent: found.intent };
   }
-  if (!found.brief) return terminalCommand(found.profile, autoChecks, adaptive);
+  if (!found.brief) return terminalCommand(found.profile, autoChecks, adaptive, suppliedProfile);
   let brief;
   try {
     brief = readFileSync(path.resolve(found.brief), 'utf8');
@@ -207,11 +222,11 @@ async function runCommand(args) {
 
   const stop = new AbortController();
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => stop.abort());
-  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, autoChecks, adaptive, brief, print, signal: stop.signal });
+  const { code } = await runBrief({ worktree: process.cwd(), home: crewHome(), profileName: found.profile, suppliedProfile, autoChecks, adaptive, brief, print, signal: stop.signal });
   process.exitCode = code;
 }
 
-async function terminalCommand(profileName, autoChecks, adaptive) {
+async function terminalCommand(profileName, autoChecks, adaptive, suppliedProfile) {
   // Before anything is read or made: without a terminal there is nobody to run for.
   if (!process.stdin.isTTY) throw new Error('the crew needs a terminal for its input; without one, give it a brief with `run --brief <file>`');
   if (autoChecks) requirePane(process.env.TMUX_PANE);
@@ -220,7 +235,7 @@ async function terminalCommand(profileName, autoChecks, adaptive) {
   // A terminal that closed takes its output with it; the crew still has to clear up.
   process.stdout.on('error', error => { if (!['EIO', 'EPIPE'].includes(error.code)) throw error; });
   const crew = await openCrew({
-    worktree: process.cwd(), home: crewHome(), profileName, autoChecks, adaptive,
+    worktree: process.cwd(), home: crewHome(), profileName, suppliedProfile, autoChecks, adaptive,
     print: line => (session ? String(line).split('\n').forEach(one => session.event(one)) : print(line)),
     onCounts: counts => session?.counts(counts),
   });
@@ -275,15 +290,10 @@ async function main(args) {
     return;
   }
   if (args[0] === 'checks') {
-    const { worktree } = options(args.slice(1), ['--worktree']);
-    try {
-      discoverChecks(worktree);
-      print(JSON.stringify({ ready: true }));
-    } catch (error) {
-      if (!(error instanceof CheckDiscoveryError)) throw error;
-      print(JSON.stringify({ refused: 'unreadable', problems: [error.message] }));
-      process.exitCode = EXIT.failed;
-    }
+    const { worktree, intent } = runOptions(args.slice(1), [], ['--worktree', '--intent']);
+    const result = checkProject(worktree, intent);
+    print(JSON.stringify(result));
+    if (result.refused) process.exitCode = EXIT.failed;
     return;
   }
   if (args[0] === 'settings') {

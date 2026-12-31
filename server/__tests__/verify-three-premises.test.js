@@ -207,10 +207,10 @@ it('requires sources on a fresh Verify 3 handoff and retains all five through re
     };
     const launched = currentRun('codedeck-crew run --profile trial');
     const solo = currentRun('codex');
-    expect(await verificationDeliveries({ ...launched, host: 'remote' }, store, service)).toEqual([]);
     expect(await verificationDeliveries(solo, store, service)).toEqual([]);
     expect(service.quality).not.toHaveBeenCalled();
     const snapshot = await verificationDeliveries(launched, store, service);
+    expect(await verificationDeliveries({ ...launched, host: 'remote' }, store, service)).toEqual(snapshot);
     expect(service.quality).toHaveBeenCalledWith({ workflowRunId, crewRunId: null });
     expect(snapshot.map((item) => item.id)).toEqual(prior.map((p) => previous + '/' + p.pieceId));
     const replaced = { developerHandoffs: () => [{ stepIndex: 0, agentId: 'formerly-assigned' }] };

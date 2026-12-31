@@ -45,9 +45,9 @@ it('previews automatic development on resume without a team or applying changes'
   expect(changeRunTeam).not.toHaveBeenCalled();
 });
 
-it('previews the development profile the run was started with', async () => {
+it.each(['local', 'devbox'])('previews the development profile the run was started with on %s', async host => {
   readDevelopmentAssignment.mockResolvedValueOnce(auto);
-  open({ ...stopped, developmentProfile: 'fast' });
+  open({ ...stopped, host, developmentProfile: 'fast' });
   await screen.findByLabelText(auto.toggleLabel);
   expect(readDevelopmentAssignment).toHaveBeenCalledWith(expect.anything(), 'fast');
 });
@@ -104,7 +104,7 @@ it('shows a settings failure without allowing an accidental reassignment', async
 it.each(['local', 'remote'])('keeps individual choices available for %s when no automatic assignment applies', async host => {
   open({ ...stopped, host });
   await screen.findByLabelText('Develop agent');
-  expect(readDevelopmentAssignment).toHaveBeenCalledTimes(host === 'local' ? 1 : 0);
+  expect(readDevelopmentAssignment).toHaveBeenCalledTimes(1);
   expect(screen.queryByLabelText(auto.toggleLabel)).toBeNull();
 });
 

@@ -90,9 +90,9 @@ describe('the profile of an adaptive step', () => {
     expect((await service.read()).profiles.trial.staffing).toBe('fixed');
   });
 
-  it('refuses another host without reading this machine\'s settings', async () => {
+  it('refuses an unconfigured host before selection', async () => {
     store('{');
-    await expect(select({ host: 'ops' })).rejects.toMatchObject(refused(/this machine|local/i));
+    await expect(select({ host: 'ops' })).rejects.toMatchObject(refused(/host/i));
   });
 
   it.each([

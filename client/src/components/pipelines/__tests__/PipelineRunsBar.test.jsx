@@ -238,9 +238,9 @@ describe('PipelineRunsBar', () => {
     expect(onActivateStep).toHaveBeenCalledWith('Demo-2');
   });
 
-  it('explains that Resume can change terminals for automatic local development', () => {
+  it.each(['local', 'devbox'])('explains that Resume can change terminals for automatic development on %s', host => {
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    const run = runView({ status: 'stopped', host: 'local', currentStepIndex: 1, actions: { resume: true } });
+    const run = runView({ status: 'stopped', host, currentStepIndex: 1, actions: { resume: true } });
     run.steps[1].kind = 'node';
     run.steps[1].role = 'Developer';
     const view = render(<PipelineRunsBar runs={[run]} />);

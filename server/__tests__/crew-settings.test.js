@@ -195,9 +195,9 @@ describe('selecting the Develop agent', () => {
     expect(await choose([single, crew])).toBeNull();
   });
 
-  it('reports invalid settings only on this machine', async () => {
+  it('reports invalid settings wherever development is assigned', async () => {
     store('{');
-    expect(await choose([single], 'remote')).toBeNull();
+    await expect(choose([single], 'remote')).rejects.toMatchObject({ status: 409 });
     await expect(choose([single])).rejects.toMatchObject({ status: 409 });
   });
 
@@ -283,11 +283,11 @@ describe('starting a run with an agent that launches a crew', () => {
     expect(await refusal('codedeck-crew run --profile small')).toMatch(/switched off/);
   });
 
-  it('does not ask for any other agent, nor for a run on another host', async () => {
+  it('checks the switch on all hosts and ignores unrelated agents', async () => {
     store('{');
     expect(await refusal('codex --model gpt-5')).toBeNull();
     expect(await refusal('node /srv/app/crew/bin/codedeck-crew.mjs board')).toBeNull();
-    expect(await refusal(launch, 'ops')).toBeNull();
+    await expect(refusal(launch, 'ops')).rejects.toThrow(/not JSON/);
     // Unreadable settings are not taken for "on".
     await expect(refusal(launch)).rejects.toThrow(/not JSON/);
   });

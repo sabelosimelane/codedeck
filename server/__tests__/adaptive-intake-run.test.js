@@ -296,14 +296,14 @@ describe('adaptive-intake run block: Resume and team change', () => {
   });
   const run = def => ({ host: 'local', purpose: 'work', definition: def, currentStepIndex: 0, worktreeState: 'external', worktreePath: '/srv/worktrees/app', steps: def.steps.map(() => pending()) });
 
-  it('uses the pinned intent and never the pairing command', async () => {
+  it.each(['local', 'devbox'])('uses the pinned intent and never the pairing command on %s', async host => {
     const developmentPolicy = policy();
     const def = definition({ adaptive: block('diagnose'), steps: [node('Develop', 'Developer', { mode: 'once' }, { agent: pinned })] });
-    const developer = await remainingDeveloper(run(def), developmentPolicy);
+    const developer = await remainingDeveloper({ ...run(def), host }, developmentPolicy);
     expect(developer).toMatchObject({ launchCommand: member.launchCommand, assignment: { source: 'override' } });
-    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host: 'local', intent: 'diagnose' });
+    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host, intent: 'diagnose' });
     expect(developmentPolicy.select).not.toHaveBeenCalled();
-    expect(developmentPolicy.checkRoot).toHaveBeenCalledWith('/srv/worktrees/app');
+    expect(developmentPolicy.checkRoot).toHaveBeenCalledWith('/srv/worktrees/app', { host, intent: 'diagnose', launchCommand: member.launchCommand });
     expect(applyDevelopmentAssignment(run(def), developer).definition.adaptive).toEqual(def.adaptive);
   });
 

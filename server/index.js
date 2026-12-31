@@ -964,7 +964,9 @@ async function readPipelineProgress(run) {
   return readRunProgress({ run, workflowProgressFile: pipelineWorkflowStore.get(run.workflowId)?.progressFile ?? null, progressReader: reader });
 }
 
-const crewSettings = createCrewSettings();
+const crewSettings = createCrewSettings({
+  resolveHostTools, workflowRun: id => pipelineRunStore.get(id),
+});
 const developmentPolicy = {
   select: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.developAgent({ ...selection, agents }),
   selectAdaptive: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.adaptiveAgent({ ...selection, agents }),

@@ -101,10 +101,16 @@ Use the name of your chosen profile and set the reset command to `/clear`.
 node /absolute/path/to/crew/bin/codedeck-crew.mjs run --profile standard
 ```
 
-When Crew is enabled, new and resumed local runs assign **Develop** and every step with the
+When Crew is enabled, new and resumed runs assign **Develop** and every step with the
 **Developer** role to that agent. This takes precedence over team and individual assignments.
-Other roles and remote hosts keep their assignments. **Change team** previews what **Resume**
-will use, including for runs originally started with a solo developer.
+Other roles keep their assignments. **Change team** previews what **Resume** will use,
+including for runs originally started with a solo developer.
+
+Save one Crew command for all hosts. CodeDeck uses the selected host for the repository
+check, the work and the run's activity. It passes the selected profile to remote runs.
+The command must be available on the selected host. For example, an absolute file path
+must exist there too. CodeDeck reports an unavailable command during preview and leaves
+the host unchanged.
 
 Automatic Develop requires at least two developers. Set the active and total limits to at least
 two and, for fixed staffing, provide at least two slots. One member plans the split, then
@@ -140,9 +146,13 @@ Run `codedeck-crew checks --worktree /path/to/checkout` to test discovery withou
   `pyproject.toml` declares pytest directly in project dependencies or in an enabled
   default `dev` group. A pytest configuration section or optional extra alone is insufficient.
   Preview reads metadata only. The checkout needs uv when the checks run.
-- If discovery finds no supported check, launch stops with a reason. Add a test script or target
-  to the repository before trying again. Workspace globs require a different layout or support
-  in the discovery code.
+- For a new Git project containing only documentation and project instructions, a linked
+  delivery can start with one setup turn. The first developer creates the smallest working
+  scaffold and a test. Crew checks in a disposable copy that changing the assertion makes
+  the test fail, then restores it and runs the project checks. Development begins only after
+  those checks pass. Preview identifies this case with `bootstrap: true` and changes no files.
+- Existing applications and diagnosis runs still need a supported check before launch.
+  Workspace globs require a different layout or support in the discovery code.
 
 ### Who runs the tests
 

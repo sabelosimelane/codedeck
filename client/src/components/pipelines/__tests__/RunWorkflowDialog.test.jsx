@@ -124,10 +124,10 @@ describe('RunWorkflowDialog', () => {
     const pick = value => fireEvent.change(picker(), { target: { value } });
     const intents = () => global.fetch.mock.calls.filter(([url]) => url.includes('/runs/preflight')).map(([, options]) => JSON.parse(options.body).intent);
 
-    it('starts on the one the saved agent uses and sends another to preview and start', async () => {
+    it.each(['local', 'lab'])('starts on the saved profile and sends another to preview and start on %s', async host => {
       mockApi();
       readDevelopmentAssignment.mockResolvedValueOnce(automatic);
-      const { onStart } = await renderDialog();
+      const { onStart } = await renderDialog({ host });
       expect(picker().value).toBe('trial');
       expect(screen.getByLabelText('Team')).toBeTruthy();
       expect(picker().options[0].textContent).toBe('trial (default): one, two');
@@ -142,7 +142,9 @@ describe('RunWorkflowDialog', () => {
       await waitFor(() => expect(intents().at(-1).developmentProfile).toBe('fast'));
       await waitFor(() => expect(startButton().disabled).toBe(false));
       fireEvent.click(startButton());
-      await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ developmentProfile: 'fast' })));
+      const expected = { developmentProfile: 'fast', ...(host === 'lab' && { host }) };
+      expect(intents().at(-1)).toMatchObject(expected);
+      await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining(expected)));
     });
 
     it('is gone, and not sent, when the run opts out', async () => {
@@ -234,10 +236,10 @@ describe('RunWorkflowDialog', () => {
     expect(startButton().disabled).toBe(true);
   });
 
-  it('leaves remote development assignments untouched', async () => {
+  it('keeps the remote team assignment when automatic development is off', async () => {
     mockApi();
     await renderDialog({ host: 'lab' });
-    expect(readDevelopmentAssignment).not.toHaveBeenCalled();
+    expect(readDevelopmentAssignment).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByText('Step assignments'));
     expect(screen.getByLabelText('Develop agent').selectedOptions[0].textContent).toContain('Team dev');
   });

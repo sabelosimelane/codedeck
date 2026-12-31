@@ -23,6 +23,7 @@ const ALLOWED_WORD = new Set([
   'server/__tests__/crew-live.test.js',
   // The owner's settings of it: they ask the crew program and hold none of its rules.
   'server/crew-settings.js',
+  'server/__tests__/managed-development.test.js',
   // The local run report uses the CLI bridge. No application code imports the package.
   'shared/component-performance.mjs',
   'server/__tests__/component-api.test.js',

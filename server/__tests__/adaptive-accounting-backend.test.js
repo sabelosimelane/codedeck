@@ -138,9 +138,12 @@ describe('adaptive-accounting in the real backend', () => {
   });
 
   it('asks the real member program, and tells which agents run members', async () => {
+    const run = seed();
     await deck.boot();
     const { memberActivity, isContainerAgent } = world.collector;
-    const query = { workflowRunId: randomUUID(), afterSeq: 3, size: 5 };
+    const query = { workflowRunId: run.id, afterSeq: 3, size: 5 };
+    // A missing workflow has no host. It must not trigger a local journal lookup.
+    await expect(memberActivity({ ...query, workflowRunId: randomUUID() })).rejects.toMatchObject({ status: 404 });
     await expect(memberActivity(query)).resolves.toEqual({ asOf: expect.any(String), afterSeq: 3, throughSeq: 3, hasMore: false, data: [] });
     expect(isContainerAgent('command claude --model opus')).toBe(false);
     expect(() => isContainerAgent(' ')).toThrow(/launchCommand/);

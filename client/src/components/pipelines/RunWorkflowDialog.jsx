@@ -254,7 +254,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         ]);
         const nextSettings = parseSettings(settingsResponse);
         const nextPreflight = parsePreflight(preflightResponse);
-        // Worktrees exist only for a local git project; a missing setup agent does not change that.
+        // Existing worktrees are available even without an agent to set up new ones.
         const listable = nextPreflight.reasons.every(reason => reason.code === SETUP_AGENT_MISSING);
         const nextWorktrees = listable ? (await listWorktrees(projectName, hostOption)).map(parseWorktree) : [];
         const [nextRepositories, nextCandidates] = listable ? await Promise.all([
@@ -263,7 +263,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         if (cancelled) return;
         const parsedWorkflows = nextWorkflows.map(parseWorkflow);
         const parsedAgents = nextAgents.map(parseAgent);
-        const automatic = selectedHost === 'local' && parsedWorkflows.some(workflow => workflow.nodes.some(isDevelopmentStep))
+        const automatic = parsedWorkflows.some(workflow => workflow.nodes.some(isDevelopmentStep))
           ? await readDevelopmentAssignment(parsedAgents).catch(failure => ({ problem: failureText(failure) })) : null;
         if (cancelled) return;
         setDevelopment(automatic);

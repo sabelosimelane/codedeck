@@ -20,8 +20,9 @@ describe('adaptive capability', () => {
     expect(problems({ dirty: true })).toEqual([]);
   });
 
-  it('refuses another host', () => {
-    expect(problems({ host: 'ops' })).toEqual([{ field: 'host', message: expect.stringMatching(/this machine.*ops/) }]);
+  it('accepts a configured remote host with the same verifier and workspace rules', () => {
+    expect(problems({ host: 'ops' })).toEqual([]);
+    expect(fields({ host: 'ops', verifier: developer, intent: 'diagnose', dirty: true })).toEqual(['verifier', 'workspace']);
   });
 
   it('refuses several repositories and names the others', () => {
@@ -71,7 +72,7 @@ describe('adaptive capability', () => {
   it('reports every problem at once', () => {
     expect(fields({ host: 'ops', repositories: ['a', 'b'], disabledSteps: ['Verify'], developmentOptOut: true,
       verifier: null, intent: 'diagnose', dirty: true }))
-      .toEqual(['host', 'repositories', 'disabledSteps', 'verifier', 'developmentOptOut', 'workspace']);
+      .toEqual(['repositories', 'disabledSteps', 'verifier', 'developmentOptOut', 'workspace']);
   });
 
   it.each([

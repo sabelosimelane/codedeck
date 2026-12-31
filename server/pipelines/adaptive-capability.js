@@ -33,7 +33,6 @@ export function capabilityProblems(input) {
   const problems = [];
   const bad = (field, message) => problems.push({ field, message });
 
-  if (host !== 'local') bad('host', `Adaptive runs work on this machine only, not on ${host}. Choose a local checkout.`);
   if (repositories.length > 1) {
     bad('repositories', `Adaptive runs work in one repository. This run also includes: ${repositories.slice(1).join(', ')}.`);
   }

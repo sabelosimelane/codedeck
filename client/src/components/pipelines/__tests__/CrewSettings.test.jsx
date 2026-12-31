@@ -65,11 +65,15 @@ const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { 
 const press = name => fireEvent.click(screen.getByRole('button', { name }));
 
 describe('Settings → Agents → Crew', () => {
-  it('explains who takes over local development and how to configure it', async () => {
+  it('explains the selected workflow host, member access and first checks for a new project', async () => {
     await open();
-    expect(screen.getByText(/new and resumed local workflow runs/i).textContent).toMatch(/Develop.*Developer.*team.*step.*Use Crew/i);
-    expect(screen.getByText(/exactly one saved/i).textContent).toMatch(/all projects on this machine/i);
-    expect(screen.getByText(/test and build commands/i).textContent).toMatch(/automatically.*the repository where the run starts.*cannot start.*missing/i);
+    const assignment = screen.getByText(/new and resumed workflows/i).textContent;
+    expect(assignment).toMatch(/Develop.*Developer.*team.*step.*Use Crew/i);
+    expect(assignment).toMatch(/selected host.*without asking.*your permissions/i);
+    expect(screen.getByText(/exactly one saved/i).textContent).toMatch(/all projects.*local and remote/i);
+    const checks = screen.getByText(/test and build commands/i).textContent;
+    expect(checks).toMatch(/only documentation.*test.*fail.*pass/i);
+    expect(checks).toMatch(/existing projects.*diagnos.*require/i);
     expect(screen.getByText(/Team of agents handles development/)).toBeTruthy();
   });
 

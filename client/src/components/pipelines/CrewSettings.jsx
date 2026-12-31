@@ -278,13 +278,15 @@ export default function CrewSettings({ agents, active = false, onDirtyChange }) 
     <section className="pipeline-section" aria-labelledby="crew-settings">
       <h3 id="crew-settings">Crew</h3>
       <p className="pipeline-hint">
-        In new and resumed local workflow runs, Crew handles every Develop step and every step with the Developer role when enabled.
-        This takes priority over team and step assignments. Clear “Use Crew” in Run workflow or Change team to opt out for one run.
-        Members run without asking for permission, with your own access to this machine.
+        In new and resumed workflows, Crew handles Develop steps and any step with the Developer role when enabled.
+        This overrides team and step assignments. Where available, clear “Use Crew” in Run workflow or Change team to opt out for one run.
+        Members work on the selected host without asking for approval and have your permissions there.
       </p>
-      <p className="pipeline-hint">These settings apply to all projects on this machine. Use exactly one saved Crew agent.</p>
+      <p className="pipeline-hint">These settings apply to all projects on local and remote hosts. Use exactly one saved Crew agent.</p>
       <p className="pipeline-hint">
-        Crew automatically looks for test and build commands in the repository where the run starts. The run cannot start if required checks are missing.
+        Crew looks for test and build commands in the selected repository. If it’s empty or contains only documentation,
+        Crew can set up the project and must show a test fail and then pass before development continues.
+        Existing projects and diagnosis runs require checks before they can start.
       </p>
       <div className="pipeline-item">
         <span className="pipeline-item-text">

@@ -19,7 +19,7 @@ function AssignmentDialog({ run, onClose }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const steps = run.steps.slice(firstReassignableStep(run.steps, run.currentStepIndex)).filter(step => step.kind === 'node');
-  const checkDevelopment = run.host === 'local' && steps.some(isDevelopmentStep);
+  const checkDevelopment = Boolean(run.host) && steps.some(isDevelopmentStep);
   useEffect(() => {
     const controller = new AbortController();
     const options = { signal: controller.signal };

@@ -2922,18 +2922,30 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     it.each(['select', 'checkRoot', 'owns'])('validates %s at construction', method => {
       expect(() => setupEngine({ engineExtras: { developmentPolicy: { ...policy(), [method]: null } } })).toThrow('developmentPolicy.' + method);
     });
-    it('switches a legacy developer before reattaching, keeps the old session in history and starts the selected command', async () => {
+    it.each(['local', 'devbox'])('switches a legacy developer and starts the selected command on %s', async host => {
       const developmentPolicy = policy();
       const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
-      const created = interruptedRun(ctx);
+      const created = interruptedRun(ctx, {}, { host });
       const resumed = await ctx.engine.resume(created.id);
       expect(resumed.definition.steps[0].agent).toMatchObject({ id: agent.id, assignment: { source: 'override' } });
       expect(resumed.steps[0]).toMatchObject({ sessionId: null, priorSessionIds: ['Demo-9'], attempt: 2 });
-      expect(developmentPolicy.checkRoot).toHaveBeenCalledWith(created.worktreePath);
+      expect(developmentPolicy.checkRoot).toHaveBeenCalledWith(created.worktreePath, { host, intent: 'deliver', launchCommand: agent.launchCommand });
+      expect(developmentPolicy.select).toHaveBeenCalledWith({ host });
       await advanceReadiness(1);
       expect(ctx.writes).toContain(agent.launchCommand);
       expect(ctx.attachBackground).not.toHaveBeenCalledWith('Demo-9', expect.anything());
       expect(ctx.runStore.get(created.id).status).toBe('complete');
+    });
+    it.each([[409, 'ACTION_REFUSED'], [503, 'DEVELOPMENT_UNAVAILABLE']])('leaves a stopped run and its terminal untouched on remote check error %i', async (status, code) => {
+      const developmentPolicy = policy();
+      developmentPolicy.checkRoot.mockRejectedValue(Object.assign(new Error('Cannot check developer'), { status }));
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const created = interruptedRun(ctx, {}, { host: 'devbox' });
+      const before = ctx.runStore.get(created.id);
+      await expect(ctx.engine.resume(created.id)).rejects.toMatchObject({ code, message: 'Cannot check developer' });
+      expect(ctx.runStore.get(created.id)).toEqual(before);
+      expect(ctx.startSession).not.toHaveBeenCalled();
+      expect(ctx.attachBackground).not.toHaveBeenCalled();
     });
     it('resumes with the development profile the run was started with', async () => {
       const developmentPolicy = policy();

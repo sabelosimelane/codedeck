@@ -4,6 +4,7 @@
  */
 import { execFile as nodeExecFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { deflateRawSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
@@ -38,7 +39,6 @@ export function isCrewLaunch(launchCommand) {
 // The verifier gets file evidence only. An override can replace the launcher
 // after a previous round delivered work, so check the earlier handoffs too.
 export async function verificationDeliveries(run, notes, service) {
-  if (run.host !== 'local') return [];
   const prior = run.definition.steps.slice(0, run.currentStepIndex);
   const assigned = prior.some(step => step.kind === 'node' && isCrewLaunch(step.agent.launchCommand));
   if (!assigned && !notes.developerHandoffs(run.id).some(row => prior[row.stepIndex]?.agent.id !== row.agentId))
@@ -141,14 +141,67 @@ function checkedModels(reply) {
   return reply.map(({ id, models, problem }) => ({ id, models, problem }));
 }
 
-export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile, env = process.env, timeoutMs = TIMEOUT_MS } = {}) {
+// Reuse the saved executable for read-only checks and journal access. Never run
+// an arbitrary custom shell command just because the owner opened Preview.
+function programOf(launchCommand) {
+  const refuse = () => { throw new CrewSettingsError('Expected a saved Crew launcher with an executable path and run --profile.', 409); };
+  if (typeof launchCommand !== 'string') refuse();
+  const match = /^(?:command\s+)?(?:(node|\/[a-zA-Z0-9_./-]+\/node)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"]+))\s+run\s+--profile\s+/.exec(launchCommand.trim());
+  if (!match) refuse();
+  const file = match[2] ?? match[3] ?? match[4];
+  if (!/^(?:\/[a-zA-Z0-9_. /-]+\/)?codedeck-crew(?:\.mjs)?$/.test(file)) refuse();
+  return match[1] ? [match[1], file] : [file];
+}
+
+export function createCrewSettings({
+  program = PROGRAM, execFile = nodeExecFile, env = process.env, timeoutMs = TIMEOUT_MS,
+  resolveHostTools, workflowRun,
+} = {}) {
   if (typeof program !== 'string' || !path.isAbsolute(program)) throw new Error('crew settings: program must be an absolute path');
   if (typeof execFile !== 'function') throw new Error('crew settings: execFile must be a function');
   if (!isObject(env)) throw new Error('crew settings: env must be an object');
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1) throw new Error('crew settings: timeoutMs must be a positive whole number');
 
-  const ask = (args, input, checked) => new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [program, ...args], { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+  if (workflowRun !== undefined && typeof workflowRun !== 'function') throw new TypeError('Expected a workflowRun function');
+  if (resolveHostTools !== undefined && typeof resolveHostTools !== 'function') throw new TypeError('Expected a host resolver');
+
+  function runnerFor(host) {
+    if (typeof host !== 'string' || !host.trim()) throw new TypeError('Expected a host');
+    if (host === 'local') return null;
+    if (resolveHostTools) {
+      try {
+        const tools = resolveHostTools(host);
+        if (typeof tools?.host === 'string' && tools.host.toLowerCase() === host.toLowerCase()
+          && tools.runner?.kind === 'ssh' && typeof tools.runner.run === 'function') return tools.runner;
+      } catch (error) {
+        throw new CrewSettingsError('Cannot reach the selected host. Check its connection in Settings → Hosts.', error?.status === 503 ? 503 : 409);
+      }
+    }
+    throw new CrewSettingsError('Select a configured host in Settings → Hosts.', 409);
+  }
+
+  function commandFor(host, launch, profile, flags) {
+    if (host === 'local') return launch.command + flags;
+    if (!isDevelopmentProfileName(launch.name)) throw new CrewSettingsError(NO_PROFILE, 409);
+    const data = deflateRawSync(JSON.stringify(profile)).toString('base64url');
+    const line = `${launch.command} --profile-data ${data}${flags}`;
+    if (line.length > 2048) throw new CrewSettingsError('The selected profile exceeds the workflow command size limit.', 409);
+    return line;
+  }
+
+  // Journal access follows the assignment pinned to the run, even if the owner edits the saved agent.
+  function targetFor(id) {
+    if (!id || !workflowRun) return null;
+    const run = workflowRun(id);
+    if (!run) throw new CrewSettingsError('Workflow run not found', 404);
+    if (run.host === 'local') return null;
+    const pinned = run.definition.steps.flatMap(step => [step.agent, step.nextAgent])
+      .find(agent => typeof agent?.launchCommand === 'string' && LAUNCHES.test(agent.launchCommand));
+    return pinned ? { host: run.host, launchCommand: pinned.launchCommand } : null;
+  }
+
+  const ask = (args, input, checked, target = null) => new Promise((resolve, reject) => {
+    const done = (error, stdout, stderr) => {
       let reply;
       try {
         reply = JSON.parse(stdout);
@@ -172,7 +225,25 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       } catch (invalid) {
         reject(invalid);
       }
-    });
+    };
+    const limits = { timeout: timeoutMs, maxBuffer: 1024 * 1024 };
+    if (target) {
+      if (input !== null) throw new Error('Settings are only saved on the CodeDeck machine');
+      const [executable, ...prefix] = programOf(target.launchCommand);
+      const unavailable = () => reject(new CrewSettingsError(`Cannot reach the workflow launcher on ${target.host}. Check the host connection and the saved command.`, 503));
+      runnerFor(target.host).run(executable, [...prefix, ...args], limits).then(
+        result => typeof result?.stdout === 'string' ? done(null, result.stdout, '') : unavailable(),
+        error => {
+          if (error?.code === 127 || error?.code === 126 || /MODULE_NOT_FOUND|Cannot find module/.test(error?.stderr ?? '')) {
+            reject(new CrewSettingsError(`The saved Crew launcher is unavailable on ${target.host}. Check the command in Settings → Agents.`, 409));
+          } else if (typeof error?.stdout === 'string' && error.stdout.trim()) {
+            done(new Error('Host command failed'), error.stdout, '');
+          } else unavailable();
+        },
+      );
+      return;
+    }
+    const child = execFile(process.execPath, [program, ...args], { env, ...limits }, done);
     // A program that ended before it read its input is reported by its exit, above.
     child.stdin.on('error', error => { if (error.code !== 'EPIPE') reject(error); });
     child.stdin.end(input ?? '');
@@ -196,7 +267,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       filters.status = query.status;
     }
     const args = [command, JSON.stringify({ page, size, direction, ...filters })];
-    const result = await ask(args, null, validate);
+    const result = await ask(args, null, validate, targetFor(filters.workflowRunId));
     if (result.page.currentPage !== page || result.page.size !== size
         || Object.entries(filters).some(([key, value]) => value !== null && result.data.some(row => row[key] !== value))) {
       throw new Error('crew performance: program returned a different page or filter');
@@ -219,11 +290,14 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       }
       seen.add(workflowRunId);
     }
+    const targets = scopes.map(scope => targetFor(scope.workflowRunId));
+    if (batch && targets.some(t => t?.host !== targets[0]?.host || t?.launchCommand !== targets[0]?.launchCommand))
+      return Promise.all(scopes.map(scope => quality(scope)));
     return ask(['quality', JSON.stringify(query)], null, reply => {
       if (!batch) return validateQualitySource(reply, query);
       if (!Array.isArray(reply) || reply.length !== scopes.length) throw new Error('quality: invalid batch reply');
       return reply.map((source, i) => validateQualitySource(source, scopes[i]));
-    });
+    }, targets[0]);
   }
 
   /** One page of a journal of the program that is read on from `afterSeq`. */
@@ -235,7 +309,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw invalid('afterSeq');
     if (!Number.isInteger(size) || size < 1 || size > 100) throw invalid('size');
     const request = { workflowRunId, afterSeq, size };
-    return ask([command, JSON.stringify(request)], null, reply => validate(reply, request));
+    return ask([command, JSON.stringify(request)], null, reply => validate(reply, request), targetFor(workflowRunId));
   }
 
   /** Hands one answer of the owner to the members that wait for it. The same operation is applied once. */
@@ -252,7 +326,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     if (action !== undefined && !ANSWER_ACTIONS.includes(action)) throw invalid('action');
     if (questionSeq !== undefined && (!Number.isSafeInteger(questionSeq) || questionSeq < 1)) throw invalid('questionSeq');
     const request = { workflowRunId, crewRunId: boardId, questionId, generation, operationId, answer, ...(action && { action }), ...(questionSeq && { questionSeq }) };
-    return ask(['recovery-answer', JSON.stringify(request)], null, validateCrewRecoveryReply);
+    return ask(['recovery-answer', JSON.stringify(request)], null, validateCrewRecoveryReply, targetFor(workflowRunId));
   }
 
   /** The agents of a saved profile, whose turn it is to start a run, and the runs each started lately. */
@@ -278,18 +352,23 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
     starters,
     isCrewLaunch,
     /** The same discovery that runs in a member's checkout, without executing any commands. */
-    async checkDevelopRoot(root) {
-      if (typeof root !== 'string' || !path.isAbsolute(root)) throw new Error('crew settings: root must be an absolute path');
-      await ask(['checks', '--worktree', root], null, reply => {
+    async checkDevelopRoot(root, { host = 'local', intent = 'deliver', launchCommand } = {}) {
+      if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) throw new Error('crew settings: root must be an absolute path');
+      if (!INTENTS.includes(intent)) throw new TypeError('Expected deliver or diagnose intent');
+      if (typeof host !== 'string' || !host.trim()) throw new TypeError('Expected a host');
+      const ready = reply => {
         if (!isObject(reply) || reply.ready !== true) throw new Error('crew checks: expected ready to be true');
-      });
+        if (Object.hasOwn(reply, 'bootstrap') && (reply.bootstrap !== true || intent !== 'deliver'))
+          throw new Error('crew checks: invalid bootstrap');
+      };
+      return ask(['checks', '--worktree', root, '--intent', intent], null, ready, host === 'local' ? null : { host, launchCommand });
     },
     save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
     /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */
     models: () => ask(['models'], null, checkedModels),
     performance: query => measurements('performance', query, validateCrewPerformancePage),
     effort: query => measurements('effort', query, validateCrewEffortSource),
-    /** Only a saved, enabled configuration takes over local Develop steps. */
+    /** Only a saved, enabled configuration takes over Develop steps. */
     async developAgent(selection) {
       if (!isObject(selection)) throw new Error('crew settings: selection must be an object');
       const { host, agents } = selection;
@@ -303,15 +382,15 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
         return null;
       };
       const launchers = launchersOf(agents);
-      if (host !== 'local') return none(`crews work on this machine only, not on ${host}`);
       const { enabled, revision, profiles } = await read();
       if (!enabled || revision === null) return none('crews are switched off in Settings → Agents');
       if (launchers.length !== 1) {
         throw new CrewSettingsError('Develop needs exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
       }
       const [agent] = launchers;
-      const { command } = launchOf(agent.launchCommand, profiles, profile);
-      return { ...agent, launchCommand: command + ' --auto-checks' };
+      runnerFor(host);
+      const launch = launchOf(agent.launchCommand, profiles, profile);
+      return { ...agent, launchCommand: commandFor(host, launch, profiles[launch.name], ' --auto-checks') };
     },
     /** The one saved agent an adaptive Develop step runs, with the profile to pin. Nothing is converted or enabled. */
     async adaptiveAgent(selection) {
@@ -322,7 +401,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       if (!INTENTS.includes(intent)) throw new Error('crew settings: intent must be deliver or diagnose');
       checkChosen(selection);
       const launchers = launchersOf(agents);
-      if (host !== 'local') throw new CrewSettingsError(`Adaptive runs work on this machine only, not on ${host}.`, 409);
+      runnerFor(host);
       const { enabled, revision, profiles } = await read();
       if (revision === null) throw new CrewSettingsError('Save a crew profile with self staffing in Settings → Agents first.', 409);
       if (!enabled) throw new CrewSettingsError('Crews are switched off. Switch them on in Settings → Agents to use the adaptive workflow.', 409);
@@ -330,12 +409,13 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
         throw new CrewSettingsError('Adaptive runs need exactly one saved crew agent. Check the custom commands in Settings → Agents.', 409);
       }
       const [agent] = launchers;
-      const { name, command } = launchOf(agent.launchCommand, profiles, selection.profile);
+      const launch = launchOf(agent.launchCommand, profiles, selection.profile);
+      const { name } = launch;
       const profile = profiles[name];
       checkAdaptiveProfile(name, profile);
       const { active, total, minutes, turnMinutes, turnsPerPiece, tokens } = profile.limits;
       return {
-        agent: { ...agent, launchCommand: `${command} --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}` },
+        agent: { ...agent, launchCommand: commandFor(host, launch, profile, ` --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}`) },
         profile: {
           name,
           revision: createHash('sha256').update(JSON.stringify(profile)).digest('hex'),
@@ -343,11 +423,11 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
         },
       };
     },
-    /** Why a run must not start with this agent on this host, or null. Another host has settings of its own. */
+    /** Why a run must not start with this agent on this host, or null. */
     async refusalToStart({ launchCommand, host }) {
       if (typeof launchCommand !== 'string') throw new Error('crew settings: launchCommand must be text');
       if (typeof host !== 'string' || host === '') throw new Error('crew settings: host is required');
-      if (host !== 'local' || !LAUNCHES.test(launchCommand)) return null;
+      if (!LAUNCHES.test(launchCommand)) return null;
       return (await read()).enabled ? null : 'Crews are switched off. Switch them on in Settings → Agents, or choose another agent for this step.';
     },
   };

@@ -11,17 +11,18 @@ import { adapterOf } from './adapters/index.js';
 import { createBoard, memberFolder } from './board/board.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
+import { bootstrap, checkPreviousSetup } from './bootstrap.js';
 import { roundBudget } from './budget.js';
 import { internalRepair, readRows } from './board/rows.js';
 import { readUnits } from './board/units.js';
 import { MOST_ANSWER, protectedKind } from './board/recovery-records.js';
 import { loadProjectConfig } from './config.js';
-import { discoverChecks } from './discover-checks.js';
+import { canBootstrap, discoverChecks } from './discover-checks.js';
 import { forScheduling } from './investigation.js';
 import { gitOutput } from './git.js';
 import { absolute, checkedPluginsOff, demand, isObject, text } from './guard.js';
 import { createMerge, identityOf, refName } from './merge.js';
-import { loadProfile } from './profiles.js';
+import { loadProfile, validateProfiles } from './profiles.js';
 import { demandSwitchedOn } from './settings.js';
 import { firstPrompt, nextPrompt, reporterAgainPrompt, reporterPrompt } from './prompts.js';
 import { createReporting } from './reporter.js';
@@ -108,7 +109,7 @@ const shownQuestion = ({ id, question, recommended, options }, bound) => ({
 });
 
 export async function openCrew({
-  worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
+  worktree, home, profileName, suppliedProfile, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
   now = () => new Date(), usageRestMs = USAGE_REST_MS, autoChecks = false, adaptive = null, stopMs = 15_000, random = Math.random,
 }) {
   absolute(worktree, 'openCrew: worktree');
@@ -127,20 +128,29 @@ export async function openCrew({
   demand(Number.isInteger(usageRestMs) && usageRestMs >= 1, 'openCrew: usageRestMs must be a whole number of at least 1');
 
   demand(Number.isInteger(stopMs) && stopMs > 0 && stopMs <= 2 ** 31 - 1, 'openCrew: stopMs must be a positive timer interval');
+  if (suppliedProfile !== undefined) {
+    text(profileName, 'openCrew: profileName');
+    validateProfiles({ version: 1, profiles: { [profileName]: suppliedProfile } });
+    suppliedProfile = structuredClone(suppliedProfile);
+  }
   demandSwitchedOn(home);
   const root = await checkWorktree(worktree);
   const checkAdaptiveProfile = given => demand(adaptive === null || given.staffing === 'self',
     `Adaptive development profile ${profileName} must use self staffing.`);
   /** Pin the repository checks for each round. An Adaptive run keeps the profile it began with. */
-  async function readSettings(pinnedProfile) {
-    const read = { profile: pinnedProfile ?? loadProfile(home, profileName), config: autoChecks ? discoverChecks(root) : loadProjectConfig(root) };
+  async function readSettings(pinnedProfile, first = false) {
+    const defer = first && autoChecks && adaptive?.intent !== 'diagnose' && canBootstrap(root);
+    const read = {
+      profile: pinnedProfile ?? suppliedProfile ?? loadProfile(home, profileName),
+      config: defer ? null : autoChecks ? discoverChecks(root) : loadProjectConfig(root),
+    };
     checkAdaptiveProfile(read.profile);
     for (const provider of new Set(read.profile.members.map(member => member.provider))) {
       const { command, preflight } = adapterOf(provider);
       if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);
       if (preflight) await preflight(env);
     }
-    await services.preflight(root, { active: read.profile.limits.active, config: read.config });
+    if (read.config) await services.preflight(root, { active: read.profile.limits.active, config: read.config });
     return read;
   }
   // The settings of the round under way; once it has started they are the copy the run keeps.
@@ -156,7 +166,7 @@ export async function openCrew({
         `Automatic development profile ${profileName} needs at least two active members. Increase the active limit and member count in Crew settings.`);
     }
   };
-  if (adaptive === null) useSettings(await readSettings());
+  if (adaptive === null) useSettings(await readSettings(undefined, true));
 
   const db = openDatabase(path.join(home, 'crew.db'));
   // Members that met a usage limit, and when they may be asked again.
@@ -402,8 +412,16 @@ export async function openCrew({
   }
 
   async function prepare(brief) {
-    useSettings(await readSettings());
+    if (autoChecks && workflowLink) checkPreviousSetup(root, home, workflowLink);
+    useSettings(await readSettings(undefined, true));
     const gitDir = (await gitOutput(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trim();
+    if (config === null) {
+      demand(workflowLink, 'First setup requires a linked workflow brief with automatic checks.');
+      const initial = unitsOf(brief);
+      demand(adaptive === null || initial.intent === 'deliver', 'First setup needs a deliver brief.');
+      await bootstrap({ root, home, profile, brief, link: workflowLink, env, signal: currentSignal, agentPluginsOff, print });
+      useSettings(await readSettings(profile));
+    }
     const plan = unitsOf(brief);
     const start = await commitSnapshot(root, 'crew: the run worktree at the start');
     const id = board.createRun({
@@ -1131,9 +1149,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
   try {
     if (adaptive !== null) {
       await adopt();
-      if (runId === null) useSettings(await readSettings());
+      if (runId === null) useSettings(await readSettings(undefined, true));
     }
-    if (config.services || services.any()) {
+    if (config?.services || services.any()) {
       await services.prune().catch(error => print(`Services without a crew could not be removed: ${error.message}`));
     }
     if (adaptive === null) await adopt();

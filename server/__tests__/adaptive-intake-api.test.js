@@ -4,7 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { promises as fs, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loopbackTestServer } from './helpers/loopback-test-server.js';
@@ -53,7 +53,7 @@ function repository(root, name) {
 }
 
 /** The real stores, router and Git over a repository of the test's own; only the engine is replaced. */
-async function setup({ adaptiveSafeguards } = {}) {
+async function setup({ adaptiveSafeguards, host = 'local' } = {}) {
   const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'cd-adaptive-')));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
   const { home, git } = repository(root, 'rota');
@@ -85,7 +85,7 @@ async function setup({ adaptiveSafeguards } = {}) {
     checkRoot: vi.fn(async () => {}),
     owns: command => /^builders run( |$)/.test(command),
   };
-  const project = { name: 'Demo', path: home, host: 'local', repositories: [{ name: 'reports', path: reports.home }] };
+  const project = { name: 'Demo', path: home, host, repositories: [{ name: 'reports', path: reports.home }] };
   const findProject = name => (name === project.name ? project : null);
   const taskService = createTaskService({
     taskStore: stores.taskStore, findProject, execFile, pathExists: async target => existsSync(target), startSession: vi.fn(),
@@ -97,6 +97,7 @@ async function setup({ adaptiveSafeguards } = {}) {
     db, ...stores, taskService, findProject, engine, developmentPolicy: policy, closeRunTerminals: vi.fn(async () => ({ closed: [], notClosed: [] })),
     scheduleStart: start => scheduled.push(start), attachmentStagingRoot: path.join(root, 'staging'),
     ...(adaptiveSafeguards && { adaptiveSafeguards }),
+    ...(host !== 'local' && { resolveHostTools: () => ({ execFile, fs, realpath: fs.realpath }) }),
   });
   const app = await loopbackTestServer(express().use(router));
   const workflow = installAdaptiveTestDefinition({ workflows: stores.workflowStore });
@@ -128,6 +129,23 @@ async function setup({ adaptiveSafeguards } = {}) {
 }
 
 describe('the Adaptive preview', () => {
+  it('checks the requested intent on the selected host and starts with the pinned command', async () => {
+    const host = 'devbox';
+    const ctx = await setup({ host });
+    const body = ctx.intent({ host, input: 'Only diagnose why the export is slow', newTask: undefined, worktreePath: ctx.home, skipSync: true });
+    const seen = await ctx.preview(body);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    const launchCommand = ctx.builders.launchCommand + ' --auto-checks --policy adaptive-v1 --intent diagnose';
+    expect(ctx.policy.checkRoot).toHaveBeenCalledWith(ctx.home, { host, intent: 'diagnose', launchCommand });
+    ctx.policy.checkRoot.mockClear();
+    const started = await ctx.start(body, seen.body.digest);
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    expect(ctx.policy.checkRoot).toHaveBeenCalledWith(ctx.home, { host, intent: 'diagnose', launchCommand });
+    const run = ctx.runStore.get(started.body.id);
+    expect(run.definition.steps.find(step => step.name === 'Develop').agent.launchCommand).toBe(launchCommand);
+    expect(run.definition.steps.find(step => step.name === 'Verify').agent.id).toBe(ctx.checker.id);
+  });
+
   it('names the intent, the items, the profile and the verifier of a plain request', async () => {
     const ctx = await setup();
     const response = await ctx.preview(ctx.intent());

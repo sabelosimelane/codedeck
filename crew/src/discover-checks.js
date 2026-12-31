@@ -1,5 +1,5 @@
 /** Read repository metadata only. The commands run later in each member's checkout. */
-import { lstatSync, readFileSync } from 'node:fs';
+import { lstatSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse, TomlError } from 'smol-toml';
 import { validateProjectConfig } from './config.js';
@@ -9,6 +9,26 @@ export class CheckDiscoveryError extends Error {}
 
 function requireCheck(condition, message) {
   if (!condition) throw new CheckDiscoveryError(message);
+}
+
+/** Only a new repository of plans and supporting reference material may defer discovery. */
+export function canBootstrap(root) {
+  requireCheck(typeof root === 'string' && path.isAbsolute(root) && !root.includes('\0'), 'Expected an absolute checkout path.');
+  requireCheck(lstatSync(root, { throwIfNoEntry: false })?.isDirectory(), 'Expected a checkout directory.');
+  const git = lstatSync(path.join(root, '.git'), { throwIfNoEntry: false });
+  if (!git?.isFile() && !git?.isDirectory()) return false;
+  const docsOnly = folder => readdirSync(folder, { withFileTypes: true }).every(entry => {
+    const { name } = entry;
+    if (folder === root) {
+      if (name === '.git') return true;
+      if (entry.isDirectory()) return name === '.codedeck' || (name === 'docs' && docsOnly(path.join(folder, name)));
+      return entry.isFile() && (/\.(md|rst|txt)$/i.test(name) || ['LICENSE', '.gitignore', '.gitattributes', '.editorconfig'].includes(name));
+    }
+    if (entry.isDirectory()) return !name.startsWith('.') && docsOnly(path.join(folder, name));
+    return entry.isFile() && !/^(package(-lock)?|npm-shrinkwrap|crew)\.json$/i.test(name)
+      && /\.(md|rst|txt|json|dbml|png|jpe?g|svg|pdf|csv|webp|drawio|mmd)$/i.test(name);
+  });
+  return docsOnly(root);
 }
 
 function regular(file) {

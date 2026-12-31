@@ -9,12 +9,14 @@ export const developmentNode = step => step.kind === 'node' && isDevelopmentStep
 
 /** Resolve a stopped run against today's settings, including steps a later loop can revisit. */
 export async function remainingDeveloper(run, policy, optOut = run.definition.developmentOptOut) {
-  if (!policy || optOut || run.host !== 'local' || run.purpose !== 'work') return null;
+  if (!policy || optOut || run.purpose !== 'work') return null;
   const first = firstReassignableStep(run.definition.steps, run.currentStepIndex);
   if (!run.definition.steps.slice(first).some(developmentNode)) return null;
   const agent = run.definition.adaptive ? await singleMember(run, policy) : await policy.select({ host: run.host, ...chosenProfile(run.definition.developmentProfile) });
   if (agent === null) return null;
-  await policy.checkRoot(run.worktreeState === 'not_created' ? run.homePath : run.worktreePath);
+  await policy.checkRoot(run.worktreeState === 'not_created' ? run.homePath : run.worktreePath, {
+    host: run.host, intent: run.definition.adaptive?.intent ?? 'deliver', launchCommand: agent.launchCommand,
+  });
   return attributedAgent(agent, 'override', null);
 }
 

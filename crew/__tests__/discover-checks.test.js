@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, symlinkSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isStoredProjectConfig } from '../src/config.js';
-import { CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
+import { canBootstrap, CheckDiscoveryError, discoverChecks } from '../src/discover-checks.js';
 import { temporaryFolder, writeFiles } from '../test-support/repo.js';
 
 let folder, root;
@@ -179,5 +179,31 @@ describe('discoverChecks', () => {
   it('does not silently truncate an excessive number of checks', () => {
     manifest({ scripts: Object.fromEntries(Array.from({ length: 11 }, (_, i) => ['check:' + i, 'node a.js'])) });
     refused(/10/);
+  });
+});
+
+describe('canBootstrap', () => {
+  it('accepts a docs-only Git project, without manufacturing checks', () => {
+    mkdirSync(path.join(root, '.git'));
+    put({ 'AGENTS.md': 'Follow the plan.', 'docs/schema/schema.dbml': 'Table user {}',
+      'docs/reference/example.json': '{}', 'docs/todos/build.md': '# Build', '.codedeck/runs/id/obligations.json': '{}' });
+    expect(canBootstrap(root)).toBe(true);
+    refused(/No supported test/);
+  });
+
+  it.each(['package.json', 'package-lock.json', 'crew.json', 'src/app.js', 'main.go', 'docs/app.py', 'docs/package.json', 'Makefile'])(
+    'does not mistake %s for a new project', name => {
+      put({ '.git': 'gitdir: /repo', 'README.md': 'Plans', [name]: '{' });
+      expect(canBootstrap(root)).toBe(false);
+    },
+  );
+
+  it('requires a Git root and refuses symlinks or a malformed path', () => {
+    put({ 'README.md': 'Plans' });
+    expect(canBootstrap(root)).toBe(false);
+    put({ '.git': 'gitdir: /repo' });
+    symlinkSync('README.md', path.join(root, 'docs'));
+    expect(canBootstrap(root)).toBe(false);
+    expect(() => canBootstrap('relative')).toThrow(/absolute/);
   });
 });

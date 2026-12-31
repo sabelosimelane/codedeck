@@ -3164,6 +3164,7 @@ export function createRunEngine({
         try {
           developer = await remainingDeveloper(run, developmentPolicy);
         } catch (error) {
+          if (error.status === 503) throw Object.assign(new Error(error.message), { code: 'DEVELOPMENT_UNAVAILABLE' });
           if (error.status === 409) throw Object.assign(new Error(error.message), { code: 'ACTION_REFUSED' });
           throw error;
         }

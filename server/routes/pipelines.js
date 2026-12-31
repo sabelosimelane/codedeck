@@ -439,6 +439,9 @@ function buildDefinitionSnapshot({
 }
 
 function mapEngineActionError(err) {
+  if (err?.code === 'DEVELOPMENT_UNAVAILABLE') {
+    throw new PipelineError(err.message, 503);
+  }
   if (err?.code === 'ACTION_REFUSED') {
     throw new PipelineError(err.message || 'Action not allowed', 409);
   }
@@ -1728,7 +1731,7 @@ export function createPipelinesRouter(deps) {
     try {
       return await operation();
     } catch (error) {
-      if (error.status === 409) throw new PipelineError(error.message, 409);
+      if ([409, 503].includes(error.status)) throw new PipelineError(error.message, error.status);
       throw error;
     }
   }
@@ -1866,7 +1869,7 @@ export function createPipelinesRouter(deps) {
     }
     for (const node of enabled) {
       const id = assignedAgentId(node, team, effectiveOverrides);
-      const agent = id && agentStore.get(id);
+      const agent = developmentAgent && isDevelopmentStep(node) ? developmentAgent : id && agentStore.get(id);
       // A step without an agent is reported with the rest of the definition, below.
       // An adaptive start refuses the opt-out itself, with everything else it cannot do.
       if (!request) requireSoloDeveloper(body.developmentOptOut, node, agent);
@@ -1951,7 +1954,9 @@ export function createPipelinesRouter(deps) {
       } else if (forNewTask) {
         roots = askedRoots();
       }
-      if (developmentAgent) await checkDevelopment(() => developmentPolicy.checkRoot(roots[0]));
+      if (developmentAgent) await checkDevelopment(() => developmentPolicy.checkRoot(roots[0], {
+        host: runHost, intent: request?.intent ?? 'deliver', launchCommand: developmentAgent.launchCommand,
+      }));
       const choices = preview ?? body.preflight ?? {decisions:[], additions:[]};
       const template = workflow.progressFile;
       const progressFile = resolved ? resolved.progressFile : template !== null
@@ -2706,7 +2711,7 @@ export function createPipelinesRouter(deps) {
         checkRoot: developmentPolicy.checkRoot,
       }, developmentOptOut)) : null;
     const managed = step => developmentNode(step) && (stopped ? developer !== null
-      : run.host === 'local' && developmentPolicy?.owns(step.agent.launchCommand));
+      : developmentPolicy?.owns(step.agent.launchCommand));
     for (const step of run.definition.steps) {
       if (Object.hasOwn(stepOverrides, step.name) && managed(step)) {
         throw new PipelineError(step.name + ' uses automatic development. To choose an individual agent, opt out in Change team while stopped.', 409);
