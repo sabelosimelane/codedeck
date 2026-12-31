@@ -1,9 +1,6 @@
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
+import Database from 'better-sqlite3';
 
 function openDatabase() {
-  const Database = require('better-sqlite3');
   new Database(':memory:').close();
 }
 

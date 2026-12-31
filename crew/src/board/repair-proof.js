@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { proofInstructions, validateRed, verifyProof } from '../../../repair-proof/index.mjs';
 import { demand, isObject } from '../guard.js';
 import { checkedLink } from '../turn-origin.js';
@@ -172,12 +173,13 @@ export function repairPlan(db,piece) {
   return {id:piece.run_id + '.' + piece.id, rules:[{key:premise.key,cases:[...cases.values()]}],premise};
 }
 
-export function repairGuidance(db,piece) {
+export function repairGuidance(db,piece,home) {
   const plan = repairPlan(db,piece);
   if (!plan) return {};
   const {rule,review} = plan.premise;
   const design = review ? '\nDesign review: ' + JSON.stringify(review) : '';
-  return {repairProof:rule + design + '\n' + proofInstructions(plan.id,plan.rules)};
+  const script = import.meta.portable ? path.join(home, 'runs', piece.run_id, 'bin', 'crew.proof.mjs') : undefined;
+  return {repairProof:rule + design + '\n' + proofInstructions(plan.id,plan.rules,null,script)};
 }
 
 export function testRepair(piece,plan,cwd) {

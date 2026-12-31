@@ -1,14 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmdirSync } from 'node:fs';
+import { mkdtempSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { signalGroup, waitForGroupExit } from '../processes.js';
 import { launchPacket, parentSession, panePid, readFrame, requirePane } from './pane-wire.js';
-
-const runner = fileURLToPath(new URL('./member-pane.js', import.meta.url));
 
 /** One independently attachable session per turn. No prompt or environment in tmux arguments, pane history or temporary files. */
 export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, output, notice, noticeMs }) {
@@ -16,6 +14,7 @@ export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, outp
   const payload = JSON.stringify(launchPacket(packet));
   const folder = mkdtempSync('/tmp/cd-member-');
   const address = folder + '/io';
+  const runner = import.meta.portable ? folder + '/member-pane.cjs' : fileURLToPath(new URL('./member-pane.js', import.meta.url));
   const server = createServer();
   let pid, socket, frames, ended, timer;
   const end = reason => {
@@ -25,6 +24,8 @@ export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, outp
   };
   const abort = () => end('stopped');
   try {
+    // Keep tmux arguments short. This folder is private to the current turn.
+    if (import.meta.portable) writeFileSync(runner, import.meta.crewPane, { mode: 0o600, flag: 'wx' });
     server.listen(address);
     await once(server, 'listening');
     if (signal?.aborted) return { ended: 'stopped', code: null };
@@ -64,6 +65,7 @@ export async function paneTurn({ packet, cwd, timeoutMs, signal, processes, outp
       if (ended || signal?.aborted) await waitForGroupExit(pid, { notice, noticeMs });
       processes?.untrack(pid);
     }
+    if (import.meta.portable) rmSync(runner, { force: true });
     rmdirSync(folder);
   }
 }

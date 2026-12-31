@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { inflateRawSync } from 'node:zlib';
+import { brotliCompressSync, inflateRawSync } from 'node:zlib';
+import { execFile, spawnSync } from 'node:child_process';
 import { createCrewSettings } from '../crew-settings.js';
 
 const host = 'build-host';
@@ -17,7 +18,8 @@ const profile = {
 const agents = [{ id: 'launch', launchCommand: 'node "/Users/local only/codedeck-crew.mjs" run --profile other' }];
 const select = { host, agents, intent: 'deliver', profile: 'trial' };
 const source = { pieces: [], costUsd: 2.5, closed: 1, costTurns: 1, unresolved: 0 };
-let home, service, runner, resolveHostTools, lookup;
+const portable = brotliCompressSync('console.log(JSON.stringify(process.argv.slice(2)))').toString('base64');
+let home, service, runner, resolveHostTools, lookup, build;
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'managed-development-'));
   mkdirSync(join(home, '.codedeck-crew'));
@@ -32,7 +34,11 @@ beforeEach(() => {
   lookup = vi.fn(id => id === remote ? { host, definition: { steps: [{ kind: 'node', agent: {
     launchCommand: 'node "' + program + '" run --profile trial --auto-checks',
   } }] } } : { host: 'local' });
-  service = createCrewSettings({ env: { HOME: home, PATH: '/usr/bin:/bin' }, resolveHostTools, workflowRun: lookup });
+  build = vi.fn((_command, args, options, callback) => {
+    if (args[1] !== 'portable') return execFile(_command, args, options, callback);
+    queueMicrotask(() => callback(null, portable + '\n', ''));
+  });
+  service = createCrewSettings({ execFile: build, env: { HOME: home, PATH: '/usr/bin:/bin' }, resolveHostTools, workflowRun: lookup });
 });
 afterEach(() => rmSync(home, { recursive: true }));
 
@@ -60,7 +66,18 @@ it('keeps the saved launcher for ordinary and adaptive work, including spaces in
   expect(service.isCrewLaunch(agent.launchCommand)).toBe(true);
   runner.run.mockResolvedValueOnce({ stdout: JSON.stringify({ ready: true, bootstrap: true }) });
   await service.checkDevelopRoot('/srv/docs', { host, intent: 'deliver', launchCommand: agent.launchCommand });
-  expect(runner.run).toHaveBeenCalledExactlyOnceWith('node', [program, 'checks', '--worktree', '/srv/docs', '--intent', 'deliver'], expect.any(Object));
+  const [command, args, options] = runner.run.mock.calls[0];
+  expect(command).toBe('node');
+  expect(args.join(' ')).not.toContain(program);
+  expect(args.join(' ')).not.toContain(portable);
+  expect(options.input).toEqual(Buffer.from(portable));
+  const child = spawnSync(command, args, { cwd: home, encoding: 'utf8', input: options.input });
+  expect(child.status).toBe(0);
+  expect(JSON.parse(child.stdout)).toEqual(['checks', '--worktree', '/srv/docs', '--intent', 'deliver']);
+  const bad = spawnSync(command, args, { cwd: home, encoding: 'utf8', input: Buffer.from(portable + 'corrupted') });
+  expect(bad.status).not.toBe(0);
+  expect(bad.stdout).toBe('');
+  expect(bad.stderr).not.toContain(portable);
 });
 
 it('refuses missing hosts, invalid check replies and unavailable commands without a local retry', async () => {
@@ -72,13 +89,16 @@ it('refuses missing hosts, invalid check replies and unavailable commands withou
   expect(runner.run).not.toHaveBeenCalled();
   runner.run.mockRejectedValueOnce({ code: 1, stdout: JSON.stringify({ refused: 'unreadable', problems: ['missing checks'] }) });
   await expect(check('diagnose')).rejects.toMatchObject({ status: 409, message: 'missing checks' });
-  expect(runner.run).toHaveBeenCalledExactlyOnceWith('codedeck-crew', ['checks', '--worktree', '/repo', '--intent', 'diagnose'], expect.any(Object));
+  expect(runner.run).toHaveBeenCalledExactlyOnceWith('node', expect.arrayContaining(['checks', '--worktree', '/repo', '--intent', 'diagnose']),
+    expect.objectContaining({ input: Buffer.from(portable) }));
   runner.run.mockResolvedValueOnce({ stdout: '{"ready":true,"bootstrap":"yes"}' });
   await expect(check()).rejects.toThrow(/bootstrap/);
   runner.run.mockRejectedValueOnce(new Error('private connection data'));
   await expect(check()).rejects.toMatchObject({ status: 503, message: expect.not.stringContaining('private') });
+  runner.run.mockRejectedValueOnce({ code: 78, stderr: 'private' });
+  await expect(check()).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Node.*SQLite.*build-host/i) });
   runner.run.mockRejectedValueOnce({ code: 127, stderr: 'private' });
-  await expect(check()).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/launcher.*build-host/i) });
+  await expect(check()).rejects.toMatchObject({ status: 409, message: expect.stringMatching(/Node.*build-host/i) });
 });
 
 it('reads evidence from the pinned host in mixed batches, preserving order, without installing anything', async () => {
@@ -87,9 +107,68 @@ it('reads evidence from the pinned host in mixed batches, preserving order, with
   expect(results[0].costTurns).toBe(0);
   expect(results[1].costUsd).toBe(2.5);
   expect(runner.run).toHaveBeenCalledTimes(1);
-  expect(runner.run.mock.calls[0][1]).toContain(program);
+  expect(runner.run.mock.calls[0][1]).not.toContain(program);
+  expect(runner.run.mock.calls[0][2].input).toEqual(Buffer.from(portable));
   expect(runner.run.mock.calls[0][1]).toContain(JSON.stringify(scopes[1]));
   runner.run.mockRejectedValue(new Error('private'));
   await expect(service.activity({ workflowRunId: remote, afterSeq: 0, size: 10 })).rejects.toMatchObject({ status: 503, message: expect.not.stringContaining('private') });
   expect(runner.run.mock.calls[1][1]).toContain('activity');
+});
+
+it('starts a remote developer from CodeDeck without putting the Mac path or program in the terminal', async () => {
+  const { agent } = await service.adaptiveAgent(select);
+  const managed = { host, launchCommand: agent.launchCommand };
+  const one = await service.terminalLaunch(managed);
+  const two = await service.terminalLaunch(managed);
+  expect(runner.run).not.toHaveBeenCalled();
+  expect(one.command).not.toBe(two.command);
+  expect(one.command).not.toContain(program);
+  expect(one.command).not.toContain(portable);
+  expect(one.command).toContain('--profile-data');
+  expect(one.command).toMatch(/--policy adaptive-v1 --intent deliver$/);
+  expect(one.command.length).toBeLessThan(4096);
+  await one.prepare();
+  const [exe, args, options] = runner.run.mock.calls[0];
+  expect(exe).toBe('tmux');
+  expect(args).toEqual(['load-buffer', '-b', expect.stringMatching(/^cd-[a-z0-9-]+$/), '-']);
+  expect(options.input).toEqual(Buffer.from(portable));
+  expect(one.command).toContain(args[2]);
+  await one.release();
+  expect(runner.run.mock.calls[1].slice(0, 2)).toEqual(['tmux', ['delete-buffer', '-b', args[2]]]);
+  expect(build.mock.calls.filter(call => call[1][1] === 'portable')).toHaveLength(1);
+});
+
+it('rejects malformed remote launch arguments and invalid module data before any SSH request', async () => {
+  const { agent } = await service.adaptiveAgent(select);
+  for (const launchCommand of [null, 'other', agents[0].launchCommand, agent.launchCommand.replace('--profile-data ', '--profile-data ?'), agent.launchCommand + ' ; false', agent.launchCommand + ' --brief /tmp/x']) {
+    await expect(service.terminalLaunch({ host, launchCommand })).rejects.toThrow(/launcher/i);
+  }
+  await expect(service.terminalLaunch({ host: 'local', launchCommand: agent.launchCommand })).rejects.toThrow(/remote/i);
+  for (const data of [null, '', 'not valid base64', 'YWJj', 'AB==', 'A'.repeat(1048580)]) {
+    build.mockImplementationOnce((_node, _args, _options, callback) => callback(null, data, ''));
+    await expect(service.terminalLaunch({ host, launchCommand: agent.launchCommand })).rejects.toThrow(/program/i);
+  }
+  expect(runner.run).not.toHaveBeenCalled();
+});
+
+it('never sends an unavailable module or exposes SSH errors on a failed transfer', async () => {
+  const { agent } = await service.adaptiveAgent(select);
+  const managed = { host, launchCommand: agent.launchCommand };
+  build.mockImplementationOnce((_node, _args, _options, callback) => callback(new Error('private')));
+  await expect(service.terminalLaunch(managed)).rejects.toThrow(/program/i);
+  expect(runner.run).not.toHaveBeenCalled();
+  const launch = await service.terminalLaunch(managed);
+  runner.run.mockRejectedValueOnce(new Error('private'));
+  await expect(launch.prepare()).rejects.toMatchObject({ status: 503, message: expect.not.stringContaining('private') });
+  runner.run.mockRejectedValueOnce(new Error('private'));
+  await expect(launch.release()).rejects.toMatchObject({ status: 503, message: expect.not.stringContaining('private') });
+});
+
+
+it('validates the complete launcher before a remote preview and never runs extra shell content', async () => {
+  for (const suffix of ['; echo private', ' --profile-data %', ' --auto-checks --policy adaptive-v1 --intent invalid']) {
+    await expect(service.checkDevelopRoot('/srv/demo', { host, launchCommand: agents[0].launchCommand + suffix })).rejects.toThrow(/launcher/);
+  }
+  expect(runner.run).not.toHaveBeenCalled();
+  expect(build).not.toHaveBeenCalled();
 });

@@ -1215,7 +1215,7 @@ export function createRunEngine({
           launched = true;
           waitedMs = 0;
           screenBeforeLaunch = Array.isArray(lastState?.lines) ? lastState.lines.join('\n') : null;
-          await launchAgent();
+          launchCommand = await launchAgent();
           continue;
         }
         if (typeof launchCommand === 'string' && launchNeverArrived(lastState, screenBeforeLaunch, launchCommand)) {
@@ -2518,20 +2518,44 @@ export function createRunEngine({
       if (handle.stopped) return;
 
       const agentPluginsOff = readAgentPluginsOff();
-      const launchCommand = workflowLaunchCommand(agent, run.host ?? 'local', agentPluginsOff);
+      const host = run.host ?? 'local';
+      // Keep the saved command for attribution and session reuse. Only a real
+      // launch needs the host transfer, including an exited agent on Resume.
+      let prepared;
       const launchAgent = async () => {
-        attachment.write(launchCommand);
+        let command = workflowLaunchCommand(agent, host, agentPluginsOff);
+        if (host !== 'local' && run.purpose === 'work' && !run.definition.developmentOptOut
+          && developmentNode(defStep) && developmentPolicy?.owns(agent.launchCommand)) {
+          if (typeof developmentPolicy.terminalLaunch !== 'function') throw new TypeError('developmentPolicy.terminalLaunch must be a function for remote development');
+          const launch = await developmentPolicy.terminalLaunch({ host, launchCommand: agent.launchCommand });
+          if (typeof launch?.command !== 'string' || !launch.command.trim() || /[\0\r\n]/.test(launch.command))
+            throw new TypeError('Remote launch command must be a single non-empty line');
+          for (const method of ['prepare', 'release']) {
+            if (typeof launch[method] !== 'function') throw new TypeError('Remote launch ' + method + ' must be a function');
+          }
+          if (handle.stopped) return;
+          await launch.prepare();
+          prepared = launch;
+          if (handle.stopped) return;
+          command = launch.command;
+        }
+        attachment.write(command);
         await delay(launchEnterDelayMs, setTimeoutFn);
         if (handle.stopped) return;
         attachment.write('\r');
+        return command;
       };
-      if (!returning) {
-        await launchAgent();
+      let ready;
+      try {
+        const command = returning ? null : await launchAgent();
         if (handle.stopped) return;
+        ready = await waitUntilReady(runId, sessionId, agent.name, returning ? defStep.name : null, launchAgent, command);
+      } finally {
+        // A lost launch can be retyped during readiness polling. Keep the
+        // transfer alive until that loop ends, also on failure or Stop.
+        if (prepared) await prepared.release();
       }
-
-      const ready = await waitUntilReady(runId, sessionId, agent.name, returning ? defStep.name : null, launchAgent, launchCommand);
-      if (!ready.ok) return;
+      if (!ready.ok || handle.stopped) return;
 
       let current = runStore.get(runId);
       step = current.steps[stepIndex];

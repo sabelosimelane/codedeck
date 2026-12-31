@@ -3,7 +3,9 @@
  * its package owns the SQLite store and validation rules. CodeDeck selects the saved launcher.
  */
 import { execFile as nodeExecFile } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { shellQuote } from './command-runner.js';
+import { portableProgram } from './portable-program.js';
 import { deflateRawSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -141,16 +143,21 @@ function checkedModels(reply) {
   return reply.map(({ id, models, problem }) => ({ id, models, problem }));
 }
 
-// Reuse the saved executable for read-only checks and journal access. Never run
-// an arbitrary custom shell command just because the owner opened Preview.
-function programOf(launchCommand) {
-  const refuse = () => { throw new CrewSettingsError('Expected a saved Crew launcher with an executable path and run --profile.', 409); };
-  if (typeof launchCommand !== 'string') refuse();
-  const match = /^(?:command\s+)?(?:(node|\/[a-zA-Z0-9_./-]+\/node)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"]+))\s+run\s+--profile\s+/.exec(launchCommand.trim());
-  if (!match) refuse();
-  const file = match[2] ?? match[3] ?? match[4];
-  if (!/^(?:\/[a-zA-Z0-9_. /-]+\/)?codedeck-crew(?:\.mjs)?$/.test(file)) refuse();
-  return match[1] ? [match[1], file] : [file];
+// The saved command identifies the pinned assignment. Only these arguments are
+// meaningful on another machine. Never pass its executable, path or shell text.
+function launchArguments(launchCommand, interactive = false) {
+  const refuse = () => { throw new CrewSettingsError('Expected a saved Crew launcher with a valid workflow profile.', 409); };
+  if (typeof launchCommand !== 'string' || launchCommand.length > 2048 || /[\r\n\0]/.test(launchCommand)) refuse();
+  const prefix = /^(?:command\s+)?(?:(?:node|\/[a-zA-Z0-9_./-]+\/node)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"]+))\s+run\s+--profile\s+/.exec(launchCommand.trim());
+  if (!prefix || !/^(?:\/[a-zA-Z0-9_. /-]+\/)?codedeck-crew(?:\.mjs)?$/.test(prefix[1] ?? prefix[2] ?? prefix[3])) refuse();
+  const tail = launchCommand.trim().slice(prefix[0].length);
+  const options = /^(['"]?)([a-z0-9-]{1,32})\1(?: (?:--profile-data ([A-Za-z0-9_-]+) )?--auto-checks(?: --policy adaptive-v1 --intent (deliver|diagnose))?)?$/.exec(tail);
+  if (!options || (interactive && !options[3])) refuse();
+  const [, , name, data, intent] = options;
+  const args = ['run', '--profile', name];
+  if (data) args.push('--profile-data', data, '--auto-checks');
+  if (intent) args.push('--policy', ADAPTIVE_POLICY, '--intent', intent);
+  return args;
 }
 
 export function createCrewSettings({
@@ -178,6 +185,59 @@ export function createCrewSettings({
       }
     }
     throw new CrewSettingsError('Select a configured host in Settings → Hosts.', 409);
+  }
+
+  // Compile once per server process. Failed builds are not cached.
+  let building;
+  function bundle() {
+    if (!building) {
+      const failed = () => new CrewSettingsError('CodeDeck could not build its Crew program for remote use.', 503);
+      building = new Promise((resolve, reject) => {
+        execFile(process.execPath, [program, 'portable'], { env, timeout: timeoutMs, maxBuffer: 1024 * 1024 + 1 }, (error, stdout) => {
+          if (error) return reject(failed());
+          try {
+            resolve(portableProgram(stdout));
+          } catch {
+            reject(failed());
+          }
+        });
+      }).catch(() => {
+        building = undefined;
+        throw failed();
+      });
+    }
+    return building;
+  }
+
+  async function terminalLaunch({ host, launchCommand }) {
+    const runner = runnerFor(host);
+    if (!runner) throw new TypeError('Expected a remote host for a portable terminal');
+    const flags = launchArguments(launchCommand, true);
+    const { input, args } = await bundle();
+    const name = 'cd-' + randomUUID();
+    // Only validated, single-word flags follow the quoted Node loader.
+    const command = ['node', ...args.map(shellQuote), name, ...flags].join(' ');
+    const release = async () => {
+      try {
+        await runner.run('tmux', ['delete-buffer', '-b', name], { timeout: timeoutMs });
+      } catch {
+        throw new CrewSettingsError(`Could not remove the temporary Crew buffer on ${host}.`, 503);
+      }
+    };
+    const prepare = async () => {
+      try {
+        await runner.run('tmux', ['load-buffer', '-b', name, '-'], { input, timeout: timeoutMs });
+      } catch {
+        // SSH can disconnect after tmux accepted the data. Only remove our unique buffer.
+        try {
+          await release();
+        } catch {
+          throw new CrewSettingsError(`Could not confirm Crew transfer or buffer cleanup on ${host}. Check SSH and tmux.`, 503);
+        }
+        throw new CrewSettingsError(`Could not transfer Crew to ${host}. Check SSH and tmux.`, 503);
+      }
+    };
+    return { command, prepare, release };
   }
 
   function commandFor(host, launch, profile, flags) {
@@ -229,13 +289,17 @@ export function createCrewSettings({
     const limits = { timeout: timeoutMs, maxBuffer: 1024 * 1024 };
     if (target) {
       if (input !== null) throw new Error('Settings are only saved on the CodeDeck machine');
-      const [executable, ...prefix] = programOf(target.launchCommand);
-      const unavailable = () => reject(new CrewSettingsError(`Cannot reach the workflow launcher on ${target.host}. Check the host connection and the saved command.`, 503));
-      runnerFor(target.host).run(executable, [...prefix, ...args], limits).then(
+      launchArguments(target.launchCommand);
+      const runner = runnerFor(target.host);
+      const unavailable = () => reject(new CrewSettingsError(`Cannot run Crew on ${target.host}. Check the host connection and Node installation.`, 503));
+      bundle().then(({ input, args: prefix }) =>
+        runner.run('node', [...prefix, ...args], { ...limits, input }),
+      ).then(
         result => typeof result?.stdout === 'string' ? done(null, result.stdout, '') : unavailable(),
         error => {
-          if (error?.code === 127 || error?.code === 126 || /MODULE_NOT_FOUND|Cannot find module/.test(error?.stderr ?? '')) {
-            reject(new CrewSettingsError(`The saved Crew launcher is unavailable on ${target.host}. Check the command in Settings → Agents.`, 409));
+          if (error instanceof CrewSettingsError) reject(error);
+          else if ([126, 127, 78].includes(error?.code)) {
+            reject(new CrewSettingsError(`Crew needs Node with built-in SQLite support on ${target.host}. Check the Node version on that host.`, 409));
           } else if (typeof error?.stdout === 'string' && error.stdout.trim()) {
             done(new Error('Host command failed'), error.stdout, '');
           } else unavailable();
@@ -339,6 +403,7 @@ export function createCrewSettings({
   const read = () => ask(['settings'], null, checkedReply);
   return {
     read,
+    terminalLaunch,
     quality,
     /** Ordered member turns of one workflow run, one page at a time. */
     activity: query => journalPage('activity', query, validateCrewActivityPage),

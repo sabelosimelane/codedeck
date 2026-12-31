@@ -106,11 +106,16 @@ When Crew is enabled, new and resumed runs assign **Develop** and every step wit
 Other roles keep their assignments. **Change team** previews what **Resume** will use,
 including for runs originally started with a solo developer.
 
-Save one Crew command for all hosts. CodeDeck uses the selected host for the repository
-check, the work and the run's activity. It passes the selected profile to remote runs.
-The command must be available on the selected host. For example, an absolute file path
-must exist there too. CodeDeck reports an unavailable command during preview and leaves
-the host unchanged.
+Save one Crew command on the CodeDeck machine. Choose the host that holds the repository.
+For managed remote development, CodeDeck sends Crew over the saved SSH connection for
+repository checks, terminal starts and run activity. It passes the chosen profile to the
+terminal. The remote host needs no separate Crew installation, matching path or saved profile.
+
+The host needs Git, tmux, Node with built-in SQLite transaction support (tested with
+Node 22.22), the selected agent CLIs and the project's tools. Preview runs checks under
+your remote account. CodeDeck releases the temporary tmux buffer after startup.
+Worktrees, helper scripts and run records live on the selected host. Resume can reuse
+a running terminal there.
 
 Automatic Develop requires at least two developers. Set the active and total limits to at least
 two and, for fixed staffing, provide at least two slots. One member plans the split, then

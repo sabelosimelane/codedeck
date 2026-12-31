@@ -707,7 +707,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       })),
       limits: run.profile.limits ?? null,
       holds: held ? shown(held) : null,
-      ...(held && (held.kind === 'repair' || held.created_by === REPORTER) && repairGuidance(db,held)),
+      ...(held && (held.kind === 'repair' || held.created_by === REPORTER) && repairGuidance(db,held,home)),
       ...(adaptive && held && { recovery: recovery.guidance(run, held.id) }),
       ...(adaptive && { blocked: recovery.openHolds(run) }),
       unread: readRows(db, 'messages', { run_id: run.id, to_member: member.id }).filter(message => message.delivered_at === null).length,
@@ -912,7 +912,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
           return { released: held.id, next: 'This rule failed before, and its next attempt is not yours. End your turn; crew status shows who goes on.' };
         }
       }
-      return repairGuidance(db,held);
+      return repairGuidance(db,held,home);
     });
   }
 

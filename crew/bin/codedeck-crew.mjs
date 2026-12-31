@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { finished } from 'node:stream/promises';
+import { cleanupLaunch } from '../src/portable-cleanup.js';
 import { closeSync, existsSync, openSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -32,7 +34,7 @@ import { checkNativeModule } from '../src/start-check.js';
 import { requirePane } from '../src/terminal/pane-wire.js';
 import { runTerminal } from '../src/terminal/program.js';
 
-const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+const version = import.meta.portable ? import.meta.crewVersion : JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 
 const crewHome = () => path.join(homedir(), '.codedeck-crew');
 const print = line => process.stdout.write(`${line}\n`);
@@ -153,8 +155,18 @@ async function cleanApart(runId) {
   const log = openSync(path.join(home, 'runs', runId, 'clean.log'), 'a', 0o600);
   try {
     // Not in the run worktree, which may be removed meanwhile.
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), 'clean', '--run', runId], { cwd: home, detached: true, stdio: ['ignore', log, log] });
+    const { args, input } = import.meta.portable
+      ? cleanupLaunch(globalThis.__launch, globalThis.__encoded)
+      : { args: [fileURLToPath(import.meta.url)], input: null };
+    const child = spawn(process.execPath, [...args, 'clean', '--run', runId], {
+      cwd: home, detached: true, stdio: [input === null ? 'ignore' : 'pipe', log, log],
+    });
     await once(child, 'spawn');
+    if (input !== null) {
+      const sent = finished(child.stdin);
+      child.stdin.end(input);
+      await sent;
+    }
     child.unref();
   } finally {
     closeSync(log);
@@ -285,6 +297,12 @@ async function settingsCommand(args) {
 }
 
 async function main(args) {
+  if (!import.meta.portable && args[0] === 'portable') {
+    if (args.length !== 1) throw new Error('portable takes no options');
+    const { portableProgram } = await import('./portable.mjs');
+    process.stdout.write(await portableProgram());
+    return;
+  }
   if (args.length === 1 && args[0] === '--version') {
     print(`codedeck-crew ${version}`);
     return;
@@ -307,7 +325,7 @@ async function main(args) {
   }
   checkNativeModule();
   if (args[0] === 'run') return runCommand(args.slice(1));
-  if (args[0] === 'init-profile') {
+  if (!import.meta.portable && args[0] === 'init-profile') {
     if (args.length > 1) throw new Error('init-profile takes no options');
     const file = writeExample(crewHome());
     print(`Wrote ${file}. The launch line of the agent to save in CodeDeck, with /clear as its reset command:`);

@@ -38,7 +38,6 @@ import { checkedLink } from './turn-origin.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
 
-const CLIENT = fileURLToPath(new URL('../bin/crew.cjs', import.meta.url));
 const REPORTER = 'reporter';
 const MOST_REPAIRS = 3;
 const MOST_FAILED_TURNS = 2;
@@ -288,7 +287,12 @@ export async function openCrew({
   async function serve() {
     if (server) return;
     mkdirSync(path.dirname(crewPath()), { recursive: true, mode: 0o700 });
-    copyFileSync(CLIENT, crewPath());
+    if (import.meta.portable) {
+      writeFileSync(crewPath(), import.meta.crewClient, { mode: 0o700 });
+      writeFileSync(crewPath() + '.proof.mjs', import.meta.crewProof, { mode: 0o600 });
+    } else {
+      copyFileSync(fileURLToPath(new URL('../bin/crew.cjs', import.meta.url)), crewPath());
+    }
     chmodSync(crewPath(), 0o700);
     merge = createMerge({ board, runId, home, services, inWorkflow: () => workflowLink !== null, onEvent: print, processes, signal: () => currentSignal });
     if (adaptive !== null) {

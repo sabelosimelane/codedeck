@@ -971,6 +971,7 @@ const developmentPolicy = {
   select: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.developAgent({ ...selection, agents }),
   selectAdaptive: ({ agents = pipelineAgentStore.list(), ...selection }) => crewSettings.adaptiveAgent({ ...selection, agents }),
   checkRoot: crewSettings.checkDevelopRoot,
+  terminalLaunch: crewSettings.terminalLaunch,
   owns: crewSettings.isCrewLaunch,
 };
 // A rule is read as the run found it, so that no step can write the rule it cites.

@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "better-sqlite3": "^12.8.0",
+    "esbuild": "0.21.5",
     "smol-toml": "^1.9.1"
   },
   "devDependencies": {

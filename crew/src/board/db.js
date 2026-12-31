@@ -1,10 +1,8 @@
 /** The board and global Crew settings share the machine's private SQLite database. */
 import { chmodSync, closeSync, mkdirSync, openSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import Database from 'better-sqlite3';
 import path from 'node:path';
 import { absolute } from '../guard.js';
-
-const require = createRequire(import.meta.url);
 
 // profiles.js guards the global settings row. rows.js guards each board row.
 const SCHEMA = `
@@ -52,7 +50,6 @@ export function openDatabase(file) {
   // Created with its mode first: SQLite gives the journal files the same one.
   closeSync(openSync(file, 'a', 0o600));
   chmodSync(file, 0o600);
-  const Database = require('better-sqlite3');
   const db = new Database(file);
   db.pragma('journal_mode = WAL');
   db.exec(SCHEMA);

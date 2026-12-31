@@ -105,8 +105,9 @@ export async function createMemberWorktree({ runWorktree, commit, home, runId, m
   await runCommands(config.setup, 'setup', { cwd: target, env: { ...process.env, ...started.env }, signal, processes });
   // The first builder is prepared before recruitment. Later builders may install concurrently.
   if (freshInstall && existsSync(modules) && isReady(path.join(path.dirname(target), 'm1'))) {
-    const helper = fileURLToPath(new URL('./clone-npm.py', import.meta.url));
-    await runCommands(['/usr/bin/python3 -I -B "$CLONE_NPM_HELPER"'], 'APFS dependency cloning', {
+    const helper = import.meta.portable ? import.meta.crewClone : fileURLToPath(new URL('./clone-npm.py', import.meta.url));
+    const command = import.meta.portable ? '/usr/bin/python3 -I -B -c "$CLONE_NPM_HELPER"' : '/usr/bin/python3 -I -B "$CLONE_NPM_HELPER"';
+    await runCommands([command], 'APFS dependency cloning', {
       cwd: target, env: { CLONE_NPM_HELPER: helper }, signal, processes,
     });
   }

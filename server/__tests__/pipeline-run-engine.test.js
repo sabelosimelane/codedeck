@@ -20,6 +20,7 @@ import { groupFixture, git } from './helpers/group-fixture.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createRunStore } from '../pipelines/run-store.js';
+import { attributedAgent } from '../pipelines/team-attribution.js';
 import { createRunEngine } from '../pipelines/run-engine.js';
 import { createTerminalWorkflow } from '../terminal-workflow.js';
 import { createDecisionStore } from '../pipelines/decision-store.js';
@@ -2919,11 +2920,98 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
   describe('automatic development on Resume', () => {
     const agent = { id: 'a76e2213-a049-41a5-a374-664b676be918', revision: 1, name: 'Builders', launchCommand: 'builders run --auto-checks', resetCommand: '/clear' };
     const policy = () => ({ select: vi.fn(async () => agent), checkRoot: vi.fn(async () => {}), owns: command => command === agent.launchCommand });
+    const portable = () => ({
+      command: 'node remote-entrypoint',
+      prepare: vi.fn(async () => {}),
+      release: vi.fn(async () => {}),
+    });
+    const managed = () => definition({ steps: [{ ...definition().steps[0], agent: attributedAgent(agent, 'override', null) }] });
+    const withLaunch = launch => ({ ...policy(), terminalLaunch: vi.fn(async () => launch) });
+
+    it('keeps the pinned command and holds one remote transfer until the launched developer is ready', async () => {
+      const launch = portable();
+      const developmentPolicy = withLaunch(launch);
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const run = ctx.runStore.create(validRun({ host: 'devbox', definition: managed() }));
+      const done = ctx.engine.start(run.id);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(developmentPolicy.terminalLaunch).toHaveBeenCalledWith({ host: 'devbox', launchCommand: agent.launchCommand });
+      expect(launch.prepare).toHaveBeenCalledTimes(1);
+      expect(ctx.writes).toEqual([launch.command, '\r']);
+      expect(launch.release).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+      await done;
+      expect(launch.release).toHaveBeenCalledTimes(1);
+      expect(ctx.runStore.get(run.id).definition.steps[0].agent.launchCommand).toBe(agent.launchCommand);
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('reuses a live remote developer without transferring anything', async () => {
+      const launch = portable();
+      const developmentPolicy = withLaunch(launch);
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const run = interruptedRun(ctx, {}, { host: 'devbox', definition: managed() });
+      await ctx.engine.resume(run.id);
+      await advanceReadiness();
+      expect(developmentPolicy.terminalLaunch).not.toHaveBeenCalled();
+      expect(ctx.writes).toEqual([]);
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('restarts an exited developer on Resume and uses the same transfer for a lost launch', async () => {
+      const launch = portable();
+      const developmentPolicy = withLaunch(launch);
+      const shell = executionState({ executionReason: 'shell_prompt', foregroundCommand: 'zsh', lines: ['shell'] });
+      const typeIntoTerminal = vi.fn(async () => {
+        expect(launch.release).not.toHaveBeenCalled();
+      });
+      const ctx = setupEngine({ readinessQueue: [shell, shell, shell, shell, executionState()], engineExtras: { developmentPolicy, typeIntoTerminal } });
+      const run = interruptedRun(ctx, {}, { host: 'devbox', definition: managed() });
+      await ctx.engine.resume(run.id);
+      await advanceReadiness(5);
+      expect(launch.prepare).toHaveBeenCalledTimes(1);
+      expect(ctx.writes).toEqual([launch.command, '\r']);
+      expect(typeIntoTerminal).toHaveBeenCalledWith('Demo-9', launch.command);
+      expect(launch.release).toHaveBeenCalledTimes(1);
+      expect(ctx.runStore.get(run.id).status).toBe('complete');
+    });
+
+    it('releases the transfer if readiness fails', async () => {
+      const launch = portable();
+      const developmentPolicy = withLaunch(launch);
+      const ctx = setupEngine({ readinessQueue: [executionState({ isAlive: false })], engineExtras: { developmentPolicy } });
+      const run = ctx.runStore.create(validRun({ host: 'devbox', definition: managed() }));
+      await driveReady(ctx.engine.start(run.id));
+      expect(launch.release).toHaveBeenCalledTimes(1);
+      expect(ctx.runStore.get(run.id).status).toBe('error');
+    });
+
+    it.each(['command', 'prepare', 'release', 'transfer'])('never types the pinned path when the remote launch fails at %s', async field => {
+      const launch = portable();
+      if (field === 'transfer') launch.prepare.mockRejectedValue(new Error('transfer failed'));
+      else launch[field] = null;
+      const developmentPolicy = withLaunch(launch);
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const run = ctx.runStore.create(validRun({ host: 'devbox', definition: managed() }));
+      await driveReady(ctx.engine.start(run.id));
+      expect(ctx.writes).toEqual([]);
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'error', error: expect.stringContaining(field) });
+    });
+
+    it('leaves a remote developer outside the managed policy alone', async () => {
+      const developmentPolicy = withLaunch(portable());
+      const ctx = setupEngine({ engineExtras: { developmentPolicy } });
+      const run = ctx.runStore.create(validRun({ host: 'devbox' }));
+      await driveReady(ctx.engine.start(run.id));
+      expect(developmentPolicy.terminalLaunch).not.toHaveBeenCalled();
+      expect(ctx.writes).toEqual(['codex', '\r']);
+    });
     it.each(['select', 'checkRoot', 'owns'])('validates %s at construction', method => {
       expect(() => setupEngine({ engineExtras: { developmentPolicy: { ...policy(), [method]: null } } })).toThrow('developmentPolicy.' + method);
     });
     it.each(['local', 'devbox'])('switches a legacy developer and starts the selected command on %s', async host => {
-      const developmentPolicy = policy();
+      const launch = portable();
+      const developmentPolicy = withLaunch(launch);
       const ctx = setupEngine({ readinessQueue: [executionState()], engineExtras: { developmentPolicy } });
       const created = interruptedRun(ctx, {}, { host });
       const resumed = await ctx.engine.resume(created.id);
@@ -2932,7 +3020,9 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
       expect(developmentPolicy.checkRoot).toHaveBeenCalledWith(created.worktreePath, { host, intent: 'deliver', launchCommand: agent.launchCommand });
       expect(developmentPolicy.select).toHaveBeenCalledWith({ host });
       await advanceReadiness(1);
-      expect(ctx.writes).toContain(agent.launchCommand);
+      expect(ctx.writes).toContain(host === 'local' ? agent.launchCommand : launch.command);
+      expect(launch.prepare).toHaveBeenCalledTimes(host === 'local' ? 0 : 1);
+      expect(launch.release).toHaveBeenCalledTimes(host === 'local' ? 0 : 1);
       expect(ctx.attachBackground).not.toHaveBeenCalledWith('Demo-9', expect.anything());
       expect(ctx.runStore.get(created.id).status).toBe('complete');
     });

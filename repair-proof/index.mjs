@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 
-const script = fileURLToPath(import.meta.url);
+const script = import.meta.url.startsWith('file:') ? fileURLToPath(import.meta.url) : null;
 const hash = input => createHash('sha256').update(input).digest('hex');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -228,7 +228,7 @@ function run([stage,token,file,name,separator,...command]) {
 }
 
 // Node resolves an entry script through symlinks (e.g. /var -> /private/var) but preserves argv[1].
-if (process.argv[1] && path.isAbsolute(process.argv[1]) && realpathSync(process.argv[1]) === script) {
+if (script && process.argv[1] && path.isAbsolute(process.argv[1]) && realpathSync(process.argv[1]) === script) {
   try { run(process.argv.slice(2)); }
   catch (error) {
     console.error(error.message.startsWith('Repair proof:') ? error.message : 'Repair proof: cannot access Git worktree or receipts');
