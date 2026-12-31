@@ -186,6 +186,8 @@ Choose a shared advisor for your local terminal agents and insert follow-ups whe
 
 Once a run has started, **Drive this task** opens the same driver dialog as a one-terminal driver. **Record** and **Chat** cover the whole run, including the workers it opened. If the driver asks you, or a gate stops the run, the question and **Your reply** are in that dialog. The task button says **Driver needs you** until you answer. **Switch off** stops the run.
 
+If a worker is idle for 30 seconds with a draft or an input box the driver cannot read, **Driver needs you** names the worker and terminal. Check any draft, leave the full prompt visible and empty, then reply in the dialog to resume the same run. The driver checks the terminal again before typing.
+
 ## Terminal driver
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.

@@ -14,6 +14,11 @@ const askText = (message, reason, recommendation = CONTINUE) => formatDriverQues
 
 const LAUNCH_WAIT_MS = 60_000;
 const LAUNCH_POLL_MS = 500;
+const IDLE_INPUT_WAIT_MS = 30_000;
+
+const samePane = (worker, observation) => observation !== null && !observation.dead
+  && observation.incarnationId === worker.incarnationId && observation.paneId === worker.paneId;
+const ready = (worker, observation) => observation.agentCli === worker.agentCli && isReadyForInput(observation);
 
 export function createTaskDriverEngine({
   store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger,
@@ -37,6 +42,38 @@ export function createTaskDriverEngine({
 
   async function tick(watch) {
     if (watch.revoked || watch.busy) return;
+    watch.busy = true;
+    try {
+      await checkWorkers(watch);
+    } finally {
+      watch.busy = false;
+    }
+  }
+
+  // A redraw may briefly hide an idle editor. Count only consecutive idle readings for this worker.
+  function inputBlocked(watch, worker, observation, idle) {
+    if (!idle || observation.input.kind === 'empty') {
+      watch.waitingSince.delete(worker.role);
+      return false;
+    }
+    const now = clock.now();
+    if (!watch.waitingSince.has(worker.role)) watch.waitingSince.set(worker.role, now);
+    if (now - watch.waitingSince.get(worker.role) < IDLE_INPUT_WAIT_MS) return false;
+
+    const draft = observation.input.kind !== 'unreadable';
+    const reason = draft ? 'The driver will not overwrite a draft.' : 'The driver cannot verify that the editor is empty.';
+    const issue = draft ? 'has a draft' : 'has an input box the driver cannot read';
+    const message = askText(
+      `The ${worker.role} (${worker.sessionId}) has been idle for 30 seconds and ${issue}.`,
+      reason,
+      'Check that terminal, leave the full prompt visible and empty, then reply here to resume.',
+    );
+    watch.waitingSince.clear();
+    store.ask(watch.id, { message, reason });
+    return true;
+  }
+
+  async function checkWorkers(watch) {
     const driver = store.get(watch.id);
     if (driver === null || driver.state !== 'driving') return;
     if (store.openQuestion(driver.id)) return;
@@ -46,13 +83,17 @@ export function createTaskDriverEngine({
     for (const worker of driver.workers) {
       if (worker.sessionId === null || worker.status === 'closed' || worker.status === 'idle') continue;
       const observation = await panes.observe(worker.sessionId);
-      if (observation === null || observation.dead || observation.incarnationId !== worker.incarnationId) {
+      if (watch.revoked) return;
+      if (!samePane(worker, observation)) {
         stop(driver.id, { reason: 'session_ended', message: 'A worker terminal ended' });
         return;
       }
       screens[worker.role] = observation.text;
-      const settled = observation.agentCli === worker.agentCli && isReadyForInput(observation) && observation.input?.kind === 'empty';
+      const idle = ready(worker, observation);
+      const settled = idle && observation.input.kind === 'empty';
+      if (!settled) watch.sample = null;
       store.markWorker(driver.id, worker.role, { status: settled ? 'settled' : 'working' });
+      if (inputBlocked(watch, worker, observation, idle)) return;
     }
 
     const current = store.get(driver.id);
@@ -75,7 +116,6 @@ export function createTaskDriverEngine({
   }
 
   async function decide(watch, driver, screens) {
-    watch.busy = true;
     store.setActivity(driver.id, 'deciding');
     try {
       const agent = agentStore.get(driver.driverAgentId);
@@ -90,13 +130,14 @@ export function createTaskDriverEngine({
         { agentId: driver.driverAgentId, effort: driver.driverEffort },
         buildTaskDriverPacket({ ...driver, turns }, screens),
       );
+      if (watch.revoked) return;
       const decision = parseTaskDecision(raw);
       const refused = gateAction(store.get(driver.id), decision);
       if (refused !== null) {
         store.ask(driver.id, { message: askText(refused, decision.reason), reason: decision.reason });
         return;
       }
-      await apply(watch, store.get(driver.id), decision);
+      await apply(watch, store.get(driver.id), decision, screens);
     } catch (error) {
       logger.error('task_driver.decision_failed', { id: driver.id, fault: error.name, time: new Date().toISOString() });
       const message = error instanceof DriverRedactionError
@@ -104,14 +145,13 @@ export function createTaskDriverEngine({
         : 'The driver could not decide. Look at the terminals.';
       store.ask(driver.id, { message: askText(message, 'Decision failed'), reason: 'Decision failed' });
     } finally {
-      watch.busy = false;
       watch.sample = null;
       const latest = store.get(driver.id);
       if (latest?.state === 'driving' && latest.activity !== 'blocked') store.setActivity(driver.id, 'waiting_for_agent');
     }
   }
 
-  async function apply(watch, driver, decision) {
+  async function apply(watch, driver, decision, screens) {
     if (decision.action === 'ask_owner') {
       store.ask(driver.id, { message: decision.message, reason: decision.reason });
       return;
@@ -167,10 +207,13 @@ export function createTaskDriverEngine({
       store.setActivity(driver.id, 'sending');
       const worker = driver.workers.find(entry => entry.role === decision.role);
       const observation = await panes.observe(worker.sessionId);
-      if (observation === null) {
+      if (watch.revoked) return;
+      if (!samePane(worker, observation)) {
         stop(driver.id, { reason: 'session_ended', message: 'A worker terminal ended' });
         return;
       }
+      // A decision can take minutes. Re-sample if the worker or its workspace changed meanwhile.
+      if (!ready(worker, observation) || observation.input.kind !== 'empty' || observation.text !== screens[worker.role]) return;
       await panes.typeLiteral(observation.paneId, decision.prompt);
       await panes.pressEnter(observation.paneId);
       store.markWorker(driver.id, decision.role, { status: 'working', promptsSent: worker.promptsSent + 1 });
@@ -202,7 +245,7 @@ export function createTaskDriverEngine({
 
   function watch(driver) {
     if (watches.has(driver.id)) return;
-    const entry = { id: driver.id, timer: null, revoked: false, busy: false, sample: null, sampledAt: 0 };
+    const entry = { id: driver.id, timer: null, revoked: false, busy: false, sample: null, sampledAt: 0, waitingSince: new Map() };
     watches.set(driver.id, entry);
     schedule(entry);
     tick(entry).catch(error => {

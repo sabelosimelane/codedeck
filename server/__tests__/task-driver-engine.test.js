@@ -21,6 +21,7 @@ describe('task driver engine', () => {
   let engine;
   let panes;
   let started;
+  let decide;
 
   beforeEach(() => {
     db = new Database(':memory:');
@@ -35,14 +36,12 @@ describe('task driver engine', () => {
       typeLiteral: vi.fn(async () => {}),
       pressEnter: vi.fn(async () => {}),
     };
-    const clock = {
-      now: () => 10_000,
-      setTimeout: (fn, _ms) => ({ fn }),
-      clearTimeout: () => {},
-    };
+    vi.useFakeTimers();
+    const clock = { now: () => performance.now(), setTimeout, clearTimeout };
+    decide = vi.fn(async () => '{"action":"open_worker","role":"investigator","reason":"Start looking"}');
     engine = createTaskDriverEngine({
       store, panes, agentStore: agents, clock, logger: { error: vi.fn() },
-      client: { decide: vi.fn(async () => '{"action":"open_worker","role":"investigator","reason":"Start looking"}') },
+      client: { decide },
       startSession: vi.fn(async () => {
         const session = { id: `sess-${started.length + 1}` };
         started.push(session.id);
@@ -66,7 +65,106 @@ describe('task driver engine', () => {
   afterEach(() => {
     engine.close();
     db.close();
+    vi.useRealTimers();
   });
+
+  const prompt = JSON.stringify({ action: 'prompt', role: 'investigator', prompt: 'Check the save button', reason: 'Investigate' });
+  const idle = (kind = 'unreadable') => ({ ...ready('sess-1'), input: { kind }, text: 'private screen' });
+
+  it.each(['unreadable', 'draft'])('blocks once after 30 seconds of idle %s input and resumes on the same worker', async kind => {
+    await vi.advanceTimersByTimeAsync(0);
+    const { id } = store.listDriving()[0];
+    panes.observe.mockResolvedValue(idle(kind));
+    await vi.advanceTimersByTimeAsync(34_999); // first observation at 5 seconds
+    expect(store.openQuestion(id)).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(store.get(id)).toMatchObject({ activity: 'blocked', promptsSent: 0 });
+    const question = store.openQuestion(id);
+    expect(question.message).toContain('investigator');
+    expect(question.message).toContain('sess-1');
+    expect(question.message).toContain(kind === 'draft' ? 'draft' : 'read');
+    expect(question.message).not.toContain('private screen');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(store.turns(id).filter(turn => turn.action === 'ask_owner')).toHaveLength(1);
+    expect(decide).toHaveBeenCalledTimes(1);
+    expect(panes.typeLiteral).not.toHaveBeenCalled();
+    expect(panes.pressEnter).not.toHaveBeenCalled();
+
+    engine.reply(id, 'Checked the editor');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.openQuestion(id)).toBeNull();
+    panes.observe.mockResolvedValue(ready('sess-1'));
+    decide.mockResolvedValue(prompt);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(started).toEqual(['sess-1']);
+    expect(store.get(id).promptsSent).toBe(1);
+    expect(panes.pressEnter).toHaveBeenCalledTimes(1);
+  });
+
+  it('restarts the idle interval after work and requires two fresh empty samples after a redraw', async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    const { id } = store.listDriving()[0];
+    panes.observe.mockResolvedValue(idle());
+    await vi.advanceTimersByTimeAsync(30_000);
+    panes.observe.mockResolvedValue({ ...idle(), executionStatus: 'running' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    panes.observe.mockResolvedValue(idle());
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.openQuestion(id)).toBeNull();
+    decide.mockResolvedValue(prompt);
+    panes.observe.mockResolvedValueOnce(ready('sess-1')).mockResolvedValueOnce(idle()).mockResolvedValue(ready('sess-1'));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(panes.typeLiteral).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(panes.typeLiteral).toHaveBeenCalledTimes(1);
+  });
+
+  it('tracks idle waits per worker and does not count time spent checking another worker', async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    const { id } = store.listDriving()[0];
+    store.markWorker(id, 'fixer', {
+      sessionId: 'sess-2', paneId: '%2', incarnationId: 'inc-2', agentCli: 'grok', status: 'working',
+    });
+    const fixer = { ...ready('sess-2'), paneId: '%2', incarnationId: 'inc-2', agentCli: 'grok' };
+    panes.observe.mockImplementation(async session => session === 'sess-1' ? idle() : fixer);
+    await vi.advanceTimersByTimeAsync(30_000);
+    panes.observe.mockImplementation(async session => session === 'sess-1' ? ready(session) : { ...fixer, input: { kind: 'unreadable' } });
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(store.openQuestion(id)).toBeNull();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(store.openQuestion(id)?.message).toMatch(/fixer.*sess-2/);
+    expect(panes.typeLiteral).not.toHaveBeenCalled();
+  });
+
+  it('waits for the current observation before polling again', async () => {
+    await vi.advanceTimersByTimeAsync(0);
+    const { promise, resolve } = Promise.withResolvers();
+    panes.observe.mockClear().mockReturnValueOnce(promise);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(panes.observe).toHaveBeenCalledTimes(1);
+    resolve(ready('sess-1'));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+  it.each([
+    ['unreadable input', { input: { kind: 'unreadable' } }], ['a draft', { input: { kind: 'draft' } }],
+    ['a running agent', { executionStatus: 'running' }], ['a different CLI', { agentCli: 'grok' }],
+    ['a dead terminal', { dead: true }], ['a replacement pane', { paneId: '%2' }],
+    ['a different incarnation', { incarnationId: 'inc-2' }], ['a changed workspace', { text: 'different workspace' }],
+  ])('does not write if the final observation shows %s', async (_name, changes) => {
+    await vi.advanceTimersByTimeAsync(0);
+    const storeId = store.listDriving()[0].id;
+    decide.mockImplementation(async () => {
+      panes.observe.mockResolvedValue({ ...ready('sess-1'), ...changes });
+      return prompt;
+    });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(decide).toHaveBeenCalledTimes(2);
+    expect(panes.typeLiteral).not.toHaveBeenCalled();
+    expect(panes.pressEnter).not.toHaveBeenCalled();
+    expect(store.turns(storeId).some(turn => turn.action === 'prompt')).toBe(false);
+  });
+
 
   it('opens the investigator in a terminal it owns and records the action', async () => {
     await vi.waitFor(() => expect(store.turns(store.listDriving()[0].id).some(turn => turn.action === 'open_worker')).toBe(true));

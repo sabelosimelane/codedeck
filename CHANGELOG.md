@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-31] - Show when an idle worker is holding up a task
+
+### Executive Summary
+* After 30 seconds with a draft or an unreadable input box, an idle worker triggers **Driver needs you**. The message identifies the worker and terminal and explains how to resume the same run.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The task driver tracks each worker separately, resets the timer when work resumes and waits for two fresh, stable readings after a redraw. It rechecks the pane, agent, screen and empty prompt before typing.
+* **🧪 Tests**
+  * Regression tests cover interrupted waits, overlapping polls, one question per block, resuming on the same worker and changes during a decision.
+
 ## [2026-12-31] - Recognise Grok prompts in worktrees
 
 ### Executive Summary
