@@ -1,5 +1,21 @@
 # Changelog
 
+## [2026-12-31] - Diagnose Grok drafts that remain after Enter
+
+### Executive Summary
+* When Grok keeps a prompt and adds a blank line, CodeDeck explains what it saw and lets you review the draft without pasting a second copy. All terminal drivers now record enough detail to investigate a timeout without logging what you typed.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/terminal-driver/engine.js` and `server/terminal-driver/turn.js` compare the verified draft with each observation after Enter. They log one summary at timeout and never send a second Enter.
+  * `shared/driver-attention.mjs` and `client/src/components/drivers/DriverPanel.jsx` show the specific delivery warning in the notification and review panel.
+* **🧪 Tests**
+  * `server/__tests__/terminal-driver-engine.test.js` covers retained and edited drafts, owner input, cursor movement, late work and diagnostic counts.
+  * `client/src/components/drivers/DriverPanel.test.jsx` and `client/src/hooks/useTerminalDrivers.test.jsx` check the warning and review without sending.
+* **🛠️ Codebase**
+  * `README.md` and `docs/specifications/2026-12-24-115139-agent-driver-spec.md` explain recovery and the evidence needed to report a retained draft.
+  * `docs/workflow-audit/operations.json`, `docs/workflow-audit/support.json` and `docs/workflow-audit/register.md` record the new check and its regression test.
+
 ## [2026-12-31] - Verify terminal drafts across delayed redraws
 
 ### Executive Summary

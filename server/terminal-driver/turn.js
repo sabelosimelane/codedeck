@@ -442,6 +442,16 @@ export function echoCounts(before, after, line, shown) {
   };
 }
 
+// Compare the actual verified rows. An extra empty row at the insertion point
+// can explain a timeout, but cannot prove what key Grok received or justify a retry.
+export function grokKeptDraft(verified, after, context) {
+  return verified.agentCli === 'grok' && whoHasPane(after, context) === 'agent'
+    && after.agentCli === 'grok' && after.foregroundCommand === verified.foregroundCommand
+    && after.screenColumns === verified.screenColumns && after.screenRows === verified.screenRows
+    && isReadyForInput(after) && after.input.kind === 'draft' && after.input.cursorAtEnd
+    && after.input.text === verified.input.text + '\n';
+}
+
 /**
  * One reading after Enter: `{ verdict, otherProgram }`, where the verdict is `sent`, `wait`, `late`
  * or `gone`. `otherProgram` says the reading showed another program; pass it to the next call.
@@ -457,4 +467,5 @@ export function confirmSent({ observation, elapsedMs, line, otherProgram, contex
   // While the terminal is being closed the outcome of that comes first, not the deadline.
   return { verdict: who !== 'held' && elapsedMs >= DRIVER_TIMING.acceptMs ? 'late' : 'wait', otherProgram: other };
 }
+confirmSent.grokDraft = Object.freeze(doubting(DRIVER_PAUSES.grokDraft, 'The verified draft remained in the Grok editor after Enter', 'not_accepted'));
 confirmSent.late = Object.freeze(doubting(DRIVER_PAUSES.notAccepted, 'The agent did not take up the prompt', 'not_accepted'));

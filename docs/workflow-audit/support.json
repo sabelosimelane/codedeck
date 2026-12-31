@@ -43,6 +43,7 @@
     ],
     "proof": [
       ["server/__tests__/terminal-driver-attention.test.js", "distinguishes both delivery failures from operational pauses and questions"],
+      ["server/__tests__/terminal-driver-engine.test.js", "checks the Grok draft after Enter without resubmitting"],
       ["server/__tests__/terminal-driver-attention.test.js", "keeps earlier questions readable without manufacturing advice"],
       ["server/__tests__/terminal-driver-attention.test.js", "keeps the question and advice readable in history and distinct in the alert"]
     ]

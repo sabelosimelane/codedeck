@@ -183,6 +183,20 @@ describe('5.5 the record panel', () => {
     expect(screen.getByText(/already pressed Enter/)).toBeTruthy();
     expect(screen.queryByText(/press Enter once/i)).toBeNull();
   });
+  it('keeps the Grok blank line diagnosis visible without suggesting another submission', () => {
+    const message = DRIVER_PAUSES.grokDraft;
+    const { onClose } = show(blockedRow({ promptsSent: 1, message }), [
+      promptTurn(1, { status: 'not_accepted' }), askTurn(2, { message }),
+    ]);
+    expect(screen.getByTestId('driver-message').textContent).toBe(message);
+    expect(status()).toBe('Review the draft in the terminal');
+    expect(screen.getByText(/already pressed Enter/)).toBeTruthy();
+    expect(screen.getByText(/don’t paste the prompt again/i)).toBeTruthy();
+    expect(screen.queryByText(/press Enter once/i)).toBeNull();
+    expect(screen.getByRole('region', { name: 'Prompt from turn 1' }).textContent).toContain('Question 1');
+    fireEvent.click(button('Review in terminal'));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
   it('never recommends submitting an outdated or mismatched draft', () => {
     const turns = [promptTurn(1, { status: 'unconfirmed' }), askTurn(2)];
     const driver = blockedRow({ promptsSent: 1 });

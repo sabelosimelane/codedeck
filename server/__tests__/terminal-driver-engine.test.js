@@ -1213,6 +1213,69 @@ describe('3.6 one turn', () => {
     expect(bench.inputs).toEqual([LITERAL, ENTER]);
   });
 
+  it.each(['newline', 'shorter', 'edit', 'owner', 'transient', 'extra row', 'cursor', 'delayed work'])(
+    'checks the Grok draft after Enter without resubmitting (%s)', async scenario => {
+      const lines = ['a'.repeat(169), 'b'.repeat(20) + '.'];
+      const line = lines.join(' ');
+      const view = (body, working = false) => {
+        const hints = working ? 'Ctrl+c:cancel  │  ' : body[0] ? 'Enter:send  │  Opt+Enter:newline  │  ' : '';
+        return {
+          width: 186, cursorRow: 40, cursorColumn: 6 + body.at(-1).length,
+          rows: [
+            '', '  [Sidebar] main ~/work/demo    14k / 256k', '', '  Worked for 12s',
+            ...Array(36 - body.length).fill(''),
+            '  ╭' + '─'.repeat(180) + '╮',
+            ...body.map((text, i) => (i ? '  │   ' : '  │ ❯ ') + text.padEnd(177) + '│'),
+            '  ╰' + ' Grok 4.7 (medium) · default ─'.padStart(180, '─') + '╯',
+            '', ('  ' + hints + 'Shift+Tab:mode  │  Ctrl+x:shortcuts').padEnd(175) + '[unified]', '',
+          ],
+        };
+      };
+      const terminal = bench.terminals.add('demo-1', { command: 'agent-host-2.0.', screen: view(['']) });
+      const { id } = await deciding('demo-1', { agentCli: 'grok' });
+      reads().after = async op => {
+        if (op === 'literal') terminal.screen = view(lines);
+        if (op !== 'enter') return;
+        terminal.screen = view([...lines, '']);
+        if (scenario === 'edit') terminal.screen = view([lines[0], 'changed', '']);
+        if (scenario === 'shorter') terminal.screen = view([lines[0]]);
+        if (scenario === 'extra row') terminal.screen = view([...lines, '', '']);
+        if (scenario === 'cursor') terminal.screen.cursorColumn++;
+      };
+      bench.calls[0].answer(prompt(line));
+      await bench.advance(2_000);
+      expect(bench.inputs).toEqual([['literal', 'demo-1', line], ENTER]);
+      if (scenario === 'owner') bench.engine.ownerInput('demo-1', 'x');
+      if (scenario === 'transient') terminal.screen = view(['']);
+      await bench.advance(2_000);
+      if (scenario === 'transient') terminal.screen = view([...lines, '']);
+      await bench.advance(26_099);
+      expect(bench.store.get(id).pending).toBe(true);
+      if (scenario === 'delayed work') terminal.screen = view([''], true);
+      await bench.advance(1);
+      if (scenario === 'delayed work') {
+        expect(bench.record(id)[2][0][3]).toBe('sent');
+        expect(bench.logged('driver.echo')).toEqual([]);
+        return;
+      }
+      const specific = scenario === 'newline';
+      expect(stored(id)).toEqual(blockedWith(specific
+        ? 'Grok still shows the prompt with a blank line after it. Check the draft before continuing.'
+        : 'No work or dialog was observed within 30 seconds. Check the terminal before continuing.'));
+      expect(bench.record(id)).toEqual(askedAfter([1, 'prompt', line, 'not_accepted']));
+      const echoes = bench.logged('driver.echo');
+      expect(echoes).toEqual([expect.objectContaining({
+        seq: 1, agentCli: 'grok', afterEnter: 1, reading: 30, elapsedMs: 30_000,
+        typed: 191, retainedNewline: Number(specific), ownerTyped: Number(scenario === 'owner'),
+      })]);
+      if (scenario === 'shorter') expect(echoes[0]).toMatchObject({ matched: 169, prefix: 1, exact: 0 });
+      if (specific) expect(echoes[0]).toMatchObject({ inputKind: 'draft', inputRows: 3, lastRowChars: 0, cursorColumn: 6 });
+      expect(JSON.stringify(echoes)).not.toContain(lines[0]);
+      await bench.advance(60_000);
+      expect(bench.inputs).toEqual([['literal', 'demo-1', line], ENTER]);
+    },
+  );
+
   it('gives up at thirty seconds, and presses Enter no second time', async () => {
     const { id } = await deciding();
     bench.terminals.get('demo-1').onEnter = 'ignore';

@@ -11,7 +11,7 @@ import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutPiece, doubtAboutTyped, echoCounts, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered, whatWasRead,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutPiece, doubtAboutTyped, echoCounts, grokKeptDraft, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered, whatWasRead,
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
@@ -517,6 +517,7 @@ export function createDriverEngine(dependencies) {
     let visible = 0;
     const started = clock.now();
     let settling = false;
+    let verified;
     for (let reading = 1; ; reading += 1) {
       await pause(watch, DRIVER_TIMING.echoMs);
       if (watch.revoked) return;
@@ -556,23 +557,25 @@ export function createDriverEngine(dependencies) {
       }
       if (ends(watch, after)) return;
       // Codex and Muse may treat Enter as a newline just after drawing a paste. Verify it again one interval later.
-      if (!needsSettle || settling) break;
+      if (!needsSettle || settling) { verified = after.observation; break; }
       settling = true;
     }
 
     const entered = await write(watch, 'enter', () => panes.pressEnter(paneId));
     if (watch.revoked) return;
     if (!entered) { await giveUp(watch); return; }
-    await confirm(watch, { seq, prompt });
+    await confirm(watch, { seq, prompt, verified });
   }
 
   /** OpenCode mini can finish in under a second. Take one early sample,
    * then keep the regular cadence and deadline. An idle screen proves nothing. */
-  async function confirm(watch, { seq, prompt }) {
+  async function confirm(watch, { seq, prompt, verified }) {
     const { acceptPollMs, acceptMs } = DRIVER_TIMING;
     const enteredAt = clock.now();
     let otherProgram = false;
     let early = watch.driver.agentCli === 'opencode';
+    let reading = 0;
+    let retained = verified.agentCli === 'grok';
     for (;;) {
       const elapsed = clock.now() - enteredAt;
       const next = early && elapsed < DRIVER_TIMING.echoMs ? DRIVER_TIMING.echoMs
@@ -583,12 +586,24 @@ export function createDriverEngine(dependencies) {
       const seen = await look(watch);
       if (watch.revoked) return;
       // Its closing decides first; when that fails, the agent may still be seen to have started.
-      if (seen.context.closing) continue;
+      if (seen.context.closing) { retained = false; continue; }
       if (ends(watch, seen)) return;
       const result = confirmSent({ observation: seen.observation, elapsedMs: seen.at - enteredAt, line: prompt, otherProgram, context: seen.context });
       ({ otherProgram } = result);
       if (result.verdict === 'gone') { close(watch, sessionEnded()); return; }
-      if (result.verdict === 'late') { conclude(watch, confirmSent.late); return; }
+      reading++;
+      retained &&= !watch.ownerTyped && grokKeptDraft(verified, seen.observation, seen.context);
+      if (result.verdict === 'late') {
+        const retainedNewline = retained && reading > 1;
+        events.echo(watch.driver, {
+          afterEnter: 1, reading, elapsedMs: Math.floor(seen.at - enteredAt), piece: 0,
+          ownerTyped: Number(watch.ownerTyped), retainedNewline: Number(retainedNewline),
+          // A new draft can show a shorter prefix. Only scrolled input needs the prior verified offset.
+          ...echoCounts(verified, seen.observation, prompt, seen.observation.input.kind === 'scrolled' ? prompt.length : 0),
+        });
+        conclude(watch, retainedNewline ? confirmSent.grokDraft : confirmSent.late);
+        return;
+      }
       if (result.verdict === 'sent') {
         const driver = commit(watch, 'accept', () => store.accept(watch.driver.id, seq));
         if (driver === null) return;
