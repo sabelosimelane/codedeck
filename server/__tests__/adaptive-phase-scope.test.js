@@ -189,7 +189,13 @@ describe('what a bounded request binds', () => {
     expect(block.obligationsDigest).toBe(sha(`${JSON.stringify({ version: 1, intent: 'deliver', progressFile: TODO, obligations: pinned, decisions: 'owner-v1' })}\n`));
   });
 
-  it.each([[[]], [[0]], [[3, 2]], [[2, 2]], ['2'], [null]])('refuses pinned phases %j', async value => {
+  it('accepts zero as a phase number in both the pinned scope and its tasks', async () => {
+    const { reviewed, pinned } = await bind(TODO);
+    const block = pinnedBlock({ adaptive: { ...reviewed, phases: [0] }, obligations: [{ ...pinned[0], phase: 0 }] });
+    expect(validateAdaptiveBlock(block)).toEqual([]);
+  });
+
+  it.each([[[]], [[-1]], [[0, 0]], [[0.5]], [[3, 2]], [[2, 2]], ['2'], [null]])('refuses pinned phases %j', async value => {
     const { reviewed, pinned } = await bind(`Phase 3 of ${TODO}`);
     const block = { ...pinnedBlock({ adaptive: reviewed, obligations: pinned }), phases: value };
     expect(validateAdaptiveBlock(block)).toContainEqual({ field: 'phases', message: expect.any(String) });

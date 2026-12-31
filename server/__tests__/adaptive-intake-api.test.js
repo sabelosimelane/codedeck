@@ -233,6 +233,25 @@ describe('an Adaptive start', () => {
     expect(ctx.scheduled).toHaveLength(1);
   });
 
+  it.each([
+    [TODO, undefined, [0, 2, 2]],
+    [`Phase 0 of ${TODO}`, [0], [0]],
+    [`Phases 0-2 of ${TODO}`, [0, 1, 2], [0, 2, 2]],
+  ])('previews and saves a plan starting at Phase 0 for %s', async (input, phases, expected) => {
+    const ctx = await setup();
+    writeFileSync(path.join(ctx.home, TODO), TODO_TEXT.replace('## Phase 1', '## Phase 0: Skeleton\n- [ ] Bootstrap the app\n\n## Phase 1'));
+    ctx.git('commit', '-am', 'add initial setup phase');
+    const body = ctx.intent({ input });
+    const seen = await ctx.preview(body);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    expect(seen.body.adaptive.phase).toEqual({ number: 0, heading: 'Phase 0: Skeleton' });
+    const response = await ctx.start(body, seen.body.digest);
+    expect(response.status, JSON.stringify(response.body)).toBe(201);
+    const { adaptive } = ctx.runStore.get(response.body.id).definition;
+    expect(adaptive.phases).toEqual(phases);
+    expect(adaptive.obligations.filter(item => item.source.path === TODO).map(item => item.phase)).toEqual(expected);
+  });
+
   it('is limited to the phase the request names', async () => {
     const ctx = await setup();
     writeFileSync(path.join(ctx.home, TODO), `${TODO_TEXT}\n## Phase 3: Mail\n- [ ] Mail the rota\n\n## Phase 4: Acceptance\n- [ ] A1: Keep a year of rotas\n`);

@@ -47,7 +47,7 @@ export function obligationsFile({ intent, progressFile, phases, obligations, dec
 }
 
 const phaseNumbers = value => Array.isArray(value) && value.length > 0
-  && value.every((number, index) => bounded(number, 1) && (index === 0 || number > value[index - 1]));
+  && value.every((number, index) => bounded(number, 0) && (index === 0 || number > value[index - 1]));
 
 export function validateAdaptiveBlock(value) {
   const errors = [];
@@ -78,7 +78,7 @@ export function validateAdaptiveBlock(value) {
       ids.add(id);
       check(bounded(occurrence, 1), `${field}.occurrence`, 'Expected a positive integer');
       check(printable(text) && text.length <= 1000, `${field}.text`, 'Expected 1 to 1000 printable characters');
-      check(phase === null || bounded(phase, 1), `${field}.phase`, 'Expected a positive integer or null');
+      check(phase === null || bounded(phase, 0), `${field}.phase`, 'Expected a nonnegative integer or null');
       if (!object(source, `${field}.source`, ['path', 'digest', 'line', 'section'])) continue;
       check(sourcePath(source.path), `${field}.source.path`, 'Expected request, an attachment name or a repository-relative Markdown path');
       check(isAdaptiveDigest(source.digest), `${field}.source.digest`, 'Expected a SHA-256 digest');

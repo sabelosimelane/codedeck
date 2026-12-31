@@ -62,6 +62,15 @@ describe('the units of an adaptive brief', () => {
     expect(units(fileOf({ progressFile: 'todo.md', phases: [2] }), { files })).toMatchObject({ heading: 'Phase 2: Logout', later: ['Phase 3: Reset'] });
   });
 
+  it('starts with the open task in pinned Phase 0 and keeps later work out of this round', () => {
+    const files = { 'todo.md': '## Phase 0: Skeleton\n- [ ] Create the app\n\n' + PHASES };
+    const content = fileOf({ progressFile: 'todo.md', phases: [0], obligations: [obligation('R1', 'Create the app', { phase: 0 })] });
+    const found = units(content, { files });
+    expect(found.heading).toBe('Phase 0: Skeleton');
+    expect(found.units.map(unit => unit.text)).toEqual(['Create the app']);
+    expect(found.later).toContain('Phase 2: Logout');
+  });
+
   it('is the brief itself once the pinned phases are ticked, though later ones are open', () => {
     const found = units(fileOf({ progressFile: 'todo.md', phases: [2] }), { files: { 'todo.md': PHASES.replace('[ ] Add the button', '[x] Add the button') } });
     expect(found).toMatchObject({ source: null, heading: null });
@@ -73,11 +82,11 @@ describe('the units of an adaptive brief', () => {
     const read = (more, todo = PHASES) => units(fileOf({ ...both, ...more }), { files: { 'todo.md': todo } });
     expect(read()).toMatchObject({ heading: 'Phase 3: Reset', later: [], decisions: 'owner-v1' });
     expect(read({}, PHASES.replace('[ ] Add the mail', '[x] Add the mail'))).toMatchObject({ heading: null, decisions: 'owner-v1' });
-    expect(() => read({ phases: [0] })).toThrow(/phases must be/);
+    expect(() => read({ phases: [-1] })).toThrow(/phases must be/);
     expect(() => read({ decisions: 'owner-v2' })).toThrow(/decisions must be owner-v1/);
   });
 
-  it.each([[[]], [[0]], [[3, 2]], ['2'], [null]])('refuses the pinned phases %j', phases => {
+  it.each([[[]], [[-1]], [[0, 0]], [[3, 2]], [[0.5]], [[Number.MAX_SAFE_INTEGER + 1]], ['2'], [null]])('refuses the pinned phases %j', phases => {
     expect(() => units(fileOf({ progressFile: 'todo.md', phases }), { files: { 'todo.md': PHASES } })).toThrow(/phases must be/);
   });
 

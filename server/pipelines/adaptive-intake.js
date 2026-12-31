@@ -237,7 +237,7 @@ function allTasks(text) {
     if (/^#{1,2} /.test(raw)) {
       const heading = /^## (Phase (\d+)\b.*?)\s*$/.exec(raw);
       phase = heading ? { number: Number(heading[2]), heading: heading[1] } : null;
-      if (phase) demand(Number.isSafeInteger(phase.number) && phase.number > 0, 'progressText', `Expected positive phase number at line ${line}`);
+      if (phase) demand(Number.isSafeInteger(phase.number) && phase.number >= 0, 'progressText', `Expected nonnegative phase number at line ${line}`);
     }
     const match = phase && /^\s*[-*] \[([ xX])\] (.*)$/.exec(raw);
     if (match) {
@@ -310,7 +310,7 @@ function askedPhases(sentence) {
 function phaseNumbers(list) {
   const numbers = new Set();
   for (const [, from, to = from] of list.matchAll(/(\d+)(?:\s*(?:-|–|to|through)\s*(\d+))?/gi)) {
-    demand(Number(from) >= 1 && Number(to) >= Number(from) && Number(to) - Number(from) < 100, 'input', `Phases ${from}-${to} is not a range of phases`);
+    demand(Number(from) >= 0 && Number(to) >= Number(from) && Number(to) - Number(from) < 100, 'input', `Phases ${from}-${to} is not a range of phases`);
     for (let number = Number(from); number <= Number(to); number += 1) numbers.add(number);
   }
   return [...numbers].sort((a, b) => a - b);

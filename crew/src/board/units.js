@@ -92,6 +92,7 @@ function currentPhase(root, relative, only = null) {
   return { source: relative, heading: all[at].heading, later: all.slice(at + 1).map(phase => phase.heading), units };
 }
 
+const phaseNumber = value => Number.isSafeInteger(value) && value >= 0;
 const wholeFrom1 = value => Number.isSafeInteger(value) && value >= 1;
 const textUpTo = most => value => typeof value === 'string' && value.trim() !== '' && value.length <= most && !value.includes('\0');
 const SOURCE = {
@@ -105,7 +106,7 @@ const OBLIGATION = {
   source: ['must be an object', isObject],
   occurrence: ['must be a whole number of at least 1', wholeFrom1],
   text: ['must be text of 1 to 1000 characters', textUpTo(1000)],
-  phase: ['must be a whole number or null', value => value === null || (Number.isSafeInteger(value) && value >= 0)],
+  phase: ['must be a whole number or null', value => value === null || phaseNumber(value)],
 };
 const OBLIGATIONS = {
   version: ['must be 1', value => value === 1],
@@ -116,7 +117,7 @@ const OBLIGATIONS = {
 /** Only in the file of a request that named the phases of the todo it is limited to. */
 const PHASES = {
   phases: ['must be rising phase numbers', value => Array.isArray(value) && value.length > 0
-    && value.every((number, index) => wholeFrom1(number) && (index === 0 || number > value[index - 1]))],
+    && value.every((number, index) => phaseNumber(number) && (index === 0 || number > value[index - 1]))],
 };
 
 /** Every field of `rules` is there and right, and no other is. The message names the field, never its value. */
