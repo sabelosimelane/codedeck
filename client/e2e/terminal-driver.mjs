@@ -341,12 +341,16 @@ try {
   const chat = await nextQuestion();
   for (const part of [OBJECTIVE, 'What does line 12 expect?', 'Are we going in the right direction?', 'The parser test fails on line 12.']) assert.ok(chat.text.includes(part), `the chat was not told: ${part}`);
   await panel.getByText('Reviewer is looking at the session…').waitFor();
+  assert.equal(await ask.isDisabled(), true, 'a second question could be typed before the answer');
+  assert.equal(await panel.getByRole('button', { name: 'Asking…' }).isDisabled(), true);
+  await picture('chat-waiting');
   assert.equal(await state.textContent(), 'Driving: waiting for the agent');
   chat.answer('Yes, so far. The cause is **not proven** yet.\n\n- Turn 1 asked what line 12 expects, and the answer is still open.\n- Nothing on the screen shows a passing test.');
   await panel.getByText('not proven').waitFor();
   await until('the chat to settle', () => panel.evaluate(element => element.closest('.ui-overlay').getAnimations({ subtree: true }).every(animation => animation.playState !== 'running')));
   await picture('chat');
   assert.equal(await ask.inputValue(), '');
+  assert.equal(await ask.evaluate(element => element === document.activeElement), true, 'the question did not get the focus back');
   assert.equal(keys.length, keysBeforeChat, 'the chat reached a terminal');
   assert.equal(typed.length, 2);
   await panel.getByRole('radio', { name: 'Record' }).click();

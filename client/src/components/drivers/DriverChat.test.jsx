@@ -16,7 +16,7 @@ afterEach(() => { cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 const panel = (driver = driverRow()) => <DriverPanel title="Parser fix" record={{ driver, turns: [promptTurn(1), promptTurn(2)], turnsError: null }} stale={null} stopping={false} busy={false} onStop={vi.fn()} onDriveAgain={vi.fn()} onClose={vi.fn()} />;
 const view = name => fireEvent.click(screen.getByRole('radio', { name }));
 const box = () => screen.getByRole('textbox', { name: 'Ask the driver' });
-const send = () => screen.getByRole('button', { name: /^(Ask|Sending…)$/ });
+const send = () => screen.getByRole('button', { name: /^(Ask|Asking…)$/ });
 const type = value => fireEvent.change(box(), { target: { value } });
 const posts = () => backend.sent('POST').filter(([, url]) => url === PATH);
 async function openChat(driver) {
@@ -48,16 +48,67 @@ describe('the chat with a driver', () => {
     expect(posts()).toEqual([['POST', PATH, { question: 'Are we going in the right direction?' }]]);
     expect(box().value).toBe('');
     expect(screen.getByText('Reviewer is looking at the session…')).toBeTruthy();
-    type('And then?');
+    expect(box().disabled).toBe(true);
     expect(send().disabled).toBe(true);
     backend.answerChat(DRIVER_ID, 'Yes.\n\n- The cause is **proven**.');
     await act(() => vi.advanceTimersByTimeAsync(2_100));
     expect((await screen.findByText('proven')).tagName).toBe('STRONG');
     expect(screen.queryByText('Reviewer is looking at the session…')).toBeNull();
+    expect(box().disabled).toBe(false);
+    type('And then?');
     expect(send().disabled).toBe(false);
     const reads = backend.calls.length;
     await act(() => vi.advanceTimersByTimeAsync(10_000));
     expect(backend.calls).toHaveLength(reads);
+  });
+
+  it('locks the question and shows a loader from the click until the answer is there', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await openChat();
+    let take;
+    backend.before = ({ method }) => (method === 'POST' ? new Promise(resolve => { take = () => resolve(undefined); }) : undefined);
+    const locked = () => [box().disabled, send().disabled, send().textContent, send().querySelector('.driver-chat-spinner') !== null];
+    expect(locked()).toEqual([false, true, 'Ask', false]);
+    type('Why?');
+    box().focus();
+    fireEvent.click(send());
+    expect(locked()).toEqual([true, true, 'Asking…', true]);
+    expect(box().value).toBe('Why?');
+    await act(async () => { take(); await vi.advanceTimersByTimeAsync(50); });
+    await screen.findByText('Reviewer is looking at the session…');
+    expect(locked()).toEqual([true, true, 'Asking…', true]);
+    backend.answerChat(DRIVER_ID, 'Because.');
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    await screen.findByText('Because.');
+    expect(locked()).toEqual([false, true, 'Ask', false]);
+    expect(document.activeElement).toBe(box());
+  });
+
+  it('unlocks the question again when it was refused, and when there is no answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await openChat();
+    type('password=hunter22');
+    fireEvent.click(send());
+    await screen.findByRole('alert');
+    expect(box().disabled).toBe(false);
+    type('Why?');
+    fireEvent.click(send());
+    await screen.findByText('Reviewer is looking at the session…');
+    backend.failChat(DRIVER_ID, 'Agent Reviewer did not answer. Ask again.');
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    await screen.findByText('Agent Reviewer did not answer. Ask again.');
+    expect(box().disabled).toBe(false);
+  });
+
+  it('does not take the focus from another control when the answer comes', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    backend.askChat(DRIVER_ID, 'Why?');
+    await openChat();
+    screen.getByRole('button', { name: 'Switch off' }).focus();
+    backend.answerChat(DRIVER_ID, 'Because.');
+    await act(() => vi.advanceTimersByTimeAsync(2_100));
+    await screen.findByText('Because.');
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Switch off' }));
   });
 
   it('adds a line with Shift+Enter, and sends nothing empty or too long', async () => {

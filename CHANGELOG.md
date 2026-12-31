@@ -1,5 +1,20 @@
 # Changelog
 
+## [2026-12-31] - A clearer driver window with a loader in its chat
+
+### Executive Summary
+* After **Ask**, the driver window showed little sign of work and still accepted typing. It now shows a loader with the time passed and locks the input until the answer is there. The state, the view switch and the input stay in sight while only the conversation scrolls.
+
+### Technical Details
+* **🛠️ Codebase**
+  * `client/src/components/drivers/DriverChat.jsx` locks the input from the click until the answer, failure or refusal, then gives it the focus back unless the owner moved to another control. A new answer is shown from its question on, and carries the agent's name.
+  * `client/src/components/drivers/DriverPanel.jsx` puts the state and the view switch in one fixed row.
+  * `client/src/components/drivers/terminal-driver.css` holds the layout, the loader and its reduced-motion form. **Switch off** stands at the left of the footer, away from **Ask**.
+  * `README.md` says that the input is locked while an answer is awaited.
+* **🧪 Tests**
+  * `client/src/components/drivers/DriverChat.test.jsx` covers the lock, the loader, unlocking after a refusal or failure, and the focus.
+  * `client/e2e/terminal-driver.mjs` checks the lock and the returned focus in Chrome.
+
 ## [2026-12-31] - Ask a terminal driver about its session
 
 ### Executive Summary

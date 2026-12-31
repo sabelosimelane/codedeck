@@ -128,16 +128,19 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
       footer={stopped
         ? <Button variant="primary" onClick={onDriveAgain} disabled={busy}>Drive again</Button>
         : <>
-          <Button variant="danger" onClick={onStop} disabled={stopping}>{stopping ? 'Switching off…' : 'Switch off'}</Button>
+          <Button variant="danger" className="driver-switch-off" onClick={onStop} disabled={stopping}>{stopping ? 'Switching off…' : 'Switch off'}</Button>
           {review && <Button variant="primary" onClick={onClose}>Review in terminal</Button>}
           {question && actionable && <Button variant="primary" onClick={onClose}>Answer in terminal</Button>}
         </>}>
-      <p className="driver-state" data-testid="driver-state" data-attention={attention} data-state={blocked ? 'blocked' : driver.state}>
-        {review ? (review.prompt.status === 'unconfirmed' ? 'Review the draft in the terminal' : 'Check whether the agent started') : state}
-      </p>
+      <div className="driver-panel" data-view={view}>
+      <div className="driver-panel-bar">
+        <p className="driver-state" data-testid="driver-state" data-attention={attention} data-state={blocked ? 'blocked' : driver.state}>
+          {review ? (review.prompt.status === 'unconfirmed' ? 'Review the draft in the terminal' : 'Check whether the agent started') : state}
+        </p>
+        <SegmentedControl label="Driver view" value={view} onChange={show} options={VIEWS} />
+      </div>
       {stale !== null && <Note tone="warning" role="status">{`This may be out of date: ${stale}`}</Note>}
-      <SegmentedControl label="Driver view" value={view} onChange={show} options={VIEWS} />
-      {chatOpened && <div className="driver-view" hidden={view !== 'chat'}><DriverChat key={driver.id} driver={driver} /></div>}
+      {chatOpened && <div className="driver-view" hidden={view !== 'chat'}><DriverChat key={driver.id} driver={driver} visible={view === 'chat'} /></div>}
       <div className="driver-view" hidden={view !== 'record'}>
       {review ? <PromptReview {...review} /> : question ? (
         <OwnerDecision question={question}>
@@ -158,6 +161,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
       {turns?.length === 0 && <p className="ui-field-hint">No prompts yet.</p>}
       {(review || question) && history ? <ReviewHistory key={turns.at(-1).seq} count={turns.length}>{history}</ReviewHistory> : history}
       <p className="ui-field-hint">The driver is instructed to ask before high-stakes actions. The model can miss a risk. Switching off cannot take back input that was already sent.</p>
+      </div>
       </div>
     </DriverDialog>
   );

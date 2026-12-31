@@ -30,9 +30,55 @@
 .driver-reason { margin-top: 4px !important; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .driver-turn-status { color: var(--warning); font-size: 12px; white-space: nowrap; }
 .driver-view[hidden] { display: none; }
-.driver-chat-exchanges { display: flex; flex-direction: column; gap: 18px; padding: 0; list-style: none; }
-.driver-chat-exchanges > li { display: flex; flex-direction: column; gap: 8px; }
-.driver-chat-question { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 8px; background: var(--bg-active); font-size: 13px; line-height: 1.5; }
-.driver-chat-actions { display: flex; align-items: flex-start; gap: 12px; }
-.driver-chat-actions > .ui-field-hint { flex: 1; }
-.driver-chat-count { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* The driver window: its state and the view switch stay in sight, and only the view beneath them scrolls. */
+.ui-dialog-body:has(.driver-panel) { flex: 1; min-height: 0; overflow: hidden; }
+.driver-dialog:has(> .driver-panel) { flex: 1; min-height: 0; }
+.driver-panel { display: flex; flex: 1; flex-direction: column; gap: 14px; min-height: 0; }
+.ui-dialog:has(.driver-panel[data-view="chat"]) { height: 80vh; }
+.driver-panel-bar { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; }
+.driver-panel-bar .driver-state { flex: 1 1 220px; }
+.driver-panel-bar .ui-segment { min-width: 76px; padding-block: 4px; }
+/* The room at the sides keeps focus rings whole. */
+.driver-panel > .driver-view { flex: 1; min-height: 0; margin-inline: -18px; padding-inline: 18px; overflow-y: auto; }
+.driver-panel[data-view="chat"] > .driver-view { overflow: hidden; }
+.driver-view > * { flex-shrink: 0; }
+/* Away from the action that goes on with the work, and from Ask above it. */
+.driver-switch-off { margin-right: auto; }
+
+.driver-view > .driver-chat { flex: 1; min-height: 0; gap: 10px; }
+.driver-chat > * { flex-shrink: 0; }
+.driver-chat > .driver-chat-scroll { position: relative; display: flex; flex: 1; flex-direction: column; min-height: 0; margin-inline: -18px; padding: 4px 18px 12px; overflow-y: auto; }
+.driver-chat-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.driver-chat-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; max-width: 320px; margin: auto; color: var(--text-secondary); font-size: 13px; line-height: 1.5; text-align: center; }
+.driver-chat-exchanges { display: flex; flex-direction: column; gap: 28px; padding: 0; list-style: none; }
+.driver-chat-exchanges > li { display: flex; flex-direction: column; gap: 14px; }
+.driver-chat-question { align-self: flex-end; max-width: 80%; padding: 9px 13px; border-radius: 12px 12px 3px 12px; background: var(--bg-active); font-size: 13px; line-height: 1.5; }
+.driver-chat-answer { display: flex; flex-direction: column; gap: 6px; max-width: 68ch; }
+.driver-chat-author { color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.driver-chat-thinking { display: flex; align-items: center; gap: 10px; color: var(--text-secondary); font-size: 13px; }
+.driver-chat-elapsed { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.driver-chat-dots { display: inline-flex; gap: 4px; padding: 9px 11px; border-radius: 12px 12px 12px 3px; background: var(--bg-active); }
+.driver-chat-dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: driver-chat-dot 1.2s ease-in-out infinite; }
+.driver-chat-dots i:nth-child(2) { animation-delay: 160ms; }
+.driver-chat-dots i:nth-child(3) { animation-delay: 320ms; }
+@keyframes driver-chat-dot { 0%, 60%, 100% { opacity: 0.3; transform: none; } 30% { opacity: 1; transform: translateY(-3px); } }
+
+.driver-chat-composer { border: 1px solid var(--border); border-radius: 10px; background: var(--bg-base); transition: border-color 120ms ease; }
+.driver-chat-composer:focus-within { border-color: var(--accent); }
+.driver-chat-composer[data-invalid] { border-color: var(--danger); }
+.driver-chat-composer .ui-input { display: block; max-height: 180px; padding: 10px 12px 4px; border: 0; background: transparent; field-sizing: content; min-height: 52px; resize: none; }
+.driver-chat-composer .ui-input:focus-visible { outline: none; }
+.driver-chat-composer .ui-input:disabled { color: var(--text-secondary); cursor: not-allowed; }
+.driver-chat-composer[data-locked] { background: var(--bg-elevated); }
+.driver-chat-actions { display: flex; align-items: center; gap: 12px; padding: 4px 8px 8px 12px; color: var(--text-muted); font-size: 12px; }
+.driver-chat-actions > :first-child { margin-right: auto; }
+.driver-chat-count { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.driver-chat-count[data-over] { color: var(--danger); }
+.driver-chat-actions .ui-button:has(.driver-chat-spinner) { opacity: 0.85; cursor: progress; }
+.driver-chat-spinner { animation: spin 0.8s linear infinite; }
+.driver-chat .driver-chat-disclosure { color: var(--text-muted); font-size: 11px; line-height: 1.5; }
+@media (prefers-reduced-motion: reduce) {
+  .driver-chat-dots i { opacity: 0.7; animation: none; }
+  .driver-chat-spinner { animation-duration: 3s; }
+}
