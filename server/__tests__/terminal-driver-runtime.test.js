@@ -368,6 +368,23 @@ describe('3.1 the input of every agent', () => {
     expect(read('', bar.replace('Local', 'Unknown')).input.kind).toBe('unreadable');
   });
 
+  it('recognises the full Grok worktree selector and keeps its target and draft intact', () => {
+    const rows = captured('grok/turn-complete');
+    const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const bar = '  demo-app ▾  task/save-fix-abcd1234 ▾  Worktree ▾                [unified]';
+    const read = (status, draft = '') => readInput('grok', {
+      rows: rows.with(cursorRow, '  │ ❯ ' + draft.padEnd(rows[cursorRow].length - 7) + '│').with(cursorRow + 3, status),
+      styled: '', cursorRow, cursorColumn: 6 + draft.length,
+    });
+    expect(read(bar).input.kind).toBe('empty');
+    expect(read(bar).around.below.at(-1)).toBe(bar);
+    expect(read(bar, 'Check').input).toMatchObject({ kind: 'draft', text: 'Check', cursorAtEnd: true });
+    for (const invalid of [
+      bar.replace('Worktree', 'Remote'), bar.replace('task/save-fix-abcd1234', ''), bar.replace('task/', 'task/…'),
+      bar.replace('task/', 'task/...'), bar.replace(' [unified]', ''), bar + ' alert', bar.replace('Worktree', 'Local'),
+    ]) expect(read(invalid).input.kind).toBe('unreadable');
+  });
+
   it('reads only a complete empty Grok box at the insertion point and keeps its rails', () => {
     const rows = captured('grok/turn-complete');
     const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));

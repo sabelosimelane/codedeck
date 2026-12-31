@@ -1,5 +1,16 @@
 # Changelog
 
+## [2026-12-31] - Recognise Grok prompts in worktrees
+
+### Executive Summary
+* CodeDeck can send the first prompt to an idle Grok worker when its welcome screen shows a project, branch and **Worktree** selector.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The input reader keeps the full selector so a change of project, branch or mode stops delivery. The terminal driver recognises the compact welcome card when Grok hides it during typing.
+* **🧪 Tests**
+  * Regression tests cover empty prompts, drafts, clipped branch names, changed targets and both welcome card sizes.
+
 ## [2026-12-31] - Keep Defect fix from stranding a blocked run
 
 ### Executive Summary

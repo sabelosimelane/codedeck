@@ -286,14 +286,15 @@ export function doubtAboutPiece({ before, latest, after, context, line, shown })
 // Grok hides its centered welcome card during editing. Account for
 // exactly that card, keeping the header, hooks, tip and input rule intact.
 function grokWelcomeGone(before, now) {
-  if (!before.around.below.at(-1)?.includes(' ▾  Local ▾ ')) return false;
+  if (!/ ▾  (?:Local|Worktree) ▾ /u.test(before.around.below.at(-1))) return false;
   const rows = before.around.above.filter(Boolean);
-  const start = rows.findIndex(row => /^ *╭─{118}╮$/u.test(row));
+  const start = rows.findIndex(row => /^ *╭(?:─{112}|─{118})╮$/u.test(row));
   if (start < 0) return false;
   const card = rows.slice(start, start + 14).map(row => row.trimStart());
-  if (!/^╰─{118}╯$/u.test(card[13])) return false;
+  const width = card[0].length;
+  if (card[13] !== '╰' + '─'.repeat(width - 2) + '╯') return false;
   const body = card.slice(1, -1);
-  if (!body.every(row => /^│.{118}│$/u.test(row))) return false;
+  if (!body.every(row => row.length === width && row.startsWith('│') && row.endsWith('│'))) return false;
   const labels = body.map(row => row.slice(1, -1).trim().replace(/^[⠀-⣿]+ */u, '').replace(/ +/g, ' '));
   return /^Grok Build \d+\.\d+\.\d+$/u.test(labels[1])
     && sameRows(labels, ['', labels[1], '', 'Welcome to the new Grok Build!',
@@ -309,7 +310,10 @@ function grokAbove(before, after, grown) {
   const was = before.around.above;
   const now = after.around.above;
   const header = was[0] === '' ? 1 : 0;
-  if (!was[header]?.startsWith('  [Sidebar] ')) return onlyMoved(before.around, after.around, grown, false);
+  if (!was[header]?.startsWith('  [Sidebar] ')) {
+    return onlyMoved(before.around, after.around, grown, false)
+      || (was[header]?.startsWith('  ⎇ ') && grokWelcomeGone(before, now));
+  }
   const start = header + 2;
   if (!sameRows(was.slice(0, start), now.slice(0, start)) || was.length - now.length > grown) return false;
   if (sameRows(was.filter(Boolean), now.filter(Boolean)) || grokWelcomeGone(before, now)) return true;

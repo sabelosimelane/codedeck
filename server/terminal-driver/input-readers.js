@@ -83,15 +83,14 @@ function grokBox(rows) {
   const below = rows.slice(end + 1).filter(Boolean);
   if (below.length !== 1) return null;
   const hints = below[0].match(/^  (Enter:send +│ +Opt\+Enter:newline +│ +)?(Shift\+Tab:mode +│ +Ctrl\+x:shortcuts)(?: +(\[unified\]))?$/u);
-  // On the welcome screen the entire local project selector stays in
-  // place. Keep it verbatim so a project, target or mode switch still stops us.
-  const local = /^  [\w.-]+ ▾  Local ▾ +\[unified\]$/u.test(below[0]);
-  if (!hints && !local) return null;
+  // Keep the complete welcome selector so changes of project, branch or mode stop delivery.
+  const workspace = /^  [\w.-]+ ▾  (?:Local|(?!\S*\.\.)[\w.-]+(?:\/[\w.-]+)* ▾  Worktree) ▾ +\[unified\]$/u.test(below[0]);
+  if (!hints && !workspace) return null;
   const width = rows[start - 1].length;
   for (let row = start; row < end; row += 1) {
     if (!rows[row].endsWith('│') || cellsOf(rows[row]) !== width) return null;
   }
-  if (local) return { start, end, hasSendHints: false, shortcuts: below[0] };
+  if (workspace) return { start, end, hasSendHints: false, shortcuts: below[0] };
   // A draft adds two hints and shifts the padding before [unified]. Keep the
   // stable hints and marker for the before/after check, and the model and mode verbatim.
   const shortcuts = '  ' + hints[2] + (hints[3] ? ' [unified]' : '');

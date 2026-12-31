@@ -750,27 +750,31 @@ it.each([
   expect(view('Check').input).toMatchObject({ kind: 'draft', text: 'Check', cursorAtEnd: true });
 });
 
-it('only lets the complete Grok welcome card disappear inside an unchanged local workspace', () => {
+it.each([
+  ['Local', '  [Sidebar] demo', 186, 118],
+  ['task/save-fix ▾  Worktree', '  ⎇ task/save-fix worktree ~/demo', 120, 112],
+])('only lets the complete Grok welcome card disappear inside the same workspace (%s)', (target, title, width, inner) => {
   const labels = ['', 'Grok Build  2.0.31', '', 'Welcome to the new Grok Build!',
     'Check out all the new features in /changelog or https://docs.grok.com/build/whats-new', '',
     'Resume session   ctrl+r', 'New project   ctrl+t', 'New worktree   ctrl+w', 'Changelog', 'Quit   ctrl+q', ''];
-  const card = ['╭' + '─'.repeat(118) + '╮', ...labels.map((text, index) =>
-    '│' + ((index > 0 && index <= 7 ? '  ⣿⣿  ' : '  ') + text).padEnd(118) + '│'), '╰' + '─'.repeat(118) + '╯']
-    .map(row => ' '.repeat(33) + row);
-  const above = ['', '  [Sidebar] demo', '', '  Hooks', ...card, '   Tip: Example', '', '  ╭' + '─'.repeat(180) + '╮'];
-  const view = (draft, header, project = 'demo') => {
-    const rows = [...header, '  │ ❯ ' + draft.padEnd(177) + '│', '  ╰' + '─'.repeat(144) + ' Grok 4.7 (high) · always-approve ─╯',
-      '', '  ' + project + ' ▾  Local ▾                [unified]'];
+  const card = ['╭' + '─'.repeat(inner) + '╮', ...labels.map((text, index) =>
+    '│' + ((index > 0 && index <= 7 ? '  ⣿⣿  ' : '  ') + text).padEnd(inner) + '│'), '╰' + '─'.repeat(inner) + '╯']
+    .map(row => ' '.repeat((width - inner - 2) / 2) + row);
+  const above = ['', title, '', '  Hooks', ...card, '   Tip: Example', '', '  ╭' + '─'.repeat(width - 6) + '╮'];
+  const view = (draft, header, project = 'demo', selector = target) => {
+    const rows = [...header, '  │ ❯ ' + draft.padEnd(width - 9) + '│', '  ╰' + '─'.repeat(width - 42) + ' Grok 4.7 (high) · always-approve ─╯',
+      '', '  ' + project + ' ▾  ' + selector + ' ▾                [unified]'];
     const cursorRow = header.length;
     while (rows.length < 45) rows.push('');
-    return observationOf({ rows, cursorRow, cursorColumn: 6 + draft.length, width: 186 }, { command: 'agent-host-2.0.' });
+    return observationOf({ rows, cursorRow, cursorColumn: 6 + draft.length, width }, { command: 'agent-host-2.0.' });
   };
   const after = view('Review', above.toSpliced(4, card.length, ...card.map(() => '')));
-  const check = (rows, project) => doubtAboutTyped({ before: view('', rows, project), after, line: 'Review',
+  const check = (rows, project, selector) => doubtAboutTyped({ before: view('', rows, project, selector), after, line: 'Review',
     context: context({ driver: driver({ agentCli: 'grok' }) }) });
   expect(check(above)).toBeNull();
   expect(check(above.with(3, 'Other hooks'))).toBe('above');
   expect(check(above.with(10, 'Warning'))).toBe('above');
   expect(check(above.with(11, above[11].replace('Resume', 'Remove')))).toBe('above');
   expect(check(above, 'other')).toBe('below');
+  expect(check(above, 'demo', 'task/other ▾  Worktree')).toBe('below');
 });

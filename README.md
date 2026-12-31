@@ -190,7 +190,7 @@ Once a run has started, **Drive this task** opens the same driver dialog as a on
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.
 
-For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
+For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. On the welcome screen it recognises the **Local** selector and the **Worktree** selector with a visible branch name. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
 
 While a CLI draws a prompt, the driver can reread the same empty editor or a matching start of the line. This includes a space that moved the cursor but disappeared from the terminal capture. It checks up to ten times, 100 ms apart, without sending the text again. Only the complete draft with the cursor at its end permits Enter. A changed prompt, warning or permission mode stops delivery.
 
