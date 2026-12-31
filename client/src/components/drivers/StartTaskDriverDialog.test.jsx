@@ -38,12 +38,17 @@ describe('Drive this task', () => {
     render(<StartTaskDriverDialog task={TASK} onStarted={vi.fn()} onClose={vi.fn()} />);
     await waitFor(() => expect(screen.getByRole('combobox', { name: 'Driver workflow' })).toBeTruthy());
     expect(screen.getByRole('combobox', { name: 'Driver workflow' }).value).toBe('defect-fix');
+    expect(screen.getByRole('group', { name: 'Agents' })).toBeTruthy();
+    expect(screen.getByRole('combobox', { name: 'Investigator effort' }).selectedOptions[0].textContent).toBe('Choose an agent first');
     expect(screen.getByRole('button', { name: 'Start driver' }).disabled).toBe(true);
+    expect(screen.getByRole('button', { name: 'Start driver' }).dataset.variant).toBe('secondary');
     fireEvent.change(screen.getByRole('textbox', { name: 'Bug' }), { target: { value: 'The save button stays disabled' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Investigator agent' }), { target: { value: '00000003-0000-4000-8000-000000000000' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Fixer agent' }), { target: { value: '00000003-0000-4000-8000-000000000000' } });
     fireEvent.change(screen.getByRole('combobox', { name: 'Reviewer agent' }), { target: { value: '00000003-0000-4000-8000-000000000000' } });
+    expect(screen.getByRole('combobox', { name: 'Investigator effort' }).value).toBe('max');
     expect(screen.getByRole('button', { name: 'Start driver' }).disabled).toBe(false);
+    expect(screen.getByRole('button', { name: 'Start driver' }).dataset.variant).toBe('primary');
   });
 
   it('starts with the four pinned agents and toasts success', async () => {

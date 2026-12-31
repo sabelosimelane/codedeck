@@ -1,5 +1,14 @@
 # Changelog
 
+## [2026-12-31] - Restyle Drive this task
+
+### Executive Summary
+* Drive this task groups the driver, investigator, fixer and reviewer, with each role's agent and effort on one row. Start stays unavailable until the bug and all four agents are chosen, and the task title wraps.
+
+### Technical Details
+* **💅 Polish**
+  * The four roles sit together. An unchosen worker no longer shows a greyed CLI default. Start uses the primary button only when it can be used.
+
 ## [2026-12-31] - Drive a defect fix from the task
 
 ### Executive Summary

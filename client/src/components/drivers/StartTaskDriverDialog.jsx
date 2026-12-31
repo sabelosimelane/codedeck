@@ -157,12 +157,12 @@ export default function StartTaskDriverDialog({ task, previous = null, onStarted
   const dropErrors = (...fields) => setErrors(current => current.filter(error => !fields.includes(error.field) && !fields.some(name => error.field.startsWith(`${name}.`))));
 
   return (
-    <DriverDialog title="Drive this task" subtitle={task.title} onClose={onClose} busy={busy === 'starting'} width={640} closeLabel="Close"
+    <DriverDialog title="Drive this task" subtitle={task.title} onClose={onClose} busy={busy === 'starting'} width={680} closeLabel="Close"
       footer={<>
         <Button onClick={onClose} disabled={busy === 'starting'}>Cancel</Button>
-        <Button variant="primary" type="submit" form={formId} disabled={!ready}>{busy === 'starting' ? 'Starting…' : 'Start driver'}</Button>
+        <Button variant={ready ? 'primary' : 'secondary'} type="submit" form={formId} disabled={!ready}>{busy === 'starting' ? 'Starting…' : 'Start driver'}</Button>
       </>}>
-      <form id={formId} onSubmit={submit} className="driver-form">
+      <form id={formId} onSubmit={submit} className="driver-form task-driver-form">
         {facts === null && busy !== null && <Note>Reading the saved agents…</Note>}
         {facts !== null && (
           <Field label="Driver workflow" error={errorOf('workflowId')}>
@@ -181,8 +181,9 @@ export default function StartTaskDriverDialog({ task, previous = null, onStarted
           <Note tone="warning">Add a Claude Code or Codex preset in Settings → Agents. An agent whose command already sets an effort cannot drive.</Note>
         )}
         {facts !== null && (
-          <>
-            <AgentChoice agents={facts.drivers} value={driver} disabled={busy === 'starting'} names={{ agent: 'Driver agent', effort: 'Driver effort' }} emptyLabel="Choose an agent"
+          <div className="task-driver-roles" role="group" aria-label="Agents">
+            <p className="task-driver-roles-title">Agents</p>
+            <AgentChoice agents={facts.drivers} value={driver} disabled={busy === 'starting'} role="Driver" names={{ agent: 'Driver agent', effort: 'Driver effort' }} emptyLabel="Choose an agent"
               agentError={errorOf('driver.agentId') ?? driverReason} effortError={errorOf('driver.effort')}
               onChange={({ agentId, effort }) => {
                 setDriver(agentId === '' ? NOBODY : { agentId, effort, revision: facts.drivers.find(agent => agent.id === agentId).revision });
@@ -200,7 +201,7 @@ export default function StartTaskDriverDialog({ task, previous = null, onStarted
                 }} />
             ))}
             <p className="driver-limit">{`Stops after ${facts.settings.promptCap} ${facts.settings.promptCap === 1 ? 'prompt' : 'prompts'}.`}</p>
-          </>
+          </div>
         )}
         <Note>The driver follows Defect fix on this task only. It opens the investigator, fixer and reviewer you choose, and records every action.</Note>
         {errors.filter(error => !['objective', 'workflowId', 'driver.agentId', 'driver.effort', 'investigator.agentId', 'investigator.effort', 'fixer.agentId', 'fixer.effort', 'reviewer.agentId', 'reviewer.effort'].includes(error.field)).map(error => (

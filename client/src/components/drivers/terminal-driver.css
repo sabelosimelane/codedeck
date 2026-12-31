@@ -6,6 +6,19 @@
 .driver-stale { padding: 4px 12px; color: var(--warning); font-size: 11px; }
 
 .driver-dialog, .driver-form, .driver-view, .driver-chat { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.ui-dialog:has(.task-driver-form) .ui-dialog-header > div { flex: 1; min-width: 0; }
+.ui-dialog:has(.task-driver-form) .ui-dialog-subtitle { overflow-wrap: anywhere; }
+.task-driver-roles { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-elevated); }
+.task-driver-roles-title { color: var(--text-primary); font-size: 13px; font-weight: 500; }
+.task-driver-role { display: grid; grid-template-columns: 6.75rem minmax(0, 1fr) 8.75rem; gap: 8px; align-items: center; }
+.task-driver-role-name { color: var(--text-secondary); font-size: 13px; font-weight: 500; }
+.task-driver-role-agent, .task-driver-role-effort { min-width: 0; }
+.task-driver-role select:disabled { color: var(--text-muted); background: var(--bg-base); }
+.task-driver-role-error { grid-column: 2 / -1; }
+@media (max-width: 640px) {
+  .task-driver-role { grid-template-columns: minmax(0, 1fr) 7.5rem; }
+  .task-driver-role-name, .task-driver-role-error { grid-column: 1 / -1; }
+}
 .driver-dialog p, .driver-dialog dl, .driver-dialog dd, .driver-dialog ol { margin: 0; }
 .driver-limit { color: var(--text-secondary); font-size: 12px; }
 .driver-check { display: flex; align-items: center; gap: 10px; }
