@@ -494,8 +494,8 @@ describe('3.6 one turn', () => {
       return { id, terminal };
     }
 
-    it('submits a wrapped draft once when only the answer scrolls under the pinned request', async () => {
-      const { id, terminal } = await typeDraft();
+    it.each(['›', '»'])('submits a wrapped draft once when only the answer scrolls under the pinned %s request', async marker => {
+      const { id, terminal } = await typeDraft(pinned.replace('›', marker));
       await bench.advance(199);
       expect(bench.inputs).toEqual([literal]);
       await bench.advance(1);
@@ -624,6 +624,52 @@ describe('3.6 one turn', () => {
     expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
   });
 
+  it.each([false, true])('waits for Muse paste detection and rechecks the draft (changed %s)', async changed => {
+    const terminal = bench.terminals.add('demo-1', { command: 'muse' });
+    const { id } = await deciding('demo-1', { agentCli: 'muse' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(199);
+    expect(bench.inputs).toEqual([LITERAL]);
+    if (changed) terminal.draft = 'Which';
+    await bench.advance(1);
+    expect(bench.inputs).toEqual(changed ? [LITERAL] : [LITERAL, ENTER]);
+    if (changed) expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+  });
+
+  it('observes a short OpenCode turn before the first second elapses', async () => {
+    const terminal = bench.terminals.add('demo-1', { command: 'opencode' });
+    const { id } = await deciding('demo-1', { agentCli: 'opencode' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await bench.advance(100);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+    terminal.screen = agentScreen('opencode');
+    terminal.screen.rows[23] = 'esc interrupt · Example · ctrl+p menu';
+    await bench.advance(300);
+    terminal.screen = agentScreen('opencode');
+    expect(bench.record(id)[2]).toEqual([[1, 'prompt', QUESTION, 'sent']]);
+    expect(bench.inputs).toEqual([LITERAL, ENTER]);
+  });
+
+  it('blocks a second change to a newly visible Antigravity footer', async () => {
+    const view = (draft, status) => {
+      const screen = agentScreen('agy', { width: 48, height: 27, draft });
+      screen.rows[26] = status;
+      return screen;
+    };
+    const idle = '? for shortcuts' + 'auto · Orchestrator'.padStart(33);
+    const terminal = bench.terminals.add('demo-1', { command: 'agy', screen: view(null, idle) });
+    const { id } = await deciding('demo-1', { agentCli: 'agy' });
+    bench.calls[0].answer(prompt(QUESTION));
+    await settle();
+    terminal.screen = view('Which', 'auto · Orchestrator · Gemini Neon · medium'.padStart(48));
+    await bench.advance(100);
+    expect(stored(id).question).toBeNull();
+    terminal.screen = view(QUESTION, 'auto · Orchestrator · Gemini Neon · high'.padStart(48));
+    await bench.advance(100);
+    expect(bench.inputs).toEqual([LITERAL]);
+    expect(bench.logged('driver.input_doubted')).toMatchObject([{ by: 'below' }]);
+  });
+
   describe('delayed Antigravity input', () => {
     // At 189 columns agy showed 155 of 196 characters on the first read.
     // The complete draft wraps after 185 characters, hiding the space.
@@ -659,6 +705,95 @@ describe('3.6 one turn', () => {
       await bench.advance(1_000);
       expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
       expect(bench.inputs).toEqual([literal, ENTER]);
+    });
+
+    it('logs only counts for a hidden space and the completed delivery, with no extra writes', async () => {
+      const rows = ['a'.repeat(171), 'b'.repeat(90)];
+      const { terminal, literal } = await typing(rows);
+      terminal.screen = screen([rows[0] + ' ']);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal]);
+      terminal.screen = screen(rows);
+      await bench.advance(100);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+      const echoes = bench.logged('driver.echo');
+      expect(echoes).toMatchObject([
+        { seq: 1, reading: 1, elapsedMs: 100, typed: 262, inputChars: 171, matched: 171, cursorDelta: 1, prefix: 1, exact: 0 },
+        { seq: 1, reading: 2, elapsedMs: 200, typed: 262, inputChars: 261, matched: 262, cursorDelta: 0, prefix: 0, exact: 1 },
+      ]);
+      expect(JSON.stringify(echoes)).not.toMatch(/aaaaaa|bbbbbb|shortcuts|Gemini|parser test/);
+    });
+
+    it('distinguishes mismatches and the first changed footer row without including text', async () => {
+      const { terminal, literal } = await typing();
+      terminal.screen = screen(['aaa private edit']);
+      terminal.screen.rows[31] = 'private warning';
+      await bench.advance(100);
+      const echoes = bench.logged('driver.echo');
+      expect(echoes).toMatchObject([{ matched: 3, prefix: 0, exact: 0, footerDiffersAt: 2 }]);
+      expect(JSON.stringify(echoes)).not.toContain('private');
+      expect(bench.inputs).toEqual([literal]);
+    });
+
+    it('reads the two-row intermediate frame of a split 413-character prompt', async () => {
+      const line = 'a'.repeat(179) + ' ' + 'b'.repeat(179) + ' ' + 'c'.repeat(53);
+      const screen = draft => agentScreen('agy', { width: 186, height: 45, draft });
+      const terminal = bench.terminals.add('demo-1', { command: 'agy', screen: screen(null) });
+      await deciding('demo-1', { agentCli: 'agy' });
+      bench.calls[0].answer(prompt(line));
+      await bench.advance(50);
+      terminal.screen = screen(['a'.repeat(179), 'b'.repeat(179) + ' ']);
+      await bench.advance(100);
+      terminal.screen = screen(line);
+      await bench.advance(200);
+      expect(bench.inputs.map(([name]) => name)).toEqual(['literal', 'literal', 'enter']);
+      expect(bench.inputs.slice(0, 2).map(input => input[2]).join('')).toBe(line);
+    });
+
+    it('uses whole milliseconds for observations from the production monotonic clock', async () => {
+      const { terminal, literal } = await typing();
+      const now = bench.clock.now;
+      bench.clock.now = () => now() + 0.375;
+      await bench.advance(100);
+      terminal.screen = screen(short);
+      await bench.advance(100);
+      expect(bench.logged('driver.echo')).toMatchObject([{ elapsedMs: 100 }, { elapsedMs: 200 }]);
+      expect(bench.inputs).toEqual([literal, ENTER]);
+    });
+
+    it.each([399, 400, 401, 413])('proves all %i characters across a write boundary without resending any part', async length => {
+      const line = 'x'.repeat(length);
+      const terminal = bench.terminals.add('demo-1', { command: 'agy', width: 186 });
+      await deciding('demo-1', { agentCli: 'agy' });
+      bench.calls[0].answer(prompt(line));
+      await settle();
+      terminal.screen = agentScreen('agy', { width: 186, draft: line.slice(0, length - 2) });
+      await bench.advance(length > 400 ? 150 : 100);
+      expect(bench.inputs.map(entry => entry[2])).toEqual(length > 400 ? [line.slice(0, 400), line.slice(400)] : [line]);
+      terminal.screen = null;
+      await bench.advance(100);
+      expect(bench.inputs.filter(([name]) => name === 'enter')).toEqual([ENTER]);
+    });
+
+    it('records draft shape, shortcut removal and the first footer mismatch without terminal text', async () => {
+      const { terminal } = await typing();
+      terminal.screen.rows[31] = 'Unexpected warning';
+      await bench.advance(100);
+      expect(bench.logged('driver.echo')).toMatchObject([{
+        inputKind: 'draft', inputRows: 1, lastRowChars: 155, cursorColumn: 157, footerDiffersAt: 2,
+        footerBeforeChars: 189, footerAfterChars: 18, hintRemoved: 1, prefix: 1, exact: 0,
+      }]);
+    });
+
+    it('stops on a shrinking prefix even if later text would have matched', async () => {
+      const { id, terminal, literal } = await typing();
+      await bench.advance(100);
+      terminal.screen = screen([first.slice(0, 150)]);
+      await bench.advance(100);
+      terminal.screen = screen(short);
+      await bench.advance(200);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     });
 
     it('blocks a persistent Antigravity prefix on the tenth read without retyping', async () => {
@@ -733,6 +868,34 @@ describe('3.6 one turn', () => {
       expect(bench.inputs).toEqual([literal, ENTER]);
       await bench.advance(1_000);
       expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', line, 'sent']]]);
+    });
+
+    it.each(['above', 'below', 'settling'])('does not look past a conflicting Codex prefix (%s)', async where => {
+      const { terminal, id } = await waitingForEcho();
+      if (where === 'settling') {
+        terminal.screen = null;
+        await bench.advance(100);
+      }
+      terminal.screen = agentScreen('codex', { draft: 'Check' });
+      if (where === 'above') terminal.screen.rows[0] = 'Warning';
+      if (where === 'below') terminal.screen.rows[23] = 'Warning';
+      await bench.advance(100);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+      terminal.screen = null;
+      await bench.advance(300);
+      expect(bench.inputs).toEqual([literal]);
+    });
+
+    it('stops if an already visible Codex prefix returns to empty', async () => {
+      const { terminal, id } = await waitingForEcho();
+      terminal.screen = agentScreen('codex', { draft: 'Check' });
+      await bench.advance(100);
+      terminal.screen = agentScreen('codex');
+      await bench.advance(100);
+      terminal.screen = null;
+      await bench.advance(300);
+      expect(bench.inputs).toEqual([literal]);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
     });
 
     it('blocks when Codex keeps only the start of the line through the last reading', async () => {
@@ -890,6 +1053,53 @@ describe('3.6 one turn', () => {
     /** Runs `act` once, right after this many pieces arrived. */
     const afterPiece = (count, act) => { reads().after = async name => { if (name === 'literal' && typed().length === count) act(); }; };
 
+    it.each(['edit', 'disabled', 'foreign program'])('stops on an intervening %s before typing any further Claude pieces', async kind => {
+      const { terminal, id, answer } = await answered();
+      await answer();
+      if (kind === 'edit') terminal.screen = agentScreen('claude', { width: 48, draft: 'someone else' });
+      if (kind === 'disabled') terminal.inMode = true;
+      if (kind === 'foreign program') {
+        terminal.command = 'zsh';
+        terminal.screen = agentScreen('claude', { width: 48, draft: typed()[0] });
+      }
+      await bench.advance(100);
+      terminal.screen = null;
+      terminal.command = 'claude';
+      terminal.inMode = false;
+      await bench.advance(3000);
+      expect(typed()).toHaveLength(1);
+      expect(entered()).toBe(0);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
+    it.each(['permission', 'conversation'])('stops before the next piece on a transient Claude %s change', async where => {
+      const { terminal, id, answer } = await answered();
+      await answer();
+      terminal.screen = agentScreen('claude', { width: 48, draft: typed()[0] });
+      if (where === 'permission') terminal.screen.rows[23] = '  ⏵⏵ bypass permissions on (shift+tab to cycle)';
+      else terminal.screen.rows[0] = 'Someone else started a task';
+      await bench.advance(100);
+      terminal.screen = null;
+      await bench.advance(5000);
+      expect(typed()).toHaveLength(1);
+      expect(entered()).toBe(0);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+      expect(bench.logged('driver.input_doubted')).toMatchObject([{ by: where === 'permission' ? 'below' : 'above' }]);
+    });
+
+    it('does not retry a regressed Claude draft after the last piece has already been proved', async () => {
+      const terminal = bench.terminals.add('demo-1', { command: 'claude' });
+      const { id } = await deciding('demo-1', { agentCli: 'claude' });
+      bench.calls[0].answer(prompt(QUESTION));
+      await bench.advance(100);
+      terminal.screen = agentScreen('claude', { draft: 'Which' });
+      await bench.advance(100);
+      terminal.screen = null;
+      await bench.advance(400);
+      expect(entered()).toBe(0);
+      expect(stored(id)).toEqual(blockedWith(UNCONFIRMED));
+    });
+
     it('is read back piece by piece and sent once', async () => {
       const { id, answer } = await answered();
       await answer();
@@ -924,6 +1134,20 @@ describe('3.6 one turn', () => {
       await bench.advance(20_000);
       expect(entered()).toBe(1);
       expect(bench.record(id)).toEqual(['driving', null, [[1, 'prompt', LONG, 'sent']]]);
+    });
+
+    it('allows a matching partial piece that scrolls only previously proved text out of view', async () => {
+      const { terminal, id, answer } = await answered();
+      afterPiece(12, () => {
+        terminal.screen = agentScreen('claude', { width: 48, inputRows: 3, draft: typed().join('').slice(0, -3) });
+        bench.clock.setTimeout(() => { terminal.screen = null; }, 150);
+      });
+      await answer();
+      await bench.advance(10000);
+      expect(bench.logged('driver.echo')[0]).toMatchObject({ inputKind: 'scrolled', prefix: 1, piece: 1, exact: 0 });
+      expect(typed().join('')).toBe(LONG);
+      expect(entered()).toBe(1);
+      expect(bench.record(id)[2][0][3]).toBe('sent');
     });
 
     it('is given up when a piece is not drawn at all', async () => {
@@ -1829,4 +2053,10 @@ describe('the log line of a doubted input', () => {
     const events = createDriverEvents(logger);
     expect(() => events.doubted(driver, 1, 'above', { ...differed, differsAt: value })).toThrow('terminal driver events field differsAt: must be a whole number or null');
   });
+});
+
+it.each(['private draft', null, undefined])('refuses an unrecognized echo input kind (%s)', inputKind => {
+  const events = createDriverEvents(bench.logger);
+  expect(() => events.echo({ id: 'd1', sessionId: 'demo-1', lastSeq: 1, agentCli: 'agy' }, { inputKind })).toThrow(/inputKind/);
+  expect(bench.logged('driver.echo')).toEqual([]);
 });

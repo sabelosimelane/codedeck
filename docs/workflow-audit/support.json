@@ -1330,7 +1330,7 @@
   {
     "id": "driver-prompt-drawn",
     "owner": "Driver scheduler",
-    "rule": "The driver waits for Codex and Antigravity to finish drawing the prompt. An exact prefix can permit another read. Only a verified full draft permits Enter.",
+    "rule": "Every driver may reread the unchanged empty prompt or a matching prefix. Expected hidden spaces can justify a reread. Only a verified full draft in an unchanged context permits Enter.",
     "risk": "standard",
     "sources": [
       "server/terminal-driver/engine.js",
@@ -1338,6 +1338,11 @@
       "server/terminal-driver/input-readers.js"
     ],
     "proof": [
+      ["server/__tests__/terminal-driver-turn.test.js", "waits only for explained cursor advances"],
+      ["server/__tests__/terminal-driver-engine.test.js", "blocks a second change to a newly visible Antigravity footer"],
+      ["server/__tests__/terminal-driver-engine.test.js", "records draft shape, shortcut removal"],
+      ["server/__tests__/terminal-driver-engine.test.js", "stops before the next piece on a transient Claude"],
+      ["server/__tests__/terminal-driver-opencode.test.js", "rechecks a delayed empty OpenCode frame"],
       ["server/__tests__/terminal-driver-engine.test.js", "presses Enter once when Antigravity finishes drawing"],
       ["server/__tests__/terminal-driver-engine.test.js", "blocks a persistent Antigravity prefix on the tenth read"],
       ["server/__tests__/terminal-driver-engine.test.js", "while Antigravity draws the draft"],

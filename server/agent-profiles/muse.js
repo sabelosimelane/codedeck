@@ -50,7 +50,7 @@ export function emptyWelcomePrompt(lines) {
   let i = skills + 1;
   if (/^To continue this session, run muse resume [0-9a-f-]{36}$/.test(text[i])) i++;
   return text.length === i + 4
-    && /^── Voice input \(alt\(option\)\+v to start\) ─+$/.test(text[i])
+    && VOICE_RULE.test(text[i])
     && text[i + 1] === '❯'
     && /^─+$/.test(text[i + 2])
     && /^muse-[^·]+ · [^·]+ · /.test(text[i + 3]);
@@ -90,7 +90,7 @@ function withoutTodoChecklist(lines) {
   return items === 0 ? lines : [...lines.slice(0, start), ...lines.slice(rule)];
 }
 
-const VOICE_RULE = /^── Voice input \(alt\(option\)\+v to start\) ─+$/u;
+export const VOICE_RULE = /^── Voice input \((?:alt\(option\)\+v|⌥ \+ v) to start\) ─+$/u;
 const STATUS_FOOTER = /^muse-[^·]+ · [^·]+ · \S.*$/u;
 const EXHAUSTED_WINDOW = /^You've used your (?:\d{1,3}-(?:hour|minute)|daily|weekly) quota \(resets at (?:0?[1-9]|1[0-2]):[0-5]\d [AP]M\)\.?$/i;
 

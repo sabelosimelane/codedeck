@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { showsLine, withoutSuggestion } from '../terminal-driver/input-readers.js';
+import { showsLine, showsPrefix, withoutSuggestion } from '../terminal-driver/input-readers.js';
 import { driverBench, prompt, settle } from './helpers/driver-bench.js';
 import { observationOf } from './helpers/driver-screens.js';
 
@@ -129,4 +129,51 @@ describe('Full-screen OpenCode', () => {
       bench.db.close();
     }
   });
+});
+
+it.each([true, false])('checks hidden spaces on full OpenCode (home %s)', home => {
+  const input = observe(screen({ home, draft: ['Check '] })).input;
+  expect(showsPrefix(input, 'Check now')).toBe(true);
+  expect(showsPrefix(input, 'Checkmate')).toBe(false);
+  expect(showsLine(input, 'Check', 0)).toBe(false);
+});
+
+it('recognizes the docked usage footer after the first reply and keeps its counters for comparison', () => {
+  const usage = '23.6K (2%) · $0.00 · 85% cache  ctrl+p commands';
+  const read = (draft, status = usage) => {
+    const image = screen({ home: false, draft });
+    image.rows[29] = '  ~/demo'.padEnd(145 - status.length) + status + '    ~/demo:main';
+    return observe(image);
+  };
+  expect(read(null).input.kind).toBe('empty');
+  expect(read(parts).input.kind).toBe('draft');
+  expect(read(parts).around.below.some(row => row.endsWith(usage))).toBe(true);
+  expect(read(null, usage.replace('85%', '99.4%')).input.kind).toBe('empty');
+  expect(read(null, usage.replace('85%', '100.1%')).input.kind).toBe('unreadable');
+  for (const footer of ['ctrl+p commands', usage.replace('85%', '185%'), usage.replace('cache', 'warning'), usage + ' alert']) {
+    expect(read(null, footer).input.kind).toBe('unreadable');
+  }
+});
+
+it.each(['unchanged', 'warning', 'resized', 'expired'])('rechecks a delayed empty OpenCode frame (%s)', async scenario => {
+  const bench = driverBench();
+  try {
+    const terminal = bench.terminals.add('demo-1', { command: 'opencode', screen: screen({ home: false }) });
+    bench.engine.start();
+    const { id } = bench.drive('demo-1', { agentCli: 'opencode' });
+    await bench.advance(5000);
+    bench.calls[0].answer(prompt(line));
+    await settle();
+    if (scenario === 'warning') terminal.screen.rows[4] = 'Warning';
+    if (scenario === 'resized') terminal.screen.width += 1;
+    await bench.advance(scenario === 'expired' ? 1000 : 100);
+    expect(bench.inputs).toEqual([['literal', 'demo-1', line]]);
+    expect(bench.record(id)[2][0][3]).toBe(scenario === 'unchanged' ? 'pending' : 'unconfirmed');
+    terminal.screen = screen({ home: false, draft: parts });
+    await bench.advance(100);
+    expect(bench.inputs.map(([name]) => name)).toEqual(scenario === 'unchanged' ? ['literal', 'enter'] : ['literal']);
+  } finally {
+    await bench.engine.close();
+    bench.db.close();
+  }
 });
