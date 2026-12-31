@@ -80,6 +80,23 @@ it('keeps the saved launcher for ordinary and adaptive work, including spaces in
   expect(bad.stderr).not.toContain(portable);
 });
 
+it('sends the selected committed base as a separate argument for remote checks', async () => {
+  for (const base of ['HEAD', 'refs/heads/release/next']) {
+    runner.run.mockResolvedValueOnce({ stdout: JSON.stringify({ ready: true }) });
+    await service.checkDevelopRoot('/repo', { host, launchCommand: agents[0].launchCommand, base });
+    const [, args] = runner.run.mock.lastCall;
+    expect(args.slice(-7)).toEqual(['checks', '--worktree', '/repo', '--intent', 'deliver', '--base', base]);
+  }
+});
+
+it('refuses invalid base refs before building or contacting the host', async () => {
+  for (const base of [null, false, '', 'main', 'HEAD~1', 'refs/tags/main', 'refs/heads/', 'refs/heads/a..b', 'refs/heads/bad ref']) {
+    await expect(service.checkDevelopRoot('/repo', { host, launchCommand: agents[0].launchCommand, base })).rejects.toThrow(/base/);
+  }
+  expect(build).not.toHaveBeenCalled();
+  expect(runner.run).not.toHaveBeenCalled();
+});
+
 it('refuses missing hosts, invalid check replies and unavailable commands without a local retry', async () => {
   await expect(service.adaptiveAgent({ ...select, host: 'unknown' })).rejects.toMatchObject({ status: 409 });
   const check = (intent = 'deliver', launchCommand = 'codedeck-crew run --profile trial') =>

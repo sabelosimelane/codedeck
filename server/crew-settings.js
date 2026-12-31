@@ -11,7 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
-import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
+import { DEVELOPMENT_PROFILE_RULE, isBranchName, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
 import { validateQualitySource } from '../shared/crew-quality.mjs';
 import { STARTER_ROTATIONS, validateCrewStarters } from '../shared/crew-starters.mjs';
 import { crewStatuses, isCrewRunId, validateCrewActivityPage, validateCrewEffortSource, validateCrewPerformancePage, validateCrewRecoveryPage, validateCrewRecoveryReply, validateCrewReusePage, validateCrewStaffingPage } from '../shared/crew-performance.mjs';
@@ -417,16 +417,23 @@ export function createCrewSettings({
     starters,
     isCrewLaunch,
     /** The same discovery that runs in a member's checkout, without executing any commands. */
-    async checkDevelopRoot(root, { host = 'local', intent = 'deliver', launchCommand } = {}) {
+    async checkDevelopRoot(root, { host = 'local', intent = 'deliver', launchCommand, base } = {}) {
       if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) throw new Error('crew settings: root must be an absolute path');
       if (!INTENTS.includes(intent)) throw new TypeError('Expected deliver or diagnose intent');
       if (typeof host !== 'string' || !host.trim()) throw new TypeError('Expected a host');
+      const args = ['checks', '--worktree', root, '--intent', intent];
+      if (base !== undefined) {
+        const prefix = 'refs/heads/';
+        if (base !== 'HEAD' && !(typeof base === 'string' && base.startsWith(prefix) && isBranchName(base.slice(prefix.length))))
+          throw new TypeError('Expected a check base of HEAD or a local branch ref');
+        args.push('--base', base);
+      }
       const ready = reply => {
         if (!isObject(reply) || reply.ready !== true) throw new Error('crew checks: expected ready to be true');
         if (Object.hasOwn(reply, 'bootstrap') && (reply.bootstrap !== true || intent !== 'deliver'))
           throw new Error('crew checks: invalid bootstrap');
       };
-      return ask(['checks', '--worktree', root, '--intent', intent], null, ready, host === 'local' ? null : { host, launchCommand });
+      return ask(args, null, ready, host === 'local' ? null : { host, launchCommand });
     },
     save: settings => ask(['settings', '--save'], JSON.stringify(settings), checkedReply),
     /** The models each CLI offers: apart from the settings, because one CLI takes seconds to list its own. */

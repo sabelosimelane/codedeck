@@ -129,6 +129,32 @@ async function setup({ adaptiveSafeguards, host = 'local' } = {}) {
 }
 
 describe('the Adaptive preview', () => {
+  it.each([
+    [null, undefined, 'HEAD'],
+    ['release/default', undefined, 'refs/heads/release/default'],
+    ['release/default', 'release/next', 'refs/heads/release/next'],
+  ])('checks a new task against its base, then checks the actual checkout (%s, %s)', async (defaultBaseBranch, baseBranch, base) => {
+    const ctx = await setup();
+    ctx.settingsStore.update({ ...ctx.settingsStore.get(), defaultBaseBranch });
+    for (const branch of [defaultBaseBranch, baseBranch].filter(Boolean)) ctx.git('branch', branch);
+    writeFileSync(path.join(ctx.home, 'untracked.txt'), 'Main only');
+    const body = ctx.intent({ newTask: { title: 'Rota export', baseBranch } });
+    const seen = await ctx.preview(body);
+    expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+    const options = { host: 'local', intent: 'deliver', launchCommand: ctx.builders.launchCommand + ' --auto-checks --policy adaptive-v1 --intent deliver' };
+    expect(ctx.policy.checkRoot).toHaveBeenCalledExactlyOnceWith(ctx.home, { ...options, base });
+    ctx.policy.checkRoot.mockClear();
+    const started = await ctx.start(body, seen.body.digest);
+    expect(started.status, JSON.stringify(started.body)).toBe(201);
+    const run = ctx.runStore.get(started.body.id);
+    expect(run.worktreePath).not.toBe(ctx.home);
+    expect(existsSync(path.join(run.worktreePath, 'untracked.txt'))).toBe(false);
+    const calls = ctx.policy.checkRoot.mock.calls;
+    expect(calls.length).toBeGreaterThan(1);
+    for (const call of calls.slice(0, -1)) expect(call).toEqual([ctx.home, { ...options, base }]);
+    expect(calls.at(-1)).toEqual([run.worktreePath, options]);
+  });
+
   it('checks the requested intent on the selected host and starts with the pinned command', async () => {
     const host = 'devbox';
     const ctx = await setup({ host });

@@ -1936,6 +1936,8 @@ export function createPipelinesRouter(deps) {
       });
     }
 
+    // Preview, Start and task creation must agree on the branch. A null base starts at HEAD.
+    const baseBranch = forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null;
     async function inspectLaunch(resolved, originalIdentity) {
       let roots = [location.path];
       if (task) {
@@ -1954,8 +1956,11 @@ export function createPipelinesRouter(deps) {
       } else if (forNewTask) {
         roots = askedRoots();
       }
+      // A new task excludes Main's local files. Once it exists, inspect the actual worktree.
+      const fromCommit = forNewTask && !task && body.moveMainChanges !== true;
       if (developmentAgent) await checkDevelopment(() => developmentPolicy.checkRoot(roots[0], {
         host: runHost, intent: request?.intent ?? 'deliver', launchCommand: developmentAgent.launchCommand,
+        ...(fromCommit && { base: baseBranch === null ? 'HEAD' : 'refs/heads/' + baseBranch }),
       }));
       const choices = preview ?? body.preflight ?? {decisions:[], additions:[]};
       const template = workflow.progressFile;
@@ -1972,7 +1977,7 @@ export function createPipelinesRouter(deps) {
         ...(body.developmentProfile !== undefined && { developmentProfile: body.developmentProfile }),
         disabledSteps: body.disabledSteps ?? [],
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
-        baseBranch: forNewTask ? body.newTask.baseBranch ?? settings.defaultBaseBranch : null,
+        baseBranch,
         startIn:reviewedRoots.length > 1 ? body.startIn ?? null : null, moveMain:body.moveMainChanges === true,
         head:check.head, dirty:check.dirty,
       };
@@ -2087,9 +2092,6 @@ export function createPipelinesRouter(deps) {
         if (!typed && !String(body.input ?? '').trim()) {
           throw fieldError('input', 'Provide a title or nonblank input for a new task');
         }
-        // The branch the task is cut from: the one the run names, else the default of the settings,
-        // else none, and the task starts from the commit Main is on as it always did.
-        const baseBranch = body.newTask.baseBranch ?? settings.defaultBaseBranch;
         taskPlan = await taskService.plan({
           project: project.name,
           host: runHost,
