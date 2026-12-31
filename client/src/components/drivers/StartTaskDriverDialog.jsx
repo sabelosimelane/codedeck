@@ -157,7 +157,7 @@ export default function StartTaskDriverDialog({ task, previous = null, onStarted
   const dropErrors = (...fields) => setErrors(current => current.filter(error => !fields.includes(error.field) && !fields.some(name => error.field.startsWith(`${name}.`))));
 
   return (
-    <DriverDialog title="Drive this task" subtitle={task.title} onClose={onClose} busy={busy === 'starting'} width={680} closeLabel="Close"
+    <DriverDialog title="Drive this task" subtitle={task.title} onClose={onClose} busy={busy === 'starting'} width={720} closeLabel="Close"
       footer={<>
         <Button onClick={onClose} disabled={busy === 'starting'}>Cancel</Button>
         <Button variant={ready ? 'primary' : 'secondary'} type="submit" form={formId} disabled={!ready}>{busy === 'starting' ? 'Starting…' : 'Start driver'}</Button>
