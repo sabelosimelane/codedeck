@@ -11,7 +11,7 @@ const POLL_MS = 2_000;
 const COUNT_FROM = DRIVER_LIMITS.chatQuestion * 0.8;
 
 /** The chat as the server has it, read again every two seconds while an answer is awaited. */
-function useDriverChat(id) {
+function useDriverChat(id, readChat) {
   const [chat, setChat] = useState({ exchanges: null, error: null });
   const signalRef = useRef(null);
   const readRef = useRef(0);
@@ -25,7 +25,7 @@ function useDriverChat(id) {
     // Only the read that began last knows of the question that was sent last.
     const isLatest = () => !signal.aborted && readRef.current === read;
     try {
-      const exchanges = await getDriverChat(id, { signal });
+      const exchanges = await readChat(id, { signal });
       if (isLatest()) setChat({ exchanges, error: null });
       return exchanges;
     } catch (error) {
@@ -53,7 +53,7 @@ function useDriverChat(id) {
 const clock = seconds => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
 
 /** An answer can take minutes, so the loader also shows how long it has been. */
-function Thinking({ agentName, since }) {
+function Thinking({ looking, since }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);
@@ -62,17 +62,17 @@ function Thinking({ agentName, since }) {
   return (
     <div className="driver-chat-thinking">
       <span className="driver-chat-dots" aria-hidden="true"><i /><i /><i /></span>
-      <span>{`${agentName} is looking at the session…`}</span>
+      <span>{looking}</span>
       <span className="driver-chat-elapsed" aria-hidden="true">{clock(Math.max(0, Math.floor((now - Date.parse(since)) / 1_000)))}</span>
     </div>
   );
 }
 
-function Exchange({ exchange, agentName }) {
+function Exchange({ exchange, agentName, looking }) {
   return (
     <li>
       <p className="driver-text driver-chat-question">{exchange.question}</p>
-      {exchange.status === 'pending' && <Thinking agentName={agentName} since={exchange.createdAt} />}
+      {exchange.status === 'pending' && <Thinking looking={looking} since={exchange.createdAt} />}
       {exchange.status === 'answered' && (
         <div className="driver-chat-answer">
           <span className="driver-chat-author">{agentName}</span>
@@ -84,9 +84,21 @@ function Exchange({ exchange, agentName }) {
   );
 }
 
-/** Questions of the owner about a driven session, answered by the driver's agent. Asking changes nothing in the terminal. */
-export default function DriverChat({ driver, visible }) {
-  const { exchanges, error: readError, waiting, refresh } = useDriverChat(driver.id);
+const TERMINAL_CHAT = {
+  get: getDriverChat,
+  ask: askDriver,
+  canAsk: driver => driver.currentTerminal,
+  looking: agentName => `${agentName} is looking at the session…`,
+  empty: 'Ask what the driver makes of the session, for example whether it is going in the right direction.',
+  gone: 'Nothing was asked about this session.',
+  disclosure: 'The driver’s AI provider gets your question with the objective, the turns and the terminal text. It changes nothing in the terminal or in what the driver does.',
+  unavailable: 'The terminal is gone, so the driver cannot look at it any more.',
+};
+
+/** Questions of the owner about a driven session or a task run. Asking changes nothing the driver does. */
+export default function DriverChat({ driver, visible, chat = TERMINAL_CHAT }) {
+  const { exchanges, error: readError, waiting, refresh } = useDriverChat(driver.id, chat.get);
+  const canAsk = chat.canAsk(driver);
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState(null);
@@ -114,7 +126,7 @@ export default function DriverChat({ driver, visible }) {
 
   const question = normalizeText('chatQuestion', draft);
   const invalid = draft.trim() !== '' && question.error !== null;
-  const ready = exchanges !== null && !asking && driver.currentTerminal && question.error === null;
+  const ready = exchanges !== null && !asking && canAsk && question.error === null;
 
   async function send() {
     if (!ready || submitted.current) return;
@@ -124,7 +136,7 @@ export default function DriverChat({ driver, visible }) {
     const before = last?.seq ?? 0;
     let failure = null;
     try {
-      await askDriver(driver.id, question.value);
+      await chat.ask(driver.id, question.value);
     } catch (error) {
       failure = error;
     }
@@ -145,21 +157,19 @@ export default function DriverChat({ driver, visible }) {
         {exchanges?.length === 0 && (
           <div className="driver-chat-empty">
             <MessageCircle size={16} aria-hidden="true" />
-            <p>{driver.currentTerminal
-              ? 'Ask what the driver makes of the session, for example whether it is going in the right direction.'
-              : 'Nothing was asked about this session.'}</p>
+            <p>{canAsk ? chat.empty : chat.gone}</p>
           </div>
         )}
         {exchanges?.length > 0 && (
           <ol className="driver-chat-exchanges" aria-label="Questions and answers">
-            {exchanges.map(exchange => <Exchange key={exchange.seq} exchange={exchange} agentName={driver.agentName} />)}
+            {exchanges.map(exchange => <Exchange key={exchange.seq} exchange={exchange} agentName={driver.agentName} looking={chat.looking(driver.agentName)} />)}
           </ol>
         )}
       </div>
       {readError !== null && <Note tone="warning" role="status">{`The chat could not be read: ${readError.message}`}</Note>}
-      <div ref={composerRef} className="driver-chat-composer" data-locked={asking || !driver.currentTerminal || undefined} data-invalid={invalid || undefined}>
+      <div ref={composerRef} className="driver-chat-composer" data-locked={asking || !canAsk || undefined} data-invalid={invalid || undefined}>
         <TextArea label="Ask the driver" rows={2} placeholder={waiting ? 'You can ask again when the answer is there' : 'Are we going in the right direction?'}
-          value={draft} invalid={invalid} disabled={asking || !driver.currentTerminal}
+          value={draft} invalid={invalid} disabled={asking || !canAsk}
           onChange={value => { setDraft(value); setRefusal(null); }}
           onKeyDown={event => {
             if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
@@ -175,9 +185,7 @@ export default function DriverChat({ driver, visible }) {
         </div>
       </div>
       {problem !== null && <span className="ui-field-error" role="alert">{problem}</span>}
-      <p className="driver-chat-disclosure">{driver.currentTerminal
-        ? 'The driver’s AI provider gets your question with the objective, the turns and the terminal text. It changes nothing in the terminal or in what the driver does.'
-        : 'The terminal is gone, so the driver cannot look at it any more.'}</p>
+      <p className="driver-chat-disclosure">{canAsk ? chat.disclosure : chat.unavailable}</p>
     </section>
   );
 }

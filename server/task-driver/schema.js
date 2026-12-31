@@ -62,6 +62,18 @@ const DEFINITIONS = [
     PRIMARY KEY (driver_id, seq),
     FOREIGN KEY (driver_id, seq) REFERENCES task_driver_turns(driver_id, seq) ON DELETE CASCADE
   )`],
+  ['task_driver_chats', `CREATE TABLE task_driver_chats (
+    driver_id TEXT NOT NULL REFERENCES task_drivers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    question TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','answered','failed')),
+    answer TEXT,
+    failure TEXT CHECK (failure IN ('no_answer','terminal_unreadable','terminal_gone','interrupted')),
+    created_at TEXT NOT NULL,
+    settled_at TEXT,
+    PRIMARY KEY (driver_id, seq)
+  )`],
+  ['task_driver_chats_pending', "CREATE UNIQUE INDEX task_driver_chats_pending ON task_driver_chats (driver_id) WHERE status = 'pending'"],
   ['task_drivers_task', 'CREATE INDEX task_drivers_task ON task_drivers (task_id, created_at DESC)'],
   ['task_drivers_driving', "CREATE UNIQUE INDEX task_drivers_driving ON task_drivers (task_id) WHERE state = 'driving'"],
   ['task_driver_workers_session', 'CREATE INDEX task_driver_workers_session ON task_driver_workers (session_id)'],

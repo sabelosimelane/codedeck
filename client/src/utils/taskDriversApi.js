@@ -117,6 +117,20 @@ export async function stopTaskDriver(id, { signal } = {}) {
   return driver;
 }
 
+export async function getTaskDriverChat(id, { signal } = {}) {
+  if (uuidError(id)) throw new TypeError('task driver request: id must be a UUID');
+  const body = await request(`/api/task-drivers/${id}/chat`, { signal });
+  if (!Array.isArray(body?.data)) throw new TaskDriverApiError('invalid', 'The server sent an invalid driver response');
+  return body.data;
+}
+
+export async function askTaskDriver(id, question, { signal } = {}) {
+  if (uuidError(id)) throw new TypeError('task driver request: id must be a UUID');
+  const checked = normalizeText('chatQuestion', question);
+  if (checked.error !== null) throw new TaskDriverApiError('refused', checked.error, { status: 400, errors: [{ field: 'question', message: checked.error }] });
+  return request(`/api/task-drivers/${id}/chat`, { method: 'POST', body: { question: checked.value }, status: 202, signal });
+}
+
 export async function replyToTaskDriver(id, answer, { signal } = {}) {
   if (typeof answer !== 'string' || answer.trim() === '') {
     throw new TaskDriverApiError('refused', 'Write a reply', { status: 400, errors: [{ field: 'answer', message: 'Write a reply' }] });

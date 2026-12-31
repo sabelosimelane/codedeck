@@ -887,7 +887,7 @@ const taskDrivers = createTaskDriverService({
   pathExists: worktreePathExists,
 });
 taskDriversRef.current = taskDrivers;
-app.use(createTaskDriversRouter({ store: taskDrivers.store, rules: taskDrivers.rules, engine: taskDrivers.engine }));
+app.use(createTaskDriversRouter({ store: taskDrivers.store, rules: taskDrivers.rules, engine: taskDrivers.engine, chat: taskDrivers.chat, chats: taskDrivers.chats }));
 const pipelineRequestStore = createRequestStore(db);
 pipelineRunStoreForMobile = pipelineRunStore;
 const pipelineDecisionStore = createDecisionStore(db);

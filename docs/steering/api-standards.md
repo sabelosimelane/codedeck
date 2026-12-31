@@ -135,6 +135,8 @@ While the driver is blocked, both see the terminal as it is.
 | GET `/api/task-drivers/:id/turns` | 200, `{ data }` of every recorded action |
 | PUT `/api/task-drivers/:id` | Body `{state: "stopped"}`. 200, the stopped driver |
 | POST `/api/task-drivers/:id/replies` | Body `{answer}`. 200, the driver after the reply. 409 when it is not waiting |
+| GET `/api/task-drivers/:id/chat` | 200, `{ data }` of every chat exchange about that run, oldest first |
+| POST `/api/task-drivers/:id/chat` | Body `{question}`. 202, the pending exchange. The answer is read from the list |
 
 Errors are RFC 9457 problem details with `message` and `traceId`.
 

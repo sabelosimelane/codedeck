@@ -1,5 +1,15 @@
 # Changelog
 
+## [2026-12-31] - Use the driver dialog for Defect fix
+
+### Executive Summary
+* A Defect fix run opens the same driver dialog as a one-terminal driver. Record and Chat cover the whole run, and a question is answered there.
+
+### Technical Details
+* **✨ Feature**
+  * The task button still says **Driver needs you**. Opening it lands on Record, Chat, the question and Switch off.
+  * Chat asks the driver about the run and the workers it opened. It changes nothing the driver does.
+
 ## [2026-12-31] - Restyle Drive this task
 
 ### Executive Summary

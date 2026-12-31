@@ -184,6 +184,8 @@ Choose a shared advisor for your local terminal agents and insert follow-ups whe
 
 **Drive this task** on a task starts a driver workflow. For now the only one is **Defect fix**. You write the bug and choose four saved agents with effort: the driver (Claude Code or Codex), the investigator, the fixer and the reviewer. Investigator and fixer may be the same saved agent at different efforts. The driver opens only terminals in that task, follows the Defect fix outline, and keeps a record of every action. A task that already has an unfinished workflow run cannot take this driver. Run workflow is unchanged.
 
+Once a run has started, **Drive this task** opens the same driver dialog as a one-terminal driver. **Record** and **Chat** cover the whole run, including the workers it opened. If the driver asks you, the question and **Your reply** are in that dialog. The task button says **Driver needs you** until you answer. **Switch off** stops the run.
+
 ## Terminal driver
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.

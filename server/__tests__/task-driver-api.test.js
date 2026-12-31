@@ -4,6 +4,7 @@ import express from 'express';
 import request from 'supertest';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createTaskDriversRouter } from '../routes/task-drivers.js';
+import { createTaskDriverChatStore } from '../task-driver/chat-store.js';
 import { createTaskDriverStartRules } from '../task-driver/start-rules.js';
 import { createTaskDriverStore } from '../task-driver/store.js';
 
@@ -36,12 +37,14 @@ beforeEach(() => {
   };
   runs = [];
   store = createTaskDriverStore(db);
+  const chats = createTaskDriverChatStore(db);
   engine = { watch: vi.fn(), stop: vi.fn((id, ending) => store.stop(id, ending)), reply: vi.fn((id, answer) => store.reply(id, answer)) };
+  const chat = { ask: vi.fn((driver, question) => chats.ask(driver.id, question)) };
   const rules = createTaskDriverStartRules({
     agentStore: agents, taskStore: tasks, runStore: { list: () => runs }, pathExists: async () => true, store, promptCap: () => 15,
   });
   app = express();
-  app.use(createTaskDriversRouter({ store, rules, engine }));
+  app.use(createTaskDriversRouter({ store, rules, engine, chat, chats }));
   app.locals.driver = driver;
   app.locals.worker = worker;
 });
@@ -95,5 +98,15 @@ describe('task driver API', () => {
     delete body.reviewer;
     const response = await request(app).post('/api/task-drivers').send(body);
     expect(response.status).toBe(400);
+  });
+
+  it('takes a chat question about the run and lists it', async () => {
+    const started = await request(app).post('/api/task-drivers').send(startBody());
+    const asked = await request(app).post(`/api/task-drivers/${started.body.id}/chat`).send({ question: 'Are we going in the right direction?' });
+    expect(asked.status).toBe(202);
+    expect(asked.body).toMatchObject({ seq: 1, question: 'Are we going in the right direction?', status: 'pending' });
+    const listed = await request(app).get(`/api/task-drivers/${started.body.id}/chat`);
+    expect(listed.status).toBe(200);
+    expect(listed.body.data).toHaveLength(1);
   });
 });

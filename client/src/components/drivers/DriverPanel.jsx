@@ -11,14 +11,34 @@ const ACTIVITIES = {
   waiting_for_agent: 'Driving: waiting for the agent',
   deciding: 'Driving: deciding',
   sending: 'Driving: sending a prompt',
+  launching: 'Driving: opening a worker',
   blocked: 'Blocked: needs you',
+};
+const TASK_STOPS = {
+  owner: 'Switched off',
+  end_state_reached: 'End state reached',
+  session_ended: 'A worker terminal ended',
+  driver_failed: 'Driver failed',
+  task_ended: 'The task ended',
+};
+const TASK_ACTIONS = {
+  open_worker: role => `Opened the ${role}`,
+  close_worker: role => `Closed the ${role}`,
+  accept_review: () => 'Review accepted',
+  done: () => 'End state reached',
 };
 // An `ask_owner` turn without words is from a driver that ended with its question.
 const CLOSINGS = { ask_owner: 'Handed back to you', done: 'End state reached' };
 // A prompt that was sent needs no label; the other three must not be mistaken for one.
 const STATUSES = { pending: 'Pending', unconfirmed: 'Unconfirmed', not_accepted: 'Not accepted' };
 
-const textOf = turn => (turn.action === 'prompt' ? turn.prompt : turn.message ?? CLOSINGS[turn.action]);
+const textOf = turn => (turn.action === 'prompt' ? turn.prompt : turn.message ?? CLOSINGS[turn.action] ?? TASK_ACTIONS[turn.action]?.(turn.role) ?? turn.action);
+const taskQuestionSeq = ({ driver, turns, turnsError }) => {
+  if (turnsError !== null || driver.activity !== 'blocked' || !readDriverQuestion(driver.message)) return null;
+  const last = turns?.at(-1);
+  if (last?.action !== 'ask_owner' || last.message !== driver.message || last.seq !== driver.questionSeq) return null;
+  return last.seq;
+};
 const HISTORY_LABELS = { decision: 'Asked you', delivery: 'Delivery issue', paused: 'Paused' };
 function labelOf(driver, turn) {
   if (turn.message === null) return STATUSES[turn.status];
@@ -92,21 +112,24 @@ function ReviewHistory({ count, children }) {
 const VIEWS = [{ value: 'record', label: 'Record' }, { value: 'chat', label: 'Chat' }];
 
 /** What one driver was asked to do, what it did and why it ended. `record` is `{ driver, turns, turnsError }`. */
-export default function DriverPanel({ title, record, stale, stopping, busy, onReply, onStop, onDriveAgain, onClose }) {
+export default function DriverPanel({ title, record, stale, stopping, busy, onReply, onStop, onDriveAgain, onClose, run = null, chat = null }) {
   const { driver, turns, turnsError } = record;
+  const task = run !== null;
   const [view, setView] = React.useState('record');
   // Read when it is first opened, and kept from then on: an unsent question or reply must survive a look at the other view.
   const [chatOpened, setChatOpened] = React.useState(false);
   const show = next => { setView(next); if (next === 'chat') setChatOpened(true); };
   const stopped = driver.state === 'stopped';
   const blocked = driver.activity === 'blocked';
-  const actionable = blocked && driver.currentTerminal && !stopping && stale === null;
-  const review = actionable && turnsError === null ? deliveryToReview(driver, turns) : null;
+  const actionable = blocked && (task || driver.currentTerminal) && !stopping && stale === null;
+  const review = !task && actionable && turnsError === null ? deliveryToReview(driver, turns) : null;
   const attention = driverAttention(driver);
   const question = attention === 'decision' && readDriverQuestion(driver.message);
-  const seq = question && actionable && onReply ? decisionSeq(record) : null;
+  const seq = question && actionable && onReply ? (task ? taskQuestionSeq(record) : decisionSeq(record)) : null;
   const states = { decision: question ? 'Needs you' : ACTIVITIES.blocked, delivery: 'Delivery issue', paused: 'Driver paused' };
-  const state = stopped ? `Stopped: ${DRIVER_STOP_LABELS[driver.stopReason]}` : blocked ? states[attention] : ACTIVITIES[driver.activity];
+  const stopLabel = task ? TASK_STOPS[driver.stopReason] ?? driver.stopReason : DRIVER_STOP_LABELS[driver.stopReason];
+  const waiting = task && driver.activity === 'waiting_for_agent' ? 'Driving: waiting for a worker' : ACTIVITIES[driver.activity];
+  const state = stopped ? `Stopped: ${stopLabel}` : blocked ? states[attention] : waiting;
   // The owner is asked about such a prompt in the next turn. Once the driver went on from there, they have looked.
   const inputLeft = (stopped || blocked) && turns?.slice(-2).some(turn => turn.status === 'unconfirmed');
   const history = turns?.length > 0 && (
@@ -118,7 +141,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
             <p className="driver-text">{textOf(turn)}</p>
             {!(turn.message && readDriverQuestion(turn.message)) && <p className="driver-text driver-reason">{turn.reason}</p>}
           </div>
-          {labelOf(driver, turn) !== undefined && <span className="driver-turn-status" data-testid="turn-status" data-status={turn.status}>{labelOf(driver, turn)}</span>}
+          {(task ? turn.role ?? turn.action : labelOf(driver, turn)) !== undefined && <span className="driver-turn-status" data-testid="turn-status" data-status={turn.status}>{task ? turn.role ?? turn.action : labelOf(driver, turn)}</span>}
         </li>
       ))}
     </ol>
@@ -129,8 +152,8 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
         ? <Button variant="primary" onClick={onDriveAgain} disabled={busy}>Drive again</Button>
         : <>
           <Button variant="danger" className="driver-switch-off" onClick={onStop} disabled={stopping}>{stopping ? 'Switching off…' : 'Switch off'}</Button>
-          {review && <Button variant="primary" onClick={onClose}>Review in terminal</Button>}
-          {question && actionable && <Button variant="primary" onClick={onClose}>Answer in terminal</Button>}
+          {!task && review && <Button variant="primary" onClick={onClose}>Review in terminal</Button>}
+          {!task && question && actionable && <Button variant="primary" onClick={onClose}>Answer in terminal</Button>}
         </>}>
       <div className="driver-panel" data-view={view}>
       <div className="driver-panel-bar">
@@ -140,27 +163,44 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
         <SegmentedControl label="Driver view" value={view} onChange={show} options={VIEWS} />
       </div>
       {stale !== null && <Note tone="warning" role="status">{`This may be out of date: ${stale}`}</Note>}
-      {chatOpened && <div className="driver-view" hidden={view !== 'chat'}><DriverChat key={driver.id} driver={driver} visible={view === 'chat'} /></div>}
+      {chatOpened && <div className="driver-view" hidden={view !== 'chat'}><DriverChat key={driver.id} driver={driver} visible={view === 'chat'} chat={chat ?? undefined} /></div>}
       <div className="driver-view" hidden={view !== 'record'}>
       {review ? <PromptReview {...review} /> : question ? (
         <OwnerDecision question={question}>
-          {seq === null ? actionable && <p>Answer in the terminal. Opening it sends nothing.</p> : <ReplyComposer key={`${driver.id}:${seq}`} reply={answer => onReply(driver, seq, answer)} />}
+          {seq === null ? actionable && !task && <p>Answer in the terminal. Opening it sends nothing.</p> : <ReplyComposer key={`${driver.id}:${seq}`} reply={answer => onReply(driver, seq, answer)} />}
         </OwnerDecision>
       ) : <>
         {driver.message !== null && <p className="driver-text driver-message" data-testid="driver-message">{driver.message}</p>}
-        {attention === 'decision' && actionable && !inputLeft && <p className="ui-field-hint">Answer in the terminal. The driver goes on when the agent works again.</p>}
+        {!task && attention === 'decision' && actionable && !inputLeft && <p className="ui-field-hint">Answer in the terminal. The driver goes on when the agent works again.</p>}
         {inputLeft && <Note tone="warning">{INPUT_LEFT_WARNING}</Note>}
       </>}
       <dl className="driver-facts">
-        <dt>Objective</dt><dd className="driver-text" data-testid="driver-objective">{driver.objective}</dd>
-        <dt>Agent</dt><dd>{driver.agentName}</dd>
+        {task && <><dt>Workflow</dt><dd>Defect fix</dd></>}
+        <dt>{task ? 'Bug' : 'Objective'}</dt><dd className="driver-text" data-testid="driver-objective">{driver.objective}</dd>
+        <dt>{task ? 'Driver' : 'Agent'}</dt><dd>{driver.agentName}</dd>
         <dt>Effort</dt><dd>{driver.effort ?? 'CLI default'}</dd>
         <dt>Count</dt><dd>{`${driver.promptsSent} of ${driver.promptCap} prompts`}</dd>
+        {task && <><dt>Review</dt><dd>{run.reviewAccepted ? 'Accepted' : 'Not accepted yet'}</dd></>}
       </dl>
-      {turnsError !== null && <Note tone="danger" role="alert">{`The prompts could not be read: ${turnsError}`}</Note>}
-      {turns?.length === 0 && <p className="ui-field-hint">No prompts yet.</p>}
+      {task && (
+        <ul className="driver-turns" aria-label="Workers">
+          {run.workers.map(worker => (
+            <li key={worker.role}>
+              <span className="driver-turn-number">{worker.role}</span>
+              <div>
+                <p className="driver-text">{`${worker.agentName} · ${worker.effort ?? 'CLI default'}`}</p>
+                <p className="driver-text driver-reason">{worker.status}</p>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {turnsError !== null && <Note tone="danger" role="alert">{`${task ? 'The record' : 'The prompts'} could not be read: ${turnsError}`}</Note>}
+      {turns?.length === 0 && <p className="ui-field-hint">{task ? 'No actions yet.' : 'No prompts yet.'}</p>}
       {(review || question) && history ? <ReviewHistory key={turns.at(-1).seq} count={turns.length}>{history}</ReviewHistory> : history}
-      <p className="ui-field-hint">The driver is instructed to ask before high-stakes actions. The model can miss a risk. Switching off cannot take back input that was already sent.</p>
+      <p className="ui-field-hint">{task
+        ? 'The driver follows Defect fix on this task. Switching off cannot take back input that was already sent.'
+        : 'The driver is instructed to ask before high-stakes actions. The model can miss a risk. Switching off cannot take back input that was already sent.'}</p>
       </div>
       </div>
     </DriverDialog>

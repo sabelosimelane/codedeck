@@ -504,7 +504,8 @@ A driver workflow is a second path beside pipeline workflows. For now there is o
 `shared/driver-workflows.mjs` names it and its four roles. `server/task-driver/` keeps the record, admits Start,
 and runs the loop: open a nominated worker, prompt, close only terminals it opened, accept a review, ask the owner, or finish.
 `server/routes/task-drivers.js` is the HTTP face. A one-terminal driver refuses a session a task driver owns.
-The task landing bar opens **Drive this task**; Run workflow is not used.
+The task landing bar opens **Drive this task**; Run workflow is not used. A started run opens the same driver dialog
+as a one-terminal driver: Record and Chat cover the whole run, including the workers it opened, and a question is answered there.
 
 ## Terminal drivers
 

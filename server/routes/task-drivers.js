@@ -2,13 +2,20 @@
 import { randomUUID } from 'node:crypto';
 import express from 'express';
 import { listDriverWorkflows, taskDriverStartErrors } from '../../shared/driver-workflows.mjs';
-import { uuidError } from '../../shared/terminal-driver.mjs';
+import { chatErrors, normalizeText, uuidError } from '../../shared/terminal-driver.mjs';
+import { secretError } from '../terminal-driver/redaction.js';
+import { TaskDriverChatError, taskChatFailure } from '../task-driver/chat.js';
 import { TaskDriverAlreadyActiveError } from '../task-driver/store.js';
 import { TaskDriverConflictError, TaskDriverRequestError } from '../task-driver/start-rules.js';
 
 const TITLES = {
   400: 'Validation Error', 404: 'Not Found', 409: 'Conflict', 500: 'Internal Server Error',
 };
+
+function withQuestion(store, driver) {
+  if (driver === null) return null;
+  return { ...driver, questionSeq: store.openQuestion(driver.id)?.seq ?? null };
+}
 
 function view(driver) {
   return {
@@ -29,6 +36,7 @@ function view(driver) {
     activity: driver.activity,
     stopReason: driver.stopReason,
     message: driver.message,
+    questionSeq: driver.questionSeq ?? null,
     createdAt: driver.createdAt,
     stoppedAt: driver.stoppedAt,
     workers: driver.workers.map(worker => ({
@@ -58,7 +66,11 @@ export function isTaskDriverPath(path) {
   return typeof path === 'string' && /^\/api\/(?:driver-workflows|task-drivers)(?:\/|$)/i.test(path);
 }
 
-export function createTaskDriversRouter({ store, rules, engine }) {
+const exchangeView = ({ seq, question, status, answer, failure, createdAt, settledAt }, driver) => ({
+  seq, question, status, answer, failure: taskChatFailure(failure, driver.driverAgentName), createdAt, settledAt,
+});
+
+export function createTaskDriversRouter({ store, rules, engine, chat, chats }) {
   const router = express.Router();
   router.use((req, res, next) => {
     req.taskDriverTraceId = randomUUID();
@@ -78,7 +90,7 @@ export function createTaskDriversRouter({ store, rules, engine }) {
         return problem(req, res, 400, 'Choose a task', [{ field: 'taskId', message: 'taskId must be a UUID' }]);
       }
       const latest = store.latestForTask(req.query.taskId);
-      res.json({ data: latest === null ? [] : [view(latest)] });
+      res.json({ data: latest === null ? [] : [view(withQuestion(store, latest))] });
     } catch (error) {
       problem(req, res, 500, 'The request could not be completed');
     }
@@ -88,7 +100,7 @@ export function createTaskDriversRouter({ store, rules, engine }) {
     if (uuidError(req.params.id)) return problem(req, res, 400, 'Must be a UUID', [{ field: 'id', message: 'Must be a UUID' }]);
     const driver = store.get(req.params.id);
     if (driver === null) return problem(req, res, 404, 'Driver not found');
-    res.json(view(driver));
+    res.json(view(withQuestion(store, driver)));
   });
 
   router.get('/api/task-drivers/:id/turns', (req, res) => {
@@ -105,7 +117,7 @@ export function createTaskDriversRouter({ store, rules, engine }) {
       const admitted = await rules.admit(req.body);
       const driver = store.start(admitted);
       engine.watch(driver);
-      res.status(201).json(view(driver));
+      res.status(201).json(view(withQuestion(store, driver)));
     } catch (error) {
       if (error instanceof TaskDriverRequestError) return problem(req, res, 400, error.message, error.errors);
       if (error instanceof TaskDriverConflictError || error instanceof TaskDriverAlreadyActiveError) {
@@ -121,7 +133,7 @@ export function createTaskDriversRouter({ store, rules, engine }) {
     const driver = store.get(req.params.id);
     if (driver === null) return problem(req, res, 404, 'Driver not found');
     const stopped = engine.stop(driver.id, { reason: 'owner', message: null });
-    res.json(view(stopped));
+    res.json(view(withQuestion(store, stopped)));
   });
 
   router.post('/api/task-drivers/:id/replies', (req, res) => {
@@ -133,7 +145,31 @@ export function createTaskDriversRouter({ store, rules, engine }) {
     if (driver === null) return problem(req, res, 404, 'Driver not found');
     if (driver.activity !== 'blocked') return problem(req, res, 409, 'This driver is not waiting for a reply');
     const next = engine.reply(driver.id, req.body.answer.trim());
-    res.json(view(next));
+    res.json(view(withQuestion(store, next)));
+  });
+
+  router.get('/api/task-drivers/:id/chat', (req, res) => {
+    if (uuidError(req.params.id)) return problem(req, res, 400, 'Must be a UUID', [{ field: 'id', message: 'Must be a UUID' }]);
+    const driver = store.get(req.params.id);
+    if (driver === null) return problem(req, res, 404, 'Driver not found');
+    res.json({ data: chats.list(driver.id).map(exchange => exchangeView(exchange, driver)) });
+  });
+
+  router.post('/api/task-drivers/:id/chat', (req, res) => {
+    if (uuidError(req.params.id)) return problem(req, res, 400, 'Must be a UUID', [{ field: 'id', message: 'Must be a UUID' }]);
+    const errors = chatErrors(req.body);
+    const question = errors.some(({ field }) => field === 'body' || field === 'question') ? null : normalizeText('chatQuestion', req.body.question).value;
+    const secret = question === null ? null : secretError(question);
+    if (secret !== null) errors.push({ field: 'question', message: secret });
+    if (errors.length > 0) return problem(req, res, 400, 'One or more fields failed validation.', errors);
+    const driver = store.get(req.params.id);
+    if (driver === null) return problem(req, res, 404, 'Driver not found');
+    try {
+      res.status(202).json(exchangeView(chat.ask(driver, question), driver));
+    } catch (error) {
+      if (error instanceof TaskDriverChatError) return problem(req, res, error.status, error.message);
+      problem(req, res, 500, 'The request could not be completed');
+    }
   });
 
   router.use((error, req, res, _next) => {
