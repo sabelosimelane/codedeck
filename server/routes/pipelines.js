@@ -528,6 +528,7 @@ export function createPipelinesRouter(deps) {
     removeWorktree = defaultRemoveWorktree,
     // Why an agent must not be started on a host, or null: the owner can switch some agents off.
     launchRefusal = async () => null,
+    taskDriverOwns = () => false,
     developmentPolicy,
     // What this release attests about the Adaptive workflow; read on each request.
     adaptiveSafeguards = releaseSafeguards(),
@@ -2165,6 +2166,10 @@ export function createPipelinesRouter(deps) {
       // A task takes one unfinished run at a time: two could change the same worktrees.
       if (inTask && (reserved.taskIds.has(task.id) || runStore.list().some(run => run.taskId === task.id && run.status !== 'complete' && isOpenRun(run)))) {
         const busy = { code: 'task_in_use', message: 'An open workflow run is working in another repository of this task. Stop it or let it finish first.' };
+        throw new PipelineError(busy.message, 409, undefined, { reasons: [busy] });
+      }
+      if (inTask && taskDriverOwns(task.id)) {
+        const busy = { code: 'task_driver', message: 'A task driver is working in this task. Switch it off first.' };
         throw new PipelineError(busy.message, 409, undefined, { reasons: [busy] });
       }
       names = { worktreePath: worktree.path, branch: worktree.branch };

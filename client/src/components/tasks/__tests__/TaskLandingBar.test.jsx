@@ -6,6 +6,13 @@ const toast = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({ getTaskLanding: vi.fn(), commitTask: vi.fn(), mergeTask: vi.fn(), openTaskPullRequest: vi.fn(), closeTask: vi.fn(), renameTask: vi.fn() }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 vi.mock('../../../utils/tasksApi.js', () => api);
+vi.mock('../../../utils/taskDriversApi.js', () => ({
+  latestTaskDriver: vi.fn(async () => null),
+  getTaskDriver: vi.fn(),
+  getTaskDriverTurns: vi.fn(),
+  stopTaskDriver: vi.fn(),
+  replyToTaskDriver: vi.fn(),
+}));
 vi.mock('../AddRepositoryDialog.jsx', () => ({
   default: ({ task, onAdded, onClose }) => (
     <div role="dialog" aria-label="Add a repository to this task">
@@ -58,6 +65,7 @@ describe('TaskLandingBar', () => {
     expect(screen.queryByRole('button', { name: 'Open a pull request' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Finish task…' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Rename' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Drive this task' })).toBeTruthy();
     expect(menuItem('Open a pull request').disabled).toBe(false);
     expect(menuItem('Finish task…').disabled).toBe(false);
     expect(screen.queryByRole('menuitem', { name: 'Merge into main' })).toBeNull();

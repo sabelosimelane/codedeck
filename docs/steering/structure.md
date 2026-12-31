@@ -498,6 +498,14 @@ Git command of its own.
 - `isKnownSuiteFailure` in `test-protocol.js` accepts a failing `SUITE` line only with a `baseline` PROOF of risk `suite` for the same command on a base of that repository; the note check, the closure decision and the closing evidence gate all use it. The suite is never counted as passed.
 - `server/pipelines/reviewer-benchmarks.js` compares current and proposed rubrics using the independent cases in `benchmark-scoring.js`. Keep labels out of reviewer inputs and benchmark costs out of ordinary delivery metrics. [Acceptance map](../guidelines/testing.md#workflow-verification-and-learning).
 
+## Task drivers
+
+A driver workflow is a second path beside pipeline workflows. For now there is one built-in, Defect fix.
+`shared/driver-workflows.mjs` names it and its four roles. `server/task-driver/` keeps the record, admits Start,
+and runs the loop: open a nominated worker, prompt, close only terminals it opened, accept a review, ask the owner, or finish.
+`server/routes/task-drivers.js` is the HTTP face. A one-terminal driver refuses a session a task driver owns.
+The task landing bar opens **Drive this task**; Run workflow is not used.
+
 ## Terminal drivers
 
 A driver asks the next question in one plain local terminal for the owner. `server/terminal-driver/service.js`

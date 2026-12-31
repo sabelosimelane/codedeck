@@ -6,6 +6,7 @@ import {
 import { Button, ConfirmDialog, PromptDialog } from '../ui/index.jsx';
 import AddRepositoryDialog from './AddRepositoryDialog.jsx';
 import LandingMenu from './LandingMenu.jsx';
+import TaskDriverControls from '../drivers/TaskDriverControls.jsx';
 import { LANDING_ERROR, useLandingStatus } from './useLandingStatus.js';
 import { FINISH_TASK_LABEL, landingStatus, nextLandingStep, waitingReasons } from './landingSteps.js';
 import { closeRefusals, retainedFilesMessage } from './ignoredFiles.js';
@@ -176,6 +177,7 @@ export default function TaskRepositoriesLanding({ task, canAddRepository = false
         {landings === null && failure === null && <span className="pipeline-run-muted">Reading the task…</span>}
         {failure && <span role="alert" className="pipeline-run-danger">{failure}</span>}
         <div className="pipeline-run-actions">
+          <TaskDriverControls task={task} />
           <LandingMenu label="Task actions" items={taskMenu} disabled={busy !== null} />
         </div>
       </div>

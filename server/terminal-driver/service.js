@@ -40,7 +40,7 @@ export function mountPrivateAccess(app, { access, logger }) {
  * before its owner has acted.
  * Nothing is driven before `start()`.
  */
-export function createTerminalDriverService({ db, http, logger, runtime, client, agentStore, runStore, hostOf, onReleased, clock = PROCESS_CLOCK }) {
+export function createTerminalDriverService({ db, http, logger, runtime, client, agentStore, runStore, hostOf, onReleased, ownedByTaskDriver = () => false, clock = PROCESS_CLOCK }) {
   const store = createDriverStore(db);
   const settingsStore = createDriverSettingsStore(db, { agentStore });
   const fence = createClosingFence();
@@ -55,7 +55,7 @@ export function createTerminalDriverService({ db, http, logger, runtime, client,
   return {
     router: createTerminalDriversRouter({
       store, settingsStore, http, logger, engine, chat, chats,
-      rules: createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader }),
+      rules: createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader, ownedByTaskDriver }),
       targets: createTerminalTargets(panes),
     }),
     /** What a terminal is published as, for the desktop list and the phone (projection.js). */

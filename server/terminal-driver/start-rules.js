@@ -19,6 +19,7 @@ const CONFLICTS = Object.freeze({
   already_driven: 'This terminal is already driven',
   remote: 'Remote terminals cannot be driven',
   workflow: 'A workflow owns this terminal',
+  task_driver: 'A task driver owns this terminal',
   closing: 'This terminal is closing',
   no_agent: 'No verified agent prompt is available',
   terminal_changed: 'The terminal changed. Reopen Driver',
@@ -42,8 +43,8 @@ export function workflowOwns(runs, sessionId) {
   }));
 }
 
-export function createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader }) {
-  const required = { agentStore: agentStore?.get, settingsStore: settingsStore?.get, runStore: runStore?.list, isClosing, hasInputReader };
+export function createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader, ownedByTaskDriver = () => false }) {
+  const required = { agentStore: agentStore?.get, settingsStore: settingsStore?.get, runStore: runStore?.list, isClosing, hasInputReader, ownedByTaskDriver };
   for (const [name, method] of Object.entries(required)) {
     if (typeof method !== 'function') throw new Error(`terminal driver start rules: ${name} is required`);
   }
@@ -86,6 +87,7 @@ export function createStartRules({ agentStore, settingsStore, runStore, isClosin
         ['already_driven', () => isDriven(sessionId)],
         ['remote', () => facts.host !== LOCAL_HOST],
         ['workflow', () => workflowOwns(runStore.list(), sessionId)],
+        ['task_driver', () => ownedByTaskDriver(sessionId)],
         ['closing', () => isClosing(sessionId)],
         ['no_agent', () => !runsVerifiedAgent(facts)],
         ['terminal_changed', () => driverTarget(facts) !== request.target],

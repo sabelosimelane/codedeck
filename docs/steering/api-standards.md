@@ -124,6 +124,22 @@ access and the global JSON parser skipping both families. While a terminal is dr
 its pauses as `executionStatus: running` with `executionReason: driver_active`; the phone sees only `running`.
 While the driver is blocked, both see the terminal as it is.
 
+## Task drivers
+
+| Method and path | Contract |
+| --- | --- |
+| GET `/api/driver-workflows` | 200, `{ data }` of built-in driver workflows. For now only Defect fix, with roles driver, investigator, fixer and reviewer |
+| GET `/api/task-drivers?taskId=` | 200, `{ data }` with the latest driver of that task, or an empty list |
+| POST `/api/task-drivers` | 201, the new driver. Body names `taskId`, `workflowId`, `objective` and the four `{agentId, effort, agentRevision}` choices |
+| GET `/api/task-drivers/:id` | 200, the driver; 404 when unknown |
+| GET `/api/task-drivers/:id/turns` | 200, `{ data }` of every recorded action |
+| PUT `/api/task-drivers/:id` | Body `{state: "stopped"}`. 200, the stopped driver |
+| POST `/api/task-drivers/:id/replies` | Body `{answer}`. 200, the driver after the reply. 409 when it is not waiting |
+
+Errors are RFC 9457 problem details with `message` and `traceId`.
+
+`server/index.js` mounts `server/routes/task-drivers.js`. The global JSON parser skips these paths.
+
 | Method and path | Contract |
 | --- | --- |
 | GET `/api/terminal-drivers` | 200, a page of drivers. Exact filters `sessionId`, `state` (`driving` or `stopped`) and `currentTerminal` (`true` or `false`), combined by AND before counting. Sort `createdAt` or `sessionId` (default `createdAt,desc`); ties always by `id` ascending |

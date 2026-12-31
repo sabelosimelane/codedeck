@@ -9,6 +9,13 @@ const api = vi.hoisted(() => ({
 }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 vi.mock('../../../utils/tasksApi.js', () => api);
+vi.mock('../../../utils/taskDriversApi.js', () => ({
+  latestTaskDriver: vi.fn(async () => null),
+  getTaskDriver: vi.fn(),
+  getTaskDriverTurns: vi.fn(),
+  stopTaskDriver: vi.fn(),
+  replyToTaskDriver: vi.fn(),
+}));
 vi.mock('../AddRepositoryDialog.jsx', () => ({
   default: ({ task, onAdded, onClose }) => (
     <div role="dialog" aria-label="Add a repository to this task">

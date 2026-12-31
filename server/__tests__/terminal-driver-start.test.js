@@ -13,6 +13,7 @@ const MESSAGES = {
   already_driven: 'This terminal is already driven',
   remote: 'Remote terminals cannot be driven',
   workflow: 'A workflow owns this terminal',
+  task_driver: 'A task driver owns this terminal',
   closing: 'This terminal is closing',
   no_agent: 'No verified agent prompt is available',
   terminal_changed: 'The terminal changed. Reopen Driver',
@@ -171,6 +172,22 @@ describe('2.4 who may be driven', () => {
     expect(conflict(over, REMOTE)).toBe('remote');
     expect(conflict(over, local)).toBe('workflow');
     runs = [];
+    rules = createStartRules({
+      agentStore: { get: id => (agent !== null && id === agent.id ? agent : null) },
+      settingsStore: { get: () => settings },
+      runStore: { list: () => runs },
+      isClosing: id => closing.has(id),
+      hasInputReader: id => readers.has(id),
+      ownedByTaskDriver: () => true,
+    });
+    expect(conflict(over, local)).toBe('task_driver');
+    rules = createStartRules({
+      agentStore: { get: id => (agent !== null && id === agent.id ? agent : null) },
+      settingsStore: { get: () => settings },
+      runStore: { list: () => runs },
+      isClosing: id => closing.has(id),
+      hasInputReader: id => readers.has(id),
+    });
     expect(conflict(over, local)).toBe('closing');
     closing.clear();
     expect(conflict(over, local)).toBe('no_agent');

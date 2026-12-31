@@ -163,7 +163,10 @@ import { isLiveRunStepSession } from './pipelines/run-terminal-muting.js';
 import { createSessionAttentionRouter } from './routes/session-attention.js';
 import { fileURLToPath } from 'node:url';
 import { isDriverPath } from './routes/terminal-drivers.js';
+import { isTaskDriverPath } from './routes/task-drivers.js';
 import { createTerminalDriverService, mountPrivateAccess } from './terminal-driver/service.js';
+import { createTaskDriverService } from './task-driver/service.js';
+import { createTaskDriversRouter } from './routes/task-drivers.js';
 import { workflowOwns } from './terminal-driver/start-rules.js';
 import { describeCompanionAccess, readLaunchSettings, resolveLaunchSettings } from './launch-settings.js';
 import { createMobileStore, MobileError } from './mobile-store.js';
@@ -204,7 +207,7 @@ app.use(createFileActions({
 }));
 app.use(createConfigRouter({ db }));
 // Dedicated route parsers keep malformed bodies under their Problem Details handlers.
-app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || /^\/api\/crew-performance(?:\/|$)/i.test(req.path) || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) || isSuggestionPath(req.path) ? next() : express.json()(req, res, next));
+app.use((req, res, next) => req.path.startsWith('/api/session-naming/') || req.path.startsWith('/api/terminal-waiting') || req.path.startsWith('/api/terminal-worktrees') || req.path.startsWith('/api/pipelines') || req.path.startsWith('/api/agent-sessions') || req.path.startsWith('/api/evals') || req.path.startsWith('/api/mobile/v1') || /^\/api\/crew-performance(?:\/|$)/i.test(req.path) || REPOSITORIES_PATH.test(req.path) || ASSISTANT_PATH.test(req.path) || isDriverPath(req.path) || isTaskDriverPath(req.path) || isSuggestionPath(req.path) ? next() : express.json()(req, res, next));
 
 // -------------------------------------------------------------------
 // Config helpers (SQLite-backed)
@@ -681,6 +684,7 @@ const terminalStatusCache = createTerminalStatusCache({
 const pipelineRunEngineRef = { current: null };
 // Drives terminals the owner switched it on for. It starts further down, once the runs are reconciled.
 const hostOfTerminal = id => terminalSessionHostStore.get(id)?.host ?? resolveHostRuntime(id)?.host ?? LOCAL_HOST;
+const taskDriversRef = { current: null };
 const terminalDrivers = createTerminalDriverService({
   db, http: driverHttp, logger: console, runtime: terminalRuntime, client: namingCli, agentStore: pipelineAgentStore,
   // Read when asked: the run store is created below.
@@ -688,12 +692,13 @@ const terminalDrivers = createTerminalDriverService({
   hostOf: hostOfTerminal,
   // A status read before the driver's last Enter must not count as the end of the work it started.
   onReleased: id => terminalStatusCache.renewSession(sessions.get(id) ?? { alive: true }, id),
+  ownedByTaskDriver: id => taskDriversRef.current?.holds(id) === true,
 });
 app.use(terminalDrivers.router);
 // Asks the owner's advisor for one next prompt for the terminal they are looking at.
 const promptSuggestions = createPromptSuggestionService({
   db, settingsStore: suggestionSettingsStore, agentStore: pipelineAgentStore, runtime: terminalRuntime, hostOf: hostOfTerminal,
-  isAutomated: id => terminalDrivers.holds(id) || workflowOwns(pipelineRunStore.list(), id),
+  isAutomated: id => terminalDrivers.holds(id) || taskDriversRef.current?.holds(id) === true || workflowOwns(pipelineRunStore.list(), id),
   home: os.homedir(), logger: console,
   // An advisor's own command may not reach CodeDeck. Port 0 lets the system choose, which only tests do.
   blockedPorts: [process.env.PORT || 43001, process.env.FRONTEND_PORT || 43000].map(Number).filter(port => port !== 0),
@@ -827,6 +832,7 @@ const taskLanding = createTaskLanding({
     for (const run of pipelineRunStore.list()) {
       if (run.taskId === task.id && run.worktreeState === 'external') pipelineRunStore.update(run.id, { worktreeState: 'released', worktreeDetail: null });
     }
+    taskDriversRef.current?.stopTask(task.id);
   },
   // One repository of a task was merged or closed while the task stays open: the runs that worked in that worktree let go of it.
   onWorktreeFinished: (task, worktree) => {
@@ -873,6 +879,15 @@ if (seededWorkflows.seeded.length) console.log(`[pipelines] saved the built-in w
 const linkedSources = pipelineWorkflowStore.linkBuiltinSources();
 if (linkedSources.linked.length) console.log(`[pipelines] linked existing workflows to built-ins: ${linkedSources.linked.join(', ')}`);
 const pipelineRunStore = createRunStore(db, { interruptOnStart: false });
+const taskDrivers = createTaskDriverService({
+  db, logger: console, runtime: terminalRuntime, client: namingCli, agentStore: pipelineAgentStore,
+  taskStore, runStore: { list: () => pipelineRunStore.list() }, hostOf: hostOfTerminal,
+  startSession: ({ project, cwd, host }) => startSessionWithWorktree(project, { cwd, host, skipSync: true }),
+  deleteSession: deleteTerminalSession,
+  pathExists: worktreePathExists,
+});
+taskDriversRef.current = taskDrivers;
+app.use(createTaskDriversRouter({ store: taskDrivers.store, rules: taskDrivers.rules, engine: taskDrivers.engine }));
 const pipelineRequestStore = createRequestStore(db);
 pipelineRunStoreForMobile = pipelineRunStore;
 const pipelineDecisionStore = createDecisionStore(db);
@@ -1279,6 +1294,7 @@ const pipelinesRouter = createPipelinesRouter({
   taskService,
   findProject: name => loadProjects().find(project => project.name === name) ?? null,
   engine: pipelineRunEngine,
+  taskDriverOwns: taskId => taskDrivers.ownsTask(taskId),
   // Close run closes the terminals the run's steps used, where they still are that run's.
   closeRunTerminals: createRunTerminalCloser({
     isOpen: sessionId => sessions.has(sessionId) || terminalRuntime.isSessionRecoverable(sessionId),
@@ -1407,6 +1423,7 @@ app.use(createMobileRouter({
 }));
 // Before the first notification round and before any request: what the last process left is settled first.
 terminalDrivers.start();
+taskDrivers.start();
 mobileNotifications.start();
 process.once('exit', () => mobileNotifications.stop());
 const sessionPruneTimer = setInterval(() => {
@@ -1462,7 +1479,7 @@ const shutdown = createShutdown({
     recoveryRelay.stop();
     objectiveCollector.stop();
     boardRecords.stop();
-    const stops = await Promise.allSettled([terminalDrivers, promptSuggestions].map(async service => service.close()));
+    const stops = await Promise.allSettled([terminalDrivers, taskDrivers, promptSuggestions].map(async service => service.close()));
     const failure = stops.find(({ status }) => status === 'rejected');
     if (failure) throw failure.reason;
   },

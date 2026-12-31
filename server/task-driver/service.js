@@ -1,0 +1,52 @@
+// The task-scoped driver as the backend runs it.
+import { createDriverPanes } from '../terminal-driver/pane.js';
+import { createDriverSettingsStore } from '../terminal-driver/settings-store.js';
+import { createTaskDriverEngine } from './engine.js';
+import { createTaskDriverStartRules } from './start-rules.js';
+import { createTaskDriverStore } from './store.js';
+
+const PROCESS_CLOCK = {
+  now: () => performance.now(),
+  setTimeout: (call, ms) => setTimeout(call, ms),
+  clearTimeout: timer => clearTimeout(timer),
+};
+
+export function createTaskDriverService({
+  db, logger, runtime, client, agentStore, taskStore, runStore, hostOf, startSession, deleteSession, pathExists, clock = PROCESS_CLOCK,
+}) {
+  const store = createTaskDriverStore(db);
+  const settingsStore = createDriverSettingsStore(db, { agentStore });
+  const panes = createDriverPanes({ runtime, hostOf, monotonic: clock.now });
+  const engine = createTaskDriverEngine({
+    store, panes, agentStore, client, startSession, deleteSession,
+    typeLine: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
+    clock, logger,
+  });
+  const rules = createTaskDriverStartRules({
+    agentStore, taskStore, runStore, pathExists, store,
+    promptCap: () => settingsStore.get().promptCap,
+  });
+
+  return {
+    store,
+    rules,
+    engine,
+    holds: sessionId => engine.holds(sessionId),
+    ownsTask: taskId => store.listDriving().some(driver => driver.taskId === taskId),
+    start() {
+      try {
+        engine.start();
+      } catch (error) {
+        logger.error('task_driver.not_started', { fault: error.name, time: new Date().toISOString() });
+      }
+    },
+    close() {
+      return engine.close();
+    },
+    stopTask(taskId) {
+      for (const driver of store.listDriving()) {
+        if (driver.taskId === taskId) engine.stop(driver.id, { reason: 'task_ended', message: 'The task ended' });
+      }
+    },
+  };
+}

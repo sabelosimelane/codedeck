@@ -1,5 +1,18 @@
 # Changelog
 
+## [2026-12-31] - Drive a defect fix from the task
+
+### Executive Summary
+* A task can be handed to a driver workflow. **Defect fix** asks for the bug and four saved agents, then investigates, fixes, reviews and ships on that task, and records every action.
+
+### Technical Details
+* **✨ Feature**
+  * Driver workflows sit beside pipeline workflows. Defect fix is the only one for now, with driver, investigator, fixer and reviewer.
+  * The task landing bar opens **Drive this task**. Run workflow is unchanged. A task with an unfinished workflow run cannot take this driver.
+  * The driver may open, prompt and close only terminals it started. Ship waits until the reviewer accepts.
+* **🧪 Tests**
+  * Server tests cover the workflow, the gates, Start refusals and opening the investigator. Client tests cover the Start dialog and the API.
+
 ## [2026-12-31] - A clearer driver window with a loader in its chat
 
 ### Executive Summary

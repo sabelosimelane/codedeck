@@ -23,6 +23,7 @@ A browser-based terminal workspace for developers who juggle multiple projects. 
 - **Several repositories in one project** — list the repositories that belong together; a task then works across the ones you tick, each landed on its own, and Main reaches all of them without a project per repository
 - **Workflow pipelines** — build multi-step workflows from templates or your own saved steps, run them inside a task, and follow each step, its notes and its terminal in one view
 - **Terminal driver** — on trial: hand one terminal to a saved agent that asks the next question at each stop, until your end state, turns amber when it needs you, and keeps a record you can judge
+- **Task driver** — on trial: from a task, start Defect fix with four saved agents; the driver investigates, fixes, reviews and ships on that task only, and records every action
 - **Project Assistant** — a right-hand panel that says, unprompted, what misled you about a project (stale run progress, uncommitted work, a dirty Main, a blocked todo), lets you ask Claude Code about it, and acts only through proposal cards you approve
 - **Descriptive session titles** — optional background naming through configurable local CLIs, with manual rename and retry
 - **Session search** — find past agent-CLI conversations and resume one in its project
@@ -178,6 +179,10 @@ Remote projects have no assistant (the situation is refused), and a project fold
 ## Next prompt suggestions
 
 Choose a shared advisor for your local terminal agents and insert follow-ups when you want to use them. See the [setup and usage guide](docs/next-prompt-suggestions.md).
+
+## Task driver
+
+**Drive this task** on a task starts a driver workflow. For now the only one is **Defect fix**. You write the bug and choose four saved agents with effort: the driver (Claude Code or Codex), the investigator, the fixer and the reviewer. Investigator and fixer may be the same saved agent at different efforts. The driver opens only terminals in that task, follows the Defect fix outline, and keeps a record of every action. A task that already has an unfinished workflow run cannot take this driver. Run workflow is unchanged.
 
 ## Terminal driver
 

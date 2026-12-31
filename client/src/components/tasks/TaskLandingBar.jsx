@@ -5,6 +5,7 @@ import { Button, ConfirmDialog, PromptDialog } from '../ui/index.jsx';
 import TaskRepositoriesLanding from './TaskRepositoriesLanding.jsx';
 import AddRepositoryDialog from './AddRepositoryDialog.jsx';
 import LandingMenu from './LandingMenu.jsx';
+import TaskDriverControls from '../drivers/TaskDriverControls.jsx';
 import { LANDING_ERROR, useLandingStatus } from './useLandingStatus.js';
 import { FINISH_TASK_LABEL, landingStatus, nextLandingStep, waitingReasons } from './landingSteps.js';
 import { closeRefusals, retainedFilesMessage } from './ignoredFiles.js';
@@ -139,6 +140,7 @@ function TaskLanding({ task, canAddRepository, onChanged, onFinished }) {
         {hasIgnored && <span className="pipeline-run-muted">{`${plural(landing.ignoredAtRiskCount, 'ignored file')} only here`}</span>}
         {landing?.prUrl && <a href={landing.prUrl} target="_blank" rel="noreferrer noopener" className="task-landing-link">Pull request</a>}
         <div className="pipeline-run-actions">
+          <TaskDriverControls task={task} />
           {primaryLabel && <Button size="small" variant="primary" onClick={ask(step)} disabled={busy !== null}>{primaryLabel}</Button>}
           <LandingMenu label="Task actions" items={menu} disabled={busy !== null} />
         </div>
