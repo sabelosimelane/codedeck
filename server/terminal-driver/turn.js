@@ -333,6 +333,40 @@ function grokAbove(before, after, grown) {
   return now.slice(reply, -1).some(Boolean) && sameRows(was.slice(reply + grown), now.slice(reply));
 }
 
+// A wrapped first prompt can take the space reserved for the centered Codex
+// logo. Match the entire drawing, including its internal spacing, so a missing
+// line of output or even another drawing still vetoes Enter.
+const CODEX_LOGO = [
+  '           ⣀⣤⣤⣤⣀⣀',
+  '        ⣠⣶⣿⣿⣿⣿⣿⣿⣿⣿⣦⣤⣤⣤⣤⣤⣤⡀',
+  '      ⢀⣾⣿⣿⠿⠋⠉⠉⢉⣭⣿⣿⣿⣿⣿⠿⣿⣿⣿⣿⣷⣄',
+  '     ⣀⣾⣿⣿⠃ ⣀⣴⣾⣿⣿⡿⠟⠋ ⣀⡀ ⠈⠙⢿⣿⣿⣧',
+  '  ⣀⣶⣿⣿⣿⣿⡇ ⢸⣿⣿⡿⠛⠉⢀⣠⣴⣿⣿⣿⣷⣦⣀⠈⢻⣿⣿⡇',
+  ' ⣰⣿⣿⡿⢿⣿⣿⡇ ⢸⣿⣿⢀⣤⣶⣿⣿⣿⠟⠛⠻⣿⣿⣿⣿⣮⣿⣿⡷',
+  '⢰⣿⣿⡟⠁⢸⣿⣿⡇ ⢸⣿⣿⣿⣿⠿⠿⣿⣿⣿⣦⣄⡀⠈⠛⠿⣿⣿⣿⣧⡀',
+  '⣾⣿⣿⠃ ⢸⣿⣿⡇ ⢸⣿⣿⠋⠁  ⠈⠙⢻⣿⣿⣿⣶⣤⡀ ⠹⢿⣿⣷⡄',
+  '⢸⣿⣿⣇ ⠸⣿⣿⣷⣦⣼⣿⣿      ⢸⣿⣿⠻⢿⣿⣿⡇ ⠘⣿⣿⣿',
+  '⠈⢿⣿⣿⣦⡀⠈⠛⠿⣿⣿⣿⣿⣄⡀  ⢀⣠⣼⣿⣿  ⣿⣿⡇  ⣿⣿⣿⠇',
+  '  ⢻⣿⣿⣿⣷⣦⣀⠈⠙⠻⣿⣿⣿⣶⣶⣿⣿⣿⣿⣿  ⣿⣿⡇ ⣠⣿⣿⣿',
+  '  ⢸⣿⣿⡿⢿⣿⣿⣿⣦⣠⣴⣿⣿⣿⡿⠟⠋⢸⣿⣿  ⣿⣿⣷⣴⣿⣿⣿⠃',
+  '  ⠘⣿⣿⣷ ⠈⠛⢿⣿⣿⣿⠿⠋⠉ ⣠⣴⣿⣿⣿  ⣿⣿⣿⣿⣿⠟⠁',
+  '   ⠻⣿⣿⣿⣤⣀ ⠈⠉ ⢀⣤⣶⣿⣿⣿⠿⠟⠁ ⣰⣿⣿⡟⠋⠁',
+  '    ⠈⠿⣿⣿⣿⣿⣶⣾⣿⣿⣿⣿⠟⠋⠁  ⣠⣼⣿⣿⡟',
+  '       ⠙⠛⠛⠛⠻⠛⢿⣿⣿⣿⣿⣷⣾⣿⣿⣿⡿⠏',
+  '              ⠈⠙⠛⠿⠿⠿⠿⠛⠉',
+];
+
+function codexLogoGone(was, now) {
+  const start = was.findIndex(row => row.trimStart() === CODEX_LOGO[0].trimStart());
+  if (start < 0) return false;
+  const header = was.slice(0, start).filter(Boolean);
+  if (!/^  >_ OpenAI Codex \(v\d+\.\d+\.\d+\)$/u.test(header[0]) || !/^     \S/u.test(header[1])
+      || !(header.length === 2 || (header.length === 3 && header[2].startsWith('  permissions: ')))) return false;
+  const offset = was[start].length - CODEX_LOGO[0].length;
+  if (offset < 0 || !CODEX_LOGO.every((row, i) => was[start + i] === ' '.repeat(offset) + row)) return false;
+  return sameRows(was.toSpliced(start, CODEX_LOGO.length).filter(Boolean), now.filter(Boolean));
+}
+
 // Codex can pin the request to row one while the answer scrolls under it.
 // Typing can also hide the one-line tip just above the blank and input rule.
 // That frees one row, so the draft displaces one fewer row of the answer.
@@ -341,6 +375,7 @@ function codexRedraw(before, after, grown) {
       || before.screenColumns !== after.screenColumns) return false;
   const was = before.around.above;
   const now = after.around.above;
+  if (before.input.kind === 'empty' && grown > 0 && was.length - now.length <= grown && codexLogoGone(was, now)) return true;
   const tipGone = before.input.kind === 'empty' && /^  └ Tip: \S/u.test(was.at(-3))
     && was.at(-2) === '' && now.at(-2) === '' && /^─{10,}$/u.test(was.at(-1))
     && !/^  └ Tip: /u.test(now.at(-3));

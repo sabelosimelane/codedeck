@@ -1,5 +1,18 @@
 # Changelog
 
+## [2027-01-01] - Let Codex accept a wrapped first prompt when its logo disappears
+
+### Executive Summary
+* When a long first prompt leaves too little room for the Codex welcome logo, CodeDeck can now submit the verified prompt without asking you to inspect an unsent draft.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * CodeDeck recognises the complete welcome logo disappearing as the input grows. A changed workspace, permission mode, warning or prompt still stops delivery.
+* **🛠️ Codebase**
+  * `server/terminal-driver/turn.js` checks the Codex header and the full drawing, then compares all remaining nonblank rows.
+* **🧪 Tests**
+  * `server/__tests__/terminal-driver-turn.test.js` covers an eight-line prompt, partial artwork, unexpected output, changed controls, edits and a resized pane.
+
 ## [2026-12-31] - Show when an idle worker is holding up a task
 
 ### Executive Summary

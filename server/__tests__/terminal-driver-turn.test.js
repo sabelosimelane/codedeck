@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { DRIVER_STOP_LABELS, DRIVER_STOP_REASONS, DRIVER_TIMING, INPUT_LEFT_WARNING, textError } from '../../shared/terminal-driver.mjs';
 import { cellsKeptInSight, showsLine } from '../terminal-driver/input-readers.js';
@@ -215,6 +216,40 @@ describe('3.4 the typed line before Enter', () => {
 
   it('accepts the expected echo, wrapped, with hints that disappeared', () => {
     expect(shows(seen({ width: 60, draft: LINE }))).toBe('shown');
+  });
+
+  it('recognizes only the disappearing Codex welcome logo on the first wrapped prompt', () => {
+    const logo = readFileSync(new URL('./fixtures/agent-screens/codex/idle-fresh.txt', import.meta.url), 'utf8')
+      .split('\n').filter(row => /[⠀-⣿]/u.test(row));
+    const head = ['', '  >_ OpenAI Codex (v0.180.0)', '     ~/work/demo', '  permissions: YOLO mode'];
+    const rule = '─'.repeat(120);
+    const controls = ['  Local  ⌃x b cycle', '', rule];
+    const status = '  GPT-6.3 Astra xhigh · ~/work/demo · Ready · Context 0% used';
+    const warnings = '⚠ 13 warnings · f2 to view';
+    const input = [...Array(7).fill('example '.repeat(14) + 'ok'), 'Check now'];
+    const line = input.join(' ');
+    const idle = [...head, '', '', ...logo, '', '', ...controls, '› Ask Codex to do anything',
+      rule, status, '  ? for shortcuts'.padEnd(119 - warnings.length) + warnings];
+    const typed = [...head, ...Array(14).fill(''), ...controls, ...input.map((row, i) => (i ? '  ' : '› ') + row),
+      rule, status, warnings.padStart(119)];
+    const read = (rows, cursorColumn) => observationOf({ rows, cursorColumn, cursorRow: 28, width: 120 });
+    const before = read(idle, 2);
+    const after = read(typed, 11);
+    const check = (from, to) => doubtAboutTyped({ before: from, after: to, line, context: context() });
+    expect(line).toHaveLength(814);
+    expect(showsLine(after.input, line, 0)).toBe(true);
+    expect(whatDiffered({ before, after })).toMatchObject({ aboveBefore: 28, aboveAfter: 21, grown: 7, differsAt: 3 });
+    expect(check(before, after)).toBeNull();
+    expect(check(read(idle.with(10, ''), 2), after)).toBe('above');
+    expect(check(read(idle.with(10, '  New output'), 2), after)).toBe('above');
+    expect(check(read(idle.with(10, idle[10] + '⠁'), 2), after)).toBe('above');
+    expect(check(before, read(typed.with(2, '     ~/work/other'), 11))).toBe('above');
+    expect(check(before, read(typed.with(3, '  permissions: read only'), 11))).toBe('above');
+    expect(check(before, read(typed.with(8, '  New output'), 11))).toBe('above');
+    expect(check(before, read(typed.with(18, '  Remote'), 11))).toBe('above');
+    expect(check(before, read(typed.with(31, '  New warning'), 11))).toBe('below');
+    expect(check(before, read(typed.with(28, '  Other now'), 11))).toBe('input');
+    expect(check(before, { ...after, screenColumns: 121 })).toBe('above');
   });
 
   it.each(['Why?', LINE])('accepts a disappearing Codex tip without a pinned request for %s', line => {
