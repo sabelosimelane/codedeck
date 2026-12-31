@@ -1,7 +1,7 @@
 import React from 'react';
 import { Button, Note, SegmentedControl } from '../ui/index.jsx';
 import { DRIVER_STOP_LABELS, INPUT_LEFT_WARNING } from '../../../../shared/terminal-driver.mjs';
-import { driverAttention, readDriverQuestion } from '../../../../shared/driver-attention.mjs';
+import { DRIVER_PAUSES, driverAttention, readDriverQuestion } from '../../../../shared/driver-attention.mjs';
 import { decisionSeq } from '../../hooks/useTerminalDrivers.js';
 import { ReplyComposer } from '../ToastContext.jsx';
 import DriverChat from './DriverChat.jsx';
@@ -70,26 +70,27 @@ function deliveryToReview(driver, turns) {
   if (question?.action !== 'ask_owner' || question.seq !== driver.questionSeq || question.message !== driver.message || prompt?.action !== 'prompt') return null;
   if (!['unconfirmed', 'not_accepted'].includes(prompt.status)) return null;
   if (turns.filter(turn => turn.action === 'prompt').length !== driver.promptsSent) return null;
-  return { prompt, question };
+  return { prompt, question, retained: prompt.status === 'not_accepted' && question.message === DRIVER_PAUSES.grokDraft };
 }
 
-function PromptReview({ prompt, question }) {
+function PromptReview({ prompt, question, retained }) {
   const label = `Prompt from turn ${prompt.seq}`;
   const submitted = prompt.status === 'not_accepted';
   const reason = question.reason === 'The prompt may still stand in the terminal'
     ? 'The driver couldn’t verify delivery. Some or all of this prompt may still be in the input box.'
     : question.reason;
+  const timeout = 'The driver already pressed Enter but saw no response within 30 seconds.';
   return (
     <div className="driver-review">
-      <p className="driver-text" data-testid="driver-message">{submitted
-        ? 'The driver already pressed Enter but saw no response within 30 seconds.'
-        : reason}</p>
+      <p className="driver-text" data-testid="driver-message">{retained ? question.message : submitted ? timeout : reason}</p>
       <section className="driver-message" aria-label={label}>
         <h3>{label}</h3>
         <p className="driver-text">{prompt.prompt}</p>
       </section>
       {submitted
-        ? <p>Check the latest output and any open dialog before deciding whether to retry.</p>
+        ? <p>{retained
+          ? 'The driver already pressed Enter. Check the latest output and compare the terminal draft with this prompt. Don’t paste the prompt again.'
+          : 'Check the latest output and any open dialog before deciding whether to retry.'}</p>
         : <>
           <p>If the draft matches and you want to send it, press Enter once. Edit any differences first.</p>
           <p>If the input is empty, check the latest output. If the agent already received the prompt, don’t send it again.</p>
@@ -158,7 +159,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
       <div className="driver-panel" data-view={view}>
       <div className="driver-panel-bar">
         <p className="driver-state" data-testid="driver-state" data-attention={attention} data-state={blocked ? 'blocked' : driver.state}>
-          {review ? (review.prompt.status === 'unconfirmed' ? 'Review the draft in the terminal' : 'Check whether the agent started') : state}
+          {review ? (review.retained || review.prompt.status === 'unconfirmed' ? 'Review the draft in the terminal' : 'Check whether the agent started') : state}
         </p>
         <SegmentedControl label="Driver view" value={view} onChange={show} options={VIEWS} />
       </div>

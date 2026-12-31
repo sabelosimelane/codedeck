@@ -212,7 +212,7 @@ CodeDeck accepts one reply per question. The driver reads the terminal again and
 
 **Delivery issue** means the driver could not confirm a prompt or saw no response after pressing Enter. **Paused** covers a prompt limit, a repeated prompt, a changing or unreadable terminal, or an unavailable or invalid decision. The panel explains the cause. While blocked the driver sends nothing. Other drivers keep working.
 
-**Reviewing a prompt.** If the driver cannot confirm delivery, the panel shows the prompt it tried to send and the reason it paused. **Review in terminal** puts the cursor back in the terminal without sending anything. Compare the draft with the prompt. If it matches and you want to send it, press Enter once. If the driver already pressed Enter, check the latest output before retrying. Expand **Turn history** to see earlier attempts.
+**Reviewing a prompt.** If the driver cannot confirm delivery, the panel shows the prompt it tried to send and the reason it paused. **Review in terminal** puts the cursor back in the terminal without sending anything. Compare the draft with the prompt. If it matches and you want to send it, press Enter once. If the driver already pressed Enter, check the latest output before retrying. If Grok still shows the same draft with a blank line at the end, compare it with the saved prompt. Don’t paste a second copy. Expand **Turn history** to see earlier attempts.
 
 **Switch off** before you take over a terminal for good: typing does not end the driver. It works at any moment and stops everything that has not been sent. Input that was already sent stays sent.
 

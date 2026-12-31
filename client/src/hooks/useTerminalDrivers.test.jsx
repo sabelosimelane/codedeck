@@ -442,6 +442,7 @@ describe('a driver that asks its owner', () => {
 
   it.each([
     ['Input could not be confirmed. Inspect the terminal before continuing.', 'Driver delivery issue', 'error'],
+    ['Grok still shows the prompt with a blank line after it. Check the draft before continuing.', 'Driver delivery issue', 'error'],
     ['No work or dialog was observed within 30 seconds. Check the terminal before continuing.', 'Driver delivery issue', 'error'],
     ['Agent Reviewer did not return a valid decision.', 'Driver paused', 'warning'],
   ])('announces a technical issue once without asking for approval (%s)', async (message, heading, type) => {
