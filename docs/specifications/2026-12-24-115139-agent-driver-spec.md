@@ -205,6 +205,8 @@ Mount `server/routes/terminal-drivers.js` behind private access. Exclude both ex
 | PUT | `/api/terminal-drivers/:id` | 200 stopped driver, including repeated Stop |
 | POST | `/api/terminal-drivers/:id/replies` | 200 `{driverId, seq}` for the original live pane and open decision. Reject stale, duplicate or technical replies with 409. |
 | GET | `/api/terminal-drivers/:id/turns` | 200 turn page |
+| GET | `/api/terminal-drivers/:id/chat` | 200 page of the owner's questions about the session |
+| POST | `/api/terminal-drivers/:id/chat` | 202 the question, `pending`. Reject with 409 while one is pending, or when the terminal is gone or the saved agent changed. |
 | GET | `/api/terminal-driver-settings` | 200 settings |
 | PUT | `/api/terminal-driver-settings` | 200 committed settings |
 
@@ -281,6 +283,10 @@ Singleton `id` INTEGER primary key constrained to 1, `value` TEXT non-null JSON 
 ### 7.5 `terminal_driver_replies`
 
 The primary key (`driver_id`, `seq`) references the matching question with cascade. Require a structured, answered decision and validate `answer` as non-null TEXT per §5.2 on write and read. Keep reply content out of logs, receipts and public history responses.
+
+### 7.6 `terminal_driver_chats`
+
+Added 2026-12-31. The primary key is `driver_id`, which references the driver with cascade, and `seq`, from 1 without a gap. `question` is 1–2000 units, `answer` 1–8000 and set exactly when `status` is `answered`, `failure` a fixed word set exactly when it is `failed`. Partial unique `terminal_driver_chats_pending` allows one pending question per driver. The chat is separate from the turns on purpose: it approves nothing, so no decision packet contains it. An existing database gets the table without changing a row.
 
 ## 8. External integrations
 

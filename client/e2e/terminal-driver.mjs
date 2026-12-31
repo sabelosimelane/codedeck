@@ -89,7 +89,7 @@ const questions = [];
 const client = {
   decide: (_settings, text, { signal }) => new Promise((resolve, reject) => {
     signal.addEventListener('abort', () => reject(Object.assign(new Error('stopped'), { code: 'decision_cli', reason: 'stopped' })));
-    questions.push({ text, answer: decision => resolve(JSON.stringify(decision)) });
+    questions.push({ text, answer: decision => resolve(typeof decision === 'string' ? decision : JSON.stringify(decision)) });
   }),
 };
 const nextQuestion = async () => { await until('a question to the driver agent', () => questions.length > 0); return questions.shift(); };
@@ -330,6 +330,28 @@ try {
   await until('the count in the sidebar', async () => await sidebarMark('demo-1').textContent() === '1/3');
   assert.deepEqual(typed, [['literal', 'demo-1', 'What does line 12 expect?'], ['enter', 'demo-1']]);
   step('first prompt sent');
+
+  // Ask the driver about the session while its agent works: answered from the record and the screen, and nothing is typed.
+  const ask = panel.getByRole('textbox', { name: 'Ask the driver' });
+  const keysBeforeChat = keys.length;
+  await panel.getByRole('radio', { name: 'Chat' }).click();
+  await ask.click();
+  await page.keyboard.type('Are we going in the right direction?');
+  await page.keyboard.press('Enter');
+  const chat = await nextQuestion();
+  for (const part of [OBJECTIVE, 'What does line 12 expect?', 'Are we going in the right direction?', 'The parser test fails on line 12.']) assert.ok(chat.text.includes(part), `the chat was not told: ${part}`);
+  await panel.getByText('Reviewer is looking at the session…').waitFor();
+  assert.equal(await state.textContent(), 'Driving: waiting for the agent');
+  chat.answer('Yes, so far. The cause is **not proven** yet.\n\n- Turn 1 asked what line 12 expects, and the answer is still open.\n- Nothing on the screen shows a passing test.');
+  await panel.getByText('not proven').waitFor();
+  await until('the chat to settle', () => panel.evaluate(element => element.closest('.ui-overlay').getAnimations({ subtree: true }).every(animation => animation.playState !== 'running')));
+  await picture('chat');
+  assert.equal(await ask.inputValue(), '');
+  assert.equal(keys.length, keysBeforeChat, 'the chat reached a terminal');
+  assert.equal(typed.length, 2);
+  await panel.getByRole('radio', { name: 'Record' }).click();
+  assert.equal(await panel.getByRole('listitem').count(), 1);
+  step('asked the driver about the session');
 
   // Switch off while the agent decides: its late answer is typed nowhere.
   agentAnswers('demo-1', 'It expects a comma.');

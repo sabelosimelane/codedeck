@@ -54,6 +54,21 @@ const DEFINITIONS = [
     PRIMARY KEY (driver_id, seq),
     FOREIGN KEY (driver_id, seq) REFERENCES terminal_driver_questions(driver_id, seq) ON DELETE CASCADE
   )`],
+  ['terminal_driver_chats', `CREATE TABLE terminal_driver_chats (
+    driver_id TEXT NOT NULL REFERENCES terminal_drivers(id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL CHECK (seq >= 1),
+    question TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('pending','answered','failed')),
+    answer TEXT,
+    failure TEXT CHECK (failure IN ('no_answer','terminal_unreadable','terminal_gone','interrupted')),
+    created_at TEXT NOT NULL,
+    settled_at TEXT,
+    PRIMARY KEY (driver_id, seq),
+    CHECK ((status = 'answered') = (answer IS NOT NULL)),
+    CHECK ((status = 'failed') = (failure IS NOT NULL)),
+    CHECK ((status = 'pending') = (settled_at IS NULL))
+  )`],
+  ['terminal_driver_chats_pending', "CREATE UNIQUE INDEX terminal_driver_chats_pending ON terminal_driver_chats (driver_id) WHERE status = 'pending'"],
   ['terminal_drivers_session', 'CREATE INDEX terminal_drivers_session ON terminal_drivers (session_id)'],
   ['terminal_drivers_driving', "CREATE UNIQUE INDEX terminal_drivers_driving ON terminal_drivers (session_id) WHERE state = 'driving'"],
   ['terminal_drivers_created', 'CREATE INDEX terminal_drivers_created ON terminal_drivers (created_at DESC, id ASC)'],
@@ -79,9 +94,14 @@ export function ensureDriverSchema(db) {
       return;
     }
     // Older databases lack replies, or both questions and replies. Replies without questions are invalid.
-    const needsReplies = found[DEFINITIONS.findIndex(([name]) => name === 'terminal_driver_replies')] === null;
+    const isMissing = wanted => found[DEFINITIONS.findIndex(([name]) => name === wanted)] === null;
+    const needsReplies = isMissing('terminal_driver_replies');
+    // The chat came later still. Its index alone is never missing in a sound database.
+    const needsChats = isMissing('terminal_driver_chats');
     DEFINITIONS.forEach(([name, sql], index) => {
-      if (needsReplies && found[index] === null && (name === 'terminal_driver_questions' || name === 'terminal_driver_replies')) {
+      const isLater = (needsReplies && (name === 'terminal_driver_questions' || name === 'terminal_driver_replies'))
+        || (needsChats && (name === 'terminal_driver_chats' || name === 'terminal_driver_chats_pending'));
+      if (isLater && found[index] === null) {
         db.exec(sql);
         return;
       }

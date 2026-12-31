@@ -951,6 +951,23 @@ Table terminal_driver_replies {
   Note: 'The direct owner answer to a structured driver question. Recorded once in the same transaction as answered_at.'
 }
 
+// What the owner asked a driver about its session. Never read for a decision.
+Table terminal_driver_chats {
+  driver_id text [not null, ref: > terminal_drivers.id, note: 'ON DELETE CASCADE']
+  seq integer [not null, note: 'From 1 without a gap per driver']
+  question text [not null]
+  status text [not null, note: 'pending, answered or failed']
+  answer text [note: 'Set exactly when answered; secrets masked']
+  failure text [note: 'Set exactly when failed: no_answer, terminal_unreadable, terminal_gone or interrupted']
+  created_at text [not null]
+  settled_at text [note: 'Null exactly while pending']
+
+  indexes {
+    (driver_id, seq) [pk]
+    driver_id [unique, name: 'terminal_driver_chats_pending', note: "WHERE status = 'pending'"]
+  }
+}
+
 Table terminal_driver_settings {
   id integer [pk]
   value text [not null]

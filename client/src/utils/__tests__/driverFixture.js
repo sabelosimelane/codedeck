@@ -1,6 +1,6 @@
 // Answers of the terminal driver routes as docs/steering/api-standards.md describes them.
 import { readDriverQuestion } from '../../../../shared/driver-attention.mjs';
-import { normalizeText, replyErrors, startErrors } from '../../../../shared/terminal-driver.mjs';
+import { chatErrors, normalizeText, replyErrors, startErrors } from '../../../../shared/terminal-driver.mjs';
 import { decisionAgentErrors } from '../../../../server/terminal-driver/decision-agent.js';
 import { secretError } from '../../../../server/terminal-driver/redaction.js';
 
@@ -57,7 +57,7 @@ export const agentRow = (over = {}) => ({
  */
 export function driverBackend() {
   const backend = {
-    drivers: [], turns: new Map(), agents: [agentRow()], settings: { agentId: '', effort: null, promptCap: 15 },
+    drivers: [], turns: new Map(), chats: new Map(), agents: [agentRow()], settings: { agentId: '', effort: null, promptCap: 15 },
     // The terminals that are live and local, and the target of each.
     targets: new Map([['demo-1', TARGET]]),
     calls: [], before: () => undefined,
@@ -77,6 +77,16 @@ export function driverBackend() {
       backend.turns.set(id, turnsFor(backend.find(id)));
       backend.change(id, { activity: 'waiting_for_agent', questionSeq: null, message: null });
     },
+    /** The owner's chat with a driver: a question that waits, and the two ways it ends. */
+    askChat(id, question) {
+      const exchanges = backend.chats.get(id) ?? [];
+      const exchange = { seq: exchanges.length + 1, question, status: 'pending', answer: null, failure: null, createdAt: at(10), settledAt: null };
+      backend.chats.set(id, [...exchanges, exchange]);
+      return exchange;
+    },
+    settleChat(id, over) { backend.chats.set(id, backend.chats.get(id).map(row => (row.status === 'pending' ? { ...row, ...over, settledAt: at(20) } : row))); },
+    answerChat: (id, answer) => backend.settleChat(id, { status: 'answered', answer }),
+    failChat: (id, failure) => backend.settleChat(id, { status: 'failed', failure }),
     /** `[method, path and query]` of every request so far, the body third when there was one. */
     sent: (method = null) => backend.calls.filter(call => method === null || call.method === method).map(call => [call.method, call.url, ...(call.body === undefined ? [] : [call.body])]),
   };
@@ -131,6 +141,17 @@ export function driverBackend() {
     const driver = backend.find(id);
     if (driver === undefined) return refuse(404, 'Driver not found');
     if (part === 'turns') return reply(page(turnsFor(driver), url));
+    if (part === 'chat' && method === 'GET') return reply(page(backend.chats.get(id) ?? [], url));
+    if (part === 'chat') {
+      const errors = chatErrors(body);
+      if (errors.length) return invalid(errors);
+      const question = normalizeText('chatQuestion', body.question).value;
+      const message = secretError(question);
+      if (message !== null) return invalid([{ field: 'question', message }]);
+      if (!driver.currentTerminal) return refuse(409, 'The terminal of this driver is gone, so there is nothing left to look at');
+      if (backend.chats.get(id)?.at(-1)?.status === 'pending') return refuse(409, 'The driver is still answering your last question');
+      return reply(backend.askChat(id, question), { status: 202 });
+    }
     if (part === 'replies' && method === 'POST') {
       const errors = replyErrors(body);
       if (!errors.some(({ field }) => field === 'body' || field === 'answer')) {

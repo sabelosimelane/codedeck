@@ -1,9 +1,10 @@
 import React from 'react';
-import { Button, Note } from '../ui/index.jsx';
+import { Button, Note, SegmentedControl } from '../ui/index.jsx';
 import { DRIVER_STOP_LABELS, INPUT_LEFT_WARNING } from '../../../../shared/terminal-driver.mjs';
 import { driverAttention, readDriverQuestion } from '../../../../shared/driver-attention.mjs';
 import { decisionSeq } from '../../hooks/useTerminalDrivers.js';
 import { ReplyComposer } from '../ToastContext.jsx';
+import DriverChat from './DriverChat.jsx';
 import DriverDialog from './DriverDialog.jsx';
 
 const ACTIVITIES = {
@@ -88,9 +89,15 @@ function ReviewHistory({ count, children }) {
   </>;
 }
 
+const VIEWS = [{ value: 'record', label: 'Record' }, { value: 'chat', label: 'Chat' }];
+
 /** What one driver was asked to do, what it did and why it ended. `record` is `{ driver, turns, turnsError }`. */
 export default function DriverPanel({ title, record, stale, stopping, busy, onReply, onStop, onDriveAgain, onClose }) {
   const { driver, turns, turnsError } = record;
+  const [view, setView] = React.useState('record');
+  // Read when it is first opened, and kept from then on: an unsent question or reply must survive a look at the other view.
+  const [chatOpened, setChatOpened] = React.useState(false);
+  const show = next => { setView(next); if (next === 'chat') setChatOpened(true); };
   const stopped = driver.state === 'stopped';
   const blocked = driver.activity === 'blocked';
   const actionable = blocked && driver.currentTerminal && !stopping && stale === null;
@@ -129,6 +136,9 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
         {review ? (review.prompt.status === 'unconfirmed' ? 'Review the draft in the terminal' : 'Check whether the agent started') : state}
       </p>
       {stale !== null && <Note tone="warning" role="status">{`This may be out of date: ${stale}`}</Note>}
+      <SegmentedControl label="Driver view" value={view} onChange={show} options={VIEWS} />
+      {chatOpened && <div className="driver-view" hidden={view !== 'chat'}><DriverChat key={driver.id} driver={driver} /></div>}
+      <div className="driver-view" hidden={view !== 'record'}>
       {review ? <PromptReview {...review} /> : question ? (
         <OwnerDecision question={question}>
           {seq === null ? actionable && <p>Answer in the terminal. Opening it sends nothing.</p> : <ReplyComposer key={`${driver.id}:${seq}`} reply={answer => onReply(driver, seq, answer)} />}
@@ -148,6 +158,7 @@ export default function DriverPanel({ title, record, stale, stopping, busy, onRe
       {turns?.length === 0 && <p className="ui-field-hint">No prompts yet.</p>}
       {(review || question) && history ? <ReviewHistory key={turns.at(-1).seq} count={turns.length}>{history}</ReviewHistory> : history}
       <p className="ui-field-hint">The driver is instructed to ask before high-stakes actions. The model can miss a risk. Switching off cannot take back input that was already sent.</p>
+      </div>
     </DriverDialog>
   );
 }

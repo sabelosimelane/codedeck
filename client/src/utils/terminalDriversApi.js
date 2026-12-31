@@ -1,7 +1,7 @@
 // The terminal driver routes, as docs/steering/api-standards.md describes them. Every answer is
 // checked field by field before anything uses it, and no request is ever sent a second time.
 import {
-  DRIVER_ACTIONS, DRIVER_ACTIVITIES, DRIVER_LIMITS, DRIVER_STATES, DRIVER_STOP_REASONS, DRIVER_TURN_STATUSES,
+  chatErrors, DRIVER_ACTIONS, DRIVER_ACTIVITIES, DRIVER_CHAT_STATUSES, DRIVER_LIMITS, DRIVER_STATES, DRIVER_STOP_REASONS, DRIVER_TURN_STATUSES,
   integerError, normalizeText, replyErrors, settingsErrors, startErrors, storedEffortError, targetError, textError, timestampError, uuidError,
 } from '../../../shared/terminal-driver.mjs';
 
@@ -277,6 +277,38 @@ export async function replyToDriver(id, seq, answer, { signal } = {}) {
       const receipt = parseFields(value, { driverId: passes(uuidError), seq: passes(integerError, 1) });
       check(receipt.driverId === id && receipt.seq === seq);
       return receipt;
+    },
+  });
+}
+
+const EXCHANGE_FIELDS = {
+  seq: passes(integerError, 1), question: text('chatQuestion'), status: oneOf(DRIVER_CHAT_STATUSES), answer: nullable(text('chatAnswer')),
+  failure: nullable(nonblank), createdAt: passes(timestampError), settledAt: nullable(passes(timestampError)),
+};
+function parseExchange(value) {
+  const exchange = parseFields(value, EXCHANGE_FIELDS);
+  check((exchange.status === 'answered') === (exchange.answer !== null) && (exchange.status === 'failed') === (exchange.failure !== null));
+  check((exchange.status === 'pending') === (exchange.settledAt === null));
+  return exchange;
+}
+
+/** Everything the owner asked this driver about its session, oldest first. Only the last question can wait for its answer. */
+export async function getDriverChat(id, { signal } = {}) {
+  const exchanges = await readAll(`${requireId(id)}/chat`, {}, parseExchange, signal);
+  exchanges.forEach((exchange, index) => check(exchange.seq === index + 1 && (exchange.status !== 'pending' || index === exchanges.length - 1)));
+  return exchanges;
+}
+
+/** Resolves once the question is taken. Its answer comes with getDriverChat, up to minutes later. */
+export async function askDriver(id, question, { signal } = {}) {
+  const body = { question };
+  refuseErrors(chatErrors(body));
+  return request(`${requireId(id)}/chat`, {
+    method: 'POST', body, status: 202, signal,
+    parse(value) {
+      const exchange = parseExchange(value);
+      check(exchange.question === normalizeText('chatQuestion', question).value);
+      return exchange;
     },
   });
 }

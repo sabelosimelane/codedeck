@@ -1,5 +1,17 @@
 # Changelog
 
+## [2026-12-31] - Ask a terminal driver about its session
+
+### Executive Summary
+* The driver window has a **Chat** view. Ask the driver's agent about the session it watches, such as whether the work is going in the right direction. It answers from its record and the terminal text.
+
+### Technical Details
+* **✨ Feature**
+  * `GET` and `POST /api/terminal-drivers/:id/chat` take one question at a time and return at once. The answer is stored in the new `terminal_driver_chats` table when it comes.
+  * A chat types nothing, uses no prompt allowance and is not shown to the driver's decisions. It has its own circuit breaker, so a failing chat does not stop a driver.
+* **🧪 Tests**
+  * Tests cover the stored records, the packet, refusals, failures, restarts and the view. The Chrome journey asks a question while the agent works.
+
 ## [2026-12-31] - Start automatic turns in full-screen OpenCode
 
 ### Executive Summary

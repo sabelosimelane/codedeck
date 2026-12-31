@@ -25,9 +25,9 @@ import { createDriverSettingsStore, DriverSettingsError } from '../terminal-driv
 
 const AGENT_ID = '11111111-1111-4111-8111-111111111111';
 const INCARNATION = '22222222-2222-4222-8222-222222222222';
-const TABLES = ['terminal_driver_questions', 'terminal_driver_replies', 'terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
+const TABLES = ['terminal_driver_chats', 'terminal_driver_questions', 'terminal_driver_replies', 'terminal_driver_settings', 'terminal_driver_turns', 'terminal_drivers'];
 const QUESTION = formatDriverQuestion({ message: 'Publish?', reason: 'Public release', recommendation: 'Wait' });
-const INDEXES = ['terminal_drivers_created', 'terminal_drivers_driving', 'terminal_drivers_session'];
+const INDEXES = ['terminal_driver_chats_pending', 'terminal_drivers_created', 'terminal_drivers_driving', 'terminal_drivers_session'];
 const T0 = Date.parse('2026-12-24T10:00:00.000Z');
 
 let db;
@@ -140,7 +140,7 @@ describe('2.1 schema', () => {
     expect(db.prepare('SELECT name, sql FROM sqlite_master ORDER BY name').all()).toEqual(before);
   });
 
-  it.each([...TABLES.filter(name => name !== 'terminal_driver_replies').map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
+  it.each([...TABLES.filter(name => !['terminal_driver_chats', 'terminal_driver_replies'].includes(name)).map(name => ['table', name]), ...INDEXES.map(name => ['index', name])])('refuses a schema whose %s %s is gone', (type, name) => {
     store();
     db.pragma('foreign_keys = OFF');
     db.exec(`DROP ${type} ${name}`);
@@ -148,7 +148,7 @@ describe('2.1 schema', () => {
     expect(() => store()).toThrow(new RegExp(`terminal driver schema: ${name} does not match`));
   });
 
-  it.each(['terminal_driver_questions', 'terminal_driver_replies'])('refuses a malformed %s', name => {
+  it.each(['terminal_driver_chats', 'terminal_driver_questions', 'terminal_driver_replies'])('refuses a malformed %s', name => {
     store();
     db.exec(`DROP TABLE ${name}; CREATE TABLE ${name} (driver_id TEXT NOT NULL, seq INTEGER NOT NULL, message TEXT)`);
     expect(() => store()).toThrow(new RegExp(`${name} does not match`));

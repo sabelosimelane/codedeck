@@ -5,7 +5,10 @@ import { vi } from 'vitest';
 import { createPrivateAccess } from '../../mobile-access.js';
 import { createAgentStore } from '../../pipelines/agent-store.js';
 import { createDriverHttp, createTerminalDriversRouter, isDriverPath } from '../../routes/terminal-drivers.js';
+import { createDriverChat } from '../../terminal-driver/chat.js';
+import { createChatStore } from '../../terminal-driver/chat-store.js';
 import { createDriverStore } from '../../terminal-driver/driver-store.js';
+import { createDriverMetrics } from '../../terminal-driver/metrics.js';
 import { createDriverSettingsStore } from '../../terminal-driver/settings-store.js';
 import { createStartRules } from '../../terminal-driver/start-rules.js';
 import { createTerminalTargets, driverTarget } from '../../terminal-driver/targets.js';
@@ -17,9 +20,10 @@ export const uuid = number => `${String(number).padStart(8, '0')}-0000-4000-8000
 /**
  * The real access rules, parsers, router and stores, in the order the backend uses, over invented
  * terminals. The engine only stores stops, unless `createEngine({ store, agentStore, runStore,
- * isClosing, logger })` builds a real one; `port` then says what its terminals are.
+ * isClosing, logger })` builds a real one; `port` then says what its terminals are. `decide` is the
+ * agent a chat asks; without it no question is ever answered.
  */
-export async function driverApp({ db = new Database(':memory:'), deadlineMs = 200, wrapStore = store => store, wrapSettings = store => store, port: givenPort = null, createEngine = null } = {}) {
+export async function driverApp({ db = new Database(':memory:'), deadlineMs = 200, wrapStore = store => store, wrapSettings = store => store, port: givenPort = null, createEngine = null, decide = () => new Promise(() => {}) } = {}) {
   db.pragma('foreign_keys = ON');
   let clock = Date.parse('2026-12-24T10:00:00.000Z');
   const now = () => new Date(clock).toISOString();
@@ -27,6 +31,8 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
   const runs = [];
   const closing = new Set();
   const deciding = new Set();
+  // What a chat reads of a terminal, where a test cares: session ID → fields of its observation.
+  const screens = new Map();
   // The two writers exist so that a test can prove nobody called them.
   const port = givenPort ?? {
     inspect: vi.fn(async id => reals.get(id) ?? null),
@@ -34,6 +40,10 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
       const real = reals.get(id);
       return [id, real === undefined || real.host !== 'local' ? null : { incarnationId: real.incarnationId, paneId: real.paneId }];
     }))),
+    observe: vi.fn(async id => {
+      const real = reals.get(id);
+      return real === undefined ? null : { incarnationId: real.incarnationId, paneId: real.paneId, text: '• Ready\n', historyOmitted: false, executionStatus: 'idle', ...screens.get(id) };
+    }),
     typeLiteral: vi.fn(),
     pressEnter: vi.fn(),
   };
@@ -51,6 +61,10 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
     stopByOwner: vi.fn(async id => store.stop(id, { reason: 'owner', message: null })),
   };
 
+  const metrics = createDriverMetrics();
+  const chats = createChatStore(db, { now });
+  const chat = createDriverChat({ store, chats, panes: { observe: port.observe ?? (async () => null) }, client: { decide }, agentStore, metrics, logger });
+
   const app = express();
   app.use(http.trace);
   app.use(createPrivateAccess({ owner: 'owner@example.test', serveOrigin: 'https://deck.tail.test', denialFor: http.denialFor }).middleware);
@@ -58,7 +72,7 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
   app.use((req, res, next) => (isDriverPath(req.path) ? next() : globalParser(req, res, next)));
   app.use(createTerminalDriversRouter({
     store, settingsStore, rules, http, logger, targets: createTerminalTargets(port, { deadlineMs }),
-    engine,
+    engine, chat, chats,
   }));
   app.post('/api/terminal-drivers-export', (req, res) => res.json({ body: req.body }));
   app.use((error, _req, res, _next) => res.status(error.status ?? 500).json({ error: 'other handler' }));
@@ -76,7 +90,7 @@ export async function driverApp({ db = new Database(':memory:'), deadlineMs = 20
     return body === undefined ? pending : pending.send(body);
   };
   return {
-    server, db, store, settingsStore, agentStore, agent, port, engine, reals, runs, closing, deciding, logger, globalParser, terminal, startBody, send,
+    server, db, store, settingsStore, agentStore, agent, port, engine, chat, chats, metrics, screens, reals, runs, closing, deciding, logger, globalParser, terminal, startBody, send,
     tick: (ms = 1000) => { clock += ms; },
     /** Puts a driver in the store without HTTP, for tests about reading. */
     seed(sessionId, over = {}) {

@@ -2,6 +2,8 @@
 const LABELS = Object.freeze({
   driver_circuit_transitions_total: ['open', 'halfOpen', 'close'],
   driver_decisions_total: ['success', 'failure', 'rejected'],
+  driver_chat_circuit_transitions_total: ['open', 'halfOpen', 'close'],
+  driver_chat_answers_total: ['success', 'failure', 'rejected'],
 });
 
 export function createDriverMetrics() {
@@ -13,6 +15,8 @@ export function createDriverMetrics() {
   return {
     circuitTransition: state => count('driver_circuit_transitions_total', state),
     decision: outcome => count('driver_decisions_total', outcome),
+    chatCircuitTransition: state => count('driver_chat_circuit_transitions_total', state),
+    chatAnswer: outcome => count('driver_chat_answers_total', outcome),
     snapshot: () => structuredClone(counters),
   };
 }

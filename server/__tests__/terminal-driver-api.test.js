@@ -93,6 +93,8 @@ const ROUTES = [
   ['GET driver', 'get', id => `${LIST}/${id}`, null, `${LIST}/:id`],
   ['PUT driver', 'put', id => `${LIST}/${id}`, () => ({ state: 'stopped' }), `${LIST}/:id`],
   ['POST driver reply', 'post', id => `${LIST}/${id}/replies`, () => ({ seq: 1, answer: 'Wait' }), `${LIST}/:id/replies`],
+  ['GET driver chat', 'get', id => `${LIST}/${id}/chat`, null, `${LIST}/:id/chat`],
+  ['POST driver chat', 'post', id => `${LIST}/${id}/chat`, () => ({ question: 'Right direction?' }), `${LIST}/:id/chat`],
   ['GET turns', 'get', id => `${LIST}/${id}/turns`, null, `${LIST}/:id/turns`],
   ['GET settings', 'get', () => SETTINGS, null, SETTINGS],
   ['PUT settings', 'put', () => SETTINGS, () => ({ agentId: '', effort: null, promptCap: 15 }), SETTINGS],
@@ -198,7 +200,7 @@ describe('2.5 access, tracing and errors', () => {
     expect(rows()).toHaveLength(status === 201 ? 1 : 0);
   });
 
-  it.each([['POST drivers', 'post', () => LIST], ['POST reply', 'post', id => `${LIST}/${id}/replies`], ['PUT driver', 'put', id => `${LIST}/${id}`], ['PUT settings', 'put', () => SETTINGS]])('%s takes UTF-8 JSON and nothing else', async (_name, method, url) => {
+  it.each([['POST drivers', 'post', () => LIST], ['POST reply', 'post', id => `${LIST}/${id}/replies`], ['POST chat', 'post', id => `${LIST}/${id}/chat`], ['PUT driver', 'put', id => `${LIST}/${id}`], ['PUT settings', 'put', () => SETTINGS]])('%s takes UTF-8 JSON and nothing else', async (_name, method, url) => {
     const { id } = app.seed('demo-1');
     const send = (body, headers) => app.send(method, url(id), body, headers);
     for (const type of ['text/plain', 'application/x-www-form-urlencoded', 'application/json; charset=utf-16', 'application/jsonp', 'application/problem+json']) {
@@ -265,7 +267,7 @@ describe('2.5 access, tracing and errors', () => {
   it('refuses to serve a request that was not traced before access control', async () => {
     const http = createDriverHttp({ logger: app.logger });
     const bare = express();
-    bare.use(createTerminalDriversRouter({ store: app.store, settingsStore: app.settingsStore, rules: { parse() {}, snapshot() {} }, targets: { inspect() {}, identify() {} }, http, logger: app.logger, engine: app.engine }));
+    bare.use(createTerminalDriversRouter({ store: app.store, settingsStore: app.settingsStore, rules: { parse() {}, snapshot() {} }, targets: { inspect() {}, identify() {} }, http, logger: app.logger, engine: app.engine, chat: app.chat, chats: app.chats }));
     const seen = [];
     bare.use((error, _req, res, _next) => { seen.push(error.message); res.status(500).end(); });
     const response = await request(await loopbackTestServer(bare)).get(SETTINGS);
@@ -275,7 +277,7 @@ describe('2.5 access, tracing and errors', () => {
 
   it('requires its collaborators', () => {
     const http = createDriverHttp({ logger: app.logger });
-    const deps = { store: app.store, settingsStore: app.settingsStore, rules: { parse() {}, snapshot() {} }, targets: { inspect() {}, identify() {} }, http, logger: app.logger, engine: app.engine };
+    const deps = { store: app.store, settingsStore: app.settingsStore, rules: { parse() {}, snapshot() {} }, targets: { inspect() {}, identify() {} }, http, logger: app.logger, engine: app.engine, chat: app.chat, chats: app.chats };
     expect(() => createTerminalDriversRouter(deps)).not.toThrow();
     expect(() => createTerminalDriversRouter({ ...deps, engine: { ...app.engine, reply: null } })).toThrow('engine.reply');
     for (const name of Object.keys(deps)) expect(() => createTerminalDriversRouter({ ...deps, [name]: undefined }), name).toThrow(new RegExp(name));
@@ -840,12 +842,12 @@ describe('2.8 every route, every dimension', () => {
     const { id } = app.seed('demo-1');
     app.terminal('demo-9');
     if (name === 'POST driver reply') askOwner(id);
-    const value = expectOk(await app.send(method, url(id), body?.()), name === 'POST drivers' ? 201 : 200);
-    const shape = { 'GET drivers': ['data', 'page'], 'GET turns': ['data', 'page'], 'POST driver reply': ['driverId', 'seq'], 'GET settings': ['agentId', 'effort', 'promptCap'], 'PUT settings': ['agentId', 'effort', 'promptCap'] }[name] ?? DRIVER_FIELDS;
+    const value = expectOk(await app.send(method, url(id), body?.()), { 'POST drivers': 201, 'POST driver chat': 202 }[name] ?? 200);
+    const shape = { 'GET drivers': ['data', 'page'], 'GET driver chat': ['data', 'page'], 'POST driver chat': ['seq', 'question', 'status', 'answer', 'failure', 'createdAt', 'settledAt'], 'GET turns': ['data', 'page'], 'POST driver reply': ['driverId', 'seq'], 'GET settings': ['agentId', 'effort', 'promptCap'], 'PUT settings': ['agentId', 'effort', 'promptCap'] }[name] ?? DRIVER_FIELDS;
     expect(Object.keys(value)).toEqual(shape);
   });
 
-  it.each(ROUTES.filter(([name]) => !['GET drivers', 'GET turns'].includes(name)))('%s takes no query', async (_name, method, url, body) => {
+  it.each(ROUTES.filter(([name]) => !['GET drivers', 'GET driver chat', 'GET turns'].includes(name)))('%s takes no query', async (_name, method, url, body) => {
     const { id } = app.seed('demo-1');
     app.terminal('demo-9');
     expectProblem(await app.send(method, `${url(id)}?page=0`, body?.()), 400, ['page']);
@@ -935,7 +937,7 @@ describe('2.8 every route, every dimension', () => {
     expect(rows()).toHaveLength(1);
   });
 
-  const lookups = ROUTES.filter(([name]) => ['GET drivers', 'POST drivers', 'GET driver', 'PUT driver', 'POST driver reply'].includes(name));
+  const lookups = ROUTES.filter(([name]) => ['GET drivers', 'POST drivers', 'GET driver', 'PUT driver', 'POST driver reply', 'POST driver chat'].includes(name));
   it.each(lookups)('%s answers 503 when the terminals cannot be read, or not in time', async (name, method, url, body) => {
     for (const failure of [() => Promise.reject(Object.assign(new Error('spawn tmux ENOENT /srv/private'), { code: 'ENOENT' })), () => new Promise(() => {})]) {
       const { id } = app.seed(`demo-${app.reals.size + 20}`);
@@ -976,7 +978,7 @@ describe('2.8 every route, every dimension', () => {
     try {
       const { id } = app.seed('demo-1');
       other.exec('BEGIN EXCLUSIVE');
-      for (const [method, url, body] of [['post', LIST, null], ['post', `${LIST}/${id}/replies`, { seq: 1, answer: 'Wait' }], ['put', `${LIST}/${id}`, { state: 'stopped' }], ['put', SETTINGS, { agentId: '', effort: null, promptCap: 9 }], ['get', LIST], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['get', SETTINGS]]) {
+      for (const [method, url, body] of [['post', LIST, null], ['post', `${LIST}/${id}/replies`, { seq: 1, answer: 'Wait' }], ['post', `${LIST}/${id}/chat`, { question: 'Why?' }], ['get', `${LIST}/${id}/chat`], ['put', `${LIST}/${id}`, { state: 'stopped' }], ['put', SETTINGS, { agentId: '', effort: null, promptCap: 9 }], ['get', LIST], ['get', `${LIST}/${id}`], ['get', `${LIST}/${id}/turns`], ['get', SETTINGS]]) {
         app.terminal('demo-9');
         const response = await app.send(method, url, body === null ? app.startBody('demo-9') : body);
         expect(expectProblem(response, 503).message, `${method} ${url}`).toBe('Driver records are busy. Try again');

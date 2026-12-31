@@ -354,11 +354,11 @@ describe('1.6 metrics', () => {
   it('counts circuit states and outcomes and hands out copies', () => {
     const metrics = createDriverMetrics();
     const zero = { driver_circuit_transitions_total: { open: 0, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 0, rejected: 0 } };
-    expect(metrics.snapshot()).toEqual(zero);
+    expect(metrics.snapshot()).toMatchObject(zero);
     for (const state of ['open', 'halfOpen', 'halfOpen', 'close']) metrics.circuitTransition(state);
     for (const outcome of ['success', 'failure', 'rejected', 'rejected']) metrics.decision(outcome);
     const snapshot = metrics.snapshot();
-    expect(snapshot).toEqual({ driver_circuit_transitions_total: { open: 1, halfOpen: 2, close: 1 }, driver_decisions_total: { success: 1, failure: 1, rejected: 2 } });
+    expect(snapshot).toMatchObject({ driver_circuit_transitions_total: { open: 1, halfOpen: 2, close: 1 }, driver_decisions_total: { success: 1, failure: 1, rejected: 2 } });
     snapshot.driver_decisions_total.success = 99;
     expect(metrics.snapshot().driver_decisions_total.success).toBe(1);
     for (const label of ['', 'opened', AGENT_ID, 'constructor', undefined]) {
@@ -433,7 +433,7 @@ describe('1.6 decision model', () => {
     expect(await model.decide(request())).toEqual(DECISION);
     expect(states(logger).map(entry => entry[1])).toEqual(['open', 'halfOpen', 'open', 'halfOpen', 'close']);
     expect(client.decide).toHaveBeenCalledTimes(6);
-    expect(metrics.snapshot()).toEqual({
+    expect(metrics.snapshot()).toMatchObject({
       driver_circuit_transitions_total: { open: 2, halfOpen: 2, close: 1 },
       driver_decisions_total: { success: 2, failure: 4, rejected: 4 },
     });

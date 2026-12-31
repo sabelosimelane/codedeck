@@ -366,7 +366,7 @@ describe('3.5 a decision agent that fails or changes', () => {
     }
     expect(bench.calls).toHaveLength(3);
     expect(ids.map(id => stored(id).question)).toEqual([NO_DECISION, NO_DECISION, NO_DECISION, UNAVAILABLE]);
-    expect(bench.metrics.snapshot()).toEqual({ driver_circuit_transitions_total: { open: 1, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 3, rejected: 1 } });
+    expect(bench.metrics.snapshot()).toMatchObject({ driver_circuit_transitions_total: { open: 1, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 0, failure: 3, rejected: 1 } });
   });
 
   it('asks the owner when its terminal cannot be read while it is being decided about', async () => {

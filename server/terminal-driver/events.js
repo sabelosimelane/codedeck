@@ -28,6 +28,8 @@ export function createDriverEvents(logger) {
      * the reading before the line was typed and the one after it.
      */
     doubted: (driver, seq, by, differed = null) => logger.warn('driver.input_doubted', { driverId: driver.id, sessionId: driver.sessionId, seq, by, ...counts(differed), time: new Date().toISOString() }),
+    /** A question of the owner about the session was answered, or not. Never what was asked or said. */
+    chat: (driver, { seq, status, failure }, traceId) => logger.info('driver.chat', { driverId: driver.id, sessionId: driver.sessionId, seq, status, failure, time: new Date().toISOString(), traceId }),
     discarded: driver => logger.warn('driver.discarded', { driverId: driver.id, sessionId: driver.sessionId, count: driver.discardCount, time: new Date().toISOString() }),
     /** Something the engine needs did not answer. Only the kind of error: its message can quote terminal text. */
     fault: (driver, operation, error) => logger.error('driver.fault', { driverId: driver.id, sessionId: driver.sessionId, operation, fault: error.name, time: new Date().toISOString() }),

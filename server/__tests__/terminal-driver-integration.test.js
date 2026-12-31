@@ -240,7 +240,7 @@ describe('4.6 the load of the trial, through the same composition', () => {
     expect(calls).toHaveLength(20);
     expect(logger.info.mock.calls.filter(([event]) => event === 'driver.blocked').map(([, { sessionId }]) => sessionId)).toEqual(queued);
     expect(logger.info.mock.calls.filter(([event]) => event === 'driver.stopped')).toEqual([]);
-    expect(service.metrics()).toEqual({ driver_circuit_transitions_total: { open: 0, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 20, failure: 0, rejected: 0 } });
+    expect(service.metrics()).toMatchObject({ driver_circuit_transitions_total: { open: 0, halfOpen: 0, close: 0 }, driver_decisions_total: { success: 20, failure: 0, rejected: 0 } });
     // Every one still watches its terminal for the owner's answer, and asks nothing more.
     expect(clock.pending()).toBe(20);
     await clock.advance(60_000);

@@ -2,6 +2,8 @@
 // together in one place. server/index.js gives it the parts of the backend it works on.
 import { createPrivateAccess } from '../mobile-access.js';
 import { createDriverHttp, createTerminalDriversRouter } from '../routes/terminal-drivers.js';
+import { createDriverChat } from './chat.js';
+import { createChatStore } from './chat-store.js';
 import { createClosingFence } from './closing.js';
 import { createDriverStore } from './driver-store.js';
 import { createDriverEngine } from './engine.js';
@@ -47,10 +49,12 @@ export function createTerminalDriverService({ db, http, logger, runtime, client,
   const metrics = createDriverMetrics();
   const model = createDriverModel({ client, agentStore, metrics, logger });
   const engine = createDriverEngine({ store, panes, model, agentStore, runStore, isClosing, onReleased, clock, logger });
+  const chats = createChatStore(db);
+  const chat = createDriverChat({ store, chats, panes, client, agentStore, metrics, logger });
 
   return {
     router: createTerminalDriversRouter({
-      store, settingsStore, http, logger, engine,
+      store, settingsStore, http, logger, engine, chat, chats,
       rules: createStartRules({ agentStore, settingsStore, runStore, isClosing, hasInputReader }),
       targets: createTerminalTargets(panes),
     }),
@@ -75,11 +79,15 @@ export function createTerminalDriverService({ db, http, logger, runtime, client,
     start() {
       try {
         engine.start();
+        chat.start();
       } catch (error) {
         logger.error('driver.not_started', { fault: error.name, time: new Date().toISOString() });
       }
     },
     /** Types and asks nothing more. Resolves when the writes tmux already has are over. */
-    close: () => engine.close(),
+    close() {
+      chat.close();
+      return engine.close();
+    },
   };
 }

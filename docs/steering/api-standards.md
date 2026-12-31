@@ -132,6 +132,8 @@ While the driver is blocked, both see the terminal as it is.
 | PUT `/api/terminal-drivers/:id` | Body `{state: "stopped"}` and nothing else. 200, the stopped driver. The first stop wins: a repeated one returns the same record |
 | POST `/api/terminal-drivers/:id/replies` | Body `{seq, answer}` only. Use the open decision’s positive safe integer turn number and 1–1000 UTF-16 code units of text. LF line breaks are allowed. Surrounding whitespace, other controls and detected secrets are refused. 200 `{driverId, seq}` acknowledges acceptance by the driver. The driver reads the terminal again before choosing its next step. The reply itself is never pasted into the terminal. |
 | GET `/api/terminal-drivers/:id/turns` | 200, a page of turns. Exact filters `action` (`prompt`, `ask_owner`, `done`) and `status` (`pending`, `sent`, `unconfirmed`, `not_accepted`, `applied`). Sort `seq,asc` (default) or `seq,desc`, by number |
+| GET `/api/terminal-drivers/:id/chat` | 200, a page of what the owner asked the driver about its session. Exact filter `status` (`pending`, `answered`, `failed`). Sort `seq,asc` (default) or `seq,desc`, by number |
+| POST `/api/terminal-drivers/:id/chat` | Body `{question}` only: 1–2000 UTF-16 code units, trimmed; line breaks and tabs are allowed, other controls and detected secrets refused. 202, the new exchange, `pending`. Read the list until it is settled, within about 3 minutes |
 | GET `/api/terminal-driver-settings` | 200, `{agentId, effort, promptCap}`; `{"", null, 15}` until something is saved. A default agent that was deleted or changed is returned as saved |
 | PUT `/api/terminal-driver-settings` | The same three fields, all required. 200, what was committed. `agentId` is a saved Claude Code or Codex preset, or empty with a null `effort`; `promptCap` is 1–50. Active drivers keep theirs |
 
@@ -150,6 +152,11 @@ Clients that send `X-Driver-Question-Seq: 1` also receive `questionSeq` on each 
 It is the positive turn number of the open question while blocked and null otherwise.
 Use it to distinguish consecutive questions even when their wording and prompt count match.
 Omitting the header preserves the original response shape. Other header values produce HTTP 400.
+
+**Chat.** An exchange is `{seq, question, status, answer, failure, createdAt, settledAt}`. `answer` is text of up to 8000
+units, set exactly when `answered`; `failure` says in words why there is none, set exactly when `failed`. The driver's own
+saved agent answers from the driver's record, one reading of the terminal and the last 10 exchanges. A chat types nothing,
+changes no driver and is not shown to later decisions. A stopped driver can be asked while its terminal still exists.
 
 **Start is bound to what was shown.** GET the list with both `sessionId` and `currentTerminal=true`: for a
 live local terminal the response carries `X-Driver-Target`, 64 lowercase hexadecimal characters, even when
@@ -173,15 +180,16 @@ to `message`, `status`, `timestamp`, `path` and `traceId`. Every response, denia
 | 404 | Unknown driver, terminal or endpoint. The drivers of a closed terminal stay readable |
 | 409 | A reply requires the original terminal and pane and an open decision. A duplicate, stale or unavailable decision cannot accept a reply. A technical delivery failure has no decision to answer. |
 | 409 | The first of: "This terminal is already driven", "Remote terminals cannot be driven", "A workflow owns this terminal", "This terminal is closing", "No verified agent prompt is available", "The terminal changed. Reopen Driver", "The saved agent changed. Choose it again", "The prompt limit changed. Review it again" |
+| 409 | A chat question: the driver is still answering the last one, its terminal is gone, or its saved agent changed |
 | 413 | A body over 16,384 bytes |
 | 415 | A body that is compressed or not UTF-8 `application/json` |
 | 500 | A corrupt record or an unexpected fault. Also every `/api/terminal-drivers` request while a stop could not be stored: each one tries to store it first |
-| 503 | The terminals could not be read within 2 seconds, the database is held by another process, or (Start or reply) "The terminal driver is not running" |
+| 503 | The terminals could not be read within 2 seconds, the database is held by another process, or (Start, reply or chat) "The terminal driver is not running". Also a chat question after its agent failed several times in a row; that circuit is not the one of the decisions |
 
 A Stop commits before its response is built, so read the driver again after a 500 or 503. Never repeat a
 Start on a lost response: read the list first.
 
-Coverage: `server/__tests__/terminal-driver-api.test.js`, `terminal-driver-start.test.js`,
+Coverage: `server/__tests__/terminal-driver-api.test.js`, `terminal-driver-chat.test.js`, `terminal-driver-start.test.js`,
 `terminal-driver-store.test.js`, `terminal-driver-blocked.test.js` and `terminal-driver-journey.test.js`.
 
 ## Prompt suggestions

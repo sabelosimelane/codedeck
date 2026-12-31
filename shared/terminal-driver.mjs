@@ -20,6 +20,11 @@ export const DRIVER_LIMITS = Object.freeze({
   echoReadings: 10,
   reason: 1000,
   message: 4000,
+  // The owner's chat with a driver. The agent is told to stay well below the limit of an answer.
+  chatQuestion: 2000,
+  chatAnswer: 8000,
+  // How many earlier exchanges of a chat go with the next question.
+  chatExchanges: 10,
   agentName: 64,
   sessionId: 256,
   // What one decision may be sent, and what its CLI may answer.
@@ -63,6 +68,8 @@ export const DRIVER_TURN_STATUSES = Object.freeze(['pending', 'sent', 'unconfirm
 export const DRIVER_STOP_REASONS = Object.freeze([
   'owner', 'needs_owner', 'end_state_reached', 'prompt_cap', 'no_progress', 'prompt_not_accepted', 'terminal_changing', 'session_ended', 'driver_failed',
 ]);
+export const DRIVER_CHAT_STATUSES = Object.freeze(['pending', 'answered', 'failed']);
+export const DRIVER_CHAT_FAILURES = Object.freeze(['no_answer', 'terminal_unreadable', 'terminal_gone', 'interrupted']);
 /** What a closed driver's reason is called on screen. */
 export const DRIVER_STOP_LABELS = Object.freeze({
   owner: 'Switched off',
@@ -119,6 +126,8 @@ const TEXT_FIELDS = Object.freeze({
   prompt: { multiline: false, control: CONTROL },
   reason: { multiline: true, control: CONTROL_EXCEPT_LF },
   message: { multiline: true, control: CONTROL_EXCEPT_LF },
+  chatQuestion: { multiline: true, control: CONTROL_EXCEPT_LF_TAB },
+  chatAnswer: { multiline: true, control: CONTROL_EXCEPT_LF_TAB },
   agentName: { multiline: false, control: CONTROL },
   sessionId: { multiline: false, control: CONTROL },
 });
@@ -213,6 +222,9 @@ export const replyErrors = body => fieldErrors(body, {
   seq: value => integerError(value, 1),
   answer: value => textError('reason', value),
 });
+
+/** A question to a driver about its session. The server separately checks for secrets. */
+export const chatErrors = body => fieldErrors(body, { question: value => normalizeText('chatQuestion', value).error });
 
 /** The shape of saved defaults. Their agent may have been deleted or changed since. */
 export function settingsErrors(value) {

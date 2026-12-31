@@ -2,7 +2,8 @@
 // It owns its body parser and its problem documents, for access denials as well.
 import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { DRIVER_ACTIONS, DRIVER_STATES, DRIVER_TURN_STATUSES, replyErrors, stopErrors, textError, uuidError } from '../../shared/terminal-driver.mjs';
+import { chatErrors, DRIVER_ACTIONS, DRIVER_CHAT_STATUSES, DRIVER_STATES, DRIVER_TURN_STATUSES, normalizeText, replyErrors, stopErrors, textError, uuidError } from '../../shared/terminal-driver.mjs';
+import { chatFailure, DriverChatError } from '../terminal-driver/chat.js';
 import { DriverRecordError } from '../terminal-driver/driver-records.js';
 import { DriverAlreadyActiveError } from '../terminal-driver/driver-store.js';
 import { createDriverEvents } from '../terminal-driver/events.js';
@@ -32,6 +33,7 @@ const ROUTE_TEMPLATES = [
   [/^\/api\/terminal-drivers\/[^/]+\/?$/i, `${DRIVERS}/:id`],
   [/^\/api\/terminal-drivers\/[^/]+\/turns\/?$/i, `${DRIVERS}/:id/turns`],
   [/^\/api\/terminal-drivers\/[^/]+\/replies\/?$/i, `${DRIVERS}/:id/replies`],
+  [/^\/api\/terminal-drivers\/[^/]+\/chat\/?$/i, `${DRIVERS}/:id/chat`],
   [/^\/api\/terminal-drivers\//i, `${DRIVERS}/*`],
   [/^\/api\/terminal-driver-settings\/?$/i, SETTINGS],
   [/^\/api\/terminal-driver-settings\//i, `${SETTINGS}/*`],
@@ -40,7 +42,7 @@ const ROUTE_TEMPLATES = [
 // Field names a log line may repeat. Any other name was made up by the caller.
 const KNOWN_FIELDS = new Set([
   'id', 'body', 'page', 'size', 'sort', 'sessionId', 'state', 'currentTerminal', 'action', 'status',
-  'objective', 'agentId', 'effort', 'agentRevision', 'promptCap', 'target', 'seq', 'answer', 'X-Driver-Question-Seq',
+  'objective', 'agentId', 'effort', 'agentRevision', 'promptCap', 'target', 'seq', 'answer', 'question', 'X-Driver-Question-Seq',
 ]);
 
 const TITLES = {
@@ -64,6 +66,7 @@ function describe(error) {
   if (error instanceof DriverHttpError) return error;
   if (error instanceof DriverRequestError || error instanceof DriverSettingsError) return invalid(error.errors);
   if (error instanceof DriverConflictError || error instanceof DriverAlreadyActiveError) return { status: 409, message: error.message };
+  if (error instanceof DriverChatError) return { status: error.status, message: error.message };
   if (error instanceof TerminalUnavailableError) return { status: 503, message: error.message };
   if (/^SQLITE_(?:BUSY|LOCKED)/.test(error.code)) return { status: 503, message: 'Driver records are busy. Try again' };
   if (error.type === 'entity.too.large') return { status: 413, message: 'The request body is too large' };
@@ -164,6 +167,7 @@ const DRIVER_LIST = {
   ],
 };
 const TURN_LIST = { sortFields: ['seq'], defaultSort: 'seq,asc', filters: [oneOf('action', DRIVER_ACTIONS), oneOf('status', DRIVER_TURN_STATUSES)] };
+const CHAT_LIST = { sortFields: ['seq'], defaultSort: 'seq,asc', filters: [oneOf('status', DRIVER_CHAT_STATUSES)] };
 
 // Read from the URL itself: Express's parser turns repeated and bracketed names into lists and objects.
 const queryEntries = req => {
@@ -214,12 +218,13 @@ const envelope = (data, { page, size }, total) => ({
 
 const isCurrent = (driver, identity) => identity !== null && identity.incarnationId === driver.incarnationId;
 const turnView = ({ seq, action, prompt, message, reason, status, createdAt }) => ({ seq, action, prompt, message, reason, status, createdAt });
+const exchangeView = ({ seq, question, status, answer, failure, createdAt, settledAt }, { agentName }) => ({ seq, question, status, answer, failure: chatFailure(failure, agentName), createdAt, settledAt });
 
-/** `engine` drives what is started here and switches it off; see terminal-driver/engine.js. */
-export function createTerminalDriversRouter({ store, settingsStore, rules, targets, http, logger, engine }) {
+/** `engine` drives what is started here and switches it off; see terminal-driver/engine.js. `chat` answers questions about a session. */
+export function createTerminalDriversRouter({ store, settingsStore, rules, targets, http, logger, engine, chat, chats }) {
   const required = {
     store: store?.page, settingsStore: settingsStore?.check, rules: rules?.parse, targets: targets?.identify,
-    http: http?.sendProblem, logger: logger?.info, engine: engine?.watch, 'engine.reply': engine?.reply,
+    http: http?.sendProblem, logger: logger?.info, engine: engine?.watch, 'engine.reply': engine?.reply, chat: chat?.ask, chats: chats?.page,
   };
   for (const [name, method] of Object.entries(required)) {
     if (typeof method !== 'function') throw new Error(`terminal driver routes: ${name} is required`);
@@ -340,6 +345,31 @@ export function createTerminalDriversRouter({ store, settingsStore, rules, targe
     const query = readListQuery(req, TURN_LIST);
     const page = found(store.turns(req.params.id, query));
     res.json(envelope(page.turns.map(turnView), query, page.total));
+  }));
+
+  router.get(`${DRIVERS}/:id/chat`, route((req, res) => {
+    refuseAny(idErrors(req), bodyErrors(req));
+    const query = readListQuery(req, CHAT_LIST);
+    const driver = found(store.get(req.params.id));
+    const page = chats.page(driver.id, query);
+    res.json(envelope(page.exchanges.map(exchange => exchangeView(exchange, driver)), query, page.total));
+  }));
+
+  // An answer takes longer than a request may, so the question is taken here and its answer is read from the list.
+  router.post(`${DRIVERS}/:id/chat`, route(async (req, res) => {
+    const errors = chatErrors(req.body);
+    const question = errors.some(({ field }) => field === 'body' || field === 'question') ? null : normalizeText('chatQuestion', req.body.question).value;
+    const secret = question === null ? null : secretError(question);
+    if (secret !== null) errors.push({ field: 'question', message: secret });
+    refuseAny(idErrors(req), queryErrors(req), errors);
+    const { sessionId } = found(store.get(req.params.id));
+    const identity = await identityOf(sessionId);
+    if (!engine.isRunning()) throw new DriverHttpError(503, 'The terminal driver is not running');
+    const driver = found(store.get(req.params.id));
+    if (!isCurrent(driver, identity) || identity.paneId !== driver.paneId) {
+      throw new DriverHttpError(409, 'The terminal of this driver is gone, so there is nothing left to look at');
+    }
+    res.status(202).json(exchangeView(chat.ask(driver, question, { traceId: req.driverTraceId }), driver));
   }));
 
   router.get(SETTINGS, route((req, res) => {

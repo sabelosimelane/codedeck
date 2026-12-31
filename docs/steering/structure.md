@@ -521,6 +521,12 @@ puts the parts together and `server/index.js` gives it the backend's own; the HT
   refresh; not while its driver is blocked, so that the owner is called. The status cache, workflows and the driver itself keep the raw reading, and so does
   `/api/debug/terminal-health`. When a driver ends or blocks, the cached status is read again at once
   (`renewSession`), so a reading from before its last Enter never counts as the end of the work.
+- `chat.js` answers the owner's questions about a session. It asks the driver's saved agent through the same `client.decide`, with a
+  brief and packet of its own (`chat-packet.js`), behind a circuit breaker of its own, so that neither can stop the other. It has only
+  `panes.observe`, no way to type, and `chat-store.js` (`terminal_driver_chats`) is read by nothing that decides. POST takes the
+  question and the answer is stored when it comes; one that a restart cut off is closed as `interrupted`, never asked again. Logs:
+  `driver.chat`, `driver.chat_circuit`, and `driver.fault` with `operation: chat_observe` or `chat_answer`.
+  `client/src/components/drivers/DriverChat.jsx` shows it, and reads it every 2 seconds while an answer is awaited.
 - `closing.js` fences a terminal while `server/routes/terminal-delete.js` closes it, for a project or a task as
   well: nothing is typed, and the driver ends (`session_ended`) only when the terminal is confirmed gone. After a
   kill that failed it goes on from new readings.
@@ -556,8 +562,8 @@ say when a driver asked its owner and went on. Look at
 in `service.metrics()` and are served nowhere. During the trial watch the first three stops; on a wrong target, a
 repeated prompt or unexpected text, switch the driver off and look at the terminal.
 
-**Going back to an earlier build.** Keep the database; an earlier build ignores the four `terminal_driver*` tables. A build
-from before drivers could be blocked does not know the fourth and refuses the record of every driver that asked its
+**Going back to an earlier build.** Keep the database; an earlier build ignores the `terminal_driver*` tables it does not know. A build
+from before drivers could be blocked does not know `terminal_driver_questions` and refuses the record of every driver that asked its
 owner. With one still on, driving stays off there, so do step 1 first. After it, driving works, but the Driver button
 of a terminal whose driver had asked answers 500 until that terminal is replaced. Everything else runs.
 

@@ -5,7 +5,7 @@
 .driver-tab-icon[data-blocked="true"] { color: var(--warning); }
 .driver-stale { padding: 4px 12px; color: var(--warning); font-size: 11px; }
 
-.driver-dialog, .driver-form { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.driver-dialog, .driver-form, .driver-view, .driver-chat { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 .driver-dialog p, .driver-dialog dl, .driver-dialog dd, .driver-dialog ol { margin: 0; }
 .driver-limit { color: var(--text-secondary); font-size: 12px; }
 .driver-check { display: flex; align-items: center; gap: 10px; }
@@ -29,3 +29,10 @@
 .driver-turn-number { color: var(--text-muted); font-family: var(--font-mono); font-size: 12px; }
 .driver-reason { margin-top: 4px !important; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
 .driver-turn-status { color: var(--warning); font-size: 12px; white-space: nowrap; }
+.driver-view[hidden] { display: none; }
+.driver-chat-exchanges { display: flex; flex-direction: column; gap: 18px; padding: 0; list-style: none; }
+.driver-chat-exchanges > li { display: flex; flex-direction: column; gap: 8px; }
+.driver-chat-question { align-self: flex-end; max-width: 85%; padding: 8px 12px; border-radius: 8px; background: var(--bg-active); font-size: 13px; line-height: 1.5; }
+.driver-chat-actions { display: flex; align-items: flex-start; gap: 12px; }
+.driver-chat-actions > .ui-field-hint { flex: 1; }
+.driver-chat-count { color: var(--text-muted); font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }

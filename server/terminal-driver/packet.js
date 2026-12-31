@@ -37,7 +37,7 @@ function readTurn(turn, index, turns) {
 }
 
 /** The end of the redacted capture that fits, and whether anything before it is missing. */
-function clip({ text, historyOmitted }) {
+export function clipTerminal({ text, historyOmitted }) {
   const captured = text.endsWith('\n') ? text.slice(0, -1) : text;
   const lines = redactDriverText(captured).split('\n');
   // Counted before redaction too: a full window means older history was never read, even if
@@ -67,7 +67,7 @@ export function buildDecisionPacket(input) {
   check('capture.text', typeof capture.text === 'string' && capture.text.trim() !== '' ? null : 'Must be a nonempty capture');
   check('capture.historyOmitted', typeof capture.historyOmitted === 'boolean' ? null : 'Must be true or false');
 
-  const terminal = clip(capture);
+  const terminal = clipTerminal(capture);
   const packet = { objective, turns: history, promptsLeft, untrustedTerminalText: terminal.text, truncated: terminal.truncated };
   const text = `${DRIVER_BRIEF}\n${JSON.stringify(packet)}`;
   check('text', text.length <= DRIVER_LIMITS.serializedUnits ? null : `Must be at most ${DRIVER_LIMITS.serializedUnits} units`);
