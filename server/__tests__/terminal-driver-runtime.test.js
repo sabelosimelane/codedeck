@@ -256,7 +256,7 @@ describe('3.1 the input of every agent', () => {
     // The cell under the cursor is drawn inverse, not faint.
     expect(readInput('claude', { ...screen, styled: styledRow('\x1b[39m❯\u00a0\x1b[7mr\x1b[0m\x1b[2mun the tests\x1b[0m') }).input).toEqual({ kind: 'empty' });
     for (const text of ['❯\u00a0run the tests', '❯\u00a0\x1b[2mrun\x1b[22m the tests', '❯\u00a0\x1b[38;2;2;2;2mrun the tests\x1b[0m', '❯\u00a0\x1b[38;5;2mrun the tests\x1b[0m', '\x1b[2mother text\x1b[0m']) {
-      expect(readInput('claude', { ...screen, styled: styledRow(text) }).input).toEqual({ kind: 'draft', text: 'run the tests', cursorAtEnd: false });
+      expect(readInput('claude', { ...screen, styled: styledRow(text) }).input).toEqual({ kind: 'draft', text: 'run the tests', cursorAtEnd: false, cursorDelta: -13 });
     }
   });
 
@@ -352,6 +352,22 @@ describe('3.1 the input of every agent', () => {
 
   // Screens captured from the real CLIs, with the cursor put where their input starts.
   const captured = name => readFileSync(new URL(`./fixtures/agent-screens/${name}.txt`, import.meta.url), 'utf8').replace(/\n$/, '').split('\n').map(row => row.trimEnd());
+  it('keeps the Grok local workspace selector unchanged and checks hidden spaces inside its rails', () => {
+    const rows = captured('grok/turn-complete');
+    const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const bar = '  demo-app ▾  Local ▾                [unified]';
+    const read = (draft, status = bar) => readInput('grok', {
+      rows: rows.with(cursorRow, '  │ ❯ ' + draft.padEnd(rows[cursorRow].length - 7) + '│').with(cursorRow + 3, status),
+      styled: '', cursorRow, cursorColumn: 6 + draft.length,
+    });
+    expect(read('').input.kind).toBe('empty');
+    expect(read('Check ').around.below.at(-1)).toBe(bar);
+    expect(showsPrefix(read('Check ').input, 'Check now')).toBe(true);
+    expect(showsPrefix(read('Check ').input, 'Checkout')).toBe(false);
+    expect(read('Check', bar + ' alert').input.kind).toBe('unreadable');
+    expect(read('', bar.replace('Local', 'Unknown')).input.kind).toBe('unreadable');
+  });
+
   it('reads only a complete empty Grok box at the insertion point and keeps its rails', () => {
     const rows = captured('grok/turn-complete');
     const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
@@ -489,7 +505,7 @@ describe('3.1 pinned observations', () => {
     sessions.set('demo-1', session(pane('claude', { ...screen, styled })));
     expect((await panes().observe('demo-1')).input).toEqual({ kind: 'empty' });
     sessions.set('demo-1', session(pane('claude', screen)));
-    expect((await panes().observe('demo-1')).input).toEqual({ kind: 'draft', text: 'run the tests', cursorAtEnd: false });
+    expect((await panes().observe('demo-1')).input).toEqual({ kind: 'draft', text: 'run the tests', cursorAtEnd: false, cursorDelta: -13 });
   });
 
   it('leaves out a suggestion of the CLI, which nobody typed, and keeps a draft', async () => {
@@ -692,4 +708,15 @@ describe('3.2 two separate writes', () => {
     await createTerminalRuntime('tmux').typeLineAsync('demo-1', '/clear');
     expect(sent()).toEqual([['send-keys', '-t', 'demo-1:0.0', '-l', '--', '/clear'], ['send-keys', '-t', 'demo-1:0.0', 'Enter']]);
   });
+});
+
+it('only accounts for the space after wrapped words on the same row, in terminal cells', () => {
+  const image = agentScreen('agy', { draft: ['Read', '表 '] });
+  const read = over => readInput('agy', { ...image, styled: '', ...over }).input;
+  const input = read({ cursorColumn: 5 });
+  expect(showsPrefix(input, 'Read 表 next')).toBe(true);
+  expect(showsPrefix(read({ cursorColumn: 3 }), 'Read 表 next')).toBe(false);
+  expect(showsPrefix(read({ cursorRow: image.cursorRow - 1 }), 'Read 表 next')).toBe(false);
+  expect(showsPrefix(input, 'Read 表')).toBe(false);
+  expect(showsLine(input, 'Read 表', 0)).toBe(false);
 });

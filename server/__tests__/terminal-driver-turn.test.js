@@ -686,3 +686,91 @@ describe('what differed between the reading before a line was typed and the one 
     for (const value of Object.values(differed)) expect(value === null || Number.isSafeInteger(value)).toBe(true);
   });
 });
+
+describe('reading a partially drawn prompt', () => {
+  const check = (agentCli, before, after, line) => doubtAboutTyped({
+    before, after, line, context: context({ driver: driver({ agentCli }) }),
+  });
+  it.each(['claude', 'codex', 'agy', 'muse', 'kiro', 'cursor', 'aider', 'opencode'])('%s waits only for explained cursor advances', agentCli => {
+    const command = agentCli === 'cursor' ? 'cursor-agent' : agentCli;
+    const read = draft => observationOf(agentScreen(agentCli, { draft }), { command });
+    const before = read(null);
+    const verdict = (draft, line = 'Read  this') => check(agentCli, before, read([draft]), line);
+    expect(verdict('Read')).toBe('prefix');
+    expect(verdict('Read ')).toBe('prefix');
+    expect(verdict('Read  ')).toBe('prefix');
+    expect(verdict('Read  this')).toBeNull();
+    for (const draft of ['Read   ', 'Read  this ', 'Rex', 'Read  that']) expect(verdict(draft)).not.toBeOneOf([null, 'prefix']);
+    for (const line of ['Read', 'Read ', 'Read\tthis', 'Read\u00a0this', 'Reader']) expect(verdict('Read ', line)).not.toBeOneOf([null, 'prefix']);
+  });
+
+  const footer = (draft, status, width = 48) => {
+    const screen = agentScreen('agy', { width, height: 27, draft });
+    screen.rows[26] = status;
+    return observationOf(screen, { command: 'agy' });
+  };
+  const idle = '? for shortcuts' + 'auto · Orchestrator'.padStart(33);
+  const expanded = 'auto · Orchestrator · Gemini Neon · medium'.padStart(48);
+  it.each([246, 299])('allows a narrow Antigravity footer to reveal clipped metadata with %i characters', size => {
+    const line = ('Read '.repeat(60)).slice(0, size - 1) + 'x';
+    const before = footer(null, idle);
+    expect(check('agy', before, footer(line.slice(0, 158), expanded), line)).toBe('prefix');
+    expect(check('agy', before, footer(line, expanded), line)).toBeNull();
+  });
+  it('keeps the rule, visible fields, pane size and right alignment mandatory', () => {
+    const verify = (row, before = footer(null, idle), after = footer('Read', row)) =>
+      check('agy', before, after, 'Read');
+    for (const row of [expanded.trim(), expanded.replace('auto', 'yolo'), expanded.replace('Neon', 'oops'),
+      expanded.replace('medium', 'failed'), expanded.replace('Orchestrator', 'Other'), expanded + ' warning']) {
+      expect(verify(row)).toBe('below');
+    }
+    expect(verify(expanded, footer(null, idle, 50))).toBeOneOf(['above', 'below']);
+    expect(verify(expanded, footer(null, idle.replace('auto', 'plan')))).toBe('below');
+    expect(verify(expanded, footer(null, expanded.replace('medium', 'high')))).toBe('below');
+    const changed = footer('Read', expanded);
+    changed.around.below[0] = '━'.repeat(48);
+    expect(verify(expanded, undefined, changed)).toBe('below');
+    expect(verify(expanded, undefined, footer('Read', expanded, 49))).toBeOneOf(['above', 'below']);
+    expect(verify(expanded.padStart(90), footer(null, '? for shortcuts' + 'auto · Orchestrator'.padStart(75), 90),
+      footer('Read', expanded.padStart(90), 90))).toBe('below');
+  });
+});
+
+it.each([
+  ['codex', 'codexUnruled', '› ', '» '],
+  ['muse', 'muse', 'alt(option)+v', '⌥ + v'],
+])('reads the installed %s prompt and still recognizes active work', (command, layout, old, current) => {
+  const view = (draft, working = false) => {
+    const screen = agentScreen(layout, { draft, working });
+    screen.rows = screen.rows.map(row => row.replace(old, current));
+    return observationOf(screen, { command });
+  };
+  expect(view(null)).toMatchObject({ input: { kind: 'empty' }, executionReason: 'agent_prompt_idle' });
+  expect(view(null, true).executionStatus).toBe('running');
+  expect(view('Check').input).toMatchObject({ kind: 'draft', text: 'Check', cursorAtEnd: true });
+});
+
+it('only lets the complete Grok welcome card disappear inside an unchanged local workspace', () => {
+  const labels = ['', 'Grok Build  2.0.31', '', 'Welcome to the new Grok Build!',
+    'Check out all the new features in /changelog or https://docs.grok.com/build/whats-new', '',
+    'Resume session   ctrl+r', 'New project   ctrl+t', 'New worktree   ctrl+w', 'Changelog', 'Quit   ctrl+q', ''];
+  const card = ['╭' + '─'.repeat(118) + '╮', ...labels.map((text, index) =>
+    '│' + ((index > 0 && index <= 7 ? '  ⣿⣿  ' : '  ') + text).padEnd(118) + '│'), '╰' + '─'.repeat(118) + '╯']
+    .map(row => ' '.repeat(33) + row);
+  const above = ['', '  [Sidebar] demo', '', '  Hooks', ...card, '   Tip: Example', '', '  ╭' + '─'.repeat(180) + '╮'];
+  const view = (draft, header, project = 'demo') => {
+    const rows = [...header, '  │ ❯ ' + draft.padEnd(177) + '│', '  ╰' + '─'.repeat(144) + ' Grok 4.7 (high) · always-approve ─╯',
+      '', '  ' + project + ' ▾  Local ▾                [unified]'];
+    const cursorRow = header.length;
+    while (rows.length < 45) rows.push('');
+    return observationOf({ rows, cursorRow, cursorColumn: 6 + draft.length, width: 186 }, { command: 'agent-host-2.0.' });
+  };
+  const after = view('Review', above.toSpliced(4, card.length, ...card.map(() => '')));
+  const check = (rows, project) => doubtAboutTyped({ before: view('', rows, project), after, line: 'Review',
+    context: context({ driver: driver({ agentCli: 'grok' }) }) });
+  expect(check(above)).toBeNull();
+  expect(check(above.with(3, 'Other hooks'))).toBe('above');
+  expect(check(above.with(10, 'Warning'))).toBe('above');
+  expect(check(above.with(11, above[11].replace('Resume', 'Remove')))).toBe('above');
+  expect(check(above, 'other')).toBe('below');
+});

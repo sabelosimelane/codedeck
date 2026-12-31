@@ -1,6 +1,7 @@
 // What stands in an agent's input, read from its screen: nothing, a draft, the end of a longer one, or nothing certain.
 // Only a certain "nothing" lets the driver type, and only the exact expected draft lets it press Enter.
 import * as aider from '../agent-profiles/aider.js';
+import { VOICE_RULE } from '../agent-profiles/muse.js';
 import * as kiro from '../agent-profiles/kiro.js';
 
 const RULE = /^[─━]{10,}$/u;
@@ -44,8 +45,8 @@ function openBox(marker) {
   };
 }
 
-const codexRuled = ruledBox(/^›(?: |$)/u, RULE);
-const codexOpen = openBox(/^›(?: |$)/u);
+const codexRuled = ruledBox(/^[›»](?: |$)/u, RULE);
+const codexOpen = openBox(/^[›»](?: |$)/u);
 
 /** Kiro's input follows its status row, with nothing but its hint line below. */
 function kiroBox(rows) {
@@ -82,11 +83,15 @@ function grokBox(rows) {
   const below = rows.slice(end + 1).filter(Boolean);
   if (below.length !== 1) return null;
   const hints = below[0].match(/^  (Enter:send +│ +Opt\+Enter:newline +│ +)?(Shift\+Tab:mode +│ +Ctrl\+x:shortcuts)(?: +(\[unified\]))?$/u);
-  if (!hints) return null;
+  // On the welcome screen the entire local project selector stays in
+  // place. Keep it verbatim so a project, target or mode switch still stops us.
+  const local = /^  [\w.-]+ ▾  Local ▾ +\[unified\]$/u.test(below[0]);
+  if (!hints && !local) return null;
   const width = rows[start - 1].length;
   for (let row = start; row < end; row += 1) {
     if (!rows[row].endsWith('│') || cellsOf(rows[row]) !== width) return null;
   }
+  if (local) return { start, end, hasSendHints: false, shortcuts: below[0] };
   // A draft adds two hints and shifts the padding before [unified]. Keep the
   // stable hints and marker for the before/after check, and the model and mode verbatim.
   const shortcuts = '  ' + hints[2] + (hints[3] ? ' [unified]' : '');
@@ -98,7 +103,7 @@ function grokBox(rows) {
 const READERS = {
   claude: { box: scrollingBox(ruledBox(/^❯(?:[ \u00a0]|$)/u, /^─{10,}(?: @\S+ ─+)?$/u)), scrolls: true, notices: true, first: 2, next: '  ', placeholder: /^Try ".*"$/u },
   codex: { box: rows => codexRuled(rows) ?? codexOpen(rows), first: 2, next: '  ', placeholder: /^Ask Codex to do anything$/u },
-  muse: { box: ruledBox(/^❯(?: |$)/u, /^── Voice input \(alt\(option\)\+v to start\) ─+$/u), first: 2, next: '  ' },
+  muse: { box: ruledBox(/^❯(?: |$)/u, VOICE_RULE), first: 2, next: '  ' },
   agy: { box: ruledBox(/^>(?: |$)/u, RULE), first: 2, next: '  ', placeholder: /^[A-Z][\w-]* mode: .*\(shift\+tab to cycle\)$/u },
   grok: { box: grokBox, first: 6, next: '  │   ' },
   kiro: { box: kiroBox, first: 2, next: '  ', placeholder: /^ask a question,? or describe a task\b/iu },
@@ -190,6 +195,9 @@ export function cellsOf(text) {
 const UNREADABLE = Object.freeze({ input: Object.freeze({ kind: 'unreadable' }), around: null });
 
 const OPENCODE_BORDER = /^( {2,})╹▀{10,}/u;
+// Once docked, the usage counters can displace the agents shortcut.
+// Keep the entire status in around.below so changes still block delivery.
+const OPENCODE_USAGE = / {2,}\d+(?:\.\d+)?[KM]? \((?:100|\d{1,2})%\) · \$\d+\.\d{2} · (?:100|\d{1,2}(?:\.\d)?)% cache  ctrl\+p commands$/u;
 const OPENCODE_HINT = /^Ask anything… "[^"]+"$/u;
 
 // Full OpenCode centers its welcome card, then docks the input alongside the
@@ -217,8 +225,9 @@ function fullOpenCodeInput(screen, bottom, styled, cursorRow, cursorColumn) {
     }
   }
   const footer = rows[bottom + 1];
+  const idle = footer.endsWith('shift+tab agents  ctrl+p commands') || (!home && OPENCODE_USAGE.test(footer));
   if (rows[bottom] !== rule || cellsOf(footer) !== rule.length
-      || !footer.endsWith('shift+tab agents  ctrl+p commands') || /\besc interrupt\b/u.test(footer)
+      || !idle || /\besc interrupt\b/u.test(footer)
       || !rows[end + 1].startsWith(prefix) || !/^(?:Build|Plan) · \S/u.test(rows[end + 1].slice(prefix.length))
       || rows[end] !== bar) return UNREADABLE;
 
@@ -244,8 +253,8 @@ function fullOpenCodeInput(screen, bottom, styled, cursorRow, cursorColumn) {
     if (example || (!home && text === '')) return { input: { kind: 'empty' }, around };
   }
   if (!text.trim() || COLLAPSED_PASTE.test(text)) return UNREADABLE;
-  const cursorAtEnd = cursorRow === end - 1 && cursorColumn === cellsOf(input.at(-1));
-  return { input: { kind: 'draft', text, cursorAtEnd }, around };
+  const cursor = draftCursor(cursorRow, cursorColumn, end, cellsOf(input.at(-1)));
+  return { input: { kind: 'draft', text, ...cursor }, around };
 }
 
 /**
@@ -262,6 +271,14 @@ export function withoutSuggestion(agentCli, screen) {
   const reader = READERS[agentCli];
   const { start, end } = reader.box(screen.rows.map(row => row.replace(/\r/g, '').trimEnd()));
   return screen.rows.map((row, index) => (index === start ? row.slice(0, reader.first).trimEnd() : index > start && index < end ? '' : row));
+}
+
+// tmux omits trailing spaces. Keep the signed displacement in terminal
+// cells only on the last row. A different row cannot prove hidden spaces.
+function draftCursor(row, column, end, endColumn) {
+  if (row !== end - 1) return { cursorAtEnd: false };
+  if (column === endColumn) return { cursorAtEnd: true };
+  return { cursorAtEnd: false, cursorDelta: column - endColumn };
 }
 
 /**
@@ -305,11 +322,11 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   const draft = text.join('\n');
   if (COLLAPSED_PASTE.test(draft)) return UNREADABLE;
   const endColumn = (text.length === 1 ? reader.first : reader.next.length) + cellsOf(text.at(-1));
-  const cursorAtEnd = cursorRow === end - 1 && cursorColumn === endColumn;
-  const input = { kind: scrolled ? 'scrolled' : 'draft', text: draft, cursorAtEnd };
+  const cursor = draftCursor(cursorRow, cursorColumn, end, endColumn);
+  const input = { kind: scrolled ? 'scrolled' : 'draft', text: draft, ...cursor };
   // Codex reserves one right margin cell. Filling the remaining cells pushes
   // just the cursor to the next row. A typed newline adds another blank row.
-  if (agentCli === 'codex' && !needsPlaceholder && cursorAtEnd && text.length > 1 && text.at(-1) === ''
+  if (agentCli === 'codex' && !needsPlaceholder && cursor.cursorAtEnd && text.length > 1 && text.at(-1) === ''
       && rows[start - 1] === rows[end] && cellsOf(text.at(-2)) + reader.next.length + 1 === rows[end].length) {
     input.cursorWrapped = true;
   }
@@ -323,19 +340,26 @@ const leadingSpaces = text => text.length - text.replace(/^ +/, '').length;
  * the line and nothing else, and what is drawn must be the line's own characters, any other kind of
  * space included. Spaces typed after the line do not show here: see `cursorAtEnd`.
  */
-export function draftShows(draft, line) {
-  let rest = line;
+function matchRows(draft, line) {
+  let matched = 0;
   for (const [index, row] of draft.split('\n').entries()) {
+    if (row.trim() === '') return { matched, conflict: true };
     if (index > 0) {
-      // The next row may begin with spaces of the line, never with more than it has there.
-      const hidden = leadingSpaces(rest) - leadingSpaces(row);
-      if (hidden < 0) return false;
-      rest = rest.slice(hidden);
+      const hidden = leadingSpaces(line.slice(matched)) - leadingSpaces(row);
+      if (hidden < 0) return { matched, conflict: true };
+      matched += hidden;
     }
-    if (row.trim() === '' || !rest.startsWith(row)) return false;
-    rest = rest.slice(row.length);
+    for (let i = 0; i < row.length; i += 1) {
+      if (row[i] !== line[matched]) return { matched, conflict: true };
+      matched += 1;
+    }
   }
-  return rest === '';
+  return { matched, conflict: false };
+}
+
+export function draftShows(draft, line) {
+  const { matched, conflict } = matchRows(draft, line);
+  return !conflict && matched === line.length;
 }
 
 /** Where in the line the rows of a draft start, when they show it from there to its end; otherwise -1. */
@@ -359,24 +383,26 @@ export function showsLine(input, line, shown) {
   return from > 0 && from <= shown;
 }
 
-/**
- * Whether the input shows a proper prefix of this line, with the cursor at its end. Codex can draw a
- * long line one character at a time, so the first reading after typing is often not the whole draft.
- */
-export function showsPrefix(input, line) {
-  if (input?.kind !== 'draft' || !input.cursorAtEnd || showsLine(input, line, 0)) return false;
-  let rest = line;
-  for (const [index, row] of draftText(input).split('\n').entries()) {
-    if (index > 0) {
-      const hidden = leadingSpaces(rest) - leadingSpaces(row);
-      if (hidden < 0) return false;
-      rest = rest.slice(hidden);
-    }
-    if (row.trim() === '' || !rest.startsWith(row)) return false;
-    rest = rest.slice(row.length);
+// A hidden space is evidence for one more read only. A complete line
+// always needs the independently visible end cursor checked by showsLine.
+export function draftProgress(input, line, shown = 0) {
+  const scrolled = input?.kind === 'scrolled';
+  if (!scrolled && input?.kind !== 'draft') return { matched: null, prefix: false };
+  const gap = input.cursorAtEnd ? 0 : input.cursorDelta;
+  // Claude hides whole rows as a piece arrives. Only try offsets inside
+  // text that was already proved. This can never prove a completed line.
+  const first = scrolled ? 1 : 0;
+  for (let from = scrolled ? shown : 0; from >= first; from -= 1) {
+    const result = matchRows(draftText(input), line.slice(from));
+    const matched = from + result.matched;
+    if (scrolled && (result.conflict || matched < shown)) continue;
+    const cursorFits = input.cursorAtEnd || (gap > 0 && gap <= leadingSpaces(line.slice(matched)));
+    return { matched, prefix: !result.conflict && cursorFits && matched >= shown && matched + gap < line.length };
   }
-  return rest !== '';
+  return { matched: null, prefix: false };
 }
+
+export const showsPrefix = (input, line, shown = 0) => draftProgress(input, line, shown).prefix;
 
 /**
  * Whether Codex is still catching up after a line was typed: a prefix of that line, or its placeholder

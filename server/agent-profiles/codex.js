@@ -4,8 +4,8 @@ export const id = 'codex';
 // Codex invokes a skill with `$name`; a workflow prompt writes it as `/name`.
 export const skillPrefix = '$';
 
-const INPUT_PROMPT = /^›(?:\s|$)/u;
-const DIALOG_OPTION = /^› \d+\. /u;
+const INPUT_PROMPT = /^[›»](?:\s|$)/u;
+const DIALOG_OPTION = /^[›»] \d+\. /u;
 const DIALOG_HINT = /\benter (?:to )?(?:confirm|continue)\b/i;
 // `• Working (27s • esc to interrupt)`, `• Starting MCP servers (22/26): … (1s • esc to interrupt)`
 const LIVE_STATUS = new RegExp(String.raw`^• .*\(${ELAPSED} [•·] esc to interrupt\)`, 'u');
@@ -42,7 +42,7 @@ export function read(lines) {
 
 // Codex's usage-limit error history cell starts with ■. Match its formatter's
 // complete refusal and return fixed text so account/model detail stays in the terminal.
-const IDLE_INPUT = /^›(?: Ask Codex to do anything)?$/u;
+const IDLE_INPUT = /^[›»](?: Ask Codex to do anything)?$/u;
 const SHORTCUTS = /^(?:← for agents · )?\? for shortcuts(?:\s{2,}⚠ \d+ warnings? · f2 to view)?$/u;
 const STATUS_FOOTER = /^[\w.-]+(?: [\w.-]+)* · (?:~|\/)\S.*$/u;
 const USAGE_LIMIT = /^■ You[’']ve hit your usage limit[. ]/u;

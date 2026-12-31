@@ -190,6 +190,8 @@ A **driver** stands in for you in one terminal. You say what you are after and w
 
 For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
 
+While a CLI draws a prompt, the driver can reread the same empty editor or a matching start of the line. This includes a space that moved the cursor but disappeared from the terminal capture. It checks up to ten times, 100 ms apart, without sending the text again. Only the complete draft with the cursor at its end permits Enter. A changed prompt, warning or permission mode stops delivery.
+
 Claude Code can accept a prompt while its background tasks or shells keep running. The driver waits for an empty, stable prompt and ignores the elapsed time beside idle teammates. It still waits when Claude is working, explicitly waiting for background agents, showing a dialog, or holding a draft.
 
 If Claude rewraps or scrolls the conversation while the driver types, the driver checks the full draft and cursor twice, 100 ms apart. When both readings agree and the conversation still matches, it presses Enter once. If you type in CodeDeck during delivery, the driver stops sending keys.

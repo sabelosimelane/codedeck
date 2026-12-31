@@ -22,6 +22,14 @@ export function createDriverEvents(logger) {
     blocked: (driver, traceId = null) => logger.info('driver.blocked', { driverId: driver.id, sessionId: driver.sessionId, seq: driver.question.seq, time: new Date().toISOString(), traceId }),
     /** Its agent works again after the question with this number. `by` says what settled it: the `owner`, or only the `work`. */
     resumed: (driver, seq, by) => logger.info('driver.resumed', { driverId: driver.id, sessionId: driver.sessionId, seq, by, time: new Date().toISOString(), traceId: null }),
+    /** Draft progress is untrusted terminal data. Only its kind and counts may leave the reader. */
+    echo(driver, { inputKind, ...reading }) {
+      if (!['empty', 'draft', 'scrolled', 'unreadable'].includes(inputKind)) throw new Error('terminal driver events: unknown inputKind');
+      logger.info('driver.echo', {
+        driverId: driver.id, sessionId: driver.sessionId, agentCli: driver.agentCli, seq: driver.lastSeq,
+        inputKind, ...counts(reading), time: new Date().toISOString(),
+      });
+    },
     /**
      * The typed line of this turn was not proved, so Enter was not pressed. `by` is the check that failed: `reading`,
      * `stop` (before typing) or one of doubtAboutTyped. For those, `differed` is what `whatDiffered` counted between

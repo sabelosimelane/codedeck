@@ -13,6 +13,26 @@
 * **🧪 Tests**
   * Server tests cover the workflow, the gates, Start refusals and opening the investigator. Client tests cover the Start dialog and the API.
 
+## [2026-12-31] - Verify terminal drafts across delayed redraws
+
+### Executive Summary
+* CodeDeck can now wait for a terminal to finish drawing a prompt without typing it twice. A real edit, a warning or an unexpected change of terminal still stops delivery. New diagnostics help explain why a prompt was held without recording its text.
+
+### Technical Details
+* **🐛 Bug Fixes**
+  * `server/terminal-driver/input-readers.js` recognizes a matching partial draft, including expected spaces hidden at a wrap, and reads the current OpenCode, Grok and Muse layouts.
+  * `server/terminal-driver/turn.js` checks each scrolling Claude piece and distinguishes the narrow Antigravity footer expansion and Grok welcome card from changes that must block Enter.
+  * `server/terminal-driver/engine.js` rechecks an unchanged empty editor or growing prefix within the read budget, verifies Codex and Muse pastes twice and samples short OpenCode turns earlier.
+  * `server/agent-profiles/codex.js` accepts both prompt arrows. `server/agent-profiles/muse.js` recognizes both voice shortcut forms.
+* **🛠️ Codebase**
+  * `server/terminal-driver/events.js` records draft progress, cursor offsets and footer differences without terminal contents.
+  * `README.md` and `docs/specifications/2026-12-24-115139-agent-driver-spec.md` describe how the driver verifies delivery.
+  * `docs/workflow-audit/operations.json`, `docs/workflow-audit/support.json` and `docs/workflow-audit/register.md` track the changes and their regression coverage.
+* **🧪 Tests**
+  * `server/__tests__/terminal-driver-engine.test.js` and `server/__tests__/terminal-driver-turn.test.js` cover partial reads, intervening edits, scrolling, footer changes and diagnostics.
+  * `server/__tests__/terminal-driver-runtime.test.js` and `server/__tests__/terminal-driver-opencode.test.js` cover live layouts, timing and refusal on conflicts.
+  * `server/__tests__/terminal-driver-echo-tmux.test.js` and `server/__tests__/helpers/echo-agent.mjs` exercise exact and divergent drafts in isolated tmux panes.
+
 ## [2026-12-31] - A clearer driver window with a loader in its chat
 
 ### Executive Summary

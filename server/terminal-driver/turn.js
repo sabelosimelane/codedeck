@@ -1,7 +1,7 @@
 // What one turn does, decided without touching a terminal, a store or a clock.
 import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import { DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
-import { cellsOf, draftReadsWorking, draftShows, hasNoticeRow, showsLine, showsPrefix } from './input-readers.js';
+import { cellsOf, draftProgress, draftReadsWorking, draftShows, hasNoticeRow, showsLine, showsPrefix, stillDrawing } from './input-readers.js';
 import { isReadyForInput, sameScreen, stableRows, whoHasPane } from './stop-detector.js';
 
 // How a driver closes for good: `{ reason, message }`, as the store's `stop` takes it.
@@ -150,13 +150,32 @@ function claudeFooter(rows) {
     : row.replace(/ \| ctx: (?:100|[1-9]?\d)% used$/u, ' | ctx: <usage>'));
 }
 
+// In a narrow Antigravity pane the shortcut hint competes for the
+// model's space. Accept only the right-aligned expansion of the same mode,
+// never replacement of an already visible model, warning or extra row.
+function revealedAgyModel(before, after, was, now) {
+  const width = before.screenColumns;
+  if (before.agentCli !== 'agy' || after.screenColumns !== width || after.screenRows !== before.screenRows
+      || was.length !== 2 || now.length !== 2 || was[0] !== now[0] || was[0] !== '─'.repeat(width)
+      || was[1].length !== width || now[1].length !== width) return false;
+  const mode = was[1].match(/^\? for shortcuts {2,}((?:auto|yolo|plan|ask) · Orchestrator)$/u)?.[1];
+  const expanded = now[1].trimStart();
+  return Boolean(mode) && expanded.startsWith(mode + ' · ')
+    && /^ · Gemini (?:Neon|3\.8 Flash) · (?:low|medium|high)$/u.test(expanded.slice(mode.length))
+    && '? for shortcuts  '.length + expanded.length > width;
+}
+
 function sameFooter(before, after, line, echo, context, grown, shown) {
   const was = stableRows(before, before.around.below);
   const now = stableRows(after, after.around.below);
-  if (onlyHintsWent(was, now, before.agentCli)) return true;
+  if (onlyHintsWent(was, now, before.agentCli) || revealedAgyModel(before, after, was, now)) return true;
   // Only the live typing loop can prove the hidden prefix. Never infer it from
   // a matching suffix alone, or use this exception for a changed conversation.
   if (!echo || !settledClaudeDraft(echo, after, line, context, shown)) return false;
+  return claudeFooterFits(before, after, was, now, grown);
+}
+
+function claudeFooterFits(before, after, was, now, grown) {
   const original = claudeFooter(was);
   const current = claudeFooter(now);
   // Measure from the original list. Even its heading can be off screen when
@@ -244,6 +263,45 @@ function redrawnConversation(before, after) {
   return now !== '' && was.slice(start).join(' ') === now;
 }
 
+// Claude is the only scrolling editor. A changed mode, output or actor
+// must veto the next piece even if the change would later disappear.
+// A shrinking idle list is provisional. Only sameFooter can prove how
+// much clipping the completed, settled draft actually accounts for.
+export function doubtAboutPiece({ before, latest, after, context, line, shown }) {
+  if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli
+      || after.foregroundCommand !== before.foregroundCommand) return 'pane';
+  if (!isReadyForInput(after)) return 'state';
+  if (sameScreen(latest, after)) return 'prefix';
+  const proved = showsLine(after.input, line, shown);
+  if (!proved && !showsPrefix(after.input, line, shown)) return 'input';
+  const grown = after.input.text.split('\n').length - 1;
+  if (!onlyMoved(before.around, after.around, grown, true)
+      && !redrawnConversation(before.around.above, after.around.above)) return 'above';
+  const was = stableRows(before, before.around.below);
+  const now = stableRows(after, after.around.below);
+  if (!claudeFooterFits(before, after, was, now, Infinity)) return 'below';
+  return proved ? null : 'prefix';
+}
+
+// Grok hides its centered welcome card during editing. Account for
+// exactly that card, keeping the header, hooks, tip and input rule intact.
+function grokWelcomeGone(before, now) {
+  if (!before.around.below.at(-1)?.includes(' ▾  Local ▾ ')) return false;
+  const rows = before.around.above.filter(Boolean);
+  const start = rows.findIndex(row => /^ *╭─{118}╮$/u.test(row));
+  if (start < 0) return false;
+  const card = rows.slice(start, start + 14).map(row => row.trimStart());
+  if (!/^╰─{118}╯$/u.test(card[13])) return false;
+  const body = card.slice(1, -1);
+  if (!body.every(row => /^│.{118}│$/u.test(row))) return false;
+  const labels = body.map(row => row.slice(1, -1).trim().replace(/^[⠀-⣿]+ */u, '').replace(/ +/g, ' '));
+  return /^Grok Build \d+\.\d+\.\d+$/u.test(labels[1])
+    && sameRows(labels, ['', labels[1], '', 'Welcome to the new Grok Build!',
+      'Check out all the new features in /changelog or https://docs.grok.com/build/whats-new', '',
+      'Resume session ctrl+r', 'New project ctrl+t', 'New worktree ctrl+w', 'Changelog', 'Quit ctrl+q', ''])
+    && sameRows(rows.toSpliced(start, 14), now.filter(Boolean));
+}
+
 // Grok keeps its project and context gauge fixed while the conversation scrolls
 // underneath. Only the rows displaced by wrapping may leave the visible transcript.
 function grokAbove(before, after, grown) {
@@ -254,7 +312,7 @@ function grokAbove(before, after, grown) {
   if (!was[header]?.startsWith('  [Sidebar] ')) return onlyMoved(before.around, after.around, grown, false);
   const start = header + 2;
   if (!sameRows(was.slice(0, start), now.slice(0, start)) || was.length - now.length > grown) return false;
-  if (sameRows(was.filter(Boolean), now.filter(Boolean))) return true;
+  if (sameRows(was.filter(Boolean), now.filter(Boolean)) || grokWelcomeGone(before, now)) return true;
   if (grown <= 0 || before.around.free > FREE_WHEN_FULL || was[start - 1] !== '') return false;
 
   // Grok can pin the last timestamped request, its wrapped lines and a centered
@@ -287,7 +345,7 @@ function codexRedraw(before, after, grown) {
 
   const scroll = grown - (tipGone ? 1 : 0);
   if (scroll <= 0 || before.around.free > FREE_WHEN_FULL) return false;
-  const pinned = prior[0]?.startsWith('› ');
+  const pinned = /^[›»] /u.test(prior[0]);
   if (!pinned && !tipGone) return false;
   if (pinned && prior[0] !== now[0]) return false;
   const start = pinned ? 1 : 0;
@@ -297,15 +355,15 @@ function codexRedraw(before, after, grown) {
 
 /**
  * What keeps the pane from showing exactly the typed line and everything else as it was, or null when
- * Enter may be pressed. A 'prefix' permits another reading only while Antigravity is drawing
+ * Enter may be pressed. A 'prefix' permits another reading only while the CLI is drawing
  * the expected line and the rest of the screen still checks out.
  * `before` is the last reading before the line was typed, and `shown` how much of the line was read
  * back while it was typed: only that may be out of sight now.
  */
-export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, context }) {
+export function doubtAboutTyped({ before, after, previous = null, line, shown = 0, echo = null, context }) {
   if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
-  if (!isReadyForInput(after, isOwnDraft(after, line))) return 'state';
-  const prefix = after.agentCli === 'agy' && showsPrefix(after.input, line);
+  const prefix = after.agentCli === 'codex' ? stillDrawing('codex', after.input, line) : showsPrefix(after.input, line);
+  if (!isReadyForInput(after, isOwnDraft(after, line) || (draftReadsWorking(after.agentCli) && prefix))) return 'state';
   if (!prefix && !showsLine(after.input, line, shown)) return 'input';
   if (before.around === null) return 'above';
   const grown = after.input.text.split('\n').length - 1;
@@ -314,6 +372,10 @@ export function doubtAboutTyped({ before, after, line, shown = 0, echo = null, c
   if (!moved && !(echo !== null && settledClaudeDraft(echo, after, line, context)
     && redrawnConversation(before.around.above, after.around.above))) return 'above';
   if (!sameFooter(before, after, line, echo, context, grown, shown)) return 'below';
+  // After the shortcut has disappeared the model and effort are visible
+  // evidence. They must not change on a later frame of this same delivery.
+  if (previous && before.agentCli === 'agy' && !onlyHintsWent(previous.around.below, after.around.below, 'agy')
+      && !revealedAgyModel(previous, after, previous.around.below, after.around.below)) return 'below';
   return prefix ? 'prefix' : null;
 }
 
@@ -351,6 +413,32 @@ export function whatWasRead({ observation, line }) {
     inputRows: draft === null ? null : draft.split('\n').length,
     inputChars: draft === null ? null : draft.replaceAll('\n', '').length,
     aboveRows: observation.around === null ? null : observation.around.above.length,
+  };
+}
+
+// Only input kind, lengths, offsets and flags go to the log. matched counts the
+// expected characters up to the first mismatch, including spaces at wraps.
+export function echoCounts(before, after, line, shown) {
+  const { matched, prefix } = draftProgress(after.input, line, shown);
+  const was = before.around?.below;
+  const now = after.around?.below;
+  let footerDiffersAt = null;
+  if (was && now) {
+    for (let index = 0; index < Math.max(was.length, now.length); index += 1) {
+      if (was[index] !== now[index]) { footerDiffersAt = index + 1; break; }
+    }
+  }
+  const oldRow = footerDiffersAt === null ? null : was[footerDiffersAt - 1];
+  const newRow = footerDiffersAt === null ? null : now[footerDiffersAt - 1];
+  return {
+    ...whatWasRead({ observation: after, line }), inputKind: after.input.kind,
+    lastRowChars: after.input.text?.split('\n').at(-1).length ?? null, cursorColumn: after.cursorColumn,
+    matched, prefix: Number(prefix),
+    exact: Number(showsLine(after.input, line, shown)),
+    cursorDelta: after.input.cursorAtEnd ? 0 : after.input.cursorDelta ?? null,
+    footerBefore: was?.length ?? null, footerAfter: now?.length ?? null, footerDiffersAt,
+    footerBeforeChars: oldRow?.length ?? null, footerAfterChars: newRow?.length ?? null,
+    hintRemoved: Number(Boolean(oldRow?.includes('? for shortcuts') && !newRow?.includes('? for shortcuts'))),
   };
 }
 

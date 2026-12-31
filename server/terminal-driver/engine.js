@@ -5,13 +5,13 @@ import { DRIVER_PAUSES } from '../../shared/driver-attention.mjs';
 import { readDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DRIVER_BREAKER, DRIVER_LIMITS, DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
 import { createDriverEvents } from './events.js';
-import { cellsKeptInSight, scrollsDraft, showsLine, stillDrawing } from './input-readers.js';
+import { cellsKeptInSight, draftProgress, scrollsDraft } from './input-readers.js';
 import { agentStillFits, DriverDecisionError } from './model.js';
 import { workflowOwns } from './start-rules.js';
 import { compareStop, NO_SAMPLES, observeStop, whoHasPane } from './stop-detector.js';
 import { TerminalUnavailableError } from './targets.js';
 import {
-  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutTyped, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered, whatWasRead,
+  answeredBy, askAboutChanges, askAboutDecision, askAboutDraft, askAboutInput, askAboutReading, beforeDecision, confirmSent, doubtAboutPiece, doubtAboutTyped, echoCounts, inputUnconfirmed, nextPiece, resolveDecision, whatDiffered, whatWasRead,
   sessionEnded, stateUnverified, submits,
 } from './turn.js';
 
@@ -440,19 +440,24 @@ export function createDriverEngine(dependencies) {
   }
 
   /** The reading that shows the line typed so far, or null when the driver is not sending any more. */
-  async function readBack(watch, line, shown) {
+  async function readBack(watch, { line, shown, before, latest }) {
+    const started = clock.now();
     for (let reading = 1; ; reading += 1) {
       await pause(watch, DRIVER_TIMING.echoMs);
       if (watch.revoked) return null;
       const seen = await look(watch);
       if (watch.revoked) return null;
       const { observation } = seen;
-      const proved = observation !== undefined && observation !== null && showsLine(observation.input, line, shown);
-      if (observation === undefined) doubt(watch, 'reading');
-      // A terminal that ended leaves no reading to count.
-      else if (!proved && reading === DRIVER_LIMITS.echoReadings) doubt(watch, 'input', observation === null ? null : whatWasRead({ observation, line }));
+      const unlike = watch.ownerTyped ? 'owner' : observation === undefined ? 'reading'
+        : doubtAboutPiece({ before, latest, after: observation, context: seen.context, line, shown });
+      if (observation && (unlike !== null || reading > 1)) events.echo(watch.driver, {
+        reading, elapsedMs: Math.floor(clock.now() - started), piece: 1, ...echoCounts(before, observation, line, shown),
+      });
+      if (unlike !== null && (unlike !== 'prefix' || reading === DRIVER_LIMITS.echoReadings)) {
+        doubt(watch, unlike === 'prefix' ? 'input' : unlike, observation ? whatWasRead({ observation, line }) : null);
+      }
       if (ends(watch, seen)) return null;
-      if (proved) return observation;
+      if (unlike === null) return observation;
     }
   }
 
@@ -476,7 +481,7 @@ export function createDriverEngine(dependencies) {
       if (!written) { await giveUp(watch); return null; }
       const shown = typed;
       typed += piece.length;
-      if (scrolls) latest = await readBack(watch, prompt.slice(0, typed), shown);
+      if (scrolls) latest = await readBack(watch, { line: prompt.slice(0, typed), shown, before, latest });
       if (latest === null) return null;
     }
     return scrolls ? { shown: prompt.length, echo: latest } : { shown: 0, echo: null };
@@ -507,7 +512,10 @@ export function createDriverEngine(dependencies) {
     const { paneId } = reserved;
     const typed = await type(watch, { paneId, prompt, before: before.observation });
     if (typed === null) return;
-    const codex = reserved.agentCli === 'codex';
+    const needsSettle = ['codex', 'muse'].includes(reserved.agentCli);
+    let previous = null;
+    let visible = 0;
+    const started = clock.now();
     let settling = false;
     for (let reading = 1; ; reading += 1) {
       await pause(watch, DRIVER_TIMING.echoMs);
@@ -518,12 +526,28 @@ export function createDriverEngine(dependencies) {
       else if (watch.stale) watch.failure = askAboutInput();
       else if (after.observation === undefined) doubt(watch, 'reading');
       else {
-        // Until the draft is complete, the original empty Codex prompt, a prefix of the line, and Codex's leftover placeholder permit another read.
-        if (codex && !settling && reading < DRIVER_LIMITS.echoReadings && !after.failed
-            && (compareStop(stop, after.observation, after.context) === 'same'
-              || stillDrawing(reserved.agentCli, after.observation?.input, prompt))) continue;
-        const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, line: prompt, ...typed, context: after.context });
-        if (unlike === 'prefix' && !after.failed && reading < DRIVER_LIMITS.echoReadings) continue;
+        const unlike = doubtAboutTyped({ before: before.observation, after: after.observation, previous, line: prompt, ...typed, context: after.context });
+        if (after.observation && (unlike !== null || previous !== null)) events.echo(watch.driver, {
+          reading, elapsedMs: Math.floor(clock.now() - started), piece: 0, ...echoCounts(before.observation, after.observation, prompt, typed.shown),
+        });
+        // A prefix must pass all the same surrounding checks as a complete
+        // draft. Once the whole line has been proved, it must stay complete.
+        const unchanged = unlike === 'input' && after.observation.input.kind === 'empty'
+          && before.observation.screenColumns === after.observation.screenColumns
+          && before.observation.screenRows === after.observation.screenRows
+          && compareStop(stop, after.observation, after.context) === 'same';
+        if (!settling && !typed.echo && !after.failed && reading < DRIVER_LIMITS.echoReadings
+            && (unlike === 'prefix' || unchanged)) {
+          // A shorter draft or a return to the placeholder can be an edit.
+          const { input } = after.observation;
+          const progress = draftProgress(input, prompt);
+          const next = progress.prefix ? progress.matched + (input.cursorDelta ?? 0) : 0;
+          if (next >= visible) {
+            visible = next;
+            previous = after.observation;
+            continue;
+          }
+        }
         // A terminal that ended leaves no second reading to count.
         if (unlike !== null) {
           const by = unlike === 'prefix' ? 'input' : unlike;
@@ -531,8 +555,8 @@ export function createDriverEngine(dependencies) {
         }
       }
       if (ends(watch, after)) return;
-      // Codex may treat Enter as a newline just after drawing a paste. Verify it again one interval later.
-      if (!codex || settling) break;
+      // Codex and Muse may treat Enter as a newline just after drawing a paste. Verify it again one interval later.
+      if (!needsSettle || settling) break;
       settling = true;
     }
 
@@ -542,14 +566,18 @@ export function createDriverEngine(dependencies) {
     await confirm(watch, { seq, prompt });
   }
 
-  /** Watches for the agent to start, every second up to and including the thirtieth after Enter. */
+  /** OpenCode mini can finish in under a second. Take one early sample,
+   * then keep the regular cadence and deadline. An idle screen proves nothing. */
   async function confirm(watch, { seq, prompt }) {
     const { acceptPollMs, acceptMs } = DRIVER_TIMING;
     const enteredAt = clock.now();
     let otherProgram = false;
+    let early = watch.driver.agentCli === 'opencode';
     for (;;) {
       const elapsed = clock.now() - enteredAt;
-      const next = Math.min((Math.floor(elapsed / acceptPollMs) + 1) * acceptPollMs, acceptMs);
+      const next = early && elapsed < DRIVER_TIMING.echoMs ? DRIVER_TIMING.echoMs
+        : Math.min((Math.floor(elapsed / acceptPollMs) + 1) * acceptPollMs, acceptMs);
+      early = false;
       await pause(watch, elapsed >= acceptMs ? acceptPollMs : next - elapsed);
       if (watch.revoked) return;
       const seen = await look(watch);
