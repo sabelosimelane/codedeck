@@ -1,5 +1,39 @@
 # Changelog
 
+## [2027-01-01] - Check finished phases and settle only a stable result
+
+### Executive Summary
+* A paced workflow can hand Develop over for a check after every N phases. The check covers the phases finished since the last passed check, and it stores PASSED or REPAIRS only when the plan and the note still support that result. A missing file stat is no longer treated as proof that nothing changed.
+
+### Technical Details
+* **✨ New Feature:**
+  * `shared/pipeline-definitions.mjs` — planned-check settings, `countedRounds` and `restartPhaseBudget`, so a passed check costs no loop round.
+  * `server/pipelines/developer-turns.js` — which phases a Develop turn built, and when that turn hands over.
+  * `server/pipelines/planned-checks.js` — what a check covers and the PASSED or REPAIRS result held against the plan.
+  * `server/pipelines/run-turn-store.js` — stored turns and checks, including a null turn for a phase finished before the run.
+  * `server/routes/run-turns.js` — paged `GET /api/pipelines/runs/:id/turns` and `/checks`.
+  * `server/index.js` — mounts the turns router, and keeps main's task-driver input handling.
+  * `server/pipelines/run-engine.js` — starts a planned check, settles it from one reading, and reopens the same pass when that reading no longer supports the accepted note. A missing stat reads the plan and note again and keeps the result only when both readings agree. Main's repair-command shortening stays in place.
+  * `server/pipelines/run-notes.js` — `statCheckSupport` for a local plan and note; a remote host still returns null.
+  * `server/terminal-workflow.js` — `reopen` sends a correction for a pass whose accepted signal no longer holds.
+  * `server/pipelines/review-scope.js`, `review-protocol.js`, `test-protocol.js`, `step-guidance.js` — a planned check names the phases it covers, and a long list falls back to the pinned brief.
+  * `server/pipelines/handoff-channel.js` — pins that covered-phase list with its SHA-256.
+  * `server/pipelines/run-machine.js`, `run-store.js`, `run-view.js`, `run-audit.js` — the check under way, passed-check counts, and the new audit kinds.
+  * `server/pipelines/repair-budget.js` — a passed check starts the repair budget again.
+  * `server/pipelines/library-store.js`, `workflow-store.js`, `workflow-seed.js`, `request-store.js`, `role-migration.js`, `shared/workflow-changes.mjs`, `shared/workflow-package.mjs` — store and carry the checks setting.
+  * `server/routes/pipelines.js` — accepts the checks setting and measures a planned-check command with its covered phases.
+  * `client/src/components/pipelines/WorkflowEditor.jsx`, `WorkflowList.jsx`, `RunWorkflowDialog.jsx`, `AgentSettings.jsx`, `CrewSettings.jsx` — set N on the workflow and in Run workflow.
+  * `client/src/components/tasks/TaskView.jsx`, `RunQualityPanel.jsx` — show the next check and a planned-check review line.
+  * `client/src/utils/pipelinesApi.js`, `pipelineRecords.js`, `pipelineRunRecords.js`, `pipelineRunStatus.js`, `client/src/hooks/usePipelineRuns.js` — read and validate the checks setting and planned-check records.
+* **🛠️ Codebase:**
+  * `docs/specifications/2027-01-01-154950-rotating-developers-spec.md` — the planned-check and rotation spec.
+  * `docs/schemas/schema.dbml` — the proposed turns and checks tables.
+  * `docs/todos/2027-01-01-154950-rotating-developers.md` — Phase 1 and Phase 2 marked done; Phase 3 is still open.
+* **🧪 Tests:**
+  * `server/__tests__/planned-checks-engine.test.js`, `planned-checks-journey.test.js`, `planned-checks-rules.test.js`, `planned-checks-definition.test.js`, `planned-checks-stores.test.js`, `developer-turns.test.js`, `run-turns-api.test.js`, `run-turn-store.test.js` — handover, coverage, settlement, remote reopen, and the turns API.
+  * `server/__tests__/pipeline-run-machine.test.js`, `pipeline-run-notes.test.js`, `pipeline-step-guidance.test.js`, `pipelines-api.test.js`, `handoff-channel.test.js`, `repair-budget.test.js`, `review-protocol.test.js`, `review-scope.test.js`, `round-limits.test.js`, `run-view-phase-budget.test.js`, `terminal-workflow.test.js`, `test-protocol.test.js`, `adaptive-intake-api.test.js`, `pipeline-request-store.test.js` — the surrounding run, note, guidance and store rules.
+  * `client/src/components/pipelines/__tests__/PlannedChecksEditor.test.jsx`, `RunWorkflowDialog.test.jsx`, `client/src/components/tasks/__tests__/TaskView.test.jsx`, `RunQualityPanel.test.jsx`, `client/src/utils/__tests__/pipelineRecords.test.js`, `pipelineRunRecords.test.js`, `pipelineRunStatus.test.js`, `pipelinesApi.test.js` — the workflow editor, run dialog, task view and record readers.
+
 ## [2027-01-01] - Send long repair lists back to Develop
 
 ### Executive Summary
