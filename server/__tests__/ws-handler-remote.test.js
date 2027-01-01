@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { attachBackgroundSession, handleWsConnection, computeSessionHealth, reseedRemoteDetachedSessions } from '../ws-handler.js';
+import { attachBackgroundSession, attachBackgroundSessionAsync, handleWsConnection, computeSessionHealth, reseedRemoteDetachedSessions } from '../ws-handler.js';
 
 // ---------------------------------------------------------------------------
 // Harness — mirrors the mock factories used by ws-handler.test.js, plus a fake
@@ -135,6 +135,85 @@ function attachRemote({
 // ---------------------------------------------------------------------------
 // Remote attach
 // ---------------------------------------------------------------------------
+describe('concurrent remote workflow and browser attachment', () => {
+  it.each(['workflow', 'browser'])('shares one writable PTY when the %s arrives first', async first => {
+    const sessions = new Map();
+    const hostRuntime = createFakeHostRuntime({ recoverable: true, sessionSize: { cols: 120, rows: 32 } });
+    let release;
+    hostRuntime.isSessionRecoverableAsync.mockImplementationOnce(() => new Promise(resolve => {
+      release = () => resolve(true);
+    }));
+    const workflow = () => attachBackgroundSessionAsync('rp-1', sessions, hostRuntime, new Set(), { cwd: '/srv/app' });
+    const browser = () => attachRemote({ sessions, hostRuntime });
+    const a = first === 'workflow' ? workflow() : browser();
+    await flushAsync();
+    const b = first === 'workflow' ? browser() : workflow();
+    await flushAsync();
+    release();
+    const [pending, view] = first === 'workflow' ? [a, b] : [b, a];
+    const [handle] = await Promise.all([pending, view.result]);
+    expect(hostRuntime.spawnAsync).toHaveBeenCalledTimes(1);
+    expect(sessions.get('rp-1')).toBe(handle.entry);
+    expect(handle.entry.attachments.has(view.ws)).toBe(true);
+    expect(handle.entry.backgroundHolds).toBe(1);
+    view.ws.readyState = 3;
+    view.ws._emit('close');
+    handle.write('verify');
+    expect(hostRuntime.ptys[0].write).toHaveBeenCalledWith('verify');
+    expect(hostRuntime.ptys[0].kill).not.toHaveBeenCalled();
+    handle.release();
+    expect(hostRuntime.ptys[0].kill).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks deletion before a waiting workflow starts attaching', async () => {
+    const sessions = new Map();
+    const deleted = new Set();
+    const hostRuntime = createFakeHostRuntime({ recoverable: true });
+    let finish;
+    hostRuntime.isSessionRecoverableAsync.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve(false);
+    }));
+    const first = attachBackgroundSessionAsync('rp-1', sessions, hostRuntime, deleted);
+    await flushAsync();
+    const next = attachBackgroundSessionAsync('rp-1', sessions, hostRuntime, deleted);
+    deleted.add('rp-1');
+    finish();
+    await expect(first).rejects.toThrow();
+    await expect(next).rejects.toThrow('session is deleted');
+    expect(hostRuntime.isSessionRecoverableAsync).toHaveBeenCalledTimes(1);
+    expect(hostRuntime.spawnAsync).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('discards a background PTY deleted during SSH spawn (recovering=%s)', async recovering => {
+    const sessions = new Map();
+    const deleted = new Set();
+    const hostRuntime = createFakeHostRuntime({ recoverable: true });
+    if (recovering) sessions.set('rp-1', { alive: false, runtimeType: 'tmux', cwd: '/srv/app' });
+    const pty = createMockPty();
+    hostRuntime.spawnAsync.mockImplementationOnce(async () => {
+      deleted.add('rp-1');
+      sessions.delete('rp-1');
+      return pty;
+    });
+    await expect(attachBackgroundSessionAsync('rp-1', sessions, hostRuntime, deleted))
+      .rejects.toThrow('session is deleted');
+    expect(sessions.has('rp-1')).toBe(false);
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(hostRuntime.killAsync).not.toHaveBeenCalled();
+  });
+
+  it('propagates a failed background attach without stranding the next viewer', async () => {
+    const sessions = new Map();
+    const hostRuntime = createFakeHostRuntime({ recoverable: true });
+    hostRuntime.isSessionRecoverableAsync.mockRejectedValueOnce(transportError());
+    const failed = attachBackgroundSessionAsync('rp-1', sessions, hostRuntime);
+    const view = attachRemote({ sessions, hostRuntime });
+    await expect(failed).rejects.toThrow('connect timeout');
+    await view.result;
+    expect(sessions.get('rp-1').attachments.has(view.ws)).toBe(true);
+  });
+});
+
 it('keeps a remote workflow attached after browser disconnect and releases it when complete', async () => {
   const f = attachRemote();
   await f.result;
