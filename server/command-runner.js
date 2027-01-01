@@ -203,6 +203,27 @@ export function createLocalRunner(deps = {}) {
 // SSH runner
 // ---------------------------------------------------------------------------
 
+// Keep binary input off the command line. Wait for both the write and the SSH
+// process: an early remote failure usually closes stdin too, but its exit code
+// and stderr are the useful diagnosis. A successful exit must not mask EPIPE.
+async function sshWithInput(start, argv, options, input) {
+  let child;
+  const execution = new Promise((resolve, reject) => {
+    child = start('ssh', argv, options, (error, stdout, stderr) => {
+      if (error) reject(Object.assign(error, { stdout, stderr }));
+      else resolve({ stdout, stderr });
+    });
+  });
+  const sent = new Promise((resolve, reject) => {
+    child.stdin.on('error', reject);
+    child.stdin.end(input, error => error ? reject(error) : resolve());
+  });
+  const [result, write] = await Promise.allSettled([execution, sent]);
+  if (result.status === 'rejected') throw result.reason;
+  if (write.status === 'rejected') throw write.reason;
+  return result.value;
+}
+
 /**
  * Create a runner that executes on a remote host over SSH with a multiplexed
  * ControlMaster connection. Caller is responsible for having validated
@@ -265,17 +286,24 @@ export function createSshRunner(host, deps = {}) {
     sshTarget,
 
     run(cmd, args = [], opts = {}) {
+      const { input } = opts;
+      if (input !== undefined && (!Buffer.isBuffer(input) || input.length < 1 || input.length > 1024 * 1024)) {
+        return Promise.reject(new TypeError('SSH input must be a Buffer of 1 to 1048576 bytes'));
+      }
       ensureSocketDir();
       const argv = [
         ...baseFlags(opts.connectTimeout),
         '--', sshTarget,
         composeRemoteCommand(cmd, args),
       ];
-      return runLimited(() => runExecFile('ssh', argv, {
+      const options = {
         timeout: opts.timeout ?? DEFAULT_RUN_TIMEOUT_MS,
         maxBuffer: opts.maxBuffer ?? DEFAULT_MAX_BUFFER,
         encoding: 'utf8',
-      }));
+      };
+      return runLimited(() => input === undefined
+        ? runExecFile('ssh', argv, options)
+        : sshWithInput(deps.execFile ?? execFile, argv, options, input));
     },
 
     // `cwd` is intentionally not accepted here: for the remote case the working

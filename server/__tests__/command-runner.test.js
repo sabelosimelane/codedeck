@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'child_process';
+import { Writable } from 'stream';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -33,7 +34,7 @@ process.stderr.write('SSH_ARGV:' + JSON.stringify(argv) + '\\n');
 // After '--' come [target, remoteCommand]; remoteCommand is the last element.
 const remoteCommand = argv[argv.length - 1];
 try {
-  const out = execFileSync('/bin/sh', ['-c', remoteCommand], { stdio: ['ignore', 'pipe', 'inherit'] });
+  const out = execFileSync('/bin/sh', ['-c', remoteCommand], { stdio: ['inherit', 'pipe', 'inherit'] });
   process.stdout.write(out);
   process.exit(0);
 } catch (err) {
@@ -231,6 +232,47 @@ describe('ssh runner', () => {
     expect(argv).not.toContain('-tt');
   });
 
+  it('sends a full MiB of binary input and EOF to the simulated ssh command without including stdin in argv', async () => {
+    const input = Buffer.alloc(1024 * 1024, 0xff);
+    input.write('marker-for-stdin-only');
+    input[128] = 0;
+    const command = "const data = require('fs').readFileSync(0); console.log(data.length, data[0], data[128], data.at(-1))";
+    const { stdout, stderr } = await makeRunner().run('node', ['-e', command], { input, timeout: 3000 });
+    expect(stdout).toBe('1048576 109 0 255\n');
+    expect(parseArgvMarker(stderr, 'SSH_ARGV:').join(' ')).not.toContain('marker-for-stdin-only');
+  });
+
+  it.each([
+    ['null', null], ['text', 'payload'], ['empty', Buffer.alloc(0)],
+    ['too large', Buffer.alloc(1024 * 1024 + 1)],
+  ])('rejects %s ssh input before invoking ssh', async (_label, input) => {
+    const execFile = vi.fn((_file, _argv, _opts, callback) => callback(null, '', ''));
+    const runner = createSshRunner({ name: 'devbox', sshTarget: 'devbox' }, { socketDir, execFile });
+    await expect(runner.run('true', [], { input })).rejects.toThrow(/input.*Buffer.*1048576/);
+    expect(execFile).not.toHaveBeenCalled();
+  });
+
+  it('rejects a failed stdin write even if ssh exits successfully', async () => {
+    const failure = Object.assign(new Error('broken stdin'), { code: 'EPIPE' });
+    const execFile = (_file, _argv, _opts, callback) => {
+      const stdin = new Writable({ write(_chunk, _encoding, done) { done(failure); } });
+      setImmediate(() => callback(null, '', ''));
+      return { stdin };
+    };
+    const runner = createSshRunner({ name: 'devbox', sshTarget: 'devbox' }, { socketDir, execFile });
+    await expect(runner.run('true', [], { input: Buffer.from('payload') })).rejects.toBe(failure);
+  });
+
+  it('preserves the command error and stderr when the reader exits early', async () => {
+    await expect(makeRunner().run('sh', ['-c', 'echo rejected >&2; exit 37'], { input: Buffer.alloc(1024 * 1024) }))
+      .rejects.toMatchObject({ code: 37, stderr: expect.stringContaining('rejected') });
+  });
+
+  it('keeps the output limit on commands with input', async () => {
+    await expect(makeRunner().run('cat', [], { input: Buffer.alloc(8192), maxBuffer: 1024, timeout: 1000 }))
+      .rejects.toMatchObject({ code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+  });
+
   it('round-trips arguments containing spaces and quotes intact to the remote command', async () => {
     const runner = makeRunner();
     const { stdout } = await runner.run('printf', ['%s', "a b 'c' \"d\""]);
@@ -246,10 +288,10 @@ describe('ssh runner', () => {
     expect(stat.mode & 0o777).toBe(0o700);
   });
 
-  it('enforces a timeout and kills the ssh child', async () => {
+  it.each([undefined, Buffer.from('payload')])('enforces a timeout and kills the ssh child with input %j', async input => {
     const runner = makeRunner();
     await expect(
-      runner.run('sleep', ['5'], { timeout: 200 })
+      runner.run('sleep', ['5'], { timeout: 200, input })
     ).rejects.toMatchObject({ killed: true });
   });
 

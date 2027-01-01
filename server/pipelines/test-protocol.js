@@ -12,7 +12,8 @@ import { repairRecords } from './verifier-repairs.js';
 import { classifyVerificationFailure, validateTestOnlyPatch } from './adaptive-verification.js';
 import { runGit } from './run-worktree.js';
 import { isRunnerOutput, isUncomparedPath } from './candidate-manifest.js';
-import { isDependencyPath, openVerifyWorkspace, promoteWorkspaceChanges, readWorkspaceChanges } from './verify-workspace.js';
+import { isDependencyPath } from './verify-workspace.js';
+import * as localWorkspace from './verify-workspace.js';
 import { execFile as localExecFile } from 'node:child_process';
 import localFs from 'node:fs/promises';
 import { join } from 'node:path';
@@ -511,7 +512,8 @@ function decline(stage, file, problems, action = 'correct') {
   return {ok:false, action, stage, reason, report, correction, ...(stage==='test-initial' ? {followUp:true} : {})};
 }
 
-export async function prepareTest({run, stepIndex, attempt, store, timing, buildManifest, readPlan, readStepNote, fs, execFile = localExecFile}) {
+export async function prepareTest({run, stepIndex, attempt, store, timing, buildManifest, readPlan, readStepNote, fs,
+  execFile = localExecFile, verifyWorkspace = localWorkspace}) {
   const step = run.definition.steps[stepIndex];
   if (!step.testCapability || run.purpose === 'eval' || !store || !run.definition.notesDir) return null;
   const snapshot = store.latestSnapshot(run.id);
@@ -534,7 +536,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     && (run.definition.progressFile || adaptive) && !intermediate && !scope.completionBlocked;
   // Verify corrects tests in a copy of the candidate, so that a refused change was never in the checkout.
   const isolated = adaptive && step.readOnly === false;
-  const openWorkspace = () => openVerifyWorkspace({worktreePath:run.worktreePath, notesDir:run.definition.notesDir, stepIndex, attempt,
+  const openWorkspace = () => verifyWorkspace.openVerifyWorkspace({worktreePath:run.worktreePath, notesDir:run.definition.notesDir, stepIndex, attempt,
     repositories:before.repositories, execFile});
   // What the checkout must still be: the candidate, or that with the correction this attempt took over.
   let expected = before.repositories;
@@ -708,14 +710,14 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   async function workspaceEdits() {
     if (!isolated) return {places:[], edits:[]};
     const {places} = await openWorkspace();
-    const edits = (await readWorkspaceChanges({places, execFile})).filter(edit => edit.kind !== 'added'
+    const edits = (await verifyWorkspace.readWorkspaceChanges({places, execFile})).filter(edit => edit.kind !== 'added'
       || isDependencyPath(edit.path) || !isRunnerOutput(edit.path));
     return {places, edits};
   }
 
   /** Takes the validated corrections over, and returns the candidate they make. */
   async function promote({places, edits}, judged) {
-    try { await promoteWorkspaceChanges({places, changes:edits}); }
+    try { await verifyWorkspace.promoteWorkspaceChanges({places, changes:edits}); }
     catch (error) { throw new TestChangeError('blocked', 'The corrected tests were not taken over: ' + error.message); }
     const candidate = await buildManifest(run);
     const unexpected = candidate.complete ? changedPaths(judged, candidate.repositories) : ['missing inputs'];

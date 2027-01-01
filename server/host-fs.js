@@ -51,6 +51,7 @@ export function createHostFs(runner) {
       kind: 'local',
       stat: (...args) => nodeFs.stat(...args),
       lstat: (...args) => nodeFs.lstat(...args),
+      readlink: (...args) => nodeFs.readlink(...args),
       realpath: (...args) => nodeFs.realpath(...args),
       access: (...args) => nodeFs.access(...args),
       mkdir: (...args) => nodeFs.mkdir(...args),
@@ -95,6 +96,16 @@ export function createHostFs(runner) {
 
     lstat(target) {
       return runStat(target, false);
+    },
+
+    async readlink(target) {
+      if (typeof target !== 'string' || !path.isAbsolute(target) || target.includes('\0'))
+        throw new TypeError('Remote readlink path must be absolute and contain no NUL');
+      const { stdout } = await runner.run('readlink', [target]);
+      if (typeof stdout !== 'string' || stdout.length < 2 || !stdout.endsWith('\n') || stdout.includes('\0'))
+        throw new Error('Remote readlink result must contain a link target and line terminator');
+      // Remove only the utility's newline, preserving whitespace in the link text.
+      return stdout.slice(0, -1);
     },
 
     async realpath(target) {

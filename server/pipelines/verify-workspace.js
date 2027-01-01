@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { runGit } from './run-worktree.js';
 
 const workspaceName = /^workspace-(\d+)-(\d+)$/;
+const LAUNCHER = 'server.sh';
 // What a build or test run writes beside the packages it uses. Not copied, and no change when it appears.
 const TOOL_CACHES = new Set(['.vite', '.vite-temp', '.vitest', '.cache']);
 const PARALLEL_FILES = 32;
@@ -171,10 +172,21 @@ async function forEachFile(items, work) {
   if (failure) throw failure.error;
 }
 
+// The checkout manifest pins the shared launcher as UNCOMPARED. Inspect only the link itself.
+async function sharedLauncher(source, tracked) {
+  if (!tracked.has(LAUNCHER)) return false;
+  const path = join(source, LAUNCHER);
+  if (!(await lstat(path))?.isSymbolicLink()) return false;
+  const target = await fs.readlink(path);
+  return isAbsolute(target) && resolve(target) === target && target.endsWith('/dev-scripts/server.sh');
+}
+
 /** The Git files of a checkout, every folder that holds one, and its ignored dependency folders. */
 async function checkoutView({ repository, source }, execFile) {
   const git = invokeGit(execFile, source);
   const { names, tracked } = await gitEntries(git);
+  const omittedLauncher = await sharedLauncher(source, tracked);
+  if (omittedLauncher) names.delete(LAUNCHER);
   const known = new Set(['']);
   for (const name of names) {
     relativePath(name, 'Git path');
@@ -189,7 +201,7 @@ async function checkoutView({ repository, source }, execFile) {
     if (!stat?.isDirectory() && !stat?.isSymbolicLink()) continue;
     if ((await ignoredPaths(git, [name + (stat.isDirectory() ? '/' : '')])).size) dependencies.push(name);
   }
-  return { repository, source, git, names, tracked, known, dependencies };
+  return { repository, source, git, names, omittedLauncher, known, dependencies };
 }
 
 async function physicalPath(path) {
@@ -460,7 +472,10 @@ export async function readWorkspaceChanges({ places, execFile }) {
   const excluded = [...new Set(roots.map(({ workspace }) => dirname(workspace)))];
   for (const [index, { repository, source, workspace }] of roots.entries()) {
     const view = views[index];
-    const { git, tracked, known } = view;
+    const { git, omittedLauncher, known } = view;
+    if (omittedLauncher) {
+      requireValue(!await lstat(join(workspace, LAUNCHER)), `${repository}:${LAUNCHER}`, 'absent from the isolated copy');
+    }
     const names = new Set(view.names);
     const folders = new Set();
     // Also one the checkout has not: it would hide the packages above it. One inside an ignored folder is as ignored as that.

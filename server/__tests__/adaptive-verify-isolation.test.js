@@ -121,7 +121,7 @@ function secondRepository() {
   return root;
 }
 
-function startVerify({ adaptive = true, lib = null } = {}) {
+function startVerify({ adaptive = true, lib = null, runner = null } = {}) {
   const db = new Database(':memory:');
   const runStore = createRunStore(db, { interruptOnStart: false });
   const places = [['main', dir], ...(lib ? [['lib', lib]] : [])].map(([name, root]) => ({
@@ -156,7 +156,7 @@ function startVerify({ adaptive = true, lib = null } = {}) {
     runStore, noteStore: createNoteStore(db), decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
     reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db), createWorkflow,
     recoveryHolds: async () => [],
-    resolveHostTools: () => ({ fs, execFile: promisify(execFile) }),
+    resolveHostTools: () => ({ fs, execFile: promisify(execFile), runner, pathExists: async () => true }),
     readAgentPluginsOff: () => [], readTimeouts: () => TIMEOUTS, readProgressCount: async () => null,
     createWorktree: async () => { throw new Error('the worktree exists'); },
     startSession: async () => `Demo-${passes.length + 1}`,
@@ -184,7 +184,7 @@ function startVerify({ adaptive = true, lib = null } = {}) {
   const pending = { status: 'pending', sessionId: null, priorSessionIds: [], attempt: 0, iteration: 0, roundsCompleted: 0, detail: null,
     startedAt: null, finishedAt: null, elapsedMs: 0 };
   const run = runStore.create({
-    host: 'local', requestId: 'req-1', workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', project: 'Demo', input: 'Show the total',
+    host: runner ? 'worker' : 'local', requestId: 'req-1', workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', project: 'Demo', input: 'Show the total',
     status: 'pending', stopReason: null, currentStepIndex: 1, error: null,
     definition: {
       workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide: true,
@@ -277,6 +277,25 @@ const preview = async () => {
 
 const inPlace = (place, file, text) => write(file, text, place);
 const correct = place => inPlace(place, TEST, NEXT);
+
+it('routes the adaptive manifest, isolation and accepted test correction to the selected SSH host', async () => {
+  const operations = [];
+  const runner = { kind: 'ssh', host: 'worker', run: async (cmd, args, options) => {
+    expect(cmd).toBe('node');
+    operations.push(JSON.parse(options.input).operation);
+    return { stdout:execFileSync(process.execPath, args, { ...options, encoding:'utf8', stdio:'pipe' }) };
+  } };
+  const stage = startVerify({runner});
+  const pass = await stage.prompt();
+  expect(operations).toContain('manifest');
+  correct(workspace(pass, await independent(pass)));
+  expect(operations).toContain('open');
+  expect(readFileSync(path.join(dir, TEST), 'utf8')).toBe(OLD);
+  reconciledNote(pass, { added: [repaired()], lines: closing(stage, pass.attempt) });
+  expect(await pass.options.confirmSignal(1, 'COMPLETE')).toMatchObject({ action:'restart', stage:'test-final' });
+  expect(operations).toEqual(expect.arrayContaining(['read','promote']));
+  expect(readFileSync(path.join(dir, TEST), 'utf8')).toBe(NEXT);
+}, 20000);
 
 describe('a refused edit leaves the checkout as it was', () => {
   it.each([
