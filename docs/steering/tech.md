@@ -4,7 +4,7 @@
 
 | Component | Technology | Version |
 |-----------|------------|---------|
-| Runtime | Node.js (ES Modules) | 22.12.0 |
+| Runtime | Node.js (ES Modules) | 22.22.0 |
 | Backend | Express | 4.21.x |
 | WebSocket | ws | 8.18.x |
 | Terminal | node-pty | 1.0.x |
@@ -36,7 +36,7 @@ Remote file opens run the local VS Code CLI with the Remote-SSH extension. The s
 
 ## Development Setup
 
-Prerequisites: Node.js 22+, npm 10+, and `tmux` for terminal sessions.
+Prerequisites: Node.js 22+, npm 10+, and `tmux` for terminal sessions. Crew on a remote host, and its tests in `crew/__tests__/portable.test.js`, need a Node whose built-in SQLite reports transactions: 22.22 has it, 22.12 does not.
 
 ```bash
 # Install all dependencies (workspace root installs both server and client)
