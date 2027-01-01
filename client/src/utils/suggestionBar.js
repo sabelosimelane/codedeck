@@ -17,7 +17,7 @@ export const REASON_TEXT = Object.freeze({
 });
 
 /** What the bar says when the advisor was asked and had nothing to suggest. */
-export const DECLINED_TEXT = 'No suggestion · The advisor sees nothing left to do in this request';
+export const DECLINED_TEXT = 'No suggestion · Nothing to add. If the agent asked you something, that answer is yours.';
 
 export const HIDDEN_BAR = Object.freeze({
   view: 'hidden', id: null, text: null, reason: null, inserting: false, dismissedId: null,

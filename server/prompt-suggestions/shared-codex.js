@@ -37,9 +37,6 @@ function parseDelta(payload) {
   if (rewritten === payload) return null;
   try {
     const chunk = JSON.parse(rewritten);
-    // #region agent log
-    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H7',location:'shared-codex.js:parseDelta',message:'recovered rust unicode delta',data:{recovered:typeof chunk==='string'},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-    // #endregion
     return typeof chunk === 'string' ? chunk : null;
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
@@ -104,9 +101,6 @@ function renderedState(fs, file) {
   // A second ended stream, or a reading that began after one, began in this log.
   if (!log.whole || alone.ended > 1 || number <= 1) {
     const state = replyState(alone);
-    // #region agent log
-    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H1',location:'shared-codex.js:renderedState',message:'rendered state from this log alone',data:{number,whole:log.whole,aloneEnded:alone.ended,hasAloneReply:Boolean(alone.reply),status:state.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-    // #endregion
     return state;
   }
   const earlier = readLog(fs, file.replace(/\.\d+\.log$/, `.${number - 1}.log`));
@@ -116,9 +110,6 @@ function renderedState(fs, file) {
   if (!start || (earlier.whole && number > 2 && start.ended < 2)) return { status: 'unreadable' };
   const followed = follow(log.lines, start);
   const state = followed ? replyState(followed) : { status: 'unreadable' };
-  // #region agent log
-  fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H1',location:'shared-codex.js:renderedState',message:'rendered state across rotation',data:{number,aloneEnded:alone.ended,hasAloneReply:Boolean(alone.reply),startEnded:start.ended,hasStartReply:Boolean(start.reply),followedEnded:followed?.ended??null,hasFollowedReply:Boolean(followed?.reply),status:state.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-  // #endregion
   return state;
 }
 
@@ -234,16 +225,10 @@ export function sharedCodex({ fs, home, cwd, screen, file, asked }) {
   const rendered = renderedState(fs, file);
   // A readable log with no finished reply is a session that has not answered yet.
   if (rendered.status === 'pending') {
-    // #region agent log
-    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'shared-codex.js:sharedCodex',message:'shared codex pending',data:{fileNumber:Number(/\.(\d+)\.log$/.exec(file)?.[1]??0)},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-    // #endregion
     return { pending: true };
   }
   const reply = rendered.status === 'ready' ? rendered.reply : null;
   if (!reply) {
-    // #region agent log
-    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'shared-codex.js:sharedCodex',message:'shared codex unbound',data:{fileNumber:Number(/\.(\d+)\.log$/.exec(file)?.[1]??0),rendered:rendered.status},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-    // #endregion
     return null;
   }
   const before = asked?.get(file);
@@ -251,9 +236,6 @@ export function sharedCodex({ fs, home, cwd, screen, file, asked }) {
   const unproven = askedMatch ? UNCHANGED : null;
   const onScreen = displayed(screen, reply.text);
   const match = onScreen ? indexedThread(fs, home, cwd, reply) : null;
-  // #region agent log
-  fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H6',location:'shared-codex.js:sharedCodex',message:'shared codex reply proof',data:{askedPresent:before!==undefined,askedMatch,onScreen,indexed:Boolean(match),promptCount:(screen.match(/^›/gm)||[]).length,result:!onScreen||!match?(unproven?'unchanged':'unbound'):'bound'},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-  // #endregion
   if (!onScreen) return unproven;
   if (!match) return unproven;
   const { conversationId, turnId } = match;

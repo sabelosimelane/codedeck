@@ -40,7 +40,7 @@ describe('what the bar shows', () => {
 
   it('says so when the advisor declined, without a suggestion or a reason', () => {
     expect(run(show('pending'), show('declined'))).toEqual({ ...HIDDEN_BAR, view: 'declined' });
-    expect(DECLINED_TEXT).toBe('No suggestion · The advisor sees nothing left to do in this request');
+    expect(DECLINED_TEXT).toBe('No suggestion · Nothing to add. If the agent asked you something, that answer is yours.');
   });
 
   it('hides when the request ended otherwise, which arrives as finished after pending', () => {

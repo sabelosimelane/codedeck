@@ -183,9 +183,6 @@ async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen, asked
     if (typeof row.payload.source === 'string' && row.payload.source !== 'exec') threads.push(row.payload);
   }
   if (threads.length === 0 && logs.size && screen !== undefined) {
-    // #region agent log
-    fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H2',location:'conversation-binding.js:codex',message:'shared codex log selection',data:{threads:threads.length,logs:logs.size,fileNumber:Number(/\.(\d+)\.log$/.exec([...logs][0]||'')?.[1]??0)},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-    // #endregion
     return logs.size === 1 ? sharedCodex({ fs, home, cwd, screen, file: [...logs][0], asked }) : null;
   }
   if (threads.length === 0) return fromCommandLines(spec, agents);

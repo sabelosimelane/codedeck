@@ -59,7 +59,7 @@ CodeDeck pauses checks when you switch away and cancels requests still in progre
 
 ## When there is no suggestion
 
-**No suggestion · The advisor sees nothing left to do in this request** means the advisor was asked about this turn and declined. It is told to decline when the goal is met, when you asked to stop, or when no useful step remains within what you asked for. It is asked once per turn, so the line stays until you dismiss it, type, or the agent finishes another turn.
+**No suggestion · Nothing to add. If the agent asked you something, that answer is yours.** means the advisor was asked about this turn and declined. It is told to decline when the goal is met, when you asked to stop, or when no useful step remains within what you asked for. It also declines when all that is left is your approval, for example to delete something, because that answer is yours to give. It is asked once per turn, so the line stays until you dismiss it, type, or the agent finishes another turn.
 
 A bar that stays hidden after a finished turn means the request was stopped before it could be shown, for example because you typed or looked away while it said “Preparing a suggestion…”, or the backend restarted. The backend log (`./server.sh logs`) has one `suggestion.outcome` line per request with the terminal and what became of it: `shown`, `declined`, `failed`, `inactive`, `cancelled` or `discarded`, the last two with the cause (`left`, `input`, `changed`, `shutdown` or `advisor`). It never contains the suggestion or the conversation.
 

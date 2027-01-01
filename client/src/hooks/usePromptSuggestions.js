@@ -157,9 +157,6 @@ function createReporter(show) {
     userInput(data) {
       requireField('data', typeof data === 'string' && data !== '', 'nonempty text');
       if (preservesSuggestion(data)) return;
-      // #region agent log
-      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H4',location:'usePromptSuggestions.js:userInput',message:'client cleared suggestion on input',data:{dataLength:data.length,state:state?.state??null,active},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-      // #endregion
       dismissedNotice = null;
       clear();
       if (typing) return;
@@ -173,9 +170,6 @@ function createReporter(show) {
         return;
       }
       const next = requireStateMessage(message);
-      // #region agent log
-      fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'pre-fix',hypothesisId:'H3',location:'usePromptSuggestions.js:handleMessage',message:'client received suggestion state',data:{state:next.state,reason:next.reason??null,active,previous:state?.state??null},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-      // #endregion
       if (!active) {
         // The server can invalidate a retained offer while the pane is unfocused.
         if (['inactive', 'finished', 'waiting'].includes(next.state)) {

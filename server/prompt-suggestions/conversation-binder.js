@@ -115,9 +115,6 @@ export function createConversationBinder({ sessions, processes, home, fs, findRo
         return UNBOUND;
       }
       if (found.pending) {
-        // #region agent log
-        fetch('http://127.0.0.1:7691/ingest/63a32229-7258-4deb-a19f-0fe52458b3c3',{method:'POST',headers:{'Content-Type':'application/json','X-Debug-Session-Id':'5f6e5d'},body:JSON.stringify({sessionId:'5f6e5d',runId:'post-fix',hypothesisId:'H4',location:'conversation-binder.js:bind',message:'binder pending from found',data:{sessionId,hasPending:Boolean(found.pending),keys:Object.keys(found)},timestamp:Date.now()})}).catch(()=>{ /* debug ingest is optional during this session */ });
-        // #endregion
         sessions.reset({ hostId, sessionId });
         return PENDING;
       }
