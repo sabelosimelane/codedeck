@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React from 'react';
 import RunClarificationsPanel, { REFRESH_MS } from '../RunClarificationsPanel.jsx';
@@ -6,7 +6,7 @@ import TaskView from '../TaskView.jsx';
 import * as api from '../../../utils/objectiveApi';
 import { PipelineApiError } from '../../../utils/pipelinesApi';
 import { validRun } from '../../../utils/__tests__/pipelineRunFixture.js';
-import { clarificationFixture, clarificationSummary } from '../../../utils/__tests__/clarificationFixture.js';
+import { clarificationFixture, clarificationSummary, workFixture } from '../../../utils/__tests__/clarificationFixture.js';
 
 const toast = vi.fn();
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
@@ -26,7 +26,8 @@ const load = (...values) => {
   if (last instanceof Error) mock.mockRejectedValue(last); else mock.mockResolvedValue(last);
   return mock;
 };
-const accepted = () => vi.spyOn(api, 'answerClarification').mockResolvedValue({ questionId: 'board-a:Q3', revision: 4, state: 'answered' });
+const accepted = () => vi.spyOn(api, 'answerClarification').mockImplementation(async (_, { questionId, revision }) =>
+  ({ questionId, revision: revision + 1, state: 'answered' }));
 const panel = (props = {}) => <RunClarificationsPanel runId={RUN} updatedAt="t1" {...props} />;
 const click = async element => { await act(async () => { fireEvent.click(element); }); };
 const indicator = () => screen.getByRole('button', { name: /^Needs your input/ });
@@ -40,6 +41,134 @@ const open = async props => {
   await click(indicator());
   return rendered;
 };
+
+const retention = `1. [Q3] Which workspace retention policy applies
+after merge?
+a) Retain it
+b) Remove it
+Recommended: Retain until manual cleanup`;
+const permission = '2. [Q4] May the old workspace be deleted?\nRecommended: Do not delete';
+const technical = '1. [Q3] Array or map for the lookup?\nRecommended: A map';
+const bulk = () => screen.queryByRole('button', { name: 'Send answers' });
+function taskWithRequest(questions, onAnswer = vi.fn(), over = {}) {
+  const run = validRun();
+  if (questions !== null) {
+    run.status = run.steps[0].status = 'needs_input';
+    run.actions.answer = true;
+    run.inputRequest = { questions, truncated: false };
+  }
+  return <TaskView title="Fix" tooltip="Fix" openSessionIds={new Set()} onAnswer={onAnswer}
+    run={{ ...run, objectiveId: RUN, ...over }} />;
+}
+
+describe('adaptive task answer routing', () => {
+  beforeEach(() => { vi.spyOn(api, 'getRunHolds').mockResolvedValue({ holds: [] }); });
+
+  it('offers only individual decisions for the current protected request, including during delivery', async () => {
+    const first = clarificationFixture();
+    const other = second();
+    const applied = { ...first, state: 'applied', answer: first.recommendation };
+    load(view([first, other]), view([applied, other]), view([applied, { ...other, state: 'answered', answer: 'No' }]));
+    const decide = accepted();
+    const onAnswer = vi.fn();
+    render(taskWithRequest(`${retention}\n${permission}`, onAnswer));
+    await screen.findByRole('form', { name: 'Question Q3' });
+    expect(bulk()).toBeNull();
+    expect(indicator().getAttribute('aria-expanded')).toBe('true');
+    expect(accept('Q4')).toBeNull();
+    type('No', 'Q4');
+    await click(accept());
+    expect(decide).toHaveBeenCalledExactlyOnceWith(validRun().id, expect.objectContaining({
+      questionId: first.questionId, generation: 1, revision: 3, action: 'accept_recommendation',
+    }));
+    expect(bulk()).toBeNull();
+    expect(field('Q4').value).toBe('No');
+    await click(send('Q4'));
+    expect(decide).toHaveBeenLastCalledWith(validRun().id, expect.objectContaining({ questionId: other.questionId, answer: 'No' }));
+    expect(bulk()).toBeNull();
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  it('puts the waiting question ahead of settled ones and work details, then collapses when the run continues', async () => {
+    const previous = second({ state: 'applied', answer: 'No' });
+    load(view([previous, clarificationFixture()], { work: workFixture() }));
+    const task = render(taskWithRequest(retention));
+    const form = await screen.findByRole('form', { name: 'Question Q3' });
+    const history = screen.getByRole('listitem', { name: 'Question Q4' });
+    const work = screen.getByRole('group', { name: 'Ready and waiting work' });
+    expect(form.compareDocumentPosition(work) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(form.compareDocumentPosition(history) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await act(async () => { task.rerender(taskWithRequest(null)); });
+    expect(indicator().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('respects Hide questions across polls without reopening the bulk form', async () => {
+    load(view([clarificationFixture()]));
+    const task = render(taskWithRequest(retention));
+    await click(await screen.findByRole('button', { name: 'Hide questions' }));
+    await act(async () => { task.rerender(taskWithRequest(retention, vi.fn(), { updatedAt: '2026-11-13T12:00:30.000Z' })); });
+    expect(indicator().getAttribute('aria-expanded')).toBe('false');
+    expect(bulk()).toBeNull();
+    await click(indicator());
+    expect(document.activeElement).toBe(field());
+  });
+
+  it('keeps the ordinary form for an unrelated technical request even when a question number overlaps', async () => {
+    load(view([clarificationFixture()]));
+    const onAnswer = vi.fn();
+    render(taskWithRequest(technical, onAnswer));
+    await screen.findByRole('button', { name: 'Send answers' });
+    expect(indicator().getAttribute('aria-expanded')).toBe('false');
+    await click(bulk());
+    expect(onAnswer).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the new request available if an earlier answer finishes sending after the step moves on', async () => {
+    const response = Promise.withResolvers();
+    vi.spyOn(api, 'answerClarification').mockReturnValue(response.promise);
+    load(view([clarificationFixture()]), view([]));
+    const task = render(taskWithRequest(retention));
+    await click(await screen.findByRole('button', { name: 'Accept recommendation for Q3' }));
+    task.rerender(taskWithRequest(technical));
+    await screen.findByRole('button', { name: 'Send answers' });
+    await act(async () => response.resolve({ questionId: 'board-a:Q3', revision: 4, state: 'answered' }));
+    expect(bulk()).toBeTruthy();
+  });
+
+  it('waits for the current request to be checked and routes a mixed list to individual decisions', async () => {
+    const read = load(view([]));
+    const task = render(taskWithRequest(technical));
+    await screen.findByRole('button', { name: 'Send answers' });
+    const pending = Promise.withResolvers();
+    read.mockReturnValueOnce(pending.promise);
+    task.rerender(taskWithRequest(`${technical}\n${permission}`, vi.fn(), { updatedAt: '2026-11-13T12:00:30.000Z' }));
+    expect(bulk()).toBeNull();
+    await act(async () => pending.resolve(view([second()])));
+    expect(bulk()).toBeNull();
+    expect(field('Q4')).toBeTruthy();
+  });
+
+  it('keeps bulk sending unavailable when the decision lookup fails and recovers on Retry', async () => {
+    load(new PipelineApiError('Server unreachable'), view([clarificationFixture()]));
+    render(taskWithRequest(retention));
+    await screen.findByText(/Your questions could not be loaded/);
+    expect(bulk()).toBeNull();
+    await click(screen.getByRole('button', { name: 'Retry' }));
+    expect(field()).toBeTruthy();
+    expect(bulk()).toBeNull();
+  });
+
+  it('offers a retry if a new request fails to load after a previously empty result', async () => {
+    load(view([]), new PipelineApiError('Server unreachable'), view([clarificationFixture()]));
+    const task = render(taskWithRequest(technical));
+    await screen.findByRole('button', { name: 'Send answers' });
+    task.rerender(taskWithRequest(retention));
+    await click(await screen.findByRole('button', { name: 'Retry' }));
+    expect(field()).toBeTruthy();
+    expect(bulk()).toBeNull();
+  });
+
+});
 
 describe('adaptive-owner-question in the task view', () => {
   it.each([

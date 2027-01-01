@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { isShown } from '../../../../shared/owner-questions.mjs';
 import { ANSWER_MAX, answerClarification, getRunClarifications } from '../../utils/objectiveApi';
 import { useToast } from '../ToastContext';
 import './run-clarifications.css';
@@ -103,15 +104,16 @@ function Work({ work, questions, working }) {
  * The decisions one run's objective is waiting for from the owner. The server holds each question and
  * what an answer did; this only keeps what was typed and not yet sent.
  */
-export default function RunClarificationsPanel({ runId, updatedAt }) {
+export default function RunClarificationsPanel({ runId, updatedAt, inputRequest = null, onTerminalRequest }) {
   const { showToast } = useToast();
   const [state, setState] = useState({ data: null, error: null });
-  const [shown, setShown] = useState(false);
+  const [visibility, setVisibility] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState(() => new Set());
   const sending = useRef(new Set());
   const latest = useRef(0);
   const reading = useRef(false);
+  const currentRequest = useRef(inputRequest);
   // One operation id per exact command, kept while its outcome is unknown so a repeat cannot decide twice.
   const operations = useRef(new Map());
   const fields = useRef(new Map());
@@ -120,17 +122,22 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
 
   const load = useCallback(async () => {
     const request = ++latest.current;
+    // A previous answer can finish sending after the terminal has moved to a new request.
+    const asking = currentRequest.current;
     reading.current = true;
     try {
       const data = await getRunClarifications(runId);
-      if (request === latest.current) setState({ data, error: null });
+      if (request === latest.current) setState({ data, error: null, inputRequest: asking });
     } catch (error) {
-      if (request === latest.current) setState(previous => ({ data: previous.data, error: error.message }));
+      if (request === latest.current) setState(previous => ({ ...previous, error: error.message }));
     } finally {
       if (request === latest.current) reading.current = false;
     }
   }, [runId]);
-  useEffect(() => { load(); }, [load, updatedAt]);
+  useEffect(() => {
+    currentRequest.current = inputRequest;
+    load();
+  }, [load, updatedAt, inputRequest]);
 
   const { data, error } = state;
   // A question can be asked while the run works, so the reading goes on until nothing more can come.
@@ -142,6 +149,14 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
   }, [live, load]);
 
   const items = data?.clarifications ?? [];
+  // A single protected question rules out a blanket reply, even while the terminal still shows
+  // an answer being delivered. An unrelated technical question can reuse the same board number.
+  const checked = inputRequest !== null && state.inputRequest === inputRequest;
+  const individual = checked && items.some(item => isShown(inputRequest, { ...item, id: item.boardQuestionId }));
+  const shown = visibility?.inputRequest === inputRequest ? visibility.shown : individual;
+  useEffect(() => {
+    onTerminalRequest?.(checked && !individual && error === null ? inputRequest : null);
+  }, [checked, individual, error, inputRequest, onTerminalRequest]);
   const next = items.find(item => item.questionId === data?.nextQuestionId && item.state === 'open')
     ?? items.find(item => item.state === 'open');
   useEffect(() => {
@@ -174,7 +189,7 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
     }
   };
 
-  if (error !== null && data === null) {
+  if (error !== null && items.length === 0) {
     return (
       <div className="task-questions">
         <div role="alert" className="pipeline-run-danger">{`Your questions could not be loaded: ${error}`}</div>
@@ -190,8 +205,9 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
       onDraft={value => setDrafts(previous => ({ ...previous, [item.questionId]: value }))}
       fieldRef={node => { if (node) fields.current.set(item.questionId, node); else fields.current.delete(item.questionId); }} />
   );
-  const required = items.filter(item => item.kind !== 'expansion');
-  const optional = items.filter(item => item.kind === 'expansion');
+  const ordered = [...items.filter(item => item.state === 'open'), ...items.filter(item => item.state !== 'open')];
+  const required = ordered.filter(item => item.kind !== 'expansion');
+  const optional = ordered.filter(item => item.kind === 'expansion');
   const amount = value => value ?? 'unknown';
 
   return (
@@ -199,7 +215,7 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
       <button ref={indicator} type="button" className="task-questions-indicator" aria-expanded={shown} data-waiting={data.openQuestions > 0 || undefined}
         onClick={() => {
           focusPending.current = true;
-          setShown(true);
+          setVisibility({ inputRequest, shown: true });
           if (shown) fields.current.get(next?.questionId)?.focus();
         }}>
         {data.openQuestions > 0 ? `Needs your input: ${data.openQuestions}${next ? ` · ${next.targets[0]}` : ''}` : 'Needs your input: nothing open'}
@@ -213,13 +229,12 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
             </span>
             <span className="task-question-actions">
               <button type="button" aria-label="Refresh questions" onClick={load}>Refresh</button>
-              <button type="button" onClick={() => { setShown(false); indicator.current.focus(); }}>Hide questions</button>
+              <button type="button" onClick={() => { setVisibility({ inputRequest, shown: false }); indicator.current.focus(); }}>Hide questions</button>
             </span>
           </div>
           {NOT_WORKING.includes(data.delivery) && (
             <div className="pipeline-run-warning">This run is not working: an answer waits until you press Resume.</div>
           )}
-          {data.work && <Work work={data.work} questions={items} working={!NOT_WORKING.includes(data.delivery) && data.delivery !== 'complete'} />}
           <ul className="task-questions-list">{required.map(question)}</ul>
           {optional.length > 0 && (
             <div role="group" aria-label="Optional additional work">
@@ -227,6 +242,7 @@ export default function RunClarificationsPanel({ runId, updatedAt }) {
               <ul className="task-questions-list">{optional.map(question)}</ul>
             </div>
           )}
+          {data.work && <Work work={data.work} questions={items} working={!NOT_WORKING.includes(data.delivery) && data.delivery !== 'complete'} />}
         </section>
       )}
     </div>
