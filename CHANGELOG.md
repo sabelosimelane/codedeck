@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Include the required evidence format in remote Verify
+
+### Executive Summary
+* Remote verifiers now receive the trace and boundary formats before they start. When a boundary row fails validation, CodeDeck shows exactly how to lay out all five modes on one line.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/pipelines/test-protocol.js` supplies coverage instructions when the local Review protocol is absent on SSH. `server/pipelines/review-scope.js` shares one row template with the validator. Rejections omit the verifier’s untrusted row text.
+* **🧪 Tests**
+  * `server/__tests__/adaptive-verify-isolation.test.js` checks a combined remote brief and the response to a malformed boundary row.
+
 ## [2027-01-01] - Run Adaptive verification on the project’s SSH host
 
 ### Executive Summary

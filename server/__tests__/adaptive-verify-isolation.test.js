@@ -121,7 +121,7 @@ function secondRepository() {
   return root;
 }
 
-function startVerify({ adaptive = true, lib = null, runner = null } = {}) {
+function startVerify({ adaptive = true, lib = null, runner = null, combined = false } = {}) {
   const db = new Database(':memory:');
   const runStore = createRunStore(db, { interruptOnStart: false });
   const places = [['main', dir], ...(lib ? [['lib', lib]] : [])].map(([name, root]) => ({
@@ -190,7 +190,8 @@ function startVerify({ adaptive = true, lib = null, runner = null } = {}) {
       workflowId: 'a2d0b1c2-3456-4789-8abc-def012345678', workflowName: 'Feature', workflowRevision: 1, agentsDecide: true,
       inputMode: 'descriptive', progressFile: null, notesDir: NOTES, closureCapability: 'delivery-v1',
       steps: [node('Develop', 'Developer', developer, { mode: 'once' }),
-        node('Verify', 'Tester', verifier, { mode: 'loop_back', toStepIndex: 0, max: 6 }, { testCapability: 'test-v1' })],
+        node('Verify', 'Tester', verifier, { mode: 'loop_back', toStepIndex: 0, max: 6 },
+          { testCapability: 'test-v1', ...(combined && { reviewCapability: 'combined' }) })],
       ...(adaptive && { adaptive: { policy: 'adaptive-v1', intent: 'deliver', obligations,
         obligationsDigest: sha(obligationsFile({ intent: 'deliver', progressFile: null, obligations })),
         profile: { name: 'builders', revision: sha('profile'), limits: LIMITS } } }),
@@ -285,9 +286,12 @@ it('routes the adaptive manifest, isolation and accepted test correction to the 
     operations.push(JSON.parse(options.input).operation);
     return { stdout:execFileSync(process.execPath, args, { ...options, encoding:'utf8', stdio:'pipe' }) };
   } };
-  const stage = startVerify({runner});
+  const stage = startVerify({runner, combined:true});
   const pass = await stage.prompt();
   expect(operations).toContain('manifest');
+  expect(pass.brief).toContain('TRACE <kind> | <file:line or probe>');
+  expect(pass.brief.match(/default EXECUTED <below>;<at>;<above>/g)).toHaveLength(1);
+  expect(pass.brief).toContain('bypass EXECUTED <below>;<at>;<above>');
   correct(workspace(pass, await independent(pass)));
   expect(operations).toContain('open');
   expect(readFileSync(path.join(dir, TEST), 'utf8')).toBe(OLD);
@@ -296,6 +300,24 @@ it('routes the adaptive manifest, isolation and accepted test correction to the 
   expect(operations).toEqual(expect.arrayContaining(['read','promote']));
   expect(readFileSync(path.join(dir, TEST), 'utf8')).toBe(NEXT);
 }, 20000);
+
+it('returns the exact boundary row format without reflecting text from a rejected row', async () => {
+  const stage = startVerify();
+  const pass = await stage.prompt();
+  const header = pass.brief.match(/^TEST-PROOF \d+ [a-f0-9]{64}$/m)[0];
+  const definition = context.runStore.list()[0].definition;
+  write(initialReviewPath(definition, 1), [header,
+    ...['state', 'recovery', 'handoff'].map(kind => `NO TRACE ${kind} | ${REASON}`),
+    'BOUNDARY untrusted-limit | probe | default EXECUTED a;b;c',
+    ...['local', 'service', 'resume'].map(kind => `NO RETRY ${kind} | ${REASON}`),
+    ...['withdrawn', 'superseded', 'invalidated'].map(kind => `NO SUPPORT ${kind} | ${REASON}`),
+    'PROOF ' + JSON.stringify(proof('O1')), ''].join('\n'));
+  const answer = await preview();
+  expect(answer).toContain('incomplete BOUNDARY row');
+  expect(answer).toContain('default EXECUTED <below>;<at>;<above>');
+  expect(answer).toContain('bypass EXECUTED <below>;<at>;<above>');
+  expect(answer).not.toContain('untrusted-limit');
+});
 
 describe('a refused edit leaves the checkout as it was', () => {
   it.each([

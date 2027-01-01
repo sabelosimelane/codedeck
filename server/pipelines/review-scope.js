@@ -175,10 +175,12 @@ function parseFindings(lines) {
 
 const findingInstructions = 'List the full current set, including newly discovered issues, one plain line per finding: FINDING <critical|high|medium|low> | <location> | <consequence> | <falsifying check>. Use exactly three separators. If none remain, write NO FINDINGS on its own line and explain any removals. Keep the human-readable explanation and fixes alongside the records.';
 const boundaryModes = ['default', 'enabled', 'disabled', 'explicit', 'bypass'];
+export const boundaryRow = 'BOUNDARY <location and limit> | <probe> | '
+  + boundaryModes.map(mode => mode+' EXECUTED <below>;<at>;<above>').join(' | ');
 export const boundaryInstructions = [
   'Inventory limits in the changed behaviour and dependencies. For each consequential limit, run safe local counterexamples immediately below, at and above it through the real entry point. Vary only the bounded input within each mode. Include modes expected to skip the work even when a guard runs before mode resolution. Check actual outcomes against expected behaviour and promote material mismatches to FINDING lines.',
   'Cover default, enabled, disabled, explicitly selected and other bypass paths separately. Use additional rows for distinct consumers or variants. Batch related checks in reproducible probes and include setup in the notes. Apply the same safety and isolation rules as for state probes. Trace minor limits separately in prose.',
-  'One plain line per limit and consumer: BOUNDARY <location and limit> | <command or named probe with invocation in notes, or isolation obstacle> | '+boundaryModes.map(mode => mode+' EXECUTED <below>;<at>;<above>').join(' | '),
+  'Use one plain line per limit and consumer. For <probe> give a command, a named probe with invocation in notes, or the isolation obstacle.\n'+boundaryRow,
   'Use exactly two semicolons per executed triple. Replace EXECUTED and its triple for an individual mode with BLOCKED <specific reason local isolation is infeasible> or NA <why mode does not apply>, retaining the mode name. Blocked cases remain unverified. If no consequential limits apply, write NO BOUNDARIES | <scope-based justification>.',
 ].join('\n');
 
