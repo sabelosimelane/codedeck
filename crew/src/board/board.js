@@ -15,12 +15,13 @@ import { insert, OWNER_QUESTION_DETAIL, PATTERNS, READY_KIND, readRows, update, 
 import { checkedAdaptive, obligationsLine, readObligations } from './units.js';
 import { mixesAuthority, ownerQuestions } from './owner-questions.js';
 import { checkedRecord, detailOf, MOST_ITEMS, MOST_REASONS, protectedKind } from './recovery-records.js';
+import { checkedRecord as checkedReuse } from './reuse-records.js';
 import { changedRange, eventData, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
 import { claimableOf, configFor, parallelWork, pendingMerges, reservationCheck, slotsOf, standingAt } from '../staffing.js';
 import { agentKey, drawStarter, startingWith } from '../starters.js';
 import { checkedStarter, PROFILE_NAME, STARTER, starterDetail } from './starter-records.js';
 import { recordHandoff } from '../ancestry.js';
-import { checkedOrigin, turnOrigin } from '../turn-origin.js';
+import { checkedLink, checkedOrigin, turnOrigin } from '../turn-origin.js';
 import { checkRepairLinks, reporterEvidence } from '../repair-findings.js';
 import { isReady } from '../worktrees.js';
 import { admit, relatedPiece, validateEstimate } from '../admission.js';
@@ -37,6 +38,7 @@ import { DECISION, OUTCOME, checkedDecision, checkedOutcome, decisionDetail, out
 
 const RELEASES_BEFORE_STUCK = 3;
 const STATUS_PIECES = 100;
+const PRIOR_MERGES = 12;
 const GONE = ['retired', 'failed'];
 const REPORTER = 'reporter';
 const MESSAGE = 2000;
@@ -772,6 +774,48 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         && (barrier || !pendingMerges(piece, pieces).length)).map(piece => piece.id);
   }
 
+  // A board can serve several workflows. Only the final claim pins a completed piece to one of them.
+  function priorTimings(run) {
+    if (run.round === 1) return [];
+    const link = currentLink();
+    if (link === null) return [];
+    const { workflowRunId } = checkedLink(link);
+    const candidates = new Map(readRows(db, 'pieces', { run_id: run.id, kind: 'work', status: 'merged' })
+      .filter(piece => piece.round < run.round && workOf(piece) === 'piece').map(piece => [piece.id, piece]));
+    if (!candidates.size) return [];
+
+    // Piece IDs are unique across rounds. Include resolved repair chains in the exclusions.
+    const events = kind => readRows(db, 'events', { run_id: run.id, kind });
+    for (const row of events('hypothesis')) candidates.delete(checkedReuse(row).pieceId);
+    for (const kind of ['repair_rule', 'piece_activity']) {
+      for (const row of events(kind)) candidates.delete(row.subject);
+    }
+    for (const row of events('repair_link')) {
+      const { type, value } = checkedRecord(row);
+      if (type === 'piece') candidates.delete(value);
+    }
+    for (const row of events('repair_attempt')) {
+      for (const id of checkedRecord(row).pieces) candidates.delete(id);
+    }
+
+    const claims = new Map(events('claim').map(row => [row.subject, row]));
+    const timings = [];
+    for (const landed of events('merged_by').reverse()) {
+      const piece = candidates.get(landed.subject);
+      if (!piece) continue;
+      const { id, round, title } = piece;
+      candidates.delete(id);
+      const claim = claims.get(id);
+      if (!claim || claim.detail === '' || checkedOrigin(eventData(claim)).workflowRunId !== workflowRunId) continue;
+      demand(claim.id < landed.id && claim.actor === landed.actor, `staffing: ${id} needs a matching claim and merge`);
+      const elapsedMs = Date.parse(landed.at) - Date.parse(claim.at);
+      demand(Number.isSafeInteger(elapsedMs) && elapsedMs >= 0, `staffing: ${id} needs a valid elapsed time`);
+      timings.push({ piece: id, round, title, elapsedMs });
+      if (timings.length === PRIOR_MERGES) break;
+    }
+    return timings;
+  }
+
   function staffingStatus(run, pieces) {
     const ready = staffingReady(run, pieces);
     const decisions = new Map();
@@ -784,7 +828,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demand(claim && landed && claim.id < landed.id && claim.actor === landed.actor, `staffing: ${id} needs a matching claim and merge`);
       return { piece: id, elapsedMs: Math.max(0, Date.parse(landed.at) - Date.parse(claim.at)) };
     });
-    return { ready, decisions: [...decisions.values()], merged };
+    const priorMerged = priorTimings(run);
+    return { ready, decisions: [...decisions.values()], merged, ...(priorMerged.length && { priorMerged }) };
   }
 
   function status(who) {

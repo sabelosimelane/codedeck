@@ -31,6 +31,21 @@ describe('automatic staffing in Adaptive Develop', () => {
     }
   });
 
+  it.each([split, work])('checks earlier timings before estimating or abstaining on $kind', held => {
+    for (const text of prompts({ held })) {
+      expect(text).toMatch(/before.*abstain.*crew status.*staffing\.priorMerged/i);
+      expect(text).toMatch(/earlier rounds.*same workflow.*comparable/i);
+      expect(text).toMatch(/prior.*IDs.*out of.*estimate\.work/i);
+      expect(text).toMatch(/abstain.*never guess/i);
+    }
+  });
+
+  it('keeps earlier timings out of voluntary and single-slot instructions', () => {
+    for (const extra of [{ adaptive: { intent: 'deliver' } }, { selfStaffed: { ...profile, active: 1 } }]) {
+      for (const text of prompts(extra)) expect(text).not.toContain('priorMerged');
+    }
+  });
+
   it('requires a staffing decision in the initial plan for each independently ready piece', () => {
     for (const text of prompts()) {
       expect(text).toMatch(/crew plan add --file <json>.*staffing.*exactly one entry.*eligible/i);
