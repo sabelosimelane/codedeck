@@ -15,6 +15,8 @@ vi.mock('../../../utils/taskDriversApi.js', () => ({
   getTaskDriverTurns: vi.fn(),
   stopTaskDriver: vi.fn(),
   replyToTaskDriver: vi.fn(),
+  getTaskDriverChat: vi.fn(),
+  askTaskDriver: vi.fn(),
 }));
 vi.mock('../AddRepositoryDialog.jsx', () => ({
   default: ({ task, onAdded, onClose }) => (
