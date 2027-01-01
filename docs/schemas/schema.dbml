@@ -1047,3 +1047,74 @@ Ref: adaptive_deferred_items.deferral_event_id > quality_events.id [delete: rest
 Ref: adaptive_deferred_links.item_id > adaptive_deferred_items.id [delete: restrict]
 Ref: adaptive_deferred_links.run_id > pipeline_runs.id [delete: restrict]
 Ref: adaptive_deferred_links.proof_event_id > quality_events.id [delete: restrict]
+
+// -- Proposed rotating developers and planned checks, 2027-01-01 --
+// Two more additions are stored in existing tables: pipeline_workflows gains the nullable column
+// checks text, JSON {everyPhases, verifyRepairs}, and a Developer entry in the JSON body of
+// pipeline_teams gains rotation. Every field is validated on write and read.
+
+Table pipeline_run_turns {
+  id integer [pk, increment]
+  run_id text [not null]
+  turn integer [not null]
+  step_index integer [not null]
+  kind text [not null]
+  reason text [not null]
+  phase_position integer
+  phase_number integer
+  phase_title text
+  agent_id text [not null]
+  agent_name text [not null]
+  agent_revision integer [not null]
+  agent_effort text
+  rotation_size integer [not null]
+  built_phases text [not null, default: '[]']
+  started_at text [not null]
+  ended_at text
+  end_reason text
+
+  checks {
+    `kind IN ('build','repair','repair_and_build')`
+    `reason IN ('start','next_phase','repair','quota','reassigned')`
+    `turn >= 1`
+    `rotation_size BETWEEN 1 AND 8`
+    `end_reason IS NULL OR end_reason IN ('finished','check','quota','reassigned','run_ended')`
+    `(ended_at IS NULL) = (end_reason IS NULL)`
+  }
+
+  indexes {
+    (run_id, turn) [unique]
+    (agent_id, started_at) [name: 'pipeline_run_turns_agent']
+  }
+
+  // CREATE UNIQUE INDEX pipeline_run_turns_open ON pipeline_run_turns (run_id) WHERE ended_at IS NULL
+  Note: 'Who held the Develop step of a run, for one phase or one repair round.'
+}
+
+Table pipeline_run_checks {
+  id integer [pk, increment]
+  run_id text [not null]
+  step_index integer [not null]
+  attempt integer [not null]
+  kind text [not null]
+  result text [not null]
+  covered text [not null]
+  reopened text [not null]
+  created_at text [not null]
+
+  checks {
+    `kind IN ('planned','recheck','final')`
+    `result IN ('passed','repairs')`
+    `attempt >= 1`
+  }
+
+  indexes {
+    (run_id, step_index, attempt) [unique]
+    (created_at, id) [name: 'pipeline_run_checks_created']
+  }
+
+  Note: 'What each check of a run covered, and the phases it reopened with the turn answerable for them.'
+}
+
+Ref: pipeline_run_turns.run_id > pipeline_runs.id [delete: cascade]
+Ref: pipeline_run_checks.run_id > pipeline_runs.id [delete: cascade]
