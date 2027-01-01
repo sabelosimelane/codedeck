@@ -51,6 +51,10 @@ function plan(id, rules, notesDir) {
   }));
 }
 
+const testRepair = 'If the test itself needs repair, write a separate unchanged test that runs the exact named test on both revisions. '
+  + 'Require its expected assertion failure before the fix and a real pass after. Reject skips, missing cases and setup errors. '
+  + 'Keep the original coverage and run all red cases before the repair, then all green cases.';
+
 export function proofInstructions(id, rules, notesDir = null, scriptPath = script) {
   requireField(text(scriptPath,4096) && path.isAbsolute(scriptPath), 'invalid script path');
   const cases = plan(id,rules,notesDir);
@@ -59,6 +63,7 @@ export function proofInstructions(id, rules, notesDir = null, scriptPath = scrip
     'From the Git root run each CASE separately with red on the old code, then each with green after the fix.',
     'node \'' + scriptPath.replaceAll("'", "'\\''") + '\' <red|green> <token> <relative-test-file> <unique-test-name> -- <executable> <arguments...>',
     'Use a distinct named test per case. Keep files, test names and commands identical across stages. Include the test path in the command.',
+    testRepair,
     'Use Node --test --test-reporter=tap --test-name-pattern=NAME FILE, Vitest run --maxWorkers=1 --reporter=verbose FILE -t NAME or pytest -v FILE -k NAME.',
     'Red must show the listed outcome (fail requires assertion failure). Green must pass. Rerun every green if sources change. Report any blockage.',
     ...cases.map(c => 'CASE ' + c.token + ' ' + c.key + ' red=' + c.outcome + ' ' + JSON.stringify(c.name)),
@@ -138,7 +143,7 @@ function receipt(repo, token, stage) {
 
 function compare(red, green) {
   requireField(red.command === green.command && red.selector === green.selector, 'test command or selector changed');
-  requireField(red.file === green.file && red.fixture === green.fixture, 'test file changed');
+  requireField(red.file === green.file && red.fixture === green.fixture, 'test file changed. ' + testRepair);
   requireField(red.revision !== green.revision, 'implementation unchanged between red and green');
   requireField(green.baseline === red.execution, 'green receipt no longer matches red');
 }

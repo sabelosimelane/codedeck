@@ -97,12 +97,50 @@ it('requires unchanged tests and commands, a changed implementation and a distin
   write('impl.cjs',source);
   expect(() => run('green',0,'boundary1')).toThrow(/command|selector/i);
   write('case.test.cjs',test+'\n');
-  expect(() => run('green',0)).toThrow(/test file/i);
+  expect(() => run('green',0)).toThrow(/test file changed.*separate unchanged test/i);
   write('case.test.cjs',test);
   run('green',0);
   run('green',1,'boundary0');
   run('green',2);
   expect(() => verify()).toThrow(/distinct/i);
+});
+
+it('explains how to verify a repair to the test itself without changing the proof test', () => {
+  const instructions = proofInstructions(id,rules);
+  expect(instructions).toMatch(/test itself.*separate unchanged test.*named test/i);
+  expect(instructions).toMatch(/expected assertion failure.*skip.*setup/i);
+  expect(instructions).toMatch(/all red.*all green/i);
+});
+
+it('can prove a test-only repair by independently running the named assertions against both revisions', () => {
+  const { write, run, verify } = fixture();
+  const target = expected => `const test = require('node:test'), assert = require('node:assert/strict');
+    const actual = ['ideas', 'media', 'research'];
+    const expected = ${JSON.stringify(expected)};
+    for (const i of [1, 2]) test('loaded'+i, () => assert.equal(actual[i],expected[i]));`;
+  write('inventory.test.cjs', target(['ideas', 'research']));
+  write('check.cjs', `const test = require('node:test'), assert = require('node:assert/strict');
+    const { spawnSync } = require('node:child_process');
+    for (const i of [1, 2]) test('inventory'+i, () => {
+      const name = 'loaded'+i;
+      const result = spawnSync(process.execPath, ['--test','--test-reporter=tap','--test-name-pattern='+name,'inventory.test.cjs'],
+        {encoding:'utf8', env:{PATH:process.env.PATH}});
+      if (result.error || result.signal || result.stdout.includes('# SKIP') || result.stdout.includes('# TODO'))
+        throw Error('Invalid inventory run');
+      const line = result.stdout.split('\\n').find(s => s.endsWith(' - '+name));
+      if (result.status === 1 && line?.startsWith('not ok ') && result.stdout.includes('ERR_ASSERTION'))
+        assert.fail('Outdated inventory at position '+i);
+      if (result.status !== 0 || !line?.startsWith('ok ')) throw Error('Named check did not pass');
+    });`);
+  const check = stage => {
+    run(stage,0,'inventory1','check.cjs');
+    run(stage,1,'inventory2','check.cjs');
+    run(stage,2);
+  };
+  check('red');
+  write('inventory.test.cjs', target(['ideas','media','research']));
+  check('green');
+  expect(verify().cases.map(c => [c.before,c.after])).toEqual([['fail','pass'],['fail','pass'],['pass','pass']]);
 });
 
 it('rejects mixed green executions and invalidates a case on a subsequent failed attempt', () => {
