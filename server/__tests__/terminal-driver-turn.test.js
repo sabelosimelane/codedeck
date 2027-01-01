@@ -785,6 +785,38 @@ it.each([
   expect(view('Check').input).toMatchObject({ kind: 'draft', text: 'Check', cursorAtEnd: true });
 });
 
+it('tracks the latest Grok question as the editor first displaces history, then the answer', () => {
+  const history = ['       Older request', '       continued', '', ''];
+  const question = ['', '     ❯ Review.     1:14 AM', '', ''];
+  const answer = ['     ◆ Thinking', '', '     Summary', '     Continued', '', '     Worked for 12s', '',
+    '  ┃  ◆ Recap', '  ┃', '  ┃  First', '  ┃  Last', '', ''];
+  const view = (conversation, draft) => {
+    const rows = ['', '  [Sidebar] demo', '', ...conversation, '  ╭' + '─'.repeat(182) + '╮',
+      ...draft.map((s, i) => (i ? '  │   ' : '  │ ❯ ') + s.padEnd(179) + '│'),
+      '  ╰' + ' Grok 4.7 (xhigh) · always-approve ─'.padStart(182, '─') + '╯',
+      '', '  demo ▾  task/save ▾  Worktree ▾                [unified]', ''];
+    return observationOf({ rows, width: 188, cursorRow: rows.length - 5, cursorColumn: 6 + draft.at(-1).length },
+      { command: 'agent-host-2.0.' });
+  };
+  function check(grown, { older = history, request = question, visible = request, reply = answer, lost = Math.max(0, grown - older.length) } = {}) {
+    const before = view([...older, ...request, ...answer], ['']);
+    const draft = [...Array(grown).fill('x'.repeat(174)), 'review'];
+    const after = view([...older.slice(grown), ...visible, ...reply.slice(lost)], draft);
+    expect(after.screenRows).toBe(before.screenRows);
+    return doubtAboutTyped({ before, after, line: draft.join(' '), context: context({ driver: driver({ agentCli: 'grok' }) }) });
+  }
+  for (let grown = 1; grown <= 8; grown++) expect(check(grown), 'growth ' + grown).toBeNull();
+  const previous = question.with(1, '     ❯ Review.     1:13 AM');
+  expect(check(6, { older: previous })).toBeNull();
+  expect(check(6, { older: previous, visible: previous })).toBe('above');
+  const wrapped = question.toSpliced(2, 0, '       Same request.');
+  expect(check(6, { request: wrapped })).toBeNull();
+  expect(check(6, { request: wrapped, visible: wrapped.with(2, '       Changed.') })).toBe('above');
+  expect(check(6, { reply: answer.with(3, '     Edited') })).toBe('above');
+  expect(check(6, { reply: [...answer, ''], lost: 3 })).toBe('above');
+  expect(check(6, { request: question.with(1, '     ❯ Unmarked') })).toBe('above');
+});
+
 it.each([
   ['Local', '  [Sidebar] demo', 186, 118],
   ['task/save-fix ▾  Worktree', '  ⎇ task/save-fix worktree ~/demo', 120, 112],
@@ -808,6 +840,17 @@ it.each([
   const check = (rows, project, selector) => doubtAboutTyped({ before: view('', rows, project, selector), after, line: 'Review',
     context: context({ driver: driver({ agentCli: 'grok' }) }) });
   expect(check(above)).toBeNull();
+  const withLabel = version => {
+    const visible = view('Review', above.toSpliced(4, card.length, ...card.map(() => '')));
+    const footer = visible.around.below[1];
+    const label = 'Grok Build  ' + version + ' ';
+    visible.around.below[1] = footer.replace('                [unified]', '  ' + label + '[unified]');
+    const original = view('', above);
+    original.around.below[1] = footer.replace('                [unified]', ' '.repeat(2 + label.length) + '[unified]');
+    return doubtAboutTyped({ before: original, after: visible, line: 'Review', context: context({ driver: driver({ agentCli: 'grok' }) }) });
+  };
+  expect(withLabel('2.0.31')).toBeNull();
+  expect(withLabel('2.0.32')).toBe('below');
   expect(check(above.with(3, 'Other hooks'))).toBe('above');
   expect(check(above.with(10, 'Warning'))).toBe('above');
   expect(check(above.with(11, above[11].replace('Resume', 'Remove')))).toBe('above');

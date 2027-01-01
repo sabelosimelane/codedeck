@@ -185,6 +185,9 @@ function beginsConversation(prompt, byUuid) {
  * background task, another agent, a skill) works for that request: the turn runs again until the new
  * final message, which is then its reply. So how a turn ended is only told when the next request, the
  * end of the file or an interruption is reached, at the place of its last final message.
+ *
+ * Its first final message completes it under the id of the request. A later one is another completion, with a
+ * reply nobody has seen yet, so the turn then goes by the id of the first row of that message.
  */
 function replayConversation(rows, conversationId, cwd) {
   const events = [];
@@ -194,20 +197,25 @@ function replayConversation(rows, conversationId, cwd) {
   let asked = false;
   let turn = null;
   // Four places a row, so that what is appended later never moves an earlier event.
-  const emit = (kind, line, place, turnId, fields = {}) => events.push({ kind, seq: line * 4 + place, turnId, ...fields });
+  const emit = (kind, line, place, turnId, fields = {}) => {
+    const event = { kind, seq: line * 4 + place, turnId, ...fields };
+    events.push(event);
+    return event;
+  };
   const begin = row => {
-    turn = { id: row.uuid, message: null, final: null, working: true };
+    turn = { id: row.uuid, completionId: row.uuid, prompts: [], message: null, final: null, working: true };
     ownerByRow.set(row.uuid, turn.id);
   };
 
   function endTurn(next) {
     if (turn === null) return;
-    const { id, final, working } = turn;
+    const { id, completionId, prompts, final, working } = turn;
     turn = null;
     if (final !== null && (next || !working)) {
+      for (const event of prompts) event.turnId = completionId;
       const text = final.parts.join('\n');
-      if (text.trim()) emit('reply', final.line, 1, id, { text });
-      emit('completed', final.line, 2, id);
+      if (text.trim()) emit('reply', final.line, 1, completionId, { text });
+      emit('completed', final.line, 2, completionId);
     } else if (next) emit('aborted', next.line, 0, id);
   }
 
@@ -220,11 +228,14 @@ function replayConversation(rows, conversationId, cwd) {
     }
     ownerByRow.set(row.uuid, turn.id);
     // One Claude message can be persisted as several rows sharing its id.
-    if (turn.message?.id !== row.messageId) turn.message = { id: row.messageId, parts: [], line: row.line };
+    if (turn.message?.id !== row.messageId) turn.message = { id: row.messageId, uuid: row.uuid, parts: [], line: row.line };
     const { message } = turn;
     if (row.text) message.parts.push(row.text);
     message.line = row.line;
-    if (FINAL_STOPS.has(row.stop)) turn.final = message;
+    if (FINAL_STOPS.has(row.stop)) {
+      if (turn.final !== null && turn.final !== message) turn.completionId = message.uuid;
+      turn.final = message;
+    }
     turn.working = turn.final !== message;
   }
 
@@ -237,11 +248,11 @@ function replayConversation(rows, conversationId, cwd) {
         endTurn(row);
         begin(row);
       }
-      emit('prompt', row.line, 1, turn.id, { source: row.source, text: row.text });
+      turn.prompts.push(emit('prompt', row.line, 1, turn.id, { source: row.source, text: row.text }));
     } else if (row.kind === 'woken') {
       if (turn === null) begin(row);
       turn.working = true;
-      emit('prompt', row.line, 1, turn.id, { source: 'injected', text: row.text });
+      turn.prompts.push(emit('prompt', row.line, 1, turn.id, { source: 'injected', text: row.text }));
     } else if (row.kind === 'reset') {
       endTurn(row);
       emit('reset', row.line, 1, row.uuid);

@@ -1289,7 +1289,8 @@
     "rule": "During delivery, complete mouse hover, focus and colour reports allow typing to continue. Owner actions and ambiguous input stop further writes.",
     "risk": "standard",
     "sources": [
-      "server/terminal-driver/engine.js"
+      "server/terminal-driver/engine.js",
+      "server/terminal-driver/submission.js"
     ],
     "proof": [
       ["server/__tests__/terminal-driver-engine.test.js", "finishes a split prompt once when the terminal reports"],
@@ -1299,7 +1300,7 @@
   {
     "id": "driver-grok-input",
     "owner": "Terminal driver",
-    "rule": "The driver waits for an empty Grok input box, then checks the full draft, cursor and surrounding text even when the shortcut bar changes or the answer scrolls under a fixed header and optional pinned question.",
+    "rule": "The driver waits for an empty Grok input box, then checks the full draft, cursor and surrounding text even when the shortcut bar changes or the answer scrolls under a fixed header and optional pinned question. A branch name Grok shortened is accepted only while the header shows all of it.",
     "risk": "standard",
     "sources": [
       "server/terminal-driver/input-readers.js",
@@ -1307,6 +1308,7 @@
     ],
     "proof": [
       ["server/__tests__/terminal-driver-runtime.test.js", "reads only a complete empty Grok box"],
+      ["server/__tests__/terminal-driver-runtime.test.js", "accepts a branch Grok shortened only while the header shows the whole of it"],
       ["server/__tests__/terminal-driver-runtime.test.js", "requires visible text for the Grok send shortcuts"],
       ["server/__tests__/terminal-driver-runtime.test.js", "proves the Grok draft and cursor"],
       ["server/__tests__/terminal-driver-integration.test.js", "starts a Codex driver on a Grok terminal"]
@@ -1335,11 +1337,14 @@
     "risk": "standard",
     "sources": [
       "server/terminal-driver/engine.js",
+      "server/terminal-driver/submission.js",
       "server/terminal-driver/turn.js",
       "server/terminal-driver/input-readers.js"
     ],
     "proof": [
       ["server/__tests__/terminal-driver-turn.test.js", "waits only for explained cursor advances"],
+      ["server/__tests__/task-driver-engine.test.js", "never repeats Enter or credits a still-idle "],
+      ["server/__tests__/task-driver-engine.test.js", " during the settle interval"],
       ["server/__tests__/terminal-driver-engine.test.js", "blocks a second change to a newly visible Antigravity footer"],
       ["server/__tests__/terminal-driver-engine.test.js", "records draft shape, shortcut removal"],
       ["server/__tests__/terminal-driver-engine.test.js", "stops before the next piece on a transient Claude"],
@@ -1453,6 +1458,158 @@
     "proof": [
       ["server/__tests__/eval-case-files.test.js", "still unpacks the snapshot a new case is checked against"],
       ["server/__tests__/eval-case-files.test.js", "still unpacks a stored case for its run"]
+    ]
+  },
+  {
+    "id": "crew-remote-launch",
+    "owner": "Crew launcher",
+    "rule": "A Crew on another host runs the program and profile CodeDeck sends, on the host pinned to the run. An unknown host, a changed bundle, an unsupported Node or extra shell text runs nothing, and nothing falls back to this machine.",
+    "risk": "critical",
+    "sources": [
+      "server/crew-settings.js",
+      "server/index.js"
+    ],
+    "proof": [
+      ["server/__tests__/managed-development.test.js", "keeps the saved launcher for ordinary and adaptive work, including spaces in paths"],
+      ["server/__tests__/managed-development.test.js", "runs nothing on a host with a Node "],
+      ["server/__tests__/managed-development.test.js", "unavailable commands without a local retry"],
+      ["server/__tests__/managed-development.test.js", "never runs extra shell content"],
+      ["server/__tests__/managed-development.test.js", "reads evidence from the pinned host in mixed batches"],
+      ["server/__tests__/managed-development.test.js", "without putting the Mac path or program in the terminal"],
+      ["server/__tests__/managed-development.test.js", "never sends an unavailable module or exposes SSH errors"]
+    ]
+  },
+  {
+    "id": "remote-candidate-manifest",
+    "owner": "Closing verifier",
+    "rule": "The candidate of a remote run is read on its host, once. A reply that is malformed, inconsistent or for another candidate or environment is refused, and a failed read is never replaced by a local one.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/remote-manifest.js",
+      "server/pipelines/candidate-manifest.js",
+      "server/pipelines/remote-verification.js"
+    ],
+    "proof": [
+      ["server/__tests__/remote-manifest.test.js", "returns the same multi-repository evidence"],
+      ["server/__tests__/remote-manifest.test.js", "propagates remote failure without local work"],
+      ["server/__tests__/remote-manifest.test.js", "rejects invalid repository field "],
+      ["server/__tests__/remote-manifest.test.js", " against the request"],
+      ["server/__tests__/remote-manifest.test.js", "rejects a response from another environment"]
+    ]
+  },
+  {
+    "id": "remote-verify-workspace",
+    "owner": "Adaptive verification policy",
+    "rule": "Verify on another host corrects tests in a private copy there and promotes only over unchanged files. A misdirected or malformed reply is refused, and what Git printed on the host is not passed on.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/remote-verification.js",
+      "server/pipelines/verify-host.js",
+      "server/pipelines/verify-workspace.js"
+    ],
+    "proof": [
+      ["server/__tests__/remote-verification.test.js", "executes the same manifest and isolated correction on the host, with stale write protection"],
+      ["server/__tests__/remote-verification.test.js", "invalid or misdirected remote workspace responses"],
+      ["server/__tests__/remote-verification.test.js", "reports a failed host command in fixed words"]
+    ]
+  },
+  {
+    "id": "verify-shared-launcher",
+    "owner": "Adaptive verification policy",
+    "rule": "A link Git tracks that leads out of its repository, such as the shared server launcher, is left out of the copy Verify works in. Its absence is no deletion and putting anything in its place is refused. A new or changed link that leads outside is refused.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/verify-workspace.js"
+    ],
+    "proof": [
+      ["server/__tests__/verify-workspace.test.js", "omits a tracked shared server launcher without following it or reporting a deletion"],
+      ["server/__tests__/verify-workspace.test.js", "omits a tracked link that reaches outside through another link"],
+      ["server/__tests__/verify-workspace.test.js", "refuses a tracked file or link changed to lead outside, before and after the copy is made"],
+      ["server/__tests__/verify-workspace.test.js", "refuses a link made in Verify that leads outside"]
+    ]
+  },
+  {
+    "id": "task-document-source",
+    "owner": "Launch review",
+    "rule": "The documents of a task that does not exist yet are read from the commit or branch it will start from, on the selected host. A broken listing is an error, never an absent document.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/committed-documents.js"
+    ],
+    "proof": [
+      ["server/__tests__/committed-documents.test.js", "reads the selected base branch instead of the recorded commit"],
+      ["server/__tests__/committed-documents.test.js", "never treats a broken listing as an absent optional file"],
+      ["server/__tests__/committed-documents.test.js", "keeps all reads on the selected host"],
+      ["server/__tests__/committed-documents.test.js", "refuses oversized blobs without reading their contents"],
+      ["server/__tests__/committed-documents.test.js", " before running Git"]
+    ]
+  },
+  {
+    "id": "remote-terminal-sharing",
+    "owner": "Terminal controller",
+    "rule": "A workflow and a browser that open the same remote terminal at once share one attachment. A terminal deleted meanwhile is not attached, and a failed attachment does not block the next viewer.",
+    "risk": "critical",
+    "sources": [
+      "server/ws-handler.js"
+    ],
+    "proof": [
+      ["server/__tests__/ws-handler-remote.test.js", "shares one writable PTY when the "],
+      ["server/__tests__/ws-handler-remote.test.js", "rechecks deletion before a waiting workflow starts attaching"],
+      ["server/__tests__/ws-handler-remote.test.js", "discards a background PTY deleted during SSH spawn"],
+      ["server/__tests__/ws-handler-remote.test.js", "propagates a failed background attach without stranding the next viewer"]
+    ]
+  },
+  {
+    "id": "driver-chat-isolation",
+    "owner": "Driver chat",
+    "rule": "A chat about a driven terminal changes nothing about its driver, and no decision is told of it. An agent that keeps failing in the chat does not stop the driver.",
+    "risk": "critical",
+    "sources": [
+      "server/terminal-driver/chat.js",
+      "server/terminal-driver/chat-packet.js",
+      "server/terminal-driver/chat-store.js",
+      "server/terminal-driver/packet.js",
+      "server/terminal-driver/metrics.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-chat.test.js", "changes nothing about the driver, and the driver is told nothing of the chat"],
+      ["server/__tests__/terminal-driver-chat.test.js", "stops asking an agent that keeps failing, without stopping the driver"],
+      ["server/__tests__/terminal-driver-chat.test.js", "asks the agent of the driver, with everything the driver knows"]
+    ]
+  },
+  {
+    "id": "driver-chat-record",
+    "owner": "Driver chat",
+    "rule": "A driver answers one question at a time and settles it once. One cut off by a restart is closed, never asked again. No secret is stored, and a failure quotes nothing private.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/chat.js",
+      "server/terminal-driver/chat-store.js",
+      "server/terminal-driver/driver-schema.js",
+      "server/terminal-driver/events.js",
+      "server/routes/terminal-drivers.js",
+      "shared/terminal-driver.mjs"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-chat.test.js", "two at once leave one, and the next may follow its answer"],
+      ["server/__tests__/terminal-driver-chat.test.js", "settles a question once"],
+      ["server/__tests__/terminal-driver-chat.test.js", "a question that was under way is closed, never asked again"],
+      ["server/__tests__/terminal-driver-chat.test.js", "masks a secret in an answer before it is stored"],
+      ["server/__tests__/terminal-driver-chat.test.js", "when the agent fails, and quotes nothing it wrote"],
+      ["server/__tests__/terminal-driver-chat.test.js", "is added to a database from before it, with the drivers kept"]
+    ]
+  },
+  {
+    "id": "driver-task-owner",
+    "owner": "Terminal driver",
+    "rule": "A driver does not start in a terminal that a task driver owns.",
+    "risk": "standard",
+    "sources": [
+      "server/terminal-driver/start-rules.js",
+      "server/index.js"
+    ],
+    "proof": [
+      ["server/__tests__/terminal-driver-start.test.js", "names the first conflict that applies, in the fixed order"]
     ]
   }
 ]

@@ -1,5 +1,40 @@
 # Changelog
 
+## [2027-01-01] - Send long repair lists back to Develop
+
+### Executive Summary
+* An Adaptive run no longer stops with "Repair command needs … characters" when Verify finds many defects with long descriptions. Develop still gets every finding in full.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `shortenRisks` in `server/pipelines/adaptive-recovery.js` cuts each description in the `REPAIR_RECOVERY` record to 120 characters, as much as Crew shows the owner. The run engine uses it only when the command is still over the terminal limit after the findings moved to their own file. Before, the record repeated every description in full and could fill the command by itself.
+  * A command that is too long even then is still refused, and nothing is sent.
+* **🧪 Tests**
+  * Tests cover the shortened record, the full findings in the brief file, descriptions carried from an earlier run, and the refusal.
+
+## [2027-01-01] - Fill in a found todo only for the workflow that reads it
+
+### Executive Summary
+* Choosing **Adaptive Workflow**, or any other workflow without a Progress file, no longer leaves the path of a todo in **What is this run about?**. The box is empty, ready for a description. Going back to the workflow that reads the todo fills its path in again, and text you typed is always kept.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `client/src/components/pipelines/RunWorkflowDialog.jsx` takes the input from the suggestion found for the selected workflow. Before, the first suggestion was filled in whatever workflow was selected, and Adaptive read its path as the request.
+* **🧪 Tests**
+  * `client/src/components/pipelines/__tests__/RunWorkflowDialog.test.jsx` covers changing the workflow after and during the lookup, a second workflow with its own todo, and typed text.
+
+## [2027-01-01] - Let Verify check projects that link to files outside them
+
+### Executive Summary
+* An Adaptive run no longer fails at Verify when a project contains a link to a file outside it, such as a `server.sh` shared between projects. Verify works without that link and still cannot change it.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `outsideLinks` in `server/pipelines/verify-workspace.js` leaves out every link Git tracks that leads out of the repository. Before, only a top-level `server.sh` written as an absolute path was left out, and any other stopped the run with "must be a relative link inside its repository".
+  * A link that is new, or differs from what Git holds, is still refused when it leads outside. So is anything Verify puts where a link was left out.
+* **🧪 Tests**
+  * Tests cover relative, absolute, nested and chained links, and the refusals.
+
 ## [2027-01-01] - Keep task drivers going after a refused answer or a long branch name
 
 ### Executive Summary

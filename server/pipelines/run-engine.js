@@ -1,4 +1,4 @@
-import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
+import { bounded, earlierRecovery, recoveryLine, shortenRisks } from './adaptive-recovery.js';
 import { createRemoteVerification } from './remote-verification.js';
 import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
@@ -2539,8 +2539,9 @@ export function createRunEngine({
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
-        if (phaseBudget || finalChecks || passed) {
-          // The phase budget bounds rounds without a new tick; the tick guard stands down.
+        if (phaseBudget || finalChecks || passed || ledgerBounds) {
+          // The phase budget, a passed planned check, final verification, or the adaptive recovery ledger bounds
+          // rounds without a new tick; the tick guard stands down.
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
           handle.roundsWithoutProgress = 0;
@@ -2942,13 +2943,15 @@ export function createRunEngine({
           if (latest && (pinned.length || (evidence && /^[a-f0-9]{64}(?:\n|$)/.test(evidence)))) {
             const {content,checks} = previousProof(current,closer,latest.attempt,dispatch);
             const issueIds = dispatch ? repairIssueIds(runId,checks) : null;
+            let recovery = '';
             if (dispatch && adaptiveDelivery(current)) {
               const objectives = runStore.quality.objectives;
               const objectiveId = objectives.idOf(runId);
               const objectiveRuns = objectiveId === null ? [] : objectives.runsOf(objectiveId);
               const earlier = objectiveRuns.slice(0,objectiveRuns.indexOf(runId)).flatMap(id => objectives.recovery(id));
-              command += recoveryLine({run:current,objectiveId,stepIndex:closer,attempt:latest.attempt,content,checks,
+              recovery = recoveryLine({run:current,objectiveId,stepIndex:closer,attempt:latest.attempt,content,checks,
                 issueIds,prior:earlierRecovery(earlier)});
+              command += recovery;
             }
             const findings = checks.flatMap(row=>row.evidence.length ? row.evidence : [row.checkId+' | '+row.reason]);
             if (findings.length > 0) {
@@ -2959,7 +2962,7 @@ export function createRunEngine({
               const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
               if (dispatch) {
                 command += '\n'+issueMarkers(issueIds).join('\n');
-                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt,briefStart:command.length};
+                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt,recovery,briefStart:command.length};
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
                 handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content,runStore);
@@ -3218,6 +3221,9 @@ export function createRunEngine({
         if (handle.stopped) return;
         command = command.slice(0,briefStart) + '\n' + reference + command.slice(briefEnd);
       }
+      // The recovery record repeats each finding's description, which can fill the command by itself.
+      if (repairDispatch?.recovery && command.length > budget)
+        command = command.replace(repairDispatch.recovery, () => shortenRisks(repairDispatch.recovery));
       if (repairDispatch && command.length > budget) {
         throw new Error(`Repair command needs ${command.length + header.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
       }

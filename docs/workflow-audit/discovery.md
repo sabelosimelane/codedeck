@@ -140,3 +140,25 @@ The scanner listed shared modules by the start of their file name, and twice a n
 | `shared/naming-providers.mjs`, `shared/suggestion-protocol.mjs`, `shared/prompt-suggestions.mjs` | Fixed profiles and field checks of the driver and of prompt suggestions. Existing cases are linked. |
 
 No fault probe is registered for these four rows.
+
+## Remote hosts, more providers and the driver chat
+
+Several merges changed about 40 scanned files without updating the snapshot, so the audit failed on `main`. This pass recorded them and gave the 17 files without a rule one.
+
+| Operations | Disposition |
+|---|---|
+| `crew/src/bootstrap.js`; `checkProject` and `committedFiles` in `crew/bin/` | First setup of a project that has documents alone, and the checks found in a commit. Two new rules in [Crew](crew.json). |
+| `crew/bin/portable.mjs`, `crew/src/portable-database.js`, `crew/src/portable-cleanup.js`; `bundle`, `terminalLaunch` and `targetFor` in `server/crew-settings.js` | The program for another host, its board and its launch. |
+| `crew/src/adapters/agy.js`, `cursor.js`, `cursor-stream.js`, `grok.js` | One rule per provider: who starts, which conversation is resumed and what counts as a result. |
+| `priorTimings` and `serial_plan` in `crew/src/board/board.js` | A read of earlier rounds, and one more record of a plan. |
+| `server/pipelines/remote-manifest.js`, `remote-verification.js`, `verify-host.js`; `committed-documents.js` | Reads and corrections on the host of the run. A case was added for the fixed words of a failed host command, and one for reading the selected base branch. |
+| `capabilityProblems` in `server/pipelines/adaptive-capability.js` | Its rule still said that an adaptive run starts only on this machine. Runs on a configured host were added on purpose, so the rule now says so. |
+| `attachRemoteBackground` and the attach queue in `server/ws-handler.js` | One attachment for a workflow and a browser. |
+| `server/terminal-driver/chat.js`, `chat-packet.js`, `chat-store.js`; `ownedByTaskDriver` in `start-rules.js` | The chat is kept apart from the decisions, and a driver yields to a task driver. |
+
+What the linked cases do not show:
+
+- No case reaches another machine. SSH is replaced by a local process or a stub, and the Node of the host is described to the launcher.
+- The provider cases read invented output. No provider CLI is started.
+- The pane and the two helper scripts inside the portable program are packaged but not run.
+- No permanent fault probe is registered for these rows.

@@ -57,6 +57,25 @@ describe('adaptive recovery handoff', () => {
     });
   });
 
+  it('shortens long descriptions, including one carried from an earlier run, and changes nothing else', () => {
+    const risk='A second publish charges the customer '.repeat(10).trim();
+    const source=input(content);
+    source.prior=new Map([['saved.once',{...previous,risk}]]);
+    const line=recovery.recoveryLine(source);
+    const parsed=text=>JSON.parse(text.slice('\nREPAIR_RECOVERY '.length));
+    expect(parsed(line).rules[0].risk).toBe(risk);
+    const short=recovery.shortenRisks(line);
+    expect(short).toMatch(/^\nREPAIR_RECOVERY /);
+    const full=parsed(line);
+    expect(parsed(short)).toEqual({...full,rules:full.rules.map(rule=>({...rule,risk:risk.slice(0,119)+'…'}))});
+  });
+
+  it('keeps a description that is already short or absent, and never splits a character', () => {
+    const line=risk=>'\nREPAIR_RECOVERY '+JSON.stringify({version:1,rules:[{key:'saved.once',risk}],verified:[]});
+    for (const risk of [null,'Short','x'.repeat(120)]) expect(recovery.shortenRisks(line(risk))).toBe(line(risk));
+    expect(recovery.shortenRisks(line('x'.repeat(118)+'😀'.repeat(5)))).toBe(line('x'.repeat(118)+'…'));
+  });
+
   it('omits the line for maintenance alone and for a saved non-adaptive run', () => {
     expect(recovery.recoveryLine(input(testOnly))).toBe('');
     expect(recovery.recoveryLine({...input(product),run:{...run,definition:{}}})).toBe('');

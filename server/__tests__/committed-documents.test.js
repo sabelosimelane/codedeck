@@ -50,4 +50,16 @@ describe('documents in a new task', () => {
     expect(await read('absent.md', true)).toBeNull();
     expect(execFile).toHaveBeenCalledTimes(2);
   });
+
+  it('reads the selected base branch instead of the recorded commit', async () => {
+    const execFile = vi.fn(async (_cmd, args) => ({
+      stdout: args[3] === 'ls-tree' ? '100644 blob ' + id + ' 5\tx.md\0' : 'file\n',
+    }));
+    const read = createSafeDocReader({
+      host: 'devbox', roots: [root], fs: committedDocumentFs({ root, head, baseBranch: 'release/next', execFile }),
+    });
+    expect((await read('x.md')).text).toBe('file\n');
+    expect(execFile.mock.calls[0][1].slice(3)).toEqual(['ls-tree', '-lz', 'refs/heads/release/next', '--']);
+    expect(execFile.mock.calls.flatMap(([, args]) => args)).not.toContain(head);
+  });
 });

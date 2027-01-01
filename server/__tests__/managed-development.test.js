@@ -42,6 +42,24 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(home, { recursive: true }));
 
+/**
+ * Runs what was sent to the host as that host would. Its Node has the built-in SQLite that `database`
+ * describes, whatever Node runs this test: the launcher refuses a Node without transaction support.
+ */
+function runOnHost([command, args], input, database = 'class { isTransaction = false; close() {} }') {
+  const sqlite = join(home, 'host-sqlite.cjs');
+  writeFileSync(sqlite, `
+    const Module = require('node:module');
+    const load = Module._load;
+    Module._load = function (name, ...rest) {
+      if (name !== 'node:sqlite') return load.call(this, name, ...rest);
+      return { DatabaseSync: ${database} };
+    };
+  `);
+  expect(command).toBe('node');
+  return spawnSync(process.execPath, ['--require', sqlite, ...args], { cwd: home, encoding: 'utf8', input });
+}
+
 it('accepts the configured host name regardless of case but rejects a different host', async () => {
   resolveHostTools.mockReturnValueOnce({ host: host.toUpperCase(), runner });
   await expect(service.adaptiveAgent(select)).resolves.toMatchObject({ agent: { id: 'launch' } });
@@ -67,17 +85,26 @@ it('keeps the saved launcher for ordinary and adaptive work, including spaces in
   runner.run.mockResolvedValueOnce({ stdout: JSON.stringify({ ready: true, bootstrap: true }) });
   await service.checkDevelopRoot('/srv/docs', { host, intent: 'deliver', launchCommand: agent.launchCommand });
   const [command, args, options] = runner.run.mock.calls[0];
-  expect(command).toBe('node');
   expect(args.join(' ')).not.toContain(program);
   expect(args.join(' ')).not.toContain(portable);
   expect(options.input).toEqual(Buffer.from(portable));
-  const child = spawnSync(command, args, { cwd: home, encoding: 'utf8', input: options.input });
+  const child = runOnHost([command, args], options.input);
   expect(child.status).toBe(0);
   expect(JSON.parse(child.stdout)).toEqual(['checks', '--worktree', '/srv/docs', '--intent', 'deliver']);
-  const bad = spawnSync(command, args, { cwd: home, encoding: 'utf8', input: Buffer.from(portable + 'corrupted') });
+  const bad = runOnHost([command, args], Buffer.from(portable + 'corrupted'));
   expect(bad.status).not.toBe(0);
   expect(bad.stdout).toBe('');
   expect(bad.stderr).not.toContain(portable);
+});
+
+it.each([
+  ['without built-in SQLite', "(() => { throw new Error('No such built-in module: node:sqlite'); })()"],
+  ['whose SQLite cannot tell a transaction', 'class { close() {} }'],
+])('runs nothing on a host with a Node %s, and ends with the code for it', async (_name, database) => {
+  runner.run.mockResolvedValueOnce({ stdout: JSON.stringify({ ready: true }) });
+  await service.checkDevelopRoot('/srv/docs', { host, launchCommand: agents[0].launchCommand });
+  const [command, args, options] = runner.run.mock.calls[0];
+  expect(runOnHost([command, args], options.input, database)).toMatchObject({ status: 78, stdout: '' });
 });
 
 it('sends the selected committed base as a separate argument for remote checks', async () => {

@@ -126,6 +126,69 @@ describe('codex', () => {
   });
 });
 
+describe('agy', () => {
+  const C = '33333333-3333-4333-8333-333333333333';
+  const root = '.gemini/antigravity-cli';
+  const shown = id => `I0102 03:04:05.000001    2512 conversation_manager.go:2512] Streaming conversation ${id}\n`;
+  const created = id => `I0102 03:04:05.000000    1563 server.go:1563] Created conversation ${id} (backend=X)\n${shown(id)}`;
+  // Agy keeps the folder of every conversation it visited open, and the database of a working one.
+  const visited = id => {
+    fs.mkdirSync(path.join(home, root, 'brain', id), { recursive: true });
+    return path.join(home, root, 'brain', id);
+  };
+  const log = text => write(`${root}/log/cli-20260102_030405.log`, text);
+  const agy = (files, argv = ['agy']) => find('agy', [argv], { files: { 100: files } });
+
+  it('finds the conversation of an agent started without an id', async () => {
+    expect(await agy([log(created(A)), visited(A), `${visited(A)}/scratch`])).toEqual({ conversationId: A, origin: 'start' });
+  });
+  it('takes one it did not create for a resumed one', async () => {
+    expect(await agy([log(shown(A)), visited(A)])).toEqual({ conversationId: A, origin: 'resume' });
+    expect(await agy([log(shown(A)), visited(A)], ['agy', '--conversation', A])).toEqual({ conversationId: A, origin: 'resume' });
+  });
+  it('follows /clear, also over the id on the command line', async () => {
+    const files = [log(shown(A) + created(B)), visited(A), visited(B)];
+    expect(await agy(files)).toEqual({ conversationId: B, origin: 'start' });
+    expect(await agy(files, ['agy', '--conversation', A])).toEqual({ conversationId: B, origin: 'start' });
+  });
+  it('follows a switch back, also while the one it left still works', async () => {
+    const files = [log(created(A) + created(B) + shown(A)), visited(A), visited(B), path.join(home, root, `conversations/${B}.db`)];
+    expect(await agy(files)).toMatchObject({ conversationId: A });
+  });
+  it('leaves out a sub-agent, which is never logged as shown', async () => {
+    expect(await agy([log(created(A)), visited(A), visited(C)])).toMatchObject({ conversationId: A });
+  });
+  it('gives nothing when the log does not say which one is shown', async () => {
+    expect(await agy([visited(A), visited(B)])).toBeNull();
+    expect(await agy([visited(A), visited(B)], ['agy', '--conversation', A])).toBeNull();
+    expect(await agy([log('I0102 another line\n'), visited(A), visited(B)])).toBeNull();
+    expect(await agy([log(`I0102 03:04:05.000000    1 a.go:1] said: ${shown(A)}`), visited(A), visited(B)])).toBeNull();
+  });
+  it('does not read a line that is still being written', async () => {
+    expect(await agy([log(created(A) + shown(B).trimEnd()), visited(A), visited(B)])).toMatchObject({ conversationId: A });
+  });
+  it('gives nothing when the log names one the process does not hold', async () => {
+    expect(await agy([log(created(B)), visited(A)])).toBeNull();
+  });
+  it('takes the only one it holds when there is no log, as a resumed one', async () => {
+    expect(await agy([visited(A)])).toEqual({ conversationId: A, origin: 'resume' });
+  });
+  it('ignores folders of another home and names that are no id', async () => {
+    expect(await agy([`/srv/other/${root}/brain/${A}`, path.join(home, root, 'brain'), path.join(home, root, 'brain/notes')])).toBeNull();
+  });
+  it('keeps two tabs in one folder apart, and refuses two agents that show different ones', async () => {
+    const files = { 100: [visited(A)], 200: [visited(B)] };
+    expect(await find('agy', [], { processes: [{ pid: 200, argv: ['agy'] }], files })).toMatchObject({ conversationId: B });
+    expect(await find('agy', [['agy'], ['agy']], { files: { 100: [visited(A)], 101: [visited(B)] } })).toBeNull();
+    expect(await find('agy', [['agy'], ['agy']], { files: { 100: [visited(A)] } })).toBeNull();
+  });
+  it('passes on a failed look at the open files, and refuses a malformed one', async () => {
+    const input = { provider: 'agy', cwd, paneId: '%1', tmuxSocketPath: SOCKET, processes: [{ pid: 100, argv: ['agy'] }] };
+    await expect(findConversation(input, { home, fs, openFiles: async () => { throw new Error('lsof failed'); } })).rejects.toThrow('lsof failed');
+    await expect(findConversation(input, { home, fs, openFiles: async () => [4] })).rejects.toThrow('open files');
+  });
+});
+
 describe('muse', () => {
   const record = (payload_type, payload, id = A) => ({ stream: { kind: 'session', id }, payload_type, payload });
   const facts = (extra = {}, id = A) => record('runtime.session.route_facts', { kind: 'route_facts', record: { cwd, pid: 100, tmux_pane: '%1', tmux_socket_path: SOCKET, ...extra } }, id);

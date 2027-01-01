@@ -1,6 +1,6 @@
 # Next prompt suggestions
 
-CodeDeck can offer a follow-up after an agent finishes a turn in the local terminal you control and are working in. It asks once per eligible turn. When you return to a background terminal, only its latest completed turn is eligible. Switching tabs or reconnecting does not earn another request for the same turn. The prompt needs to be empty, and the terminal needs to be free of workflow or terminal-driver control.
+CodeDeck can offer a follow-up after an agent finishes a turn in the local terminal you control and are working in. It asks once per eligible turn. When you return to a background terminal, only its latest completed turn is eligible. Switching tabs or reconnecting does not earn another request for the same turn. When something else, such as a finished background task, sets Claude Code to work again, its new final reply counts as another turn. The prompt needs to be empty, and the terminal needs to be free of workflow or terminal-driver control.
 
 ## Choose an advisor
 
@@ -84,6 +84,7 @@ A bar that stays hidden after a finished turn means the request was stopped befo
 
 - Remote terminals have no conversation readers. An agent that tmux reports as `node` may be inactive without a message.
 - With the shared Codex app server (tested on 0.180), CodeDeck matches the terminal's own rendering log against a single local thread, its final reply and the text above the prompt. It withholds suggestions when the log or thread index is unavailable, the visible reply cannot be matched, or the match is ambiguous. If two threads in the same folder update within a second of the reply, both must have readable completed answers and exactly one must match. Three or more candidates are withheld. Codex starts a new rendering log when one is full, also in the middle of a reply; CodeDeck then reads the beginning of that reply from the terminal's log before it, and withholds when that log is gone. Output of your own commands, such as `/compact` or `/subagents`, below a reply that was already asked about is not a new answer: the bar then stays as it was and shows no message. After a backend restart CodeDeck no longer knows which reply it asked about, and shows “Conversation of this terminal not identified” until the agent answers again.
-- Cursor, Antigravity (`agy`), OpenCode and Kiro require command-line evidence that identifies the conversation.
+- Cursor, OpenCode and Kiro require command-line evidence that identifies the conversation.
+- Antigravity (`agy`, tested on 1.6.7) needs no id on its command line: CodeDeck reads the conversation from the files its process holds open. After `/clear` or a switch the process holds several, and its own log says which one is on screen. When the log does not say, or the same conversation is open in two terminals, the suggestion is withheld.
 - Kiro's format is based on available log readers and has fixture coverage. Live Kiro behavior, including `/rewind` and cancellation records, still needs verification.
 - Extra retention for earlier scope limits uses English cue words. An instruction in another language can age out like any older exchange. Restate important limits in your current request.

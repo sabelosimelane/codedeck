@@ -70,6 +70,7 @@ describe('4.6 the load of the trial, through the same composition', () => {
   // draft the first answer row moves out of view and the other nine nonblank rows (including
   // the upper rail) stay in order. The prior question's continuation is the tenth from the end.
   const twoRows = 'a'.repeat(175) + ' ' + 'b'.repeat(120);
+  const threeRows = 'a'.repeat(175) + ' ' + 'b'.repeat(174) + ' ' + 'c'.repeat(48);
   function pinnedConversation(scenario, grown) {
     const question = ['     ❯ Investigate the failing test.     10:14 PM', '       Show what changed.'];
     const answer = [
@@ -81,18 +82,48 @@ describe('4.6 the load of the trial, through the same composition', () => {
     if (grown && scenario === 'changed question') question[1] = '       Different instructions.';
     if (grown && scenario === 'edited answer') answer[1] = '     Changed result';
     if (grown && scenario === 'lost extra answer') { answer.shift(); answer.push(''); }
+    // Grok 2.0.31 also pins the question with just one blank and no indicator slot.
+    if (scenario.startsWith('compact pinned')) {
+      answer.unshift('     • Earlier line');
+      if (scenario.endsWith('unknown separator')) answer[0] = ' '.repeat(94) + '!';
+      if (grown && scenario.endsWith('changed request')) question[1] = '       Something else.';
+      if (grown && scenario.endsWith('edited reply')) answer[2] = '     • New output';
+      if (grown && scenario.endsWith('extra scroll')) { answer.shift(); answer.push(''); }
+      return ['', ...question, '', ...answer.slice(grown)];
+    }
+    if (scenario.startsWith('overflow')) {
+      question.push('       Include evidence.');
+      answer.pop();
+      const arrow = ' '.repeat(scenario.endsWith('misaligned') ? 93 : 94) + '▲';
+      if (grown && scenario.endsWith('edited')) answer[2] = '     Unexpected text';
+      if (grown && scenario.endsWith('extra')) { answer.shift(); answer.push(''); }
+      return ['', ...question, '', grown ? arrow : '', ...answer.slice(grown)];
+    }
     const indicator = scenario.includes('arrow') && !(grown && scenario === 'changed arrow');
     return ['', ...question, '', indicator ? ' '.repeat(94) + '▲' : '', ...answer.slice(grown)];
   }
   it.each([
     ['matching', FIRST, true],
+    ['stashed', FIRST, true],
+    ['stash removed', FIRST, false],
+    ['stash added', FIRST, false],
+    ['other notice', FIRST, false],
     ['changed', FIRST, false],
     ['wrapped', longLine, true],
     ['scrolled under header', longLine, true],
     ['pinned question', twoRows, true],
     ['short question', twoRows, true],
+    ['compact pinned answer', threeRows, true],
+    ['compact pinned changed request', threeRows, false],
+    ['compact pinned edited reply', threeRows, false],
+    ['compact pinned extra scroll', threeRows, false],
+    ['compact pinned unknown separator', threeRows, false],
     ['stationary arrow', FIRST, true],
     ['fixed arrow', twoRows, true],
+    ['overflow at two rows', threeRows, true],
+    ['overflow misaligned', threeRows, false],
+    ['overflow edited', threeRows, false],
+    ['overflow extra', threeRows, false],
     ['changed arrow', twoRows, false],
     ['unmarked question', twoRows, false],
     ['changed question', twoRows, false],
@@ -114,7 +145,9 @@ describe('4.6 the load of the trial, through the same composition', () => {
       const mode = draft && scenario === 'changed mode' ? 'plan' : 'default';
       const branch = draft && scenario === 'changed header' ? 'other' : 'main';
       const header = draft && scenario === 'missing header' ? '' : '  [Sidebar] ' + branch + ' ~/work/demo     39k / 256k';
-      const pinned = line === twoRows || scenario === 'stationary arrow';
+      const stashed = scenario === 'stashed' || (scenario === 'stash removed' && !draft) || (scenario === 'stash added' && draft);
+      const notice = stashed ? ' Stashed ─' : (scenario === 'other notice' && draft ? ' Warning ─' : '');
+      const pinned = line === twoRows || line === threeRows || scenario === 'stationary arrow';
       const scrolled = ['scrolled under header', 'changed header', 'excess scroll', 'new output above'].includes(scenario);
       const transcript = Array.from({ length: 21 }, (_, i) => '  Result ' + i);
       if (draft && scenario === 'excess scroll') { transcript.shift(); transcript.push(''); }
@@ -126,7 +159,7 @@ describe('4.6 the load of the trial, through the same composition', () => {
             ...(scrolled ? transcript.slice(lines.length - 1) : Array(22 - lines.length).fill('')),
             draft && scenario === 'new output above' ? '  Another result' : '  Worked for 12s',
           ]),
-          '  ╭' + '─'.repeat(183) + '╮',
+          '  ╭' + notice.padStart(183, '─') + '╮',
           ...lines.map((text, i) => (i ? '  │   ' : '  │ ❯ ') + text.padEnd(180) + '│'),
           '  ╰' + (' Grok 4.7 (medium) · ' + mode + ' ─').padStart(183, '─') + '╯',
           '', draft && scenario === 'missing marker' ? shortcuts : shortcuts.padEnd(178) + '[unified]', '',
@@ -161,7 +194,9 @@ describe('4.6 the load of the trial, through the same composition', () => {
     calls[0].resolve(JSON.stringify(prompt(line)));
     await clock.advance(2_000);
     const expected = [['literal', 'demo-1', line.slice(0, 400)]];
-    if (line.length > 400) expected.push(['literal', 'demo-1', line.slice(400)]);
+    // A changed screen vetoes the second piece. In the truncation case
+    // the first 400 characters are correct and only the second write is lost.
+    if (line.length > 400 && (send || scenario === 'truncated')) expected.push(['literal', 'demo-1', line.slice(400)]);
     if (send) expected.push(['enter', 'demo-1']);
     expect(terminals.inputs).toEqual(expected);
     const { turns } = createDriverStore(db).history(response.body.id);

@@ -442,7 +442,6 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
         const suggestion = next.suggestions[0];
         if (!suggestion) return;
         if (!inputEdited.current && !workflowEdited.current && workflows.some(workflow => workflow.id === suggestion.workflowId)) setWorkflowId(suggestion.workflowId);
-        if (!inputEdited.current) setInput(suggestion.input);
       } catch (failure) {
         if (controller.signal.aborted) return;
         setContinuation(current => current?.path === continuationPath && current.status === 'loading'
@@ -451,6 +450,14 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     })();
     return () => controller.abort();
   }, [continuationPath, continuationLoading, projectName, explicitHost, workflows]);
+
+  // A found todo is the input only of the workflow it was found for. Another one, such as Adaptive,
+  // would take its path as the request.
+  const foundTodos = continuation?.status === 'ready' ? continuation.suggestions : null;
+  const workflowTodo = foundTodos?.find(item => item.workflowId === workflowId) ?? null;
+  useEffect(() => {
+    if (foundTodos && !inputEdited.current) setInput(workflowTodo?.input ?? '');
+  }, [foundTodos, workflowTodo]);
 
   // Where the run can start: the repositories of the project for a new task and for Main, the open ones of the task for an open task.
   const openParts = where === OPEN_TASK ? chosenTask.worktrees.filter(worktree => OPEN_STATES.includes(worktree.state)) : [];
@@ -680,7 +687,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     (where === EXISTING_WORKTREE && candidate?.path === continuation.path)
     || (where === OPEN_TASK && chosenTask?.worktrees?.some(worktree => worktree.worktreePath === continuation.path))
   ) ? continuation : null;
-  const continuingSuggestion = continuingHere?.status === 'ready' ? continuingHere.suggestions[0] ?? null : null;
+  const continuingSuggestion = continuingHere?.status === 'ready' ? workflowTodo ?? continuingHere.suggestions[0] ?? null : null;
   const suggestionInUse = continuingSuggestion && continuingSuggestion.workflowId === workflowId && continuingSuggestion.input === input;
   const continuationSubtitle = continuingHere
     ? `Continue in ${continuingHere.label}${continuingHere.detail ? ` · ${continuingHere.detail}` : ''}`

@@ -474,6 +474,52 @@ describe('RunWorkflowDialog', () => {
     expect(screen.getByLabelText('Input').value).toBe('my own input');
   });
 
+  it('fills in a found todo only for the workflow that reads it', async () => {
+    const tree = candidate();
+    const adaptive = { ...workflowFields, id: '44444444-4444-4444-8444-444444444444', name: 'Adaptive Workflow',
+      source: { ...localSource, kind: 'builtin', id: 'adaptive-workflow', version: 1, shipped: false } };
+    const otherPath = { ...pathWorkflow, id: '55555555-5555-4555-8555-555555555555', name: 'Plan from spec', progressFile: 'docs/plans/{input}' };
+    mockApi({ candidates: [tree], workflows: [...workflows, pathWorkflow, adaptive, otherPath], suggestions: [suggestion(),
+      suggestion({ workflowId: otherPath.id, workflowName: otherPath.name, input: 'other.md', progressFile: 'docs/plans/other.md' })] });
+    await renderDialog({ tasks: [], initialCwd: tree.path });
+    const input = () => screen.getByLabelText('Input').value;
+    const choose = ({ id }) => fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: id } });
+    await waitFor(() => expect(input()).toBe('todos/example.md'));
+
+    for (const described of [adaptive, workflows[1]]) {
+      choose(described);
+      expect(input()).toBe('');
+      choose(pathWorkflow);
+      expect(input()).toBe('todos/example.md');
+    }
+    choose(otherPath);
+    expect(input()).toBe('other.md');
+    expect(screen.getByText(/Found docs\/plans\/other\.md.*Plan from spec and its input are filled in/)).toBeTruthy();
+
+    choose(adaptive);
+    fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'Refuse an expired token' } });
+    choose(workflows[1]);
+    expect(input()).toBe('Refuse an expired token');
+  });
+
+  it('leaves the input empty when the owner chose a workflow without a todo before the lookup ended', async () => {
+    const tree = candidate();
+    mockApi({ candidates: [tree], workflows: [...workflows, pathWorkflow], suggestions: [suggestion()] });
+    const originalFetch = global.fetch;
+    let release;
+    const waiting = new Promise(resolve => { release = resolve; });
+    global.fetch = vi.fn(async (url, options) => {
+      if (String(url).includes('/worktree-suggestions')) await waiting;
+      return originalFetch(url, options);
+    });
+    await renderDialog({ tasks: [], initialCwd: tree.path });
+    fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: workflows[1].id } });
+    release();
+    await waitFor(() => expect(screen.getByText(/Found docs\/todos\/example\.md/)).toBeTruthy());
+    expect(screen.getByRole('combobox', { name: 'Workflow' }).value).toBe(workflows[1].id);
+    expect(screen.getByLabelText('Input').value).toBe('');
+  });
+
   it('shows an unselectable context worktree with its reason and does not look for a todo', async () => {
     const tree = candidate({ path: '/git/worktrees/demo-busy', name: 'demo-busy', selectable: false,
       reason: { code: 'in_use', message: 'An open workflow run is already using it.' } });

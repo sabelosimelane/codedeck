@@ -1,8 +1,9 @@
 import ChangeRunTeam from './ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, Repeat } from 'lucide-react';
+import { ConfirmDialog } from '../ui/index.jsx';
 import { ACCEPT_RECOMMENDATIONS_ANSWER } from '../../../../shared/pipeline-definitions.mjs';
-import { resumeConfirmation } from '../../utils/runConfirmations';
+import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import { approveRun, sendBackRun } from '../../utils/pipelinesApi';
 import { useToast } from '../ToastContext';
@@ -30,13 +31,6 @@ function passLabel(step) {
       : `round ${rounds} (max ${step.repeat.max})`;
   }
   return null;
-}
-
-function cleanupConfirmation(run) {
-  if (run.worktree?.state === 'external') {
-    return `Close ${run.workflowName}? Its terminals are closed and the run leaves the screen. The task and its files remain available.`;
-  }
-  return `Clean up the worktree for ${run.workflowName}? This removes the run's worktree and closes its terminals.`;
 }
 
 function chipLabel(step) {
@@ -300,7 +294,10 @@ export default function PipelineRunsBar({
   onApprove,
   onSendBack,
 }) {
+  const [pendingConfirm, setPendingConfirm] = useState(null);
   if (!runs?.length) return null;
+  const confirmRun = pendingConfirm ? runs.find(run => run.id === pendingConfirm.runId) ?? null : null;
+  const confirmStep = confirmRun ? (confirmRun.steps?.[confirmRun.currentStepIndex] || confirmRun.steps?.find(step => step.sessionId) || confirmRun.steps?.[0]) : null;
 
   return (
     <div data-testid="pipeline-runs-bar" className="pipeline-run-bar">
@@ -332,10 +329,10 @@ export default function PipelineRunsBar({
               )}
               {run.actions?.resume && <ChangeRunTeam run={run} />}
             {run.actions?.resume && (
-                <button type="button" onClick={() => { if (window.confirm(resumeConfirmation(run, currentStep))) onResume(run.id); }} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>
+                <button type="button" onClick={() => setPendingConfirm({ runId: run.id, kind: 'resume' })} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>
               )}
               {run.actions?.cleanup && (
-                <button type="button" onClick={() => { if (window.confirm(cleanupConfirmation(run))) onCleanup(run.id); }} className={status.primaryAction === 'cleanup' ? 'pipeline-run-primary' : undefined}>
+                <button type="button" onClick={() => setPendingConfirm({ runId: run.id, kind: 'cleanup' })} className={status.primaryAction === 'cleanup' ? 'pipeline-run-primary' : undefined}>
                   {/* A worktree the owner chose is never removed; the run only lets go of it. */}
                   {run.worktree?.state === 'external' ? 'Dismiss run' : 'Clean up worktree'}
                 </button>
@@ -411,6 +408,27 @@ export default function PipelineRunsBar({
           </div>
         );
       })}
+      {confirmRun && pendingConfirm?.kind === 'resume' && confirmRun.actions?.resume && (
+        <ConfirmDialog
+          title="Resume run"
+          confirmLabel="Resume"
+          onConfirm={async () => { try { await onResume(confirmRun.id); } finally { setPendingConfirm(null); } }}
+          onCancel={() => setPendingConfirm(null)}
+        >
+          {resumeConfirmation(confirmRun, confirmStep)}
+        </ConfirmDialog>
+      )}
+      {confirmRun && pendingConfirm?.kind === 'cleanup' && confirmRun.actions?.cleanup && (
+        <ConfirmDialog
+          title={confirmRun.worktree?.state === 'external' ? 'Dismiss run' : 'Clean up worktree'}
+          confirmLabel={confirmRun.worktree?.state === 'external' ? 'Dismiss run' : 'Clean up worktree'}
+          tone="danger"
+          onConfirm={async () => { try { await onCleanup(confirmRun.id); } finally { setPendingConfirm(null); } }}
+          onCancel={() => setPendingConfirm(null)}
+        >
+          {cleanupConfirmation(confirmRun)}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

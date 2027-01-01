@@ -881,6 +881,7 @@ const linkedSources = pipelineWorkflowStore.linkBuiltinSources();
 if (linkedSources.linked.length) console.log(`[pipelines] linked existing workflows to built-ins: ${linkedSources.linked.join(', ')}`);
 const pipelineRunStore = createRunStore(db, { interruptOnStart: false });
 const taskDrivers = createTaskDriverService({
+  isClosing: terminalDrivers.holds,
   db, logger: console, runtime: terminalRuntime, client: namingCli, agentStore: pipelineAgentStore,
   taskStore, runStore: { list: () => pipelineRunStore.list() }, hostOf: hostOfTerminal,
   startSession: ({ project, cwd, host }) => startSessionWithWorktree(project, { cwd, host, skipSync: true }),
@@ -1450,7 +1451,12 @@ sessionPruneTimer.unref?.();
 const terminalWsOptions = {
   resolveHostRuntime,
   getReachability: hostReachability.getReachability,
-  onInput: (sessionId, data) => { terminalDrivers.ownerInput(sessionId, data); sessionAttention.touch(sessionId); namingService.input(sessionId, data); },
+  onInput: (sessionId, data) => {
+    terminalDrivers.ownerInput(sessionId, data);
+    taskDrivers.ownerInput(sessionId, data);
+    sessionAttention.touch(sessionId);
+    namingService.input(sessionId, data);
+  },
   onDesktopActivity: () => { lastDesktopActivityAt = Date.now(); },
   getSessionIncarnation: (id, { create } = {}) => create ? mobileStore.ensureIncarnation(id) : mobileStore.currentIncarnation(id),
   onSessionEnded: terminalEnded,
