@@ -2,7 +2,7 @@ import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
 import { createRemoteVerification } from './remote-verification.js';
 import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
-import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
+import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts, MAX_HOLDOUT_CASE } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { stalledVerification } from './verification-progress.js';
@@ -2827,7 +2827,7 @@ export function createRunEngine({
       }
       if (command.includes(probeInstruction(attempt))) {
         handle.holdouts = nextHoldouts(current,stepIndex,attempt);
-        if (handle.holdouts.length) command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', ');
+        if (handle.holdouts.length) command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Use at most '+MAX_HOLDOUT_CASE+' characters for the independent case. Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', ');
       }
       const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || gatesDiagnosis(current) || review !== null || testPass !== null
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;

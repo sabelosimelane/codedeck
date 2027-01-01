@@ -88,6 +88,11 @@ it('requires a new independent check before accepting the next verification',()=
   expect(()=>rules.requireHoldouts('HOLDOUT 2 advisor.correction | '+control+' | pass',2,[proof])).toThrow(/distinct/);
   expect(()=>rules.requireHoldouts('HOLDOUT 2 advisor.correction | clipped history | pass',2,[proof])).not.toThrow();
 });
+it('accepts a 120-character HOLDOUT and reports an overlong case by rule and length without its text',()=>{
+  const check = length=>rules.requireHoldouts('HOLDOUT 2 advisor.correction | '+'x'.repeat(length)+' | pass',2,[proof]);
+  expect(()=>check(120)).not.toThrow();
+  expect(()=>check(121)).toThrow(/^HOLDOUT 2 advisor\.correction independent case is 121 characters\. The limit is 120\.$/);
+});
 it('cannot hide a product failure under a maintenance alias',()=>{
   const text=note+'\nIMPACT 1 packet.recent test\nREPAIR 1 alternate | packet.js | Task 1.5, missing output\nIMPACT 1 alternate product\nREPAIR_ALIAS 1 alternate packet.recent';
   expect(()=>plan(text)).toThrow(/alias/i);

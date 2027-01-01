@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Explain the length limit for independent Verify cases
+
+### Executive Summary
+* Verify now tells agents how long a case description can be before they submit it. If a description is too long, the message identifies the rule and gives the actual and maximum lengths. Duplicate cases still require a different check.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/pipelines/repair-premises.js` and `run-engine.js` share the existing 120-character HOLDOUT limit. Errors omit the submitted text.
+* **🧪 Tests**
+  * `server/__tests__/first-repair-premises.test.js` covers the boundary. `review-engine.test.js` checks the generated instructions, the selected SSH host, the remote plan read and the exact manifest digest in the verifier’s prompt.
+
 ## [2027-01-01] - Include the required evidence format in remote Verify
 
 ### Executive Summary
