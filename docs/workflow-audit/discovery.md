@@ -162,3 +162,23 @@ What the linked cases do not show:
 - The provider cases read invented output. No provider CLI is started.
 - The pane and the two helper scripts inside the portable program are packaged but not run.
 - No permanent fault probe is registered for these rows.
+
+## Planned checks between phases
+
+Planned checks changed 15 scanned files without updating the snapshot, so the audit failed on `main`. Three of the files were new. This pass recorded them and added eight rules in [engine](engine.json).
+
+| Operations | Disposition |
+|---|---|
+| `server/pipelines/developer-turns.js`, `planned-checks.js` | Pure. When Develop hands over, what a check covers and which result the plan allows. |
+| `settleDevelopment`, `checkAtStep`, `settledResult`, `endOfCheck` and `passGate` in `server/pipelines/run-engine.js`; `reopen` in `server/terminal-workflow.js`; `statCheckSupport` in `run-notes.js` | One reading decides the result. A change before it is stored reopens the pass. |
+| `server/pipelines/run-turn-store.js` and its use in `run-store.js` | Turns and checks are written with the run transition they belong to. |
+| `phaseNames`, `phaseNumbers`, `coveredList` in `review-scope.js`; `checkGuidance` in `step-guidance.js`; `pinCoverage` in `handoff-channel.js` | What the checker is told, and the pinned list where the command has no room for it. |
+| `checksToSave` and the other settings helpers in `shared/pipeline-definitions.mjs`; `workflow-store.js`, `role-migration.js`, `server/routes/pipelines.js` | Where the settings are accepted, kept or refused. |
+
+The probe `skip-execution` named a condition that this work had reworded. It now names the new one. Two probes were added: `planned-check-unfinished` and `planned-check-changed-note`.
+
+What the linked cases do not show:
+
+- On another host there is no file stat. Two readings that agree stand in for it, so an edit that is undone between them is not seen.
+- `server/routes/run-turns.js` is outside the scanned places. Its own cases cover it, and no rule is registered for it.
+- No agent is started. The terminal and its signals are replaced in the engine cases.

@@ -7,7 +7,7 @@
 
 ### Technical Details
 * **✨ New Feature:**
-  * `crew/src/board/board.js`, `crew/src/crew.js` — provider cooldowns that last across answers, restarts and rounds, for builders and the reporter. A provider rests for at least a minute, also when its announced reset is already due.
+  * `crew/src/board/board.js`, `crew/src/crew.js` — provider cooldowns that last across answers, restarts and rounds, for builders and the reporter. A provider rests for at least a minute, also when its announced reset is already due. A Resume during such a wait is read at once, so an edited crew can take over.
   * `crew/src/driver.js`, `crew/src/terminal/input-reader.js`, `program.js`, `states.js`, `server/terminal-workflow.js`, `server/terminal-handoff-state.js` — a question about a usage limit is resumed at the reset with a numbered `QUOTA_RESUMED` marker.
   * `server/pipelines/heavy-verify.js`, `run-engine.js`, `server/index.js` — one verification slot per host. It is kept while a question waits for the owner and while a stopped verifier still works.
   * `server/pipelines/run-audit.js`, `repair-budget.js` — `verifier_queued` and `verifier_ready` record the wait for the slot, which costs no verification budget.
@@ -21,6 +21,19 @@
   * `crew/README.md`, `docs/specifications/`, `docs/workflow-audit/`, `scripts/workflow-faults.mjs` — describe and register the new rules.
 * **🧪 Tests:**
   * `server/__tests__/heavy-verify.test.js`, `crew/__tests__/repair-brief.test.js` are new; the crew, server and client tests of the changed modules are extended. Engine tests name a lock folder of their own, so none waits for a verifier at work on this machine.
+  * `scripts/check-crew-boundary.mjs`, `scripts/workflow-faults.mjs` — accept the Resume test of the crew's waiting line and name the open-turn check exactly again. Both had failed the checks on GitHub since the crew refresh.
+
+## [2027-01-01] - Record planned checks in the workflow audit
+
+### Executive Summary
+* The checks on GitHub can pass again. The workflow audit had failed on `main` since planned checks were merged, because its record of the code was not updated with them.
+
+### Technical Details
+* **🛠️ Codebase**
+  * `docs/workflow-audit/engine.json` has eight new rules for planned checks: when Develop hands over, what a check covers, when it is passed, how its result is stored, which rounds it uses, its records, its settings and its brief. `operations.json` and `register.md` are generated again.
+  * `docs/workflow-audit/discovery.md` says what was reviewed and what the linked tests do not show.
+* **🧪 Tests**
+  * `scripts/workflow-faults.mjs`: the probe `skip-execution` names the reworded condition again. Two probes are new: a passed check over an unfinished phase, and a note that changed after it was accepted.
 
 ## [2027-01-01] - Hand an Adaptive round on when its builder reaches a usage limit
 

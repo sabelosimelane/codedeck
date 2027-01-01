@@ -175,6 +175,37 @@ describe('the same workflow run', () => {
     }
   });
 
+  it('refuses an invalid replacement or a change during an open turn before modifying the round', () => {
+    link = linkOf(W1);
+    const board = boardOn(db, { adaptive: { intent: 'deliver' } });
+    const { id, options, found } = reported(board);
+    board.setRun(id, { status: 'working' });
+    const resume = profile => board.rebrief(id, { brief: BRIEF, found, profile });
+    expect(() => resume({ ...options.profile, reporter: 'missing' })).toThrow(/reporter/);
+    expect(() => resume({ ...options.profile, staffing: 'fixed' })).toThrow(/self/);
+    board.startTurn(id, 'm1', link);
+    expect(() => resume({ ...options.profile, members: [agent('ash', 'fable')] })).toThrow(/open turn/);
+    expect(board.read(id).run.profile).toEqual(options.profile);
+  });
+
+  it('reassigns changed members on resume while keeping unchanged conversations and retired history', () => {
+    link = linkOf(W1);
+    const board = boardOn(db, { adaptive: { intent: 'deliver' } });
+    const { id, options, found } = reported(board, {}, 3);
+    board.endMember(id, 'm3', 'retired');
+    board.setRun(id, { status: 'paused' });
+    board.setConversation(id, 'm1', W1);
+    board.setConversation(id, 'm2', W2);
+    const profile = { ...options.profile, members: [agent('ash', 'fable'), agent('elm', 'sonnet')] };
+    board.rebrief(id, { brief: BRIEF, found, profile });
+    expect(board.read(id).members).toMatchObject([
+      { config: profile.members[0], conversation_id: null },
+      { config: profile.members[1], conversation_id: W2 },
+      { config: members[2], status: 'retired' },
+    ]);
+    expect(starters()).toHaveLength(1);
+  });
+
   it('leads each round of an adaptive run, also when the member it started as has retired', () => {
     link = linkOf(W1);
     const board = boardOn(db, { adaptive: { intent: 'deliver' } });

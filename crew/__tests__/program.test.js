@@ -40,6 +40,7 @@ describe('the terminal program', () => {
       advance: vi.fn().mockResolvedValueOnce({
         status: 'needs_input', questions: [{ question: 'All members have failed.', recommended: 'retry' }],
       }).mockResolvedValueOnce({ status: 'complete' }),
+      hasPendingInput: () => false,
       parkedQuotaDelay: vi.fn().mockReturnValueOnce(1000).mockReturnValue(0),
     };
     const run = start(crew);

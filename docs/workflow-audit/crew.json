@@ -1287,6 +1287,10 @@
     ],
     "proof": [
       [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "takes the brief of a Resume while a parked turn waits for its quota"
+      ],
+      [
         "crew/__tests__/adaptive-staffing-board.test.js",
         "rests a provider for a minute when its announced reset is"
       ],

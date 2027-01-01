@@ -3,13 +3,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCrewDriver } from '../src/driver.js';
 
 /** A crew whose `advance` is settled by the test. */
-function setup(parkedQuotaDelay) {
+function setup({ pending = true, parkedQuotaDelay } = {}) {
   const posted = [];
   const calls = [];
   const said = [];
   const errors = [];
   const crew = {
     parkedQuotaDelay,
+    hasPendingInput: () => pending,
     post: input => posted.push(input),
     advance: signal => new Promise((resolve, reject) => calls.push({ signal, resolve, reject })),
   };
@@ -30,7 +31,7 @@ describe('an unattended quota handoff', () => {
   const parked = { status: 'needs_input', questions };
 
   it('refuses a malformed wake delay before scheduling', async () => {
-    const at = setup(() => NaN);
+    const at = setup({ parkedQuotaDelay: () => NaN });
     at.driver.brief(brief);
     at.calls[0].resolve(parked);
     await at.driver.settled();
@@ -38,7 +39,7 @@ describe('an unattended quota handoff', () => {
   });
 
   it('takes an immediately available alternate once without prompting or looping on a failed handoff', async () => {
-    const at = setup(() => 0);
+    const at = setup({ parkedQuotaDelay: () => 0 });
     at.driver.brief(brief);
     at.calls[0].resolve(parked);
     await at.tick();
@@ -52,7 +53,7 @@ describe('an unattended quota handoff', () => {
 
   it('waits for the next reset when a resumed member hits another limit', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-    const at = setup(vi.fn().mockReturnValueOnce(10).mockReturnValueOnce(0).mockReturnValueOnce(30).mockReturnValue(0));
+    const at = setup({ parkedQuotaDelay: vi.fn().mockReturnValueOnce(10).mockReturnValueOnce(0).mockReturnValueOnce(30).mockReturnValue(0) });
     at.driver.brief(brief);
     at.calls[0].resolve(parked);
     await at.driver.settled();
@@ -71,7 +72,7 @@ describe('an unattended quota handoff', () => {
   it.each(['pause', 'stop', 'answer', 'owner question'])('cancels an idle wake on %s', async change => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     const delay = vi.fn().mockReturnValueOnce(20).mockReturnValue(change === 'owner question' ? null : 0);
-    const at = setup(delay);
+    const at = setup({ parkedQuotaDelay: delay });
     at.driver.brief(brief);
     at.calls[0].resolve(parked);
     await at.driver.settled();
@@ -113,6 +114,16 @@ describe('the crew driver', () => {
     at.calls[1].resolve({ status: 'continue' });
     await at.tick();
     expect(at.said).toEqual([['report', 'continue']]);
+  });
+
+  it('reports once when the advancing crew already took the resumed brief during a quota wait', async () => {
+    const at = setup({ pending: false });
+    at.driver.brief(brief);
+    at.driver.brief({ ...brief, brief: 'Resume with new agents.' });
+    at.calls[0].resolve({ status: 'complete' });
+    await at.tick();
+    expect(at.calls).toHaveLength(1);
+    expect(at.said).toEqual([['report', 'complete']]);
   });
 
   it('says nothing after a pause, and goes on with the next brief once the paused work has ended', async () => {
@@ -159,7 +170,8 @@ describe('the crew driver', () => {
 
   it('refuses a crew or a session that lacks what it needs', () => {
     expect(() => createCrewDriver({}, {})).toThrow(/post/);
-    expect(() => createCrewDriver({ post() {}, advance() {} }, {})).toThrow(/report/);
+    expect(() => createCrewDriver({ post() {}, advance() {} }, {})).toThrow(/hasPendingInput/);
+    expect(() => createCrewDriver({ post() {}, advance() {}, hasPendingInput() {} }, {})).toThrow(/report/);
   });
 });
 

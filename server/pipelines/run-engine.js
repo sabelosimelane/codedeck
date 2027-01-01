@@ -1436,12 +1436,14 @@ export function createRunEngine({
       lastState = await readExecutionState(sessionId);
       const result = classifyReadiness(lastState);
 
-      if (result === 'ready') {
+      const quotaWait = returningStep !== null && !launched && result === 'waiting'
+        && lastState.executionReason === 'agent_working' && lastState.profile?.waitingForQuota?.(lastState.lines);
+      if (result === 'ready' || quotaWait) {
         const current = runStore.get(runId);
         if (current?.status === 'needs_input') {
           persistTransition(runId, { type: 'input_received', at: now() });
         }
-        return { ok: true, state: lastState, launched };
+        return { ok: true, state: lastState, launched, quotaWait };
       }
 
       if (result === 'exited') {
@@ -3328,7 +3330,7 @@ export function createRunEngine({
         ...(ownerContext.length > 0 && { ownerContext: ownerContext.join('\n\n') }),
         // The agent of a returning step still holds its earlier context, unless it had exited
         // and was started again.
-        resetFirst: returning && !ready.launched,
+        resetFirst: returning && !ready.launched && !ready.quotaWait,
         ...(guidance === undefined ? {} : { guidance }),
       }, {
         ...(Object.hasOwn(ready.state, 'lines') && { initialScreen: ready.state.lines }),
