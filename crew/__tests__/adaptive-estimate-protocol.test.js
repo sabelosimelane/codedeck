@@ -13,6 +13,12 @@ const plan = {
 const times = estimate({ P1: 10, P2: 8 }, { exclusive: [{ resource: 'test runner', pieces: ['P1', 'P2'] }] });
 const assignment = { config: 'ash', reason: 'Independent work', handoff: 'Implement the page' };
 
+it('validates a bounded serialReason on the plan command', () => {
+  const read = serialReason => readCommand('plan.add', { ...plan, serialReason });
+  expect(read('The files are generated together')).toMatchObject({ args: { serialReason: 'The files are generated together' } });
+  for (const bad of [null, 0, ' ', 'x'.repeat(501), 'x\0y']) expect(() => read(bad)).toThrow(/serialReason/);
+});
+
 describe.each(['plan.add', 'estimate'])('%s staffing', command => {
   const inPlan = command === 'plan.add';
   const prefix = inPlan ? 'staffing[0].' : '';

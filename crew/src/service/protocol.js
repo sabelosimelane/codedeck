@@ -163,6 +163,7 @@ const COMMANDS = {
     scope: required(oneOf(['phase', 'follow_up'])),
     reason: required(textOf(500)),
     pieces: required(pieces),
+    serialReason: optional(textOf(500)),
     staffing: optional(list(0, 30, (entry, at) => estimateEntry(entry, at, true))),
   } },
   estimate: { run: 'submitEstimate', fields: estimateFields(pieceId) },

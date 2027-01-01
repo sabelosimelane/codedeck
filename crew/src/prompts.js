@@ -100,7 +100,7 @@ const exampleEstimate = '{"basis":{"kind":"comparable","evidence":"a similar for
 const staffed = selfStaffed => selfStaffed !== null && selfStaffed.active > 1 && selfStaffed.total > 1;
 const automatic = (selfStaffed, adaptive) => adaptive.autoEval === true && staffed(selfStaffed);
 
-function automaticRules({ members, active, total }, { barrier }) {
+function automaticRules({ members, active, total }, { barrier, intent }) {
   const target = { piece: 'validation', config: members[0].name, reason: 'The field contract is agreed', handoff: 'Validate email with isValid(email) and test it' };
   const plan = {
     scope: 'phase', reason: 'The form and the validator have separate paths',
@@ -118,7 +118,10 @@ function automaticRules({ members, active, total }, { barrier }) {
   return `## Automatic staffing
 Begin alone. ${attachments}
 CodeDeck decides whether to recruit, wake an idle member or keep the assignment. Available configs include ${members.map(one => `${one.name} (${one.provider} ${one.model})`).join(', ')}. At most ${active} active and ${total} starts per round.
-- If you hold split, separate independently buildable work now. In \`crew plan add --file <json>\`, include a \`staffing\` array with exactly one entry per eligible open piece, even if you expect to work alone.
+- If you hold split, separate independently buildable work now. In \`crew plan add --file <json>\`, include a \`staffing\` array with exactly one entry per eligible open piece, even if you expect to work alone.${intent === 'deliver' ? `
+- Give builders specific files instead of shared folders. Assign shared wiring to one piece. Agree on a contract in the goals so independent modules, fixtures and acceptance tests can start alongside implementation.${barrier ? ' Use merge_after for tests that can be written now but pass only after integration.' : ''}
+- If a multi-unit phase leaves no eligible peer after your first claim, recheck every dependency. If a real prerequisite still prevents all independent starts, include the top-level field serialReason (1–500 characters) naming it. Omit it for ready work, holds, a single unit or follow_up.
+- When resuming work or finishing a prerequisite, check for newly independent work even if staffing.ready is empty. Use \`crew piece amend\` to narrow your own and open pieces without losing existing edits or coverage, then \`crew piece add\` for a separate deliverable if needed and \`crew estimate --file <json>\` for each newly eligible peer. Respect all holds and other claims.` : ''}
 - Exclude the first available piece claimed for you, pieces whose paths overlap yours and pieces waiting to start. ${barrier ? 'Use depends_on only when work cannot start. Use merge_after when work can start now but must merge later. Such pieces are eligible.' : 'Here depends_on and merge_after both block the start of work.'}
 - Each entry takes a plan key in \`piece\`, a listed config, a reason, a handoff and either an estimate or explicit abstention. Missing or duplicate entries invalidate the whole plan. Use [] if none qualify.
 - In estimate.work include every unfinished piece once, including your own and work waiting on dependencies. Exclude pieces on hold for the owner or recovery. Give remaining time in milliseconds. Use board IDs following the split ID (P1, P2, ... in plan order after P0). Use the same IDs for exclusive resources.
