@@ -17,6 +17,20 @@ function prompts(extra = {}) {
 }
 
 describe('automatic staffing in Adaptive Develop', () => {
+  it('challenges broad locks before the split and on resuming a claimed piece', () => {
+    for (const held of [split, work]) {
+      for (const text of prompts({ held })) {
+        expect(text).toMatch(/specific files.*shared folders/i);
+        expect(text).toMatch(/contract.*fixtures.*merge_after/i);
+        expect(text).toMatch(/multi-unit phase.*serialReason/i);
+        expect(text).toMatch(/crew piece amend.*crew piece add.*crew estimate/i);
+      }
+    }
+    for (const adaptive of [{ intent: 'deliver' }, { ...automatic, intent: 'diagnose' }]) {
+      for (const text of prompts({ adaptive })) expect(text).not.toContain('serialReason');
+    }
+  });
+
   it('requires a staffing decision in the initial plan for each independently ready piece', () => {
     for (const text of prompts()) {
       expect(text).toMatch(/crew plan add --file <json>.*staffing.*exactly one entry.*eligible/i);

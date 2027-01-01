@@ -870,12 +870,19 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     if (input) recordIssues(piece, input, event);
   }
 
-  function planAdd(who, { scope, reason, pieces: given, staffing = [] }) {
+  function planAdd(who, { scope, reason, pieces: given, staffing = [], serialReason }) {
     return transaction(() => {
       const { run, member } = context(who);
       demandBuilder(member);
       demand(Array.isArray(staffing) && staffing.length <= MOST_PIECES, 'plan.staffing must be a bounded array');
       if (!autoEval && staffing.length) throw new Refused('Plan staffing requires adaptive-v2');
+      if (serialReason !== undefined) {
+        if (!canStaff(run) || adaptive.intent !== 'deliver' || scope !== 'phase') {
+          throw new Refused('serialReason requires an adaptive-v2 delivery phase with room for a peer');
+        }
+        demand(text(serialReason, 'plan.serialReason').trim() && serialReason.length <= 500,
+          'plan.serialReason must be 1 to 500 characters of non-blank text');
+      }
       staffing.forEach((entry, i) => validateEstimateEntry(entry, `plan.staffing[${i}]`, true));
       const split = piecesOf(run).find(piece => piece.kind === 'split');
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
@@ -937,6 +944,17 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
         const missing = Object.keys(ids).filter(key => ready.has(ids[key]) && !seenStaffing.has(key));
         if (missing.length > 0) {
           throw new Refused(`Each eligible piece needs an estimate or abstain:true in plan.staffing, missing: ${missing.join(', ')}`);
+        }
+        // A chain of folder locks can hide every candidate before admission gets a vote.
+        // Only the builder knows whether the pieces can start from a shared contract.
+        const serial = adaptive.intent === 'deliver' && scope === 'phase' && units.length > 1
+          && claimed && !waits && ready.size === 0;
+        if (serial && serialReason === undefined) {
+          throw new Refused('No peer can start. Narrow paths to specific files, separate shared wiring and use merge_after for work that can start now. If no safe split exists, give plan.serialReason naming the unavoidable prerequisite.');
+        }
+        if (serialReason !== undefined) {
+          if (!serial) throw new Refused('Omit serialReason unless a multi-unit phase has no independent work and no holds');
+          event(run.id, member.id, 'serial_plan', split.id, serialReason);
         }
       }
       for (const entry of staffing) recordEstimate(run, member, ids[entry.piece], entry);

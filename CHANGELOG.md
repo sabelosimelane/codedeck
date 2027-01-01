@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027-01-01] - Recheck serial plans in Adaptive Develop
+
+### Executive Summary
+* Crew now asks the planner to look for independent work when a multi-task phase would leave every other builder idle. A real prerequisite can still justify starting alone.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * Adaptive v2 checks for eligible peers after the first claim. A planner can narrow shared folders to specific files, separate merge order from start order, or give a reason for serial work. Refused plans leave the board unchanged.
+  * Returning builders check for work that can start alongside an existing assignment. The coordinator still checks projected time savings, ownership and capacity.
+* **🧪 Tests**
+  * Crew tests cover a serial split, a corrected plan recruiting a peer, input validation, genuine prerequisites, resumed instructions and earlier policy behavior.
+
 ## [2027-01-01] - Show individual answers when an Adaptive workflow needs a decision
 
 ### Executive Summary
