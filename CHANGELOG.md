@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Explain how to prove a test repair
+
+### Executive Summary
+* When a test itself needs correction, Crew now explains how to run it under a separate check that stays fixed while the test changes. The same receipt requirements apply.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The repair instructions and changed-file diagnostic in `repair-proof/index.mjs` explain how to verify the original assertion failure and the corrected test.
+* **🧪 Tests**
+  * `server/__tests__/repair-proof.test.js` runs named tests on both revisions and checks their receipts alongside a passing control. Editing the proof test still fails validation.
+
 ## [2027-01-01] - Keep earlier build times available to Adaptive planners
 
 ### Executive Summary
