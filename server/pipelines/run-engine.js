@@ -190,8 +190,9 @@ function checkGrantRoom(run) {
 const AGENT_AT_WORK = new Set(['agent_working', 'agent_delegated']);
 
 // A step that loops back does one pass per round; its `max` counts rounds, not passes.
-function maxIterationsFor(repeat) {
-  if (repeat?.mode === 'until_complete') return repeat.max;
+function maxIterationsFor(run, stepIndex) {
+  const { repeat } = run.definition.steps[stepIndex];
+  if (repeat?.mode === 'until_complete') return repeat.max + (run.steps[stepIndex].extraRounds ?? 0);
   return 1;
 }
 
@@ -599,8 +600,9 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             deliveredChecks(note.content, attempt);
-            // A CONTINUE that hands over ends the step as COMPLETE does, so the same proof is asked while it can be corrected.
-            const ends = signal === 'COMPLETE' || ((handle.proofTask || handle.regressions.length > 0)
+            // At the pass limit CONTINUE captures the handoff too. Ask for corrections before accepting it.
+            const ends = signal === 'COMPLETE' || pass >= maxIterationsFor(current, stepIndex)
+              || ((handle.proofTask || handle.regressions.length > 0)
               && (await settleDevelopment(run.id, stepIndex, 'CONTINUE'))?.action === 'hand_over');
             if (handle.proofTask && ends) await checkProof(handle.proofTask,note.content,current,resolveHostTools);
             if (handle.regressions.length && ends) {
@@ -3128,10 +3130,7 @@ export function createRunEngine({
         }
         if (feedback.length > 0) ownerContext.push(`The owner's latest review feedback:\n${feedback.at(-1).comment}`);
       }
-      // A granted pass runs past the configured maximum: the workflow gets the same extension.
-      // A loop's extra rounds are counted by the run, and each of its passes stays one.
-      const maxIterations = maxIterationsFor(current.definition.steps[stepIndex].repeat)
-        + (defStep.repeat?.mode === 'until_complete' ? (current.steps[stepIndex].extraRounds ?? 0) : 0);
+      const maxIterations = maxIterationsFor(current, stepIndex);
       const requestId = `run-${runId}-${stepIndex}-${attempt}`;
       let guidance = buildStepGuidance(current.definition, stepIndex, {
         worktreePath: current.worktreePath,
@@ -3521,6 +3520,79 @@ export function createRunEngine({
     return run;
   }
 
+  // A legacy CONTINUE could be accepted before the control was checked. A later Resume may
+  // have stopped at the already-applied patch, before a prompt. No other intervening work is safe.
+  function rejectedControl(run, archived, reason) {
+    const index = run.currentStepIndex;
+    const step = run.steps[index];
+    if (archived?.status !== 'written' || archived.pass !== 1 || archived.attempt > step.attempt ||
+        !reason?.startsWith('Give a distinct passing test or case for REGRESSION ') || !reason.endsWith(' | control')) return false;
+    let page = 0;
+    let rows = [];
+    function matches(attempt, pass, kind, detail) {
+      if (!rows.length) rows = runStore.auditPage(run.id, {page:page++,size:50,direction:'desc',stepIndex:null}).data;
+      const row = rows.shift();
+      return row?.stepIndex === index && row.attempt === attempt && row.pass === pass && row.kind === kind
+        && row.host === run.host && row.worktreePath === run.worktreePath && row.sessionId === step.sessionId
+        && row.agentName === run.definition.steps[index].agent.name && (detail === undefined || row.detail === detail);
+    }
+    for (let n = step.attempt; n > archived.attempt; n--) {
+      if (!matches(n,0,'error','Repair transfer requires unchanged original source') ||
+          !matches(n,0,'step_running') || !matches(n,0,'resume')) return false;
+    }
+    return matches(archived.attempt,1,'error',reason) && matches(archived.attempt,1,'signal_accepted','CONTINUE');
+  }
+
+  async function recheckControl(run) {
+    const {id,currentStepIndex:index,definition} = run;
+    const closer = index+1;
+    if (!developmentNode(definition.steps[index]) || !isVerifierStep(definition,definition.steps[closer],closer)
+        || requiresClosingEvidence(run)) return false;
+    const archived = noteStore.lastWritten(id,index);
+    if (!archived || archived.id !== noteStore.latestByStep(id).get(index)?.id) return false;
+    const {attempt,pass} = archived;
+    const families = repeatedFailures(run,closer).families;
+    const reason = validateRegression(archived.content,families,attempt);
+    if (!rejectedControl(run,archived,reason)) return false;
+    const disk = await readStepNote(run,index);
+    if (disk.status !== 'present' || disk.content === archived.content) return false;
+    const prefix = reason.slice('Give a distinct passing test or case for '.length);
+    const before = archived.content.split('\n');
+    const after = disk.content.split('\n');
+    const changed = before.filter((line,i)=>line !== after[i]);
+    if (before.length !== after.length || changed.length !== 1 || !changed[0].startsWith(prefix+' | ') ||
+        !after[before.indexOf(changed[0])].startsWith(prefix+' | ')) throw new Error('Only the rejected control may change on Resume');
+    const problem = validateRegression(disk.content,families,attempt);
+    if (problem) throw new Error(problem);
+    const verifierAttempt = run.steps[closer].attempt;
+    const {content,checks} = previousProof(run,closer,verifierAttempt,false);
+    const task = proofTask(noteStore,run,index,attempt,closer,verifierAttempt,content,runStore);
+    const pinned = noteStore.verificationObligations(id).filter(row=>row.stepIndex === closer && row.attempt === verifierAttempt);
+    const delivered = deliveredChecks(disk.content,attempt);
+    if (!task || !pinned.length || pinned.some(row=>!row.dispatchedAt) ||
+        !isDeepStrictEqual([...delivered].sort(),checks.map(row=>row.checkId).sort()))
+      throw new Error('Repair handoff differs from the dispatched verification plan');
+    // Check all original red/green receipts against the live candidate before archiving the correction.
+    const proofs = await checkProof(task,disk.content,run,resolveHostTools);
+    const step = run.steps[index];
+    const original = {...run,steps:run.steps.map((s,i)=>i===index ? {...s,attempt,iteration:pass} : s)};
+    await inspectPlanHandoff(original,pass);
+    const {turns} = await endOfDevelopment(id,index);
+    const finalNote = await readStepNote(run,index);
+    if (finalNote.status !== 'present' || finalNote.content !== disk.content || runStore.get(id)?.updatedAt !== run.updatedAt)
+      throw new Error('Repair handoff changed during Resume');
+    storeNote(original,index,pass,disk);
+    if (noteStore.lastContent(id,index) !== disk.content) throw new Error('Could not record the corrected control');
+    pinHandoffOwner(original,pass,delivered);
+    noteStore.pinPremiseProofs(id,proofs);
+    persistTransition(id,{type:'step_complete',recheckedAttempt:step.attempt,pass:step.iteration,at:now(),
+      cause:'Revalidated corrected control and repair evidence from attempt '+attempt+' on Resume'},turns);
+    const handle = getHandle(id);
+    handle.stopped = false;
+    handle.stopRequested = false;
+    return true;
+  }
+
   // Older versions changed case tokens on Resume. If the reporter already
   // handed off, replay the original gates without relaunching development.
   async function recheckRepairHandoff(run, token) {
@@ -3590,7 +3662,7 @@ export function createRunEngine({
       const token = eventType === 'resume' && repairHandoffToken(run);
       if (token) {
         try {
-          if (await recheckRepairHandoff(run,token)) {
+          if (token === 'control' ? await recheckControl(run) : await recheckRepairHandoff(run,token)) {
             enqueue(runId, () => runStep(runId)).catch(err => {
               console.error(`[pipeline-run] verification after rechecked handoff failed for ${runId}:`, err);
             });

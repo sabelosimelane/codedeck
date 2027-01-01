@@ -152,7 +152,7 @@ function applyInputReceived(run, event) {
   return run;
 }
 
-// Only a one-pass handoff to a pending verifier can close after a receipt error.
+// Only a one-pass handoff to a pending verifier can close after a repair evidence error.
 // The engine must separately authenticate the signal, plan, note and proof.
 export function repairHandoffToken(run) {
   if (run.status !== 'error' || run.purpose !== 'work') return null;
@@ -160,9 +160,12 @@ export function repairHandoffToken(run) {
   const step = currentStep(run);
   const def = run.definition?.steps[index];
   const repeat = run.definition?.steps[index+1]?.repeat;
-  if (step.status !== 'failed' || step.attempt < 2 || step.iteration !== 1 ||
+  if (step.status !== 'failed' || step.attempt < 2 ||
       def?.repeat?.mode !== 'once' || def.approval !== false || def.nextAgent ||
       repeat?.mode !== 'loop_back' || repeat.toStepIndex !== index || run.steps[index+1]?.status !== 'pending') return null;
+  if (step.iteration === 0 && run.error === 'Repair transfer requires unchanged original source') return 'control';
+  if (step.iteration !== 1) return null;
+  if (/^Give a distinct passing test or case for REGRESSION \d+ .+ \| control$/.test(run.error)) return 'control';
   return /^Repair proof: missing red receipt for ([PF][a-f0-9]{8}_[a-f0-9]{64})$/.exec(run.error)?.[1] ?? null;
 }
 

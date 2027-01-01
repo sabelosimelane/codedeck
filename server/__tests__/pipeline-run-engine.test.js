@@ -4641,16 +4641,18 @@ describe('createRunEngine — a loop of steps', () => {
   });
 
   // Keep the third Develop session open to check its real evidence gate.
-  async function autoRedesign(notes, developerNote) {
+  async function autoRedesign(notes, developerNote, repeat = { mode: 'once' }) {
     let verify = 0;
     let args;
     const inspect = (params, options) => { args = {...params, confirmSignal:options.confirmSignal}; };
-    const script = scriptedWorkflow(['continue','continue','continue','continue',inspect]);
+    const script = scriptedWorkflow(['complete','continue','complete','continue',inspect]);
     const ctx = setupEngine({createWorkflow:script.createWorkflow,engineExtras:{
       prepareNotes:vi.fn(), fingerprintSources:async()=> String(verify).padStart(64,'0'),
       readNote:async ({stepIndex})=>({status:'present',content:stepIndex===1 ? notes[verify++] : developerNote()}),
     }});
-    const run = ctx.runStore.create(validRun({definition:{...looping(8),notesDir:'.codedeck/runs/abcdef12'}}));
+    const def = looping(8);
+    def.steps[0].repeat = repeat;
+    const run = ctx.runStore.create(validRun({definition:{...def,notesDir:'.codedeck/runs/abcdef12'}}));
     const done = ctx.engine.start(run.id);
     await vi.advanceTimersByTimeAsync(7000);
     expect(ctx.runStore.get(run.id)).toMatchObject({status:'running',currentStepIndex:0});
@@ -4671,6 +4673,34 @@ describe('createRunEngine — a loop of steps', () => {
     expect(args.command).toContain('Recorded case "automatic revised"');
     expect(args.command).toContain('REGRESSION 3 4.5@src/scheduler.js | control');
     await expect(args.confirmSignal(1,'COMPLETE')).resolves.toMatchObject({ok:false,action:'correct',correction:expect.stringContaining('DESIGN')});
+    await finish();
+  });
+
+  it('returns a duplicate control to the developer before accepting a one-pass CONTINUE', async () => {
+    const valid = ['4.4@src/scheduler.js','1.5@src/packet.js'].flatMap(key=>[
+      'DESIGN 3 '+key+' | stale snapshot | compare versions before publish',
+      ...[1,2,'control'].map(id=>'REGRESSION 3 '+key+' | '+id+' | probe '+key+' variant '+id+' | passed'),
+    ]).join('\n');
+    let handoff = valid.replace('variant control', 'variant 1');
+    const {args,script,finish} = await autoRedesign(repairPremiseRounds.map(row=>row.content), ()=>handoff);
+    expect(args.maxIterations).toBe(1);
+    await expect(args.confirmSignal(1,'CONTINUE')).resolves.toMatchObject({
+      ok:false,action:'correct',correction:expect.stringContaining('Give a distinct passing test or case for REGRESSION 3 4.4@src/scheduler.js | control'),
+    });
+    handoff = valid;
+    await expect(args.confirmSignal(1,'CONTINUE')).resolves.toMatchObject({ok:true});
+    expect(script.starts).toHaveLength(5);
+    await finish();
+  });
+
+  it('allows a non-final CONTINUE and checks the report at the actual pass limit', async () => {
+    const {args,finish} = await autoRedesign(repairPremiseRounds.map(row=>row.content), ()=>'# In progress',
+      {mode:'until_complete',max:2});
+    expect(args.maxIterations).toBe(2);
+    await expect(args.confirmSignal(1,'CONTINUE')).resolves.toMatchObject({ok:true});
+    await expect(args.confirmSignal(2,'CONTINUE')).resolves.toMatchObject({
+      ok:false,action:'correct',correction:expect.stringContaining('DESIGN'),
+    });
     await finish();
   });
 

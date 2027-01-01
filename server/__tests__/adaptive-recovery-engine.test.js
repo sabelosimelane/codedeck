@@ -55,7 +55,7 @@ afterEach(async () => {
   vi.useRealTimers();
 });
 
-function setup({ recoveryHolds, db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount, now } = {}) {
+function setup({ recoveryHolds, onNoteRead, db = new Database(':memory:'), resolveHostTools, reviewProtocol, prevNotes = true, fingerprintSources, listRunPlaces, readProgress, readProgressCount, now } = {}) {
   if (!databases.includes(db)) databases.push(db);
   const runStore = createRunStore(db,{interruptOnStart:false, ...(now && {now})});
   const noteStore = createNoteStore(db);
@@ -98,7 +98,7 @@ function setup({ recoveryHolds, db = new Database(':memory:'), resolveHostTools,
     answerStore: createAnswerStore(db),
     noteStore,
     readNote(options) {
-      const pending = readNote(options).finally(() => pendingNotes.delete(pending));
+      const pending = readNote(options).then(note => { onNoteRead?.(); return note; }).finally(() => pendingNotes.delete(pending));
       pendingNotes.add(pending);
       return pending;
     },
@@ -306,7 +306,7 @@ describe('adaptive recovery in the run engine', () => {
   },20000);
 
   const CLEANUP_FAULT='The cleanup incorrectly removed a checkout during a concurrent update';
-  function startRepeatedRepair(rules,reason=CLEANUP_FAULT) {
+  function startRepeatedRepair(rules,reason=CLEANUP_FAULT,previousAttempt=0) {
     const resolveHostTools=()=>({fs,execFile});
     const ctx=setup({resolveHostTools});
     const run=makeRun(ctx.runStore,{returning:true});
@@ -329,10 +329,80 @@ describe('adaptive recovery in the run engine', () => {
       ruleId,testMs:6,revision:'d'.repeat(64),stepIndex:0,attempt:1,verifierIndex:1,verifierAttempt:1,checkIds:[ruleId],
       cases:probes(ruleId,1).map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1})),
     })));
-    ctx.runStore.update(run.id,{currentStepIndex:0});
+    const steps=ctx.runStore.get(run.id).steps;
+    steps[0].attempt=previousAttempt;
+    ctx.runStore.update(run.id,{currentStepIndex:0,steps});
     ctx.engine.start(run.id);
     return {ctx,run,resolveHostTools,probes};
   }
+
+  it('rechecks a corrected control after transfer retries without reapplying the repair', async () => {
+    const {ctx,run,resolveHostTools}=startRepeatedRepair(['KeepWork'], CLEANUP_FAULT, 1);
+    const {runStore,noteStore}=ctx;
+    const {id}=run;
+    await vi.waitFor(()=>expect(ctx.started()?.request).toBeDefined());
+    const brief=await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-2.txt'),'utf8');
+    const plan=JSON.parse(brief.split('\n').find(line=>line.startsWith('REPAIR_PLAN ')).slice(12));
+    await ctx.engine.stop(id);
+    const tokens=[...proofInstructions(plan.id,plan.rules,NOTES).matchAll(/^CASE (\S+) /gm)].map(m=>m[1]);
+    expect(tokens).toHaveLength(12);
+    const runner=path.resolve(import.meta.dirname,'../../repair-proof/index.mjs');
+    const file='guard.test.cjs';
+    const source=path.join(dir,'guard.cjs');
+    writeFileSync(path.join(dir,file),`const test=require('node:test'),assert=require('node:assert/strict');
+      ${JSON.stringify(tokens)}.forEach((t,i)=>test('case'+i,()=>assert.ok(t.startsWith('P') || require('./guard.cjs'))));`);
+    for (const stage of ['red','green']) {
+      writeFileSync(source,'module.exports='+(stage==='green'));
+      tokens.forEach((token,i)=>execFileSync(process.execPath,[runner,stage,token,file,'case'+i,'--',
+        process.execPath,'--test','--test-reporter=tap','--test-name-pattern=^case'+i+'$',file],{cwd:dir}));
+    }
+    const key='KeepWork@server/tasks/worktree-removal.js';
+    const control='REGRESSION 2 '+key+' | control';
+    const original=['DELIVERED 2 KeepWork','REDESIGN 2 KeepWork | single repo | shared guard | all cleanups',
+      'DESIGN 2 '+key+' | ownership race | check before each removal',
+      ...[1,2].flatMap(round=>Array.from({length:6},(_,i)=>{
+        const label=round+(i ? '.'+(i+1) : '');
+        return 'REGRESSION 2 '+key+' | '+label+' | case '+label+' | passed';
+      })),control+' | case 1 | passed'].join('\n');
+    const corrected=original.replace(control+' | case 1',control+' | retained clean checkout');
+    const report=path.join(dir,NOTES,'00-develop.md');
+    noteStore.add({runId:id,stepIndex:0,stepName:'Develop',attempt:2,pass:1,status:'written',summary:'Done',content:original});
+    const [dev,verify]=runStore.get(id).steps;
+    const fail=(attempt,iteration,error)=>runStore.update(id,{status:'error',stopReason:null,error,steps:[
+      {...dev,status:'failed',iteration,attempt},{...verify,status:'pending',sessionId:'Demo-3'},
+    ]});
+    const duplicate='Give a distinct passing test or case for '+control;
+    fail(2,1,duplicate);
+    runStore.recordAudit(id,'signal_accepted','CONTINUE');
+    runStore.recordAudit(id,'error',duplicate);
+    const error='Repair transfer requires unchanged original source';
+    for (const attempt of [3,4]) {
+      fail(attempt,0,error);
+      runStore.recordAudit(id,'resume');
+      runStore.recordAudit(id,'step_running');
+      runStore.recordAudit(id,'error',error);
+    }
+    const recovery=setup({db:ctx.db,resolveHostTools});
+    writeFileSync(report,corrected.replace('ownership race','unrelated edit'));
+    await expect(recovery.engine.resume(id)).rejects.toThrow(/control/);
+    writeFileSync(report,corrected);
+    writeFileSync(source,'module.exports=false');
+    await expect(recovery.engine.resume(id)).rejects.toThrow(/stale repair proof/);
+    expect(noteStore.lastContent(id,0)).toBe(original);
+    expect(recovery.started()).toBeNull();
+    writeFileSync(source,'module.exports=true');
+    let reads=0;
+    const racing=setup({db:ctx.db,resolveHostTools,onNoteRead(){
+      if (++reads===2) runStore.update(id,{error});
+    }});
+    await expect(racing.engine.resume(id)).rejects.toThrow(/changed during Resume/);
+    expect(noteStore.lastContent(id,0)).toBe(original);
+    const resumed=await recovery.engine.resume(id);
+    expect(resumed).toMatchObject({status:'running',error:null,currentStepIndex:1});
+    expect(noteStore.lastContent(id,0)).toBe(corrected);
+    expect(noteStore.developerHandoffs(id)).toMatchObject([{attempt:2,pass:1,checkIds:['KeepWork']}]);
+    await vi.waitFor(()=>expect(recovery.started()?.request.command,runStore.get(id).error).toContain('Verify the phase'));
+  },30000);
 
   it.each([1,6])('dispatches only a pointer for %i repair rules even when machine records exceed the terminal limit', async count => {
     const {ctx,run}=startRepeatedRepair(Array.from({length:count},(_,i)=>'ProtectWorktreeRule'+i));
