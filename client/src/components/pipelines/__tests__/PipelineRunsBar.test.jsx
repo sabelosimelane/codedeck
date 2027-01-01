@@ -239,22 +239,27 @@ describe('PipelineRunsBar', () => {
   });
 
   it.each(['local', 'devbox'])('explains that Resume can change terminals for automatic development on %s', host => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const run = runView({ status: 'stopped', host, currentStepIndex: 1, actions: { resume: true } });
     run.steps[1].kind = 'node';
     run.steps[1].role = 'Developer';
     const view = render(<PipelineRunsBar runs={[run]} />);
     const click = () => fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
     click();
-    expect(confirm).toHaveBeenLastCalledWith(expect.stringMatching(/Change team.*different terminal/));
+    const first = screen.getByRole('dialog', { name: 'Resume run' });
+    expect(within(first).getByText(/Change team.*different terminal/)).toBeTruthy();
+    fireEvent.click(within(first).getByRole('button', { name: 'Cancel' }));
     view.rerender(<PipelineRunsBar runs={[{ ...run, developmentOptOut: true }]} />);
     click();
-    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining('agent in Demo-2 is cleared'));
+    const second = screen.getByRole('dialog', { name: 'Resume run' });
+    expect(within(second).getByText(/agent in Demo-2 is cleared/)).toBeTruthy();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
   });
 
-  it('confirms Resume and says the step starts again in its own terminal after its agent is cleared', () => {
+  it('confirms Resume and says the step starts again in its own terminal after its agent is cleared', async () => {
     const onResume = vi.fn();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true);
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     render(
       <PipelineRunsBar
         runs={[runView({
@@ -279,16 +284,22 @@ describe('PipelineRunsBar', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
-    expect(confirmSpy).toHaveBeenCalledWith(
+    const dialog = screen.getByRole('dialog', { name: 'Resume run' });
+    expect(within(dialog).getByText(
       'Resume Feature? The agent in Demo-2 is cleared and Implement starts again there. '
       + 'If its agent has exited, it is started again there. A new terminal is opened only if that one was closed.',
-    );
+    )).toBeTruthy();
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Resume' }));
+    });
     expect(onResume).toHaveBeenCalledWith('r1');
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
   });
 
   it('confirms Resume of a step that has no terminal yet', () => {
     const onResume = vi.fn();
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     render(
       <PipelineRunsBar
         runs={[runView({
@@ -313,8 +324,12 @@ describe('PipelineRunsBar', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
-    expect(confirmSpy).toHaveBeenCalledWith('Resume Feature? Implement starts in a new terminal.');
+    const dialog = screen.getByRole('dialog', { name: 'Resume run' });
+    expect(within(dialog).getByText('Resume Feature? Implement starts in a new terminal.')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(onResume).not.toHaveBeenCalled();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
   });
 
   it('shows a plain blocked-cleanup summary with dirty files collapsed', () => {
@@ -366,9 +381,9 @@ describe('PipelineRunsBar', () => {
     expect(screen.queryByText('Show files')).toBeNull();
   });
 
-  it('offers Dismiss run, not worktree cleanup, for a run in an existing worktree', () => {
+  it('offers Dismiss run, not worktree cleanup, for a run in an existing worktree', async () => {
     const onCleanup = vi.fn();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     render(
       <PipelineRunsBar
         runs={[runView({
@@ -386,11 +401,17 @@ describe('PipelineRunsBar', () => {
 
     expect(screen.queryByRole('button', { name: 'Clean up worktree' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss run' }));
+    const dialog = screen.getByRole('dialog', { name: 'Dismiss run' });
+    expect(within(dialog).getByText(/The task and its files remain available/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(onCleanup).not.toHaveBeenCalled();
-    expect(confirm.mock.calls[0][0]).toContain('The task and its files remain available');
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss run' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Dismiss run' })).getByRole('button', { name: 'Dismiss run' }));
+    });
     expect(onCleanup).toHaveBeenCalledWith('r1');
-    confirm.mockRestore();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
   });
 
   it('hides actions the backend does not allow', () => {

@@ -8,6 +8,7 @@ import { removeSessionsFromLayout } from '../utils/closedSessions.js';
 import { Check, Plus, X, Columns, Eraser, Bug, Paintbrush, TerminalSquare, RotateCcw, Eye, EyeOff, Hourglass, Search, Play, Server, Maximize2, Minimize2 } from 'lucide-react';
 import NewTaskDialog from './tasks/NewTaskDialog.jsx';
 import SyncConflictDialog from './SyncConflictDialog.jsx';
+import { ConfirmDialog } from './ui/index.jsx';
 import { createTask, openTaskTerminal } from '../utils/tasksApi.js';
 import TerminalInspector from './TerminalInspector';
 import DriverButton, { DriverTabIcon } from './drivers/DriverButton.jsx';
@@ -495,6 +496,10 @@ export default function TerminalArea({
   const createdSessionHostsRef = useRef(new Map());
   const [syncConflict, setSyncConflict] = useState(null);
   const [syncProceeding, setSyncProceeding] = useState(false);
+  const [pendingDismissGroupKey, setPendingDismissGroupKey] = useState(null);
+  const dismissGroup = pendingDismissGroupKey
+    ? visibleGroups.find(group => group.key === pendingDismissGroupKey && group.task && group.run) ?? null
+    : null;
   const lastActiveByGroupRef = useRef(new Map());
   // Opening a terminal reads where the owner is now, without re-creating the callbacks on every poll.
   const groupsRef = useRef(groups);
@@ -1426,7 +1431,10 @@ export default function TerminalArea({
           const waiting = runState?.needsOwner === true;
           return <span key={group.key} className="worktree-switcher-tab"><button type="button" onClick={() => selectGroup(group.key)} aria-label={`${title} (${count})`} title={tooltip} aria-pressed={visibleGroup === group.key} className="worktree-switcher-button"><span className="worktree-switcher-title">{title}</span><span className="worktree-switcher-count">{count}</span>{runState && <span className="worktree-switcher-state" data-tone={runState.tone}>{runState.tone === 'done' && <Check size={10} strokeWidth={2.75} aria-hidden="true" />}{runState.label.toLowerCase()}</span>}{waiting && <span className="worktree-switcher-waiting" aria-label="Waiting for owner" data-tone="waiting" aria-hidden="true">●</span>}</button>
             {group.task && onDismissTask && <button type="button" className="worktree-switcher-button"
-              title="Dismiss tab" aria-label={`Dismiss tab: ${group.task.title}`} onClick={() => onDismissTask(group.task)}>
+              title="Dismiss tab" aria-label={`Dismiss tab: ${group.task.title}`} onClick={() => {
+                if (group.run) setPendingDismissGroupKey(group.key);
+                else onDismissTask(group.task);
+              }}>
               <X size={12} aria-hidden="true" />
             </button>}
           </span>;
@@ -2085,6 +2093,20 @@ export default function TerminalArea({
       </TaskFrame>
 
       {showWorktreeDialog && <NewTaskDialog projectName={project.name} host={activeHost} locations={projectLocations} withRepositories={Array.isArray(activeLocation?.repositories) && activeLocation.repositories.length > 0} onCreate={createTaskTab} onClose={() => setShowWorktreeDialog(false)} />}
+
+      {dismissGroup && (
+        <ConfirmDialog
+          title="Dismiss tab"
+          confirmLabel="Dismiss tab"
+          onConfirm={() => {
+            setPendingDismissGroupKey(null);
+            onDismissTask(dismissGroup.task);
+          }}
+          onCancel={() => setPendingDismissGroupKey(null)}
+        >
+          {`Hide the "${dismissGroup.task.title}" tab? Its ${dismissGroup.run.workflowName} run (${describeRunStatus(dismissGroup.run).label.toLowerCase()}) stays open, and you can reopen the tab from the sidebar.`}
+        </ConfirmDialog>
+      )}
 
       {syncConflict && (
         <SyncConflictDialog

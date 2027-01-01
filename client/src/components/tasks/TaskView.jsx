@@ -8,6 +8,7 @@ import ChangeRunAgent from '../pipelines/ChangeRunAgent';
 import ChangeRunTeam from '../pipelines/ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, Plus, ChevronDown, PanelRight, X } from 'lucide-react';
+import { ConfirmDialog } from '../ui/index.jsx';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
@@ -264,6 +265,7 @@ export default function TaskView({
   // buttons stay disabled, so a rapid second click cannot fire a duplicate request.
   // The handlers toast their own failures; anything they throw still surfaces after the reset.
   const [limitBusy, setLimitBusy] = useState(false);
+  const [pendingConfirm, setPendingConfirm] = useState(null);
   const limitBusyRef = useRef(false);
   const runLimitAction = async action => {
     if (limitBusyRef.current) return;
@@ -343,11 +345,11 @@ export default function TaskView({
             {run.status !== 'complete' && <ChangeRunTeam run={run} disabledReason={run.actions?.resume ? null : 'Stop the run to change its team. Steps already done keep their agents.'} />}
             {run.actions?.finish === true && typeof onFinish === 'function' && (
               <button type="button" title="Completes the run as it stands. It is shown as ended at its limit, not verified, and the open items stay listed in the run quality panel."
-                onClick={() => { if (window.confirm(FINISH_OPEN_CONFIRMATION)) onFinish(run.id); }}>Finish with open items</button>
+                onClick={() => setPendingConfirm({ runId: run.id, kind: 'finish' })}>Finish with open items</button>
             )}
-            {run.actions?.resume && <button type="button" onClick={() => { if (window.confirm(resumeConfirmation(run, current))) onResume(run.id); }} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>}
+            {run.actions?.resume && <button type="button" onClick={() => setPendingConfirm({ runId: run.id, kind: 'resume' })} className={status.primaryAction === 'resume' ? 'pipeline-run-primary' : undefined}>Resume</button>}
             {run.actions?.cleanup && (
-              <button type="button" onClick={() => { if (window.confirm(cleanupConfirmation(run))) onCleanup(run.id); }} className={status.primaryAction === 'cleanup' ? 'pipeline-run-primary' : undefined}
+              <button type="button" onClick={() => setPendingConfirm({ runId: run.id, kind: 'cleanup' })} className={status.primaryAction === 'cleanup' ? 'pipeline-run-primary' : undefined}
                 title={run.worktree?.state === 'external' ? 'Takes the run off the screen and closes the terminals it used. An agent still working in one of them is stopped.' : undefined}>
                 {/* A task keeps its files; ending the run closes the run and the terminals it used. */}
                 {run.worktree?.state === 'external' ? 'Close run' : 'Clean up worktree'}
@@ -491,6 +493,37 @@ export default function TaskView({
           </>}
         </aside>}
       </div>
+      {pendingConfirm?.runId === run.id && pendingConfirm.kind === 'finish' && run.actions?.finish === true && typeof onFinish === 'function' && (
+        <ConfirmDialog
+          title="Finish with open items"
+          confirmLabel="Finish with open items"
+          onConfirm={async () => { try { await onFinish(run.id); } finally { setPendingConfirm(null); } }}
+          onCancel={() => setPendingConfirm(null)}
+        >
+          {FINISH_OPEN_CONFIRMATION}
+        </ConfirmDialog>
+      )}
+      {pendingConfirm?.runId === run.id && pendingConfirm.kind === 'resume' && run.actions?.resume && (
+        <ConfirmDialog
+          title="Resume run"
+          confirmLabel="Resume"
+          onConfirm={async () => { try { await onResume(run.id); } finally { setPendingConfirm(null); } }}
+          onCancel={() => setPendingConfirm(null)}
+        >
+          {resumeConfirmation(run, current)}
+        </ConfirmDialog>
+      )}
+      {pendingConfirm?.runId === run.id && pendingConfirm.kind === 'cleanup' && run.actions?.cleanup && (
+        <ConfirmDialog
+          title={run.worktree?.state === 'external' ? 'Close run' : 'Clean up worktree'}
+          confirmLabel={run.worktree?.state === 'external' ? 'Close run' : 'Clean up worktree'}
+          tone="danger"
+          onConfirm={async () => { try { await onCleanup(run.id); } finally { setPendingConfirm(null); } }}
+          onCancel={() => setPendingConfirm(null)}
+        >
+          {cleanupConfirmation(run)}
+        </ConfirmDialog>
+      )}
     </div>
   );
 }

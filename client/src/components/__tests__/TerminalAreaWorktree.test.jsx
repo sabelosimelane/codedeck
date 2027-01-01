@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import React, { useMemo, useState } from 'react';
 import { useTaskTabs } from '../../hooks/useTaskTabs';
 import { buildWorktreeGroups } from '../../utils/worktreeGroups';
@@ -310,12 +310,12 @@ const cleanLanding = {
 const branchDrift = { code: 'branch_switched', message: `Switch back to ${TASK.branch}.` };
 const working = { code: 'run_active', message: 'Wait for the workflow to finish.' };
 
-function Navigation({ task, onFinished = () => {} }) {
+function Navigation({ task, runs = [], onFinished = () => {} }) {
   const polled = useMemo(() => [task], [task]);
   const { tasks, dismiss, isTaskDismissed, reopen } = useTaskTabs(polled);
   const hidden = isTaskDismissed(task);
   const [selected, select] = useState(() => hidden ? 'main' : task.worktreePath);
-  const groups = buildWorktreeGroups({ project: navProject, tasks, sessions: [], runs: [] });
+  const groups = buildWorktreeGroups({ project: navProject, tasks, sessions: [], runs });
   return <>
     <TerminalArea project={navProject} sessionStatus={[]} worktreeGroups={groups} selectedWorktree={selected}
       onSelectWorktree={select} isTaskDismissed={isTaskDismissed} onTaskFinished={onFinished}
@@ -380,5 +380,32 @@ describe('task tab dismissal with the real landing bar', () => {
     expect(mocks.closeTask).toHaveBeenCalledTimes(1);
     await act(async () => finish({ unmergedCommits: 0, terminalsClosed: [], terminalsNotClosed: [] }));
     expect(onFinished).toHaveBeenCalledWith(TASK);
+  });
+
+  it('asks for confirmation in a dialog before dismissing a task tab with an open workflow run', async () => {
+    const openRun = {
+      id: 'run-open', project: 'Demo', workflowName: 'Adaptive Workflow', status: 'stopped', stopReason: 'no_progress',
+      progress: null, inheritedSessionIds: [], error: null, currentStepIndex: 0, createdAt: '2026-11-18T10:05:00.000Z', updatedAt: '2026-11-18T10:10:00.000Z',
+      worktree: { path: TASK.worktreePath, branch: TASK.branch, state: 'external', detail: null },
+      actions: { stop: false, resume: true, continue: false, cleanup: true },
+      steps: [{ index: 0, name: 'Develop', status: 'stopped', sessionId: null, priorSessionIds: [], note: null, attempt: 1, iteration: 0, roundsCompleted: 0, repeat: { mode: 'once' } }],
+    };
+    const nativeConfirm = vi.spyOn(window, 'confirm');
+    await act(async () => { render(<Navigation task={TASK} runs={[openRun]} />); });
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss tab: new' }));
+    const dialog = screen.getByRole('dialog', { name: 'Dismiss tab' });
+    expect(within(dialog).getByText(/Adaptive Workflow run \(stopped: no progress\) stays open/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('button', { name: 'new (0)' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss tab: new' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Dismiss tab' })).getByRole('button', { name: 'Dismiss tab' }));
+    });
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.queryByRole('button', { name: 'new (0)' })).toBeNull();
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
   });
 });

@@ -372,25 +372,38 @@ describe('TaskView', () => {
     expect(screen.getByText(/Two repair rounds/)).toBeTruthy();
     expect(screen.getByText('Investigate unit')).toBeTruthy();
   });
-  it('asks before Resume and closes a finished run without removing the task', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true).mockReturnValueOnce(false).mockReturnValueOnce(true);
+  it('asks before Resume and closes a finished run without removing the task', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const { h } = view({ run: run({ status: 'stopped', stopReason: 'no_progress',
       progress: { file: 'plan.md', status: 'in_progress', phaseCount: 2, phase: { number: 1, position: 1, title: 'One', tasksDone: 0, tasksTotal: 2 } },
       actions: { ...run().actions, stop: false, resume: true, cleanup: true },
       steps: run().steps.map(item => (item.index === 1 ? { ...item, status: 'stopped' } : item)) }) });
     expect(screen.getByText(/No task was ticked in the last/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    const resumeDialog = screen.getByRole('dialog', { name: 'Resume run' });
+    expect(within(resumeDialog).getByText(/Develop starts again there/)).toBeTruthy();
+    fireEvent.click(within(resumeDialog).getByRole('button', { name: 'Cancel' }));
     expect(h.onResume).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Resume' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Resume run' })).getByRole('button', { name: 'Resume' }));
+    });
     expect(h.onResume).toHaveBeenCalledWith('run-1');
-    expect(confirm.mock.calls[0][0]).toContain('Develop starts again there');
     // Closing a run that did not finish can stop an agent that is still working in its terminal.
     expect(screen.getByRole('button', { name: 'Close run' }).getAttribute('title')).toBe('Takes the run off the screen and closes the terminals it used. An agent still working in one of them is stopped.');
     fireEvent.click(screen.getByRole('button', { name: 'Close run' }));
+    const closeDialog = screen.getByRole('dialog', { name: 'Close run' });
+    expect(within(closeDialog).getByText(/The task and its files remain available/)).toBeTruthy();
+    fireEvent.click(within(closeDialog).getByRole('button', { name: 'Cancel' }));
     expect(h.onCleanup).not.toHaveBeenCalled();
-    expect(confirm.mock.calls[2][0]).toContain('The task and its files remain available');
     fireEvent.click(screen.getByRole('button', { name: 'Close run' }));
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Close run' })).getByRole('button', { name: 'Close run' }));
+    });
     expect(h.onCleanup).toHaveBeenCalledWith('run-1');
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
     cleanup();
     view({ run: run({ status: 'stopped', stopReason: 'no_progress', progress: null,
       actions: { ...run().actions, stop: false, resume: true, cleanup: true },
@@ -405,8 +418,8 @@ describe('TaskView', () => {
     expect(screen.queryByText(/No task was ticked|This loop ran/)).toBeNull();
   });
 
-  it('offers Finish with open items only when the run allows it, and asks before finishing', () => {
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  it('offers Finish with open items only when the run allows it, and asks before finishing', async () => {
+    const nativeConfirm = vi.spyOn(window, 'confirm');
     const stopped = extra => run({ status: 'stopped', stopReason: 'no_progress', progress: null,
       actions: { ...run().actions, stop: false, resume: true, cleanup: true, ...extra },
       steps: run().steps.map(item => (item.index === 1 ? { ...item, status: 'stopped' } : item)) });
@@ -414,10 +427,17 @@ describe('TaskView', () => {
     view({ run: stopped({ finish: true }), onFinish });
     const button = screen.getByRole('button', { name: 'Finish with open items' });
     fireEvent.click(button);
+    const dialog = screen.getByRole('dialog', { name: 'Finish with open items' });
+    expect(within(dialog).getByText(/not verified/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
     expect(onFinish).not.toHaveBeenCalled();
-    expect(confirm.mock.calls[0][0]).toContain('not verified');
     fireEvent.click(button);
+    await act(async () => {
+      fireEvent.click(within(screen.getByRole('dialog', { name: 'Finish with open items' })).getByRole('button', { name: 'Finish with open items' }));
+    });
     expect(onFinish).toHaveBeenCalledWith('run-1');
+    expect(nativeConfirm).not.toHaveBeenCalled();
+    nativeConfirm.mockRestore();
     cleanup();
     view({ run: stopped({ finish: false }), onFinish });
     expect(screen.queryByRole('button', { name: 'Finish with open items' })).toBeNull();
