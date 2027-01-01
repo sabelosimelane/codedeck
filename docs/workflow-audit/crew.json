@@ -2822,5 +2822,248 @@
         "are refused when a stored "
       ]
     ]
+  },
+  {
+    "id": "crew-first-setup",
+    "owner": "Crew coordinator",
+    "rule": "A delivery that starts from documents alone gets one setup turn before any member is admitted. Its checks must pass, and must fail on a deliberately wrong assertion. A setup that failed or changed the plan blocks the workflow, also after a restart, and a diagnosis gets none.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/bootstrap.js",
+      "crew/src/crew.js",
+      "crew/src/discover-checks.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/bootstrap.test.js",
+        "runs one bootstrap, verifies it and continues with ordinary members"
+      ],
+      [
+        "crew/__tests__/bootstrap.test.js",
+        " before admitting a member"
+      ],
+      [
+        "crew/__tests__/bootstrap.test.js",
+        "blocks a failed first setup after "
+      ],
+      [
+        "crew/__tests__/bootstrap.test.js",
+        "never seeds a diagnosis"
+      ]
+    ]
+  },
+  {
+    "id": "crew-check-preview",
+    "owner": "Check discovery",
+    "rule": "The checks of a new task are found in the commit it will start from, without checking anything out, running a filter or reading uncommitted files. A base that is not a branch of the repository is refused.",
+    "risk": "standard",
+    "sources": [
+      "crew/bin/checks.mjs",
+      "crew/bin/committed-files.mjs",
+      "crew/src/discover-checks.js",
+      "crew/bin/codedeck-crew.mjs"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/managed-cli.test.js",
+        "previews committed docs without untracked files and rechecks the actual task"
+      ],
+      [
+        "crew/__tests__/managed-cli.test.js",
+        "uses the requested branch for workspace checks even with a different manifest in Main"
+      ],
+      [
+        "crew/__tests__/managed-cli.test.js",
+        "keeps manifest, symlink and size checks on committed files"
+      ],
+      [
+        "crew/__tests__/managed-cli.test.js",
+        "refuses invalid or missing branches without looking at uncommitted tests"
+      ],
+      [
+        "crew/__tests__/managed-cli.test.js",
+        "reports first setup only for delivery, without writing to the checkout"
+      ]
+    ]
+  },
+  {
+    "id": "crew-portable-program",
+    "owner": "Crew program",
+    "rule": "The program sent to another host is one bundle that runs there without the CodeDeck checkout or native modules. A detached cleanup runs only that bundle with the exact loader arguments.",
+    "risk": "standard",
+    "sources": [
+      "crew/bin/portable.mjs",
+      "crew/bin/codedeck-crew.mjs",
+      "crew/src/portable-cleanup.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/portable.test.js",
+        "packages the real command without a local checkout or native modules"
+      ],
+      [
+        "crew/__tests__/portable.test.js",
+        "only reuses the verified bundle and the exact loader argument list"
+      ]
+    ]
+  },
+  {
+    "id": "crew-portable-board",
+    "owner": "Crew board",
+    "rule": "On another host the board keeps its transaction rules on the SQLite of Node itself: a nested failure undoes only its own writes, an outer one undoes all, and a read-only board refuses writes.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/portable-database.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/portable.test.js",
+        "keeps parent updates when a nested transaction fails and enforces read-only access"
+      ],
+      [
+        "crew/__tests__/portable.test.js",
+        "guards filenames, options, statements and transaction callbacks"
+      ]
+    ]
+  },
+  {
+    "id": "crew-session-antigravity",
+    "owner": "Provider adapter",
+    "rule": "An Antigravity member runs in its own CLI process, resumes only the conversation it is given and counts the final usage once. A malformed, second or foreign result is a failed turn.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/adapters/agy.js",
+      "crew/src/adapters/result.js",
+      "crew/src/guard.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "starts a private CLI process for the Crew worktree"
+      ],
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "resumes the specific conversation"
+      ],
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "without counting intermediate events or thinking twice"
+      ],
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "refuses a malformed or mismatched result "
+      ],
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "requires exactly one terminal result"
+      ]
+    ]
+  },
+  {
+    "id": "crew-session-cursor",
+    "owner": "Provider adapter",
+    "rule": "A Cursor member runs the native Cursor CLI, never another program installed under its name, and resumes only the chat it is given. A foreign session or invalid usage is a failed turn.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/adapters/cursor.js",
+      "crew/src/adapters/cursor-stream.js",
+      "crew/src/guard.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/cursor-adapter.test.js",
+        "starts the native CLI with stdin and resumes only the requested chat"
+      ],
+      [
+        "crew/__tests__/cursor-adapter.test.js",
+        "refuses the replacement CLI even when installed under"
+      ],
+      [
+        "crew/__tests__/cursor-adapter.test.js",
+        "retains the session on interruption and captures the terminal result"
+      ]
+    ]
+  },
+  {
+    "id": "crew-session-grok",
+    "owner": "Provider adapter",
+    "rule": "A Grok Build member starts no workers outside the board and resumes by UUID, never by a title. Truncated, repeated or inconsistent output is a failed turn.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/adapters/grok.js",
+      "crew/src/adapters/cursor-stream.js",
+      "crew/src/guard.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/grok-adapter.test.js",
+        "one stdin turn, with no off-board workers"
+      ],
+      [
+        "crew/__tests__/grok-adapter.test.js",
+        "resumes by UUID, never by a title or the latest session"
+      ],
+      [
+        "crew/__tests__/grok-adapter.test.js",
+        "without accepting truncated or duplicate output"
+      ],
+      [
+        "crew/__tests__/grok-adapter.test.js",
+        "does not accept malformed or inconsistent events "
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-serial-plan",
+    "owner": "Crew board",
+    "rule": "A phase of several units that leaves nothing for a peer is refused as a whole until its paths are narrowed or the prerequisite is named. The reason never replaces an estimate for work that is ready.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/board.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "reconsiders a chain of folder locks before opening a multi-unit phase"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "never uses it to bypass staffing for ready work"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "records a real prerequisite without requiring a speculative estimate"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-prior-timings",
+    "owner": "Crew board",
+    "rule": "The build times offered as evidence for an estimate come from finished pieces of earlier rounds of the same workflow run. Repairs, investigations and other runs are left out, and a damaged record is an error.",
+    "risk": "standard",
+    "sources": [
+      "crew/src/board/board.js",
+      "crew/src/turn-origin.js",
+      "crew/src/board/reuse-records.js",
+      "crew/src/board/recovery-records.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-prior-timings.test.js",
+        "counting only the final claim and leaving the board untouched"
+      ],
+      [
+        "crew/__tests__/adaptive-prior-timings.test.js",
+        "excluding other workflows and unlinked claims"
+      ],
+      [
+        "crew/__tests__/adaptive-prior-timings.test.js",
+        "omits previous investigations, repair rules, repair assignments"
+      ],
+      [
+        "crew/__tests__/adaptive-prior-timings.test.js",
+        " before reporting prior timings"
+      ]
+    ]
   }
 ]

@@ -1214,7 +1214,7 @@
   {
     "id": "adaptive-capability",
     "owner": "Launch coordinator",
-    "rule": "An adaptive run starts only on this machine, in one repository, with Develop, an independent Verify that loops back to it, a self staffing profile and no opt-out. Every problem is refused before anything is dispatched.",
+    "rule": "An adaptive run starts on this machine or a configured host, in one repository, with Develop, an independent Verify that loops back to it, a self staffing profile and no opt-out. Every problem is refused before anything is dispatched.",
     "risk": "critical",
     "sources": [
       "server/pipelines/adaptive-capability.js",
@@ -1234,6 +1234,10 @@
       [
         "server/__tests__/adaptive-intake-capability.test.js",
         "passes a local run of one repository"
+      ],
+      [
+        "server/__tests__/adaptive-intake-capability.test.js",
+        "accepts a configured remote host with the same verifier"
       ],
       [
         "server/__tests__/adaptive-intake-capability.test.js",
@@ -1447,7 +1451,7 @@
     "proof": [
       [
         "server/__tests__/adaptive-intake-run.test.js",
-        "writes and reads the block unchanged"
+        " block unchanged"
       ],
       [
         "server/__tests__/adaptive-intake-run.test.js",

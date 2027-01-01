@@ -96,3 +96,13 @@ it('rejects missing SSH tools and invalid or misdirected remote workspace respon
   runner.run.mockResolvedValueOnce({stdout:'false'});
   await expect(api.promoteWorkspaceChanges({places,changes:[]})).rejects.toThrow(/remote Verify/i);
 });
+
+it('reports a failed host command in fixed words, without what Git printed', async t => {
+  const { verifyWorkspace: api } = await remote(fixtureRunner());
+  const root = await fs.realpath(await fs.mkdtemp(join(tmpdir(), 'not-a-repository-')));
+  t.onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const error = await api.openVerifyWorkspace({
+    worktreePath: root, notesDir: '.verify', stepIndex: 2, attempt: 1, repositories: [{ repository: 'app', worktreePath: root }],
+  }).catch(reason => reason);
+  expect(error.message).toBe('Remote Verify open: Host operation failed');
+});
