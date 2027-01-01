@@ -17,7 +17,7 @@ import * as localWorkspace from './verify-workspace.js';
 import { execFile as localExecFile } from 'node:child_process';
 import localFs from 'node:fs/promises';
 import { join } from 'node:path';
-import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions } from './review-scope.js';
+import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions, boundaryRow } from './review-scope.js';
 
 const rules = [
   ['contract', /contract|schema|payload|consumer|validator|serializ|\.proto\b|graphql|api\b/i],
@@ -399,7 +399,8 @@ function validateCoverage(note, proofs, problems) {
   if (trace) problems.push(trace);
   const boundary = boundaryProblem(lines);
   // The limit is arbitrary note text. Do not reflect it into another prompt.
-  if (boundary) problems.push(boundary.split(' for ')[0] + '. Check the default, enabled, disabled, explicit and bypass cells.');
+  if (boundary) problems.push(boundary.split(' for ')[0] + '. Use one line per limit and consumer. ' + boundaryRow
+    + '. Keep all five mode names. Where appropriate replace EXECUTED and its triple with NA <reason> or BLOCKED <obstacle>.');
   validateCaseLinks(lines, proofs, 'RETRY', retryRisks, problems);
   validateCaseLinks(lines, proofs, 'SUPPORT', supportRisks, problems);
 }
@@ -579,7 +580,11 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     'Use stable scenario IDs without run or round numbers. Give genuinely different checks distinct IDs. Keep the original risk category when retesting.',
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
     ...(movedRule ? [movedRule] : []),
-    ...(step.reviewCapability === 'combined' ? [] : [traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'), boundaryInstructions.replace('FINDING lines','failing PROOF lines')]),
+    // Only local combined steps receive these instructions from the Review protocol.
+    ...(step.reviewCapability === 'combined' && run.host === 'local' ? [] : [
+      traceInstructions.replace('review note','initial note').replace('a FINDING','a failing PROOF'),
+      boundaryInstructions.replace('FINDING lines','failing PROOF lines'),
+    ]),
     retryInstructions,
     supportInstructions,
     'Use '+run.definition.notesDir+'/evidence/ for your own immutable results or probes. Cite the full project-relative file in evidence. Keep the file unchanged through closure. Cite an existing test only if it reproduces the claimed behaviour.',
