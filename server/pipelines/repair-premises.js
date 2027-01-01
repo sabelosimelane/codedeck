@@ -284,10 +284,13 @@ export function requireDesign(content,attempt,repeated) {
   }
 }
 
+export const MAX_HOLDOUT_CASE = 120;
 export function requireHoldouts(content,attempt,prior) {
   for (const key of new Set(prior.map(p=>p.ruleId))) {
     const [name,status] = structuredRecord(content,'HOLDOUT '+attempt+' '+key,['independent case','pass']);
-    if (name.length > 120 || prior.some(p=>p.ruleId === key && p.cases.some(c=>caseIdentity(c.name) === caseIdentity(name))))
+    if (name.length > MAX_HOLDOUT_CASE)
+      throw new Error(`HOLDOUT ${attempt} ${key} independent case is ${name.length} characters. The limit is ${MAX_HOLDOUT_CASE}.`);
+    if (prior.some(p=>p.ruleId === key && p.cases.some(c=>caseIdentity(c.name) === caseIdentity(name))))
       throw new Error('HOLDOUT needs a distinct independent case for '+key);
     if (status !== 'pass') throw new Error('Report a failing HOLDOUT as a REPAIR for '+key);
   }

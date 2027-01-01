@@ -550,7 +550,7 @@ describe('Phase 4 through the engine', () => {
       const prior={ruleId:'saved.unique',testMs:3,cases:['prior duplicate','tap again','single tap'].map((name,i)=>({name,before:i?'pass':'fail',after:'pass',durationMs:1}))};
       const {write,confirm,request}=await launch(false,{fingerprint:true,
         verificationDeliveries:r=>[{id:followUpId,workflowRunId:r.id,paths:['app.js'],commit:'a'.repeat(40),changes:[],mergedAt:'2025-01-10T00:00:00.000Z',proof:prior}]});
-      expect(request.command).toContain('HOLDOUT 1');
+      expect(request.command).toContain('HOLDOUT 1 <stable-id> | <independent case> | pass. Use at most 120 characters for the independent case.');
       write(proof);
       expect(await confirm('COMPLETE')).toMatchObject({ok:false,reason:expect.stringContaining('HOLDOUT')});
       write(proof,'HOLDOUT 1 saved.unique | single tap | pass');
@@ -751,16 +751,31 @@ describe('Phase 4 through the engine', () => {
   });
 
   it('reads remote Test files using the selected host tools', async () => {
-    const tools = {execFile:vi.fn(execFile),fs:{...fs,readFile:vi.fn(fs.readFile)}};
+    const plan = path.join(dir,NOTES,'plan.md');
+    mkdirSync(path.dirname(plan),{recursive:true});
+    writeFileSync(plan,'## Phase 1: Save\n- [x] save\n## Phase 2: Show\n- [ ] list\n');
+    const manifests = [];
+    const runner = {kind:'ssh',host:'worker',run:vi.fn(async (cmd,args,options) => {
+      expect(cmd).toBe('node');
+      const request = JSON.parse(options.input);
+      expect(request.operation).toBe('manifest');
+      expect(request.args.repositories[0].worktreePath).toBe(dir);
+      const stdout = execFileSync(process.execPath,args,{...options,encoding:'utf8',stdio:'pipe'});
+      manifests.push(JSON.parse(stdout).manifestDigest);
+      return {stdout};
+    })};
+    const tools = {runner,execFile,fs:{...fs,readFile:vi.fn(fs.readFile)}};
     const resolveHostTools = vi.fn(() => tools);
     const ctx = setup({resolveHostTools});
     const run = createRun(ctx.runStore,{testing:true,host:'worker'});
     ctx.engine.start(run.id);
     await vi.waitFor(()=>expect(ctx.started() || ctx.runStore.get(run.id).error).toBeTruthy(),{timeout:2000});
     expect(resolveHostTools).toHaveBeenCalledWith('worker');
-    expect(tools.execFile).toHaveBeenCalled();
-    expect(tools.fs.readFile).toHaveBeenCalled();
-    expect(ctx.started().request.command).toContain('TEST-PROOF');
+    expect(ctx.runStore.get(run.id).error).toBeNull();
+    expect(runner.run).toHaveBeenCalled();
+    expect(manifests[0]).toMatch(/^[a-f0-9]{64}$/);
+    expect(tools.fs.readFile).toHaveBeenCalledWith(plan,'utf8');
+    expect(ctx.started().request.command).toContain('TEST-PROOF 1 '+manifests[0]);
   });
 
   it('keeps the first judgement separate in combined verification',async()=>{
