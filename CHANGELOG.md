@@ -1,5 +1,26 @@
 # Changelog
 
+## [2027-01-01] - Staff independent Adaptive workflow tasks automatically
+
+### Executive Summary
+* When a plan has independent work, CodeDeck can start a second builder while the first is still working. It compares the expected time saved with the cost of bringing someone in. When the evidence changes, it can reconsider the decision during the same turn. Existing runs keep their original policy.
+
+### Technical Details
+* **✨ New Feature**
+  * `crew/src/crew.js` evaluates open work, starts or wakes a peer and reports the decision. `crew/src/admission.js` checks whether parallel work would finish sooner and preserves merge order.
+  * `crew/src/board/board.js` records estimates and reservations and exposes decisions and elapsed times through `crew status`. `crew/src/prompts.js` explains how to supply or revise estimates and how to abstain.
+* **🛠️ Codebase**
+  * `crew/bin/codedeck-crew.mjs` selects the pinned policy. `crew/bin/crew.cjs` and `crew/src/service/protocol.js` accept and validate `crew estimate` and plan entries.
+  * `crew/src/board/units.js`, `crew/src/board/rows.js` and `crew/src/board/staffing-records.js` check policy and journal data. `shared/crew-performance.mjs` accepts decisions made by the coordinator.
+  * `shared/adaptive-workflow.mjs`, `server/crew-settings.js` and `server/pipelines/development-assignment.js` select v2 for new runs and preserve the saved policy on resume.
+  * `client/src/utils/pipelinesApi.js` accepts previews for both policies. `client/src/components/pipelines/RunWorkflowDialog.jsx` documents who makes the decision.
+  * `crew/README.md`, `docs/steering/product.md` and `docs/steering/api-standards.md` describe the behaviour. In `docs/workflow-audit/`, `crew.json`, `mapping.json`, `operations.json` and `register.md` link the command to its checks.
+* **🧪 Tests**
+  * In `crew/__tests__/`, `adaptive-automatic.test.js`, `adaptive-automatic-prompts.test.js`, `adaptive-estimate-protocol.test.js`, `adaptive-intake-board.test.js` and `protocol-premises.test.js` cover eligibility, reservations, validation and compatibility.
+  * `crew/test-support/stand-in-agent.mjs` and `crew/__tests__/adaptive-staffing-rounds.test.js` exercise overlapping turns and a revised estimate that starts a peer.
+  * `client/src/utils/__tests__/adaptivePreview.test.js` and the server tests in `server/__tests__/` cover preview, launch and resume in `adaptive-intake.test.js`, `adaptive-intake-api.test.js`, `adaptive-intake-profile.test.js`, `adaptive-intake-run.test.js` and `workflow-executor.test.js`.
+  * The server tests in `adaptive-staffing-adapter.test.js`, `adaptive-staffing-journey.test.js`, `adaptive-journeys.test.js`, `adaptive-ready-work-journey.test.js` and `helpers/adaptive-journeys.js` check outcome reporting, recovery and work held for an owner’s answer.
+
 ## [2027-01-01] - Let Codex accept a wrapped first prompt when its logo disappears
 
 ### Executive Summary

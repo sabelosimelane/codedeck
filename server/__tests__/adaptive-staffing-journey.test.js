@@ -35,7 +35,7 @@ function jsonLines(file) {
   return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 }
 
-function stage({ texts = ['Edit checkout', 'Edit delivery'], mode = 'staffing', adaptive = true, setup = null } = {}) {
+function stage({ texts = ['Edit checkout', 'Edit delivery'], mode = 'staffing', adaptive = true, policy = 'adaptive-v1', setup = null } = {}) {
   const root = mkdtempSync('/tmp/staff-server-');
   const home = path.join(root, 'home');
   const main = path.join(root, 'main');
@@ -122,7 +122,7 @@ if (process.argv[2] !== 'ci') {
   const projection = createObjectiveProjection({ runStore, readRunClock,
     requestStore: createRequestStore(db), links: createQualityLinks({ db, runs: runStore, onChange: () => {} }) });
   const query = { workflowRunId: runId, afterSeq: 0, size: 100 };
-  const flags = ['--profile', 'standard', ...(adaptive ? ['--auto-checks', '--policy', 'adaptive-v1', '--intent', 'deliver'] : [])];
+  const flags = ['--profile', 'standard', ...(adaptive ? ['--auto-checks', '--policy', policy, '--intent', 'deliver'] : [])];
   const capture = () => tmux('capture-pane', '-p', '-S', '-200', '-t', 'host:0.0').trim();
   const turnErrors = () => globSync('.codedeck-crew/runs/*/members/*/*-turn-*.log', { cwd: home })
     .flatMap(file => readFileSync(path.join(home, file), 'utf8').split('\n')
@@ -250,6 +250,22 @@ it('admits useful work, reads overlapping live turns and accounts for both merge
   expect(await ws.collect()).toEqual(receipts);
 }, timeout);
 
+it('reads automatic staffing decisions and the measured outcome through the workflow adapter', async () => {
+  const ws = stage({ mode: 'staffing-revise', policy: 'adaptive-v2' });
+  await ws.start();
+  await ws.complete();
+  const { data } = await ws.staffing();
+  expect(data).toMatchObject([
+    { phase: 'decided', requester: 'service', pieceId: 'P2', action: 'keep', code: 'no_basis' },
+    { phase: 'decided', requester: 'service', pieceId: 'P2', action: 'recruit', memberId: 'm2', gainMs: 300000 },
+    { phase: 'observed', requester: 'service', result: 'merged', memberId: 'm2' },
+  ]);
+  expect(data[2].decisionId).toBe(data[1].decisionId);
+  expect(data[2].elapsedMs).toBeGreaterThan(0);
+  expect(memberIds(ws)).toEqual(['m1', 'm2']);
+  bothFiles(ws);
+}, timeout);
+
 it('keeps the small case solo without a staffing decision', async () => {
   const ws = stage({ texts: ['Edit checkout'] });
   await ws.start();
@@ -321,7 +337,7 @@ it('keeps standalone settings and a run without a policy compatible with the exi
   expect(settings).toMatchObject({ enabled: true, profiles: { standard: { staffing: 'self' } } });
   const agent = { id: 'saved-agent', name: 'Saved launcher', launchCommand: launch };
   expect(await ws.crew.adaptiveAgent({ host: 'local', agents: [agent], intent: 'deliver' })).toMatchObject({
-    agent: { ...agent, launchCommand: launch + ' --auto-checks --policy adaptive-v1 --intent deliver' },
+    agent: { ...agent, launchCommand: launch + ' --auto-checks --policy adaptive-v2 --intent deliver' },
     profile: { name: 'standard', limits: settings.profiles.standard.limits },
   });
   await ws.start();

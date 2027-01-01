@@ -580,7 +580,7 @@ describe('adaptive workflow definition', () => {
   });
 
   it('keeps the adaptive definition out of the templates that are saved at startup, with one Develop and independent Verify', () => {
-    expect(ADAPTIVE_POLICY).toBe('adaptive-v1');
+    expect(ADAPTIVE_POLICY).toBe('adaptive-v2');
     expect(ADAPTIVE_TEMPLATE).toMatchObject({ version: 1, id: 'adaptive-workflow', name: 'Adaptive Workflow', kind: 'other', agentsDecide: true, progressFile: null,
       nodes: [
         { name: 'Develop', role: 'Developer', repeat: { mode: 'once' } },

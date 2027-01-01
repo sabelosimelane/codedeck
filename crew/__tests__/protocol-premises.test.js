@@ -44,6 +44,7 @@ const commands = [
   ['premise', 'premise', {premise}],
   ['board', 'board', {}], ['status', 'status', {}], ['brief', 'brief', {}],
   ['plan.add', 'planAdd', plan], ['piece.add', 'pieceAdd', piece],
+  ['estimate', 'submitEstimate', { piece: 'P2', config: 'builder', reason: 'No evidence', handoff: 'Build part two', abstain: true }],
   ['piece.amend', 'pieceAmend', { id: 'P1', title: 'Second' }],
   ['piece.drop', 'pieceDrop', { id: 'P1' }], ['piece.list', 'pieceList', page],
   ['piece.show', 'pieceShow', { id: 'P1' }], ['claim', 'claim', { id: 'P1' }],

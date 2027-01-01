@@ -20,6 +20,7 @@ const COMMANDS = {
   status: {},
   brief: {},
   'plan add': { file: true },
+  estimate: { file: true },
   'piece add': { flags: { ...pieceFlags, '--issue-ids': ['issueIds', list], '--activity': ['activity', String],
     '--premise': ['premise', readPremise], '--repairs': ['repairs', list], '--findings': ['findings', readFindings], '--classification': ['classification', String],
     '--reason': ['reason', String], '--check-id': ['checkId', String], '--assumes': ['assumes', String] } },

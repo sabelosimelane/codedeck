@@ -15,6 +15,19 @@ const OBLIGATIONS_FILE = /^\.codedeck\/runs\/[A-Za-z0-9_-]+\/obligations\.json$/
 const SHA256 = /^[0-9a-f]{64}$/;
 export const INTENTS = ['deliver', 'diagnose'];
 
+/** Keep the v1 shape intact for saved runs. Only the launcher selects the v2 rules. */
+export function checkedAdaptive(policy, caller) {
+  if (policy === null) return null;
+  demand(isObject(policy) && Object.hasOwn(policy, 'intent') && INTENTS.includes(policy.intent),
+    `${caller}: adaptive must be null or have intent deliver or diagnose`);
+  for (const key of Object.keys(policy)) {
+    if (key === 'intent') continue;
+    demand(key === 'autoEval' || key === 'barrier', `${caller}: unexpected adaptive field`);
+    demand(typeof policy[key] === 'boolean', `${caller}: adaptive.${key} must be a boolean`);
+  }
+  return Object.freeze({ ...policy });
+}
+
 export const digestOf = value => createHash('sha256').update(value).digest('hex');
 
 export const briefUnit = () => ({ id: 'B1', text: EVERYTHING, line: null, digest: digestOf(EVERYTHING) });

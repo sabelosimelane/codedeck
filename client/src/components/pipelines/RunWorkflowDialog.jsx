@@ -168,7 +168,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const adaptiveRun = isAdaptiveWorkflow(selectedWorkflow);
   const identities = useAttachmentIdentities(adaptiveRun ? attachments : null);
 
-  // An Adaptive run starts one member, who decides whether another is worth it.
+  // An Adaptive run starts one member. The coordinator evaluates work for peers.
   const developmentProfiles = (savedDevelopment?.profiles ?? []).map(item => (adaptiveRun && item.staffing !== 'self'
     ? { ...item, problem: `The Adaptive Workflow needs a profile where the agents decide. Choose another than ${item.name}.` } : item));
   const usedProfile = developmentProfiles.find(item => item.name === (profileChoice ?? savedDevelopment.profile));

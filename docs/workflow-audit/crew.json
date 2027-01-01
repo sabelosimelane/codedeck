@@ -1012,13 +1012,21 @@
   {
     "id": "adaptive-launch-options",
     "owner": "Crew service",
-    "rule": "`--policy adaptive-v1` and `--intent deliver` or `diagnose` go together and need `--auto-checks` and a self staffing profile. Anything else is refused before dispatch, and without a policy the automatic pair is unchanged.",
+    "rule": "New Adaptive runs pin adaptive-v2. Resume retains the saved v1 or v2 policy. Both require an intent of deliver or diagnose, automatic checks and a self staffing profile. Without a policy the automatic pair is unchanged.",
     "risk": "critical",
     "sources": [
       "crew/bin/codedeck-crew.mjs",
-      "crew/src/crew.js"
+      "crew/src/crew.js",
+      "crew/src/board/units.js",
+      "shared/adaptive-workflow.mjs",
+      "server/crew-settings.js",
+      "server/pipelines/development-assignment.js"
     ],
     "proof": [
+      [
+        "server/__tests__/adaptive-intake-profile.test.js",
+        "keeps the pinned policy"
+      ],
       [
         "crew/__tests__/adaptive-intake.test.js",
         "with one builder session and no separate split turn"
@@ -1088,7 +1096,7 @@
   {
     "id": "adaptive-plan-order",
     "owner": "Crew board",
-    "rule": "In an adaptive round a member claims in the order of the plan and holds no piece that cannot be merged yet. Only an admitted reservation passes an earlier open piece. Other rounds may claim in any order.",
+    "rule": "Adaptive members claim merge-ready work in plan order. Only an admitted reservation can pass an earlier open piece. Under v2 a peer can build before a merge prerequisite, while preserving the capacity and files needed for that prerequisite. The merge itself must wait.",
     "risk": "critical",
     "sources": [
       "crew/src/board/board.js"
@@ -1101,6 +1109,10 @@
       [
         "crew/__tests__/adaptive-intake-board.test.js",
         "never lets its one member hold a piece that cannot be merged yet"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "reserves a peer only for a safe early build and refuses its premature finish"
       ],
       [
         "crew/__tests__/adaptive-intake-board.test.js",
@@ -1178,7 +1190,7 @@
   {
     "id": "adaptive-staffing-admission",
     "owner": "Crew staffing",
-    "rule": "An adaptive round adds a peer only for an open, covered piece that waits for nothing and shares no path with held work, within every limit of the round, and only when a complete estimate shows an earlier finish after all overhead. A free peer comes before a new one. Anything else keeps the assignment, with its reason.",
+    "rule": "An adaptive round adds a peer only for covered work that can start safely, fits the limits and will finish earlier after overhead according to a complete estimate. A free peer comes before a new one. In v2 the coordinator evaluates the plan and revisions while the builder works, recording the decision and the outcome.",
     "risk": "critical",
     "sources": [
       "crew/src/admission.js",
@@ -1190,6 +1202,14 @@
       [
         "crew/__tests__/adaptive-staffing.test.js",
         "projects 14 to 9 minutes, gains 5 minutes and records added effort separately"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-rounds.test.js",
+        "automatically staffs a v2 plan while the first builder is still working"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "reconsiders an unprofitable start once an idle peer is available"
       ],
       [
         "crew/__tests__/adaptive-staffing-integration.test.js",
@@ -1495,6 +1515,10 @@
         "asks the program for one page and returns only the public fields"
       ],
       [
+        "server/__tests__/adaptive-staffing-journey.test.js",
+        "reads automatic staffing decisions and the measured outcome through the workflow adapter"
+      ],
+      [
         "server/__tests__/adaptive-staffing-adapter.test.js",
         "requires ascending numbers, and each phase of a decision once"
       ],
@@ -1507,7 +1531,7 @@
   {
     "id": "adaptive-staffing-request",
     "owner": "Crew protocol",
-    "rule": "A member of an adaptive round is told when and how to ask for a peer, and a peer is told which piece it holds. The estimate is checked whole at the command and the socket.",
+    "rule": "With room for peers, the v2 planner must estimate or explicitly abstain for each independent opportunity. The estimate command accepts revisions during a turn. Invalid entries roll back the plan. The v1 request remains available to pinned runs.",
     "risk": "standard",
     "sources": [
       "crew/src/prompts.js",
@@ -1519,6 +1543,18 @@
       [
         "crew/__tests__/adaptive-staffing-prompts.test.js",
         "gives one example estimate the policy accepts"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic.test.js",
+        "requires complete, distinct staffing entries before opening independent work, atomically"
+      ],
+      [
+        "crew/__tests__/adaptive-estimate-protocol.test.js",
+        "crew estimate needs --file and forwards validated entries to submitEstimate"
+      ],
+      [
+        "crew/__tests__/adaptive-automatic-prompts.test.js",
+        "requires evidence or explicit abstention and revisits decisions"
       ],
       [
         "crew/__tests__/adaptive-staffing-prompts.test.js",

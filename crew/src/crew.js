@@ -13,7 +13,7 @@ import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } fr
 import { openDatabase } from './board/db.js';
 import { roundBudget } from './budget.js';
 import { internalRepair, readRows } from './board/rows.js';
-import { readUnits } from './board/units.js';
+import { checkedAdaptive, readUnits } from './board/units.js';
 import { MOST_ANSWER, protectedKind } from './board/recovery-records.js';
 import { loadProjectConfig } from './config.js';
 import { discoverChecks } from './discover-checks.js';
@@ -106,15 +106,28 @@ const shownQuestion = ({ id, question, recommended, options }, bound) => ({
   question: bound ? `[${id}] ${question}` : question, recommended, ...(options.length > 0 && { options }),
 });
 
+/** Evaluate open adaptive staffing opportunities using the board's transactional evaluateStaffing(). */
+export function evaluateAdaptiveOpportunities({ board, runId, pieces, members }) {
+  const requester = members.find(member => member.id !== 'reporter' && !['failed', 'retired'].includes(member.status)
+    && pieces.some(piece => !piece.held && piece.claimed_by === member.id && ['claimed', 'merging'].includes(piece.status)));
+  if (!requester) return [];
+  const decisions = [];
+  for (const piece of pieces) {
+    if (piece.kind !== 'work' || piece.investigation || piece.status !== 'open' || piece.held || piece.reserved || piece.recovery) continue;
+    const proposal = board.latestEstimate(runId, piece.id);
+    if (!proposal) continue;
+    decisions.push(board.evaluateStaffing(runId, { requester: requester.id, piece: piece.id, ...proposal }));
+  }
+  return decisions;
+}
+
 export async function openCrew({
   worktree, home, profileName, print, onCounts = () => {}, env = process.env, services = createServices({ home }),
   now = () => new Date(), usageRestMs = USAGE_REST_MS, autoChecks = false, adaptive = null, stopMs = 15_000, random = Math.random,
 }) {
   absolute(worktree, 'openCrew: worktree');
   demand(typeof autoChecks === 'boolean', 'openCrew: autoChecks must be a boolean');
-  demand(adaptive === null || (isObject(adaptive) && Object.keys(adaptive).length === 1
-    && Object.hasOwn(adaptive, 'intent') && ['deliver', 'diagnose'].includes(adaptive.intent)),
-    'openCrew: adaptive must be null or have intent deliver or diagnose');
+  adaptive = checkedAdaptive(adaptive, 'openCrew');
   demand(adaptive === null || autoChecks, 'openCrew: adaptive needs automatic check discovery');
   const paired = autoChecks && adaptive === null;
   absolute(home, 'openCrew: home');
@@ -1031,6 +1044,15 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         if (slot) {
           board.setStatus(runId, addBuilder(runId, slot), 'preparing');
           continue;
+        }
+        if (adaptive?.autoEval) {
+          const decisions = evaluateAdaptiveOpportunities({ board, runId, pieces: current.pieces, members: current.members });
+          for (const d of decisions) {
+            if (d.replayed) continue;
+            const timing = d.gainMs === null ? '' : ` (projected gain ${d.gainMs / 1000}s)`;
+            print(`Staffing ${d.decision}: ${d.pieceId} ${d.action}${d.memberId ? ' ' + d.memberId : ''} [${d.code}]${timing}`);
+          }
+          if (decisions.some(d => !d.replayed && (d.action === 'recruit' || d.action === 'wake'))) continue;
         }
 
         const available = builders().filter(member => !['failed', 'retired', 'preparing'].includes(member.status) && !resting.has(member.id) && !blocked.has(member.id));

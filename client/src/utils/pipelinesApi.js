@@ -5,6 +5,7 @@ import { isUuidV4, validatePackage } from '../../../shared/workflow-package.mjs'
 import { parseAgentReliability } from './agentReliability';
 import { parseAgentPlugin } from './agentPlugins';
 import { parseResumeCause } from '../../../shared/resume-cause.mjs';
+import { isAdaptivePolicy } from '../../../shared/adaptive-workflow.mjs';
 
 const BASE = '/api/pipelines';
 
@@ -687,7 +688,7 @@ function checkAdaptive(block, sent) {
   const object = (value, field) => previewField(value !== null && typeof value === 'object', field);
   const phaseNumber = value => value === null || atLeast(value, 0);
   object(block, 'adaptive');
-  previewField(block.policy === 'adaptive-v1', 'adaptive.policy');
+  previewField(isAdaptivePolicy(block.policy), 'adaptive.policy');
   previewField(['deliver', 'diagnose'].includes(block.intent), 'adaptive.intent');
   previewField(block.progressFile === null || isText(block.progressFile), 'adaptive.progressFile');
   if (block.phase !== null) {

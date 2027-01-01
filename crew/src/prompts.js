@@ -98,8 +98,45 @@ const exampleEstimate = '{"basis":{"kind":"comparable","evidence":"a similar for
 
 /** An adaptive round may add a peer only where its profile has room for one (Spec §5.1). */
 const staffed = selfStaffed => selfStaffed !== null && selfStaffed.active > 1 && selfStaffed.total > 1;
+const automatic = (selfStaffed, adaptive) => adaptive.autoEval === true && staffed(selfStaffed);
 
-const adaptiveRules = selfStaffed => (staffed(selfStaffed) ? `Begin alone and build. ${attachments}
+function automaticRules({ members, active, total }, { barrier }) {
+  const target = { piece: 'validation', config: members[0].name, reason: 'The field contract is agreed', handoff: 'Validate email with isValid(email) and test it' };
+  const plan = {
+    scope: 'phase', reason: 'The form and the validator have separate paths',
+    pieces: [
+      { key: 'form', title: 'Form', goal: 'Render and test an email field', covers: ['T1'], paths: ['src/form.js', 'test/form.js'], depends_on: [] },
+      { key: 'validation', title: 'Validator', goal: 'Build and test isValid(email)', covers: ['T2'], paths: ['src/valid.js', 'test/valid.js'], depends_on: [] },
+    ],
+    staffing: [{ ...target, estimate: {
+      basis: { kind: 'comparable', evidence: 'The signup form took 8 min and its validator took 6 min including tests' },
+      work: [{ piece: 'P1', ms: 480000 }, { piece: 'P2', ms: 360000 }],
+      startupMs: 60000, briefingMs: 60000, integrationMs: 30000, verificationMs: 30000,
+      exclusive: [], output: 'Email validator and tests', stop: 'Validator tests pass and the piece is finished',
+    } }],
+  };
+  return `## Automatic staffing
+Begin alone. ${attachments}
+CodeDeck decides whether to recruit, wake an idle member or keep the assignment. Available configs include ${members.map(one => `${one.name} (${one.provider} ${one.model})`).join(', ')}. At most ${active} active and ${total} starts per round.
+- If you hold split, separate independently buildable work now. In \`crew plan add --file <json>\`, include a \`staffing\` array with exactly one entry per eligible open piece, even if you expect to work alone.
+- Exclude the first available piece claimed for you, pieces whose paths overlap yours and pieces waiting to start. ${barrier ? 'Use depends_on only when work cannot start. Use merge_after when work can start now but must merge later. Such pieces are eligible.' : 'Here depends_on and merge_after both block the start of work.'}
+- Each entry takes a plan key in \`piece\`, a listed config, a reason, a handoff and either an estimate or explicit abstention. Missing or duplicate entries invalidate the whole plan. Use [] if none qualify.
+- In estimate.work include every unfinished piece once, including your own and work waiting on dependencies. Exclude pieces on hold for the owner or recovery. Give remaining time in milliseconds. Use board IDs following the split ID (P1, P2, ... in plan order after P0). Use the same IDs for exclusive resources.
+- In \`crew status\`, compare staffing.ready with staffing.decisions to spot newly available work or stale estimates. staffing.merged lists elapsedMs from the last claim to merge. Use those times only for comparable work.
+- For basis.kind "comparable", cite observed timings for similar work. For "judgement", give specific evidence such as the number of cases and measured time per case. Include startup, briefing, integration and verification costs.
+Example only, with two independent pieces. Replace the times and evidence with your own.
+${JSON.stringify(plan)}
+If you lack evidence, abstain for that piece and omit the estimate. Never guess durations.
+${JSON.stringify({ ...target, reason: 'No comparable run or measured case time', abstain: true })}
+- During this turn, check \`crew status\` after a claim, a merge, new work or new timing evidence. If eligibility, remaining work or evidence changes materially, submit a fresh estimate or abstention for each affected open piece immediately with \`crew estimate --file <json>\`. Use one entry per file with the actual piece ID (e.g. "P2") in place of the plan key. Do not repeat an unchanged submission.
+- On "keep", continue building. A peer takes only its piece, stops at its stop condition, then claims the next piece or ends its turn.
+- \`crew retire [<id>] --reason "<why>"\` retires a member that nothing is left for.`;
+}
+
+function adaptiveRules(selfStaffed, adaptive) {
+  if (automatic(selfStaffed, adaptive)) return automaticRules(selfStaffed, adaptive);
+  if (!staffed(selfStaffed)) return soleRules;
+  return `Begin alone and build. ${attachments}
 Ask for a peer only for an OPEN piece that can be built apart from yours, and only when the same remaining work then finishes earlier:
 \`crew recruit --config <name> --piece <P> --reason "<why>" --handoff "<what the newcomer should know>" --estimate '<json>'\`
 Configs: ${selfStaffed.members.map(one => `${one.name} (${one.provider} ${one.model})`).join(', ')}. At most ${selfStaffed.active} at once and ${selfStaffed.total} in a round. A valid estimate:
@@ -107,7 +144,8 @@ ${exampleEstimate}
 - List every unfinished piece in work, with the time still needed in milliseconds. If you have no grounds for the times, give basis {"kind":"unknown","evidence":null} rather than guess.
 - CodeDeck decides, and may wake an idle member instead. On "keep", build it yourself and do not ask again unless the board changed.
 - The peer takes only its piece, stops at its stop condition, then claims the next piece or ends its turn.
-- \`crew retire [<id>] --reason "<why>"\` retires a member that nothing is left for.` : soleRules);
+- \`crew retire [<id>] --reason "<why>"\` retires a member that nothing is left for.`;
+}
 const exampleHypothesis = '{"cause":{"key":"stale-total","claim":"The total is read before the last write is stored"},"symptoms":["T1"],"prediction":"The total is one entry behind after a quick second save","probe":{"file":"test/total.test.js","name":"total after two quick saves"},"control":{"file":"test/total.test.js","name":"total after two saves that are awaited"},"falsifier":"The total is also behind when each save is awaited","stop":"Both cases have run on the same files","purpose":"cause","paths":["src/total.js"],"separate":null}';
 const exampleCheck = '{"runner":"vitest","cwd":"./","file":"test/total.test.js","name":"total after two quick saves","risk":"stale-read","purpose":"focused","reason":null,"reads":[]}';
 const exampleEvidence = '{"hypothesis":"H1","relation":"supports","explains":["T1"],"basis":{"kind":"contrast","failing":"C1","control":"C2"},"observation":"Two quick saves show the first total, two awaited saves the second","paths":["src/total.js"]}';
@@ -189,12 +227,12 @@ ${commands}
 ${paired ? `- \`crew wake <id> "<text>"\` gives a waiting member a turn, for work that is newly ready or urgent. A message to one member also wakes it if it waits; one to all wakes nobody. Say what you need of it: each turn costs time and tokens.
 ` : ''}- ${workflow ? 'If a targeted test' : 'A failed check names the failing tests and the file with its whole output. If one'} fails for a reason outside your piece, or only sometimes, put it on the board with \`crew note add --kind failure\` before you go on.
 - ${ownerDecisions ? ownerQuestionGuide : '`crew ask-owner --question "<q>" --recommended "<answer>" [--option "<choice>"]...` only for what you cannot decide; then end your turn.'}
-${adaptive ? `${adaptiveRules(selfStaffed)}\n${investigating}` : paired && selfStaffed
+${adaptive ? `${adaptiveRules(selfStaffed, adaptive)}\n${investigating}` : paired && selfStaffed
     ? `Split all independently buildable work into separate pieces. The scheduler assigns developers to every independent ready piece, up to ${selfStaffed.active} at once and ${selfStaffed.total} starts per round. End your turn after finishing your assignment.`
     : selfStaffed ? crewSize(selfStaffed) : ''}
 ## Splitting
 Whoever claims the \`split\` piece reads the brief and the phase and adds every piece at once with \`crew plan add --file <json>\`:
-${adaptive ? `${singlePieceExample}\n- ${adaptiveSplit}` : paired ? pairedSplit : manualSplit}
+${adaptive ? `${automatic(selfStaffed, adaptive) ? 'Use the plan format under Automatic staffing.' : singlePieceExample}\n- ${adaptiveSplit}` : paired ? pairedSplit : manualSplit}
 - \`scope\` is "phase" when the brief asks for the units below, or "follow_up" when it asks for something else first, such as repairs.
 ${adaptive?.intent === 'diagnose' ? diagnosis : ''}
 
@@ -221,7 +259,7 @@ ${brief}`;
 export function nextPrompt({ pending = [], adaptive = null, ownerDecisions = false, workflow = false, held, claimable, messages, needsUpdate, pieces, uncovered = [], selfStaffed = null }) {
   checkWorkflow(workflow);
   const parts = [];
-  if (adaptive) parts.push(adaptiveRules(selfStaffed), investigating, held?.kind === 'split' ? adaptiveSplit : adaptiveOrder);
+  if (adaptive) parts.push(adaptiveRules(selfStaffed, adaptive), investigating, held?.kind === 'split' ? adaptiveSplit : adaptiveOrder);
   if (ownerDecisions) parts.push(ownerQuestionGuide);
   if (adaptive?.intent === 'diagnose') parts.push(diagnosis);
   if (held?.kind === 'split' && adaptive) parts.push('You already hold split. Read the current units with `crew status` and the objective with `crew brief`.');

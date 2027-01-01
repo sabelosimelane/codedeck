@@ -122,6 +122,36 @@ const changes = fields => Object.fromEntries(Object.entries(fields).map(([name, 
 const memberId = matching(MEMBER, 'must be a member, such as m2');
 const noteFields = { kind: required(kind), body: required(textOf(2000)), paths: optional(list(0, 10, path), []) };
 
+const estimateFields = pieceCheck => ({
+  piece: required(pieceCheck),
+  config: required(matching(NAME, 'must be the name of a member of the profile')),
+  reason: required(textOf(500)),
+  handoff: required(textOf(2000)),
+  estimate: optional((value, at) => value === null ? [] : structured(validateEstimate)(value, at)),
+  abstain: optional(test('must be a boolean', value => typeof value === 'boolean'), false),
+});
+
+function checkEstimateChoice({ abstain, estimate }, prefix, problems) {
+  const supplied = estimate !== null && estimate !== undefined;
+  if (abstain && supplied) problems.push([`${prefix}estimate`, 'must be omitted or null when abstain is true']);
+  if (!abstain && !supplied) problems.push([`${prefix}estimate`, 'is required when abstain is false']);
+}
+
+// A plan refers to a piece by key. Later submissions refer to it by its assigned ID.
+function estimateEntry(value, at, plan) {
+  if (!isObject(value)) return [[at, 'must be an object']];
+  const problems = [];
+  const found = read(value, estimateFields(plan ? key : pieceId), `${at}.`, problems);
+  if (!problems.length) checkEstimateChoice(found, `${at}.`, problems);
+  return problems;
+}
+
+export function validateEstimateEntry(entry, at = 'estimate', plan = false) {
+  const problems = estimateEntry(entry, at, plan);
+  if (problems.length) throw new TypeError(problems.map(([field, what]) => `${field}: ${what}`).join('\n'));
+  return entry;
+}
+
 /** Each command: the board operation, its fields, and whether one of the changeable fields is needed. */
 const COMMANDS = {
   // The owner's alone: the service takes it only with the owner's token.
@@ -129,7 +159,13 @@ const COMMANDS = {
   'recovery.answer': { run: 'recoveryAnswer', fields: answerFields },
   status: { run: 'status', fields: {} },
   brief: { run: 'brief', fields: {} },
-  'plan.add': { run: 'planAdd', fields: { scope: required(oneOf(['phase', 'follow_up'])), reason: required(textOf(500)), pieces: required(pieces) } },
+  'plan.add': { run: 'planAdd', fields: {
+    scope: required(oneOf(['phase', 'follow_up'])),
+    reason: required(textOf(500)),
+    pieces: required(pieces),
+    staffing: optional(list(0, 30, (entry, at) => estimateEntry(entry, at, true))),
+  } },
+  estimate: { run: 'submitEstimate', fields: estimateFields(pieceId) },
   'piece.add': { run: 'pieceAdd', fields: { ...pieceFields(pieceId), ...issueFields, repairs: optional(list(1, 30, pieceId)),
     assumes: optional(matching(/^H[1-9]\d*$/, 'must be a hypothesis, such as H1')),
     premise: optional(structured(validatePremise)), findings: optional(structured(validateFindings)), classification: optional(oneOf(classifications)), reason: optional(textOf(1000)), checkId: optional(unit) } },
@@ -221,6 +257,7 @@ export function readCommand(command, args) {
   // even on failure, or a retry could silently shed the rejected fields.
   const input = command === 'plan.add' && Array.isArray(args.pieces) ? { ...args, pieces: [...args.pieces] } : args;
   const found = read(input, fields, '', problems);
+  if (!problems.length && command === 'estimate') checkEstimateChoice(found, '', problems);
   if (command === 'ask-owner' && args.recommended === undefined && !OWNER_FLAGS.some(name => Object.hasOwn(args, name))) {
     problems.push(['recommended', 'is required']);
   }

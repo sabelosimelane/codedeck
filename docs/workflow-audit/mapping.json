@@ -25,6 +25,7 @@
   "command:status": "crew-planning",
   "command:brief": "crew-planning",
   "command:plan.add": "crew-planning",
+  "command:estimate": "adaptive-staffing-request",
   "command:piece.add": "crew-planning",
   "command:piece.amend": "crew-planning",
   "command:piece.drop": "crew-planning",

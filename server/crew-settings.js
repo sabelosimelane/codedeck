@@ -6,6 +6,7 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ADAPTIVE_POLICY, isAdaptivePolicy } from '../shared/adaptive-workflow.mjs';
 import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
 import { DEVELOPMENT_PROFILE_RULE, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
@@ -22,7 +23,6 @@ const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
 // Only the interactive form accepts a step's prompt. A --brief command runs a file and exits.
 const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
 
-const ADAPTIVE_POLICY = 'adaptive-v1';
 const INTENTS = ['deliver', 'diagnose'];
 // The crew program's own ranges; a saved profile is checked again where it is pinned to a run.
 const LIMIT_RANGES = { active: [1, 8], total: [1, 32], minutes: [10, 1440], turnMinutes: [5, 180], turnsPerPiece: [1, 30] };
@@ -320,6 +320,8 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
       if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
       if (!INTENTS.includes(intent)) throw new Error('crew settings: intent must be deliver or diagnose');
+      const policy = Object.hasOwn(selection, 'pinnedPolicy') ? selection.pinnedPolicy : ADAPTIVE_POLICY;
+      if (!isAdaptivePolicy(policy)) throw new Error('crew settings: pinnedPolicy must be adaptive-v1 or adaptive-v2');
       checkChosen(selection);
       const launchers = launchersOf(agents);
       if (host !== 'local') throw new CrewSettingsError(`Adaptive runs work on this machine only, not on ${host}.`, 409);
@@ -335,7 +337,7 @@ export function createCrewSettings({ program = PROGRAM, execFile = nodeExecFile,
       checkAdaptiveProfile(name, profile);
       const { active, total, minutes, turnMinutes, turnsPerPiece, tokens } = profile.limits;
       return {
-        agent: { ...agent, launchCommand: `${command} --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}` },
+        agent: { ...agent, launchCommand: `${command} --auto-checks --policy ${policy} --intent ${intent}` },
         profile: {
           name,
           revision: createHash('sha256').update(JSON.stringify(profile)).digest('hex'),

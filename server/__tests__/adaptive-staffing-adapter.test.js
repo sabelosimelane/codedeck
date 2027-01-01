@@ -42,6 +42,18 @@ describe('adaptive-staffing: the page the adapter accepts', () => {
     expect(execFile.mock.calls[0][1].slice(1)).toEqual(['staffing', JSON.stringify(request)]);
   });
 
+  it('keeps the service requester on the decision and its observed outcome', () => {
+    const rows = [decided, observed].map(row => ({ ...row, requester: 'service' }));
+    expect(read(rows).data).toEqual(rows.map(named));
+  });
+
+  it.each([decided, observed])('restricts the service identity to the requester of a $phase row', row => {
+    for (const requester of ['Service', 'service-1', null]) {
+      expect(() => read([{ ...row, requester }])).toThrow('data[0].requester');
+    }
+    expect(() => read([{ ...row, memberId: 'service' }])).toThrow('data[0].memberId');
+  });
+
   it('accepts a wake, a refusal with and without a projection, an attachment and an empty page', () => {
     const rows = [
       { ...decided, action: 'wake', code: 'idle_peer' }, kept, { ...decided, action: 'keep', code: 'no_gain', memberId: null, withMs: 840_001, gainMs: -1 },

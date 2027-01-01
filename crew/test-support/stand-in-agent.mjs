@@ -11,7 +11,8 @@ const prompt = readFileSync(0, 'utf8');
 const session = argv[argv.findIndex(arg => arg === '--session-id' || arg === '--resume') + 1];
 const mode = process.env.STANDIN_MODE || 'build';
 // `staffing` asks for a peer for the second piece; `staffing-no-gain` asks where a peer would save nothing.
-const staffing = mode === 'staffing' || mode === 'staffing-no-gain';
+const automaticStaffing = mode === 'staffing-auto' || mode === 'staffing-revise';
+const staffing = mode === 'staffing' || mode === 'staffing-no-gain' || automaticStaffing;
 const investigating = mode === 'investigate';
 // `recovery` works through an adaptive round of repairs as test-support/recovery.js scripts it in the file
 // STANDIN_RECOVERY: {plan, issue, priorApproach, succeed: [attempt], lose, split}. One action a turn. A piece
@@ -515,12 +516,36 @@ async function build() {
         plan.pieces.push({ key: 'second', title: 'Build the client', goal: 'Implement the form', covers: ['T1'], paths: ['src/second/'], depends_on: [] });
         writeFileSync(file, JSON.stringify(plan));
       }
+      let revision;
+      if (automaticStaffing) {
+        const plan = JSON.parse(readFileSync(file, 'utf8'));
+        const target = {
+          piece: plan.pieces[1].key, config: 'builder', reason: 'Distinct folders', handoff: 'Build only the second part.',
+        };
+        revision = {
+          ...target,
+          estimate: {
+            basis: { kind: 'judgement', evidence: 'Two modules comparable to the previous export.' },
+            work: [{ piece: 'P1', ms: 8 * MINUTE }, { piece: 'P2', ms: 6 * MINUTE }],
+            startupMs: MINUTE, briefingMs: MINUTE, integrationMs: MINUTE, verificationMs: 0, exclusive: [],
+            output: 'The committed folder.', stop: 'After the merge.',
+          },
+        };
+        plan.staffing = [mode === 'staffing-revise' ? { ...target, abstain: true } : revision];
+        writeFileSync(file, JSON.stringify(plan));
+      }
       const submitted = crew('plan', 'add', '--file', file);
       if (adaptive) {
         if (crew('status').holds?.id !== Object.values(submitted.pieces)[0]) throw new Error('Planning must also claim the first piece');
         if (mode === 'adaptive-interrupted' && once('adaptive-claimed')) await new Promise(resolve => setTimeout(resolve, 30_000));
       }
-      if (staffing) askForPeer();
+      if (mode === 'staffing-revise') {
+        await until('the first decision', () => crew('status').staffing.decisions.some(d => d.code === 'no_basis'), 50);
+        writeFileSync(file, JSON.stringify({ ...revision, piece: submitted.pieces[revision.piece] }));
+        crew('estimate', '--file', file);
+      }
+      if (automaticStaffing) await until('the coordinator to start a peer', () => crew('status').members.some(m => m.id === 'm2'), 50);
+      else if (staffing) askForPeer();
       if (investigating) await runInvestigation();
       if (mode === 'grow') await grow();
       // One turn for the split, the next for the work.

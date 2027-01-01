@@ -80,7 +80,7 @@ async function setup({ adaptiveSafeguards } = {}) {
     select: vi.fn(async () => null),
     selectAdaptive: vi.fn(async ({ agents, intent }) => {
       const found = agents.find(item => item.name === 'Builders');
-      return { agent: { ...found, launchCommand: `${found.launchCommand} --auto-checks --policy adaptive-v1 --intent ${intent}` }, profile: { ...profile } };
+      return { agent: { ...found, launchCommand: `${found.launchCommand} --auto-checks --policy adaptive-v2 --intent ${intent}` }, profile: { ...profile } };
     }),
     checkRoot: vi.fn(async () => {}),
     owns: command => /^builders run( |$)/.test(command),
@@ -135,7 +135,7 @@ describe('the Adaptive preview', () => {
     expect(response.body).toMatchObject({ ready: true, pendingCount: 0, digest: expect.stringMatching(/^[a-f0-9]{64}$/) });
     const { obligations, ...adaptive } = response.body.adaptive;
     expect(adaptive).toEqual({
-      policy: 'adaptive-v1', intent: 'deliver', progressFile: null, phase: null, obligationCount: 2, attachments: [],
+      policy: 'adaptive-v2', intent: 'deliver', progressFile: null, phase: null, obligationCount: 2, attachments: [],
       profile: { name: 'balanced', limits: LIMITS }, verifier: { name: 'Checker' },
     });
     expect(obligations.map(item => item.text)).toEqual(['Write one row per shift', 'Refuse an empty rota']);
@@ -201,12 +201,12 @@ describe('an Adaptive start', () => {
       ['Write one row per shift', TODO, 2], ['Refuse an empty rota', TODO, 2],
     ]);
     expect(block).toEqual({
-      policy: 'adaptive-v1', intent: 'deliver', profile: ctx.profile, decisions: 'owner-v1',
+      policy: 'adaptive-v2', intent: 'deliver', profile: ctx.profile, decisions: 'owner-v1',
       obligationsDigest: sha(obligationsFile({ intent: 'deliver', progressFile: TODO, obligations, decisions: 'owner-v1' })),
     });
     expect(definition.progressFile).toBe(TODO);
     const developer = definition.steps.find(step => step.name === 'Develop').agent;
-    expect(developer).toMatchObject({ id: ctx.builders.id, launchCommand: 'builders run --auto-checks --policy adaptive-v1 --intent deliver' });
+    expect(developer).toMatchObject({ id: ctx.builders.id, launchCommand: 'builders run --auto-checks --policy adaptive-v2 --intent deliver' });
     expect(definition.steps.find(step => step.name === 'Verify').agent.id).toBe(ctx.checker.id);
     const snapshot = ctx.runStore.quality.latestSnapshot(response.body.id).body;
     for (const item of obligations) expect(snapshot.requirements.filter(({ id }) => id === item.id)).toHaveLength(1);
@@ -482,7 +482,7 @@ describe('the team of an Adaptive run', () => {
     ctx.policy.selectAdaptive.mockClear();
     const response = await change(ctx, id, { teamId: ctx.team.id });
     expect(response.status, JSON.stringify(response.body)).toBe(200);
-    expect(ctx.policy.selectAdaptive).toHaveBeenCalledWith(expect.objectContaining({ host: 'local', intent: 'diagnose' }));
+    expect(ctx.policy.selectAdaptive).toHaveBeenCalledWith(expect.objectContaining({ host: 'local', intent: 'diagnose', pinnedPolicy: 'adaptive-v2' }));
     expect(ctx.policy.select).not.toHaveBeenCalled();
     expect(ctx.runStore.get(id).definition.steps.find(step => step.name === 'Develop').agent.launchCommand).toContain('--intent diagnose');
   });
