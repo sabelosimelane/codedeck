@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { runGit } from './run-worktree.js';
 
 const workspaceName = /^workspace-(\d+)-(\d+)$/;
-const LAUNCHER = 'server.sh';
+const LINK_MODE = '120000';
 // What a build or test run writes beside the packages it uses. Not copied, and no change when it appears.
 const TOOL_CACHES = new Set(['.vite', '.vite-temp', '.vitest', '.cache']);
 const PARALLEL_FILES = 32;
@@ -147,9 +147,14 @@ async function ignoredPaths(git, paths) {
 }
 
 async function gitEntries(git) {
-  const tracked = splitGitNames(await git(['ls-files', '--cached', '-z']));
+  // Each entry reads "<mode> <object> <stage>\t<path>".
+  const tracked = splitGitNames(await git(['ls-files', '--cached', '--stage', '-z']))
+    .map(entry => ({ mode: entry.slice(0, entry.indexOf(' ')), name: entry.slice(entry.indexOf('\t') + 1) }));
   const untracked = splitGitNames(await git(['ls-files', '--others', '--exclude-standard', '-z']));
-  return { tracked: new Set(tracked), names: new Set([...tracked, ...untracked]) };
+  return {
+    links: new Set(tracked.filter(({ mode }) => mode === LINK_MODE).map(({ name }) => name)),
+    names: new Set([...tracked.map(({ name }) => name), ...untracked]),
+  };
 }
 
 /** Whether a repository path belongs to an installed dependency, which no correction may change. */
@@ -172,21 +177,37 @@ async function forEachFile(items, work) {
   if (failure) throw failure.error;
 }
 
-// The checkout manifest pins the shared launcher as UNCOMPARED. Inspect only the link itself.
-async function sharedLauncher(source, tracked) {
-  if (!tracked.has(LAUNCHER)) return false;
-  const path = join(source, LAUNCHER);
-  if (!(await lstat(path))?.isSymbolicLink()) return false;
-  const target = await fs.readlink(path);
-  return isAbsolute(target) && resolve(target) === target && target.endsWith('/dev-scripts/server.sh');
+async function leadsOutside(root, path) {
+  const link = await fs.readlink(path);
+  if (isAbsolute(link) || !isInside(root, resolve(dirname(path), link))) return true;
+  const physical = await physicalPath(path);
+  return physical !== null && !isInside(root, physical);
+}
+
+/**
+ * The links Git tracks that lead out of the checkout, such as a script shared between projects. The
+ * workspace does without them: a copied one would let a write in the workspace reach another place.
+ * One that is new or differs from what Git holds is left for readEntry to refuse.
+ */
+async function outsideLinks(git, source, links) {
+  const outside = new Set();
+  for (const name of links) {
+    relativePath(name, 'Git path');
+    const path = join(source, name);
+    if (!await parentDirectory(source, name, { allowMissing: true }) || !(await lstat(path))?.isSymbolicLink()) continue;
+    if (!await leadsOutside(source, path)) continue;
+    const changed = await git(['diff', '--no-ext-diff', '--name-only', '-z', '--', ':(top,literal)' + name]);
+    if (!changed) outside.add(name);
+  }
+  return outside;
 }
 
 /** The Git files of a checkout, every folder that holds one, and its ignored dependency folders. */
 async function checkoutView({ repository, source }, execFile) {
   const git = invokeGit(execFile, source);
-  const { names, tracked } = await gitEntries(git);
-  const omittedLauncher = await sharedLauncher(source, tracked);
-  if (omittedLauncher) names.delete(LAUNCHER);
+  const { names, links } = await gitEntries(git);
+  const omitted = await outsideLinks(git, source, links);
+  for (const name of omitted) names.delete(name);
   const known = new Set(['']);
   for (const name of names) {
     relativePath(name, 'Git path');
@@ -201,7 +222,7 @@ async function checkoutView({ repository, source }, execFile) {
     if (!stat?.isDirectory() && !stat?.isSymbolicLink()) continue;
     if ((await ignoredPaths(git, [name + (stat.isDirectory() ? '/' : '')])).size) dependencies.push(name);
   }
-  return { repository, source, git, names, omittedLauncher, known, dependencies };
+  return { repository, source, git, names, omitted, known, dependencies };
 }
 
 async function physicalPath(path) {
@@ -472,9 +493,10 @@ export async function readWorkspaceChanges({ places, execFile }) {
   const excluded = [...new Set(roots.map(({ workspace }) => dirname(workspace)))];
   for (const [index, { repository, source, workspace }] of roots.entries()) {
     const view = views[index];
-    const { git, omittedLauncher, known } = view;
-    if (omittedLauncher) {
-      requireValue(!await lstat(join(workspace, LAUNCHER)), `${repository}:${LAUNCHER}`, 'absent from the isolated copy');
+    const { git, omitted, known } = view;
+    for (const name of omitted) {
+      const made = await parentDirectory(workspace, name, { allowMissing: true }) && await lstat(join(workspace, name));
+      requireValue(!made, `${repository}:${name}`, 'absent from the isolated copy');
     }
     const names = new Set(view.names);
     const folders = new Set();

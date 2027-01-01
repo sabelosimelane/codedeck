@@ -1516,13 +1516,16 @@
   {
     "id": "verify-shared-launcher",
     "owner": "Adaptive verification policy",
-    "rule": "The shared server launcher is left out of the copy Verify works in. Its target is not followed and its absence is no deletion.",
+    "rule": "A link Git tracks that leads out of its repository, such as the shared server launcher, is left out of the copy Verify works in. Its absence is no deletion and putting anything in its place is refused. A new or changed link that leads outside is refused.",
     "risk": "standard",
     "sources": [
       "server/pipelines/verify-workspace.js"
     ],
     "proof": [
-      ["server/__tests__/verify-workspace.test.js", "omits a tracked shared server launcher without following it or reporting a deletion"]
+      ["server/__tests__/verify-workspace.test.js", "omits a tracked shared server launcher without following it or reporting a deletion"],
+      ["server/__tests__/verify-workspace.test.js", "omits a tracked link that reaches outside through another link"],
+      ["server/__tests__/verify-workspace.test.js", "refuses a tracked file or link changed to lead outside, before and after the copy is made"],
+      ["server/__tests__/verify-workspace.test.js", "refuses a link made in Verify that leads outside"]
     ]
   },
   {

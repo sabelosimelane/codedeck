@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027-01-01] - Let Verify check projects that link to files outside them
+
+### Executive Summary
+* An Adaptive run no longer fails at Verify when a project contains a link to a file outside it, such as a `server.sh` shared between projects. Verify works without that link and still cannot change it.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `outsideLinks` in `server/pipelines/verify-workspace.js` leaves out every link Git tracks that leads out of the repository. Before, only a top-level `server.sh` written as an absolute path was left out, and any other stopped the run with "must be a relative link inside its repository".
+  * A link that is new, or differs from what Git holds, is still refused when it leads outside. So is anything Verify puts where a link was left out.
+* **🧪 Tests**
+  * Tests cover relative, absolute, nested and chained links, and the refusals.
+
 ## [2027-01-01] - Keep task drivers going after a refused answer or a long branch name
 
 ### Executive Summary

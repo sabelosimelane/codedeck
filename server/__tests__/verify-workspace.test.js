@@ -184,20 +184,70 @@ for (const [kind, create] of [
   });
 }
 
-for (const [kind, name, target, tracked] of [
-  ['untracked', 'server.sh', sharedLauncher, false],
-  ['nested', 'app/server.sh', sharedLauncher, true],
-  ['misnamed', 'dev.sh', sharedLauncher, true],
-  ['relative', 'server.sh', '../dev-scripts/server.sh', true],
-  ['unnormalized', 'server.sh', '/home/example/../dev-scripts/server.sh', true],
-  ['unrelated', 'server.sh', '/home/example/not-dev-scripts/server.sh', true],
-]) {
-  test(`refuses an escaping ${kind} launcher link`, async t => {
+const outsideLinks = [
+  ['relative launcher', 'server.sh', '../dev-scripts/server.sh'],
+  ['unnormalized launcher', 'server.sh', '/home/example/../dev-scripts/server.sh'],
+  ['nested launcher', 'app/server.sh', sharedLauncher],
+  ['renamed script', 'test-runner.sh', '/home/example/git/dev-scripts/test-runner.sh'],
+];
+
+for (const [kind, name, target] of outsideLinks) {
+  test(`omits a tracked ${kind} link that leads outside without reporting or allowing a change to it`, async t => {
     const { api, options } = await fixture(t);
-    await launcherLink(options.worktreePath, name, target, tracked);
+    const link = await launcherLink(options.worktreePath, name, target);
+    const { places } = await api.openVerifyWorkspace(options);
+    const copy = join(places[0].path, name);
+    await assert.rejects(fs.lstat(copy), { code: 'ENOENT' });
+    assert.deepEqual(await api.readWorkspaceChanges({ places, execFile }), []);
+    await fs.mkdir(dirname(copy), { recursive: true });
+    await fs.writeFile(copy, 'replacement');
+    await assert.rejects(api.readWorkspaceChanges({ places, execFile }), error => error.message.includes(`app:${name} must be absent`));
+    assert.equal(await fs.readlink(link), target);
+  });
+}
+
+test('omits a tracked link that reaches outside through another link', async t => {
+  const { api, options } = await fixture(t);
+  const outside = join(dirname(options.worktreePath), 'shared.sh');
+  await fs.writeFile(outside, 'shared');
+  await launcherLink(options.worktreePath, 'server.sh', '../shared.sh');
+  await launcherLink(options.worktreePath, 'start.sh', 'server.sh');
+  const { places } = await api.openVerifyWorkspace(options);
+  for (const name of ['server.sh', 'start.sh']) await assert.rejects(fs.lstat(join(places[0].path, name)), { code: 'ENOENT' });
+  assert.deepEqual(await api.readWorkspaceChanges({ places, execFile }), []);
+  assert.equal(await fs.readFile(outside, 'utf8'), 'shared');
+});
+
+for (const [kind, name, target] of outsideLinks) {
+  test(`refuses an untracked ${kind} link that leads outside`, async t => {
+    const { api, options } = await fixture(t);
+    await launcherLink(options.worktreePath, name, target, false);
     await assert.rejects(api.openVerifyWorkspace(options), /relative link inside its repository/);
   });
 }
+
+test('refuses a tracked file or link changed to lead outside, before and after the copy is made', async t => {
+  const { api, options } = await fixture(t);
+  const { places } = await api.openVerifyWorkspace(options);
+  const file = join(options.worktreePath, 'existing.test.js');
+  await fs.unlink(file);
+  await fs.symlink('../outside.js', file);
+  await assert.rejects(api.openVerifyWorkspace({ ...options, attempt: 2 }), /existing\.test\.js must be a relative link inside/);
+  await assert.rejects(api.readWorkspaceChanges({ places, execFile }), /existing\.test\.js must be a relative link inside/);
+  await fs.unlink(file);
+  await fs.writeFile(file, 'dirty');
+  const launcher = await launcherLink(options.worktreePath);
+  await fs.unlink(launcher);
+  await fs.symlink('../elsewhere.sh', launcher);
+  await assert.rejects(api.openVerifyWorkspace({ ...options, attempt: 2 }), /server\.sh must be a relative link inside/);
+});
+
+test('refuses a link made in Verify that leads outside', async t => {
+  const { api, options } = await fixture(t);
+  const { places } = await api.openVerifyWorkspace(options);
+  await fs.symlink('../../../../outside.js', join(places[0].path, 'escape.js'));
+  await assert.rejects(api.readWorkspaceChanges({ places, execFile }), /escape\.js must be a relative link inside/);
+});
 
 test('refuses escaping links and never publishes a partial workspace', async t => {
   const { api, options, repositories } = await fixture(t);
