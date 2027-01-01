@@ -179,12 +179,23 @@ describe('Claude conversation replay', () => {
     const finished = [...working, assistant('c', 'end_turn', text('It passed'))];
     write(finished);
     const [after] = expectTurns([done('First', 'It passed')]);
-    expect(after.turnId).toBe(before.turnId);
+    // The request stays one turn, but this is another completion of it, with a reply nobody was asked about.
+    expect(after.turnId).not.toBe(before.turnId);
     expect(after.ordinal).toBeGreaterThan(before.ordinal);
     // Text the user did not write is never shown as theirs.
     expect(read().events.filter(event => event.kind === 'prompt' && event.source === 'injected')).toHaveLength(1);
     write([...finished, ...answered('d', 'Next', 'Done')]);
     expect(expectTurns([done('First', 'It passed'), done('Next', 'Done')])[0]).toEqual(after);
+  });
+
+  it('names a completion once, however many rows its final message has', () => {
+    const start = [...opening(), ...answered('a', 'First', 'Started it'), woken('task-notification', '<task-notification>Finished</task-notification>')];
+    const report = [...start, assistant('b', 'end_turn', text('It passed'))];
+    write(report);
+    const [one] = expectTurns([done('First', 'It passed')]);
+    write([...report, assistant('b', 'end_turn', text('All of it'))]);
+    const [whole] = expectTurns([done('First', 'It passed\nAll of it')]);
+    expect(whole.turnId).toBe(one.turnId);
   });
 
   it('keeps the answer a turn had when the user went on before woken work was finished', () => {

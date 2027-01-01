@@ -1,6 +1,6 @@
 # Next prompt suggestions
 
-CodeDeck can offer a follow-up after an agent finishes a turn in the local terminal you control and are working in. It asks once per eligible turn. When you return to a background terminal, only its latest completed turn is eligible. Switching tabs or reconnecting does not earn another request for the same turn. The prompt needs to be empty, and the terminal needs to be free of workflow or terminal-driver control.
+CodeDeck can offer a follow-up after an agent finishes a turn in the local terminal you control and are working in. It asks once per eligible turn. When you return to a background terminal, only its latest completed turn is eligible. Switching tabs or reconnecting does not earn another request for the same turn. When something else, such as a finished background task, sets Claude Code to work again, its new final reply counts as another turn. The prompt needs to be empty, and the terminal needs to be free of workflow or terminal-driver control.
 
 ## Choose an advisor
 

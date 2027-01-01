@@ -133,7 +133,7 @@ The server owns turn identity. Only the claim marker in §4.3 persists. There ar
 | incarnationId | string | Nonempty instance identity that changes on replacement |
 | provider | enum | One of the eight terminal IDs in §4.1, verified against the running agent |
 | conversationId | string | Nonempty stable provider or adapter identity bound to this exact conversation |
-| turnId | string | Nonempty stable completion identity unique within that conversation |
+| turnId | string | Nonempty stable completion identity unique within that conversation. A request that an agent completes again, after a background task or another agent woke it, has a new one for each later final reply |
 
 Compare the entire tuple. Separately track the controlling connection, activation generation, input generation and settings, agent and background revisions. Generations are monotonic nonnegative safe integers. Bind delivery to the original generations and revisions. A stale result cannot become current again after a tab switch away and back.
 
