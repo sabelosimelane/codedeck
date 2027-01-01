@@ -2,7 +2,7 @@
 // pane: what it was started with, what it recorded about itself, the files it holds open. A folder, a
 // title, the newest file or an idle screen is never evidence, and two candidates are none.
 //
-// Cursor, Antigravity, OpenCode and Kiro are known by their command line only: one started without an
+// Cursor, OpenCode and Kiro are known by their command line only: one started without an
 // id is not found, and one that switched conversation by itself is still taken for the one it opened.
 import { isCodexLog, sharedCodex } from './shared-codex.js';
 import path from 'node:path';
@@ -12,6 +12,9 @@ const OPENCODE_ID = /^ses_[A-Za-z0-9]+$/;
 const INTERPRETER = /^(?:node|bun|python(?:\d+(?:\.\d+)?)?)$/i;
 const CLAUDE_INTERACTIVE = new Set(['cli', 'claude-desktop']);
 const ROLLOUT = /^rollout-.*\.jsonl$/;
+const AGY_LOG = /^cli-.*\.log$/;
+// What Antigravity logs each time it puts a conversation on screen, and when it makes one.
+const AGY_SHOWN = /^[IWE]\d{4} \S+ +\d+ \S+\] (Created|Streaming) conversation ([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: |$)/;
 const AIDER_START = /^# aider chat started at (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s*$/;
 // A live session is among the last ones written; the others are not read.
 const MUSE_FILES = 64;
@@ -156,15 +159,19 @@ function firstLine(fs, file) {
   throw new Error(`${file}:1: record is too long`);
 }
 
+async function openPaths(openFiles, pid) {
+  const open = await openFiles(pid);
+  if (!Array.isArray(open) || open.some(file => typeof file !== 'string')) throw new Error(`open files of process ${pid}: must be a list of paths`);
+  return open;
+}
+
 async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen, asked }) {
   const logs = new Set();
   const root = path.join(home, '.codex/sessions');
   const inside = `${fs.existsSync(root) ? fs.realpathSync(root) : root}/`;
   const files = new Set();
   for (const { pid } of agents) {
-    const open = await openFiles(pid);
-    if (!Array.isArray(open) || open.some(file => typeof file !== 'string')) throw new Error(`open files of process ${pid}: must be a list of paths`);
-    for (const file of open) {
+    for (const file of await openPaths(openFiles, pid)) {
       if (isCodexLog(home, file)) logs.add(file);
       if (ROLLOUT.test(path.basename(file)) && fs.existsSync(file) && fs.realpathSync(file).startsWith(inside)) files.add(fs.realpathSync(file));
     }
@@ -187,6 +194,45 @@ async function codex(spec, agents, { cwd }, { home, fs, openFiles, screen, asked
   }
   if (threads.length === 0) return fromCommandLines(spec, agents);
   return threads.every(thread => thread.cwd === cwd) ? recorded(spec, agents, threads.map(thread => thread.id)) : null;
+}
+
+/** The conversation an Antigravity log last put on screen, or null, and the ones made in it. */
+function agyLog(fs, file) {
+  const created = new Set();
+  let shown = null;
+  // The text after the last line end is a line still being written.
+  for (const line of fs.readFileSync(file, 'utf8').split('\n').slice(0, -1)) {
+    const found = AGY_SHOWN.exec(line);
+    if (found?.[1] === 'Created') created.add(found[2]);
+    else if (found) shown = found[2];
+  }
+  return { shown, created };
+}
+
+/**
+ * Antigravity holds the folder of every conversation it visited open, also after /clear or a switch,
+ * and those of its sub-agents. Its own log says which of them is on screen; only a single one needs no log.
+ */
+async function agy(spec, agents, _input, { home, fs, openFiles }) {
+  const folder = path.join(home, '.gemini/antigravity-cli');
+  const root = fs.existsSync(folder) ? fs.realpathSync(folder) : folder;
+  const found = [];
+  let evidence = false;
+  for (const { pid } of agents) {
+    const held = new Set();
+    const logs = new Set();
+    for (const file of await openPaths(openFiles, pid)) {
+      const [kind, name] = file.startsWith(`${root}/`) ? file.slice(root.length + 1).split('/') : [];
+      if (kind === 'brain' && uuid(name)) held.add(name);
+      if (kind === 'log' && AGY_LOG.test(name ?? '') && fs.existsSync(file)) logs.add(file);
+    }
+    if (held.size > 0) evidence = true;
+    const { shown, created } = logs.size === 1 ? agyLog(fs, [...logs][0]) : { shown: null, created: new Set() };
+    const conversationId = shown ?? (held.size === 1 ? [...held][0] : null);
+    found.push(held.has(conversationId) ? { conversationId, origin: created.has(conversationId) ? 'start' : 'resume' } : null);
+  }
+  if (!evidence) return fromCommandLines(spec, agents);
+  return found.includes(null) ? null : only(found);
 }
 
 /** The session files of Muse, last written first. */
@@ -268,7 +314,7 @@ export function agentProcesses(provider, processes) {
   return processes.filter(({ argv }) => agentArgs(PROVIDERS[provider], argv) !== null);
 }
 
-const FINDERS = { claude, codex, muse, aider };
+const FINDERS = { claude, codex, agy, muse, aider };
 
 /**
  * `{ conversationId, origin: 'start'|'resume' }`, or null when nothing ties one conversation to this
