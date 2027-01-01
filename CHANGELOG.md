@@ -1,5 +1,20 @@
 # Changelog
 
+## [2027-01-01] - Hand an Adaptive round on when its builder reaches a usage limit
+
+### Executive Summary
+* When the builder of an Adaptive run reaches its usage limit, another agent of the same crew now takes over. Before, a crew that began with Gemini stopped with "All members have failed", although a second agent was free.
+* Each new round still begins with the agent that started the run, so that agent returns by itself once its limit has passed.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `crew/src/adapters/agy.js` reads "Individual quota reached" as a usage limit and takes the time it resets from the message. Before, each refusal counted as a failed turn.
+* **✨ Improvement**
+  * `takeoverAt` in `crew/src/staffing.js` chooses who relieves a builder at its limit: a colleague that can go on, or else the first agent of the profile from a provider without a limit. The builder leaves the round, its piece opens again without using a repair attempt, and its unfinished work is kept under a ref that the others are told about.
+  * With nobody to take over, the crew waits for the limit as before.
+* **🧪 Tests**
+  * `crew/__tests__/adaptive-limit-takeover.test.js` runs whole rounds: the takeover, kept work, the next round, a helper that held a piece, no agent or place left, and a builder that had failed before.
+
 ## [2027-01-01] - Send long repair lists back to Develop
 
 ### Executive Summary

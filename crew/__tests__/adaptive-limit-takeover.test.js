@@ -1,0 +1,122 @@
+/** An adaptive round whose builder meets its usage limit. Agents are scripted, names invented. */
+import { createHash } from 'node:crypto';
+import { chmodSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { afterEach, expect, it } from 'vitest';
+import { profile } from '../test-support/profile.js';
+import { project } from '../test-support/project.js';
+import { git, writeFiles } from '../test-support/repo.js';
+
+const hash = text => createHash('sha256').update(text).digest('hex');
+const FILE = '.codedeck/runs/1234abcd/obligations.json';
+const AGY = { name: 'quick', provider: 'agy', model: 'gemini-4-neon-medium', effort: 'medium', count: 1 };
+const CLAUDE = profile().members[0];
+let at;
+afterEach(async () => { await at?.remove(); at = null; });
+
+/** `agy` is refused on every turn. `first` is what it does with its turn before that, in the shell. */
+function setup({ members = [AGY, CLAUDE], limits = {}, first = '', mode = 'adaptive', texts = ['Build the export'], reporter = 'builder' } = {}) {
+  at = project({ staffing: 'self', mode, plan: '## Phase 1: Old\n- [x] Done\n' });
+  const contents = `${JSON.stringify({ version: 1, intent: 'deliver', progressFile: null, obligations: texts.map((text, index) => ({
+    id: `O${index + 1}`, text, occurrence: 1, phase: null, source: { path: 'request', digest: hash(texts.join('\n')), line: index + 1, section: null },
+  })) })}\n`;
+  writeFiles(at.worktree, {
+    [FILE]: contents,
+    'brief.md': `Work on this request.\nOBLIGATIONS ${FILE} sha256=${hash(contents)}\n`,
+    'package.json': JSON.stringify({ scripts: { test: 'node --test' } }),
+  });
+  writeFiles(at.home, { 'profiles.json': JSON.stringify({ version: 1, profiles: {
+    standard: profile({ staffing: 'self', members, reporter, limits: { ...profile().limits, active: 1, total: 2, ...limits } }),
+  } }) });
+  const id = '3e287df2-9039-4d8b-aa31-e50c4cfd43ea';
+  const refusal = [
+    { event: 'init', conversation_id: id },
+    { event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 83h48m18s.' } },
+  ].map(line => JSON.stringify(line)).join('\n');
+  const agy = path.join(at.folder.root, 'bin', 'agy');
+  writeFileSync(agy, `#!/bin/sh\ncat > /dev/null\n${first}\ncat <<'END'\n${refusal}\nEND\nexit 3\n`);
+  chmodSync(agy, 0o755);
+}
+const open = () => at.crew({ autoChecks: true, adaptive: { intent: 'deliver', autoEval: true, barrier: true } });
+const begin = async () => {
+  const crew = await open();
+  crew.post({ type: 'brief', brief: at.read('brief.md') });
+  return crew;
+};
+const builders = () => at.rows('members').filter(one => one.id !== 'reporter').map(one => [one.id, one.config.provider, one.status]);
+const works = () => at.rows('pieces').filter(piece => piece.kind === 'work');
+const outcomes = id => at.rows('turns').filter(turn => turn.member_id === id).map(turn => turn.outcome);
+
+it('hands the round to another agent of the profile, which finishes it', async () => {
+  setup();
+  await expect((await begin()).advance(AbortSignal.timeout(50_000))).resolves.toEqual({ status: 'complete' });
+  expect(builders()).toEqual([['m1', 'agy', 'retired'], ['m2', 'claude', expect.stringMatching(/idle|waiting/)]]);
+  expect(outcomes('m1')).toEqual(['usage_limit']);
+  expect(works().map(piece => piece.status)).toEqual(['merged']);
+  expect(at.printed).toContain(`m2 (claude, ${CLAUDE.model}) takes over from m1`);
+  expect(at.rows('questions')).toEqual([]);
+}, 60_000);
+
+it('keeps what the first had begun, and tells the next where it is', async () => {
+  setup({ first: 'echo half > begun.txt' });
+  await (await begin()).advance(AbortSignal.timeout(50_000));
+  const kept = at.printed.find(line => line.startsWith('Work of m1 that was not merged is kept at ')).split(' ').at(-1);
+  expect(git(at.worktree, 'show', `${kept}:begun.txt`)).toContain('half');
+  const prompt = at.turns().find(turn => turn.member === 'm2').prompt;
+  expect(prompt).toContain(`m1 reached its usage limit`);
+  expect(prompt).toContain(kept);
+}, 60_000);
+
+it('tries the agent that started the run first in the next round, and hands over again', async () => {
+  setup();
+  const crew = await begin();
+  await crew.advance(AbortSignal.timeout(50_000));
+  crew.post({ type: 'brief', brief: at.read('brief.md') });
+  await crew.advance(AbortSignal.timeout(50_000));
+  expect(builders().map(([id, , status]) => [id, status === 'retired'])).toEqual([['m1', true], ['m2', true], ['m3', false]]);
+  expect(outcomes('m2')).toEqual(['ok', 'usage_limit']);
+  expect(works().map(piece => piece.status)).toEqual(['merged', 'merged']);
+}, 60_000);
+
+it('frees the piece of a helper at its limit, and the builder that is left finishes it', async () => {
+  setup({
+    mode: 'staffing-auto', texts: ['Build the export', 'Build the filter'], limits: { active: 2 },
+    // The stand-in recruits the agent named `builder`, and waits until its helper is at work.
+    members: [{ ...CLAUDE, name: 'lead' }, { ...AGY, name: 'builder' }], reporter: 'lead', first: 'touch "$STANDIN_LOG.met-1-m2"',
+  });
+  await expect((await begin()).advance(AbortSignal.timeout(50_000))).resolves.toEqual({ status: 'complete' });
+  expect(builders()).toEqual([['m1', 'claude', expect.stringMatching(/idle|waiting/)], ['m2', 'agy', 'retired']]);
+  expect(outcomes('m2')).toEqual(['usage_limit']);
+  expect(works().map(piece => piece.status)).toEqual(['merged', 'merged']);
+  expect(at.printed).toContain('m2 leaves the round, and the others go on with its work');
+}, 60_000);
+
+it.each([
+  ['every agent is of that provider', { members: [AGY, { ...AGY, name: 'other' }, { ...CLAUDE, provider: 'agy' }] }],
+  ['the round has no place left', { limits: { total: 1 } }],
+])('waits for the limit when %s', async (_label, given) => {
+  setup(given);
+  const stop = new AbortController();
+  const advancing = (await begin()).advance(stop.signal);
+  const timer = setInterval(() => {
+    if (at.printed.some(line => line.includes('m1 reached the usage limit of agy; it waits until'))) setTimeout(() => stop.abort(), 500);
+  }, 50);
+  await expect(advancing).rejects.toThrow(/interrupted/);
+  clearInterval(timer);
+  expect(builders().map(([id]) => id)).toEqual(['m1']);
+}, 30_000);
+
+it('lets a builder that failed before this was known try once, and then hands over', async () => {
+  setup({ limits: { total: 3 } });
+  const agy = path.join(at.folder.root, 'bin', 'agy');
+  writeFileSync(agy, '#!/bin/sh\ncat > /dev/null\nexit 3\n');
+  const crew = await begin();
+  await expect(crew.advance(AbortSignal.timeout(50_000))).resolves.toMatchObject({ status: 'needs_input' });
+  expect(builders()).toEqual([['m1', 'agy', 'failed']]);
+  await crew.close();
+  writeFileSync(agy, `#!/bin/sh\ncat > /dev/null\necho '${JSON.stringify({ event: 'error', error: 'Individual quota reached.' })}'\nexit 3\n`);
+  const again = await open();
+  again.post({ type: 'answer', text: 'Proceed with your recommendations.' });
+  await expect(again.advance(AbortSignal.timeout(50_000))).resolves.toEqual({ status: 'complete' });
+  expect(builders().map(one => one[1])).toEqual(['agy', 'claude']);
+}, 90_000);

@@ -299,9 +299,9 @@ describe('the stages of one rule', () => {
     expect(stage.events('repair_outcome')).toMatchObject([{ n: 1, result: 'unable', evidence: `turns:${ids.a}:1` }]);
   });
 
-  it('uses no attempt for a member that failed, and hands the stage to one replacement', () => {
+  it.each(['failed', 'retired'])('uses no attempt for a member that failed, and hands the stage to one replacement (%s)', status => {
     const { stage, ids } = blockedPlan();
-    stage.board.endMember(run.runId, 'm1', 'failed');
+    stage.board.endMember(run.runId, 'm1', status);
     expect(stage.outcomes('R1')).toEqual([]);
     stage.board.claim(run.as('m2'), { id: ids.a });
     expect(stage.events('repair_attempt').at(-1)).toMatchObject({ n: 1, stage: 'repair', assignee: 'm2', replaces: 'm1' });

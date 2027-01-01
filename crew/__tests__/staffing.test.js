@@ -1,6 +1,6 @@
 /** `fixed` staffing (Spec §9.4) and what follows a turn (§9.5), as pure decisions. */
 import { describe, expect, it } from 'vitest';
-import { parallelWork, claimableOf, configFor, newMemberWanted, slotsOf, turnsToGive } from '../src/staffing.js';
+import { parallelWork, claimableOf, configFor, newMemberWanted, slotsOf, turnsToGive, takeoverAt } from '../src/staffing.js';
 
 const member = (id, status = 'idle') => ({ id, status });
 const piece = (id, more = {}) => ({ id, status: 'open', depends_on: [], paths: [`src/${id}/`], claimed_by: null, ...more });
@@ -263,4 +263,32 @@ it('respects a one-turn budget when early development would require a second tur
   expect(parallelWork(tasks, [], 2, 1).map(p => p.id)).toEqual(['P1']);
   tasks[0].status = 'merged';
   expect(parallelWork(tasks, [], 2, 1).map(p => p.id)).toEqual(['P2']);
+});
+
+describe('who takes over from a builder at its usage limit', () => {
+  const agents = [{ name: 'first', provider: 'agy' }, { name: 'second', provider: 'agy' }, { name: 'third', provider: 'claude' }];
+  const rests = (...given) => new Map(given.map(([id, until, provider = 'agy']) => [id, { until, provider }]));
+  const takes = given => takeoverAt({ members: [member('m1', 'waiting')], agents, limits: { active: 1, total: 2 }, started: 1, resting: rests(['m1', 10]), ...given });
+
+  it('is the first agent of a provider without a limit', () => {
+    expect(takes()).toEqual({ leaves: 'm1', config: agents[2] });
+  });
+
+  it('is nobody when every provider is at its limit or the round has no place left', () => {
+    expect(takes({ agents: agents.slice(0, 2) })).toBeNull();
+    expect(takes({ started: 2 })).toBeNull();
+  });
+
+  it('is a colleague that can go on, without a new member', () => {
+    const members = [member('m1', 'waiting'), member('m2')];
+    expect(takes({ members })).toEqual({ leaves: 'm1', config: null });
+    expect(takes({ members, started: 2, agents: agents.slice(0, 2) })).toEqual({ leaves: 'm1', config: null });
+  });
+
+  it('relieves the one that waits longest, and only builders that are still in the crew', () => {
+    const members = [member('m1', 'waiting'), member('m2', 'waiting'), member('m3', 'retired')];
+    expect(takes({ members, resting: rests(['m1', 10], ['m2', 20], ['m3', 30]) })).toEqual({ leaves: 'm2', config: agents[2] });
+    expect(takes({ members: [member('m1')], resting: rests(['m3', 30]) })).toBeNull();
+    expect(takes({ members: [member('m1', 'failed')] })).toBeNull();
+  });
 });
