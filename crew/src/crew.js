@@ -32,7 +32,7 @@ import { ALL_FAILED, asksFor, FINAL_CHECK, isBareAcceptance, LIMIT_REACHED, plac
 import { createCrewServer, socketPathFor } from './service/server.js';
 import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
-import { claimToSuspend, claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, turnsToGive } from './staffing.js';
+import { claimToSuspend, claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, takeoverAt, turnsToGive } from './staffing.js';
 import { agentKey } from './starters.js';
 import { checkedLink } from './turn-origin.js';
 import { runTurn } from './turns.js';
@@ -910,9 +910,29 @@ The same unit may be covered twice. Crew starts the other developer automaticall
       });
       if (kept) print(`Work of ${member.id} that was not merged is kept at ${kept}`);
       await gitOutput(run.git_dir, ['update-ref', '-d', refName(runId, `members/${member.id}`)]);
+      return kept;
     } catch (error) {
       stays.add(member.id);
       print(`${member.worktree} stays: ${error.message}`);
+      return member.worktree;
+    }
+  }
+
+  /** A builder at its usage limit leaves an adaptive round, so that its piece does not wait with it (§11.4). */
+  async function relieve({ leaves, config: agent }) {
+    const before = state();
+    const member = before.members.find(one => one.id === leaves);
+    const held = before.pieces.find(piece => piece.claimed_by === leaves);
+    // The newcomer first: a run that is ended in between still has a builder to go on with.
+    const next = agent === null ? null : addBuilder(runId, agent);
+    if (next) board.setStatus(runId, next, 'preparing');
+    board.endMember(runId, leaves, 'retired');
+    print(next ? `${next} (${agent.provider}, ${agent.model}) takes over from ${leaves}` : `${leaves} leaves the round, and the others go on with its work`);
+    const kept = existsSync(member.worktree) ? await dismiss(member) : null;
+    if (!kept) return;
+    const told = next ? [next] : state().members.filter(one => one.id !== REPORTER && !['retired', 'failed'].includes(one.status)).map(one => one.id);
+    for (const to of told) {
+      board.message(runId, { from: 'service', to, body: `${leaves} reached its usage limit and left the round. Its unfinished work${held ? ` on ${held.id}` : ''} is kept at ${kept}: look at it before you build the same again.` });
     }
   }
 
@@ -1139,8 +1159,12 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           return questionsForTheOwner();
         }
         // They wait for their limits to pass.
-        if (stalled < MOST_STALLED && resting.size > 0) {
-          await change(signal, Math.min(...[...resting.values()].map(rest => rest.until)));
+        const rests = active.flatMap(one => resting.get(one.id)?.until ?? []);
+        if (stalled < MOST_STALLED && rests.length > 0) {
+          const relief = adaptive === null ? null
+            : takeoverAt({ members: state().members, agents: profile.members, limits: profile.limits, started: board.startedIn(runId), resting });
+          if (relief && !blocked.has(relief.leaves)) await relieve(relief);
+          else await change(signal, Math.min(...rests));
           continue;
         }
         // Whoever could go on waits for an answer.

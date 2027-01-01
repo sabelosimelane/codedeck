@@ -1,5 +1,20 @@
 # Changelog
 
+## [2027-01-01] - Hand an Adaptive round on when its builder reaches a usage limit
+
+### Executive Summary
+* When the builder of an Adaptive run reaches its usage limit, another agent of the same crew now takes over. Before, a crew that began with Gemini stopped with "All members have failed", although a second agent was free.
+* Each new round still begins with the agent that started the run, so that agent returns by itself once its limit has passed.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `crew/src/adapters/agy.js` reads "Individual quota reached" as a usage limit and takes the time it resets from the message. Before, each refusal counted as a failed turn.
+* **✨ Improvement**
+  * `takeoverAt` in `crew/src/staffing.js` chooses who relieves a builder at its limit: a colleague that can go on, or else the first agent of the profile from a provider without a limit. The builder leaves the round, its piece opens again without using a repair attempt, and its unfinished work is kept under a ref that the others are told about.
+  * With nobody to take over, the crew waits for the limit as before.
+* **🧪 Tests**
+  * `crew/__tests__/adaptive-limit-takeover.test.js` runs whole rounds: the takeover, kept work, the next round, a helper that held a piece, no agent or place left, and a builder that had failed before.
+
 ## [2027-01-01] - Check finished phases and settle only a stable result
 
 ### Executive Summary
@@ -2534,7 +2549,6 @@ CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time s
   * `client/src/components/__tests__/TerminalAreaWaiting.test.jsx` — Parked pane dots stop pulsing, keep truthful tooltips, and are not reported as muted; the terminal area no longer clears marks itself.
   * `client/src/components/__tests__/SidebarWaitingCount.test.jsx` — Parked sidebar dots stop pulsing, tooltips say "waiting", and the project dot does not blink for a parked session.
 
-
 ## [2026-09-24] - Parking a tab no longer silently undoes itself
 
 ### Executive Summary
@@ -2550,7 +2564,6 @@ CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time s
 * **🧪 Tests:**
   * `client/src/components/__tests__/TerminalAreaWaiting.test.jsx` — Reproduce the report: a new mark on a tab whose earlier work had finished must not be cleared.
   * `client/src/utils/__tests__/terminalWaiting.test.js` — Pin transition semantics: new finishes and deaths clear the mark; a finish or death that predates the mark does not.
-
 
 ## [2026-09-22] - Park a tab as waiting while an agent works in it
 
@@ -2590,7 +2603,6 @@ CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time s
   * `client/src/components/__tests__/TerminalAreaWaiting.test.jsx` — Grouping, compactness, the visible toggle, the inert status dot, truthful tooltips, the shortcut, and auto-clear.
   * `client/src/components/__tests__/SidebarWaitingCount.test.jsx` — Per-project counts, singular and plural labels, and compact mode.
   * `client/src/components/__tests__/TerminalAreaRestore.test.jsx` — Extend the icon mock now that the hourglass always renders.
-
 
 ## [2026-09-19] - Automatic session titles with reliable naming settings
 
@@ -2639,7 +2651,6 @@ CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time s
   * `server/package.json` — Add the opossum circuit-breaker dependency.
   * `package-lock.json` — Lock the circuit-breaker dependency.
   * `docs/steering/api-standards.md` — Document naming API contracts, limits, errors, and persistence.
-
 
 ## [2026-07-19] - node-pty upgrade with PTY descriptor leak regression test
 
@@ -2868,8 +2879,6 @@ CodeDeck no longer shows **Finished** when an agy spinner adds an elapsed time s
   * `start.sh` — Added `EXIT_EVENT_FILE` temp file plumbing, `run_service` supervisor subshell with INT/TERM forwarding and `CI=true` for the frontend, and `wait_for_first_exit` to block until either service emits an exit event. Replaced the trailing bare `wait` with `wait_for_first_exit && cleanup && exit "$EXIT_STATUS"`. `cleanup` now also removes the temp file.
   * `server.sh` — `start_server` readiness loop now checks `ps -p "$DETACHED_PID"` and bails with logs + PID-file cleanup on launcher death. `check_status` tracks a `missing` flag, downgrades to "Server is degraded" when either listener PID is empty, prints per-port red diagnostics, and returns the missing flag (so the offline branch also returns 1).
   * `client/src/components/FileTree.jsx` — Imported `FolderSearch` and `DirectoryBrowser`. Added `currentRoot` state (synced from the `root` prop via effect), `error` state, and `showBrowser` state. Refactored the fetch effect to use cancellation, parse `{ error }` payloads on non-OK responses, and key on `currentRoot`. Added a `buildBreadcrumb` helper, a breadcrumb strip with per-segment click-to-navigate buttons, an inline error renderer, the folder-search button, and the `DirectoryBrowser` overlay. Context menu now uses `currentRoot` instead of the original `root` prop so right-click actions stay anchored to the active view.
-
-
 
 ### Executive Summary
 * Fixed a focus-stealing bug in multi-pane tabs. When you navigated away from the CodeDeck tab/window and came back, focus jumped to the last-mounted pane regardless of which pane you clicked — typing then went into the wrong terminal. Every Terminal component registers its own `visibilitychange`/`focus`/`pageshow` listeners and four separate code paths could call `term.focus()`. With multiple panes in the active tab, every pane refocused on recovery and the last-mounted one won. Terminal now receives an `isActivePane` prop and gates each focus path on it so only the user-selected pane refocuses; the bug fix has parity for terminal-tab switches and for resume/replay round-trips.

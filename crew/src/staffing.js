@@ -148,6 +148,22 @@ export function newMemberWanted({
 }
 
 /**
+ * Who relieves a builder when nobody of an adaptive crew has a turn to take and some wait at a usage
+ * limit (Spec §11.4). `leaves` waits longest. `config` is the first agent whose provider has no limit,
+ * or null when a colleague can go on. Null when nobody can take over: then the crew waits.
+ */
+export function takeoverAt({ members, agents, limits, started, resting }) {
+  const active = builders(members).filter(member => !GONE.includes(member.status));
+  const waiting = active.filter(member => resting.has(member.id));
+  if (waiting.length === 0) return null;
+  const leaves = waiting.reduce((longest, member) => (resting.get(member.id).until > resting.get(longest.id).until ? member : longest)).id;
+  if (waiting.length < active.length) return { leaves, config: null };
+  const providers = new Set([...resting.values()].map(rest => rest.provider));
+  const config = agents.find(agent => !providers.has(agent.provider));
+  return config && started < limits.total ? { leaves, config } : null;
+}
+
+/**
  * The members to start a turn for now. A holder waits for the owner or integration. A member
  * with a message is woken. Of the others without a piece, as many are woken as there are claimable
  * pieces that a running member without one will not take.

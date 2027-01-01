@@ -1267,6 +1267,44 @@
     ]
   },
   {
+    "id": "adaptive-staffing-limit",
+    "owner": "Crew staffing",
+    "rule": "A builder at its provider's usage limit leaves an Adaptive round once nobody else has a turn to take. A colleague, or else one agent of another provider within the total limit, goes on with its piece. Unfinished work is kept, and no repair attempt is used. With nobody to take over, the crew waits.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/staffing.js",
+      "crew/src/crew.js",
+      "crew/src/adapters/agy.js",
+      "crew/src/adapters/result.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "hands the round to another agent of the profile, which finishes it"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "keeps what the first had begun, and tells the next where it is"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "frees the piece of a helper at its limit, and the builder that is left finishes it"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "waits for the limit when "
+      ],
+      [
+        "crew/__tests__/agy-adapter.test.js",
+        "reads a reached quota as a usage limit, with the time it resets"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "uses no attempt for a member that failed, and hands the stage to one replacement"
+      ]
+    ]
+  },
+  {
     "id": "adaptive-staffing-reservation",
     "owner": "Crew board",
     "rule": "The decision, the peer, its piece and its handoff are stored in one transaction. Two requests for the last slot admit one, and a failed write leaves nothing. The peer is told the output and the stop condition it was admitted on.",

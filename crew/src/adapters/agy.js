@@ -47,6 +47,17 @@ export function input(prompt) {
   return JSON.stringify({ event: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }] } }) + '\n';
 }
 
+const RESETS = /\bResets in (?=\d)(?:(\d{1,5})h)?(?:(\d{1,5})m)?(?:(\d{1,5})s)?/;
+
+/** A failed result; one at the usage limit also says when that ends, as in "Resets in 83h48m18s". */
+function refused(conversationId, message) {
+  const failed = failure(conversationId, message);
+  const wait = failed.outcome === 'usage_limit' && RESETS.exec(message);
+  if (!wait) return failed;
+  const [hours, minutes, seconds] = wait.slice(1).map(part => Number(part ?? 0));
+  return { ...failed, retryAt: new Date(Date.now() + ((hours * 60 + minutes) * 60 + seconds) * 1000).toISOString() };
+}
+
 export function read({ stdout, conversationId = null }) {
   if (typeof stdout !== 'string') return unreadable();
   // Never adopt a different chat if the CLI failed to resume the requested one.
@@ -56,7 +67,7 @@ export function read({ stdout, conversationId = null }) {
     if (!line.trim()) continue;
     const event = parsed(line);
     if (!event || result) return failure(id);
-    if (event.event === 'error') return failure(id, event.error);
+    if (event.event === 'error') return refused(id, event.error);
     if (event.event === 'result') {
       result = event.result;
       if (!result) return failure(id);
@@ -65,7 +76,7 @@ export function read({ stdout, conversationId = null }) {
     if (!isId(current) || (id !== null && current !== id)) return failure(id);
     id = current;
   }
-  if (result?.status === 'ERROR') return failure(id, result.error);
+  if (result?.status === 'ERROR') return refused(id, result.error);
   if (result?.status !== 'SUCCESS' || result.error !== undefined || typeof result.response !== 'string'
       || !Number.isFinite(result.duration_seconds) || result.duration_seconds < 0
       || !isCount(result.num_turns) || result.num_turns < 1 || !result.usage) return failure(id);

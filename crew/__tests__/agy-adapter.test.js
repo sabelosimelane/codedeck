@@ -72,6 +72,23 @@ describe('Antigravity', () => {
     expect(read(init, { event: 'error', error: 'broke' }, result()).outcome).toBe('failed');
   });
 
+  // Recorded from Antigravity 1.6.7.
+  it('reads a reached quota as a usage limit, with the time it resets', () => {
+    vi.useFakeTimers({ now: Date.parse('2030-01-01T00:00:00Z') });
+    try {
+      const refused = wait => read(init, result({ status: 'ERROR', response: '',
+        error: `Individual quota reached. Please upgrade your subscription to increase your limits.${wait}` }));
+      expect(refused(' Resets in 83h48m18s.')).toEqual({
+        conversationId: id, outcome: 'usage_limit', tokens: null, costUsd: null, retryAt: '2030-01-04T11:48:18.000Z',
+      });
+      expect(refused(' Resets in 12m5s.').retryAt).toBe('2030-01-01T00:12:05.000Z');
+      expect(refused(' Resets in 40s.').retryAt).toBe('2030-01-01T00:00:40.000Z');
+      for (const unclear of ['', ' Resets in a while.']) expect(refused(unclear)).toMatchObject({ outcome: 'usage_limit', retryAt: null });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     { status: 'UNKNOWN' }, { conversation_id: 'bad id' }, { conversation_id: 'other' },
     { duration_seconds: -1 }, { response: null }, { num_turns: 0 }, { error: 'error' }, { usage: null },
