@@ -812,6 +812,14 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
   if (deletedSessionIds.has(sessionId)) throw new Error('Background attach refused: session is deleted.');
   if (!runtime || typeof runtime.spawnAsync !== 'function') throw new Error('Background attach requires a terminal runtime.');
 
+  // The browser can discover the same terminal while SSH is resolving it.
+  // Both callers must see the same PTY before either can publish a workflow.
+  return enqueueRemoteAttach(sessions, sessionId, () =>
+    attachRemoteBackground(sessionId, sessions, runtime, deletedSessionIds, options));
+}
+
+async function attachRemoteBackground(sessionId, sessions, runtime, deletedSessionIds, options) {
+  if (deletedSessionIds.has(sessionId)) throw new Error('Background attach refused: session is deleted.');
   const cols = options.cols === undefined ? INITIAL_COLS : options.cols;
   const rows = options.rows === undefined ? INITIAL_ROWS : options.rows;
   if (!validDimensions(cols, rows)) throw new Error('Background attach cols and rows must be valid terminal dimensions.');
@@ -837,12 +845,23 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
     && typeof runtime.isSessionRecoverableAsync === 'function'
     && await runtime.isSessionRecoverableAsync(sessionId);
 
+  const spawn = async (directory) => {
+    if (deletedSessionIds.has(sessionId)) throw new Error('Background attach refused: session is deleted.');
+    const pty = await runtime.spawnAsync({ cwd: directory, cols, rows, sessionId });
+    if (deletedSessionIds.has(sessionId)) {
+      // Only detach this new SSH client. The durable session belongs to the host.
+      pty.kill();
+      throw new Error('Background attach refused: session is deleted.');
+    }
+    return pty;
+  };
+
   if (!entry) {
     if (!recoverableWithoutEntry) throw new Error('Background attach refused: session does not exist or is not recoverable.');
     const incarnation = typeof runtime.getSessionIncarnationAsync === 'function'
       ? await runtime.getSessionIncarnationAsync(sessionId)
       : (options.getSessionIncarnation?.(sessionId) ?? null);
-    const ptyProcess = await runtime.spawnAsync({ cwd, cols, rows, sessionId });
+    const ptyProcess = await spawn(cwd);
     entry = createSessionEntry({
       pty: ptyProcess, ws: null, cwd, cols, rows, incarnation, runtimeType: runtime.type,
       extra: { host: runtime.host, hostRuntime: runtime, onSessionEnded: options.onSessionEnded, wsAttached: false },
@@ -861,7 +880,7 @@ export async function attachBackgroundSessionAsync(sessionId, sessions, runtime,
 
   if (!recoverableDeadEntry) throw new Error('Background attach refused: session ended.');
 
-  const ptyProcess = await runtime.spawnAsync({ cwd: entry.cwd, cols, rows, sessionId });
+  const ptyProcess = await spawn(entry.cwd);
   entry.pty = ptyProcess;
   entry.host = runtime.host;
   entry.hostRuntime = runtime;
@@ -1592,12 +1611,13 @@ function enqueueRemoteAttach(sessions, sessionId, attach) {
   }
 
   const previous = queues.get(sessionId) || Promise.resolve();
-  // `attach` contains its own error handling; the chain never rejects.
   const next = previous.then(attach);
-  queues.set(sessionId, next);
-  next.finally(() => {
-    if (queues.get(sessionId) === next) queues.delete(sessionId);
-  });
+  // Return failures to the requesting caller. Only the queue waits for settlement.
+  const release = () => {
+    if (queues.get(sessionId) === tail) queues.delete(sessionId);
+  };
+  const tail = next.then(release, release);
+  queues.set(sessionId, tail);
   return next;
 }
 

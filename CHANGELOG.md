@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Share remote terminals between workflows and viewers
+
+### Executive Summary
+* Opening a remote terminal while a workflow connects could leave the workflow unable to send instructions. Both now share one connection, and closing the viewer keeps the workflow connected.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/ws-handler.js` queues workflow and viewer connections to the same terminal together. A failed connection reports its error and releases the queue. If the session is deleted during setup, CodeDeck closes the new SSH client.
+* **🧪 Tests**
+  * `server/__tests__/ws-handler-remote.test.js` covers both arrival orders, writes after disconnect, failed connections, and deletion during queued or in-flight connections.
+
 ## [2027-01-01] - Recheck serial plans in Adaptive Develop
 
 ### Executive Summary
