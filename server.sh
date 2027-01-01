@@ -137,7 +137,9 @@ stop_server() {
   echo -e "${YELLOW}Stopping server (PID: $pid)...${NC}"
   kill "$pid" 2>/dev/null
 
-  for i in {1..10}; do
+  # The backend may take 60 s to finish work in progress (server/index.js). Killing the launcher
+  # before that would leave the backend running without it, still holding its port.
+  for i in {1..70}; do
     if ! ps -p "$pid" >/dev/null 2>&1; then
       echo -e "${GREEN}Server stopped${NC}"
       rm -f "$PID_FILE"

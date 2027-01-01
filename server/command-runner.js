@@ -24,8 +24,10 @@ import fs from 'fs';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { spawn as ptySpawn } from 'node-pty';
+import { executablePath } from './executable-path.js';
 
-const execFileAsync = promisify(execFile);
+const launch = promisify(execFile);
+const execFileAsync = (file, args, options) => launch(executablePath(file), args, options);
 
 // Per-call timeouts (Spec §5). `run` defaults to 10s; status-poll callers pass
 // the shorter budget explicitly. `ConnectTimeout` additionally bounds SSH
@@ -303,7 +305,7 @@ export function createSshRunner(host, deps = {}) {
       };
       return runLimited(() => input === undefined
         ? runExecFile('ssh', argv, options)
-        : sshWithInput(deps.execFile ?? execFile, argv, options, input));
+        : sshWithInput(deps.execFile ?? ((file, ...rest) => execFile(executablePath(file), ...rest)), argv, options, input));
     },
 
     // `cwd` is intentionally not accepted here: for the remote case the working

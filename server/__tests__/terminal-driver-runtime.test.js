@@ -4,6 +4,8 @@ import { agentScreen, LAYOUT_NAMES } from './helpers/driver-screens.js';
 
 const execFile = vi.fn();
 const execFileSync = vi.fn();
+// The launches are faked here, so the names stay as they are; executable-path.test.js covers the lookup.
+vi.mock('../executable-path.js', () => ({ executablePath: name => name }));
 vi.mock('child_process', async original => ({ ...await original(), execFile, execFileSync }));
 vi.mock('node-pty', () => ({ spawn: vi.fn(() => ({})) }));
 

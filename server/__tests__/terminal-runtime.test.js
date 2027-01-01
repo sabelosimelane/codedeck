@@ -5,6 +5,8 @@ const execFileSync = vi.fn();
 const execFile = vi.fn();
 const ptySpawn = vi.fn();
 
+// The launches are faked here, so the names stay as they are; executable-path.test.js covers the lookup.
+vi.mock('../executable-path.js', () => ({ executablePath: name => name }));
 vi.mock('child_process', () => ({
   execFile,
   execFileSync,

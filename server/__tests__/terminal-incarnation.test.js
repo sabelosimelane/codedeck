@@ -1,5 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 const { execFileSync, execFile, spawn } = vi.hoisted(() => ({ execFileSync: vi.fn(), execFile: vi.fn(), spawn: vi.fn() }));
+// The launches are faked here, so the names stay as they are; executable-path.test.js covers the lookup.
+vi.mock('../executable-path.js', () => ({ executablePath: name => name }));
 vi.mock('child_process', () => ({ execFileSync, execFile }));
 vi.mock('node-pty', () => ({ spawn }));
 import { createTerminalRuntime, createHostTerminalRuntime } from '../terminal-runtime.js';

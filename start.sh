@@ -128,7 +128,10 @@ cleanup() {
   rm -f "$EXIT_EVENT_FILE"
   echo "✅ All servers stopped."
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A trap that only returned would leave the wait below running without its event file, for good.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 echo "🚀 Starting CodeDeck..."
 echo ""

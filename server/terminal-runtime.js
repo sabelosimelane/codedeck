@@ -7,12 +7,13 @@
  */
 
 import { spawn } from 'node-pty';
-import { execFile, execFileSync } from 'child_process';
+import { execFile, execFileSync as launchSync } from 'child_process';
 import { promisify } from 'util';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { workerParent } from './worker-terminal.js';
 import { isAbsolute } from 'node:path';
+import { executablePath } from './executable-path.js';
 import { buildShellEnv, isClaudeHostEnvironmentKey, stripClaudeHostEnvironment } from './shell-env.js';
 import { isTransportFailure, STATUS_POLL_TIMEOUT_MS } from './command-runner.js';
 import { collectSessionProcessIds, parsePaneProcesses, parseProcessSnapshot } from './session-processes.js';
@@ -40,7 +41,9 @@ export const TERMINAL_PTY_SPAWN_BLOCKED_MESSAGE = 'Terminal PTY helper cannot st
 export const SESSION_KILL_GRACE_MS = 2000;
 export const TERMINAL_HISTORY_WARNING_REASON_SNAPSHOT_UNAVAILABLE = 'snapshot_unavailable';
 export const TERMINAL_HISTORY_WARNING_MESSAGE_SNAPSHOT_UNAVAILABLE = 'Recent scrollback could not be restored accurately. Live terminal output is attached, but preserved history is unavailable.';
-const execFileAsync = promisify(execFile);
+const launch = promisify(execFile);
+const execFileAsync = (file, args, options) => launch(executablePath(file, options?.env), args, options);
+const execFileSync = (file, args, options) => launchSync(executablePath(file, options?.env), args, options);
 const PANE_FORMAT = '#{pane_index}\t#{pane_current_command}\t#{pane_dead}\t#{window_activity}\t#{pane_current_path}';
 // Without a UTF-8 locale tmux (3.8) prints a tab in a -F format as `_`. Every read whose format is
 // split on tabs starts tmux with -u, so it does not depend on the locale CodeDeck was started in.
