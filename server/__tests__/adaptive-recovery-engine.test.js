@@ -128,18 +128,18 @@ function setup({ recoveryHolds, db = new Database(':memory:'), resolveHostTools,
   return { db, runStore, noteStore, engine, write, startSession, started: () => started };
 }
 
-function makeRun(runStore, {adaptive = true, verify = false, sameAgent = false, developerSession = null, verifierSession = null, formerSessions = [], returning = false, intent = 'deliver'} = {}) {
+function makeRun(runStore, {adaptive = true, verify = false, sameAgent = false, developerSession = null, verifierSession = null, formerSessions = [], returning = false, intent = 'deliver', progressFile = null, max = 3, noProgressRounds} = {}) {
   const obligations = [{id:'O1', source:{path:'request',digest:'a'.repeat(64),line:1,section:null}, occurrence:1, text:'Show the total', phase:null}];
   const definition = {
     workflowId:'a2d0b1c2-3456-4789-8abc-def012345678', workflowName:'Feature', workflowRevision:1,
-    agentsDecide:true, progressFile:null, notesDir:NOTES,
+    agentsDecide:true, progressFile, notesDir:NOTES,
     steps:[node('Develop','Developer'), node('Verify','Tester',{
       agent:sameAgent ? agent : {...agent, id:'b210a1b2-3456-4789-8abc-def012345678', name:'reviewer'},
-      repeat:{mode:'loop_back',toStepIndex:0,max:3},
+      repeat:{mode:'loop_back',toStepIndex:0,max,...(noProgressRounds !== undefined && {noProgressRounds})},
     })],
     ...(adaptive && {adaptive:{
       policy:'adaptive-v1', intent, obligations,
-      obligationsDigest: createHash('sha256').update(obligationsFile({intent,progressFile:null,obligations})).digest('hex'),
+      obligationsDigest: createHash('sha256').update(obligationsFile({intent,progressFile,obligations})).digest('hex'),
       profile:{name:'builders',revision:'b'.repeat(64),limits:{active:1,total:1,minutes:60,turnMinutes:30,turnsPerPiece:8,tokens:null}},
     }}),
   };
@@ -148,7 +148,7 @@ function makeRun(runStore, {adaptive = true, verify = false, sameAgent = false, 
     host:'local',requestId:'req-1',workflowId:definition.workflowId,project:'Demo',input:'docs/todo.md',
     status:'pending',stopReason:null,currentStepIndex:verify ? 1 : 0,error:null,definition,
     steps:[{...step,status:verify ? 'complete' : 'pending',attempt:verify ? 1 : 0,sessionId:developerSession,priorSessionIds:formerSessions}, {...step,sessionId:verifierSession,...(returning && {status:'complete',attempt:2,roundsCompleted:2})}],
-    ...(returning && {
+    ...((returning || progressFile !== null) && {
       qualitySnapshot:{digest:'c'.repeat(64),body:{version:1,requirements:[],dependencies:[],decisions:[]}},
       objective:{version:'objective-v1',continuesRunId:null},
     }),
@@ -491,4 +491,138 @@ describe('adaptive recovery in the run engine', () => {
     await vi.waitFor(()=>expect(ctx.write).toHaveBeenCalledWith('\r'));
     expect(recoveryHolds).toHaveBeenCalledTimes(options.adaptive && !options.verify ? 1 : 0);
   });
+
+  function recordRepairProof(command, attempt, checkId) {
+    const planLine = command.split('\n').find(line => line.startsWith('REPAIR_PLAN '));
+    const plan = JSON.parse(planLine.slice('REPAIR_PLAN '.length));
+    const tokens = [...proofInstructions(plan.id, plan.rules, NOTES).matchAll(/^CASE (\S+) /gm)].map(m => m[1]);
+    const runner = path.resolve(import.meta.dirname, '../../repair-proof/index.mjs');
+    const file = 'repair.test.cjs';
+    const source = path.join(dir, 'save.cjs');
+    writeFileSync(source, 'module.exports=false');
+    writeFileSync(path.join(dir, file), `const test=require('node:test'), assert=require('node:assert/strict');
+      [0,1,2].forEach(i=>test('example'+i,()=>assert.ok(i===2 || require('./save.cjs'))));`);
+    const runStage = stage => tokens.forEach((token, i) => execFileSync(process.execPath, [
+      runner, stage, token, file, 'example' + i, '--',
+      process.execPath, '--test', '--test-reporter=tap', '--test-name-pattern=example' + i, file,
+    ], { cwd: dir }));
+    runStage('red');
+    writeFileSync(source, `module.exports=${attempt}`);
+    runStage('green');
+    writeFileSync(path.join(dir, NOTES, '00-develop.md'), `DELIVERED ${attempt} ${checkId}\n`);
+  }
+
+  it('stops with no_progress when ledger-bounded adaptive repairs repeat across open plan phases', async () => {
+    let fingerprint = 0;
+    const ctx = setup({
+      fingerprintSources: async () => String(++fingerprint).padStart(64, '0'),
+      readProgressCount: async () => ({ tasksDone: 2, tasksTotal: 5 }),
+    });
+    const run = makeRun(ctx.runStore, {
+      verify: true, adaptive: true, developerSession: 'Demo-10', verifierSession: 'Demo-20',
+      progressFile: 'docs/todo.md', max: 6, noProgressRounds: 2,
+    });
+    const report = (attempt, checkId, premise, holdouts) => [
+      `REPAIR ${attempt} ${checkId} | app.js | Requirement O1: defect ${attempt}`,
+      `PREMISE ${attempt} ${checkId} ${premise}`,
+      `PROBES ${attempt} ${checkId} | state | persist and export | retry case ${attempt}`,
+      `CASES ${attempt} ${checkId} | Save once ${attempt} | fail a ${attempt}=fail; fail b ${attempt}=fail; ok ${attempt}=pass`,
+      ...holdouts.map(rule => `HOLDOUT ${attempt} ${rule} | independent neighbor for ${rule} | pass`),
+    ].join('\n');
+    ctx.engine.start(run.id);
+
+    const rounds = [
+      [1, 'AC-1', 'saved.once', []],
+      [2, 'AC-2', 'saved.twice', ['saved.once']],
+      [3, 'AC-3', 'saved.thrice', ['saved.once', 'saved.twice']],
+    ];
+    for (const [attempt, checkId, premise, holdouts] of rounds) {
+      await vi.waitFor(() => expect(ctx.started()?.request.command).toContain(`REPAIR ${attempt} `));
+      writeFileSync(path.join(dir, notePath(run.definition, 1)), report(attempt, checkId, premise, holdouts));
+      ctx.started().signal('stopped', true);
+      await vi.waitFor(() => expect(ctx.runStore.get(run.id).currentStepIndex).toBe(0));
+      expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'running', stopReason: null, currentStepIndex: 0 });
+      await vi.waitFor(() => expect(ctx.started()?.request.command).toContain('REPAIR_RECOVERY'));
+      expect(ctx.engine.health(run.id).noProgress).toBe(false);
+      recordRepairProof(ctx.started().request.command, ctx.runStore.get(run.id).steps[0].attempt, checkId);
+      ctx.started().signal('complete');
+    }
+
+    // Round 4: repairs pass cleanly (no REPAIR lines) — must still loop back to Develop for the next phase.
+    await vi.waitFor(() => expect(ctx.started()?.request.command).toContain('REPAIR 4 '));
+    writeFileSync(path.join(dir, notePath(run.definition, 1)), [
+      '# Phase verified cleanly; ready for next phase',
+      'HOLDOUT 4 saved.once | independent neighbor for saved.once | pass',
+      'HOLDOUT 4 saved.twice | independent neighbor for saved.twice | pass',
+      'HOLDOUT 4 saved.thrice | independent neighbor for saved.thrice | pass',
+    ].join('\n'));
+    ctx.started().signal('stopped', true);
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id).currentStepIndex).toBe(0));
+    expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'running', stopReason: null, currentStepIndex: 0 });
+    await vi.waitFor(() => expect(ctx.started()?.request.command).toContain('Develop the phase just built'));
+    expect(ctx.engine.health(run.id).noProgress).toBe(false);
+  }, 20000);
+
+  it('still stops a non-adaptive phased run after two repair rounds without a new ticked task', async () => {
+    let fingerprint = 0;
+    const ctx = setup({
+      fingerprintSources: async () => String(++fingerprint).padStart(64, '0'),
+      readProgressCount: async () => ({ tasksDone: 2, tasksTotal: 5 }),
+    });
+    const run = makeRun(ctx.runStore, {
+      verify: true, adaptive: false, developerSession: 'Demo-10', verifierSession: 'Demo-20',
+      progressFile: 'docs/todo.md', max: 6, noProgressRounds: 2,
+    });
+    const report = (attempt, checkId, premise, holdouts) => [
+      `REPAIR ${attempt} ${checkId} | app.js | Requirement O1: defect ${attempt}`,
+      `PREMISE ${attempt} ${checkId} ${premise}`,
+      `PROBES ${attempt} ${checkId} | state | persist and export | retry case ${attempt}`,
+      `CASES ${attempt} ${checkId} | Save once ${attempt} | fail a ${attempt}=fail; fail b ${attempt}=fail; ok ${attempt}=pass`,
+      ...holdouts.map(rule => `HOLDOUT ${attempt} ${rule} | independent neighbor for ${rule} | pass`),
+    ].join('\n');
+    ctx.engine.start(run.id);
+
+    const rounds = [
+      [1, 'AC-1', 'saved.once', []],
+      [2, 'AC-2', 'saved.twice', ['saved.once']],
+      [3, 'AC-3', 'saved.thrice', ['saved.once', 'saved.twice']],
+    ];
+    for (const [attempt, checkId, premise, holdouts] of rounds) {
+      await vi.waitFor(() => expect(ctx.started()?.request.command).toContain(`REPAIR ${attempt} `));
+      writeFileSync(path.join(dir, notePath(run.definition, 1)), report(attempt, checkId, premise, holdouts));
+      ctx.started().signal('stopped', true);
+      if (attempt < 3) {
+        await vi.waitFor(() => expect(ctx.started()?.request.command).toContain('REPAIR_PLAN '));
+        recordRepairProof(ctx.started().request.command, ctx.runStore.get(run.id).steps[0].attempt, checkId);
+        ctx.started().signal('complete');
+      }
+    }
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'stopped', stopReason: 'no_progress', currentStepIndex: 0 }));
+    expect(ctx.runStore.get(run.id).steps[1].roundsCompleted).toBe(3);
+  }, 20000);
+
+  it('still stops an adaptive phased run when rounds loop without ledger-bounded repairs or new ticks', async () => {
+    let fingerprint = 0;
+    const ctx = setup({
+      fingerprintSources: async () => String(++fingerprint).padStart(64, '0'),
+      readProgressCount: async () => ({ tasksDone: 2, tasksTotal: 5 }),
+    });
+    const run = makeRun(ctx.runStore, {
+      verify: true, adaptive: true, developerSession: 'Demo-10', verifierSession: 'Demo-20',
+      progressFile: 'docs/todo.md', max: 6, noProgressRounds: 2,
+    });
+    ctx.engine.start(run.id);
+
+    for (const attempt of [1, 2, 3]) {
+      await vi.waitFor(() => expect(ctx.started()?.request.command).toContain(`REPAIR ${attempt} `));
+      writeFileSync(path.join(dir, notePath(run.definition, 1)), `# Round ${attempt} passed with no findings\n`);
+      ctx.started().signal('stopped', true);
+      if (attempt < 3) {
+        await vi.waitFor(() => expect(ctx.started()?.request.command).toContain('Develop the phase just built'));
+        ctx.started().signal('complete');
+      }
+    }
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id)).toMatchObject({ status: 'stopped', stopReason: 'no_progress', currentStepIndex: 0 }));
+    expect(ctx.runStore.get(run.id).steps[1].roundsCompleted).toBe(3);
+  }, 20000);
 });

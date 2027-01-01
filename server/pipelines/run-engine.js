@@ -2237,8 +2237,9 @@ export function createRunEngine({
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
-        if (phaseBudget || finalChecks) {
-          // The phase budget bounds rounds without a new tick; the tick guard stands down.
+        if (phaseBudget || finalChecks || ledgerBounds) {
+          // The phase budget, final verification, or the adaptive recovery ledger bounds
+          // rounds without a new tick; the tick guard stands down.
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
           handle.roundsWithoutProgress = 0;
