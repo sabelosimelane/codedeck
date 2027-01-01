@@ -357,6 +357,11 @@ describe('run controls on the phone', () => {
     show(run({status:'stopped', stopReason:'no_progress', steps: [run().steps[0], {...run().steps[1], status:'stopped', detail}, run().steps[2]]}));
     expect(screen.getByText(detail)).toBeTruthy();
   });
+  it('shows the budget pause with the grant details', () => {
+    const detail = 'Verification and rework budget reached. Resume grants another 90 active minutes.';
+    show(run({status:'stopped', stopReason:'active_time_budget', steps: [run().steps[0], {...run().steps[1], status:'stopped', detail}, run().steps[2]]}));
+    expect(screen.getByText(detail)).toBeTruthy();
+  });
 });
 
 describe('steps that open on the phone', () => {

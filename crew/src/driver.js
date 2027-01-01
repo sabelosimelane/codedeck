@@ -11,9 +11,32 @@ export function createCrewDriver(crew, session, { onError = error => process.std
   let controller = null;
   let waiting = false;
   let stopped = false;
+  let identifier;
+  let timer;
 
-  async function work(signal) {
+  function quotaDelay() {
+    if (!crew.parkedQuotaDelay || !session.resumeQuota) return null;
+    const delay = crew.parkedQuotaDelay();
+    demand(delay === null || (Number.isSafeInteger(delay) && delay >= 0), 'crew: invalid quota delay');
+    return delay;
+  }
+
+  // A timer is a hint. Recheck the live board and terminal before leaving the question.
+  function schedule(signal, pass, delay) {
+    timer = setTimeout(() => {
+      if (signal.aborted || stopped || running || pass !== identifier) return;
+      try {
+        const next = quotaDelay();
+        if (next === null) return;
+        if (next > 0) schedule(signal, pass, next);
+        else if (session.resumeQuota(pass)) start(true);
+      } catch (error) { onError(error); }
+    }, Math.min(delay, 2 ** 31 - 1));
+  }
+
+  async function work(signal, resumed) {
     let outcome;
+    let delay = null;
     try {
       do {
         waiting = false;
@@ -22,6 +45,14 @@ export function createCrewDriver(crew, session, { onError = error => process.std
         } finally {
           // A brief received during a quota wait can be consumed by this very advance.
           if (waiting && !signal.aborted) waiting = crew.hasPendingInput();
+        }
+        if (!signal.aborted && !waiting && outcome.status === 'needs_input') {
+          delay = quotaDelay();
+          // If a colleague is ready already, hand off once before emitting any question.
+          if (!resumed && delay === 0) {
+            resumed = true;
+            waiting = true;
+          }
         }
       } while (waiting && !signal.aborted);
     } catch (error) {
@@ -38,39 +69,45 @@ export function createCrewDriver(crew, session, { onError = error => process.std
     }
     // Paused or stopped: the terminal no longer takes a report.
     if (signal.aborted) return;
-    if (outcome.status === 'needs_input') session.ask(outcome.questions);
+    if (outcome.status === 'needs_input') {
+      if (delay > 0) schedule(signal, identifier, delay);
+      session.ask(outcome.questions);
+    }
     else session.report(outcome.status);
   }
 
-  function start() {
+  function start(resumed = false) {
     if (running || stopped) return;
     controller = new AbortController();
     const { signal } = controller;
-    running = work(signal).catch(onError).finally(() => {
+    running = work(signal, resumed).catch(onError).finally(() => {
       running = null;
       if (waiting) start();
     });
   }
 
-  function give(input) {
+  function give(input, pass) {
     if (stopped) return;
+    clearTimeout(timer);
+    identifier = pass;
     crew.post(input);
     waiting = true;
     start();
   }
 
   function pause() {
+    clearTimeout(timer);
     waiting = false;
     controller?.abort();
   }
 
   return {
-    brief: ({ brief: received }) => {
+    brief: ({ brief: received, identifier }) => {
       const { link, ...input } = parseBrief(received);
-      give({ type: 'brief', ...input, ...(link && { link }) });
+      give({ type: 'brief', ...input, ...(link && { link }) }, identifier);
     },
-    correction: ({ text }) => give({ type: 'correction', text }),
-    answer: ({ text }) => give({ type: 'answer', text }),
+    correction: ({ text, identifier }) => give({ type: 'correction', text }, identifier),
+    answer: ({ text, identifier }) => give({ type: 'answer', text }, identifier),
     pause,
     stop: () => {
       stopped = true;

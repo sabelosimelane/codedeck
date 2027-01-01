@@ -169,7 +169,7 @@ it('exposes the last decision and measured claim-to-merge times for a revised es
   board.merged(runId, { piece: 'P1', changedFiles: [], commit: 'c'.repeat(40), submitted: 'd'.repeat(40), changes: [], summary: 'built' });
   run.db.prepare("UPDATE events SET at = ? WHERE kind = 'claim' AND subject = 'P1'").run('2026-01-01T00:00:00.000Z');
   run.db.prepare("UPDATE events SET at = ? WHERE kind = 'merged_by' AND subject = 'P1'").run('2026-01-01T00:03:10.000Z');
-  expect(board.status(who).staffing.merged).toEqual([{ piece: 'P1', elapsedMs: 190000 }]);
+  expect(board.status(who).staffing.merged).toEqual([{ piece: 'P1', elapsedMs: 190000, activeMs: null }]);
 });
 
 it('does not reassign a recovery-controlled piece or one waiting for its owner', () => {

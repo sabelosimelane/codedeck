@@ -12,10 +12,128 @@ function token(write) {
   return write.mock.calls.at(-1)[0].match(/Iteration identifier: ([\w-]+)/)[1];
 }
 const signal = (id, status) => `[[CDW:${id}:${status}]]`;
+const linkedId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
+const linked = { ...request, requestId: linkedId, command: 'CodeDeck workflow attempt: ' + linkedId + '\nDevelop' };
 
 describe('terminal workflow', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
+  it('confirms completion even when a question, quota resume and result arrive together', async () => {
+    const { workflow, write, notify } = setup();
+    const confirmSignal = vi.fn(async () => ({ ok: true }));
+    workflow.start(linked, { confirmSignal });
+    const id = token(write);
+    workflow.output(signal(id, 'NEEDS_INPUT') + signal(id, 'QUOTA_RESUMED:1') + signal(id, 'COMPLETE'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confirmSignal).toHaveBeenCalledWith(1, 'COMPLETE');
+    expect(workflow.snapshot().status).toBe('complete');
+    expect(notify).not.toHaveBeenCalledWith(expect.objectContaining({ status: 'needs_input' }));
+  });
+  it('retains a split quota resume after a question and announces the next question under the same ID', () => {
+    const { workflow, write, notify } = setup();
+    workflow.start(linked);
+    const id = token(write);
+    const wake = signal(id, 'QUOTA_RESUMED:1');
+    workflow.output(signal(id, 'NEEDS_INPUT') + wake.slice(0, -5));
+    expect(workflow.snapshot().status).toBe('needs_input');
+    notify.mockClear();
+    workflow.output(wake.slice(-5) + signal(id, 'NEEDS_INPUT'));
+    expect(notify.mock.calls.map(([state]) => state.status)).toEqual(['running', 'needs_input']);
+  });
+  it.each(['', 'NEEDS_INPUT', 'COMPLETE'])('replays a parked quota handoff followed by %j', async (next) => {
+    const { workflow, write } = setup();
+    workflow.start(linked);
+    const id = token(write);
+    const question = signal(id, 'NEEDS_INPUT');
+    workflow.output(question);
+    const saved = workflow.exportState();
+    const screen = question + '\n' + signal(id, 'QUOTA_RESUMED:1') + (next && signal(id, next));
+    expect(findPassSignal(screen, saved)).not.toBeNull();
+    const restored = setup();
+    const confirmSignal = vi.fn(async () => ({ ok: true }));
+    restored.workflow.reattach(saved, { confirmSignal });
+    expect(restored.workflow.replayScreen(screen)).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(restored.notify.mock.calls[0][0].status).toBe('running');
+    expect(restored.workflow.snapshot().status).toBe(next ? next.toLowerCase() : 'running');
+    if (next === 'COMPLETE') expect(confirmSignal).toHaveBeenCalledWith(1, 'COMPLETE');
+    else expect(restored.workflow.replayScreen(screen)).toBe(false);
+  });
+  it.each(['', 'NEEDS_INPUT'])('records a quota wake first seen during reattachment before %j, even after a second restart', next => {
+    const { workflow, write } = setup();
+    workflow.start(linked);
+    const id = token(write);
+    const screen = signal(id, 'NEEDS_INPUT') + signal(id, 'QUOTA_RESUMED:1') + (next && signal(id, next));
+    const first = setup();
+    first.workflow.reattach(workflow.exportState());
+    expect(first.workflow.replayScreen(screen)).toBe(true);
+    const saved = first.workflow.exportState();
+    expect(saved.quotaWake).toBe(1);
+    expect(saved.status).toBe(next ? 'needs_input' : 'running');
+    const second = setup();
+    second.workflow.reattach(saved);
+    expect(second.workflow.replayScreen(screen)).toBe(false);
+    expect(second.notify).not.toHaveBeenCalled();
+  });
+  it('remembers the last quota wake across restarts while accepting a later one on the same pass', () => {
+    const { workflow, write } = setup();
+    workflow.start(linked);
+    const id = token(write);
+    const question = signal(id, 'NEEDS_INPUT');
+    workflow.output(question);
+    const screen = signal(id, 'QUOTA_RESUMED:1') + question;
+    workflow.output(screen);
+    const saved = workflow.exportState();
+    expect(saved.quotaWake).toBe(1);
+    const second = setup();
+    second.workflow.reattach(saved);
+    expect(second.workflow.replayScreen(screen)).toBe(false);
+    expect(second.workflow.snapshot().status).toBe('needs_input');
+    expect(second.workflow.replayScreen(screen + signal(id, 'QUOTA_RESUMED:2'))).toBe(true);
+    expect(second.workflow.snapshot().status).toBe('running');
+    expect(second.workflow.exportState().quotaWake).toBe(2);
+  });
+  it.each([null, 0, -1, 1.5, '2', Number.MAX_SAFE_INTEGER + 1])('rejects an invalid persisted quota wake %j', quotaWake => {
+    const { workflow } = setup();
+    workflow.start(linked);
+    expect(() => setup().workflow.reattach({ ...workflow.exportState(), quotaWake })).toThrow(/quotaWake/);
+  });
+  it('ignores a quota resume while an owner answer is being prepared, including on replay', () => {
+    const { workflow, write } = setup();
+    workflow.start(linked);
+    const id = token(write);
+    workflow.output(signal(id, 'NEEDS_INPUT'));
+    const answer = workflow.answerText('continue');
+    const wake = signal(id, 'QUOTA_RESUMED:1');
+    workflow.output(wake);
+    expect(workflow.replayScreen(wake)).toBe(false);
+    expect(workflow.answerText('continue')).toBe(answer);
+  });
+  it('resumes only the matching linked attempt after a quota handoff and validates its result', async () => {
+    const { workflow, write } = setup();
+    const requestId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
+    const confirmSignal = vi.fn(async () => ({ ok: true }));
+    workflow.start({ ...request, requestId, command: 'CodeDeck workflow attempt: ' + requestId + '\nDevelop' }, { confirmSignal });
+    const id = token(write);
+    workflow.output(signal(id, 'NEEDS_INPUT'));
+    workflow.output(signal('deadbeef-2', 'QUOTA_RESUMED:1'));
+    expect(workflow.snapshot().status).toBe('needs_input');
+    const wake = signal(id, 'QUOTA_RESUMED:1');
+    workflow.output(wake.slice(0, -5));
+    workflow.output(wake.slice(-5) + '\r\n' + signal(id, 'COMPLETE'));
+    expect(workflow.snapshot().status).toBe('running');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(confirmSignal).toHaveBeenCalledWith(1, 'COMPLETE');
+    expect(workflow.snapshot().status).toBe('complete');
+  });
+  it('does not leave ordinary owner input on a quota marker', () => {
+    const { workflow, write } = setup();
+    workflow.start(request);
+    const id = token(write);
+    workflow.output(signal(id, 'NEEDS_INPUT'));
+    workflow.output(signal(id, 'QUOTA_RESUMED:1'));
+    expect(workflow.snapshot().status).toBe('needs_input');
+  });
   it.each(['', 'CodeDeck workflow plugins off: []\n', 'CodeDeck workflow plugins off: ["notes@example","remember@local"]\n'])(
     'preserves the entire command budget across launch and recovery with a matching workflow frame %j', (plugins) => {
       const requestId = 'run-0c9e4b1a-aaaa-4aaa-8aaa-aaaaaaaaaaaa-2-3';
@@ -65,6 +183,17 @@ describe('terminal workflow', () => {
       await vi.advanceTimersByTimeAsync(0);
       return { ...bench, confirmSignal, audit, first };
     };
+    it('reopens a late oversized correction with only its validated file reference', async () => {
+      const { workflow, write } = await accept('COMPLETE');
+      const reportPath = '.codedeck/runs/abcdef12/handoff-1-5.txt';
+      const answer = { ...wrong, reason: 'wrong attempt: ' + 'X'.repeat(5000), correction: 'Y'.repeat(5000) };
+      expect(() => workflow.reopen({ ...answer, reportPath: '../other' })).toThrow(/reportPath/);
+      expect(() => workflow.reopen(answer)).toThrow(/4000/);
+      workflow.reopen({ ...answer, reportPath });
+      const pasted = write.mock.calls.at(-1)[0];
+      expect(pasted).toContain(reportPath);
+      expect(pasted).not.toMatch(/wrong attempt|YYY/);
+    });
     it.each([['CONTINUE', { status: 'stopped', limitReached: true }], ['COMPLETE', { status: 'complete', limitReached: false }]])('asks for a correction in the same pass after %s', async (status, ended) => {
       const { workflow, write, notify, confirmSignal, audit, first } = await accept(status);
       expect(workflow.snapshot()).toMatchObject(ended);
@@ -1205,7 +1334,7 @@ describe('terminal workflow: a COMPLETE the run cannot confirm yet', () => {
       expect(prompt).toContain(reportPath);
       expect(prompt).toContain(' and address them.');
       expect(prompt).not.toContain('Use NEEDS_INPUT if');
-      expect(prompt).toContain(reason);
+      expect(prompt).not.toContain(reason);
       expect(prompt.length).toBeLessThan(1500);
       await vi.advanceTimersByTimeAsync(3000);
       workflow.output(signal(first, 'COMPLETE'));

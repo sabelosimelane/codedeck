@@ -1,5 +1,28 @@
 # Changelog
 
+## [2027-01-02] - Recover Adaptive runs from usage limits and queue verification
+
+### Executive Summary
+* An Adaptive crew remembers which provider reached its usage limit, hands work and reporting to another one, and continues by itself when the limit ends. Only one Adaptive verifier works on a host at a time, so heavy test suites no longer overlap. A spent verification budget has its own stop reason, and long repair instructions are handed over in a checked file.
+
+### Technical Details
+* **✨ New Feature:**
+  * `crew/src/board/board.js`, `crew/src/crew.js` — provider cooldowns that last across answers, restarts and rounds, for builders and the reporter. A provider rests for at least a minute, also when its announced reset is already due. A Resume during such a wait is read at once, so an edited crew can take over.
+  * `crew/src/driver.js`, `crew/src/terminal/input-reader.js`, `program.js`, `states.js`, `server/terminal-workflow.js`, `server/terminal-handoff-state.js` — a question about a usage limit is resumed at the reset with a numbered `QUOTA_RESUMED` marker.
+  * `server/pipelines/heavy-verify.js`, `run-engine.js`, `server/index.js` — one verification slot per host. It is kept while a question waits for the owner and while a stopped verifier still works.
+  * `server/pipelines/run-audit.js`, `repair-budget.js` — `verifier_queued` and `verifier_ready` record the wait for the slot, which costs no verification budget.
+  * `crew/src/checks.js`, `crew/src/merge.js`, `crew/src/prompts.js` — `crew finish` verifies the focused checks of the current claim and adds their receipt to the summary.
+* **🔌 API/Interface:**
+  * `shared/resume-cause.mjs`, `shared/workflow-performance.mjs`, `server/pipelines/run-machine.js`, `run-store.js`, `workflow-performance.js`, `server/mobile-integration.js` — stop reason `active_time_budget`. A phone build from before this change refuses a run list that holds such a run.
+  * `client/src/utils/pipelineRunRecords.js`, `pipelineRunStatus.js`, `client/src/components/pipelines/PipelineRunsBar.jsx`, `client/src/components/tasks/TaskView.jsx`, `client/src/mobile/TaskScreen.jsx` — show that stop as "Budget decision required".
+* **🛠️ Codebase:**
+  * `server/pipelines/handoff-channel.js`, `adaptive-recovery.js`, `verification-deliveries.js`, `crew/src/turn-origin.js` — the whole repair brief is pinned to a file with its SHA-256, which crew checks before it reads it.
+  * `crew/src/board/recovery.js`, `staffing-records.js`, `shared/crew-performance.mjs` — active and elapsed time of builds and repair attempts, and the staffing code `usage_limit`.
+  * `crew/README.md`, `docs/specifications/`, `docs/workflow-audit/`, `scripts/workflow-faults.mjs` — describe and register the new rules.
+* **🧪 Tests:**
+  * `server/__tests__/heavy-verify.test.js`, `crew/__tests__/repair-brief.test.js` are new; the crew, server and client tests of the changed modules are extended. Engine tests name a lock folder of their own, so none waits for a verifier at work on this machine.
+  * `scripts/check-crew-boundary.mjs`, `scripts/workflow-faults.mjs` — accept the Resume test of the crew's waiting line and name the open-turn check exactly again. Both had failed the checks on GitHub since the crew refresh.
+
 ## [2027-01-01] - Record planned checks in the workflow audit
 
 ### Executive Summary

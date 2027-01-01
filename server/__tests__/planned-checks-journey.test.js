@@ -142,8 +142,11 @@ async function setup({ failAt = null, reopen = null, restartAt = null, atLimit =
       const data = pasted;
       pasted = '';
       if (data.includes('/clear')) setTimeout(() => loop.output('new conversation\r\n> '), 200);
-      if (reconcile && /Independent Test evidence recorded|sent for reconciliation/.test(data)) { reconcile(); reconcile = null; say(verdict()); return; }
-      if (data.includes('changed after its signal was accepted') || data.includes('is missing; it has to say CHECK')) {
+      // Act on the complete report the terminal points to, including a late reopening.
+      const reference = /Read the complete handoff instructions in (\.codedeck\/runs\/[a-f0-9]{8}\/handoff-1-\d+\.txt) and address them\./.exec(data)?.[1];
+      const report = reference && readFileSync(path.join(home, reference), 'utf8');
+      if (reconcile && report && /Independent Test evidence recorded|sent for reconciliation/.test(report)) { reconcile(); reconcile = null; say(verdict()); return; }
+      if (report?.includes('changed after its signal was accepted') || report?.includes('is missing; it has to say CHECK')) {
         const [run] = stores.runStore.list();
         corrections.push(stores.runStore.turns.listChecks(run.id).length);
         writeFileSync(path.join(home, notePath(run.definition, 1)), `${readFileSync(path.join(home, initialReviewPath(run.definition, 1)), 'utf8')}RECONCILED ${run.steps[1].attempt}\nVERDICT ${run.steps[1].attempt} PASS\nCHECK ${run.steps[1].attempt} PASSED\n`);

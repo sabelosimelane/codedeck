@@ -2,6 +2,7 @@
  * Pure reducer for pipeline run / step statuses (Spec §5) and owner-action
  * flags (Spec §8.8).
  */
+import { STOP_REASONS, isVerificationStop } from '../../shared/resume-cause.mjs';
 import { countedRounds, phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
 import { PASS_CEILING, roundLimitErrors } from '../../shared/round-limits.mjs';
 
@@ -329,7 +330,7 @@ function applyError(run, event) {
 
 function applyStop(run, event) {
   if (!STOPPABLE.has(run.status)) illegal(run.status, event.type);
-  if (event.reason !== undefined && !['user', 'terminal', 'no_progress'].includes(event.reason)) throw new Error('stop event: reason must be user, terminal or no_progress');
+  if (event.reason !== undefined && !STOP_REASONS.includes(event.reason)) throw new Error('stop event: reason must be one of ' + STOP_REASONS.join(', '));
   const reason = event.reason ?? 'user';
   const ownerChecks = checkedOwnerChecks(event, reason);
   const step = currentStep(run);
@@ -339,9 +340,9 @@ function applyStop(run, event) {
     step.status = 'stopped';
     finishStep(step, event.at);
   }
-  if (Object.hasOwn(event, 'progressDetail')) {
-    if (reason !== 'no_progress' || typeof event.progressDetail !== 'string' || !event.progressDetail.trim()) {
-      throw new Error('stop event: progressDetail requires a nonempty no_progress explanation');
+  if (reason === 'active_time_budget' || Object.hasOwn(event, 'progressDetail')) {
+    if (!isVerificationStop(reason) || typeof event.progressDetail !== 'string' || !event.progressDetail.trim()) {
+      throw new Error('stop event: progressDetail requires a nonempty verification stop explanation');
     }
     step.detail = event.progressDetail;
   }
@@ -530,7 +531,7 @@ function finishOpenAllowed(run) {
   const step = run.steps?.[run.currentStepIndex];
   if (!step) return false;
   if (run.status === 'limit_paused') return step.status === 'limit_reached';
-  return run.status === 'stopped' && ['no_progress', 'user'].includes(run.stopReason) && ['stopped', 'limit_reached'].includes(step.status);
+  return run.status === 'stopped' && (isVerificationStop(run.stopReason) || run.stopReason === 'user') && ['stopped', 'limit_reached'].includes(step.status);
 }
 
 /**
@@ -574,7 +575,7 @@ function applyResume(run, event) {
   }
   delete step.quotaBlocked;
   delete step.ownerChecks;
-  if (run.stopReason === 'no_progress' && step.detail) step.detail = null;
+  if (isVerificationStop(run.stopReason) && step.detail) step.detail = null;
   step.finishedAt = null;
   if (event.at) step.startedAt = event.at;
   run.status = 'running';

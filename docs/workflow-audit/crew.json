@@ -1269,15 +1269,35 @@
   {
     "id": "adaptive-staffing-limit",
     "owner": "Crew staffing",
-    "rule": "A builder at its provider's usage limit leaves an Adaptive round once nobody else has a turn to take. A colleague, or else one agent of another provider within the total limit, goes on with its piece. Unfinished work is kept, and no repair attempt is used. With nobody to take over, the crew waits.",
+    "rule": "An Adaptive provider at its limit stays unavailable through answers, staffing, restarts and later rounds until reset. Hand a parked turn to an eligible colleague or alternate within the total limit. Preserve unfinished work and repair attempts. Wait when no eligible provider remains.",
     "risk": "critical",
     "sources": [
       "crew/src/staffing.js",
       "crew/src/crew.js",
       "crew/src/adapters/agy.js",
-      "crew/src/adapters/result.js"
+      "crew/src/adapters/result.js",
+      "crew/src/board/board.js",
+      "crew/src/driver.js",
+      "crew/src/terminal/program.js",
+      "crew/src/terminal/input-reader.js",
+      "crew/src/terminal/states.js",
+      "server/terminal-handoff-state.js",
+      "server/terminal-workflow.js",
+      "crew/src/board/staffing-records.js"
     ],
     "proof": [
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "takes the brief of a Resume while a parked turn waits for its quota"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "rests a provider for a minute when its announced reset is"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "asks a reporter once when its limit claims to end at once, and hands over"
+      ],
       [
         "crew/__tests__/adaptive-limit-takeover.test.js",
         "hands the round to another agent of the profile, which finishes it"
@@ -1301,6 +1321,62 @@
       [
         "crew/__tests__/adaptive-recovery-board.test.js",
         "uses no attempt for a member that failed, and hands the stage to one replacement"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "hands over an already parked turn without retrying the provider"
+      ],
+      [
+        "crew/__tests__/program.test.js",
+        "wakes an idle quota question on reset without input"
+      ],
+      [
+        "crew/__tests__/driver.test.js",
+        "cancels an idle wake on"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "resumes only the matching linked attempt after a quota handoff"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "remembers the last quota wake across restarts"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "records a quota wake first seen during reattachment"
+      ],
+      [
+        "crew/__tests__/program.test.js",
+        "lets an answer already pasted into the question finish"
+      ],
+      [
+        "crew/__tests__/driver.test.js",
+        "waits for the next reset when a resumed member hits another limit"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "keeps the alternate in the next round until the first provider resets"
+      ],
+      [
+        "crew/__tests__/adaptive-limit-takeover.test.js",
+        "hands reporting to an eligible provider"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "prevents another member and a revived builder"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "does not automatically recruit a provider at its limit"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "rejects an invalid persisted cooldown"
+      ],
+      [
+        "crew/__tests__/adaptive-staffing-board.test.js",
+        "restores the existing untimed quota wait"
       ]
     ]
   },
@@ -3077,7 +3153,7 @@
   {
     "id": "adaptive-prior-timings",
     "owner": "Crew board",
-    "rule": "The build times offered as evidence for an estimate come from finished pieces of earlier rounds of the same workflow run. Repairs, investigations and other runs are left out, and a damaged record is an error.",
+    "rule": "Estimate worker time from measured active turns of the final claimant. Keep wall time separate. Previous examples come from finished pieces of earlier rounds of this workflow run. Exclude repairs, investigations and other runs. Reject damaged records.",
     "risk": "standard",
     "sources": [
       "crew/src/board/board.js",
@@ -3092,6 +3168,10 @@
       ],
       [
         "crew/__tests__/adaptive-prior-timings.test.js",
+        "counts only the final claimant’s overlapping turns once"
+      ],
+      [
+        "crew/__tests__/adaptive-prior-timings.test.js",
         "excluding other workflows and unlinked claims"
       ],
       [
@@ -3101,6 +3181,100 @@
       [
         "crew/__tests__/adaptive-prior-timings.test.js",
         " before reporting prior timings"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-repair-timing",
+    "owner": "Crew board",
+    "rule": "Show active work separately from the elapsed repair attempt. Count only the assigned member’s turns within the attempt and count overlapping time once.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/board/recovery.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "counts only the assigned specialist turns"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "clips turns to the attempt, counts overlapping intervals once"
+      ],
+      [
+        "crew/__tests__/adaptive-recovery-board.test.js",
+        "reports no active time if a specialist could not start"
+      ]
+    ]
+  },
+  {
+    "id": "crew-repair-brief",
+    "owner": "Crew coordinator",
+    "rule": "Read the complete repair payload only from the current workflow attempt. Validate its path and digest, reject links and direct workers to the brief without copying its records into prompts.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/turn-origin.js",
+      "crew/src/crew.js",
+      "crew/src/prompts.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/repair-brief.test.js",
+        "reads a linked repair in full only from the current attempt"
+      ],
+      [
+        "crew/__tests__/repair-brief.test.js",
+        "rejects malformed or misdirected pointer"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-prompts.test.js",
+        "sends builders and reporters to the full repair file"
+      ]
+    ]
+  },
+  {
+    "id": "crew-finish-evidence",
+    "owner": "Integration queue",
+    "rule": "Capture the targeted command and pass count for the current claim. Recheck stale inputs and refuse uncommitted or failing work. Earlier claims and accepted diagnostic evidence cannot supply delivery proof.",
+    "risk": "critical",
+    "sources": [
+      "crew/src/checks.js",
+      "crew/src/merge.js",
+      "crew/src/crew.js",
+      "crew/src/prompts.js"
+    ],
+    "proof": [
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "captures the claim’s targeted command and actual count"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "accepts a corrected selector after editing and committing the same test file"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "keeps an accepted investigation trace separate from finish proof"
+      ],
+      [
+        "server/__tests__/adaptive-reuse-journey.test.js",
+        "proves a cause once, stops the redundant peer"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "does not let a manual pass bypass a failed focused check"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "refreshes stale test inputs, blocks a failure"
+      ],
+      [
+        "crew/__tests__/workflow-checks.test.js",
+        "cannot use the same member’s test for an earlier claim"
+      ],
+      [
+        "crew/__tests__/adaptive-reuse-prompts.test.js",
+        "guides new and returning Adaptive members to automatic evidence"
       ]
     ]
   }

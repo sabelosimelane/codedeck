@@ -236,7 +236,8 @@ function incidentsFor(rows, runs, metrics) {
         report(reason, action, cause);
       } else if (run.status === 'stopped' && !run.reportDelivered) {
         report(
-          run.stopReason === 'no_progress' ? 'Stopped without progress' : 'Terminal stopped',
+          run.stopReason === 'active_time_budget' ? 'Active time budget reached'
+            : run.stopReason === 'no_progress' ? 'Stopped without progress' : 'Terminal stopped',
           'Inspect the last attempt before resuming.',
         );
       } else if (run.quality === 'risk' && run.issue !== DEFERRED_CHECKS) {

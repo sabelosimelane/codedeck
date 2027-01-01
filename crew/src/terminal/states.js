@@ -61,7 +61,10 @@ function submitted(state, text) {
     const unfinished = working || state.mode === 'asking' || state.paused;
     return toWork({ type: 'brief', brief: text, identifier, round: unfinished ? 'continued' : 'new' }, identifier);
   }
-  return toWork({ type: state.mode === 'asking' ? 'answer' : 'correction', text, identifier }, identifier);
+  // The host may have issued an answer just before it received the wake signal.
+  const answering = state.mode === 'asking' || (working && state.signal?.status === 'needs_input'
+    && text.trimEnd().endsWith(`CodeDeck: from here on in this pass, use the iteration identifier ${identifier} in your signal and your questions marker, in place of the earlier one.`));
+  return toWork({ type: answering ? 'answer' : 'correction', text, identifier }, identifier);
 }
 
 function reported(state, status, questions) {
@@ -78,6 +81,12 @@ export function transition(state, event) {
   switch (event?.type) {
     case 'submit':
       return submitted(state, event.text);
+    case 'resumeQuota': {
+      if (state.mode !== 'asking' || state.identifier !== event.identifier) return { state, effects: [] };
+      const quotaWake = (state.quotaWake ?? 0) + 1;
+      return { state: { ...state, mode: 'working', quotaWake },
+        effects: [{ type: 'signal', identifier: state.identifier, status: 'quota_resumed:' + quotaWake }] };
+    }
     case 'interrupt':
       if (state.mode === 'ready') return { state, effects: [{ type: 'leave' }] };
       return { state: { ...state, mode: 'ready', signal: null, paused: true }, effects: [{ type: 'pause' }] };

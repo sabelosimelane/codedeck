@@ -10,8 +10,8 @@ const other = { ...workflow, workflowRunId: '22222222-2222-4222-8222-22222222222
 let run;
 afterEach(() => { run?.close(); run = null; });
 
-function setup() {
-  run = scriptedRun({ members: 1, staffing: 'self', plan: '## Phase 1: Plugins\n- [ ] Build a plugin\n' });
+function setup(members = 1) {
+  run = scriptedRun({ members, staffing: 'self', plan: '## Phase 1: Plugins\n- [ ] Build a plugin\n' });
   const { db, home, runId, as } = run;
   let link = workflow;
   let ms = 0;
@@ -48,14 +48,42 @@ it('separates prior workflow timings from current work, counting only the final 
   build('calendar');
   const before = dump(run.db);
   expect(status()).toEqual({
-    ready: [], decisions: [], merged: [{ piece: 'P3', elapsedMs: 190000 }],
-    priorMerged: [{ piece: 'P1', title: 'Piece mail', round: 1, elapsedMs: 190000 }],
+    ready: [], decisions: [], merged: [{ piece: 'P3', elapsedMs: 190000, activeMs: null }],
+    priorMerged: [{ piece: 'P1', title: 'Piece mail', round: 1, elapsedMs: 190000, activeMs: null }],
   });
   expect(dump(run.db)).toEqual(before);
   setLink(other);
   expect(status()).not.toHaveProperty('priorMerged');
   setLink(null);
   expect(status()).not.toHaveProperty('priorMerged');
+});
+
+it('counts only the final claimant’s overlapping turns once, excluding pauses and clipping both ends in each round', () => {
+  const { build, next, status } = setup(2);
+  build('mail', { reassign: true });
+  const at = seconds => new Date(seconds * 1000).toISOString();
+  function turn(round, member, number, start, end) {
+    insert(run.db, 'turns', {
+      run_id: run.runId, round, member_id: member, number, started_at: at(start),
+      ended_at: end === null ? null : at(end), exit_code: end === null ? null : 0, outcome: end === null ? null : 'ok',
+      input_tokens: null, output_tokens: null, cost_usd: null,
+    });
+  }
+  // Final claim at 60s, merge at 250s. Only 60–90 and 240–250 count.
+  turn(1, 'm1', 1, 0, 20);
+  expect(status().merged[0].activeMs).toBeNull();
+  turn(1, 'm1', 2, 50, 80);
+  turn(1, 'm1', 3, 75, 90);
+  turn(1, 'm2', 1, 90, 240);
+  turn(1, 'm1', 4, 240, 280);
+  expect(status().merged).toEqual([{ piece: 'P1', elapsedMs: 190000, activeMs: 40000 }]);
+  next();
+  build('calendar');
+  turn(2, 'm1', 1, 430, null);
+  expect(status()).toMatchObject({
+    merged: [{ piece: 'P3', elapsedMs: 190000, activeMs: 10000 }],
+    priorMerged: [{ piece: 'P1', elapsedMs: 190000, activeMs: 40000 }],
+  });
 });
 
 it('keeps the last twelve eligible merges newest first across rounds, excluding other workflows and unlinked claims', () => {
@@ -99,7 +127,7 @@ it('omits previous investigations, repair rules, repair assignments, issue work 
   update(run.db, 'pieces', { id: previous('reporter') }, { created_by: 'reporter' });
   update(run.db, 'pieces', { id: previous('repair') }, { kind: 'repair' });
   next();
-  expect(status().priorMerged).toEqual([{ piece: 'P1', title: 'Piece mail', round: 1, elapsedMs: 190000 }]);
+  expect(status().priorMerged).toEqual([{ piece: 'P1', title: 'Piece mail', round: 1, elapsedMs: 190000, activeMs: null }]);
 });
 
 it('validates the active workflow before showing any previous timing', () => {
@@ -108,6 +136,13 @@ it('validates the active workflow before showing any previous timing', () => {
   next();
   setLink({ ...workflow, workflowRunId: null });
   expect(status).toThrow(/workflowRunId/);
+});
+
+it('rejects a current claim after the merge instead of reporting a zero duration', () => {
+  const { build, status } = setup();
+  build('mail');
+  update(run.db, 'events', { kind: 'claim', subject: 'P1' }, { at: new Date(200000).toISOString() });
+  expect(status).toThrow(/P1.*elapsed/);
 });
 
 it.each([

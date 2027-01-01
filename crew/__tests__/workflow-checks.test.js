@@ -1,3 +1,5 @@
+import { createChecks } from '../src/checks.js';
+import { detailOf } from '../src/board/reuse-records.js';
 import { afterEach, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -42,6 +44,7 @@ it('requires an explicit, boolean workflow decision from the host', async () => 
   run = await mergeRun();
   const options = { board: run.board, runId: run.runId, home: run.home, services: { env: async () => ({}) } };
   expect(() => createMerge({ ...options, inWorkflow: 1 })).toThrow(/inWorkflow/);
+  expect(() => createMerge({ ...options, inWorkflow: () => true, checks: {} })).toThrow(/finishReport/);
   const invalid = createMerge({ ...options, inWorkflow: () => 'true' });
   expect(() => invalid.finish(run.who, args)).toThrow(/boolean/);
 });
@@ -132,4 +135,129 @@ it('refuses a changed path that cannot be reported before the integration ref mo
   await expect(run.merge.finish(run.who, args)).rejects.toThrow(/changed file/);
   expect(run.integration()).toBe(run.commit);
   expect(run.piece('P1').status).toBe('claimed');
+});
+
+const focus = { runner: 'node', cwd: './', file: 'src/form/form.test.cjs', name: 'form holds', risk: 'behavior', purpose: 'focused', reason: null, reads: [] };
+const files = {
+  'src/form/form.test.cjs': "require('node:test')('form holds', () => require('node:assert/strict').equal(require('./value.cjs'), 1));",
+  'src/form/value.cjs': 'module.exports = 1;',
+};
+async function captured(sources = files, execute) {
+  run = await mergeRun({ inWorkflow: () => true });
+  const { db, board, runId, home } = run;
+  const checks = createChecks({ db, board, runId, home, execute, now: () => new Date(), currentLink: () => null,
+    environment: async () => ({ PATH: process.env.PATH, HOME: home }) });
+  const merge = createMerge({ board, runId, home, services: { env: async () => ({}) }, inWorkflow: () => true, checks });
+  run.build('P1', sources);
+  return { checks, finish: (overrides = {}) => merge.finish(run.who, { summary: 'Form', ...overrides }) };
+}
+
+it('captures the claim’s targeted command and actual count without hand-written evidence', async () => {
+  const { checks, finish } = await captured();
+  expect(await checks.test(run.who, focus)).toMatchObject({ credited: true });
+  await finish();
+  expect(run.piece('P1').summary).toMatch(/Crew-verified tests: claim #\d+ \| 1 passed/);
+  const entry = run.db.prepare("SELECT detail FROM events WHERE kind='check_run'").get();
+  expect(JSON.parse(entry.detail).request).toMatchObject(focus);
+  expect(run.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='check_run'").get().n).toBe(1);
+});
+
+it('keeps an accepted investigation trace separate from finish proof until tested again', async () => {
+  const { checks, finish } = await captured();
+  const { check } = await checks.test(run.who, focus);
+  const evidence = { hypothesis: 'H1', relation: 'supports', explains: ['T1'],
+    basis: { kind: 'trace', receipt: check, rulesOut: [] }, observation: 'Found the handler', paths: [] };
+  const detail = detailOf('evidence', { link: null, round: run.board.read(run.runId).run.round, evidence,
+    digest: 'a'.repeat(64), ok: true, reason: 'trace' });
+  run.db.prepare("INSERT INTO events (run_id, at, actor, kind, subject, detail) VALUES (?, ?, 'm1', 'evidence', 'E1', ?)")
+    .run(run.runId, new Date().toISOString(), detail);
+  await expect(finish()).rejects.toThrow(/--tested/);
+  expect(await checks.test(run.who, focus)).toMatchObject({ check, how: 'reused' });
+  await expect(finish()).resolves.toMatchObject({ piece: 'P1' });
+});
+
+it('accepts a corrected name in the same file without counting or replaying a missing selector', async () => {
+  const { checks, finish } = await captured();
+  const missed = await checks.test(run.who, { ...focus, name: 'form holsd' });
+  expect(missed).toMatchObject({ result: 'error', credited: false });
+  expect(await checks.test(run.who, focus)).toMatchObject({ credited: true });
+  await expect(finish()).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.piece('P1').summary).toContain('1 passed');
+  expect(run.piece('P1').summary).toContain('unmatched selector ' + missed.check);
+  expect(run.db.prepare("SELECT COUNT(*) AS n FROM events WHERE kind='check_run'").get().n).toBe(2);
+});
+
+it.each([
+  ['vitest', 0, ' Tests  2 skipped (2)\n', '✓ src/form/form.test.cjs > form holds 1ms'],
+  ['pytest', 4, 'ERROR: not found: src/form/form.test.cjs::typo\n', 'src/form/form.test.cjs::form holds PASSED'],
+])('recognises an unmatched %s selector followed by a passing correction', async (runner, code, output, passed) => {
+  const { checks, finish } = await captured(files, async ({ argv }) => argv.some(arg => arg.includes('typo'))
+    ? { code, output, signal: null } : { code: 0, output: passed, signal: null });
+  const missed = await checks.test(run.who, { ...focus, runner, name: 'typo' });
+  expect(missed).toMatchObject({ result: 'error', credited: false });
+  expect(await checks.test(run.who, { ...focus, runner })).toMatchObject({ credited: true });
+  await expect(finish()).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.piece('P1').summary).toContain('unmatched selector ' + missed.check);
+});
+
+it('accepts a corrected selector after editing and committing the same test file', async () => {
+  const { checks, finish } = await captured();
+  const missed = await checks.test(run.who, { ...focus, name: 'form holsd' });
+  writeFiles(run.member, { [focus.file]: files[focus.file] + '\n// Check the submitted value.' });
+  git(run.member, 'commit', '-qam', 'clarify coverage');
+  expect(await checks.test(run.who, focus)).toMatchObject({ credited: true });
+  await expect(finish()).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.piece('P1').summary).toContain('unmatched selector ' + missed.check);
+  expect(run.piece('P1').summary).toContain('1 passed');
+});
+
+it('requires a correction before a missing selector can be set aside', async () => {
+  const { checks, finish } = await captured();
+  await checks.test(run.who, { ...focus, name: 'form holsd' });
+  await expect(finish({ tested })).rejects.toThrow(/form holsd/);
+  expect(run.integration()).toBe(run.commit);
+});
+
+it.each([
+  ['fail', "require('node:assert/strict').fail('broken')"],
+  ['error', "throw new Error('broken')"],
+])('keeps a real test %s blocking even after a sibling passes and a manual report is supplied', async (result, body) => {
+  const { checks, finish } = await captured({ ...files,
+    [focus.file]: files[focus.file] + "\nrequire('node:test')('broken', () => { " + body + "; });",
+  });
+  expect(await checks.test(run.who, { ...focus, name: 'broken' })).toMatchObject({ result, credited: false });
+  expect(await checks.test(run.who, focus)).toMatchObject({ credited: true });
+  await expect(finish({ tested })).rejects.toThrow(/broken/);
+  expect(run.integration()).toBe(run.commit);
+});
+
+it('does not let a manual pass bypass a failed focused check', async () => {
+  const { checks, finish } = await captured();
+  await checks.test(run.who, focus);
+  writeFiles(run.member, { 'src/form/value.cjs': 'module.exports = 0;' });
+  git(run.member, 'commit', '-qam', 'regress');
+  await expect(finish({ tested })).rejects.toThrow(/form holds.*fail/i);
+  expect(run.integration()).toBe(run.commit);
+});
+
+it('refreshes stale test inputs, blocks a failure and checks the subsequent committed fix', async () => {
+  const { checks, finish } = await captured();
+  await checks.test(run.who, focus);
+  writeFiles(run.member, { 'src/form/value.cjs': 'module.exports = 0;' });
+  await expect(finish()).rejects.toThrow(/uncommitted/);
+  git(run.member, 'commit', '-qam', 'regress');
+  await expect(finish()).rejects.toThrow(/form holds.*fail/i);
+  expect(run.integration()).toBe(run.commit);
+  writeFiles(run.member, { 'src/form/value.cjs': 'module.exports = 1; // fixed' });
+  git(run.member, 'commit', '-qam', 'fix');
+  await expect(finish()).resolves.toMatchObject({ piece: 'P1' });
+  expect(run.piece('P1').summary).toContain('1 passed');
+});
+
+it('cannot use the same member’s test for an earlier claim as evidence', async () => {
+  const { checks, finish } = await captured();
+  await checks.test(run.who, focus);
+  await run.merge.finish(run.who, args);
+  run.build('P2', { 'src/check/check.cjs': 'module.exports = 1;' });
+  await expect(finish()).rejects.toThrow(/--tested/);
 });

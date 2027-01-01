@@ -1,3 +1,4 @@
+import { STOP_REASONS } from '../../shared/resume-cause.mjs';
 import { createTestTiming } from './test-timing.js';
 import { createRunTurnStore, stepCheckProblem } from './run-turn-store.js';
 import { validateHandoffState } from '../terminal-handoff-state.js';
@@ -34,7 +35,6 @@ const STEP_STATUSES = new Set([
 // `external` is a worktree the owner chose that existed before the run; CodeDeck never removes it.
 // `released` means the run no longer uses that worktree; nothing was removed.
 const WORKTREE_STATES = new Set(['not_created', 'present', 'removed', 'removal_blocked', 'external', 'released']);
-const STOP_REASONS = new Set(['user', 'terminal', 'no_progress']);
 const INTERRUPTIBLE = new Set(['pending', 'running', 'needs_input']);
 
 function fieldError(id, field, message) {
@@ -459,7 +459,7 @@ function validateRunRecord(id, record) {
 
   const stopReason = record.stopReason;
   if (record.status === 'stopped') {
-    if (!STOP_REASONS.has(stopReason)) fieldError(id, 'stop_reason', 'required when stopped');
+    if (!STOP_REASONS.includes(stopReason)) fieldError(id, 'stop_reason', 'required when stopped');
   } else if (stopReason !== null) {
     fieldError(id, 'stop_reason', 'must be null unless stopped');
   }

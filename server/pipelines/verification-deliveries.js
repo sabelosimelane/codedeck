@@ -125,8 +125,7 @@ export async function deliveryBrief(rows, attempt, channel) {
   const lines = rows
     .map(({ id, commit, paths, changes, proof }) => JSON.stringify({ id, commit, paths, changes, ruleId:proof?.ruleId }))
     .join('\n');
-  const data =
-    channel && lines.length > 1500 ? 'Read all records in ' + (await channel.pinDeliveries(lines)) : lines;
+  const data = channel ? 'Read all records in ' + (await channel.pinDeliveries(lines)) : lines;
   return (
     '\nFor each REPAIR on a delivered file, check the actual change, including earlier fixes. A path or overlapping line alone does not establish origin. ' +
     'For each proven source, write REPAIR_ORIGIN ' +

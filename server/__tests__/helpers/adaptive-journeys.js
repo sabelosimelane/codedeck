@@ -273,6 +273,7 @@ async function boot(stage, first = false) {
   };
   const inFolder = createTerminalInFolder(id => runtime.inspectPaneAsync(id));
   const engine = createRunEngine({
+    verificationLockDir: path.join(stage.root, 'verification-lock'),
     ...stores, runStore, developmentPolicy, pathExists, readProgress, listRunPlaces, readScreen,
     recoveryHolds: runId => backend.relay.openHolds(runId),
     ownerDecisions: localOwnerDecisions({ runStore, execFile, boardQuestions: runId => backend.relay.openQuestions(runId) }),

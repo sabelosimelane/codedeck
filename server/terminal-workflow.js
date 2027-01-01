@@ -142,20 +142,35 @@ function buildBadIdentifierPrompt(identifier) {
 
 // Agents are told to emit [[CDW:<id>:<STATUS>]]. A CLI that renders its answer as markdown
 // (OpenCode) shows [[x]] as a link, [x], so the screen may hold one bracket on each side.
+// A linked terminal can resume a parked question before the next PTY read.
+// In that case both the question and its resume are already in the same buffer.
+function quotaResume(text, status, identifier, request, pendingIdentifier) {
+  if (pendingIdentifier != null || !identifier
+    || !request?.command.startsWith('CodeDeck workflow attempt: ' + request.requestId + '\n')) return null;
+  const wake = [...text.matchAll(/\[\[CDW:([\w-]+):QUOTA_RESUMED:([1-9]\d*)\]\]/g)]
+    .findLast(match => match[1] === identifier);
+  if (!wake || !Number.isSafeInteger(Number(wake[2])) || (status !== 'needs_input'
+    && !text.slice(0, wake.index).includes('[[CDW:' + identifier + ':NEEDS_INPUT]]'))) return null;
+  return { end: wake.index + wake[0].length, count: Number(wake[2]) };
+}
+
 /**
  * Find the last signal in captured terminal screen text that belongs to the active pass.
  * Signals from earlier passes or other runs in the same terminal are ignored.
  */
-export function findPassSignal(screenText, { status, phase, identifier, passIdentifiers } = {}) {
+export function findPassSignal(screenText, { status, phase, identifier, passIdentifiers, request, pendingIdentifier, quotaWake = 0 } = {}) {
   if (typeof screenText !== 'string' || !screenText) return null;
   if (!ACTIVE.has(status) || phase !== 'waiting') return null;
   const known = passIdentifiers instanceof Set ? passIdentifiers : new Set(Array.isArray(passIdentifiers) ? passIdentifiers : []);
   const text = stripVTControlCharacters(screenText).replace(/\s/g, '');
-  const matches = [...text.matchAll(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)]
-    .filter(candidate => !(status === 'needs_input' && candidate[1] === identifier && candidate[2] === 'NEEDS_INPUT'))
+  const wake = quotaResume(text, status, identifier, request, pendingIdentifier);
+  const resumed = wake && wake.count > quotaWake ? wake.count : 0;
+  const matches = [...text.slice(wake?.end ?? 0).matchAll(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)]
+    .filter(candidate => !(!resumed && status === 'needs_input' && candidate[1] === identifier && candidate[2] === 'NEEDS_INPUT'))
     .filter(candidate => (candidate[2] === 'NEEDS_INPUT' ? candidate[1] === identifier : known.has(candidate[1])));
   const last = matches.at(-1);
-  return last ? { id: last[1], signal: last[2] } : null;
+  if (last) return { id: last[1], signal: last[2], ...(resumed && { resumed }) };
+  return resumed ? { id: identifier, signal: 'QUOTA_RESUMED:' + resumed } : null;
 }
 
 /** A terminal session owns a loop in backend memory, independently of its browser socket. */
@@ -193,6 +208,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   // Every identifier given out in the pass in progress, and one composed into an answer not yet submitted.
   let passIdentifiers = new Set();
   let pendingIdentifier = null;
+  let quotaWake = 0;
   let rawOutput = '';
   let phase = 'waiting';
   let pass = 0;
@@ -341,6 +357,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     lastDecline = null;
     unrecognisedIdentifier = null;
     identifier = issueIdentifier();
+    quotaWake = 0;
     passIdentifiers = new Set([identifier]);
     pendingIdentifier = null;
     rawOutput = '';
@@ -377,6 +394,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       workObserved,
       askedForInput,
       ...(promptSubmitted && { promptSubmitted }),
+      ...(quotaWake && phase === 'waiting' && { quotaWake }),
       handoffDeadline,
       ...(pendingIdentifier && { pendingIdentifier }),
       ...(recovery && { handoffRecovery: { ...recovery } }),
@@ -456,6 +474,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     }
     recovery = { count, repeats, stage, reason: lastDecline, digest };
     identifier = issueIdentifier();
+    quotaWake = 0;
     passIdentifiers = new Set([identifier]);
     confirmAgainAt = 0;
     prematureReported = false;
@@ -469,7 +488,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     audit?.(advance ? 'review_handoff' : 'evidence_correction', lastDecline);
     publish();
     const correction = answer.reportPath === undefined ? answer.correction
-      : lastDecline.slice(0, 600) + '. Read the complete handoff instructions in ' + answer.reportPath
+      : 'Read the complete handoff instructions in ' + answer.reportPath
         + ' and address them.';
     pasteAndSubmit(buildCorrectionPrompt(correction, identifier));
   }
@@ -630,6 +649,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         armHandoffDeadline();
       }
       identifier = savedState.identifier;
+      quotaWake = savedState.quotaWake ?? 0;
       passIdentifiers = new Set(savedState.passIdentifiers);
       leftoverIdentifiers.clear();
       issuedIdentifiers.clear();
@@ -654,13 +674,20 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
      */
     replayScreen(screenText) {
       if (typeof screenText !== 'string') throw new Error('Workflow replayScreen must be a string.');
-      const match = acceptedSignal ?? findPassSignal(screenText, { status, phase, identifier, passIdentifiers });
+      const match = acceptedSignal ?? findPassSignal(screenText, {
+        status, phase, identifier, passIdentifiers, request, pendingIdentifier, quotaWake,
+      });
       if (!match) return false;
       rawOutput = '';
       // The screen read again is not new output: it must not keep a handoff deadline from expiring.
       replaying = true;
       try {
-        this.output(`[[CDW:${match.id}:${match.signal}]]`);
+        const resume = match.resumed ? `[[CDW:${identifier}:QUOTA_RESUMED:${match.resumed}]]` : '';
+        // If the question and wake both arrived offline, replay their verified order
+        // so output records the wake number before announcing a later question.
+        const question = status === 'running' && (resume || match.signal.startsWith('QUOTA_RESUMED:'))
+          ? `[[CDW:${identifier}:NEEDS_INPUT]]` : '';
+        this.output(question + resume + `[[CDW:${match.id}:${match.signal}]]`);
       } finally {
         replaying = false;
       }
@@ -734,11 +761,12 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
      * Goes on with the pass that just ended, with a correction: what its accepted signal stood on no longer
      * holds. It is a correction like any other, under a new identifier and within the same limits.
      */
-    reopen({ stage, reason, correction } = {}) {
+    reopen({ stage, reason, correction, reportPath } = {}) {
       for (const [field, value] of Object.entries({ stage, reason, correction })) {
         if (typeof value !== 'string' || !value.trim()) throw new Error(`Workflow reopen needs a ${field}.`);
       }
-      if (correction.length > GUIDANCE_MAX) throw new Error(`Workflow reopen correction exceeds ${GUIDANCE_MAX} characters.`);
+      if (reportPath !== undefined && !validReportPath(reportPath)) throw new Error('Workflow reopen reportPath must be a safe project-relative file.');
+      if (reportPath === undefined && correction.length > GUIDANCE_MAX) throw new Error(`Workflow reopen correction exceeds ${GUIDANCE_MAX} characters.`);
       if (!endedAccepted || ACTIVE.has(status)) throw new Error('Only a pass that ended with an accepted signal can be opened again.');
       endedAccepted = false;
       status = 'running';
@@ -746,7 +774,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       error = null;
       limitReached = false;
       lastDecline = safeReason(reason);
-      sendCorrection({ action: 'correct', stage, correction });
+      sendCorrection({ action: 'correct', stage, correction, reportPath });
     },
     /**
      * Pastes and submits the prompt of the pass in progress again, under the same identifier.
@@ -824,6 +852,7 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       if (!/[^\x00-\x1f\x7f]|\r/.test(text)) return;
       if (pendingIdentifier !== null) {
         identifier = pendingIdentifier;
+        quotaWake = 0;
         passIdentifiers.add(identifier);
         pendingIdentifier = null;
         badIdentifierRetries = 0;
@@ -857,7 +886,23 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
       // Retain raw chunks until stripping so split escape sequences are handled.
       rawOutput = (rawOutput + data).slice(-MAX_OUTPUT);
-      const text = stripVTControlCharacters(rawOutput.replace(CURSOR_MOVEMENT_CSI, '\0')).replace(/\s/g, '');
+      let text = stripVTControlCharacters(rawOutput.replace(CURSOR_MOVEMENT_CSI, '\0')).replace(/\s/g, '');
+      // Skip the answered question. A result after the wake still needs confirmation.
+      const wake = quotaResume(text, status, identifier, request, pendingIdentifier);
+      if (wake) {
+        text = text.slice(wake.end);
+        rawOutput = text;
+      }
+      if (wake && wake.count > quotaWake) {
+        clearTimeout(enterTimer);
+        clearTimeout(handoffTimer);
+        handoffDeadline = null;
+        quotaWake = wake.count;
+        askedForInput = true;
+        workObserved = true;
+        status = 'running';
+        publish();
+      }
       // Known older signals can be redrawn by the terminal. An unknown ID is
       // an invalid result, not a reason to wait forever or accept a near match.
       const candidates = [...text.matchAll(/\[\[?CDW:([\w-]+):(CONTINUE|COMPLETE|NEEDS_INPUT)\]\]?/g)]
@@ -897,6 +942,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
         return;
       }
       endPass(match[1], match[2]);
+      // A split resume may already have begun after the question.
+      if (match[2] === 'NEEDS_INPUT') rawOutput = text.slice(match.index + match[0].length);
     },
   };
 }

@@ -24,6 +24,8 @@ const ALLOWED_WORD = new Set([
   // The owner's settings of it: they ask the crew program and hold none of its rules.
   'server/crew-settings.js',
   'server/__tests__/managed-development.test.js',
+  // Resume against the real waiting line of its profile.
+  'server/__tests__/pipeline-run-engine.test.js',
   // The local run report uses the CLI bridge. No application code imports the package.
   'shared/component-performance.mjs',
   'server/__tests__/component-api.test.js',

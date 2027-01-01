@@ -96,6 +96,7 @@ function startVerify() {
     };
   };
   const buildEngine = (db, runStore) => createRunEngine({
+    verificationLockDir: path.join(dir, '.git', 'verification-lock'),
     runStore, noteStore:createNoteStore(db), decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
     reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db), createWorkflow,
     recoveryHolds: async () => [],

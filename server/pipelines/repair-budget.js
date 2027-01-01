@@ -2,8 +2,8 @@ import { checkAuditTiming } from './run-audit.js';
 
 export const REPAIR_BUDGET_STOP = 'Verification and rework budget reached';
 const budgetMs = 90 * 60_000;
-const begins = new Set(['start', 'resume', 'terminal_reopened', 'input_received', 'send_back', 'continue']);
-const ends = new Set(['needs_input', 'approval_requested', 'step_complete', 'loop_back', 'limit_reached', 'error', 'stop', 'interrupted']);
+const begins = new Set(['start', 'resume', 'terminal_reopened', 'input_received', 'send_back', 'continue', 'verifier_ready']);
+const ends = new Set(['needs_input', 'approval_requested', 'step_complete', 'loop_back', 'limit_reached', 'error', 'stop', 'interrupted', 'verifier_queued']);
 const completed = new Set(['step_complete', 'approve', 'limit_cleared', 'finish_open']);
 
 // Replay in persisted transition order. A loop begins charging at the verifier,

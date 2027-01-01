@@ -32,6 +32,8 @@ export function validateHandoffState(saved) {
     if (Object.hasOwn(saved, field) && typeof saved[field] !== 'boolean') invalid(field);
   }
   if (Object.hasOwn(saved, 'promptSubmitted') && saved.promptSubmitted !== true) invalid('promptSubmitted');
+  if (Object.hasOwn(saved, 'quotaWake') && (saved.phase !== 'waiting'
+    || !Number.isSafeInteger(saved.quotaWake) || saved.quotaWake < 1)) invalid('quotaWake');
   if (Object.hasOwn(saved, 'handoffDeadline') && saved.handoffDeadline !== null
     && (!Number.isSafeInteger(saved.handoffDeadline) || saved.handoffDeadline < 0 || !saved.workObserved)) invalid('handoffDeadline');
   // A restored screen can only complete work for identifiers actually issued

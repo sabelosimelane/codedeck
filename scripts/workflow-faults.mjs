@@ -76,7 +76,7 @@ export const faults = [
     before: "piece.claimed_by && (piece.status === 'merging'", after: 'piece.claimed_by && (false',
     test: 'crew/__tests__/scheduling-premises.test.js', title: 'integration owns the member' },
   { id: 'double-start', source: 'crew/src/board/board.js',
-    before: '!turns.some(turn => turn.ended_at === null)', after: 'true',
+    before: '!turns.some(turn => turn.ended_at === null), `startTurn', after: 'true, `startTurn',
     test: 'crew/__tests__/turn-premises.test.js', title: 'reserves the member across attempts' },
   { id: 'misattributed-repair', source: 'server/pipelines/crew-quality.js',
     before: 'assignmentAt(context, stepIndex, attempt)', after: 'assignmentAt(context, stepIndex, 2)',

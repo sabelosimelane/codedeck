@@ -122,7 +122,7 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
     async pinRepairBrief(text) {
       await pin(text);
       return 'Repair brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
-        ' in full before editing. Follow all findings and any DESIGN and REGRESSION requirements. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
+        ' in full first. Follow all instructions including DESIGN and REGRESSION requirements. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
     },
     // For a step without an independent brief: nothing it may read is withheld from it.
     async pinCoverage(text, { includesPrompt = false } = {}) {

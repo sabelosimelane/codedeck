@@ -442,11 +442,14 @@
   {
     "id": "handoff",
     "owner": "Handoff validator",
-    "rule": "Large reports are scoped to one attempt and protect linked targets. Oversized repairs keep Crew records inline and preserve the full findings and regression requirements in a verified brief across restarts. If the records alone exceed the terminal limit, no dispatch is recorded.",
+    "rule": "Scope each report to one attempt. A repair command points to the verified brief, where every finding, machine record and regression requirement survives a restart. A late correction points to the complete handoff report.",
     "risk": "critical",
     "sources": [
       "server/pipelines/handoff-channel.js",
-      "server/pipelines/validate-handoff.mjs"
+      "server/pipelines/verification-deliveries.js",
+      "server/pipelines/validate-handoff.mjs",
+      "server/pipelines/run-engine.js",
+      "server/terminal-workflow.js"
     ],
     "proof": [
       [
@@ -459,7 +462,19 @@
       ],
       [
         "server/__tests__/adaptive-recovery-engine.test.js",
-        "does not record dispatch if oversized machine records"
+        "repair rules even when machine records exceed the terminal limit"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "reopens a late oversized correction with only its validated file reference"
+      ],
+      [
+        "server/__tests__/review-engine.test.js",
+        "withholds delivery references until independent evidence has been recorded"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "reopens without storing or crediting when the note changes during the final plan read"
       ]
     ]
   },
@@ -1020,13 +1035,16 @@
   {
     "id": "repair-time-budget",
     "owner": "Run engine",
-    "rule": "Check the 90-minute active verification and rework budget before another repair. Exclude planned development and owner waits. Resume from a budget stop grants the next block.",
+    "rule": "Check the 90-minute active verification and rework budget before another repair. Exclude planned development and owner waits. Preserve active_time_budget and the explanation through Resume, which grants the next block. Keep no_progress for stalled work.",
     "risk": "critical",
     "sources": [
       "server/pipelines/repair-budget.js",
       "server/pipelines/run-audit.js",
       "server/pipelines/run-store.js",
-      "server/pipelines/run-engine.js"
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-machine.js",
+      "shared/resume-cause.mjs",
+      "server/pipelines/workflow-performance.js"
     ],
     "proof": [
       [
@@ -1048,6 +1066,22 @@
       [
         "server/__tests__/pipeline-run-engine.test.js",
         "requires owner approval at the first failed verification boundary"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "keeps the 90-minute active budget ahead of ledger dispatch"
+      ],
+      [
+        "server/__tests__/pipeline-run-machine.test.js",
+        "requires a budget explanation, preserves it until Resume"
+      ],
+      [
+        "server/__tests__/resume-cause.test.js",
+        "reads back what was written, for every kind"
+      ],
+      [
+        "server/__tests__/workflow-performance.test.js",
+        "reports an active time budget pause as a budget incident"
       ]
     ]
   },
@@ -1632,7 +1666,7 @@
   {
     "id": "adaptive-recovery-dispatch",
     "owner": "Workflow engine",
-    "rule": "A repair brief of an adaptive delivery names each failing product rule with its checks, risk, cases and earlier attempts, and the rules an independent case passed. Descriptions are cut short only when the command is over the terminal limit without that. A run that is not adaptive gets no such line.",
+    "rule": "The Adaptive repair brief preserves every failing product rule, its checks, full risk description, cases and earlier attempts, plus the rules an independent case passed. Omit the recovery record for saved workflows.",
     "risk": "critical",
     "sources": [
       "server/pipelines/adaptive-recovery.js",
@@ -1665,7 +1699,11 @@
       ],
       [
         "server/__tests__/adaptive-recovery-engine.test.js",
-        "shortens descriptions repeated in the recovery record when they alone exceed the command limit"
+        "preserves descriptions repeated in the recovery record"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-line.test.js",
+        "retains long descriptions, including one carried from an earlier run"
       ]
     ]
   },
@@ -1859,6 +1897,62 @@
       [
         "server/__tests__/adaptive-owner-question-engine.test.js",
         "settles no technical choice that became a request for permission before Enter"
+      ]
+    ]
+  },
+  {
+    "id": "adaptive-verify-slot",
+    "owner": "Verification controller",
+    "rule": "One Adaptive verifier per host can run across processes sharing the lock directory. Queue before starting a pending step. The wait costs no verification time. Keep the slot while a question waits for the owner, also over a restart, because an answer typed in the terminal starts the agent at once. Release on completion, error or process exit. Stop retains the slot while the terminal is working. No caller gets the shared lock directory by default. Saved workflows stay outside the queue.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/heavy-verify.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/heavy-verify.test.js",
+        "serializes one host across independent processes"
+      ],
+      [
+        "server/__tests__/heavy-verify.test.js",
+        "rejects an invalid host or lock directory"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "queues a heavy verifier before starting its clock"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "stops a queued heavy verifier without dispatching"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "retains the slot across Stop while the verifier is still working"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "never hands a stopped verifier’s slot to a peer on a failed terminal read"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "keeps the heavy verifier slot while a question waits"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "takes the slot of a verifier whose question still waits after a restart"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "does not charge a resumed verifier for its wait for the slot"
+      ],
+      [
+        "server/__tests__/repair-budget.test.js",
+        "excludes the time a resumed verifier waits for its slot"
+      ],
+      [
+        "server/__tests__/adaptive-verification-engine.test.js",
+        "keeps saved workflows outside the Adaptive verifier queue"
       ]
     ]
   },

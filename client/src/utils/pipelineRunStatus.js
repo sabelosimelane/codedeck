@@ -1,4 +1,4 @@
-import { parseResumeCause } from '../../../shared/resume-cause.mjs';
+import { parseResumeCause, isVerificationStop } from '../../../shared/resume-cause.mjs';
 
 const RUN_STATUS = Object.freeze({
   pending: ['Starting', 'neutral', null],
@@ -73,9 +73,13 @@ function verificationPause(run) {
   return verificationPauses.find(([prefix]) => detail?.startsWith(prefix));
 }
 
+export function showVerificationStop(run) {
+  return run.status === 'stopped' && isVerificationStop(run.stopReason);
+}
+
 export function verificationStopDetail(run) {
   const detail = run.steps?.[run.currentStepIndex]?.detail;
-  return verificationPause(run) ? detail : null;
+  return run.stopReason === 'active_time_budget' || verificationPause(run) ? detail : null;
 }
 
 /**
@@ -120,6 +124,7 @@ export function describeRunStatus(run) {
   if (run.actions !== undefined && (run.actions === null || typeof run.actions !== 'object' || Array.isArray(run.actions))) throw new Error('run status: actions must be an object');
   const ownerChecks = ownerChecksWaiting(run);
   const [label, tone, action] = ownerChecks ? [`Waiting for you: ${ownerChecks.length} ${ownerChecks.length === 1 ? 'check' : 'checks'} to decide`, 'waiting', 'resume']
+    : run.status === 'stopped' && run.stopReason === 'active_time_budget' ? ['Budget decision required', 'waiting', 'resume']
     : run.status === 'stopped' && run.stopReason === 'no_progress' ? [verificationPause(run)?.[1] ?? 'Stopped: no progress', 'waiting', 'resume']
     : run.status === 'stopped' && run.stopReason === 'terminal' ? ['Stopped: terminal closed', 'waiting', 'resume']
       : RUN_STATUS[run.status];
@@ -283,6 +288,7 @@ const resumeStopReasons = {
   user: 'stopped by you',
   terminal: 'terminal closed',
   no_progress: 'no progress',
+  active_time_budget: 'active time budget reached',
 };
 
 export function describeAuditDetail(event) {

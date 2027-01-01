@@ -1,3 +1,4 @@
+import { isVerificationStop } from '../shared/resume-cause.mjs';
 import { requireField } from './mobile-store.js';
 import { isTransportFailure } from './command-runner.js';
 
@@ -20,7 +21,7 @@ export function runNeedsOwner(runs, sessionId) {
     requireField(step.sessionId === null || typeof step.sessionId === 'string', `runs[${index}].steps[${run.currentStepIndex}].sessionId`, 'Session ID required');
     // Eval runs are measurements, never a reason to push to the phone (Spec §8.9, §1.3).
     if (run.purpose === 'eval') return false;
-    return (run.status === 'awaiting_approval' || (run.status === 'stopped' && run.stopReason === 'no_progress')) && step.sessionId === sessionId;
+    return (run.status === 'awaiting_approval' || (run.status === 'stopped' && isVerificationStop(run.stopReason))) && step.sessionId === sessionId;
   }).some(Boolean);
 }
 

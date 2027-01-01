@@ -10,6 +10,8 @@ const cases = {
 };
 
 function develop(prompt, dir) {
+  const repair = prompt.match(/Repair brief SHA-256: [a-f0-9]{64}\nRead (\S+\.txt)/);
+  if (repair) prompt = read(repair[1]);
   const note = dir + '/00-develop.md';
   if (!prompt.includes('REPAIR_PLAN ')) {
     writeFileSync(note, 'Implemented counting distinct names.');

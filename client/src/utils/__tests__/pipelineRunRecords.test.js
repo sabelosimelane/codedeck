@@ -61,6 +61,7 @@ it('accepts no_progress on a stopped run and rejects an unknown reason', () => {
   expect(()=>parseRun({...validRun(),repairEscalated:true})).toThrow('repairEscalated');
   expect(parseRun({...run,repairEscalated:true,testWarning:'Investigate unit'}).repairEscalated).toBe(true);
   expect(parseRun(run).stopReason).toBe('no_progress');
+  expect(parseRun({ ...run, stopReason: 'active_time_budget' }).stopReason).toBe('active_time_budget');
   expect(() => parseRun({ ...run, stopReason: 'mystery' })).toThrow('stopReason');
 });
 it('accepts the checks a stopped step waits on the owner for and rejects a malformed list', () => {

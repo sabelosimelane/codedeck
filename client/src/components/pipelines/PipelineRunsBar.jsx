@@ -7,7 +7,7 @@ import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirma
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import { approveRun, sendBackRun } from '../../utils/pipelinesApi';
 import { useToast } from '../ToastContext';
-import { describeRunStatus, describeStepState, verificationStopDetail } from '../../utils/pipelineRunStatus';
+import { describeRunStatus, describeStepState, showVerificationStop, verificationStopDetail } from '../../utils/pipelineRunStatus';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import './pipeline-runs.css';
 import { formatPhasePosition } from '../../utils/phaseLabel';
@@ -341,7 +341,7 @@ export default function PipelineRunsBar({
           </div>
           {run.testWarning && <div className="pipeline-run-warning">{run.testWarning}</div>}
           {run.repairEscalated && <div className="pipeline-run-warning">Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.</div>}
-          {!run.repairEscalated && run.status === 'stopped' && run.stopReason === 'no_progress' && (
+          {!run.repairEscalated && showVerificationStop(run) && (
             <div className="pipeline-run-warning">{verificationStopDetail(run) ?? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`}</div>
           )}
           {run.progress !== null && run.progress !== undefined && (

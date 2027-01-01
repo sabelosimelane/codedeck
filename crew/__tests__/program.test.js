@@ -1,13 +1,14 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runTerminal } from '../src/terminal/program.js';
+import { createCrewDriver } from '../src/driver.js';
 import { render } from './render.js';
 
 const ID = '1a2b3c4d-1';
 const prompt = id => `do the work\nIteration identifier: ${id}\nCopy it.`;
 const WORKING = '\x1b]7501;state=working:app=crew\x1b\\';
 
-function start() {
+function start(crew) {
   const input = Object.assign(new EventEmitter(), {
     isTTY: true, raw: false, paused: false,
     setRawMode(on) { this.raw = on; }, resume() {}, pause() { this.paused = true; },
@@ -19,6 +20,7 @@ function start() {
     input, output: { write: text => { output += text; } }, version: '0.1.0',
     createDriver: given => {
       session = given;
+      if (crew) return createCrewDriver(crew, given);
       return Object.fromEntries(['brief', 'correction', 'answer', 'pause', 'stop']
         .map(name => [name, value => calls.push([name, value])]));
     },
@@ -32,6 +34,65 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 describe('the terminal program', () => {
+  it('wakes an idle quota question on reset without input and reports once to the same host attempt', async () => {
+    const crew = {
+      post: vi.fn(),
+      advance: vi.fn().mockResolvedValueOnce({
+        status: 'needs_input', questions: [{ question: 'All members have failed.', recommended: 'retry' }],
+      }).mockResolvedValueOnce({ status: 'complete' }),
+      hasPendingInput: () => false,
+      parkedQuotaDelay: vi.fn().mockReturnValueOnce(1000).mockReturnValue(0),
+    };
+    const run = start(crew);
+    run.paste(prompt(ID));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(run.output()).toContain(`[[CDW:${ID}:NEEDS_INPUT]]`);
+    expect(crew.advance).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(crew.post).toHaveBeenCalledTimes(1);
+    expect(crew.advance).toHaveBeenCalledTimes(2);
+    expect(run.output()).toContain('[[CDW:' + ID + ':QUOTA_RESUMED:1]]');
+    expect(run.output().split(`[[CDW:${ID}:COMPLETE]]`)).toHaveLength(2);
+    expect(run.session().resumeQuota(ID)).toBe(false);
+    run.done.hangUp();
+    await run.done;
+  });
+
+  it('only lets a waiting pass resume itself', () => {
+    const run = start();
+    run.paste(prompt(ID));
+    run.session().ask([{ question: 'Which?', recommended: 'The first' }]);
+    expect(run.session().resumeQuota('1a2b3c4d-2')).toBe(false);
+    run.type('\x03');
+    expect(run.session().resumeQuota(ID)).toBe(false);
+  });
+
+  it('lets an answer already pasted into the question finish before a quota wake', () => {
+    const run = start();
+    run.paste(prompt(ID));
+    run.session().ask([{ question: 'All members have failed.', recommended: 'retry' }]);
+    run.type('\x1b[200~retry\x1b[201~');
+    expect(run.session().resumeQuota(ID)).toBe(false);
+    run.type('\r');
+    expect(run.calls.at(-1)[0]).toBe('answer');
+  });
+
+  it('returns the host to needs_input when the same question remains after a failed wake', () => {
+    const run = start();
+    const questions = [{ question: 'All members have failed.', recommended: 'retry' }];
+    run.paste(prompt(ID));
+    run.session().ask(questions);
+    expect(run.session().resumeQuota(ID)).toBe(true);
+    run.forget();
+    run.session().ask(questions);
+    expect(run.output().split(`[[CDW:${ID}:NEEDS_INPUT]]`)).toHaveLength(2);
+    expect(run.session().resumeQuota(ID)).toBe(true);
+    expect(run.output()).toContain('[[CDW:' + ID + ':QUOTA_RESUMED:2]]');
+    run.session().ask(questions);
+    run.paste('retry');
+    expect(run.calls.at(-1)[0]).toBe('answer');
+  });
+
   it('starts raw with bracketed paste on, ready, and reports idle', () => {
     const run = start();
     expect(run.input.raw).toBe(true);

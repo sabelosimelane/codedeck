@@ -46,6 +46,7 @@ describe('a run shown as its task', () => {
     [approvalRun(), 'Waiting for your approval', 'needs'],
     [run({ status: 'interrupted', actions: { ...run().actions, stop: false, resume: true } }), 'Interrupted', 'needs'],
     [run({ status: 'error', error: 'The agent exited', finishedAt: run().createdAt }), 'Failed', 'needs'],
+    [run({ status: 'stopped', stopReason: 'active_time_budget', finishedAt: run().createdAt }), 'Budget decision required', 'needs'],
     [run({ status: 'stopped', stopReason: 'no_progress', finishedAt: run().createdAt }), 'Stopped: no progress', 'needs'],
     [run({ status: 'stopped', stopReason: 'user', finishedAt: run().createdAt }), 'Stopped', 'idle'],
     [run({ status: 'pending' }), 'Starting', 'idle'],

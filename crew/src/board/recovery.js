@@ -37,6 +37,24 @@ const same = value => value.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ')
 const sorted = value => JSON.stringify(value, (_key, entry) => isObject(entry)
   ? Object.fromEntries(Object.keys(entry).sort().map(name => [name, entry[name]])) : entry);
 const digestOf = value => createHash('sha256').update(sorted(value)).digest('hex');
+const duration = ms => {
+  const seconds = Math.floor(ms / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+
+/** Count the union of one member's turns inside the assignment window, including an open turn. */
+export function activeTurnMs(db, runId, round, assignee, since, until) {
+  const turns = readRows(db, 'turns', { run_id: runId, round, member_id: assignee });
+  let activeMs = 0;
+  let coveredUntil = since;
+  for (const turn of turns.sort((a, b) => Date.parse(a.started_at) - Date.parse(b.started_at))) {
+    const start = Math.max(coveredUntil, Date.parse(turn.started_at));
+    const end = turn.ended_at === null ? until : Math.min(until, Date.parse(turn.ended_at));
+    activeMs += Math.max(0, end - start);
+    coveredUntil = Math.max(coveredUntil, end);
+  }
+  return activeMs;
+}
 
 /** The one REPAIR_RECOVERY record of a brief, or null. Only a workflow's brief declares one. */
 export function recoveryLine(brief, link) {
@@ -61,7 +79,7 @@ export function recoveryLine(brief, link) {
 }
 
 export function createRecovery({
-  db, now, transaction, currentLink, resting, context, runOf, rawPieces, piecesOf, comparable, unitsOf, roundIssueIds, membersOf, demandBuilder,
+  db, now, transaction, currentLink, resting, cooldowns, context, runOf, rawPieces, piecesOf, comparable, unitsOf, roundIssueIds, membersOf, demandBuilder,
   addQuestion, setPiece, setMember, post, newMember, retireMember, reservePiece, nextNumber, event, startedIn, answeredQuestions,
   observeStaffing, addNote, folderOf, heldUnits = () => [],
 }) {
@@ -108,7 +126,7 @@ export function createRecovery({
     return all.findLast(one => one.subject === ruleId && one.kind === 'repair_diagnosis' && one.seq > ended)?.body ?? null;
   }
 
-  /** Every attempt with the approach its diagnosis named and the minutes it took. */
+  /** Every attempt with the approach its diagnosis named. */
   function attemptsOf(all, chain) {
     const mine = all.filter(one => one.subject === chain.id);
     return chain.attempts.map(({ n, stage, assignee, result, evidence }) => {
@@ -116,15 +134,28 @@ export function createRecovery({
       const before = mine.findLast(one => one.kind === 'repair_outcome' && one.seq < begun.seq)?.seq ?? 0;
       const ended = mine.findLast(one => one.kind === 'repair_outcome' && one.body.n === n);
       const approach = mine.findLast(one => one.kind === 'repair_diagnosis' && one.seq > before && one.seq < (ended?.seq ?? Infinity))?.body.approach ?? null;
-      const minutes = Math.max(0, Math.round((Date.parse(ended?.at ?? time()) - Date.parse(begun.at)) / 60_000));
-      return { n, stage, assignee, approach, result, evidence, minutes };
+      return { n, stage, assignee, approach, result, evidence };
     });
+  }
+
+  /** The last assignee works only until merge or release. Verify may settle the attempt much later. */
+  function attemptTime(runId, all, ruleId, { n, assignee }) {
+    const mine = all.filter(one => one.subject === ruleId && one.body.n === n);
+    const assignments = mine.filter(one => one.kind === 'repair_attempt');
+    const assigned = assignments.at(-1);
+    const outcomes = mine.filter(one => one.kind === 'repair_outcome');
+    // A missing replacement can put an attempt on hold while it is still open.
+    const asOf = outcomes.length ? Date.parse(outcomes.at(-1).at) : now().getTime();
+    const until = outcomes.length ? Date.parse(outcomes[0].at) : asOf;
+    const elapsedMs = Math.max(0, asOf - Date.parse(assignments[0].at));
+    const activeMs = activeTurnMs(db, runId, assigned.body.round, assignee, Date.parse(assigned.at), until);
+    return `${duration(activeMs)} active, ${duration(elapsedMs)} elapsed`;
   }
 
   // ---- who may do what ----------------------------------------------------------------------
 
   function crewOf(run, pieces) {
-    const rested = resting();
+    const rested = resting(run.id);
     return membersOf(run.id).filter(member => member.id !== REPORTER).map(({ id, status, config }) => ({
       id, status, resting: rested.has(id), pieceId: pieces.find(piece => piece.claimed_by === id)?.id ?? null, config,
     }));
@@ -251,7 +282,7 @@ export function createRecovery({
       chain.risk ? `Risk: ${oneLine(chain.risk, 120)}` : null,
       `Still failing: ${failing.map(name => oneLine(name, 60)).join('; ') || 'not named'}`,
       dependants.length ? `Waiting for it: ${dependants.join(', ')}` : null,
-      ...attempts.map(one => `Attempt ${one.n} (${one.stage}, ${one.assignee}, ${one.minutes} min): ${oneLine(one.approach ?? 'no other approach named', 90)}: ${one.result ?? 'not finished'}`),
+      ...attempts.map(one => `Attempt ${one.n} (${one.stage}, ${one.assignee}, ${attemptTime(run.id, all, ruleId, one)}): ${oneLine(one.approach ?? 'no other approach named', 90)}: ${one.result ?? 'not finished'}`),
     ].filter(Boolean).join('\n'), 1000);
     const questionId = addQuestion(run, 'service', { question, recommended: 'Say what to change: your answer allows one more attempt.', options: OPTIONS });
     write(run, 'service', 'repair_hold', ruleId, {
@@ -608,7 +639,10 @@ export function createRecovery({
       if (run.status !== 'working' || read(runId).live.length === 0) return null;
       const pieces = piecesOf(run);
       const members = crewOf(run, pieces);
-      const { limits, members: configs } = run.profile;
+      const { limits } = run.profile;
+      const limited = cooldowns(runId);
+      const configs = run.profile.members.filter(agent => !limited.has(agent.provider));
+      if (!configs.length) return null;
       const ready = claimableOf(pieces.map(piece => ({ ...piece, reserved: null, paths: comparable(run, piece.paths) })), comparable(run, run.project_config.sharedPaths))
         .filter(piece => piece.merge_after.every(id => pieces.find(one => one.id === id)?.status === 'merged'));
       for (const chain of read(runId).live.filter(one => specialistDue(one, members))) {
@@ -733,7 +767,7 @@ export function createRecovery({
     return {
       rule: chain.id, key: chain.key, risk: chain.risk, stage: chain.stage, state: chain.state, attempt: attempts.at(-1)?.n ?? null,
       originalOwner: chain.originalOwner, cases: chain.cases, priorFailed: chain.priorFailed,
-      attempts: attempts.map(({ minutes, ...one }) => one),
+      attempts,
       diagnosis: diagnosed && { missed: diagnosed.missed, approach: diagnosed.approach, why: diagnosed.why, callers: diagnosed.callers, regressions: diagnosed.regressions },
       diagnosisNeeded: chain.stage !== 'repair' && (diagnosed === null || casesWithoutRegression(chain, diagnosed).length > 0), ownerAnswer: answer,
     };

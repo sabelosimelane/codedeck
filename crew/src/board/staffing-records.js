@@ -18,7 +18,7 @@ const CODES = {
   wake: ['idle_peer'],
   attach: ['related_piece'],
   keep: ['not_open', 'uncovered', 'cycle', 'dependency', 'path_conflict', 'turn_limit', 'requester_free', 'no_basis', 'stale_estimate',
-    'minutes_limit', 'token_usage_unknown', 'token_limit', 'active_limit', 'total_limit', 'no_gain'],
+    'minutes_limit', 'token_usage_unknown', 'token_limit', 'active_limit', 'total_limit', 'usage_limit', 'no_gain'],
 };
 const RESULTS = ['merged', 'start_failed', 'released', 'cancelled'];
 const DECISION_FIELDS = ['version', 'link', 'round', 'action', 'code', 'config', 'pieceId', 'memberId', 'requestDigest', 'boardDigest',

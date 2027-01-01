@@ -219,12 +219,16 @@ describe('A03 through the run engine: the composed prompt and the session lifecy
     ctx.engine.start(run.id);
     await vi.waitFor(() => expect(ctx.started()).not.toBeNull(), { timeout: 5000 });
     const { command } = ctx.started().request;
-    expect(command.startsWith('REVIEW BRIEF')).toBe(true);
+    expect(command.startsWith('Independent brief SHA-256:')).toBe(repairs);
+    const brief = repairs ? await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-1.txt'),'utf8') : command;
+    expect(brief.startsWith('REVIEW BRIEF')).toBe(true);
+    if (repairs) expect(command).not.toContain('REVIEW BRIEF');
     expect(command).toMatch(/TEST-PROOF 1 [a-f0-9]{64}/);
-    expect(command.includes('test the repairs and what they affect')).toBe(repairs);
-    expect(command.includes('Target the repairs and what they affect.')).toBe(repairs);
-    expect(command.includes('Reconcile the whole change.')).toBe(!repairs);
-    expect(command.includes('First derive adverse cases from the owner request')).toBe(!repairs);
+    const instructions = brief + '\n' + command;
+    expect(instructions.includes('test the repairs and what they affect')).toBe(repairs);
+    expect(instructions.includes('Target the repairs and what they affect.')).toBe(repairs);
+    expect(instructions.includes('Reconcile the whole change.')).toBe(!repairs);
+    expect(instructions.includes('First derive adverse cases from the owner request')).toBe(!repairs);
     // A backend restart in the middle of the round takes the run back.
     const restarted = setup({ ...parts, db: ctx.db });
     expect((await restarted.engine.reconcileOnStartup()).reattached).toEqual([run.id]);
@@ -640,7 +644,9 @@ describe('Phase 4 through the engine', () => {
     first();
     const accepted = await confirm('CONTINUE');
     expect(accepted).toMatchObject({action:'advance',recorded:true});
-    expect(accepted.correction).toContain(followUpId);
+    expect(accepted.correction).not.toContain(followUpId);
+    expect(accepted.correction).toContain('handoff-deliveries-1-1.txt');
+    expect(await fs.readFile(path.join(dir,NOTES,'handoff-deliveries-1-1.txt'),'utf8')).toContain(followUpId);
     expect(createNoteStore(ctx.db).verificationDeliveries(run.id,1,1)).toEqual(priorDeliveries(run));
   });
   it('keeps large delivery manifests out of the terminal prompt without dropping later files',async()=>{

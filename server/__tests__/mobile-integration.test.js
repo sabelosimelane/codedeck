@@ -2,9 +2,10 @@ import { expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { createMobileStore } from '../mobile-store.js';
 import { createMobileDiscovery, runNeedsOwner } from '../mobile-integration.js';
-it('marks only approval and no-progress current sessions as needing the owner', () => {
+it('marks current approvals and verification stops as needing the owner', () => {
   const current = { steps: [{ sessionId: 'Demo-1' }], currentStepIndex: 0 };
   expect(runNeedsOwner([{ ...current, status: 'stopped', stopReason: 'no_progress' }], 'Demo-1')).toBe(true);
+  expect(runNeedsOwner([{ ...current, status: 'stopped', stopReason: 'active_time_budget' }], 'Demo-1')).toBe(true);
   expect(runNeedsOwner([{ ...current, status: 'stopped', stopReason: 'user' }], 'Demo-1')).toBe(false);
   expect(runNeedsOwner([{ ...current, status: 'awaiting_approval', stopReason: null }], 'Demo-1')).toBe(true);
   expect(() => runNeedsOwner(null, 'Demo-1')).toThrow();

@@ -28,6 +28,7 @@ export function createInputReader() {
   const paste = text => { draft += text.replace(/\r\n?/g, '\n'); };
 
   return {
+    hasDraft: () => pasting || draft.length > 0 || pending.length > 0,
     push(chunk) {
       if (!Buffer.isBuffer(chunk)) throw new TypeError('input reader: the chunk must be a Buffer');
       let text = pending + decoder.write(chunk);
