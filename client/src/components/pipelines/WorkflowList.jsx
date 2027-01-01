@@ -315,7 +315,7 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
   // A saved template is the owner's own: a role-based workflow definition.
   const chooseSaved = template => open({
     id: null, revision: null, name: uniqueName(template.name, workflows), kind: template.kind, description: template.description,
-    agentsDecide: template.agentsDecide, progressFile: template.progressFile,
+    agentsDecide: template.agentsDecide, progressFile: template.progressFile, ...(template.checks && { checks: template.checks }),
     nodes: template.nodes.map(node => ({ ...node, repeat: { ...node.repeat } })),
   }, null, true);
   const removeSaved = async (label, name, action) => {
@@ -333,7 +333,7 @@ export default function WorkflowList({ workflows, roundLimits, roles = [], templ
   };
   const duplicate = (workflow) => open({
     id: null, revision: null, name: uniqueName(`Copy of ${workflow.name}`, workflows), kind: workflow.kind, description: workflow.description,
-    agentsDecide: workflow.agentsDecide, progressFile: workflow.progressFile,
+    agentsDecide: workflow.agentsDecide, progressFile: workflow.progressFile, ...(workflow.checks && { checks: workflow.checks }),
     nodes: workflow.nodes.map(node => ({ ...node, repeat: { ...node.repeat } })),
   }, null, true);
 

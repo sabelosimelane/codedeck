@@ -3,7 +3,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import React from 'react';
 const toast = vi.hoisted(() => vi.fn());
 const readDevelopmentAssignment = vi.hoisted(() => vi.fn(async () => null));
-vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment, StarterWarnings: ({ profile }) => <p data-testid="starter-warnings">{profile}</p> }));
+vi.mock('../AgentSettings', () => ({ readDevelopmentAssignment, SELF_CHECKED_NOTE: 'The builders check their own work.',
+  buildsWithOwnChecks: agent => agent.launchCommand.startsWith('builders run'), StarterWarnings: ({ profile }) => <p data-testid="starter-warnings">{profile}</p> }));
 vi.mock('../../ToastContext', () => ({ useToast: () => ({ showToast: toast }) }));
 
 vi.mock('lucide-react', () => {
@@ -189,6 +190,96 @@ describe('RunWorkflowDialog', () => {
       await renderDialog();
       expect(picker()).toBeNull();
       expect(screen.getByText(/^Develop.* — Parallel team$/)).toBeTruthy();
+    });
+  });
+
+  describe('planned checks', () => {
+    const base = workflowFields.nodes[0];
+    const paced = { ...workflows[0], name: 'Paced', nodes: [{ ...base, name: 'Develop', repeat: { mode: 'until_complete', max: 8 } }, { ...base, name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40 } }] };
+    const eachPhase = { ...workflows[1], name: 'Each phase', nodes: [{ ...base, name: 'Develop' }, { ...base, name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40, roundsPerPhase: 3 } }] };
+    const testers = { ...team, members: [...team.members, { role: 'Tester', agentId: agents[0].id }] };
+    const field = () => screen.queryByLabelText('Check after every … phases');
+    const intents = () => global.fetch.mock.calls.filter(([url]) => url.includes('/runs/preflight')).map(([, options]) => JSON.parse(options.body).intent);
+    const open = async (list = [paced], props = {}) => {
+      mockApi({ workflows: list, teams: [testers] });
+      const result = await renderDialog(props);
+      fireEvent.change(screen.getByLabelText('Input'), { target: { value: 'one run' } });
+      return result;
+    };
+
+    it('starts with 3, or with the value of the workflow, and sends nothing until it is changed', async () => {
+      await open();
+      expect(field().value).toBe('3');
+      expect(screen.getByText(/1 for critical work, 3 for normal, more for low risk/)).toBeTruthy();
+      await waitForPreview();
+      expect(intents().at(-1)).not.toHaveProperty('checks');
+      cleanup();
+      await open([{ ...paced, checks: { everyPhases: 7, verifyRepairs: false } }]);
+      expect(field().value).toBe('7');
+    });
+
+    it('sends the changed number to preview and start, and only the number', async () => {
+      const { onStart } = await open();
+      fireEvent.change(field(), { target: { value: '1' } });
+      await waitFor(() => expect(intents().at(-1)?.checks).toEqual({ everyPhases: 1 }));
+      await waitForPreview();
+      fireEvent.click(startButton());
+      await waitFor(() => expect(onStart).toHaveBeenCalledWith(expect.objectContaining({ checks: { everyPhases: 1 } })));
+    });
+
+    it.each(['', '0', '21', '1.5'])('refuses "%s" in the field and keeps Start off', async value => {
+      await open();
+      await waitForPreview();
+      fireEvent.change(field(), { target: { value } });
+      expect(screen.getByText('Use a whole number from 1 to 20')).toBeTruthy();
+      expect(startButton().disabled).toBe(true);
+    });
+
+    it('forgets the number when another workflow is chosen, and hides the field where no such check fits', async () => {
+      const id = index => `4444444${index}-4444-4444-8444-444444444444`;
+      await open([paced, eachPhase, workflows[1]].map((item, index) => ({ ...item, id: id(index) })));
+      const choose = index => fireEvent.change(screen.getByRole('combobox', { name: 'Workflow' }), { target: { value: id(index) } });
+      choose(0);
+      fireEvent.change(field(), { target: { value: '1' } });
+      for (const index of [1, 2]) {
+        choose(index);
+        expect(field()).toBeNull();
+        expect(screen.queryByText(/already checks after every phase/) !== null).toBe(index === 1);
+      }
+      choose(0);
+      expect(field().value).toBe('3');
+      await waitForPreview();
+      expect(intents().at(-1)).not.toHaveProperty('checks');
+    });
+
+    it('says that automatic development checks its own work instead of offering the field', async () => {
+      readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [agents[2].id] });
+      await open();
+      expect(field()).toBeNull();
+      expect(screen.getByText('The builders check their own work.')).toBeTruthy();
+      fireEvent.click(screen.getByLabelText('Automatic development'));
+      expect(field().value).toBe('3');
+      expect(screen.queryByText('The builders check their own work.')).toBeNull();
+    });
+
+    it.each([['switched off', null], ['not used for this run', 'opt out']])('knows such builders by their command when automatic development is %s', async (_, optOut) => {
+      const builders = { ...agents[2], launchCommand: 'builders run --profile quick' };
+      if (optOut) readDevelopmentAssignment.mockResolvedValueOnce({ label: 'Parallel team', toggleLabel: 'Automatic development', launcherIds: [builders.id] });
+      const own = { ...testers, members: testers.members.map(member => (member.role === paced.nodes[0].role ? { ...member, agentId: builders.id } : member)) };
+      mockApi({ workflows: [paced], teams: [own], agents: agents.map(agent => (agent.id === builders.id ? builders : agent)) });
+      await renderDialog();
+      if (optOut) fireEvent.click(screen.getByLabelText('Automatic development'));
+      expect(field()).toBeNull();
+      expect(screen.queryByText('The builders check their own work.') !== null).toBe(!optOut);
+    });
+
+    it('shows what the server says about the number', async () => {
+      const onStart = vi.fn(async () => { throw Object.assign(new Error('One or more fields failed validation.'), { status: 400, errors: [{ field: 'checks.everyPhases', message: 'This workflow already checks after every phase' }] }); });
+      await open([paced], { onStart });
+      fireEvent.change(field(), { target: { value: '2' } });
+      await waitForPreview();
+      fireEvent.click(startButton());
+      await waitFor(() => expect(screen.getAllByText(/already checks after every phase/).length).toBeGreaterThan(0));
     });
   });
 

@@ -56,6 +56,57 @@ describe('run view with a phase budget', () => {
     steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
   };
 
+  describe('with planned checks', () => {
+    const phase = (position, done) => ({ position, number: position, title: `Part ${position}`, tasksDone: done ? 1 : 0, tasksTotal: 1 });
+    const id = ({ position, number, title }) => ({ position, number, title });
+    const turn = (built, endReason, finishedBefore = []) => ({ kind: 'build', phase: null, builtPhases: built.map(n => id(phase(n))), endReason, finishedBefore });
+    const view = async ({ finished = 0, count = 7, turns = [], everyPhases = 3, phases, ownsDevelopment, ...over } = {}) => {
+      const list = phases === undefined ? Array.from({ length: count }, (_, i) => phase(i + 1, i < finished)) : phases;
+      const read = async () => ({ file: 'plan.md', status: 'in_progress', phaseCount: count, phase: null, tasksDone: 0, tasksTotal: 1, phases: list });
+      const build = createRunViewBuilder({
+        runStore: { list: () => [], turns: { list: () => turns }, lastAuditDetail: () => null }, taskStore: { get: () => null }, workflowStore: { get: () => null },
+        decisionStore: { count: () => 0 }, noteStore: { latestByStep: () => new Map() }, phaseRoundStore: { listByRun: () => [] },
+        progressReader: { read, worktreeExists: async () => true }, ownsDevelopment });
+      return (await build({ ...run, status: 'running', definition: { ...run.definition, progressFile: 'plan.md', checks: { everyPhases, verifyRepairs: true },
+        steps: [{ ...defStep('Develop', { mode: 'until_complete', max: 8 }), role: 'Developer' }, { ...defStep('Test', loop()), role: 'Tester' }] }, ...over })).checks;
+    };
+
+    it('counts the phases built since the last check, with those of the turn under way', async () => {
+      expect(await view({ finished: 5, turns: [turn([1, 2, 3], 'check'), turn([4], 'finished'), turn([], null)] })).toEqual({ everyPhases: 3, verifyRepairs: true, builtSinceCheck: 2, nextKind: 'planned' });
+    });
+    it('does not count what was finished before the run', async () => {
+      expect(await view({ finished: 2, turns: [turn([], null, [1, 2].map(n => id(phase(n))))] })).toMatchObject({ builtSinceCheck: 0, nextKind: 'planned' });
+    });
+    it('calls the check final when the open phases end before the next planned one', async () => {
+      const turns = [turn([1, 2, 3], 'check'), turn([], null)];
+      expect(await view({ finished: 4, turns })).toMatchObject({ builtSinceCheck: 1, nextKind: 'planned' });
+      expect(await view({ finished: 5, turns })).toMatchObject({ builtSinceCheck: 2, nextKind: 'planned' });
+      expect(await view({ finished: 4, count: 6, turns })).toMatchObject({ builtSinceCheck: 1, nextKind: 'final' });
+      expect(await view({ finished: 3, count: 7, everyPhases: 20, turns })).toMatchObject({ nextKind: 'final' });
+    });
+    it('does not count on a reopened phase to be built again', async () => {
+      const phases = [1, 2, 3, 4, 5, 6].map(n => phase(n, n === 2 || n === 3));
+      expect(await view({ phases, count: 6, turns: [turn([1, 2, 3], 'check'), turn([], null)] })).toMatchObject({ builtSinceCheck: 0, nextKind: 'final' });
+    });
+    it('goes by what is left when a pass built more than a check waits for', async () => {
+      const turns = [turn([1, 2, 3, 4, 5], 'check'), turn([], null)];
+      expect(await view({ finished: 7, everyPhases: 1, turns })).toMatchObject({ builtSinceCheck: 2, nextKind: 'final' });
+      expect(await view({ finished: 7, count: 9, everyPhases: 1, turns })).toMatchObject({ builtSinceCheck: 2, nextKind: 'planned' });
+    });
+    it('calls it final without phases', async () => {
+      expect(await view({ phases: null, turns: [turn([], null)] })).toMatchObject({ builtSinceCheck: 0, nextKind: 'final' });
+    });
+    it('has no next check once the run has ended', async () => {
+      expect((await view({ finished: 7, turns: [turn([7], 'check')], status: 'complete' })).nextKind).toBeNull();
+      expect((await view({ turns: [turn([], 'run_ended')], status: 'stopped', worktreeState: 'released' })).nextKind).toBeNull();
+      expect((await view({ turns: [turn([], null)], status: 'stopped' })).nextKind).toBe('planned');
+    });
+    it('is left out where automatic development took the Develop step over, and for a run without them', async () => {
+      expect(await view({ ownsDevelopment: command => command === 'command codex' })).toBeUndefined();
+      expect(await builder(run)).not.toHaveProperty('checks');
+    });
+  });
+
   it.each([true, false])('exposes a saved developmentOptOut of %s and omits it for older runs', async developmentOptOut => {
     const view = await builder({ ...run, definition: { ...run.definition, developmentOptOut } });
     expect(view.developmentOptOut).toBe(developmentOptOut);

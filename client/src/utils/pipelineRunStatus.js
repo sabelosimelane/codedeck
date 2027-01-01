@@ -102,6 +102,18 @@ export function describeAfterRunChecks(checks) {
     : `${checks.length} checks left for you. None was counted as passed.`;
 }
 
+/** When a run with planned checks is checked next, in words; null without them or once the run has ended. */
+export function describeNextCheck(run) {
+  if (!run.checks || run.checks.nextKind === null) return null;
+  const { everyPhases, builtSinceCheck, nextKind } = run.checks;
+  if (nextKind === 'final') {
+    return run.progress?.phases?.length ? 'Next check is the final one, after the last phase' : 'No phases known, so the only check is the final one';
+  }
+  if (nextKind !== 'planned') throw new TypeError(`describeNextCheck: unknown checks.nextKind ${nextKind}`);
+  const left = everyPhases - builtSinceCheck;
+  return left > 0 ? `Next check after ${left} more ${left === 1 ? 'phase' : 'phases'}` : 'Next check when this pass ends';
+}
+
 export function describeRunStatus(run) {
   if (!run || typeof run !== 'object' || Array.isArray(run)) throw new Error('run status: run must be an object');
   if (typeof run.status !== 'string' || !Object.hasOwn(RUN_STATUS, run.status)) throw new Error(`run status: status ${String(run.status)} is unknown`);

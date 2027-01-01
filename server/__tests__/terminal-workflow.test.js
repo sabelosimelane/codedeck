@@ -859,6 +859,25 @@ describe('terminal workflow — guidance for the pass', () => {
       expect(beforePass).toHaveBeenCalledOnce();
     });
 
+    it('completes the step when the check says its work is done, and sends nothing more', async () => {
+      const { workflow, write } = setup();
+      workflow.start({ ...request, maxIterations: 3 }, { beforePass: async () => ({ complete: true }) });
+      vi.advanceTimersByTime(100);
+      workflow.output(signal(token({ mock: { calls: [write.mock.calls[0]] } }), 'CONTINUE'));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(workflow.snapshot()).toMatchObject({ status: 'complete', active: false, error: null, iteration: 1, limitReached: false });
+      expect(write).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([[{ complete: false }], [{}], [true], ['done'], [null]])('fails on the answer %j, which says neither', async (answer) => {
+      const { workflow, write } = setup();
+      workflow.start({ ...request, maxIterations: 3 }, { beforePass: async () => answer });
+      vi.advanceTimersByTime(100);
+      workflow.output(signal(token({ mock: { calls: [write.mock.calls[0]] } }), 'CONTINUE'));
+      await vi.advanceTimersByTimeAsync(10000);
+      expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringContaining('beforePass') });
+    });
+
     it('does nothing after a Stop that arrives while the check is pending', async () => {
       const { workflow, write } = setup();
       let release;

@@ -10,6 +10,16 @@ it('checks the optional boolean development preference on both run projections',
     }
   }
 });
+it('checks the planned checks on both run projections', () => {
+  const checks = { everyPhases: 3, verifyRepairs: true, builtSinceCheck: 2, nextKind: 'planned' };
+  for (const parse of [parseRun, parseRunAutonomy]) {
+    for (const nextKind of ['planned', 'recheck', 'final', null]) expect(() => parse({ ...validRun(), checks: { ...checks, nextKind } })).not.toThrow();
+    for (const [field, value] of [['everyPhases', 0], ['everyPhases', 21], ['verifyRepairs', null], ['builtSinceCheck', -1], ['builtSinceCheck', undefined], ['nextKind', 'later'], ['nextKind', undefined]]) {
+      expect(() => parse({ ...validRun(), checks: { ...checks, [field]: value } })).toThrow(`checks.${field}`);
+    }
+    expect(() => parse({ ...validRun(), checks: null })).toThrow('checks');
+  }
+});
 it('checks optional saved agent identities and queued names in both run projections', () => {
   const run = validRun();
   const id = 'c410a1b2-3456-4789-8abc-def012345678';

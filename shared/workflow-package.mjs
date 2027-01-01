@@ -115,7 +115,7 @@ function definitionNode(node) {
 export function buildPackage(record, { exportedAt = new Date().toISOString() } = {}) {
   requireRecord(record);
   if (!isIsoUtc(exportedAt)) throw new TypeError('buildPackage requires an ISO 8601 UTC exportedAt');
-  const { name, description, kind, agentsDecide, progressFile, nodes } = record;
+  const { name, description, kind, agentsDecide, progressFile, nodes, checks } = record;
   return {
     format: 'codedeck.workflow',
     formatVersion: 1,
@@ -128,6 +128,7 @@ export function buildPackage(record, { exportedAt = new Date().toISOString() } =
       agentsDecide: agentsDecide ?? false,
       progressFile: progressFile ?? null,
       nodes: nodes.map(definitionNode),
+      ...(checks && { checks: { ...checks } }),
     },
   };
 }

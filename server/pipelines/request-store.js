@@ -72,7 +72,7 @@ export function reservedAttachmentIdentities(params) {
  * Ordered attachment identities are included only when the start carries files.
  */
 export function serializeStartParams({
-  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, developmentOptOut, developmentProfile, disabledSteps, verificationRoles, attachments, reviewHash, objective,
+  workflowId, project, input, newTask, taskId, worktreePath, startIn, teamId, stepOverrides, developmentOptOut, developmentProfile, disabledSteps, verificationRoles, attachments, reviewHash, objective, checks,
 }) {
   let place = { kind: 'new' };
   if (newTask !== undefined) place = { kind: 'newTask', title: newTask.title === undefined ? null : newTask.title.trim(), repositories: newTask.repositories, baseBranch: newTask.baseBranch };
@@ -86,6 +86,10 @@ export function serializeStartParams({
     ...(disabledSteps !== undefined ? { disabledSteps: [...disabledSteps].map(name => name.trim()).sort() } : {}),
   };
   if (objective !== undefined) body.objective = { version: objective.version, continuesRunId: objective.continuesRunId };
+  if (checks !== undefined) {
+    // What was asked for, in one order; the workflow and the defaults fill in the rest.
+    body.checks = { ...(checks.everyPhases !== undefined && { everyPhases: checks.everyPhases }), ...(checks.verifyRepairs !== undefined && { verifyRepairs: checks.verifyRepairs }) };
+  }
   if (reviewHash !== undefined) body.reviewHash = reviewHash;
   const identities = serializeAttachmentIdentities(attachments);
   if (identities !== undefined) body.attachments = identities;
@@ -129,7 +133,7 @@ function validateParams(requestId, params) {
 
   const body = { requestId, workflowId, project, input };
   const fields = { 'newTask.title': 'place.title', 'newTask.repositories': 'place.repositories', 'newTask.baseBranch': 'place.baseBranch', taskId: 'place.taskId', worktreePath: 'place.worktreePath' };
-  for (const key of ['startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'developmentProfile', 'disabledSteps', 'verificationRoles', 'objective']) {
+  for (const key of ['startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'developmentProfile', 'disabledSteps', 'verificationRoles', 'objective', 'checks']) {
     if (Object.hasOwn(parsed, key)) body[key] = parsed[key];
   }
   switch (place.kind) {

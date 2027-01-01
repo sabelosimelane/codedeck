@@ -4,7 +4,7 @@
  * stripped from workflow nodes). Also provides transactional role renaming.
  */
 import { BUILT_IN_ROLES, UX_REVIEWER_ROLE } from '../../shared/workflow-templates.mjs';
-import { ROLE_MAX } from '../../shared/pipeline-definitions.mjs';
+import { ROLE_MAX, checksToSave } from '../../shared/pipeline-definitions.mjs';
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
 const ROLE_SEED_VERSION = 2;
@@ -168,7 +168,7 @@ export function renameRoleEverywhere(db, oldName, newName) {
 
   if (tableExists(db, 'pipeline_workflows')) {
     const updateWorkflow = db.prepare('UPDATE pipeline_workflows SET nodes = ? WHERE id = ?');
-    for (const row of db.prepare('SELECT id, nodes FROM pipeline_workflows').all()) {
+    for (const row of db.prepare('SELECT * FROM pipeline_workflows').all()) {
       let nodes;
       try { nodes = JSON.parse(row.nodes); } catch { continue; }
       if (!Array.isArray(nodes)) continue;
@@ -181,6 +181,11 @@ export function renameRoleEverywhere(db, oldName, newName) {
         return node;
       });
       if (changed) updateWorkflow.run(JSON.stringify(next), row.id);
+      // A step can be a Develop step by its role alone: the check settings saved with it follow.
+      if (changed && row.checks) {
+        const checks = checksToSave(next, undefined, JSON.parse(row.checks));
+        db.prepare('UPDATE pipeline_workflows SET checks = ? WHERE id = ?').run(checks && JSON.stringify(checks), row.id);
+      }
     }
   }
 
@@ -216,7 +221,11 @@ export function renameRoleEverywhere(db, oldName, newName) {
         }
         return node;
       });
-      if (changed) updateTemplate.run(JSON.stringify({ ...body, nodes }), row.id);
+      if (changed) {
+        const { checks: saved, ...rest } = body;
+        const checks = checksToSave(nodes, undefined, saved);
+        updateTemplate.run(JSON.stringify({ ...rest, nodes, ...(checks && { checks }) }), row.id);
+      }
     }
   }
 

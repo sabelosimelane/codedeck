@@ -70,6 +70,20 @@ describe('TaskView', () => {
     expect(h.onStop).toHaveBeenCalledWith(active.id);
   });
 
+  it('says at the Develop step when the next check comes, and nowhere else', () => {
+    const steps = [step(0, 'Plan', { role: 'Planner', status: 'complete' }), step(1, 'Develop', { role: 'Developer', status: 'running', repeat: { mode: 'until_complete', max: 8 } }), step(2, 'Test', { role: 'Tester', repeat: { mode: 'loop_back', toStepIndex: 1, max: 12 } })];
+    const checks = { everyPhases: 3, verifyRepairs: true, builtSinceCheck: 1, nextKind: 'planned' };
+    view({ run: run({ steps, checks }) });
+    expect(within(screen.getByRole('region', { name: 'Step Develop' })).getByText('Next check after 2 more phases')).toBeTruthy();
+    cleanup();
+    view({ run: run({ steps, checks, currentStepIndex: 2 }) });
+    expect(screen.getByRole('region', { name: 'Step Test' })).toBeTruthy();
+    expect(screen.queryByText(/Next check/)).toBeNull();
+    cleanup();
+    view({ run: run({ steps }) });
+    expect(screen.queryByText(/Next check/)).toBeNull();
+  });
+
   it('keeps details open for live updates but starts a different Adaptive run compact', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise(() => {}));
     const renderRun = (id, updatedAt) => <TaskView run={run({ id, updatedAt, objectiveId: 'obj-' + id })}

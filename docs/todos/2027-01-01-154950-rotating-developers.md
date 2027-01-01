@@ -2,7 +2,8 @@
 
 **Spec**: `docs/specifications/2027-01-01-154950-rotating-developers-spec.md`
 **Schema**: `docs/schemas/schema.dbml` (section "Proposed rotating developers and planned checks")
-**Status**: Not started
+**Status**: In Progress
+**Last completed**: Phase 1: Develop hands over after every N phases
 **Created**: 2027-01-01
 
 Every task starts with a failing test. Tests use in-memory SQLite, scripted agents and invented projects, paths,
@@ -15,15 +16,15 @@ until the last phase. Never start the backend from a run: another instance owns 
 > **Outputs:** `definition.checks`, recorded turns, planned handovers
 > **Closed when:** B1 and B2 hold for a run with one developer, from the dialog to the handover
 
-- [ ] Red tests, then `plannedCheckShape` and the field rules of `checks` in `shared/pipeline-definitions.mjs` (Spec §3.1, §4.2 — enabled steps only; 0, 1, 20, 21, text, null)
-- [ ] Red tests, then a new pure module `server/pipelines/developer-turns.js`: built and reopened phases, and the handover decision (Spec §2, §7.1 — every row of the table, phases finished before the start, several phases in one pass, no phased plan, `once`)
-- [ ] Red store tests, then `server/pipelines/run-turn-store.js` with both tables (Spec §4.5, §4.6 — a guard per field on write and read, one open turn, rollback together with the run transition)
-- [ ] Red tests, then the `checks` column and its round trip in `workflow-store.js`, templates and packages (Spec §4.2 — old rows, omitted keeps, null removes)
-- [ ] Red tests, then `definition.checks` and `checksPassed` in `run-store.js` (Spec §4.3, §4.4 — old runs hydrate unchanged, each bad field is named)
-- [ ] Red engine tests, then the planned handover in `run-engine.js` at the boundary between passes (Spec §7.1 — no pause or stop, the steps in between run, also after a restart)
-- [ ] Red route tests, then `checks` on workflows, `POST /runs`, `POST /runs/preflight` and the run view in `server/routes/pipelines.js` (Spec §10, §11, AC E1 — defaults, partial object, replay with other values gives 409, Crew and Adaptive give 400)
-- [ ] Red component tests, then the N field in the workflow builder and `RunWorkflowDialog.jsx`, and the next check in `TaskView.jsx` (Spec §12 — hidden for other shapes, text for Crew, server errors shown)
-- [ ] Integration test over the real store, routes and engine with scripted agents: the handovers of seven phases with N of 1, 3 and 20 (AC B1, B2)
+- [x] Red tests, then `plannedCheckShape` and the field rules of `checks` in `shared/pipeline-definitions.mjs` (Spec §3.1, §4.2 — enabled steps only; 0, 1, 20, 21, text, null)
+- [x] Red tests, then a new pure module `server/pipelines/developer-turns.js`: built and reopened phases, and the handover decision (Spec §2, §7.1 — every row of the table, phases finished before the start, several phases in one pass, no phased plan, `once`)
+- [x] Red store tests, then `server/pipelines/run-turn-store.js` with both tables (Spec §4.5, §4.6 — a guard per field on write and read, one open turn, rollback together with the run transition)
+- [x] Red tests, then the `checks` column and its round trip in `workflow-store.js`, templates and packages (Spec §4.2 — old rows, omitted keeps, null removes)
+- [x] Red tests, then `definition.checks` and `checksPassed` in `run-store.js` (Spec §4.3, §4.4 — old runs hydrate unchanged, each bad field is named)
+- [x] Red engine tests, then the planned handover in `run-engine.js` at the boundary between passes (Spec §7.1 — no pause or stop, the steps in between run, also after a restart)
+- [x] Red route tests, then `checks` on workflows, `POST /runs`, `POST /runs/preflight` and the run view in `server/routes/pipelines.js` (Spec §10, §11, AC E1 — defaults, partial object, replay with other values gives 409, Crew and Adaptive give 400)
+- [x] Red component tests, then the N field in the workflow builder and `RunWorkflowDialog.jsx`, and the next check in `TaskView.jsx` (Spec §12 — hidden for other shapes, text for Crew, server errors shown)
+- [x] Integration test over the real store, routes and engine with scripted agents: the handovers of seven phases with N of 1, 3 and 20 (AC B1, B2)
 
 ## Phase 2: A planned check knows what it covers and what it found
 > The check step covers the phases since the last passed check, states its result, and a pass costs no round.
@@ -105,3 +106,52 @@ until the last phase. Never start the backend from a run: another instance owns 
 - [ ] Review the whole change against Spec §13 and §14, and name the test that proves each criterion
 
 ## Session notes
+
+### Session — 2027-01-01 (Phase 1)
+**Completed**: Phase 1: Develop hands over after every N phases
+**Key files**: `server/pipelines/developer-turns.js`, `run-turn-store.js`, `run-engine.js` (`settleDevelopment`, `passGate`, `turnAtStart`), `run-view.js` (`plannedChecksView`), `shared/pipeline-definitions.mjs`, `server/routes/pipelines.js` (`checksForRun`), `client/src/components/pipelines/RunWorkflowDialog.jsx`, `WorkflowEditor.jsx`, `server/__tests__/planned-checks-journey.test.js`. Architecture and gotchas: `.workflow/2027-01-01-154950-rotating-developers.md` (ignored by Git, local only).
+**Next**: Phase 2: A planned check knows what it covers and what it found — start with the kinds `planned` and `final` in `review-scope.js`, `review-protocol.js` and `test-protocol.js`.
+**Bug fixes** (from the review of this phase): a todo that cannot be read at the start no longer credits earlier phases to the run; a tab in a phase title no longer fails the run; the view no longer promises a planned check when only the final one is left.
+**Checked**: 22 server and 62 client test files around the change, the client build, `check:catches` and `check:crew`. Not run: the full suites, a browser, `npm run audit:workflow` (Phase 7).
+
+### Deviations
+- **[Phase 1 / release order] — Do not merge Phase 1 alone**
+  - **Planned**: each phase closes by itself; limits and result lines come in Phase 2 (Spec §7.3, §7.4)
+  - **Found**: until then a passed check costs a loop round, and in a run with closing evidence COMPLETE from a check with open phases is an error. Planned checks are on by default (N = 3) for every `paced` workflow
+  - **Did**: built Phase 1 as specified and left those limits as they are
+  - **Follow-up**: merge after Phase 2
+- **[Phase 1 / repair time limit] — The spec does not mention the 90-minute repair budget** (logged at handoff)
+  - **Planned**: spec silent
+  - **Found**: `server/pipelines/repair-budget.js` stops repairs after 90 minutes in all; frequent checks can mean more repair rounds
+  - **Did**: nothing changed
+  - **Follow-up**: decide in Phase 2 whether a passed check starts that budget again
+- **[Phase 1 / turn store] — `finished_before` added, and the store sits inside the run store** (logged at handoff)
+  - **Planned**: Spec §4.5 had no record of what was finished when a turn began; a store module of its own
+  - **Found**: a phase finished before the run cannot be told from one built in it without that record, and a turn must roll back with its run
+  - **Did**: added the column (null = the plan could not be read), exposed the store as `runStore.turns`, and made every run update transactional
+  - **Follow-up**: none; `schema.dbml` is updated
+- **[Phase 1 / saved settings] — Changed steps refit saved checks** (logged at handoff)
+  - **Planned**: omitted keeps, null removes
+  - **Found**: kept values can be invalid after the steps or a role name change
+  - **Did**: omitted `checks` are refitted to the new shape, or dropped when it takes none
+  - **Follow-up**: none
+- **[Phase 1 / `each_phase`] — The switch is refused at a start until Phase 3** (logged at handoff)
+  - **Planned**: Spec §11 allows `checks.verifyRepairs` for both shapes
+  - **Found**: its behavior is built in Phase 3
+  - **Did**: such a run pins nothing, and a start that sends it gets 400 on `checks.verifyRepairs`. No shipped template is `paced`, so the number shows only for workflows the owner made
+  - **Follow-up**: lift the refusal in Phase 3
+- **[Phase 1 / Stop in the middle of a pass] — The check can come one phase later** (logged at handoff)
+  - **Planned**: a handover at every pass boundary
+  - **Found**: a pass that was stopped has no boundary of its own
+  - **Did**: the resumed pass goes on, and the decision is made when it ends
+  - **Follow-up**: none
+- **[Phase 1 / TDD] — The first tests of `developer-turns.js` were never seen red** (logged at handoff)
+  - **Planned**: a failing test first
+  - **Found**: module and tests were written in one step
+  - **Did**: later additions to it were red first
+  - **Follow-up**: none
+- **[Phase 1 / going back] — An older backend refuses runs with `definition.checks`** (logged at handoff)
+  - **Planned**: spec silent
+  - **Found**: its validator rejects unknown definition fields
+  - **Did**: left as it is
+  - **Follow-up**: name it in the Phase 7 documentation

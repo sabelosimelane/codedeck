@@ -4,8 +4,9 @@ import { ArrowDown, ArrowUp, BookmarkPlus, Plus, Trash2 } from 'lucide-react';
 import { DEFAULT_ROUND_LIMITS } from '../../../../shared/round-limits.mjs';
 import { BUILT_IN_STEPS } from '../../../../shared/workflow-templates.mjs';
 import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
-import { loopTargetIndex, MAX_ROUNDS_PER_PHASE, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
+import { loopTargetIndex, MAX_ROUNDS_PER_PHASE, validateWorkflowBody, validateStepPresetBody, WORKFLOW_KINDS, WORKFLOW_KIND_LABELS, CHECK_DEFAULTS, MAX_PHASES_PER_CHECK, plannedCheckShape } from '../../../../shared/pipeline-definitions.mjs';
 import { createStepPreset, createTemplate, createWorkflow, exportWorkflow, getWorkflow, previewPrompt, updateWorkflow } from '../../utils/pipelinesApi';
+import { isAdaptiveWorkflow } from '../../../../shared/adaptive-workflow.mjs';
 import { packageFileName } from '../../../../shared/workflow-package.mjs';
 import { parseWorkflow } from '../../utils/pipelineRecords';
 import { useToast } from '../ToastContext';
@@ -36,7 +37,7 @@ function draftLimits(repeat) {
 }
 
 function toDraft(workflow, roleHints = null) {
-  if (workflow === null) return { id: null, revision: null, name: '', kind: 'other', description: '', agentsDecide: false, progressFile: '', nodes: [blankNode()] };
+  if (workflow === null) return { id: null, revision: null, name: '', kind: 'other', description: '', agentsDecide: false, progressFile: '', checks: null, nodes: [blankNode()] };
   const keys = workflow.nodes.map(nextNodeKey);
   return {
     id: workflow.id,
@@ -46,6 +47,8 @@ function toDraft(workflow, roleHints = null) {
     description: workflow.description ?? '',
     agentsDecide: workflow.agentsDecide,
     progressFile: workflow.progressFile ?? '',
+    // Null until the owner sets them: a workflow without them goes by the defaults.
+    checks: workflow.checks ? { ...workflow.checks, everyPhases: String(workflow.checks.everyPhases ?? CHECK_DEFAULTS.everyPhases) } : null,
     nodes: workflow.nodes.map((node, index) => ({
       key: keys[index],
       name: node.name,
@@ -121,8 +124,17 @@ function LoopLimits({ number, prefix, node, defaults, setLimits, errors }) {
   );
 }
 
+/** The check settings to save with these nodes; undefined where the owner set none or the steps take none. */
+function checksOf(draft, nodes) {
+  const shape = draft.checks && plannedCheckShape(nodes);
+  if (!shape) return undefined;
+  const { everyPhases, verifyRepairs } = draft.checks;
+  if (shape === 'each_phase') return { verifyRepairs };
+  return { everyPhases: everyPhases.trim() === '' ? Number.NaN : Number(everyPhases), verifyRepairs };
+}
+
 function toFields(draft, defaults) {
-  return {
+  const fields = {
     name: draft.name,
     kind: draft.kind,
     description: draft.description,
@@ -139,10 +151,12 @@ function toFields(draft, defaults) {
       repeat: toRepeat(draft.nodes, node, defaults),
     })),
   };
+  const checks = checksOf(draft, fields.nodes);
+  return checks ? { ...fields, checks } : fields;
 }
 
-function shownFields(nodeCount) {
-  const fields = ['name', 'kind', 'description', 'agentsDecide', 'progressFile'];
+function shownFields(nodeCount, paced) {
+  const fields = ['name', 'kind', 'description', 'agentsDecide', 'progressFile', ...(paced ? ['checks.everyPhases'] : [])];
   for (let index = 0; index < nodeCount; index++) {
     const prefix = `nodes[${index}]`;
     fields.push(`${prefix}.name`, `${prefix}.role`, `${prefix}.prompt`, `${prefix}.readOnly`, `${prefix}.approval`, `${prefix}.askOwner`, `${prefix}.enabled`, `${prefix}.repeat.mode`, `${prefix}.repeat.max`, `${prefix}.repeat.to`, `${prefix}.repeat.roundsPerPhase`);
@@ -158,7 +172,8 @@ function PromptPreview({ fields, nodeIndex }) {
   const [input, setInput] = useState('');
   const [state, setState] = useState({ status: 'idle', prompt: null, message: null, skillRewrite: false });
   const latest = useRef(0);
-  const workflow = fields;
+  // When a run is checked changes nothing in the prompt, so a number still being typed never blocks the preview.
+  const { checks: _checks, ...workflow } = fields;
   const key = JSON.stringify([workflow, nodeIndex, input]);
   useEffect(() => {
     const request = ++latest.current;
@@ -429,6 +444,9 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
     }
   };
 
+  const fields = toFields(draft, roundLimits);
+  const paced = plannedCheckShape(fields.nodes) === 'paced' && !(workflow && isAdaptiveWorkflow(workflow));
+
   return (
     <section className={builder ? 'pipeline-form workflow-builder' : 'pipeline-form'} aria-label="Workflow editor">
       <h4>{draft.id === null ? 'New workflow' : 'Edit workflow'}</h4>
@@ -446,6 +464,9 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
       {errors.agentsDecide && <span className="pipeline-field-error">{errors.agentsDecide}</span>}
       <TextField label="Progress file" caption="Progress file (optional)" value={draft.progressFile} onChange={progressFile => setDraft(current => ({ ...current, progressFile }))} error={errors.progressFile} maxLength={300} />
       <span>A Markdown todo inside the run's worktree, for example docs/{'{input}'}. The runs bar shows the first "## Phase N" section that still has unticked boxes.</span>
+      {paced && <TextField type="number" min={1} max={MAX_PHASES_PER_CHECK} step="1" inputMode="numeric" label="Check after every … phases"
+        caption="Check after every … phases — 1 for critical work, 3 for normal, more for low risk" value={draft.checks?.everyPhases ?? String(CHECK_DEFAULTS.everyPhases)}
+        onChange={everyPhases => setDraft(current => ({ ...current, checks: { verifyRepairs: CHECK_DEFAULTS.verifyRepairs, ...current.checks, everyPhases } }))} error={errors['checks.everyPhases']} />}
 
       {builder && (
         <nav className="workflow-rail" aria-label="Steps of this workflow">
@@ -471,8 +492,8 @@ export default function WorkflowEditor({ workflow, roundLimits = DEFAULT_ROUND_L
       <ol className="pipeline-nodes">
         {builder ? renderNode(draft.nodes[selectedIndex], selectedIndex) : draft.nodes.map(renderNode)}
       </ol>
-      {builder && <PromptPreview fields={toFields(draft, roundLimits)} nodeIndex={selectedIndex} />}
-      <OtherErrors errors={errors} shownFields={shownFields(draft.nodes.length)} />
+      {builder && <PromptPreview fields={fields} nodeIndex={selectedIndex} />}
+      <OtherErrors errors={errors} shownFields={shownFields(draft.nodes.length, paced)} />
 
       <div className="pipeline-form-actions">
         {!builder && (

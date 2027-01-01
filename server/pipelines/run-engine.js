@@ -8,6 +8,9 @@ import { REPAIR_BUDGET_STOP } from './repair-budget.js';
 import { stalledVerification } from './verification-progress.js';
 import { testRetryKind } from './run-audit.js';
 import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
+import { plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
+import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
+import { newlyBuiltPhases, nextTurn, settlePass } from './developer-turns.js';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { formatResumeCause } from '../../shared/resume-cause.mjs';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
@@ -499,8 +502,8 @@ export function createRunEngine({
     }
   }
 
-  function updateRun(runId, patch, audit) {
-    const stored = runStore.update(runId, patch, audit ? {audit} : undefined);
+  function updateRun(runId, patch, audit, turns) {
+    const stored = runStore.update(runId, patch, audit ? {audit, ...(turns && {turns})} : undefined);
     syncTerminalMuting(runId, stored);
     if (patch.worktreeState !== undefined) syncEarlierTerminalMuting(stored);
     if (stored.purpose === 'eval') evalObservers.get(runId)?.(stored, audit);
@@ -586,8 +589,11 @@ export function createRunEngine({
         if (note.status === 'present') {
           try {
             deliveredChecks(note.content, attempt);
-            if (handle.proofTask && signal === 'COMPLETE') await checkProof(handle.proofTask,note.content,current,resolveHostTools);
-            if (handle.regressions.length && signal === 'COMPLETE') {
+            // A CONTINUE that hands over ends the step as COMPLETE does, so the same proof is asked while it can be corrected.
+            const ends = signal === 'COMPLETE' || ((handle.proofTask || handle.regressions.length > 0)
+              && (await settleDevelopment(run.id, stepIndex, 'CONTINUE'))?.action === 'hand_over');
+            if (handle.proofTask && ends) await checkProof(handle.proofTask,note.content,current,resolveHostTools);
+            if (handle.regressions.length && ends) {
               const problem = validateRegression(note.content, handle.regressions, attempt);
               if (problem) return noteCorrection(problem);
             }
@@ -923,7 +929,89 @@ export function createRunEngine({
     };
   }
 
-  function persistTransition(runId, event) {
+  /**
+   * Whether planned checks end this step: the run has them, the step is the Develop step they belong to
+   * and CodeDeck paces it. Automatic development can take the step over on Resume; it checks its own work.
+   */
+  function pacesDevelopment(run, stepIndex) {
+    if (!run.definition.checks) return false;
+    const steps = plannedCheckSteps(run.definition.steps);
+    return steps?.shape === 'paced' && steps.developIndex === stepIndex
+      && !developmentPolicy?.owns(run.definition.steps[stepIndex].agent.launchCommand);
+  }
+
+  /** What the pass that just ended comes to for the open turn (settlePass), or null where no planned check ends the step. */
+  async function settleDevelopment(runId, stepIndex, signal) {
+    const run = runStore.get(runId);
+    if (!pacesDevelopment(run, stepIndex)) return null;
+    const progress = await readProgress(run);
+    const phases = progress?.phases ?? null;
+    return { ...settlePass({ shape: 'paced', checks: run.definition.checks, turns: runStore.turns.list(runId), phases, signal }), phases };
+  }
+
+  /** The end of the open turn, to store with the transition that completes the Develop step, and why it completed. */
+  async function endOfDevelopment(runId, stepIndex) {
+    const settled = await settleDevelopment(runId, stepIndex, 'COMPLETE');
+    if (!settled) return {};
+    const { check, builtPhases, builtSinceCheck: built } = settled;
+    return { turns: { end: { builtPhases, endReason: 'check' } },
+      cause: `Handed over for ${check === 'final' ? 'the final' : 'a planned'} check after ${built} ${built === 1 ? 'phase' : 'phases'}` };
+  }
+
+  function turnRecord(run, stepIndex, turn) {
+    const { agent } = run.definition.steps[stepIndex];
+    if (!Number.isSafeInteger(agent.assignment?.agentRevision)) {
+      throw new Error(`pipeline run ${run.id}: definition.steps[${stepIndex}].agent.assignment.agentRevision is required for a run with planned checks`);
+    }
+    return { ...turn, stepIndex, agentId: agent.id, agentName: agent.name, agentRevision: agent.assignment.agentRevision,
+      agentEffort: parseLaunchCommand(agent.launchCommand)?.effort || null, rotationSize: 1 };
+  }
+
+  /** The turn that starts with the Develop step: none when the agent goes on with its own. */
+  async function turnAtStart(run, stepIndex) {
+    if (!run.definition.checks || plannedCheckSteps(run.definition.steps)?.developIndex !== stepIndex) return undefined;
+    const open = runStore.turns.current(run.id);
+    const paced = pacesDevelopment(run, stepIndex);
+    if (open ? paced && open.agentId === run.definition.steps[stepIndex].agent.id : !paced) return undefined;
+    const progress = await readProgress(run);
+    const phases = progress?.phases ?? null;
+    const turns = runStore.turns.list(run.id);
+    const end = open && { builtPhases: newlyBuiltPhases(phases, turns), endReason: 'reassigned' };
+    if (end) turns.splice(-1, 1, { ...open, ...end });
+    // An unreadable plan is not an empty one: what was finished before stays unknown until it can be read.
+    const next = { ...nextTurn(phases, turns), ...(progress?.status === 'unreadable' && { finishedBefore: null }) };
+    return { ...(end && { end }), ...(paced && { open: turnRecord(run, stepIndex, next) }) };
+  }
+
+  /**
+   * What runs before a further pass drives the agent again: a handover ends the step here; otherwise the
+   * attachment copies are checked, then whether the passes so far still tick tasks. Used at the start of
+   * a step and again when a restart takes it up, so both decide alike.
+   */
+  function passGate(run, stepIndex, attempt, stallCheck) {
+    if (run.attachments.length === 0 && !stallCheck && !run.definition.checks) return null;
+    return async () => {
+      const settled = await settleDevelopment(run.id, stepIndex, 'CONTINUE');
+      if (settled?.action === 'hand_over') return { complete: true };
+      if (run.attachments.length > 0) {
+        await verifyAttachments({ worktreePath: run.worktreePath, attachments: run.attachments, notesDir: run.definition.notesDir });
+      }
+      if (stallCheck) await stallCheck();
+      if (settled?.action !== 'next_turn') return undefined;
+      const handle = getHandle(run.id);
+      const current = runStore.get(run.id);
+      // A Stop or another start meanwhile wins: the turn stays open for it.
+      if (handle.stopped || handle.stopRequested || current.status !== 'running' || current.currentStepIndex !== stepIndex
+        || current.steps[stepIndex].attempt !== attempt) return undefined;
+      const turns = runStore.turns.list(run.id);
+      const end = { builtPhases: settled.builtPhases, endReason: 'finished' };
+      const next = nextTurn(settled.phases, [...turns.slice(0, -1), { ...turns.at(-1), ...end }]);
+      runStore.update(run.id, {}, { turns: { end, open: turnRecord(current, stepIndex, next) } });
+      return undefined;
+    };
+  }
+
+  function persistTransition(runId, event, turns) {
     const current = runStore.get(runId);
     if (!current) throw new Error(`pipeline run ${runId}: not found`);
     const next = applyEvent(current, event);
@@ -946,7 +1034,7 @@ export function createRunEngine({
       steps: next.steps,
       inputRequest: next.inputRequest,
       ...((event.type === 'agent_switched' || !['running', 'needs_input'].includes(next.status)) ? { workflowState: null } : {}),
-    }, {kind:event.type, detail:event.cause ?? (remapped ? 'Restored independent verification to the dedicated reviewer' : null) ?? event.repairKey ?? event.error ?? event.inputRequest?.questions?.slice(0,2000) ?? (event.ownerChecks ? ('Waiting for the owner on: ' + event.ownerChecks.join(', ')).slice(0,2000) : null) ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)});
+    }, {kind:event.type, detail:event.cause ?? (remapped ? 'Restored independent verification to the dedicated reviewer' : null) ?? event.repairKey ?? event.error ?? event.inputRequest?.questions?.slice(0,2000) ?? (event.ownerChecks ? ('Waiting for the owner on: ' + event.ownerChecks.join(', ')).slice(0,2000) : null) ?? event.reason ?? (event.type === 'loop_back' ? `See ${current.definition.steps[current.currentStepIndex].name} attempt ${current.steps[current.currentStepIndex].attempt} findings` : null)}, turns);
   }
 
   /**
@@ -2070,6 +2158,12 @@ export function createRunEngine({
     }
 
     let blocked = null;
+    // The last allowed pass ends here without the gate before a further one. Work that is ready for
+    // its check is handed over, so that the limit never pauses it.
+    if (snapshot.status === 'stopped' && snapshot.limitReached
+      && (await settleDevelopment(runId, current.currentStepIndex, 'CONTINUE'))?.action === 'hand_over') {
+      snapshot = { ...snapshot, status: 'complete', limitReached: false };
+    }
     if (snapshot.status === 'complete') {
       await captureHandoff(current, snapshot.iteration, true);
       if (current.purpose !== 'eval' && verificationPrompts.has(current.definition.steps[current.currentStepIndex].prompt)) verificationOutcome(current, current.currentStepIndex);
@@ -2086,7 +2180,9 @@ export function createRunEngine({
       if (step.testCapability || (last && !step.approval))
         blocked = await checkExit(current,last ? 'completion' : 'test');
       if (!blocked) {
-        persistTransition(runId, { type: step.approval ? 'approval_requested' : 'step_complete', at: now() });
+        // With an approval the turn ends when the owner gives it: work sent back is still the same turn.
+        const { turns, cause } = step.approval ? {} : await endOfDevelopment(runId, current.currentStepIndex);
+        persistTransition(runId, { type: step.approval ? 'approval_requested' : 'step_complete', at: now(), ...(cause && { cause }) }, turns);
         return { terminal: true };
       }
       // The same open items as the previous attempt stop the run. Resume starts this step
@@ -2563,7 +2659,9 @@ export function createRunEngine({
       let current = runStore.get(runId);
       step = current.steps[stepIndex];
       if (step.status === 'launching') {
-        current = persistTransition(runId, { type: 'step_running' });
+        const turns = await turnAtStart(current, stepIndex);
+        if (handle.stopped) return;
+        current = persistTransition(runId, { type: 'step_running' }, turns);
       }
 
       const attempt = current.steps[stepIndex].attempt;
@@ -2663,7 +2761,8 @@ export function createRunEngine({
                 command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
             } else if (stepIndex === loopTarget) {
-              const progress = await readProgress(current);
+              // Several passes get this same text where a check covers several phases, so it names none.
+              const progress = pacesDevelopment(current, stepIndex) ? null : await readProgress(current);
               command += '\n' + describeRepairDispatch({ findings, progressPhase: progress?.phase ?? null }).promptFragment;
             }
           } else if (fingerprintSources && stepIndex === loopTarget) {
@@ -2898,6 +2997,7 @@ export function createRunEngine({
           throw new Error('Repair dispatch differs from the recorded checks');
         noteStore.markVerificationDispatched(runId,closer,fromAttempt,checks.map(row=>row.checkId));
       }
+      const beforePass = passGate(run, stepIndex, attempt, stallCheck);
       workflow.start({
         requestId,
         command,
@@ -2913,20 +3013,7 @@ export function createRunEngine({
         ...(Object.hasOwn(ready.state, 'lines') && { initialScreen: ready.state.lines }),
         beforeDispatch: pass => switchAgentBeforeDispatch(runId, stepIndex, attempt, pass),
         ...(handoff && { confirmSignal: handoff.submit }),
-        ...((run.attachments.length > 0 || stallCheck) && {
-          // A repeat pass drives the agent again: its copies are checked first, then whether
-          // the passes so far still tick tasks.
-          beforePass: async () => {
-            if (run.attachments.length > 0) {
-              await verifyAttachments({
-                worktreePath: run.worktreePath,
-                attachments: run.attachments,
-                notesDir: run.definition.notesDir,
-              });
-            }
-            if (stallCheck) await stallCheck();
-          },
-        }),
+        ...(beforePass && { beforePass }),
       });
       persistWorkflowState(runId, workflow);
 
@@ -3132,8 +3219,9 @@ export function createRunEngine({
     handle.regressions = repeatedFailures(run,closer).families;
     await captureHandoff(run,pass);
     await inspectPlanHandoff(run,pass);
+    const {turns} = await endOfDevelopment(id,index);
     persistTransition(id,{type:'step_complete',recheckedAttempt:attempt,pass,at:now(),
-      cause:'Revalidated repair handoff against original assignment '+task.assignment+' on Resume'});
+      cause:'Revalidated repair handoff against original assignment '+task.assignment+' on Resume'},turns);
     handle.stopped = false;
     handle.stopRequested = false;
     return true;
@@ -3371,8 +3459,9 @@ export function createRunEngine({
         const index = run.currentStepIndex;
         await inspectPlanHandoff(run, run.steps[index].iteration);
         if (index === run.steps.length - 1) await requireExit(run,'completion');
+        const { turns, cause } = await endOfDevelopment(runId, index);
         reviewStore.add({ runId, stepIndex: index, stepName: run.definition.steps[index].name, attempt: run.steps[index].attempt, verdict: 'approved', comment: null });
-        persistTransition(runId, { type: 'approve', at: now() });
+        persistTransition(runId, { type: 'approve', at: now(), ...(cause && { cause }) }, turns);
         const after = runStore.get(runId);
         if (after.status === 'complete') return finishComplete(runId);
         enqueue(runId, () => runStep(runId)).catch(err => console.error(`[pipeline-run] approval execution failed for ${runId}:`, err));
@@ -3585,18 +3674,10 @@ export function createRunEngine({
         const reattached = run.definition.steps[run.currentStepIndex];
         const passCapped = reattached.kind === 'node' && reattached.repeat?.mode === 'until_complete';
         const stallCheck = passCapped ? passStallCheck(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, reattached.name, null) : null;
+        const beforePass = passGate(run, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, stallCheck);
         const workflowOptions = {
           beforeDispatch: pass => switchAgentBeforeDispatch(run.id, run.currentStepIndex, run.steps[run.currentStepIndex].attempt, pass),
-          ...((run.attachments.length > 0 || passCapped) && { beforePass: async () => {
-            if (run.attachments.length > 0) {
-              await verifyAttachments({
-                worktreePath: run.worktreePath,
-                attachments: run.attachments,
-                notesDir: run.definition.notesDir,
-              });
-            }
-            if (stallCheck) await stallCheck();
-          } }),
+          ...(beforePass && { beforePass }),
         };
 
         let settled = false;

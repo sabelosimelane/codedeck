@@ -7,6 +7,8 @@ import { notePath } from './run-notes.js';
 import { readRunProgress, createRunProgressReader, createCachedProgressReader } from './run-progress.js';
 import { canReclaimReleasedTaskRun } from './released-task-run.js';
 import { afterRunChecks } from './after-run-checks.js';
+import { builtSinceCheck, newlyBuiltPhases, unbuiltPhases } from './developer-turns.js';
+import { plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
 
 // How long a remote run's progress answer is reused: views poll every two seconds, and every
 // read on a remote host is several SSH round trips.
@@ -65,6 +67,19 @@ function describeLimitPause(run) {
       phaseAllowance: phaseAllowance(defStep.repeat, progress.phaseBudget),
     } : {}),
   };
+}
+
+/**
+ * The run's planned checks: the settings, how many phases were built since the last one (the turn under
+ * way included) and which kind comes next, or null once the run has ended.
+ */
+function plannedChecksView(run, turns, phases) {
+  const { everyPhases, verifyRepairs } = run.definition.checks;
+  const built = builtSinceCheck(turns) + (turns.at(-1)?.endReason === null ? newlyBuiltPhases(phases, turns).length : 0);
+  const anyOpen = (phases ?? []).some(phase => phase.tasksDone < phase.tasksTotal);
+  const final = !anyOpen || (built < everyPhases && unbuiltPhases(phases, turns).length <= everyPhases - built);
+  const ended = run.status === 'complete' || ['released', 'removed'].includes(run.worktreeState);
+  return { everyPhases, verifyRepairs, builtSinceCheck: built, nextKind: ended ? null : final ? 'final' : 'planned' };
 }
 
 /** `decisionCount` is how many requests the run's agents settled themselves (see /decisions). */
@@ -179,7 +194,7 @@ function inheritedSessionIdsOf(run, allRuns) {
 }
 
 
-export function createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools } = {}) {
+export function createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools, ownsDevelopment = () => false } = {}) {
   for (const [name, value] of Object.entries({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader })) {
     if (!value) throw new TypeError(`run view requires ${name}`);
   }
@@ -218,6 +233,11 @@ export function createRunViewBuilder({ runStore, taskStore, workflowStore, decis
     });
     const progress = inspected === null ? null : { file: inspected.file, status: inspected.status, phaseCount: inspected.phaseCount, phase: inspected.phase, tasksDone: inspected.tasksDone, tasksTotal: inspected.tasksTotal, phases };
     const view = buildRunView(viewRun, decisionStore.count(run.id), progress, noteStore.latestByStep(run.id), inheritedSessionIdsOf(run, run.worktreeState === 'released' ? [] : runStore.list()));
+    // Automatic development can take the step over after the start. It checks its own work, so nothing is planned then.
+    const planned = run.definition.checks ? plannedCheckSteps(run.definition.steps) : null;
+    if (planned && !ownsDevelopment(run.definition.steps[planned.developIndex].agent.launchCommand)) {
+      view.checks = plannedChecksView(run, runStore.turns.list(run.id), phases);
+    }
     const objectiveId = runStore.quality?.objectives?.idOf(run.id) ?? null;
     if (objectiveId !== null) view.objectiveId = objectiveId;
     const warning = runStore.testTiming?.guidance(run.id);

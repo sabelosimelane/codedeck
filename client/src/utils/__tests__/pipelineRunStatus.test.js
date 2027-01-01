@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { verificationStopDetail, describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks } from '../pipelineRunStatus';
+import { verificationStopDetail, describeRunStatus, describeRunCompletion, describeStepState, describeStepProgress, describeStepDuration, describeRunDuration, describeLimitPause, describeContinueToast, ownerChecksWaiting, describeOwnerChecks, describeAfterRunChecks, describeNextCheck } from '../pipelineRunStatus';
 
 describe('describeRunStatus', () => {
   it('shows a no-progress stop as waiting for the owner', () => {
@@ -53,6 +53,28 @@ describe('describeRunStatus', () => {
     expect(() => describeRunStatus({ status: 'mystery', actions: {} })).toThrow(/status/);
     expect(() => describeRunStatus(null)).toThrow(/run/);
   });
+});
+
+describe('describeNextCheck', () => {
+  const next = (checks) => describeNextCheck({ progress: { phases: [{ position: 1 }] }, checks: { everyPhases: 3, verifyRepairs: true, builtSinceCheck: 0, nextKind: 'planned', ...checks } });
+  it('says after how many more phases the next check comes', () => {
+    expect(next()).toBe('Next check after 3 more phases');
+    expect(next({ builtSinceCheck: 2 })).toBe('Next check after 1 more phase');
+  });
+  it('says so when enough phases are built for it', () => {
+    for (const builtSinceCheck of [3, 5]) expect(next({ builtSinceCheck })).toBe('Next check when this pass ends');
+  });
+  it('names the final check', () => { expect(next({ nextKind: 'final' })).toBe('Next check is the final one, after the last phase'); });
+  it('claims no last phase while no phases are known', () => {
+    for (const progress of [null, { phases: null }, { phases: [] }]) {
+      expect(describeNextCheck({ progress, checks: { everyPhases: 3, verifyRepairs: true, builtSinceCheck: 0, nextKind: 'final' } })).toBe('No phases known, so the only check is the final one');
+    }
+  });
+  it('says nothing without planned checks or once the run has ended', () => {
+    expect(next({ nextKind: null })).toBeNull();
+    expect(describeNextCheck({})).toBeNull();
+  });
+  it('rejects a kind it does not know', () => { expect(() => next({ nextKind: 'later' })).toThrow(/nextKind/); });
 });
 
 describe('describeStepState', () => {

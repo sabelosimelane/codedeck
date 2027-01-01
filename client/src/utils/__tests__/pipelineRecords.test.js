@@ -79,6 +79,16 @@ describe('parseWorkflow', () => {
     }
     rejects(parseWorkflow, workflow({ nodes: [node({ repeat: { mode: 'until_complete', max: 5, roundsPerPhase: 2 } })] }), 'nodes[0].repeat.roundsPerPhase');
   });
+  it('keeps the planned checks of a workflow or template, and rejects malformed ones', () => {
+    const nodes = [node({ repeat: { mode: 'until_complete', max: 9 } }), node({ name: 'Test', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40 } })];
+    for (const parse of [parseWorkflow, parseTemplate]) {
+      for (const checks of [{ everyPhases: 1, verifyRepairs: false }, { verifyRepairs: true }]) expect(parse(workflow({ nodes, checks })).checks).toEqual(checks);
+      expect(parse(workflow({ nodes }))).not.toHaveProperty('checks');
+      for (const [checks, field] of [[null, 'checks'], [[], 'checks'], [{ everyPhases: 0, verifyRepairs: true }, 'checks.everyPhases'], [{ everyPhases: 21, verifyRepairs: true }, 'checks.everyPhases'], [{ everyPhases: 3 }, 'checks.verifyRepairs'], [{ verifyRepairs: true, x: 1 }, 'checks.x']]) {
+        rejects(parse, workflow({ nodes, checks }), field);
+      }
+    }
+  });
   it('keeps the workflow with both repeat shapes', () => {
     const record = workflow({ nodes: [node({ repeat: { mode: 'until_complete', max: 100 } }), node({ name: 'Test' })] });
     expect(parseWorkflow({ ...record, extra: 'ignored' })).toEqual(record);

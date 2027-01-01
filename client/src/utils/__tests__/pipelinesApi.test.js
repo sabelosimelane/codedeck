@@ -176,6 +176,11 @@ describe('pipelinesApi', () => {
   it('sends the development profile of one run only when one is chosen', async () => {
     global.fetch = vi.fn(async () => jsonResponse({ id: 'r1' }, { status: 201 }));
     const fields = { requestId: 'req-1', workflowId: '11111111-1111-1111-1111-111111111111', project: 'Demo', input: 'x' };
+    await startRun({ ...fields, checks: { everyPhases: 1 } });
+    await startRun(fields);
+    expect(global.fetch.mock.calls.map(([, options]) => JSON.parse(options.body).checks)).toEqual([{ everyPhases: 1 }, undefined]);
+    expect(() => startRun({ ...fields, checks: { everyPhases: 0 } })).toThrow(/checks.everyPhases/);
+    global.fetch.mockClear();
     await startRun({ ...fields, developmentProfile: 'fast' });
     await startRun(fields);
     expect(global.fetch.mock.calls.map(([, options]) => JSON.parse(options.body).developmentProfile)).toEqual(['fast', undefined]);

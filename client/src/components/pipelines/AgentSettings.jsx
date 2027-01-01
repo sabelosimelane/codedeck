@@ -8,7 +8,7 @@ import { useToast } from '../ToastContext';
 import { failureMessage } from './definitionForm';
 import './pipeline-settings.css';
 
-export { readDevelopmentAssignment } from './CrewSettings';
+export { buildsWithOwnChecks, readDevelopmentAssignment, SELF_CHECKED_NOTE } from './CrewSettings';
 export { StarterWarnings } from './CrewStarters';
 
 export default function AgentSettings({ onDirtyChange, active = false }) {

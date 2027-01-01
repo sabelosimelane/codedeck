@@ -1,5 +1,5 @@
 import { roundLimitErrors } from '../../../shared/round-limits.mjs';
-import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, workflowOverrideErrors, workflowOverridesOf, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS, agentPluginsOffErrors } from '../../../shared/pipeline-definitions.mjs';
+import { validateRoleBody, validateTeamBody, isBranchName, isUuid, loopTargetIndex, isRoundsPerPhase, workflowOverrideErrors, workflowOverridesOf, roundsPerPhaseOf, WORKFLOW_KINDS, RUN_TIMEOUT_LIMITS, agentPluginsOffErrors, checkSettingsErrors } from '../../../shared/pipeline-definitions.mjs';
 import { isUuidV4 } from '../../../shared/workflow-package.mjs';
 import { PipelineApiError, getPipelineSettings, isImportTimestamp as isTimestamp, listAgents, listRoles, listStepPresets, listTemplates, listWorkflows } from './pipelinesApi';
 
@@ -156,8 +156,13 @@ function parseDefinition(record, kind, withSource) {
   if (!isTimestamp(createdAt)) throw invalid(kind, 'createdAt', id);
   if (!isTimestamp(updatedAt)) throw invalid(kind, 'updatedAt', id);
   if (!Array.isArray(nodes) || nodes.length < 1) throw invalid(kind, 'nodes', id);
+  // When the run is checked; absent where nothing was set. A workflow checked after every phase has only verifyRepairs.
+  if (record.checks !== undefined) {
+    const [error] = checkSettingsErrors(record.checks, { required: ['verifyRepairs'] });
+    if (error) throw invalid(kind, error.field, id);
+  }
   const source = withSource ? parseSource(record, id) : undefined;
-  return { id, name, kind: record.kind, description, agentsDecide, progressFile, revision, nodes: nodes.map((_node, index) => parseNode(nodes, index, id, kind)), ...(withSource ? { source } : {}), createdAt, updatedAt };
+  return { id, name, kind: record.kind, description, agentsDecide, progressFile, revision, nodes: nodes.map((_node, index) => parseNode(nodes, index, id, kind)), ...(record.checks && { checks: { ...record.checks } }), ...(withSource ? { source } : {}), createdAt, updatedAt };
 }
 
 export function parseWorkflow(record) {

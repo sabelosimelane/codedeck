@@ -392,8 +392,17 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     publish();
     const checking = request;
     const current = () => request === checking && status === 'resetting' && phase === 'checking';
-    Promise.resolve().then(() => current() ? beforePass() : undefined).then(() => {
+    Promise.resolve().then(() => current() ? beforePass() : undefined).then((answer) => {
       if (!current()) return;
+      // The work of this step is done although the agent asked for another pass.
+      if (answer?.complete === true) {
+        finish('complete');
+        return;
+      }
+      if (answer !== undefined) {
+        finish('error', 'Workflow beforePass must answer nothing or { complete: true }.');
+        return;
+      }
       phase = 'before_reset';
       publish();
       scheduleQuiet(reset);

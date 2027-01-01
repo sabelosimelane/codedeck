@@ -1,4 +1,5 @@
 import { createTestTiming } from './test-timing.js';
+import { createRunTurnStore } from './run-turn-store.js';
 import { validateHandoffState } from '../terminal-handoff-state.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
@@ -8,7 +9,7 @@ import { checkedAssignment, createTeamAttribution } from './team-attribution.js'
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isDevelopmentProfileName, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { checkSettingsErrors, plannedCheckShape, isDevelopmentProfileName, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
 import { obligationsFile, validateAdaptiveBlock } from '../../shared/adaptive-workflow.mjs';
@@ -273,7 +274,7 @@ function validateAdaptive(id, { adaptive, notesDir, progressFile }) {
 function validateDefinition(id, definition) {
   if (!isPlainObject(definition)) fieldError(id, 'definition', 'must be an object');
   for (const key of Object.keys(definition)) {
-    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'developmentProfile', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability', 'adaptive'].includes(key)) {
+    if (!['workflowId', 'workflowName', 'workflowRevision', 'agentsDecide', 'developmentOptOut', 'developmentProfile', 'progressFile', 'notesDir', 'inputMode', 'team', 'steps', 'closureCapability', 'adaptive', 'checks'].includes(key)) {
       fieldError(id, `definition.${key}`, 'unknown field');
     }
   }
@@ -305,6 +306,12 @@ function validateDefinition(id, definition) {
   const misplaced = steps.findIndex((step, index) => step.inspectCleanCommit && (index === 0 || index !== steps.length - 1));
   if (misplaced >= 0) fieldError(id, `definition.steps[${misplaced}].inspectCleanCommit`, 'requires a preceding step and must be last');
   validateLoops(id, steps);
+  // When Develop hands over for a check; without it the run ends Develop on COMPLETE alone.
+  if (Object.hasOwn(definition, 'checks')) {
+    const [problem] = checkSettingsErrors(definition.checks, { required: ['everyPhases', 'verifyRepairs'], prefix: 'definition.checks' });
+    if (problem) fieldError(id, problem.field, problem.message);
+    if (plannedCheckShape(steps) === null) fieldError(id, 'definition.checks', 'needs a check step that loops back to a Develop step');
+  }
   if (Object.hasOwn(definition, 'closureCapability')) {
     const capability = definition.closureCapability;
     if (!['delivery-v1','report-v1','planning-v1'].includes(capability)
@@ -322,6 +329,7 @@ function validateDefinition(id, definition) {
     agentsDecide: definition.agentsDecide,
     ...(Object.hasOwn(definition, 'developmentOptOut') && { developmentOptOut: definition.developmentOptOut }),
     ...(Object.hasOwn(definition, 'developmentProfile') && { developmentProfile: definition.developmentProfile }),
+    ...(Object.hasOwn(definition, 'checks') && { checks: { everyPhases: definition.checks.everyPhases, verifyRepairs: definition.checks.verifyRepairs } }),
     progressFile: definition.progressFile,
     notesDir: definition.notesDir,
     inputMode,
@@ -349,7 +357,7 @@ function validateStepProgress(id, index, step, project) {
   const prefix = `steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit', 'ownerChecks'].includes(key)) {
+    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit', 'ownerChecks', 'checksPassed'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
   }
@@ -370,6 +378,11 @@ function validateStepProgress(id, index, step, project) {
   // How many rounds of its loop a step that loops back has finished and sent back to the start.
   if (!Number.isInteger(step.roundsCompleted) || step.roundsCompleted < 0) {
     fieldError(id, `${prefix}.roundsCompleted`, 'must be an integer ≥ 0');
+  }
+  // How many of those rounds were checks that passed while phases were still open.
+  if (Object.hasOwn(step, 'checksPassed')
+    && (!Number.isInteger(step.checksPassed) || step.checksPassed < 0 || step.checksPassed > step.roundsCompleted)) {
+    fieldError(id, `${prefix}.checksPassed`, 'must be an integer from 0 to roundsCompleted');
   }
   // How many extra rounds past its configured maximum the owner granted this step, one per pause.
   const extraRounds = Object.hasOwn(step, 'extraRounds') ? step.extraRounds : 0;
@@ -412,6 +425,7 @@ function validateStepProgress(id, index, step, project) {
     attempt: step.attempt,
     iteration: step.iteration,
     roundsCompleted: step.roundsCompleted,
+    ...(Object.hasOwn(step, 'checksPassed') && { checksPassed: step.checksPassed }),
     extraRounds,
     detail,
     startedAt: requireIso(id, `${prefix}.startedAt`, step.startedAt, { allowNull: true }),
@@ -477,6 +491,9 @@ function validateRunRecord(id, record) {
     const granted = step.extraRounds ?? 0;
     if (step.phaseBudget !== null && !Object.hasOwn(repeat, 'roundsPerPhase')) {
       fieldError(id, `steps[${index}].phaseBudget`, 'must be null for a step without rounds per phase');
+    }
+    if (Object.hasOwn(step, 'checksPassed') && repeat.mode !== 'loop_back') {
+      fieldError(id, `steps[${index}].checksPassed`, 'only on a step that loops back');
     }
     if (repeat.mode === 'once') {
       if (step.roundsCompleted !== 0) fieldError(id, `steps[${index}].roundsCompleted`, 'must be 0 for a step that does not loop back');
@@ -940,6 +957,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
 
   const attribution = createTeamAttribution(db);
   const quality = createQualityStore(db, { now });
+  const turns = createRunTurnStore(db, { now });
   const saveSnapshot = db.prepare(`INSERT INTO quality_snapshots(id,run_id,ordinal,digest,body,created_at)
     VALUES(?,?,1,?,?,?)`);
   const create = db.transaction((input, context) => {
@@ -968,6 +986,7 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
   return {
     get,
     quality,
+    turns,
     markInterrupted,
     testTiming: createTestTiming(db),
     auditPage: audit.page,
@@ -1019,9 +1038,19 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
           audit.append(beginning ? next : current, options.audit, next.updatedAt);
         }
         if (options?.mixed) attribution.markMixed(id, options.team);
+        const { end, open } = options?.turns ?? {};
+        if (end) turns.end(id, end);
+        if (open) {
+          turns.open(id, open);
+          const { turn, kind, reason, phase } = turns.current(id);
+          audit.append(next, { kind: 'turn_started', detail: `Turn ${turn}: ${kind}, ${reason}${phase ? `, phase ${phase.number}` : ''}` }, next.updatedAt);
+        }
+        // A run closes in several places; its turn ends in this one. A stopped or failed run keeps it for Resume.
+        const ended = next.status === 'complete' || ['released', 'removed'].includes(next.worktreeState);
+        if (ended && turns.current(id)) turns.end(id, { builtPhases: [], endReason: 'run_ended' });
         return write(next);
       };
-      return options ? db.transaction(save).immediate() : save();
+      return db.transaction(save).immediate();
     },
     rewriteHost(previousName, nextName) {
       if (previousName === nextName) return;

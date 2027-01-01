@@ -38,14 +38,7 @@ export function seedBuiltInWorkflows({ db, workflows, now = () => new Date().toI
       for (const template of WORKFLOW_TEMPLATES) {
         // Seeded workflows are linked built-ins: version and base from the template (§5.1).
         const definition = builtinTemplateDefinition(template);
-        workflows.create({
-          name: definition.name,
-          kind: definition.kind,
-          description: definition.description,
-          agentsDecide: definition.agentsDecide,
-          progressFile: definition.progressFile,
-          nodes: definition.nodes,
-        }, {
+        workflows.create(definition, {
           source: { kind: 'builtin', id: template.id, version: template.version, base: definition, updatedAt: null },
         });
         seeded.push(template.name);

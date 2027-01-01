@@ -4,7 +4,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { isUuid, teamMemberEffort, teamMemberFallbackId, validateRoleBody, validateTeamBody, validateWorkflowBody, validateStepPresetBody, workflowOverridesOf, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { isUuid, teamMemberEffort, teamMemberFallbackId, validateRoleBody, validateTeamBody, validateWorkflowBody, validateStepPresetBody, workflowOverridesOf, roundsPerPhaseOf, checksToSave } from '../../shared/pipeline-definitions.mjs';
 
 const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?(Z|[+-]\d{2}:\d{2})$/;
 const isIso = value => typeof value === 'string' && ISO_TIMESTAMP.test(value) && !Number.isNaN(Date.parse(value));
@@ -99,18 +99,22 @@ export function createTemplateStore(db, { now = () => new Date().toISOString() }
     table: 'pipeline_workflow_templates',
     now,
     validate: (body, options) => validateWorkflowBody(body, { ...options, template: true }),
-    normalize: body => ({
-      name: body.name.trim(),
-      description: (body.description ?? '').trim(),
-      kind: body.kind ?? 'other',
-      agentsDecide: body.agentsDecide,
-      progressFile: body.progressFile?.trim() ?? null,
-      nodes: body.nodes.map(node => ({
-        name: node.name.trim(), role: (node.role ?? '').trim(), prompt: node.prompt, repeat: normalizeRepeat(node.repeat),
-        readOnly: node.readOnly ?? false, approval: node.approval ?? false, askOwner: node.askOwner ?? false,
-        ...(node.enabled === false ? { enabled: false } : {}),
-      })),
-    }),
+    normalize: (body, current) => {
+      const checks = checksToSave(body.nodes, body.checks, current?.checks);
+      return {
+        name: body.name.trim(),
+        description: (body.description ?? '').trim(),
+        kind: body.kind ?? 'other',
+        agentsDecide: body.agentsDecide,
+        progressFile: body.progressFile?.trim() ?? null,
+        nodes: body.nodes.map(node => ({
+          name: node.name.trim(), role: (node.role ?? '').trim(), prompt: node.prompt, repeat: normalizeRepeat(node.repeat),
+          readOnly: node.readOnly ?? false, approval: node.approval ?? false, askOwner: node.askOwner ?? false,
+          ...(node.enabled === false ? { enabled: false } : {}),
+        })),
+        ...(checks && { checks }),
+      };
+    },
   });
 }
 

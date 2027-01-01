@@ -57,6 +57,11 @@ export function canonicalDefinition(definition) {
     agentsDecide: definition.agentsDecide,
     progressFile,
     nodes,
+    // Only when set, so that a definition without them compares and hashes as it always did.
+    ...(isPlainObject(definition.checks) && { checks: {
+      ...(Object.hasOwn(definition.checks, 'everyPhases') && { everyPhases: definition.checks.everyPhases }),
+      verifyRepairs: definition.checks.verifyRepairs,
+    } }),
   };
 }
 

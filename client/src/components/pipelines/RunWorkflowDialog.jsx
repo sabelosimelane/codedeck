@@ -6,8 +6,8 @@ import { createWorktreeBranch, listWorktreeCandidates, makeTaskFromWorktree } fr
 import { useToast } from '../ToastContext';
 import { parseTeam, parseAgent, parseWorkflow, parsePreflight, parseRunPlan, parseSettings, parseWorktree, parseWorktreeSuggestions } from '../../utils/pipelineRecords';
 import { openWorkflowBuilder } from '../../utils/workflowBuilder';
-import { assignedAgentId, BRANCH_NAME_RULE, isBranchName, isDevelopmentStep, isTeamCompatible, loopTargetIndex, missingTeamRoles, requiredWorkflowRoles, teamMemberForRole, WORKFLOW_KIND_LABELS } from '../../../../shared/pipeline-definitions.mjs';
-import { readDevelopmentAssignment, StarterWarnings } from './AgentSettings';
+import { assignedAgentId, BRANCH_NAME_RULE, isBranchName, isDevelopmentStep, isTeamCompatible, loopTargetIndex, missingTeamRoles, requiredWorkflowRoles, teamMemberForRole, WORKFLOW_KIND_LABELS, CHECK_DEFAULTS, CHECKED_EACH_PHASE, isPhasesPerCheck, MAX_PHASES_PER_CHECK, plannedCheckSteps } from '../../../../shared/pipeline-definitions.mjs';
+import { buildsWithOwnChecks, readDevelopmentAssignment, SELF_CHECKED_NOTE, StarterWarnings } from './AgentSettings';
 import { Button, Dialog, Field, Note, SegmentedControl, Select, TextArea, TextInput } from '../ui/index.jsx';
 import { TASK_TITLE_MAX, TaskRepositories, TaskTitleInput } from '../tasks/NewTaskFields.jsx';
 import { useWorkflowFile, workflowFileNames } from './useWorkflowFile.js';
@@ -117,6 +117,8 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   // The development profile picked for this run; null uses the one its saved agent names.
   const [profileChoice, setProfileChoice] = useState(null);
   const [optOut, setOptOut] = useState(false);
+  // After how many phases this run is checked, as typed for one workflow; null uses that workflow's number.
+  const [phasesChoice, setPhasesChoice] = useState(null);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
   const [verificationRoles, setVerificationRoles] = useState({});
@@ -209,6 +211,15 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const checkedMember = checkedNode && teamMemberForRole(team, checkedNode.role);
   const defaultChecker = agentById.get(checkedMember?.agentId);
   const stepOverrides = Object.fromEntries(Object.entries(overrides).filter(([name]) => !managed.includes(name)));
+  // A check after every few phases fits a Develop step that repeats. Agents that build with their own checks get none.
+  const plannedSteps = adaptiveRun ? null : plannedCheckSteps(activeNodes.map(node => ({ ...node, enabled: true })));
+  const pacedNode = plannedSteps?.shape === 'paced' ? activeNodes[plannedSteps.developIndex] : null;
+  const builder = pacedNode && agentById.get(assignedAgentId(pacedNode, team, overrides));
+  const selfChecked = pacedNode !== null && (managed.includes(pacedNode.name) || Boolean(builder && buildsWithOwnChecks(builder)));
+  const savedPhases = selectedWorkflow?.checks?.everyPhases ?? CHECK_DEFAULTS.everyPhases;
+  const everyPhases = phasesChoice?.workflowId === workflowId ? phasesChoice.value : String(savedPhases);
+  const offerChecks = pacedNode !== null && !selfChecked;
+  const phasesValid = !offerChecks || (everyPhases.trim() !== '' && isPhasesPerCheck(Number(everyPhases)));
   const assignment = {
     ...(team && { teamId: team.id }),
     ...(developmentOptOut && { developmentOptOut }),
@@ -216,6 +227,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
     ...(Object.keys(stepOverrides).length > 0 && { stepOverrides }),
     ...(Object.keys(mapped).length > 0 && {verificationRoles:mapped}),
     ...(Object.keys(stepEnabledOverrides).length > 0 && { disabledSteps: disabledStepNames }),
+    ...(offerChecks && phasesValid && Number(everyPhases) !== savedPhases && { checks: { everyPhases: Number(everyPhases) } }),
   };
 
   const assignAgent = (node, value) => setOverrides(current => {
@@ -476,7 +488,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
   const inputRequired = pathInput || activeNodes.some(node => node.prompt.includes('{input}'));
   const locked = starting || creatingBranch || submission !== null;
   const draftValid = !starting && !creatingBranch && !pending && !needsChoice && !checkingFiles && (!adaptiveRun || identities.list !== null) && (submission !== null
-    || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && !missingVerificationLoop && !brokenLoop && missing.length === 0
+    || (!loading && eligible && Boolean(workflowId) && Boolean(team) && activeNodes.length > 0 && phasesValid && !missingVerificationLoop && !brokenLoop && missing.length === 0
       && !(assignedSteps.length && development.problem) && !needsReplacement.length && !inputError && !baseError && (!inputRequired || input.trim().length > 0)));
 
   // The todo is looked up for a new task of a workflow that reads a Progress file, in a project with several repositories.
@@ -730,6 +742,7 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               workflowEdited.current = true;
               setManualLocation(false);
               setWorkflowId(id);
+              setPhasesChoice(null);
               setOverrides({});
               setStepEnabledOverrides({});
               setVerificationRoles({});
@@ -780,6 +793,13 @@ export default function RunWorkflowDialog({ projectName, host = 'local', locatio
               {effortOf(checkedNode)}
               {noTeam}
             </Field>}
+            {offerChecks && <Field label="Check after every … phases" hint="1 for critical work, 3 for normal, more for low risk. A change here is for this run only."
+              error={phasesValid ? null : `Use a whole number from 1 to ${MAX_PHASES_PER_CHECK}`}>
+              <TextInput type="number" min={1} max={MAX_PHASES_PER_CHECK} step="1" inputMode="numeric" label="Check after every … phases" value={everyPhases} disabled={locked}
+                invalid={!phasesValid} onChange={value => setPhasesChoice({ workflowId, value })} />
+            </Field>}
+            {selfChecked && !needsReplacement.includes(pacedNode) && <Note>{SELF_CHECKED_NOTE}</Note>}
+            {plannedSteps?.shape === 'each_phase' && <Note>{CHECKED_EACH_PHASE}.</Note>}
             {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(node => node.name).join(', ')}.</Note>}
             {assignedSteps.length > 0 && (!offerProfiles || development.problem) && <Note tone={development.problem ? 'warning' : undefined}>
               {`${assignedSteps.map(node => node.name).join(', ')} — ${development.problem ?? development.label}`}

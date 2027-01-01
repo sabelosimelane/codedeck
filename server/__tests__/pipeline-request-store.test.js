@@ -54,6 +54,17 @@ describe('pipeline request store', () => {
     expect(() => store.reserve('invalid-profile', JSON.stringify({ ...JSON.parse(recorded), developmentProfile: 'A b' }))).toThrow(/params.developmentProfile/);
   });
 
+  it('keeps the checks asked for in the request identity, whatever the order of their fields', () => {
+    const { store } = setup();
+    const recorded = serializeStartParams({ ...params, newTask: {}, checks: { verifyRepairs: false, everyPhases: 2 } });
+    expect(JSON.parse(recorded).checks).toEqual({ everyPhases: 2, verifyRepairs: false });
+    expect(serializeStartParams({ ...params, newTask: {}, checks: { everyPhases: 2, verifyRepairs: false } })).toBe(recorded);
+    expect(JSON.parse(serializeStartParams({ ...params, newTask: {}, checks: { everyPhases: 2 } })).checks).toEqual({ everyPhases: 2 });
+    expect(store.reserve('checks', recorded).params).toBe(recorded);
+    expect(JSON.parse(serializeStartParams({ ...params, newTask: {} }))).not.toHaveProperty('checks');
+    expect(() => store.reserve('invalid-checks', JSON.stringify({ ...JSON.parse(recorded), checks: { everyPhases: 0 } }))).toThrow(/params.checks.everyPhases/);
+  });
+
   describe('reservedAttachmentIdentities', () => {
     it('returns the ordered identities a reservation recorded', () => {
       const attachments = [{ name: 'a.txt', sizeBytes: 1, digest: DIGEST_A }, { name: 'a.txt', sizeBytes: 2, digest: DIGEST_B }];

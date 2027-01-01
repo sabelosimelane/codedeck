@@ -647,3 +647,15 @@ describe('an ordinary workflow beside it', () => {
     expect(await listed(proved)).toMatchObject({ status: 'linked', name: ADAPTIVE_TEMPLATE.name });
   });
 });
+
+describe('planned checks', () => {
+  it('are refused for an adaptive run, in the preview and the start, and nothing is made', async () => {
+    const ctx = await setup();
+    const body = ctx.intent({ checks: { everyPhases: 1 } });
+    for (const result of [await ctx.preview(body), await ctx.start(body, 'a'.repeat(64))]) {
+      expect(result.status).toBe(400);
+      expect(result.body.errors.map(error => error.field)).toEqual(['checks']);
+    }
+    ctx.expectNothingLeft();
+  });
+});

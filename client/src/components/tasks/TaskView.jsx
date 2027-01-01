@@ -3,7 +3,7 @@ import { createEvalCaseDraft } from '../../utils/evalsApi';
 import { openEvalSettings } from '../../utils/evalNavigation';
 import { useToast } from '../ToastContext';
 import { listRunAudit } from '../../utils/pipelinesApi';
-import { liveAgentChangeTiming } from '../../../../shared/pipeline-definitions.mjs';
+import { liveAgentChangeTiming, plannedCheckSteps } from '../../../../shared/pipeline-definitions.mjs';
 import ChangeRunAgent from '../pipelines/ChangeRunAgent';
 import ChangeRunTeam from '../pipelines/ChangeRunTeam';
 import React, { useEffect, useRef, useState } from 'react';
@@ -11,7 +11,7 @@ import { Check, CheckCircle2, CircleDot, Circle, Repeat, TriangleAlert, Square, 
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
-import { describeAfterRunChecks, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState, describeAuditDetail } from '../../utils/pipelineRunStatus';
+import { describeAfterRunChecks, describeNextCheck, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState, describeAuditDetail } from '../../utils/pipelineRunStatus';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
@@ -110,6 +110,7 @@ function MakeEvalCase({ run, step }) {
 function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal, showTerminalQuestions, onAnswer, onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers, onApprove, onSendBack, onEditAgent }) {
   const progress = describeStepProgress(step);
   const loopTarget = step.repeat.mode === 'loop_back' ? run.steps.find(target => target.index === step.repeat.toStepIndex) : null;
+  const nextCheck = run.checks && plannedCheckSteps(run.steps)?.developIndex === step.index ? describeNextCheck(run) : null;
   const resetKey = `${run.id}:${step.index}:${step.attempt}:${step.iteration}:${step.roundsCompleted}:${step.status}`;
   const asking = isCurrent && run.status === 'needs_input' && showTerminalQuestions;
   const reviewing = isCurrent && run.status === 'awaiting_approval';
@@ -128,6 +129,7 @@ function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal
         {step.readOnly && <span className="pipeline-run-muted">read-only</span>}
         {step.askOwner && !checkingSteps(run.steps)[step.index] && <span className="pipeline-run-muted" title="This step's questions always come to you, also when agents decide">always asks you</span>}
         {loopTarget && <span className="pipeline-run-muted">{`loops back to ${loopTarget.name}`}</span>}
+        {nextCheck && <span className="pipeline-run-muted">{nextCheck}</span>}
       </div>
       {step.sessionId === null && step.status === 'pending' && !step.elapsedMs && <span className="pipeline-run-muted">This step has not started, so it has no terminal yet.</span>}
       {step.sessionId !== null && !terminalOpen && (

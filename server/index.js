@@ -1327,7 +1327,7 @@ app.use(createAgentPluginsRouter({ service: createClaudePlugins({
 }) }));
 app.use(pipelinesRouter);
 
-const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, phaseRoundStore: pipelinePhaseRoundStore, progressReader: pipelineProgressReader, resolveHostTools });
+const assistantRunView = createRunViewBuilder({ runStore: pipelineRunStore, taskStore, workflowStore: pipelineWorkflowStore, decisionStore: pipelineDecisionStore, noteStore: pipelineNoteStore, phaseRoundStore: pipelinePhaseRoundStore, progressReader: pipelineProgressReader, resolveHostTools, ownsDevelopment: developmentPolicy.owns });
 const assistantConversationStore = createConversationStore(db);
 const assistantSettingsStore = createAssistantSettingsStore(db, { agentStore: pipelineAgentStore });
 const assistantProposalStore = createProposalStore(db);

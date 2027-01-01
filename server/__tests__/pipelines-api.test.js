@@ -2786,6 +2786,132 @@ describe('pipelines API — worktrees', () => {
       expect(policy.select.mock.calls.at(-1)[0]).not.toHaveProperty('profile');
     });
 
+    describe('planned checks', () => {
+      const paced = agentId => [node(agentId, { repeat: { mode: 'until_complete', max: 8 } }), node(agentId, { name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40 } })];
+      const eachPhase = agentId => [node(agentId), node(agentId, { name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40, roundsPerPhase: 3 } })];
+      async function plain(nodes = paced, checks) {
+        const ctx = await setupWorktrees();
+        const { agent, team } = await seedReady(ctx);
+        const workflow = ctx.workflowStore.create({ name: 'Paced', agentsDecide: false, nodes: nodes(agent.id), ...(checks && { checks }) });
+        return { ctx, agent, team, workflow };
+      }
+      const post = (ctx, body) => request(ctx.app).post(base+'/runs').send(body);
+      const preview = (ctx, intent) => request(ctx.app).post(base+'/runs/preflight').send({ intent, decisions: [], additions: [] });
+      const fields = result => result.body.errors.map(error => error.field);
+
+      it.each([
+        ['the defaults', undefined, undefined, { everyPhases: 3, verifyRepairs: true }],
+        ['the values of the workflow', { everyPhases: 7, verifyRepairs: false }, undefined, { everyPhases: 7, verifyRepairs: false }],
+        ['each field sent, the other from the workflow', { everyPhases: 7, verifyRepairs: false }, { everyPhases: 1 }, { everyPhases: 1, verifyRepairs: false }],
+        ['one field sent, the other by default', undefined, { verifyRepairs: false }, { everyPhases: 3, verifyRepairs: false }],
+      ])('starts a run with %s', async (_, saved, sent, expected) => {
+        const { ctx, workflow } = await plain(paced, saved);
+        const started = await post(ctx, startBody(workflow, sent && { checks: sent }));
+        expect(started.status, JSON.stringify(started.body)).toBe(201);
+        expect(ctx.runStore.get(started.body.id).definition.checks).toEqual(expected);
+        expect(started.body.checks).toEqual({ ...expected, builtSinceCheck: 0, nextKind: 'final' });
+        const read = await request(ctx.app).get(base+'/runs/'+started.body.id);
+        expect(read.body.checks).toEqual(started.body.checks);
+      });
+
+      it('saves, keeps, changes and removes them with a workflow', async () => {
+        const { ctx, agent, workflow } = await plain();
+        const url = base+'/workflows/'+workflow.id;
+        const put = async (revision, checks) => request(ctx.app).put(url).send({ name: 'Paced', agentsDecide: false, nodes: paced(agent.id), revision, ...(checks !== undefined && { checks }) });
+        const own = { everyPhases: 7, verifyRepairs: false };
+        const created = await request(ctx.app).post(base+'/workflows').send({ name: 'Other', agentsDecide: false, nodes: paced(agent.id), checks: own });
+        expect([created.status, created.body.checks]).toEqual([201, own]);
+        const changed = await put(1, own);
+        expect([changed.status, changed.body.checks]).toEqual([200, own]);
+        const kept = await put(2);
+        expect([kept.status, kept.body.checks]).toEqual([200, own]);
+        for (const [checks, named] of [[{ everyPhases: 0, verifyRepairs: 'no', other: 1 }, ['checks.everyPhases', 'checks.other', 'checks.verifyRepairs']], ['x', ['checks']]]) {
+          const refused = await put(3, checks);
+          expect([refused.status, fields(refused).sort()]).toEqual([400, named]);
+        }
+        expect((await request(ctx.app).get(url)).body).toMatchObject({ revision: 3, checks: own });
+        const removed = await put(3, null);
+        expect(removed.status).toBe(200);
+        expect(removed.body).not.toHaveProperty('checks');
+        const noLoop = await request(ctx.app).put(url).send({ name: 'Paced', agentsDecide: false, nodes: [node(agent.id)], revision: 4, checks: own });
+        expect([noLoop.status, fields(noLoop)]).toEqual([400, ['checks']]);
+      });
+
+      it.each([0, 21, 1.5, '3', null])('refuses every %j phases, in the start and its preview', async everyPhases => {
+        const { ctx, workflow } = await plain();
+        for (const result of [await post(ctx, startBody(workflow, { checks: { everyPhases } })), await preview(ctx, startBody(workflow, { checks: { everyPhases } }))]) {
+          expect(result.status).toBe(400);
+          expect(fields(result).some(field => field.endsWith('checks.everyPhases'))).toBe(true);
+        }
+        expect(ctx.runStore.list()).toEqual([]);
+      });
+
+      it.each([null, [], {}, { other: 1 }, 'x'])('refuses checks of %j', async checks => {
+        const { ctx, workflow } = await plain();
+        expect((await post(ctx, startBody(workflow, { checks }))).status).toBe(400);
+        expect(ctx.runStore.list()).toEqual([]);
+      });
+
+      it('names the reason where no planned check fits, and pins nothing there without a request', async () => {
+        const { ctx, workflow } = await plain(agentId => [node(agentId)]);
+        const refused = await post(ctx, startBody(workflow, { checks: { everyPhases: 1 } }));
+        expect(refused.status).toBe(400);
+        expect(fields(refused)).toEqual(['checks']);
+        const started = await post(ctx, startBody(workflow));
+        expect(started.status).toBe(201);
+        expect(ctx.runStore.get(started.body.id).definition).not.toHaveProperty('checks');
+        expect(started.body).not.toHaveProperty('checks');
+      });
+
+      it('goes by the steps the run has, not the ones switched off for it', async () => {
+        const { ctx, workflow } = await plain(agentId => [node(agentId, { name: 'Plan', role: 'Planner' }), paced(agentId)[0], { ...paced(agentId)[1], repeat: { mode: 'loop_back', to: 'Plan', max: 40 } }]);
+        const refused = await post(ctx, startBody(workflow, { disabledSteps: ['Develop'], checks: { everyPhases: 1 } }));
+        expect(refused.status).toBe(400);
+        expect(fields(refused)).toEqual(['checks']);
+      });
+
+      it('leaves a workflow that checks after every phase as it was', async () => {
+        const { ctx, workflow } = await plain(eachPhase, { verifyRepairs: false });
+        expect(fields(await post(ctx, startBody(workflow, { checks: { everyPhases: 1 } })))).toEqual(['checks.everyPhases']);
+        expect(fields(await post(ctx, startBody(workflow, { checks: { verifyRepairs: true } })))).toEqual(['checks.verifyRepairs']);
+        const started = await post(ctx, startBody(workflow));
+        expect(started.status).toBe(201);
+        expect(ctx.runStore.get(started.body.id).definition).not.toHaveProperty('checks');
+      });
+
+      it('replays the same start and refuses the same request with other checks', async () => {
+        const { ctx, workflow } = await plain();
+        const body = startBody(workflow, { checks: { everyPhases: 2, verifyRepairs: false } });
+        const first = await post(ctx, body);
+        expect(first.status).toBe(201);
+        const again = await post(ctx, { ...body, checks: { verifyRepairs: false, everyPhases: 2 } });
+        expect([again.status, again.body.id]).toEqual([200, first.body.id]);
+        for (const checks of [{ everyPhases: 3, verifyRepairs: false }, { everyPhases: 2 }, undefined]) expect((await post(ctx, { ...body, checks })).status).toBe(409);
+        expect(ctx.runStore.list()).toHaveLength(1);
+      });
+
+      it('makes the checks part of what the preview confirms', async () => {
+        const { ctx, workflow, team } = await plain();
+        const seen = await preview(ctx, startBody(workflow, { teamId: team.id, checks: { everyPhases: 1 } }));
+        expect(seen.status, JSON.stringify(seen.body)).toBe(200);
+        expect((await preview(ctx, startBody(workflow, { teamId: team.id, checks: { everyPhases: 2 } }))).body.digest).not.toBe(seen.body.digest);
+      });
+
+      it('refuses them where automatic development builds, and pins none there', async () => {
+        const { ctx, agent } = await configured();
+        const workflow = ctx.workflowStore.create({ name: 'Paced', agentsDecide: false, nodes: paced(agent.id), checks: { everyPhases: 2, verifyRepairs: true } });
+        const refused = await post(ctx, startBody(workflow, { checks: { everyPhases: 1 } }));
+        expect(refused.status).toBe(400);
+        expect(refused.body.errors).toEqual([{ field: 'checks', message: expect.stringContaining('Automatic development') }]);
+        const started = await post(ctx, startBody(workflow));
+        expect(started.status).toBe(201);
+        expect(ctx.runStore.get(started.body.id).definition).not.toHaveProperty('checks');
+        const solo = await post(ctx, startBody(workflow, { requestId: 'solo', worktreePath: undefined, developmentOptOut: true, checks: { everyPhases: 1 } }));
+        expect(solo.status, JSON.stringify(solo.body)).toBe(201);
+        expect(solo.body.checks).toMatchObject({ everyPhases: 1 });
+      });
+    });
+
     it('refuses a development profile for a run without a Develop step', async () => {
       const { ctx, agent } = await configured();
       const workflow = ctx.workflowStore.create({ name: 'Check', agentsDecide: false, nodes: [node(agent.id, { name: 'Review', role: 'Reviewer' })] });

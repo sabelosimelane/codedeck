@@ -44,6 +44,9 @@ import {
   isProgressFilePath,
   isUuid,
   loopTargetIndex,
+  plannedCheckSteps,
+  checksShapeErrors,
+  resolveRunChecks,
 } from '../../shared/pipeline-definitions.mjs';
 import { AGENT_PRESETS, launchCommandAtEffort, parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { defaultNamingProviders } from '../../shared/naming-providers.mjs';
@@ -570,7 +573,7 @@ export function createPipelinesRouter(deps) {
   if (typeof closeRunTerminals !== 'function') throw new Error('pipelines router: closeRunTerminals must be a function');
   if (typeof findProject !== 'function') throw new Error('pipelines router: findProject must be a function');
 
-  const asRunView = createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools });
+  const asRunView = createRunViewBuilder({ runStore, taskStore, workflowStore, decisionStore, noteStore, phaseRoundStore, progressReader, resolveHostTools, ...(developmentPolicy && { ownsDevelopment: developmentPolicy.owns }) });
 
   const router = express.Router();
   const route = fn => (req, res, next) => Promise.resolve().then(() => fn(req, res)).catch(next);
@@ -1095,14 +1098,7 @@ export function createPipelinesRouter(deps) {
     try {
       const definition = builtinTemplateDefinition(template);
       const nodes = ensureWorkflowRoles(definition.nodes);
-      const created = workflowStore.create({
-        name: definition.name,
-        kind: definition.kind,
-        description: definition.description,
-        agentsDecide: definition.agentsDecide,
-        progressFile: definition.progressFile,
-        nodes,
-      }, {
+      const created = workflowStore.create({ ...definition, nodes }, {
         source: { kind: 'builtin', id: template.id, version: template.version, base: { ...definition, nodes }, updatedAt: null },
       });
       // Adding a dismissed built-in links it again and lifts the dismissal (§4.2).
@@ -1793,6 +1789,31 @@ export function createPipelinesRouter(deps) {
   }
 
   /**
+   * The planned checks of a run with these steps, or null where it has none. Without a request they come
+   * from the workflow or the defaults; a request that does not fit the run is refused with the reason.
+   */
+  function checksForRun(enabled, overrides, { team, developmentAgent, saved, requested }) {
+    // The loops are read among the steps this run has, whatever the workflow switches on.
+    const steps = plannedCheckSteps(enabled.map(node => ({ ...node, enabled: true })));
+    if (requested !== undefined) {
+      const errors = checksShapeErrors(steps?.shape ?? null, requested);
+      if (errors.length) throw fieldErrors(errors);
+    }
+    if (!steps) return null;
+    if (steps.shape === 'each_phase') {
+      if (requested !== undefined) throw fieldError('checks.verifyRepairs', 'A run cannot change this for a workflow that checks after every phase yet');
+      return null;
+    }
+    const develop = enabled[steps.developIndex];
+    const agent = developmentAgent ?? agentStore.get(assignedAgentId(develop, team, overrides));
+    if (agent && developmentPolicy?.owns(agent.launchCommand)) {
+      if (requested !== undefined) throw fieldError('checks', 'Automatic development builds this run and checks its own work. Switch it off for this run, or choose another agent for Develop, to plan the checks.');
+      return null;
+    }
+    return resolveRunChecks(steps.shape, saved, requested);
+  }
+
+  /**
    * `publication`, for an attached start, is the staged batch. Its checkout is recorded on the
    * reservation and made ready, and the batch is published there before the run is recorded with
    * its manifest; no run exists until then.
@@ -1805,6 +1826,7 @@ export function createPipelinesRouter(deps) {
     const useExisting = body.worktreePath !== undefined || inTask;
     const saved = workflowStore.get(body.workflowId);
     if (!saved) throw new PipelineError('Workflow not found', 404);
+    if (body.checks !== undefined && isAdaptiveWorkflow(saved)) throw fieldError('checks', 'This workflow plans its own checks');
     const request = isAdaptiveWorkflow(saved) ? await checkRequest(() => readRequest(body.input)) : null;
     if (preview?.attachments !== undefined && !request) throw fieldError('attachments', 'Unknown preflight field');
     if (request && !preview && !body.preflight) throw reviewRequired(0);
@@ -1877,6 +1899,7 @@ export function createPipelinesRouter(deps) {
       const refusal = agent && await launchRefusal({ launchCommand: agent.launchCommand, host: runHost });
       if (refusal) throw fieldError('stepOverrides', `${node.name}: ${refusal}`);
     }
+    const checks = request ? null : checksForRun(enabled, effectiveOverrides, { team, developmentAgent, saved: saved.checks ?? null, requested: body.checks });
     const runExecFile = tools ? tools.execFile : execFile;
     const runFs = tools ? tools.fs : fs.promises;
 
@@ -1977,6 +2000,7 @@ export function createPipelinesRouter(deps) {
         ...(body.developmentOptOut !== undefined && { developmentOptOut: body.developmentOptOut }),
         ...(body.developmentProfile !== undefined && { developmentProfile: body.developmentProfile }),
         disabledSteps: body.disabledSteps ?? [],
+        ...(checks && { checks }),
         ...(body.verificationRoles && {verificationRoles:body.verificationRoles}),
         baseBranch,
         startIn:reviewedRoots.length > 1 ? body.startIn ?? null : null, moveMain:body.moveMainChanges === true,
@@ -2219,6 +2243,7 @@ export function createPipelinesRouter(deps) {
       if (body.developmentOptOut !== undefined) built.developmentOptOut = body.developmentOptOut;
       if (body.developmentProfile !== undefined) built.developmentProfile = body.developmentProfile;
       if (pinned) built.adaptive = pinned;
+      if (checks) built.checks = checks;
       built.notesDir = `.codedeck/runs/${runId.slice(0, 8)}`;
       for (let index = 0; index < built.steps.length; index++) {
         const guidance = buildStepGuidance(built, index, {

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { validateWorkflowBody, isProgressFileTemplate, isUuid, loopTargetIndex, WORKFLOW_KINDS, DESCRIPTION_MAX, workflowOverridesOf, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { validateWorkflowBody, isProgressFileTemplate, isUuid, loopTargetIndex, WORKFLOW_KINDS, DESCRIPTION_MAX, workflowOverridesOf, roundsPerPhaseOf, checksToSave } from '../../shared/pipeline-definitions.mjs';
 import { WORKFLOW_TEMPLATES } from '../../shared/workflow-templates.mjs';
 import { canonicalDefinition } from '../../shared/workflow-changes.mjs';
 import { isUuidV4 } from '../../shared/workflow-package.mjs';
@@ -151,6 +151,21 @@ function parseNodes(id, raw) {
   return nodes;
 }
 
+/** The check settings the owner saved with the workflow, or null for a workflow without any. */
+function requireChecks(id, raw, nodes) {
+  if (raw === null) return null;
+  let checks;
+  try {
+    checks = JSON.parse(raw);
+  } catch {
+    fieldError(id, 'checks', 'must be valid JSON');
+  }
+  if (checks === null) fieldError(id, 'checks', 'must be an object');
+  const [error] = validateWorkflowBody({ name: 'x', agentsDecide: false, nodes, checks });
+  if (error) fieldError(id, error.field, error.message);
+  return checks;
+}
+
 function assertValidBody(body, { revisionRequired }) {
   const errors = validateWorkflowBody(body, { revisionRequired });
   if (errors.length) {
@@ -162,6 +177,8 @@ function assertValidBody(body, { revisionRequired }) {
 function hydrate(row) {
   const id = row.id;
   if (!isUuid(id)) fieldError(id ?? 'unknown', 'id', 'must be a UUID v4');
+  const nodes = parseNodes(id, row.nodes);
+  const checks = requireChecks(id, row.checks, nodes);
   const record = {
     id,
     name: requireName(id, row.name),
@@ -169,7 +186,9 @@ function hydrate(row) {
     kind: requireKind(id, row.kind),
     agentsDecide: requireFlag(id, 'agents_decide', row.agents_decide),
     progressFile: requireProgressFile(id, row.progress_file),
-    nodes: parseNodes(id, row.nodes),
+    nodes,
+    // Left out when nothing was saved: the plans of saved experiments hash the whole record.
+    ...(checks && { checks }),
     revision: requireRevision(id, row.revision),
     createdAt: requireIso(id, 'created_at', row.created_at),
     updatedAt: requireIso(id, 'updated_at', row.updated_at),
@@ -229,6 +248,7 @@ export function builtinTemplateDefinition(template) {
       askOwner: node?.askOwner,
       ...(node?.enabled === undefined ? {} : { enabled: node.enabled }),
     })),
+    ...(template.checks && { checks: { ...template.checks } }),
   };
   const errors = validateWorkflowBody(definition, { template: true });
   if (errors.length) {
@@ -253,6 +273,11 @@ function normalizeNodes(nodes) {
     askOwner: node.askOwner ?? false,
     ...(node.enabled === false ? { enabled: false } : {}),
   }));
+}
+
+function storedChecks(nodes, given, saved) {
+  const checks = checksToSave(nodes, given, saved);
+  return checks && JSON.stringify(checks);
 }
 
 export function createWorkflowStore(db, { now = () => new Date().toISOString() } = {}) {
@@ -305,6 +330,10 @@ export function createWorkflowStore(db, { now = () => new Date().toISOString() }
   }
   if (!workflowColumns().includes('source_updated_at')) {
     db.exec('ALTER TABLE pipeline_workflows ADD COLUMN source_updated_at TEXT');
+  }
+  // Workflows saved before planned checks have no settings of their own: a run uses the defaults.
+  if (!workflowColumns().includes('checks')) {
+    db.exec('ALTER TABLE pipeline_workflows ADD COLUMN checks TEXT');
   }
   db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS pipeline_workflows_source
     ON pipeline_workflows (source_kind, source_id) WHERE source_kind <> 'local'`);
@@ -390,12 +419,12 @@ export function createWorkflowStore(db, { now = () => new Date().toISOString() }
 
   const insert = db.prepare(`
     INSERT INTO pipeline_workflows
-      (id, name, nodes, revision, created_at, updated_at, agents_decide, progress_file, kind, description, source_kind, source_id, source_version, source_base, source_updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      (id, name, nodes, revision, created_at, updated_at, agents_decide, progress_file, kind, description, source_kind, source_id, source_version, source_base, source_updated_at, checks)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const updateStmt = db.prepare(`
     UPDATE pipeline_workflows
-    SET name = ?, nodes = ?, revision = ?, updated_at = ?, agents_decide = ?, progress_file = ?, kind = ?, description = ?, source_updated_at = NULL
+    SET name = ?, nodes = ?, revision = ?, updated_at = ?, agents_decide = ?, progress_file = ?, kind = ?, description = ?, checks = ?, source_updated_at = NULL
     WHERE id = ? AND revision = ?
   `);
   const removeStmt = db.prepare('DELETE FROM pipeline_workflows WHERE id = ?');
@@ -449,7 +478,7 @@ export function createWorkflowStore(db, { now = () => new Date().toISOString() }
       const nodes = normalizeNodes(body.nodes);
       try {
         insert.run(id, name, JSON.stringify(nodes), 1, stamp, stamp, body.agentsDecide ? 1 : 0, body.progressFile?.trim() ?? null, body.kind ?? 'other', (body.description ?? '').trim(),
-          prepared.kind, prepared.sourceId, prepared.version, prepared.base, prepared.updatedAt);
+          prepared.kind, prepared.sourceId, prepared.version, prepared.base, prepared.updatedAt, storedChecks(nodes, body.checks));
       } catch (err) {
         if (isUniqueConflict(err)) {
           throw new Error(`pipeline_workflows: ${String(err.message).includes('pipeline_workflows_source') ? 'source already linked' : 'name already exists'}`);
@@ -471,7 +500,7 @@ export function createWorkflowStore(db, { now = () => new Date().toISOString() }
       const stamp = now();
       let result;
       try {
-        result = updateStmt.run(name, JSON.stringify(nodes), current.revision + 1, stamp, body.agentsDecide ? 1 : 0, body.progressFile?.trim() ?? null, body.kind ?? 'other', (body.description ?? '').trim(), id, body.revision);
+        result = updateStmt.run(name, JSON.stringify(nodes), current.revision + 1, stamp, body.agentsDecide ? 1 : 0, body.progressFile?.trim() ?? null, body.kind ?? 'other', (body.description ?? '').trim(), storedChecks(nodes, body.checks, current.checks), id, body.revision);
       } catch (err) {
         if (isUniqueConflict(err)) {
           throw new Error('pipeline_workflows: name already exists');
@@ -581,11 +610,11 @@ export function createWorkflowStore(db, { now = () => new Date().toISOString() }
           const stamp = requireIso(workflow.id, 'updated_at', clock());
           const applied = db.prepare(`UPDATE pipeline_workflows
             SET description = ?, kind = ?, agents_decide = ?, progress_file = ?,
-              nodes = ?, revision = revision + 1, updated_at = ?,
+              nodes = ?, checks = ?, revision = revision + 1, updated_at = ?,
               source_version = ?, source_base = ?, source_updated_at = ?
             WHERE id = ? AND revision = ?`).run(
             definition.description, definition.kind, definition.agentsDecide ? 1 : 0, definition.progressFile,
-            JSON.stringify(nodes), stamp, template.version, JSON.stringify(definition), stamp, workflow.id, workflow.revision,
+            JSON.stringify(nodes), storedChecks(nodes, definition.checks), stamp, template.version, JSON.stringify(definition), stamp, workflow.id, workflow.revision,
           );
           if (applied.changes !== 1) throw new Error('revision conflict');
           updated.push(workflow.name);

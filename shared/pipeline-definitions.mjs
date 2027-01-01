@@ -387,6 +387,84 @@ export function loopTargetIndex(nodes, index) {
   return target >= 0 && target < index ? target : -1;
 }
 
+const isDevelopmentNode = node => isPlainObject(node) && typeof node.name === 'string' && typeof node.role === 'string' && isDevelopmentStep(node);
+
+/**
+ * The Develop step that hands over for checks and the step that checks it, with the shape they make:
+ * `paced` (Develop repeats, so the run can be checked after every N phases), `each_phase` (one pass per
+ * round, so every phase is checked already), or null where neither fits. Reads the nodes of a workflow
+ * and the steps of a run, whose loops name their target by index. Every step that loops back verifies.
+ */
+export function plannedCheckSteps(nodes) {
+  if (!Array.isArray(nodes)) return null;
+  const on = index => isPlainObject(nodes[index]) && nodes[index].enabled !== false && isPlainObject(nodes[index].repeat);
+  for (let checkIndex = 1; checkIndex < nodes.length; checkIndex += 1) {
+    if (!on(checkIndex) || nodes[checkIndex].repeat.mode !== 'loop_back') continue;
+    const { repeat } = nodes[checkIndex];
+    const target = Number.isInteger(repeat.toStepIndex) ? repeat.toStepIndex : loopTargetIndex(nodes, checkIndex);
+    if (target < 0) continue;
+    for (let developIndex = target; developIndex < checkIndex; developIndex += 1) {
+      if (!on(developIndex) || !isDevelopmentNode(nodes[developIndex])) continue;
+      const { mode } = nodes[developIndex].repeat;
+      if (mode === 'until_complete') return { shape: 'paced', developIndex, checkIndex };
+      if (mode === 'once' && Object.hasOwn(repeat, 'roundsPerPhase')) return { shape: 'each_phase', developIndex, checkIndex };
+    }
+  }
+  return null;
+}
+
+/** Which check settings a workflow takes: `paced`, `each_phase` or null. The only place that decides it. */
+export const plannedCheckShape = nodes => plannedCheckSteps(nodes)?.shape ?? null;
+
+export const MAX_PHASES_PER_CHECK = 20;
+export const CHECK_DEFAULTS = Object.freeze({ everyPhases: 3, verifyRepairs: true });
+const CHECK_FIELDS = Object.keys(CHECK_DEFAULTS);
+export const isPhasesPerCheck = value => Number.isInteger(value) && value >= 1 && value <= MAX_PHASES_PER_CHECK;
+
+/** The errors of check settings. `required` are the fields that must be there; a field that is there is always checked. */
+export function checkSettingsErrors(value, { required = CHECK_FIELDS, prefix = 'checks' } = {}) {
+  const errors = [];
+  if (!isPlainObject(value)) {
+    add(errors, prefix, 'Use an object with everyPhases and verifyRepairs');
+    return errors;
+  }
+  for (const key of Object.keys(value)) if (!CHECK_FIELDS.includes(key)) add(errors, `${prefix}.${key}`, 'Unknown field');
+  const wanted = field => required.includes(field) || Object.hasOwn(value, field);
+  if (wanted('everyPhases') && !isPhasesPerCheck(value.everyPhases)) add(errors, `${prefix}.everyPhases`, `Use a whole number from 1 to ${MAX_PHASES_PER_CHECK}`);
+  if (wanted('verifyRepairs') && typeof value.verifyRepairs !== 'boolean') add(errors, `${prefix}.verifyRepairs`, 'Use true or false');
+  return errors;
+}
+
+export const NO_PLANNED_CHECKS = 'Planned checks need a Develop step and a later step that loops back to it';
+export const CHECKED_EACH_PHASE = 'This workflow already checks after every phase';
+
+/** The errors of check settings on a workflow of this shape. */
+export function checksShapeErrors(shape, value, prefix = 'checks') {
+  if (shape === null) return [{ field: prefix, message: NO_PLANNED_CHECKS }];
+  if (shape === 'each_phase' && isPlainObject(value) && Object.hasOwn(value, 'everyPhases')) return [{ field: `${prefix}.everyPhases`, message: CHECKED_EACH_PHASE }];
+  return [];
+}
+
+/** Saved check settings as a workflow of this shape keeps them, after its steps changed; null when it keeps none. */
+export function checksForShape(shape, saved) {
+  if (shape === null || saved === null) return null;
+  if (shape === 'each_phase') return { verifyRepairs: saved.verifyRepairs };
+  return { everyPhases: saved.everyPhases ?? CHECK_DEFAULTS.everyPhases, verifyRepairs: saved.verifyRepairs };
+}
+
+/**
+ * The check settings to store with these nodes: the ones given, none for null and, where they were left
+ * out, what still fits of the ones already saved. Null when there is nothing to store.
+ */
+export const checksToSave = (nodes, given, saved = null) => checksForShape(plannedCheckShape(nodes), given === undefined ? saved : given);
+
+/** The check settings a run uses: each field from its start, else the workflow, else the default. Null where none fit. */
+export function resolveRunChecks(shape, saved, requested) {
+  if (shape === null) return null;
+  const merged = { ...CHECK_DEFAULTS, ...saved, ...requested };
+  return { everyPhases: shape === 'each_phase' ? 1 : merged.everyPhases, verifyRepairs: merged.verifyRepairs };
+}
+
 /** A loop runs its nodes in order, round after round; two loops may not share a node. */
 function validateLoops(errors, nodes) {
   const loops = [];
@@ -430,7 +508,7 @@ function optionalLine(errors, field, value, max) {
  */
 export function validateWorkflowBody(body, { revisionRequired = false } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['name', 'description', 'kind', 'agentsDecide', 'progressFile', 'nodes', 'revision'])) return errors;
+  if (!rejectUnknown(errors, body, ['name', 'description', 'kind', 'agentsDecide', 'progressFile', 'nodes', 'checks', 'revision'])) return errors;
   requireSingleLine(errors, 'name', body.name, { min: 1, max: 64, label: 'name' });
   optionalLine(errors, 'description', body.description, DESCRIPTION_MAX);
   if (body.kind !== undefined && !WORKFLOW_KINDS.includes(body.kind)) add(errors, 'kind', `Choose one of ${WORKFLOW_KINDS.join(', ')}`);
@@ -489,6 +567,16 @@ export function validateWorkflowBody(body, { revisionRequired = false } = {}) {
     add(errors, 'nodes', 'Enable at least one node');
   }
   validateLoops(errors, body.nodes);
+  // Left out, a saved workflow keeps its values; null takes them away.
+  if (body.checks !== undefined && body.checks !== null) {
+    const shape = plannedCheckShape(body.nodes);
+    const misfits = isPlainObject(body.checks) ? checksShapeErrors(shape, body.checks) : [];
+    errors.push(...misfits);
+    if (shape !== null || misfits.length === 0) {
+      const named = new Set(misfits.map(error => error.field));
+      errors.push(...checkSettingsErrors(body.checks, { required: shape === 'each_phase' ? ['verifyRepairs'] : CHECK_FIELDS }).filter(error => !named.has(error.field)));
+    }
+  }
 
   return errors;
 }
@@ -671,7 +759,12 @@ export function objectiveStartErrors(value) {
  */
 export function validateRunStartBody(body, { inputMode = 'descriptive', requireTeam = true } = {}) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'developmentProfile', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges', 'objective'])) return errors;
+  if (!rejectUnknown(errors, body, ['requestId', 'workflowId', 'project', 'input', 'worktreePath', 'taskId', 'newTask', 'startIn', 'teamId', 'stepOverrides', 'developmentOptOut', 'developmentProfile', 'disabledSteps', 'verificationRoles', 'host', 'skipSync', 'moveMainChanges', 'objective', 'checks'])) return errors;
+  // One field or both: what is left out comes from the workflow. Whether the workflow takes them is decided at the start.
+  if (body.checks !== undefined) {
+    if (isPlainObject(body.checks) && Object.keys(body.checks).length === 0) add(errors, 'checks', 'Give everyPhases, verifyRepairs or both, or leave checks out');
+    else errors.push(...checkSettingsErrors(body.checks, { required: [] }));
+  }
   if (body.objective !== undefined) errors.push(...objectiveStartErrors(body.objective));
   if (body.host !== undefined && (typeof body.host !== 'string' || !body.host.trim() || SINGLE_LINE.test(body.host))) {
     add(errors, 'host', 'Use a host name');

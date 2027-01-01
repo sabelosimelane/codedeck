@@ -52,6 +52,10 @@ function launchProfile(agent) {
   return INTERACTIVE.exec(agent.launchCommand.slice(match.index + match[0].length).trim())?.[2];
 }
 
+/** Whether this agent has the work built and checked by its own members, also with automatic development off. */
+export const buildsWithOwnChecks = agent => LAUNCHES.test(agent.launchCommand);
+export const SELF_CHECKED_NOTE = 'Crew builds this run and checks its own work, so no check is planned after a number of phases.';
+
 /** An agent as its model, without the plan or provider some models are written with. */
 const agentName = ({ model, count }) => `${model.split('/').at(-1)}${count > 1 ? ` ×${count}` : ''}`;
 

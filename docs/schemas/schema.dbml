@@ -1068,6 +1068,7 @@ Table pipeline_run_turns {
   agent_revision integer [not null]
   agent_effort text
   rotation_size integer [not null]
+  finished_before text [not null, default: '[]', note: 'JSON array of the phases that were finished when the turn began. Turn 1 holds the ones finished before the run. JSON null when the plan could not be read then; the next turn that could read it counts instead']
   built_phases text [not null, default: '[]']
   started_at text [not null]
   ended_at text
