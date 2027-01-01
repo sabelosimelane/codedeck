@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Fill in a found todo only for the workflow that reads it
+
+### Executive Summary
+* Choosing **Adaptive Workflow**, or any other workflow without a Progress file, no longer leaves the path of a todo in **What is this run about?**. The box is empty, ready for a description. Going back to the workflow that reads the todo fills its path in again, and text you typed is always kept.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `client/src/components/pipelines/RunWorkflowDialog.jsx` takes the input from the suggestion found for the selected workflow. Before, the first suggestion was filled in whatever workflow was selected, and Adaptive read its path as the request.
+* **🧪 Tests**
+  * `client/src/components/pipelines/__tests__/RunWorkflowDialog.test.jsx` covers changing the workflow after and during the lookup, a second workflow with its own todo, and typed text.
+
 ## [2027-01-01] - Let Verify check projects that link to files outside them
 
 ### Executive Summary
