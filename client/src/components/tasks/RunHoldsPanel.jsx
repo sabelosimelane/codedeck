@@ -15,39 +15,47 @@ const NOT_WORKING = ['stopped', 'interrupted', 'error'];
 
 // A newer question about the same rule takes over the draft, so typed text is never lost.
 const draftKey = hold => `${hold.boardId}:${hold.ruleId}`;
+const isWaiting = hold => hold.state === 'open' || hold.state === 'answered';
 const names = items => (items.length === 0 ? 'nothing' : items.join(', '));
 
 function Hold({ hold, draft, onDraft, onSend, busy, stale }) {
   const { ruleId, scope } = hold;
-  return (
-    <li className="task-hold">
-      <div className="task-hold-head">
-        <strong>{`${ruleId} · ${hold.key}`}</strong>
-        <span role="status" data-state={hold.state}>{`${ruleId}: ${STATE[hold.state]}`}</span>
-      </div>
+  const head = (
+    <>
+      <strong>{`${ruleId} · ${hold.key}`}</strong>
+      <span role="status" data-state={hold.state}>{`${ruleId}: ${STATE[hold.state]}`}</span>
+    </>
+  );
+  const body = (
+    <>
       <div>{`Risk: ${hold.risk ?? 'not recorded'}`}</div>
       <div>{REASON[hold.reason]}</div>
-      <ul aria-label={`Attempts for ${ruleId}`}>
-        {hold.attempts.map(attempt => (
-          <li key={attempt.n}>
-            {`Attempt ${attempt.n}, ${attempt.stage} by ${attempt.assignee ?? 'an unknown member'}: ${attempt.approach ?? 'approach not recorded'} (${attempt.result === null ? 'no result yet' : RESULT[attempt.result]})`}
-          </li>
-        ))}
-      </ul>
-      {hold.remaining.length > 0 && (
-        <>
-          <div>Cases still failing:</div>
-          <ul aria-label={`Cases still failing for ${ruleId}`}>
-            {hold.remaining.map(name => <li key={name}>{name}</li>)}
-          </ul>
-        </>
-      )}
       {scope === null ? <div>Affected work: not recorded</div> : (
         <div className="task-hold-scope">
           <span>{`Blocked: ${names(scope.pieces)}`}</span>
           <span>{`Waiting on it: ${names(scope.dependants)}`}</span>
           <span>{`Goes on: ${names(scope.free)}`}</span>
         </div>
+      )}
+      {hold.attempts.length > 0 && (
+        <details>
+          <summary>{`Attempts (${hold.attempts.length})`}</summary>
+          <ul aria-label={`Attempts for ${ruleId}`}>
+            {hold.attempts.map((attempt, index) => (
+              <li key={index}>
+                {`Attempt ${attempt.n}, ${attempt.stage} by ${attempt.assignee ?? 'an unknown member'}: ${attempt.approach ?? 'approach not recorded'} (${attempt.result === null ? 'no result yet' : RESULT[attempt.result]})`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {hold.remaining.length > 0 && (
+        <details>
+          <summary>{`Cases still failing when asked (${hold.remaining.length})`}</summary>
+          <ul aria-label={`Cases still failing for ${ruleId}`}>
+            {hold.remaining.map(item => <li key={item}>{item}</li>)}
+          </ul>
+        </details>
       )}
       <div className="task-hold-question">{hold.question}</div>
       {hold.answer !== null && <div>{`Your answer: ${hold.answer}`}</div>}
@@ -63,8 +71,13 @@ function Hold({ hold, draft, onDraft, onSend, busy, stale }) {
           <button type="submit" aria-label={`Send answer for ${ruleId}`} disabled={busy || stale || draft.trim() === ''}>Send answer</button>
         </form>
       )}
-    </li>
+    </>
   );
+  // A settled question is history: one line until it is opened.
+  if (!isWaiting(hold)) {
+    return <li><details className="task-hold-settled"><summary>{head}</summary><div className="task-hold">{body}</div></details></li>;
+  }
+  return <li className="task-hold"><div className="task-hold-head">{head}</div>{body}</li>;
 }
 
 /**
@@ -74,6 +87,7 @@ function Hold({ hold, draft, onDraft, onSend, busy, stale }) {
 export default function RunHoldsPanel({ runId, updatedAt, status }) {
   const { showToast } = useToast();
   const [state, setState] = useState({ data: null, error: null });
+  const [visibility, setVisibility] = useState(null);
   const [drafts, setDrafts] = useState({});
   const [busy, setBusy] = useState(null);
   const latest = useRef(0);
@@ -97,7 +111,11 @@ export default function RunHoldsPanel({ runId, updatedAt, status }) {
 
   const { data, error } = state;
   const holds = data?.holds ?? [];
-  const waiting = holds.some(hold => hold.state === 'open' || hold.state === 'answered');
+  const active = holds.filter(isWaiting);
+  const waiting = active.length > 0;
+  // Open by itself only for a question that waits. The owner's choice lasts until another one does.
+  const asking = active.map(hold => hold.questionId).join(' ');
+  const shown = visibility?.asking === asking ? visibility.shown : waiting;
   useEffect(() => {
     if (!waiting) return undefined;
     const timer = setInterval(() => { if (!reading.current) load(); }, REFRESH_MS);
@@ -129,26 +147,44 @@ export default function RunHoldsPanel({ runId, updatedAt, status }) {
 
   if (holds.length === 0 && error === null) return null;
 
-  return (
-    <section aria-label="Blocked work" className="task-holds" data-stale={(data !== null && error !== null) || undefined}>
-      <div className="task-holds-head">
-        <strong>Blocked work</strong>
+  if (holds.length === 0) {
+    return (
+      <section aria-label="Blocked work" className="task-holds">
+        <div role="alert" className="pipeline-run-danger">{`Blocked work could not be loaded: ${error}`}</div>
         <button type="button" aria-label="Refresh blocked work" onClick={load}>Refresh</button>
-      </div>
-      {error !== null && (
-        <div role="alert" className="pipeline-run-danger">
-          {data === null ? `Blocked work could not be loaded: ${error}` : `The blocked work shown may be out of date: ${error}`}
-        </div>
+      </section>
+    );
+  }
+
+  const open = active.filter(hold => hold.state === 'open');
+  const rules = list => [...new Set(list.map(hold => hold.ruleId))].join(', ');
+  let summary = 'nothing open';
+  if (open.length > 0) summary = `${open.length} waiting for you · ${rules(open)}`;
+  else if (waiting) summary = `answer sent · ${rules(active)}`;
+  const ordered = [...active, ...holds.filter(hold => !isWaiting(hold))];
+
+  return (
+    <div className="task-questions-box">
+      <button type="button" className="task-questions-indicator" aria-expanded={shown} data-waiting={open.length > 0 || undefined}
+        onClick={() => setVisibility({ asking, shown: !shown })}>{`Blocked work: ${summary}`}</button>
+      {error !== null && <div role="alert" className="pipeline-run-danger">{`The blocked work shown may be out of date: ${error}`}</div>}
+      {shown && (
+        <section aria-label="Blocked work" className="task-holds" data-stale={error !== null || undefined}>
+          <div className="task-holds-head">
+            <strong>Blocked work</strong>
+            <button type="button" aria-label="Refresh blocked work" onClick={load}>Refresh</button>
+          </div>
+          {waiting && NOT_WORKING.includes(status) && (
+            <div className="pipeline-run-warning">This run is not working: an answer waits until you press Resume.</div>
+          )}
+          <ul className="task-holds-list">
+            {ordered.map(hold => (
+              <Hold key={hold.questionId} hold={hold} draft={drafts[draftKey(hold)] ?? ''} busy={busy === draftKey(hold)} stale={error !== null}
+                onDraft={value => setDrafts(previous => ({ ...previous, [draftKey(hold)]: value }))} onSend={send} />
+            ))}
+          </ul>
+        </section>
       )}
-      {NOT_WORKING.includes(status) && holds.length > 0 && (
-        <div className="pipeline-run-warning">This run is not working: an answer waits until you press Resume.</div>
-      )}
-      <ul className="task-holds-list">
-        {holds.map(hold => (
-          <Hold key={hold.questionId} hold={hold} draft={drafts[draftKey(hold)] ?? ''} busy={busy === draftKey(hold)} stale={error !== null}
-            onDraft={value => setDrafts(previous => ({ ...previous, [draftKey(hold)]: value }))} onSend={send} />
-        ))}
-      </ul>
-    </section>
+    </div>
   );
 }

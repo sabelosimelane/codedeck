@@ -91,7 +91,9 @@ describe('adaptive-recovery blocked work in the task view', () => {
     ['answered', 'Answer sent'], ['applied', 'Applied'], ['superseded', 'Replaced by a newer question'],
   ])('says %s as %s and takes no further answer', async (state, words) => {
     load(view(holdFixture({ state, answer: state === 'superseded' ? null : 'Refuse it' })));
-    await show();
+    render(panel());
+    const line = await screen.findByRole('button', { name: /^Blocked work:/ });
+    if (state !== 'answered') await click(line);
     expect(screen.getByRole('status').textContent).toBe(`R1: ${words}`);
     expect(screen.queryByRole('textbox')).toBeNull();
   });
@@ -196,6 +198,63 @@ describe('adaptive-recovery blocked work in the task view', () => {
     load(view(holdFixture()));
     await show();
     expect(region().textContent).not.toContain('Resume');
+  });
+
+  const indicator = () => screen.getByRole('button', { name: /^Blocked work:/ });
+  const settled = (over = {}) => holdFixture({ questionId: 'board-a:Q1', question: 'The settled question', state: 'applied', answer: 'Refuse it', ...over });
+
+  it('is one line once every question is settled, and opens on request', async () => {
+    load(view(settled(), settled({ questionId: 'board-a:Q2', state: 'superseded', answer: null })));
+    render(panel());
+    await screen.findByRole('button', { name: 'Blocked work: nothing open' });
+    expect(indicator().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('region', { name: 'Blocked work' })).toBeNull();
+    await click(indicator());
+    expect(region().textContent).toContain('The settled question');
+    await click(indicator());
+    expect(screen.queryByRole('region', { name: 'Blocked work' })).toBeNull();
+  });
+
+  it('opens by itself for a waiting question, with it first and the history folded', async () => {
+    load(view(settled(), holdFixture()));
+    await show();
+    expect(indicator().textContent).toBe('Blocked work: 1 waiting for you · R1');
+    const text = region().textContent;
+    expect(text.indexOf('How should publishing')).toBeLessThan(text.indexOf('The settled question'));
+    const folded = element => element.closest('details');
+    expect(folded(field())).toBeNull();
+    expect(folded(screen.getByText('The settled question')).open).toBe(false);
+    expect(folded(screen.getAllByText('expired during last write wait')[0]).open).toBe(false);
+    expect(folded(screen.getAllByText(/^Attempt 1, repair by m2/)[0]).open).toBe(false);
+  });
+
+  it('lists two attempts that share a number', async () => {
+    const warned = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const [first, last] = holdFixture().attempts;
+    load(view(holdFixture({ attempts: [first, { ...last, assignee: 'm3' }, last] })));
+    await show();
+    expect(within(screen.getByRole('list', { name: 'Attempts for R1' })).getAllByRole('listitem')).toHaveLength(3);
+    expect(warned).not.toHaveBeenCalled();
+  });
+
+  it('stays hidden across polls with its draft, and opens again for a new question', async () => {
+    load(view(holdFixture()), view(holdFixture()), view(holdFixture({ questionId: 'board-a:Q5', generation: 3 })));
+    const rendered = await show();
+    type('Half written');
+    await click(indicator());
+    await act(async () => { rendered.rerender(panel({ updatedAt: 't2' })); });
+    expect(indicator().getAttribute('aria-expanded')).toBe('false');
+    await act(async () => { rendered.rerender(panel({ updatedAt: 't3' })); });
+    expect(indicator().getAttribute('aria-expanded')).toBe('true');
+    expect(field().value).toBe('Half written');
+  });
+
+  it('says a refresh failed while it is closed', async () => {
+    load(view(settled()), new PipelineApiError('Server unreachable'));
+    const rendered = render(panel());
+    await screen.findByRole('button', { name: 'Blocked work: nothing open' });
+    await act(async () => { rendered.rerender(panel({ updatedAt: 't2' })); });
+    expect(screen.getByRole('alert').textContent).toBe('The blocked work shown may be out of date: Server unreachable');
   });
 
   const run = over => ({ ...validRun(), status: 'stopped', actions: {}, ...over });

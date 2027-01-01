@@ -71,6 +71,7 @@ What it costs, how proposed changes to it are reviewed and tried, and how to und
 
 This belongs to the [Adaptive workflow](#adaptive-workflow). When the same product rule still fails after a repair, a changed design and one fresh specialist, the members stop repairing it and ask the owner. The task view then shows **Blocked work**: the rule and its risk, each attempt, the cases that still fail, what is blocked, what waits on it and what goes on, and the question with suggested answers.
 
+- **Blocked work** is one line while nothing waits for you. It opens by itself for a question that does, with the attempts and failing cases folded; settled questions stay below it as history.
 - Only the blocked rule and what depends on it wait. The rest is built and merged, and the run is not complete until the rule is settled.
 - An answer allows one more attempt. If that fails, CodeDeck asks again with a new question. No attempt starts without an answer.
 - CodeDeck never answers this question itself, also not with "let agents decide". An answer in the terminal counts too, but a bare "yes" does not.

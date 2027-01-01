@@ -120,6 +120,10 @@
 .task-phase-count { font-variant-numeric: tabular-nums; }
 
 /* Adaptive monitoring sits beside the terminal. Keep prompts in the main flow. */
+/* What a run asks the owner: one line while nothing waits, full width for a panel that is open. */
+.task-run-asks { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+.task-run-asks:empty { display: none; }
+.task-run-asks > :is(.task-questions, .task-holds, .task-questions-box:has([aria-expanded="true"], [role="alert"])) { flex: 1 0 100%; }
 .task-view[data-adaptive] { container-type: inline-size; padding: 0; gap: 0; min-width: 0; }
 .task-view[data-adaptive] .task-view-header { padding: 7px 12px; gap: 6px; max-height: 45%; overflow: auto; flex: none; }
 .task-view[data-adaptive] .pipeline-run-heading { flex-wrap: wrap; row-gap: 6px; overflow-wrap: anywhere; }

@@ -358,11 +358,11 @@ export default function TaskView({
         <PhaseProgress key={`progress:${run.id}`} progress={run.progress} line={progress} />
         <PhaseTrack progress={run.progress} tone={status.tone} />
         {adaptive ? (
-          <>
+          <div className="task-run-asks">
             <RunClarificationsPanel key={`clarifications:${run.id}`} runId={run.id} updatedAt={run.updatedAt}
               inputRequest={request} onTerminalRequest={setTerminalRequest} />
             <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />
-          </>
+          </div>
         ) : (
           <>
             <RunPerformance key={`performance:${run.id}`} run={run} />

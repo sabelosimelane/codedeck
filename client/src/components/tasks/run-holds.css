@@ -8,3 +8,6 @@
 .task-hold-question { font-weight: 600; }
 .task-hold-form { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
 .task-hold-form textarea { width: 100%; box-sizing: border-box; }
+.task-holds summary { cursor: pointer; color: var(--text-secondary); }
+.task-hold-settled summary > * { margin-right: 10px; }
+.task-hold-settled > .task-hold { padding: 4px 0 4px 14px; }
