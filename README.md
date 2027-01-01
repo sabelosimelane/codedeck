@@ -188,11 +188,13 @@ Once a run has started, **Drive this task** opens the same driver dialog as a on
 
 If a worker is idle for 30 seconds with a draft or an input box the driver cannot read, **Driver needs you** names the worker and terminal. Check any draft, leave the full prompt visible and empty, then reply in the dialog to resume the same run. The driver checks the terminal again before typing.
 
+If the driver's answer breaks a rule, such as a prompt over 2,000 characters, nothing is done with it. The driver is told the rule and may correct its answer once. After a second refusal, **Driver needs you** names the rule. The log has each refusal as `task_driver.decision_rejected`, with the rule and never the answer's text.
+
 ## Terminal driver
 
 A **driver** stands in for you in one terminal. You say what you are after and where it ends; each time the coding agent in that terminal stops, a second agent reads the screen and types the next prompt, asks you, or says that the end state is reached. It is on trial: the record is there so that you can compare its questions and its stopping point with your own judgment.
 
-For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. On the welcome screen it recognises the **Local** selector and the **Worktree** selector with a visible branch name. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
+For a **Grok** terminal, hide the sidebar so the driver can see the complete input box and shortcut bar. On the welcome screen it recognises the **Local** selector and the **Worktree** selector with a visible branch name. A long branch that Grok shortens with `…` is accepted when the header above shows its full name. It waits if a suggestion, draft or dialog is visible. The saved Claude Code or Codex agent still decides what to ask.
 
 While a CLI draws a prompt, the driver can reread the same empty editor or a matching start of the line. This includes a space that moved the cursor but disappeared from the terminal capture. It checks up to ten times, 100 ms apart, without sending the text again. Only the complete draft with the cursor at its end permits Enter. A changed prompt, warning or permission mode stops delivery.
 

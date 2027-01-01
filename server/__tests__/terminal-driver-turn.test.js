@@ -788,6 +788,7 @@ it.each([
 it.each([
   ['Local', '  [Sidebar] demo', 186, 118],
   ['task/save-fix ▾  Worktree', '  ⎇ task/save-fix worktree ~/demo', 120, 112],
+  ['task/save-fix-2026-… ▾  Worktree', '  ⎇ task/save-fix-2026-abcd worktree ~/demo', 120, 112],
 ])('only lets the complete Grok welcome card disappear inside the same workspace (%s)', (target, title, width, inner) => {
   const labels = ['', 'Grok Build  2.0.31', '', 'Welcome to the new Grok Build!',
     'Check out all the new features in /changelog or https://docs.grok.com/build/whats-new', '',

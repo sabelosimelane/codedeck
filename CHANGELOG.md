@@ -1,5 +1,19 @@
 # Changelog
 
+## [2027-01-01] - Keep task drivers going after a refused answer or a long branch name
+
+### Executive Summary
+* A task driver whose answer breaks a rule now gets one chance to correct it before it asks you. If it fails again, the question says which rule was broken.
+* A driver can now work with Grok on its start screen when the branch name is too long to fit there.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/task-driver/engine.js` returns a refused answer to the driver once, with the rule it broke. It logs `task_driver.decision_rejected` with the rule and the attempt, and adds the cause to `task_driver.decision_failed` when the agent's CLI failed. The answer's text is never logged.
+  * The driver's brief now states the length limits of `reason` and of the `ask_owner` fields, and that the latter are one line each.
+  * `grokBox` in `server/terminal-driver/input-readers.js` accepts a branch ending in `…` when the header above shows a full branch name that starts the same way.
+* **🧪 Tests**
+  * Driver tests cover the correction, a second refusal, a failed agent and switching off in between. Reader tests cover shortened branches with and without a matching header.
+
 ## [2027-01-01] - Explain how to prove a test repair
 
 ### Executive Summary

@@ -1,4 +1,5 @@
 // What the task driver is told. The outline and the bug travel in the packet, never in this brief.
+import { DRIVER_LIMITS } from '../../shared/terminal-driver.mjs';
 import { clipTerminal } from '../terminal-driver/packet.js';
 import { redactDriverText } from '../terminal-driver/redaction.js';
 
@@ -9,7 +10,7 @@ export const TASK_DRIVER_BRIEF = [
   'Open the investigator first. Keep investigation at its nominated effort until the cause and the permanent remedy are solid. Do not open the fixer before that. Open the reviewer only after the fixer has been prompted. The reviewer never shares the fixer terminal.',
   'Choose accept_review only when the reviewer terminal shows that the fix holds and that the regression is barred by tests. After that you may prompt the fixer to commit, ship and deploy, because the outline names those steps. Never ship after a failed check.',
   'Choose ask_owner for missing access, a stuck worker, or an unclear objective. Choose done only when the outline is finished. Say what was found, what proved it and what was done.',
-  'Return exactly one JSON object. open_worker and close_worker use action, role and reason. prompt uses action, role, prompt and reason. accept_review uses action and reason. done uses action, message and reason. ask_owner uses action, message, reason and recommendation. A prompt is one line of at most 2000 characters and must not start with / or !. No other fields.',
+  `Return exactly one JSON object. open_worker and close_worker use action, role and reason. prompt uses action, role, prompt and reason. accept_review uses action and reason. done uses action, message and reason. ask_owner uses action, message, reason and recommendation. A prompt is one line of at most ${DRIVER_LIMITS.prompt} characters and must not start with / or !. A reason has at most ${DRIVER_LIMITS.reason} characters. In ask_owner, message, reason and recommendation are each one line of at most ${DRIVER_LIMITS.reason} characters. No other fields.`,
 ].join('\n\n');
 
 const shownScreen = text => (typeof text === 'string' ? clipTerminal({ text, historyOmitted: false }).text : null);
@@ -23,7 +24,11 @@ const shownTurn = turn => ({
   reason: typeof turn.reason === 'string' ? redactDriverText(turn.reason) : turn.reason,
 });
 
-export function buildTaskDriverPacket(driver, screens) {
+// A refused answer comes back with the rule it broke and never with its own text: see InvalidTaskDecisionError.
+const correctionOf = rule => `Your previous answer to this packet was refused and nothing was done. The rule it broke: ${rule}. Answer again and keep to every rule above.`;
+
+/** `correction` is the rule the previous answer to the same packet broke, or null the first time. */
+export function buildTaskDriverPacket(driver, screens, correction = null) {
   const packet = {
     workflowId: driver.workflowId,
     outline: driver.outline,
@@ -40,5 +45,6 @@ export function buildTaskDriverPacket(driver, screens) {
     })),
     turns: (driver.turns ?? []).map(shownTurn),
   };
-  return `${TASK_DRIVER_BRIEF}\n${JSON.stringify(packet)}`;
+  const brief = correction === null ? TASK_DRIVER_BRIEF : `${TASK_DRIVER_BRIEF}\n\n${correctionOf(correction)}`;
+  return `${brief}\n${JSON.stringify(packet)}`;
 }

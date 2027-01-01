@@ -1,6 +1,6 @@
 // Reads a task driver's decision. Only one exact form of each action passes.
 import { TASK_DRIVER_ACTIONS, TASK_DRIVER_WORKER_ROLES } from '../../shared/driver-workflows.mjs';
-import { normalizeText } from '../../shared/terminal-driver.mjs';
+import { DRIVER_LIMITS, normalizeText } from '../../shared/terminal-driver.mjs';
 import { formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import { DriverRedactionError, redactDriverText } from '../terminal-driver/redaction.js';
 
@@ -15,8 +15,10 @@ const FORMS = new Map([
 const JSON_STRING = /"(?:[^"\\]|\\.)*"/g;
 
 export class InvalidTaskDecisionError extends Error {
-  constructor(message) {
-    super(`Invalid task driver decision: ${message}`);
+  /** `detail` is the rule that was broken, in fixed words and counts: it may be logged and shown, the answer may not. */
+  constructor(detail) {
+    super(`Invalid task driver decision: ${detail}`);
+    this.detail = detail;
     this.name = 'InvalidTaskDecisionError';
     this.code = 'invalid_answer';
   }
@@ -41,8 +43,12 @@ function parseObject(raw) {
 
 function readText(field, raw, questionPart = false) {
   const checked = text => {
-    const { value, error } = normalizeText(questionPart ? 'reason' : field === 'role' ? 'agentName' : field, text);
-    if (error !== null) refuse(`${field}: ${error}`);
+    const rule = questionPart ? 'reason' : field === 'role' ? 'agentName' : field;
+    const { value, error } = normalizeText(rule, text);
+    if (error !== null) {
+      const length = typeof text === 'string' ? text.trim().length : 0;
+      refuse(length > DRIVER_LIMITS[rule] ? `${field}: ${error} (it has ${length})` : `${field}: ${error}`);
+    }
     if (questionPart && text.includes('\n')) refuse(`${field}: use one line`);
     return value;
   };

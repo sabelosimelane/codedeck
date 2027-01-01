@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import { DecisionCliError } from '../cli-naming-client.js';
 import { createSessionAttention } from '../session-attention.js';
 import { createAgentStore } from '../pipelines/agent-store.js';
 import { createTaskDriverEngine } from '../task-driver/engine.js';
@@ -247,6 +248,77 @@ describe('task driver engine', () => {
     expect(store.turns(storeId).some(turn => turn.action === 'prompt')).toBe(false);
   });
 
+
+  describe('a refused answer', () => {
+    const tooLong = JSON.stringify({ action: 'prompt', role: 'investigator', prompt: 'private '.repeat(300), reason: 'Investigate' });
+    const rule = 'prompt: Use 1–2000 characters (it has 2399)';
+    let id;
+    beforeEach(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      id = store.listDriving()[0].id;
+      decide.mockClear();
+    });
+    const logged = event => dependencies.logger.error.mock.calls.filter(([name]) => name === event).map(([, fields]) => fields);
+
+    it('goes back to the driver once with the rule it broke, and the corrected one is carried out', async () => {
+      decide.mockResolvedValueOnce(tooLong).mockResolvedValueOnce(prompt);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(decide.mock.calls[0][1]).not.toContain(rule);
+      expect(decide.mock.calls[1][1]).toContain(rule);
+      expect(decide.mock.calls[1][0]).toEqual(decide.mock.calls[0][0]);
+      expect(panes.typeLiteral).toHaveBeenCalledExactlyOnceWith('%1', 'Check the save button');
+      expect(store.openQuestion(id)).toBeNull();
+      expect(logged('task_driver.decision_rejected')).toEqual([{ id, attempt: 1, rule, time: expect.any(String) }]);
+      expect(logged('task_driver.decision_failed')).toEqual([]);
+    });
+
+    it('asks the owner with the rule after a second refusal, and logs no word of the answer', async () => {
+      decide.mockResolvedValue(tooLong);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(panes.typeLiteral).not.toHaveBeenCalled();
+      expect(store.openQuestion(id).message).toContain(rule);
+      expect(store.openQuestion(id).message).not.toContain('private');
+      expect(logged('task_driver.decision_rejected').map(({ attempt }) => attempt)).toEqual([1, 2]);
+      expect(JSON.stringify(dependencies.logger.error.mock.calls)).not.toContain('private');
+
+      engine.reply(id, 'Keep it short');
+      decide.mockClear().mockResolvedValueOnce(tooLong).mockResolvedValueOnce(prompt);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(panes.typeLiteral).toHaveBeenCalledOnce();
+    });
+
+    it('is not repeated when the agent itself failed, and the log says how', async () => {
+      decide.mockRejectedValue(new DecisionCliError('claude', 'timeout'));
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(decide).toHaveBeenCalledOnce();
+      expect(store.openQuestion(id)).not.toBeNull();
+      expect(logged('task_driver.decision_failed')).toEqual([{ id, fault: 'DecisionCliError', cause: 'timeout', time: expect.any(String) }]);
+    });
+
+    it('is not corrected after the driver was switched off', async () => {
+      decide.mockImplementationOnce(async () => {
+        engine.stop(id, { reason: 'owner', message: null });
+        return tooLong;
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(decide).toHaveBeenCalledOnce();
+      expect(store.get(id).state).toBe('stopped');
+    });
+
+    it('does nothing with a correction that came after the driver was switched off', async () => {
+      decide.mockResolvedValueOnce(tooLong).mockImplementationOnce(async () => {
+        engine.stop(id, { reason: 'owner', message: null });
+        return prompt;
+      });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(decide).toHaveBeenCalledTimes(2);
+      expect(panes.typeLiteral).not.toHaveBeenCalled();
+      expect(store.openQuestion(id)).toBeNull();
+    });
+  });
 
   it('opens the investigator in a terminal it owns and records the action', async () => {
     await vi.waitFor(() => expect(store.turns(store.listDriving()[0].id).some(turn => turn.action === 'open_worker')).toBe(true));

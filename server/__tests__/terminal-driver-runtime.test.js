@@ -385,6 +385,29 @@ describe('3.1 the input of every agent', () => {
     ]) expect(read(invalid).input.kind).toBe('unreadable');
   });
 
+  it('accepts a branch Grok shortened only while the header shows the whole of it', () => {
+    const rows = captured('grok/turn-complete');
+    const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));
+    const bar = '  demo-app ▾  task/save-fix-2026-… ▾  Worktree ▾                [unified]';
+    const header = '  ⎇ task/save-fix-2026-abcd1234 worktree ~/demo';
+    const read = (status = bar, title = header, draft = '') => readInput('grok', {
+      rows: rows.with(1, title).with(cursorRow, '  │ ❯ ' + draft.padEnd(rows[cursorRow].length - 7) + '│').with(cursorRow + 3, status),
+      styled: '', cursorRow, cursorColumn: 6 + draft.length,
+    });
+    expect(read().input.kind).toBe('empty');
+    expect(read().around.below.at(-1)).toBe(bar);
+    expect(read().around.above).toContain(header);
+    expect(read(bar, header, 'Check').input).toMatchObject({ kind: 'draft', text: 'Check', cursorAtEnd: true });
+    expect(read(bar.replace('save-fix-2026-…', '…')).input.kind).toBe('empty');
+    expect(read(bar, header.replace('⎇', '[Sidebar]')).input.kind).toBe('empty');
+    for (const title of ['', header.replace('save', 'other'), header.replace('-abcd1234', ''), header.replace('2026-abcd1234', '2026-…'), header.replace(' worktree ', ' ')]) {
+      expect(read(bar, title).input.kind).toBe('unreadable');
+    }
+    for (const status of [bar.replace('…', '…x'), bar.replace('…', '……'), bar.replace('task/save-fix-2026-…', '…'), bar.replace('demo-app', 'demo…'), bar.replace('Worktree', 'Remote')]) {
+      expect(read(status).input.kind).toBe('unreadable');
+    }
+  });
+
   it('reads only a complete empty Grok box at the insertion point and keeps its rails', () => {
     const rows = captured('grok/turn-complete');
     const cursorRow = rows.findIndex(row => row.startsWith('  │ ❯ '));

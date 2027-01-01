@@ -6,7 +6,8 @@ import { parseDriverPreset } from '../../shared/terminal-driver.mjs';
 import { DriverRedactionError } from '../terminal-driver/redaction.js';
 import { formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import { buildTaskDriverPacket } from './brief.js';
-import { parseTaskDecision } from './decision.js';
+import { DecisionCliError } from '../cli-naming-client.js';
+import { InvalidTaskDecisionError, parseTaskDecision } from './decision.js';
 import { gateAction } from './gates.js';
 
 const CONTINUE = 'Reply here to continue the run.';
@@ -15,6 +16,8 @@ const askText = (message, reason, recommendation = CONTINUE) => formatDriverQues
 const LAUNCH_WAIT_MS = 60_000;
 const LAUNCH_POLL_MS = 500;
 const IDLE_INPUT_WAIT_MS = 30_000;
+// One answer and one correction of it. A second refusal is for the owner.
+const DECISION_ATTEMPTS = 2;
 
 const samePane = (worker, observation) => observation !== null && !observation.dead
   && observation.incarnationId === worker.incarnationId && observation.paneId === worker.paneId;
@@ -124,6 +127,27 @@ export function createTaskDriverEngine({
     await decide(watch, current, screens);
   }
 
+  // A refused answer changed nothing, so the driver may correct it. An agent that failed to answer is not asked again.
+  // Null when the driver was switched off meanwhile.
+  async function askDriver(watch, driver, turns, screens) {
+    let correction = null;
+    for (let attempt = 1; ; attempt += 1) {
+      const raw = await client.decide(
+        { agentId: driver.driverAgentId, effort: driver.driverEffort },
+        buildTaskDriverPacket({ ...driver, turns }, screens, correction),
+      );
+      if (watch.revoked) return null;
+      try {
+        return parseTaskDecision(raw);
+      } catch (error) {
+        if (!(error instanceof InvalidTaskDecisionError)) throw error;
+        logger.error('task_driver.decision_rejected', { id: driver.id, attempt, rule: error.detail, time: new Date().toISOString() });
+        if (attempt >= DECISION_ATTEMPTS) throw error;
+        correction = error.detail;
+      }
+    }
+  }
+
   async function decide(watch, driver, screens) {
     store.setActivity(driver.id, 'deciding');
     try {
@@ -136,12 +160,8 @@ export function createTaskDriverEngine({
       const turns = history.map(turn => ({
         seq: turn.seq, action: turn.action, role: turn.role, prompt: turn.prompt, message: turn.message, reason: turn.reason,
       }));
-      const raw = await client.decide(
-        { agentId: driver.driverAgentId, effort: driver.driverEffort },
-        buildTaskDriverPacket({ ...driver, turns }, screens),
-      );
-      if (watch.revoked) return;
-      const decision = parseTaskDecision(raw);
+      const decision = await askDriver(watch, driver, turns, screens);
+      if (decision === null) return;
       const refused = gateAction(store.get(driver.id), decision);
       if (refused !== null) {
         store.ask(driver.id, { message: askText(refused, decision.reason), reason: decision.reason });
@@ -160,11 +180,16 @@ export function createTaskDriverEngine({
       if (outgoing.sessionId !== null && outgoing.sessionId !== sessionId) attention.setMuted(outgoing.sessionId, true);
       if (decision.action === 'prompt') attention.setMuted(sessionId, false);
     } catch (error) {
-      logger.error('task_driver.decision_failed', { id: driver.id, fault: error.name, time: new Date().toISOString() });
+      // Only fixed words: another error's message can quote terminal text.
+      const cause = error instanceof DecisionCliError ? { cause: error.reason } : {};
+      logger.error('task_driver.decision_failed', { id: driver.id, fault: error.name, ...cause, time: new Date().toISOString() });
+      const reason = error instanceof InvalidTaskDecisionError
+        ? `Its answer was refused ${DECISION_ATTEMPTS} times. The last one broke this rule: ${error.detail}`
+        : 'Decision failed';
       const message = error instanceof DriverRedactionError
         ? 'A worker terminal holds a secret that cannot be shown to the driver. Look at the terminals.'
         : 'The driver could not decide. Look at the terminals.';
-      store.ask(driver.id, { message: askText(message, 'Decision failed'), reason: 'Decision failed' });
+      store.ask(driver.id, { message: askText(message, reason), reason });
     } finally {
       watch.sample = null;
       const latest = store.get(driver.id);

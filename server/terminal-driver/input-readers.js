@@ -73,6 +73,14 @@ function opencodeBox(rows) {
   return { start, end: last + 1 };
 }
 
+// Grok ends a long branch in the workspace row with `…`. What it hides is only known from the header
+// above, which the check around a typed prompt keeps unchanged. Without it a branch switch could not be seen.
+function showsWholeBranch(above, shortened) {
+  if (shortened === undefined) return true;
+  const branch = above.map(row => /^  (?:⎇|\[Sidebar\]) ([\w./-]+) worktree /u.exec(row)).find(Boolean)?.[1];
+  return branch !== undefined && branch !== shortened && branch.startsWith(shortened);
+}
+
 // Grok pads the draft up to a right rail. Only the full box and known shortcut
 // bar identify this layout. A sidebar, suggestion, dialog or clipped box waits.
 function grokBox(rows) {
@@ -84,7 +92,8 @@ function grokBox(rows) {
   if (below.length !== 1) return null;
   const hints = below[0].match(/^  (Enter:send +│ +Opt\+Enter:newline +│ +)?(Shift\+Tab:mode +│ +Ctrl\+x:shortcuts)(?: +(\[unified\]))?$/u);
   // Keep the complete welcome selector so changes of project, branch or mode stop delivery.
-  const workspace = /^  [\w.-]+ ▾  (?:Local|(?!\S*\.\.)[\w.-]+(?:\/[\w.-]+)* ▾  Worktree) ▾ +\[unified\]$/u.test(below[0]);
+  const selector = /^  [\w.-]+ ▾  (?:Local|(?!\S*\.\.)(?:[\w.-]+(?:\/[\w.-]+)*|([\w.-]+(?:\/[\w.-]+)*\/?)…) ▾  Worktree) ▾ +\[unified\]$/u.exec(below[0]);
+  const workspace = selector !== null && showsWholeBranch(rows.slice(0, start), selector[1]);
   if (!hints && !workspace) return null;
   const width = rows[start - 1].length;
   for (let row = start; row < end; row += 1) {
