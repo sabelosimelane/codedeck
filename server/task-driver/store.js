@@ -160,6 +160,14 @@ export function createTaskDriverStore(db, { now = () => new Date().toISOString()
       }
       return { seq, ...turn, createdAt: now() };
     },
+    acceptPrompt(id, worker, { prompt, reason }) {
+      db.transaction(() => {
+        const { role } = worker;
+        this.markWorker(id, role, { status: 'working', promptsSent: worker.promptsSent + 1 });
+        this.addTurn(id, { action: 'prompt', role, prompt, reason, status: 'sent' });
+        this.setActivity(id, 'waiting_for_agent');
+      }).immediate();
+    },
     acceptReview(id) {
       db.prepare("UPDATE task_drivers SET review_accepted = 1 WHERE id = ? AND state = 'driving'").run(id);
       return get(id);

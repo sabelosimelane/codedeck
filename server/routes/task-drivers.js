@@ -127,12 +127,12 @@ export function createTaskDriversRouter({ store, rules, engine, chat, chats }) {
     }
   });
 
-  router.put('/api/task-drivers/:id', (req, res) => {
+  router.put('/api/task-drivers/:id', async (req, res) => {
     if (uuidError(req.params.id)) return problem(req, res, 400, 'Must be a UUID', [{ field: 'id', message: 'Must be a UUID' }]);
     if (req.body?.state !== 'stopped') return problem(req, res, 400, 'Switch the driver off with state stopped', [{ field: 'state', message: 'Switch the driver off with state stopped' }]);
     const driver = store.get(req.params.id);
     if (driver === null) return problem(req, res, 404, 'Driver not found');
-    const stopped = engine.stop(driver.id, { reason: 'owner', message: null });
+    const stopped = await engine.stop(driver.id, { reason: 'owner', message: null });
     res.json(view(withQuestion(store, stopped)));
   });
 

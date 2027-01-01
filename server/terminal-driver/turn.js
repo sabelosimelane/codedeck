@@ -169,6 +169,13 @@ function sameFooter(before, after, line, echo, context, grown, shown) {
   const was = stableRows(before, before.around.below);
   const now = stableRows(after, after.around.below);
   if (onlyHintsWent(was, now, before.agentCli) || revealedAgyModel(before, after, was, now)) return true;
+  // On the welcome screen Grok can move the build label from its card
+  // into padding beside the workspace. Keep the version, workspace and mode pinned.
+  if (before.agentCli === 'grok' && was.length === 2 && now.length === 2 && was[0] === now[0]) {
+    const build = now[1].match(/Grok Build  (\d+\.\d+\.\d+) (?=\[unified\]$)/u);
+    if (build && now[1].replace(build[0], ' '.repeat(build[0].length)) === was[1]
+        && grokWelcomeGone(before, after.around.above, build[1])) return true;
+  }
   // Only the live typing loop can prove the hidden prefix. Never infer it from
   // a matching suffix alone, or use this exception for a changed conversation.
   if (!echo || !settledClaudeDraft(echo, after, line, context, shown)) return false;
@@ -263,7 +270,7 @@ function redrawnConversation(before, after) {
   return now !== '' && was.slice(start).join(' ') === now;
 }
 
-// Claude is the only scrolling editor. A changed mode, output or actor
+// A changed mode, output or actor in a scrolling editor
 // must veto the next piece even if the change would later disappear.
 // A shrinking idle list is provisional. Only sameFooter can prove how
 // much clipping the completed, settled draft actually accounts for.
@@ -272,6 +279,7 @@ export function doubtAboutPiece({ before, latest, after, context, line, shown })
       || after.foregroundCommand !== before.foregroundCommand) return 'pane';
   if (!isReadyForInput(after)) return 'state';
   if (sameScreen(latest, after)) return 'prefix';
+  if (before.agentCli === 'grok') return doubtAboutTyped({ before, after, context, line, shown });
   const proved = showsLine(after.input, line, shown);
   if (!proved && !showsPrefix(after.input, line, shown)) return 'input';
   const grown = after.input.text.split('\n').length - 1;
@@ -285,7 +293,7 @@ export function doubtAboutPiece({ before, latest, after, context, line, shown })
 
 // Grok hides its centered welcome card during editing. Account for
 // exactly that card, keeping the header, hooks, tip and input rule intact.
-function grokWelcomeGone(before, now) {
+function grokWelcomeGone(before, now, version = null) {
   if (!/ ▾  (?:Local|Worktree) ▾ /u.test(before.around.below.at(-1))) return false;
   const rows = before.around.above.filter(Boolean);
   const start = rows.findIndex(row => /^ *╭(?:─{112}|─{118})╮$/u.test(row));
@@ -297,6 +305,7 @@ function grokWelcomeGone(before, now) {
   if (!body.every(row => row.length === width && row.startsWith('│') && row.endsWith('│'))) return false;
   const labels = body.map(row => row.slice(1, -1).trim().replace(/^[⠀-⣿]+ */u, '').replace(/ +/g, ' '));
   return /^Grok Build \d+\.\d+\.\d+$/u.test(labels[1])
+    && (version === null || labels[1] === `Grok Build ${version}`)
     && sameRows(labels, ['', labels[1], '', 'Welcome to the new Grok Build!',
       'Check out all the new features in /changelog or https://docs.grok.com/build/whats-new', '',
       'Resume session ctrl+r', 'New project ctrl+t', 'New worktree ctrl+w', 'Changelog', 'Quit ctrl+q', ''])
@@ -319,16 +328,30 @@ function grokAbove(before, after, grown) {
   if (sameRows(was.filter(Boolean), now.filter(Boolean)) || grokWelcomeGone(before, now)) return true;
   if (grown <= 0 || before.around.free > FREE_WHEN_FULL || was[start - 1] !== '') return false;
 
-  // Grok can pin the last timestamped request, its wrapped lines and a centered
-  // scroll indicator. Only the answer below that unchanged block can move.
+  // Older history scrolls first. Once the latest timestamped request reaches
+  // the top it stays pinned and only the remaining displacement comes from
+  // the answer. Never search for an earlier request that happens to match.
+  const latest = was.findLastIndex(row => /^     ❯ \S.* {2,}\d{1,2}:\d{2} [AP]M$/u.test(row));
+  const pin = latest > start && was[latest - 1] === '' ? latest - 1 : -1;
+  const history = pin - start;
   let reply = start;
-  if (was[start] === '' && /^     ❯ \S.* {2,}\d{1,2}:\d{2} [AP]M$/u.test(was[start + 1])) {
-    reply += 2;
-    while (/^       \S/u.test(was[reply])) reply += 1;
-    const indicator = was[reply + 1];
-    if (was[reply] !== '' || (indicator !== '' && indicator !== ' '.repeat(Math.floor(before.screenColumns / 2)) + '▲')) return false;
-    reply += 2;
-    if (!sameRows(was.slice(start, reply), now.slice(start, reply))) return false;
+  if (pin >= start && history < grown) {
+    const request = was.slice(pin);
+    let length = 2;
+    while (/^       \S/u.test(request[length])) length += 1;
+    if (request[length] !== '') return false;
+    reply += length + 1;
+    // Some layouts omit the indicator slot. Only a normal answer at the
+    // five-space margin may start immediately after the single blank.
+    if (!sameRows(request.slice(0, length + 1), now.slice(start, reply))) return false;
+    const indicator = request[length + 1];
+    const arrow = ' '.repeat(Math.floor(before.screenColumns / 2)) + '▲';
+    if (indicator === '' || indicator === arrow) {
+      // The visible answer can first overflow when the editor grows. Only the
+      // previously blank slot may reveal ▲, with the exact displacement below.
+      if (now[reply] !== indicator && !(indicator === '' && now[reply] === arrow)) return false;
+      reply += 1;
+    } else if (!/^     [^\s▲❯]/u.test(indicator)) return false;
   }
   return now.slice(reply, -1).some(Boolean) && sameRows(was.slice(reply + grown), now.slice(reply));
 }
@@ -401,7 +424,7 @@ function codexRedraw(before, after, grown) {
  */
 export function doubtAboutTyped({ before, after, previous = null, line, shown = 0, echo = null, context }) {
   if (whoHasPane(after, context) !== 'agent' || after.agentCli !== before.agentCli || after.foregroundCommand !== before.foregroundCommand) return 'pane';
-  const prefix = after.agentCli === 'codex' ? stillDrawing('codex', after.input, line) : showsPrefix(after.input, line);
+  const prefix = after.agentCli === 'codex' ? stillDrawing('codex', after.input, line) : showsPrefix(after.input, line, shown);
   if (!isReadyForInput(after, isOwnDraft(after, line) || (draftReadsWorking(after.agentCli) && prefix))) return 'state';
   if (!prefix && !showsLine(after.input, line, shown)) return 'input';
   if (before.around === null) return 'above';

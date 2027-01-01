@@ -85,25 +85,33 @@ function showsWholeBranch(above, shortened) {
 // bar identify this layout. A sidebar, suggestion, dialog or clipped box waits.
 function grokBox(rows) {
   const start = lastRow(rows, /^  │ ❯ /u);
-  if (start < 1 || !/^  ╭─{10,}╮$/u.test(rows[start - 1])) return null;
+  // A stashed prompt lives outside the active editor. Keep the exact rail
+  // in around.above so a stash change during delivery still vetoes Enter.
+  if (start < 1 || !/^  ╭─{10,}(?: Stashed ─)?╮$/u.test(rows[start - 1])) return null;
   const end = rowAfter(rows, start, row => !row.startsWith('  │   '));
   if (end < 0 || !/^  ╰─+ Grok \d+(?:\.\d+)*(?: \([^)]+\))? · .+ ─╯$/u.test(rows[end])) return null;
   const below = rows.slice(end + 1).filter(Boolean);
   if (below.length !== 1) return null;
   const hints = below[0].match(/^  (Enter:send +│ +Opt\+Enter:newline +│ +)?(Shift\+Tab:mode +│ +Ctrl\+x:shortcuts)(?: +(\[unified\]))?$/u);
   // Keep the complete welcome selector so changes of project, branch or mode stop delivery.
-  const selector = /^  [\w.-]+ ▾  (?:Local|(?!\S*\.\.)(?:[\w.-]+(?:\/[\w.-]+)*|([\w.-]+(?:\/[\w.-]+)*\/?)…) ▾  Worktree) ▾ +\[unified\]$/u.exec(below[0]);
+  const selector = /^  [\w.-]+ ▾  (?:Local|(?!\S*\.\.)(?:[\w.-]+(?:\/[\w.-]+)*|([\w.-]+(?:\/[\w.-]+)*\/?)…) ▾  Worktree) ▾ +(?:Grok Build  \d+\.\d+\.\d+ )?\[unified\]$/u.exec(below[0]);
   const workspace = selector !== null && showsWholeBranch(rows.slice(0, start), selector[1]);
   if (!hints && !workspace) return null;
   const width = rows[start - 1].length;
   for (let row = start; row < end; row += 1) {
     if (!rows[row].endsWith('│') || cellsOf(rows[row]) !== width) return null;
   }
-  if (workspace) return { start, end, hasSendHints: false, shortcuts: below[0] };
+  // A scrolling Grok box keeps the prompt marker on its first *visible*
+  // row. Only a complete scrollbar at the bottom proves we see the tail.
+  const body = rows.slice(start, end);
+  const track = body.map(row => row.at(-3)).join('');
+  const scrolled = /[▁-█]/u.test(track);
+  if (scrolled && (!/^ +[▁-▇]?█+$/u.test(track) || !body.every(row => row.endsWith(' │')))) return null;
+  if (workspace) return { start, end, scrolled, hasSendHints: false, shortcuts: below[0] };
   // A draft adds two hints and shifts the padding before [unified]. Keep the
   // stable hints and marker for the before/after check, and the model and mode verbatim.
   const shortcuts = '  ' + hints[2] + (hints[3] ? ' [unified]' : '');
-  return { start, end, hasSendHints: Boolean(hints[1]), shortcuts };
+  return { start, end, scrolled, hasSendHints: Boolean(hints[1]), shortcuts };
 }
 
 // `box` finds the rows of the input, `first` is what precedes its text on the first row and `next`
@@ -113,7 +121,7 @@ const READERS = {
   codex: { box: rows => codexRuled(rows) ?? codexOpen(rows), first: 2, next: '  ', placeholder: /^Ask Codex to do anything$/u },
   muse: { box: ruledBox(/^❯(?: |$)/u, VOICE_RULE), first: 2, next: '  ' },
   agy: { box: ruledBox(/^>(?: |$)/u, RULE), first: 2, next: '  ', placeholder: /^[A-Z][\w-]* mode: .*\(shift\+tab to cycle\)$/u },
-  grok: { box: grokBox, first: 6, next: '  │   ' },
+  grok: { box: grokBox, scrolls: true, first: 6, next: '  │   ' },
   kiro: { box: kiroBox, first: 2, next: '  ', placeholder: /^ask a question,? or describe a task\b/iu },
   cursor: { box: openBox(/^ {2}→(?: |$)/u), first: 4, next: '    ', placeholder: /^(?:Add a follow-up|Plan, search, build anything)$/u },
   // Its screen reads as working while a draft stands in the input.
@@ -310,16 +318,17 @@ export function readInput(agentCli, { rows: screen, styled, cursorRow, cursorCol
   if (box === null) return UNREADABLE;
   const { start, end, needsPlaceholder = false, scrolled = false } = box;
   const text = [];
+  const hiddenMarker = scrolled && agentCli !== 'grok';
   for (let row = start; row < end; row += 1) {
-    if ((row > start || scrolled) && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
+    if ((row > start || hiddenMarker) && rows[row] !== '' && rows[row] !== reader.next.trimEnd() && !rows[row].startsWith(reader.next)) return UNREADABLE;
     // Only plain spaces are lost at the end of a captured row. The last row's end is for the cursor to prove.
     const drawn = row === end - 1 ? rows[row] : screen[row].replace(/\r/g, '').replace(/ +$/, '');
     const content = drawn.slice(row === start && !scrolled ? reader.first : reader.next.length);
-    text.push(agentCli === 'grok' ? content.slice(0, -1).replace(/ +$/, '') : content);
+    text.push(agentCli === 'grok' ? content.slice(0, scrolled ? -3 : -1).replace(/ +$/, '') : content);
   }
   const shown = rows => rows.filter(row => row.trim() !== '');
   // The count in the rule of a scrolled box is not part of what stands around it.
-  const above = scrolled ? [...rows.slice(0, start - 1), '─'.repeat(rows[start - 1].length)] : rows.slice(0, start);
+  const above = hiddenMarker ? [...rows.slice(0, start - 1), '─'.repeat(rows[start - 1].length)] : rows.slice(0, start);
   const below = agentCli === 'grok' ? [rows[end], box.shortcuts] : shown(rows.slice(end));
   const around = { above, below, free: rows.length - 1 - rows.findLastIndex(row => row !== '') };
   const atStart = !scrolled && cursorRow === start && cursorColumn === reader.first;
@@ -430,7 +439,10 @@ const BESIDE_TEXT = 6;
  * How many cells may be typed next into an input that scrolls, so that their first one stays in sight.
  * They take the rest of one row and then, as words are not parted, at worst two rows for the cells of one.
  */
-export function cellsKeptInSight({ input, around }) {
+export function cellsKeptInSight({ input, around, agentCli, screenColumns }) {
+  // Nine Grok rows with two rails and a scrollbar. Reserve one partial row
+  // and allow two rows per row of text for word wrapping.
+  if (agentCli === 'grok') return Math.max(1, (screenColumns - 12) * 4);
   const rows = input.kind === 'empty' ? 1 : input.text.split('\n').length;
   return Math.max(1, Math.floor((Math.max(rows, LEAST_ROWS) - 2) * (around.above.at(-1).length - BESIDE_TEXT) / 2));
 }

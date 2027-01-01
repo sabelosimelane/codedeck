@@ -1,8 +1,12 @@
 // Watches a task driver: opens workers, waits for a settled stop, asks for one action, carries it out.
-import { DRIVER_TIMING } from '../../shared/terminal-driver.mjs';
+import { DRIVER_LIMITS, DRIVER_TIMING, parseDriverPreset } from '../../shared/terminal-driver.mjs';
 import { findAgentProfilesByCommand } from '../agent-profiles/index.js';
-import { isReadyForInput } from '../terminal-driver/stop-detector.js';
-import { parseDriverPreset } from '../../shared/terminal-driver.mjs';
+import { createDriverEvents } from '../terminal-driver/events.js';
+import { workflowOwns } from '../terminal-driver/start-rules.js';
+import { isReadyForInput, whoHasPane } from '../terminal-driver/stop-detector.js';
+import { canTypePrompt, submitPrompt, TERMINAL_REPORTS } from '../terminal-driver/submission.js';
+import { askAboutInput, sessionEnded } from '../terminal-driver/turn.js';
+import { TerminalUnavailableError } from '../terminal-driver/targets.js';
 import { DriverRedactionError } from '../terminal-driver/redaction.js';
 import { formatDriverQuestion } from '../../shared/driver-attention.mjs';
 import { buildTaskDriverPacket } from './brief.js';
@@ -18,6 +22,7 @@ const LAUNCH_POLL_MS = 500;
 const IDLE_INPUT_WAIT_MS = 30_000;
 // One answer and one correction of it. A second refusal is for the owner.
 const DECISION_ATTEMPTS = 2;
+const UNANSWERED = Symbol('no terminal reading');
 
 const samePane = (worker, observation) => observation !== null && !observation.dead
   && observation.incarnationId === worker.incarnationId && observation.paneId === worker.paneId;
@@ -25,12 +30,15 @@ const ready = (worker, observation) => observation.agentCli === worker.agentCli 
 
 export function createTaskDriverEngine({
   attention,
-  store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger,
+  store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger, runStore, isClosing,
 }) {
   for (const [name, value] of Object.entries({ store, panes, agentStore, client, startSession, deleteSession, typeLine, clock, logger })) {
     if (value === undefined) throw new Error(`task driver engine: ${name} is required`);
   }
 
+  if (typeof runStore?.list !== 'function') throw new Error('task driver engine: runStore.list must be a function');
+  if (typeof isClosing !== 'function') throw new Error('task driver engine: isClosing must be a function');
+  const events = createDriverEvents(logger);
   for (const method of ['knows', 'observe', 'setMuted']) {
     if (typeof attention?.[method] !== 'function') throw new Error(`task driver engine: attention.${method} must be a function`);
   }
@@ -81,6 +89,28 @@ export function createTaskDriverEngine({
     return true;
   }
 
+  // Only a read may be missed. A null reading confirms the pane is gone, and a timed-out
+  // write may already have reached the worker, so neither is safe to treat this way.
+  async function readWorker(watch, worker, phase) {
+    try {
+      return await panes.observe(worker.sessionId);
+    } catch (error) {
+      if (!(error instanceof TerminalUnavailableError)) throw error;
+      logger.error('task_driver.read_unavailable', {
+        id: watch.id, role: worker.role, phase, fault: error.name, time: new Date().toISOString(),
+      });
+      return UNANSWERED;
+    }
+  }
+
+  function askAboutRead(watch, worker, reason) {
+    const message = askText(
+      `The driver cannot read the ${worker.role} terminal (${worker.sessionId}).`,
+      reason, 'Check the terminal and reply here when it is available again.',
+    );
+    store.ask(watch.id, { message, reason });
+  }
+
   async function checkWorkers(watch) {
     const driver = store.get(watch.id);
     if (driver === null || driver.state !== 'driving') return;
@@ -88,10 +118,24 @@ export function createTaskDriverEngine({
     if (driver.workers.some(worker => worker.status === 'launching')) return;
 
     const screens = {};
+    let incomplete = false;
     for (const worker of driver.workers) {
       if (worker.sessionId === null || worker.status === 'closed' || worker.status === 'idle') continue;
-      const observation = await panes.observe(worker.sessionId);
+      const observation = await readWorker(watch, worker, 'poll');
       if (watch.revoked) return;
+      if (observation === UNANSWERED) {
+        incomplete = true;
+        watch.sample = null;
+        watch.waitingSince.delete(worker.role);
+        const count = (watch.misses.get(worker.role) ?? 0) + 1;
+        watch.misses.set(worker.role, count);
+        if (count >= DRIVER_LIMITS.unansweredReadings) {
+          askAboutRead(watch, worker, `The terminal did not answer ${count} consecutive checks.`);
+          return;
+        }
+        continue;
+      }
+      watch.misses.delete(worker.role);
       if (!samePane(worker, observation)) {
         stop(driver.id, { reason: 'session_ended', message: 'A worker terminal ended' });
         return;
@@ -110,7 +154,7 @@ export function createTaskDriverEngine({
 
     const current = store.get(driver.id);
     const open = current.workers.filter(worker => worker.sessionId !== null && worker.status !== 'closed');
-    if (open.some(worker => worker.status !== 'settled')) {
+    if (incomplete || open.some(worker => worker.status !== 'settled')) {
       store.setActivity(driver.id, 'waiting_for_agent');
       return;
     }
@@ -180,6 +224,7 @@ export function createTaskDriverEngine({
       if (outgoing.sessionId !== null && outgoing.sessionId !== sessionId) attention.setMuted(outgoing.sessionId, true);
       if (decision.action === 'prompt') attention.setMuted(sessionId, false);
     } catch (error) {
+      if (watch.revoked) return;
       // Only fixed words: another error's message can quote terminal text.
       const cause = error instanceof DecisionCliError ? { cause: error.reason } : {};
       logger.error('task_driver.decision_failed', { id: driver.id, fault: error.name, ...cause, time: new Date().toISOString() });
@@ -192,12 +237,13 @@ export function createTaskDriverEngine({
       store.ask(driver.id, { message: askText(message, reason), reason });
     } finally {
       watch.sample = null;
-      const latest = store.get(driver.id);
+      const latest = watch.revoked ? null : store.get(driver.id);
       if (latest?.state === 'driving' && latest.activity !== 'blocked') store.setActivity(driver.id, 'waiting_for_agent');
     }
   }
 
   async function apply(watch, driver, decision, screens) {
+    if (decision.action !== 'prompt') watch.missedChecks = 0;
     if (decision.action === 'ask_owner') {
       store.ask(driver.id, { message: decision.message, reason: decision.reason });
       return;
@@ -219,15 +265,18 @@ export function createTaskDriverEngine({
       let started = null;
       try {
         started = await startSession({ project: driver.project, cwd: driver.worktreePath, host: 'local' });
+        if (watch.revoked) return;
         store.markWorker(driver.id, decision.role, { sessionId: started.id, status: 'launching' });
         await typeLine(started.id, worker.launchCommand);
-        const ready = await waitForAgent(started.id);
+        const ready = await waitForAgent(watch, { role: worker.role, sessionId: started.id });
+        if (watch.revoked) return;
         store.markWorker(driver.id, decision.role, {
           sessionId: started.id, incarnationId: ready.incarnationId, paneId: ready.paneId, agentCli: ready.agentCli, status: 'settled',
         });
         store.addTurn(driver.id, { action: 'open_worker', role: decision.role, reason: decision.reason, status: 'applied' });
         return started.id;
       } catch (error) {
+        if (watch.revoked) return;
         logger.error('task_driver.launch_failed', { id: driver.id, role: decision.role, fault: error.name, time: new Date().toISOString() });
         if (started !== null) {
           try {
@@ -251,28 +300,108 @@ export function createTaskDriverEngine({
       return;
     }
     if (decision.action === 'prompt') {
-      store.setActivity(driver.id, 'sending');
       const worker = driver.workers.find(entry => entry.role === decision.role);
-      const observation = await panes.observe(worker.sessionId);
-      if (watch.revoked) return;
-      if (!samePane(worker, observation)) {
-        stop(driver.id, { reason: 'session_ended', message: 'A worker terminal ended' });
-        return;
-      }
-      // A decision can take minutes. Re-sample if the worker or its workspace changed meanwhile.
-      if (!ready(worker, observation) || observation.input.kind !== 'empty' || observation.text !== screens[worker.role]) return;
-      await panes.typeLiteral(observation.paneId, decision.prompt);
-      await panes.pressEnter(observation.paneId);
-      store.markWorker(driver.id, decision.role, { status: 'working', promptsSent: worker.promptsSent + 1 });
-      store.addTurn(driver.id, { action: 'prompt', role: decision.role, prompt: decision.prompt, reason: decision.reason, status: 'sent' });
-      return worker.sessionId;
+      return send(watch, worker, decision, screens[worker.role]);
     }
   }
 
-  async function waitForAgent(sessionId) {
+  // A missed verification read is safe to repeat. Neither a literal write nor
+  // Enter is ever retried, even if its result is unknown.
+  function deliveryContext(driver) {
+    return { driver, closing: isClosing(driver.sessionId), workflowOwned: workflowOwns(runStore.list(), driver.sessionId) };
+  }
+
+  async function look(delivery) {
+    const { driver } = delivery;
+    for (let attempt = 1; !delivery.revoked; attempt += 1) {
+      const at = clock.now();
+      const reading = await readWorker(delivery, driver, 'submission');
+      if (delivery.revoked) return;
+      const failed = reading === UNANSWERED;
+      const context = deliveryContext(driver);
+      if (!failed || attempt >= DRIVER_LIMITS.unansweredReadings || context.closing || context.workflowOwned) {
+        return { at, observation: failed ? undefined : reading, failed, context };
+      }
+      await pause(DRIVER_TIMING.echoMs);
+    }
+  }
+
+  function askAboutDelivery(worker, { message, reason }) {
+    store.ask(worker.id, {
+      message: askText(
+        `${message} Check the ${worker.role} terminal (${worker.sessionId}).`, reason,
+        'Inspect any draft before replying here. The driver will not retry the write.',
+      ),
+      reason,
+    });
+  }
+
+  function ends(delivery, { context, observation, failed }) {
+    const { driver, failure } = delivery;
+    if (context.workflowOwned || (!failed && whoHasPane(observation, context) === 'gone')) {
+      stop(driver.id, sessionEnded());
+      return true;
+    }
+    if (!failure && !failed && !context.closing) return false;
+    askAboutDelivery(driver, failure ?? askAboutInput());
+    return true;
+  }
+
+  async function send(watch, worker, decision, screen) {
+    const delivery = {
+      id: watch.id, driver: { ...worker, id: watch.id, lastSeq: store.turns(watch.id).length + 1 },
+      get revoked() { return watch.revoked; },
+      failure: null, stale: false, ownerTyped: false, writing: null,
+    };
+    watch.delivery = delivery;
+    try {
+      const observation = await readWorker(watch, worker, 'before_send');
+      if (watch.revoked) return;
+      if (observation === UNANSWERED) {
+        // Throw away the decision. Two new complete samples must precede another one.
+        watch.missedChecks += 1;
+        if (watch.missedChecks >= DRIVER_LIMITS.discards) {
+          askAboutRead(watch, worker, `The last ${watch.missedChecks} prompts could not be verified before typing. None were sent.`);
+        }
+        return;
+      }
+      watch.missedChecks = 0;
+      const context = deliveryContext(delivery.driver);
+      const before = { observation, context, failed: false };
+      if (ends(delivery, before)) return;
+      // A decision can take minutes. Re-sample if the worker or its workspace changed meanwhile.
+      if (whoHasPane(observation, context) !== 'agent' || !ready(worker, observation)
+          || observation.input.kind !== 'empty' || observation.text !== screen) return;
+      if (!canTypePrompt(observation, decision.prompt)) {
+        askAboutDelivery(delivery.driver, { message: 'The driver could not type this prompt safely.', reason: 'The prompt does not fit the editor.' });
+        return;
+      }
+      // Persist uncertainty before any write. Only acceptance clears it as sent.
+      store.setActivity(watch.id, 'sending');
+      const result = await submitPrompt(delivery, decision.prompt, before, {
+        clock, panes, pause: (_, ms) => pause(ms), events, isClosing, look, ends,
+      });
+      if (watch.revoked || !result) return;
+      if (result.verdict === 'sent') {
+        store.acceptPrompt(watch.id, worker, decision);
+        return worker.sessionId;
+      }
+      if (result.effect === 'ask') askAboutDelivery(delivery.driver, result);
+      else stop(watch.id, result);
+    } finally {
+      watch.delivery = null;
+    }
+  }
+
+  async function waitForAgent(watch, worker) {
     const deadline = clock.now() + LAUNCH_WAIT_MS;
     while (clock.now() < deadline) {
-      const observation = await panes.observe(sessionId);
+      if (watch.revoked) return;
+      const observation = await readWorker(watch, worker, 'launch');
+      if (observation === UNANSWERED) {
+        await pause(LAUNCH_POLL_MS);
+        continue;
+      }
       if (observation !== null && observation.agentCli && isReadyForInput(observation)) {
         return observation;
       }
@@ -293,7 +422,10 @@ export function createTaskDriverEngine({
 
   function watch(driver) {
     if (watches.has(driver.id)) return;
-    const entry = { id: driver.id, timer: null, revoked: false, busy: false, sample: null, sampledAt: 0, waitingSince: new Map() };
+    const entry = {
+      id: driver.id, timer: null, revoked: false, busy: false, sample: null, sampledAt: 0,
+      delivery: null, waitingSince: new Map(), misses: new Map(), missedChecks: 0,
+    };
     watches.set(driver.id, entry);
     schedule(entry);
     tick(entry).catch(error => {
@@ -301,11 +433,23 @@ export function createTaskDriverEngine({
     });
   }
 
+  function revoke(watch) {
+    watch.revoked = true;
+    clock.clearTimeout(watch.timer);
+    return watch.delivery?.writing;
+  }
+
   function stop(id, ending) {
     const watch = watches.get(id);
     if (watch) {
-      watch.revoked = true;
-      clock.clearTimeout(watch.timer);
+      const writing = revoke(watch);
+      if (writing) {
+        // Keep ownership until the one write already handed to tmux settles.
+        return writing.then(() => {
+          watches.delete(id);
+          return store.stop(id, ending);
+        });
+      }
       watches.delete(id);
     }
     return store.stop(id, ending);
@@ -314,24 +458,39 @@ export function createTaskDriverEngine({
   return {
     watch,
     stop,
+    ownerInput(sessionId, data) {
+      if (TERMINAL_REPORTS.test(data)) return;
+      for (const { delivery } of watches.values()) {
+        if (delivery?.driver.sessionId === sessionId) delivery.ownerTyped = true;
+      }
+    },
     start() {
       if (state !== 'new') return;
       state = 'running';
-      for (const driver of store.listDriving()) watch(driver);
-    },
-    close() {
-      state = 'closed';
-      for (const watch of watches.values()) {
-        watch.revoked = true;
-        clock.clearTimeout(watch.timer);
+      for (const driver of store.listDriving()) {
+        if (driver.activity === 'sending' && !store.openQuestion(driver.id)) {
+          const reason = 'A restart interrupted submission before the worker confirmed it.';
+          store.ask(driver.id, { message: askText('Check the worker terminals before continuing.', reason), reason });
+        }
+        watch(driver);
       }
+    },
+    async close() {
+      state = 'closed';
+      await Promise.all([...watches.values()].map(revoke));
       watches.clear();
-      return Promise.resolve();
     },
     holds: sessionId => store.ownsSession(sessionId),
     reply(id, answer) {
       const driver = store.reply(id, answer);
-      if (driver?.state === 'driving') watch(driver);
+      if (driver?.state === 'driving') {
+        const entry = watches.get(id);
+        if (entry) {
+          entry.waitingSince.clear();
+          entry.misses.clear();
+          entry.missedChecks = 0;
+        } else watch(driver);
+      }
       return driver;
     },
   };

@@ -15,7 +15,7 @@ const PROCESS_CLOCK = {
 
 export function createTaskDriverService({
   attention,
-  db, logger, runtime, client, agentStore, taskStore, runStore, hostOf, startSession, deleteSession, pathExists, clock = PROCESS_CLOCK,
+  db, logger, runtime, client, agentStore, taskStore, runStore, hostOf, startSession, deleteSession, pathExists, isClosing, clock = PROCESS_CLOCK,
 }) {
   const store = createTaskDriverStore(db);
   const chats = createTaskDriverChatStore(db);
@@ -23,7 +23,7 @@ export function createTaskDriverService({
   const panes = createDriverPanes({ runtime, hostOf, monotonic: clock.now });
   const chat = createTaskDriverChat({ store, chats, panes, client, agentStore, logger });
   const engine = createTaskDriverEngine({
-    store, panes, agentStore, client, startSession, deleteSession,
+    store, panes, agentStore, client, startSession, deleteSession, runStore, isClosing,
     typeLine: (sessionId, text) => runtime.typeLineAsync(sessionId, text),
     clock, logger, attention,
   });
@@ -38,6 +38,7 @@ export function createTaskDriverService({
     chat,
     rules,
     engine,
+    ownerInput: engine.ownerInput,
     holds: sessionId => engine.holds(sessionId),
     ownsTask: taskId => store.listDriving().some(driver => driver.taskId === taskId),
     start() {

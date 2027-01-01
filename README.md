@@ -186,9 +186,12 @@ Choose a shared advisor for your local terminal agents and insert follow-ups whe
 
 Once a run has started, **Drive this task** opens the same driver dialog as a one-terminal driver. **Record** and **Chat** cover the whole run, including the workers it opened. If the driver asks you, or a gate stops the run, the question and **Your reply** are in that dialog. The task button says **Driver needs you** until you answer. **Switch off** stops the run.
 
+The task driver uses the same checks as the single-terminal driver. It reads the typed prompt back, checks Codex and Muse a second time after 100 ms, and presses Enter once. For long Grok and Claude prompts it verifies each piece while the text is still visible. A visible tail alone cannot prove that the full prompt arrived. The prompt counts only when the worker starts working or asks for input. If delivery is uncertain, including after a restart during submission, the driver asks you to inspect the terminal. It never presses Enter again on its own.
+
 If a worker is idle for 30 seconds with a draft or an input box the driver cannot read, **Driver needs you** names the worker and terminal. Check any draft, leave the full prompt visible and empty, then reply in the dialog to resume the same run. The driver checks the terminal again before typing.
 
 If the driver's answer breaks a rule, such as a prompt over 2,000 characters, nothing is done with it. The driver is told the rule and may correct its answer once. After a second refusal, **Driver needs you** names the rule. The log has each refusal as `task_driver.decision_rejected`, with the rule and never the answer's text.
+If a terminal read times out, the driver waits for two fresh, matching observations of all workers before deciding again. Six consecutive missed polls for one worker or three consecutive failed checks just before typing bring up **Driver needs you**. Check the named terminal and reply to resume. The driver never retries a write that may already have reached the worker.
 
 ## Terminal driver
 

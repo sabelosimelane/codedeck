@@ -1289,7 +1289,8 @@
     "rule": "During delivery, complete mouse hover, focus and colour reports allow typing to continue. Owner actions and ambiguous input stop further writes.",
     "risk": "standard",
     "sources": [
-      "server/terminal-driver/engine.js"
+      "server/terminal-driver/engine.js",
+      "server/terminal-driver/submission.js"
     ],
     "proof": [
       ["server/__tests__/terminal-driver-engine.test.js", "finishes a split prompt once when the terminal reports"],
@@ -1336,11 +1337,14 @@
     "risk": "standard",
     "sources": [
       "server/terminal-driver/engine.js",
+      "server/terminal-driver/submission.js",
       "server/terminal-driver/turn.js",
       "server/terminal-driver/input-readers.js"
     ],
     "proof": [
       ["server/__tests__/terminal-driver-turn.test.js", "waits only for explained cursor advances"],
+      ["server/__tests__/task-driver-engine.test.js", "never repeats Enter or credits a still-idle "],
+      ["server/__tests__/task-driver-engine.test.js", " during the settle interval"],
       ["server/__tests__/terminal-driver-engine.test.js", "blocks a second change to a newly visible Antigravity footer"],
       ["server/__tests__/terminal-driver-engine.test.js", "records draft shape, shortcut removal"],
       ["server/__tests__/terminal-driver-engine.test.js", "stops before the next piece on a transient Claude"],

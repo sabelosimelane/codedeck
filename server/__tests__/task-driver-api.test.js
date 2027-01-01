@@ -60,6 +60,41 @@ const startBody = () => ({
 });
 
 describe('task driver API', () => {
+  describe('switching off a task driver', () => {
+    const path = id => `/api/task-drivers/${id}`;
+
+    it('returns the stopped record once the last write settles, including on a repeated request', async () => {
+      const { body: { id } } = await request(app).post('/api/task-drivers').send(startBody());
+      engine.stop.mockImplementation(async (driverId, ending) => store.stop(driverId, ending));
+      const stop = () => request(app).put(path(id)).send({ state: 'stopped' });
+      const [first, second] = await Promise.all([stop(), stop()]);
+      for (const response of [first, second]) {
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({ id, state: 'stopped', stopReason: 'owner', activity: null });
+      }
+      expect(first.body.stoppedAt).toBe(second.body.stoppedAt);
+    });
+
+    it.each([null, '', [], 0, 'stopped ', 'stop', 'x'.repeat(17_000)])('rejects an invalid stop state (%#)', async state => {
+      const response = await request(app).put(path(TASK)).send({ state });
+      expect(response.status).toBe(400);
+      expect(response.body).toMatchObject({
+        status: 400, path: path(TASK), traceId: response.headers['x-trace-id'], errors: [{ field: typeof state === 'string' && state.length > 16_384 ? 'body' : 'state' }],
+      });
+      expect(engine.stop).not.toHaveBeenCalled();
+    });
+
+    it('keeps malformed requests and missing drivers out of the engine', async () => {
+      const badId = await request(app).put(path(TASK.slice(1))).send({ state: 'stopped' });
+      expect(badId.body).toMatchObject({ status: 400, errors: [{ field: 'id' }] });
+      const invalid = await request(app).put(path(TASK)).type('json').send('{');
+      expect(invalid.body).toMatchObject({ status: 400, errors: [{ field: 'body' }] });
+      const missing = await request(app).put(path(TASK)).send({ state: 'stopped' });
+      expect(missing.body).toMatchObject({ status: 404, traceId: missing.headers['x-trace-id'] });
+      expect(engine.stop).not.toHaveBeenCalled();
+    });
+  });
+
   it('lists Defect fix as the only driver workflow', async () => {
     const response = await request(app).get('/api/driver-workflows');
     expect(response.status).toBe(200);
