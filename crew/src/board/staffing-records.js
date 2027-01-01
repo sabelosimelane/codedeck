@@ -104,7 +104,7 @@ function checkEvent(event, kind) {
 
 export function checkedDecision(event) {
   const label = checkEvent(event, DECISION);
-  demand(matches(PATTERNS.member, event.actor), `${label} actor must be a member`);
+  demand(event.actor === 'service' || matches(PATTERNS.member, event.actor), `${label} actor must be a member or service`);
   const value = checkDecision(eventData(event), label);
   demand(!staffs(value.action) || value.memberId !== event.actor, `${label} memberId must not be the member that asked`);
   return value;

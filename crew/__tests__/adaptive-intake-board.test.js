@@ -179,7 +179,8 @@ describe('the board of one member', () => {
   it('says which policy it has, and refuses one that is damaged or paired', () => {
     expect(board.adaptive).toEqual(deliver);
     expect(run.board.adaptive).toBeNull();
-    for (const adaptive of [true, {}, { intent: 'guess' }, { intent: 'deliver', more: 1 }]) {
+    for (const adaptive of [true, {}, { intent: 'guess' }, { intent: 'deliver', more: 1 },
+      { ...deliver, autoEval: undefined }, { ...deliver, barrier: undefined }, { ...deliver, autoEval: null }, { ...deliver, barrier: 1 }]) {
       expect(() => createBoard({ db: run.db, home: run.home, adaptive })).toThrow(/adaptive/);
     }
     expect(() => createBoard({ db: run.db, home: run.home, adaptive: deliver, paired: true })).toThrow(/paired/);

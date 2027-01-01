@@ -9,6 +9,7 @@ import { portableProgram } from './portable-program.js';
 import { deflateRawSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ADAPTIVE_POLICY, isAdaptivePolicy } from '../shared/adaptive-workflow.mjs';
 import { ANSWER_ACTIONS } from '../shared/owner-questions.mjs';
 import { isOwnerAnswer } from '../shared/objective-records.mjs';
 import { DEVELOPMENT_PROFILE_RULE, isBranchName, isDevelopmentProfileName, isUuid } from '../shared/pipeline-definitions.mjs';
@@ -25,7 +26,6 @@ const LAUNCHES = /(?:^|[\s/'"])codedeck-crew(?:\.mjs)?['"]?\s+run(?:\s|$)/;
 // Only the interactive form accepts a step's prompt. A --brief command runs a file and exits.
 const INTERACTIVE = /^--profile\s+(['"]?)([^'"\s]+)\1$/;
 
-const ADAPTIVE_POLICY = 'adaptive-v1';
 const INTENTS = ['deliver', 'diagnose'];
 // The crew program's own ranges; a saved profile is checked again where it is pinned to a run.
 const LIMIT_RANGES = { active: [1, 8], total: [1, 32], minutes: [10, 1440], turnMinutes: [5, 180], turnsPerPiece: [1, 30] };
@@ -151,12 +151,13 @@ function launchArguments(launchCommand, interactive = false) {
   const prefix = /^(?:command\s+)?(?:(?:node|\/[a-zA-Z0-9_./-]+\/node)\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"]+))\s+run\s+--profile\s+/.exec(launchCommand.trim());
   if (!prefix || !/^(?:\/[a-zA-Z0-9_. /-]+\/)?codedeck-crew(?:\.mjs)?$/.test(prefix[1] ?? prefix[2] ?? prefix[3])) refuse();
   const tail = launchCommand.trim().slice(prefix[0].length);
-  const options = /^(['"]?)([a-z0-9-]{1,32})\1(?: (?:--profile-data ([A-Za-z0-9_-]+) )?--auto-checks(?: --policy adaptive-v1 --intent (deliver|diagnose))?)?$/.exec(tail);
+  const options = /^(['"]?)([a-z0-9-]{1,32})\1(?: (?:--profile-data ([A-Za-z0-9_-]+) )?--auto-checks(?: --policy ([a-z0-9-]+) --intent (deliver|diagnose))?)?$/.exec(tail);
   if (!options || (interactive && !options[3])) refuse();
-  const [, , name, data, intent] = options;
+  const [, , name, data, policy, intent] = options;
+  if (policy !== undefined && !isAdaptivePolicy(policy)) refuse();
   const args = ['run', '--profile', name];
   if (data) args.push('--profile-data', data, '--auto-checks');
-  if (intent) args.push('--policy', ADAPTIVE_POLICY, '--intent', intent);
+  if (intent) args.push('--policy', policy, '--intent', intent);
   return args;
 }
 
@@ -471,6 +472,8 @@ export function createCrewSettings({
       if (typeof host !== 'string' || !host.trim()) throw new Error('crew settings: host is required');
       if (!Array.isArray(agents)) throw new Error('crew settings: agents must be a list');
       if (!INTENTS.includes(intent)) throw new Error('crew settings: intent must be deliver or diagnose');
+      const policy = Object.hasOwn(selection, 'pinnedPolicy') ? selection.pinnedPolicy : ADAPTIVE_POLICY;
+      if (!isAdaptivePolicy(policy)) throw new Error('crew settings: pinnedPolicy must be adaptive-v1 or adaptive-v2');
       checkChosen(selection);
       const launchers = launchersOf(agents);
       runnerFor(host);
@@ -487,7 +490,7 @@ export function createCrewSettings({
       checkAdaptiveProfile(name, profile);
       const { active, total, minutes, turnMinutes, turnsPerPiece, tokens } = profile.limits;
       return {
-        agent: { ...agent, launchCommand: commandFor(host, launch, profile, ` --auto-checks --policy ${ADAPTIVE_POLICY} --intent ${intent}`) },
+        agent: { ...agent, launchCommand: commandFor(host, launch, profile, ` --auto-checks --policy ${policy} --intent ${intent}`) },
         profile: {
           name,
           revision: createHash('sha256').update(JSON.stringify(profile)).digest('hex'),

@@ -34,7 +34,7 @@ describe('the profile of an adaptive step', () => {
   it.each(['deliver', 'diagnose'])('gives the adaptive command and the pinned profile for %s', async intent => {
     store(enabled());
     const { agent, profile: pinned } = await select({ intent });
-    expect(agent).toEqual({ ...launcher, launchCommand: `${launcher.launchCommand} --auto-checks --policy adaptive-v1 --intent ${intent}` });
+    expect(agent).toEqual({ ...launcher, launchCommand: `${launcher.launchCommand} --auto-checks --policy adaptive-v2 --intent ${intent}` });
     expect(launcher.launchCommand).toBe('codedeck-crew run --profile trial');
     const saved = (await service.read()).profiles.trial;
     expect(pinned).toEqual({
@@ -42,6 +42,16 @@ describe('the profile of an adaptive step', () => {
       revision: createHash('sha256').update(JSON.stringify(saved)).digest('hex'),
       limits: profile().limits,
     });
+  });
+
+  it.each(['adaptive-v1', 'adaptive-v2'])('keeps the pinned policy %s for a resumed local run', async pinnedPolicy => {
+    store(enabled());
+    expect((await select({ pinnedPolicy })).agent.launchCommand).toBe(`${launcher.launchCommand} --auto-checks --policy ${pinnedPolicy} --intent deliver`);
+  });
+
+  it.each([undefined, null, 1, 'adaptive-v3', 'adaptive-v2 --intent diagnose'])('rejects an invalid pinned policy %s', async pinnedPolicy => {
+    store(enabled());
+    await expect(select({ pinnedPolicy })).rejects.toThrow(/policy/i);
   });
 
   it('changes the revision when the profile changes', async () => {
@@ -55,7 +65,7 @@ describe('the profile of an adaptive step', () => {
   it('pins the profile chosen for one run and launches it', async () => {
     store({ ...enabled(), profiles: { trial: profile(), other: profile({ limits: { ...profile().limits, minutes: 90 } }), pair: profile({ staffing: 'fixed' }) } });
     const chosen = await select({ profile: 'other' });
-    expect(chosen.agent.launchCommand).toBe('codedeck-crew run --profile other --auto-checks --policy adaptive-v1 --intent deliver');
+    expect(chosen.agent.launchCommand).toBe('codedeck-crew run --profile other --auto-checks --policy adaptive-v2 --intent deliver');
     expect(chosen.profile).toMatchObject({ name: 'other', limits: { minutes: 90 } });
     await expect(select({ profile: 'pair' })).rejects.toMatchObject(refused(/pair/));
     await expect(select({ profile: 'missing' })).rejects.toMatchObject(refused(/missing.*Settings → Agents/));

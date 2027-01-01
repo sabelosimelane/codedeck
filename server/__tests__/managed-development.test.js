@@ -58,7 +58,7 @@ it('distinguishes a known offline host from an invalid assignment without exposi
 it('keeps the saved launcher for ordinary and adaptive work, including spaces in paths', async () => {
   const { agent, profile: pinned } = await service.adaptiveAgent(select);
   const ordinary = await service.developAgent(select);
-  expect(agent.launchCommand).toBe(ordinary.launchCommand + ' --policy adaptive-v1 --intent deliver');
+  expect(agent.launchCommand).toBe(ordinary.launchCommand + ' --policy adaptive-v2 --intent deliver');
   expect(ordinary.launchCommand).toContain('node "' + program + '" run --profile trial --profile-data ');
   const data = ordinary.launchCommand.split('--profile-data ')[1].split(' ')[0];
   expect(JSON.parse(inflateRawSync(Buffer.from(data, 'base64url')))).toEqual(profile);
@@ -142,7 +142,7 @@ it('starts a remote developer from CodeDeck without putting the Mac path or prog
   expect(one.command).not.toContain(program);
   expect(one.command).not.toContain(portable);
   expect(one.command).toContain('--profile-data');
-  expect(one.command).toMatch(/--policy adaptive-v1 --intent deliver$/);
+  expect(one.command).toMatch(/--policy adaptive-v2 --intent deliver$/);
   expect(one.command.length).toBeLessThan(4096);
   await one.prepare();
   const [exe, args, options] = runner.run.mock.calls[0];
@@ -153,6 +153,15 @@ it('starts a remote developer from CodeDeck without putting the Mac path or prog
   await one.release();
   expect(runner.run.mock.calls[1].slice(0, 2)).toEqual(['tmux', ['delete-buffer', '-b', args[2]]]);
   expect(build.mock.calls.filter(call => call[1][1] === 'portable')).toHaveLength(1);
+});
+
+it.each(['adaptive-v1', 'adaptive-v2'])('preserves %s when rebuilding a pinned remote diagnostic launch', async pinnedPolicy => {
+  const { agent } = await service.adaptiveAgent({ ...select, intent: 'diagnose', pinnedPolicy });
+  const suffix = ` --auto-checks --policy ${pinnedPolicy} --intent diagnose`;
+  expect(agent.launchCommand.endsWith(suffix)).toBe(true);
+  const launch = await service.terminalLaunch({ host, launchCommand: agent.launchCommand });
+  expect(launch.command.endsWith(suffix)).toBe(true);
+  expect(runner.run).not.toHaveBeenCalled();
 });
 
 it('rejects malformed remote launch arguments and invalid module data before any SSH request', async () => {
@@ -183,7 +192,8 @@ it('never sends an unavailable module or exposes SSH errors on a failed transfer
 
 
 it('validates the complete launcher before a remote preview and never runs extra shell content', async () => {
-  for (const suffix of ['; echo private', ' --profile-data %', ' --auto-checks --policy adaptive-v1 --intent invalid']) {
+  for (const suffix of ['; echo private', ' --profile-data %', ' --auto-checks --policy adaptive-v1 --intent invalid',
+    ' --auto-checks --policy adaptive-v2 --intent invalid', ' --auto-checks --policy adaptive-v3 --intent deliver']) {
     await expect(service.checkDevelopRoot('/srv/demo', { host, launchCommand: agents[0].launchCommand + suffix })).rejects.toThrow(/launcher/);
   }
   expect(runner.run).not.toHaveBeenCalled();

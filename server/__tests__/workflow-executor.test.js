@@ -179,7 +179,7 @@ it('pins original obligations and independent verifier/developer presets for an 
   expect(result.status).toBe('passed');
   const { definition } = f.pipeline.startRun.mock.calls[0][0];
   expect(definition.adaptive).toBeDefined();
-  expect(definition.adaptive.policy).toBe('adaptive-v1');
+  expect(definition.adaptive.policy).toBe('adaptive-v2');
   expect(definition.adaptive.intent).toBe('deliver');
   expect(definition.adaptive.obligations.length).toBeGreaterThan(0);
   expect(definition.adaptive.profile.limits.active).toBe(1);

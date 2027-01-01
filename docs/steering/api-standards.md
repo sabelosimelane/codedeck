@@ -657,7 +657,7 @@ Measures the effort and the result of one objective over its retries and repairs
 
 ## Adaptive workflow
 
-A workflow saved from the built-in source `adaptive-workflow` is started under the policy `adaptive-v1`: one member develops and an independent agent verifies. Whether the owner can pick it is decided by [its release proof](#offering-the-workflow); it is offered. Every other workflow keeps the behaviour described above. Paths use the `/api/pipelines` prefix.
+A workflow saved from the built-in source `adaptive-workflow` starts under `adaptive-v2`. One member starts development, Crew evaluates parallel work from the plan, and an independent agent verifies. Resume preserves the saved policy, including `adaptive-v1` for older runs. Availability follows [its release proof](#offering-the-workflow). Every other workflow keeps the behaviour described above. Paths use the `/api/pipelines` prefix.
 
 | Route | For an adaptive workflow |
 |---|---|

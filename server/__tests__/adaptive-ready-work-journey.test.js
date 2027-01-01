@@ -48,7 +48,7 @@ const shipment = async ({ status, holding, ask, plan, deliver, refusal, record, 
     ask('--question', 'May the partner see the shipment?', '--kind', 'permission', '--targets', 'R3');
     plan('One piece each', names.map((key, index) => ({
       key, title: key, goal: 'Build ' + key, covers: ['T' + (index + 1)], paths: [key + '.txt', 'tests/' + key + '.test.cjs'], depends_on: key === 'caption' ? ['carton'] : [],
-    })));
+    })), [{ piece: 'volume', config: 'builder', reason: 'No comparable timing yet', handoff: 'Calculate the volume', abstain: true }]);
   }
   for (const one of pieces().filter(({ status: state, waits_for: waits }) => state === 'open' && waits.length > 0)) record('refused', [one.title, refusal('claim', one.id)]);
   let holds = holding();

@@ -1,6 +1,8 @@
 import { isSafeAttachmentName } from './workflow-attachments.mjs';
 
-export const ADAPTIVE_POLICY = 'adaptive-v1';
+/** New runs pin v2. A saved run keeps its original staffing policy on Resume. */
+export const ADAPTIVE_POLICY = 'adaptive-v2';
+export const isAdaptivePolicy = value => value === 'adaptive-v1' || value === ADAPTIVE_POLICY;
 /** Pinned on a run whose owner decisions are protected (owner-questions.mjs). A run from before has none. */
 export const DECISIONS_POLICY = 'owner-v1';
 
@@ -62,7 +64,7 @@ export function validateAdaptiveBlock(value) {
   }
 
   if (!object(value, '', ['policy', 'intent', 'phases', 'obligations', 'obligationsDigest', 'profile', 'decisions'])) return errors;
-  check(value.policy === ADAPTIVE_POLICY, 'policy', 'Expected adaptive-v1');
+  check(isAdaptivePolicy(value.policy), 'policy', 'Expected adaptive-v1 or adaptive-v2');
   check(!Object.hasOwn(value, 'decisions') || value.decisions === DECISIONS_POLICY, 'decisions', 'Expected owner-v1');
   check(intentOf(value.intent), 'intent', 'Expected deliver or diagnose');
   check(value.phases === undefined || phaseNumbers(value.phases), 'phases', 'Expected rising phase numbers');

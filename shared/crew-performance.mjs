@@ -197,7 +197,7 @@ function checkedStaffing(row, workflowRunId, requireField) {
   requireField(positive(attempt), 'attempt');
   requireField(positive(round), 'round');
   requireField(matching(/^D[1-9]\d*$/, decisionId), 'decisionId');
-  requireField(isMemberId(requester), 'requester');
+  requireField(isMemberId(requester) || byService(requester), 'requester');
   requireField(typeof action === 'string' && Object.hasOwn(STAFFING_CODES, action), 'action');
   const staffs = action === 'recruit' || action === 'wake';
   // Only a member that was recruited or woken has something to observe.

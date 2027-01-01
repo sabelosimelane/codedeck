@@ -82,10 +82,11 @@ function repo() {
 }
 
 describe('adaptive-intake run block: stored with the run', () => {
-  it('writes and reads the block unchanged', () => {
+  it.each(['adaptive-v1', 'adaptive-v2'])('writes and reads the %s block unchanged', policy => {
     const { runs } = store();
-    const created = runs.create(record(definition({ adaptive: block() })));
-    expect(runs.get(created.id).definition.adaptive).toEqual(block());
+    const adaptive = { ...block(), policy };
+    const created = runs.create(record(definition({ adaptive })));
+    expect(runs.get(created.id).definition.adaptive).toEqual(adaptive);
   });
 
   it('leaves a run without the block as it was', () => {
@@ -95,7 +96,7 @@ describe('adaptive-intake run block: stored with the run', () => {
   });
 
   it.each([
-    ['policy', b => ({ ...b, policy: 'adaptive-v2' })],
+    ['policy', b => ({ ...b, policy: 'adaptive-v3' })],
     ['intent', b => ({ ...b, intent: 'guess' })],
     ['obligations', b => ({ ...b, obligations: [] })],
     ['obligationsDigest', b => ({ ...b, obligationsDigest: 'x' })],
@@ -301,7 +302,7 @@ describe('adaptive-intake run block: Resume and team change', () => {
     const def = definition({ adaptive: block('diagnose'), steps: [node('Develop', 'Developer', { mode: 'once' }, { agent: pinned })] });
     const developer = await remainingDeveloper({ ...run(def), host }, developmentPolicy);
     expect(developer).toMatchObject({ launchCommand: member.launchCommand, assignment: { source: 'override' } });
-    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host, intent: 'diagnose' });
+    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host, intent: 'diagnose', pinnedPolicy: 'adaptive-v1' });
     expect(developmentPolicy.select).not.toHaveBeenCalled();
     expect(developmentPolicy.checkRoot).toHaveBeenCalledWith('/srv/worktrees/app', { host, intent: 'diagnose', launchCommand: member.launchCommand });
     expect(applyDevelopmentAssignment(run(def), developer).definition.adaptive).toEqual(def.adaptive);
@@ -311,7 +312,7 @@ describe('adaptive-intake run block: Resume and team change', () => {
     const developmentPolicy = policy();
     const def = { ...definition({ adaptive: block('diagnose'), steps: [node('Develop', 'Developer', { mode: 'once' }, { agent: pinned })] }), developmentProfile: 'other' };
     await remainingDeveloper(run(def), developmentPolicy);
-    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host: 'local', intent: 'diagnose', profile: 'other' });
+    expect(developmentPolicy.selectAdaptive).toHaveBeenCalledWith({ host: 'local', intent: 'diagnose', profile: 'other', pinnedPolicy: 'adaptive-v1' });
   });
 
   it('refuses a profile that no longer fits', async () => {

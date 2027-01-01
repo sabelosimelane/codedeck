@@ -53,7 +53,7 @@ A run can be started as a measured **objective**. CodeDeck then keeps the time, 
 
 ## Adaptive workflow
 
-One member develops a request, with a peer only where that finishes the work earlier, and an independent agent verifies it. It takes a small change, a list of defects, a diagnosis or a todo with phases through the same two steps.
+One member starts each round and an independent agent verifies the work. In new runs, the planner assesses each piece that can be built in parallel. Crew starts or wakes a peer when the estimate shows an earlier finish within the profile limits. The coordinator shows its decisions and projected savings. A missing basis for the estimate keeps the current assignment until the builder supplies evidence. See [Crew staffing](../../crew/README.md#one-member-first---policy-and---intent).
 
 CodeDeck offers it only while every safeguard has a local proof; local regression results and subsequent corrections are recorded in [the release report](../reports/2026-12-28-adaptive-workflow-release.md). To use it:
 

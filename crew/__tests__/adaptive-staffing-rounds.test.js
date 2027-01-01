@@ -40,6 +40,32 @@ const expectBuilt = () => {
   for (const piece of works()) expect(at.read(`${piece.paths[0]}${piece.id}.txt`)).toBe(`${piece.id}\n`);
 };
 
+it('automatically staffs a v2 plan while the first builder is still working and reports the decision', () => {
+  setup({ mode: 'staffing-auto' });
+  const result = at.run(ARGS.map(arg => arg === 'adaptive-v1' ? 'adaptive-v2' : arg));
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expectBuilt();
+  expect(events('staffing_decision').map(event => event.actor)).toEqual(['service']);
+  expect(details('staffing_decision')).toMatchObject([{ action: 'recruit', pieceId: 'P2', gainMs: 300000 }]);
+  expect(details('staffing_outcome')).toMatchObject([{ result: 'merged' }]);
+  const [[one], [two]] = [spans('m1'), spans('m2')];
+  expect(Math.max(one[0], two[0])).toBeLessThan(Math.min(one[1], two[1]));
+  expect(result.stdout).toMatch(/Staffing.*P2.*recruit.*gain.*300/);
+}, 60_000);
+
+it('accepts an in-turn estimate through the member CLI after a plan abstention', () => {
+  setup({ mode: 'staffing-revise' });
+  const result = at.run(ARGS.map(arg => arg === 'adaptive-v1' ? 'adaptive-v2' : arg));
+  expect(result.status, result.stdout + result.stderr).toBe(0);
+  expectBuilt();
+  expect(details('staffing_estimate')).toMatchObject([{ abstain: true, revision: 1 }, { abstain: false, revision: 2 }]);
+  expect(details('staffing_decision')).toMatchObject([
+    { action: 'keep', code: 'no_basis' }, { action: 'recruit', code: 'gain', memberId: 'm2' },
+  ]);
+  expect(details('staffing_outcome')).toMatchObject([{ result: 'merged' }]);
+  expect(builderTurns().sort()).toEqual(['m1', 'm2']);
+}, 60_000);
+
 it('builds two independent pieces side by side with a recruited peer, and lands both', () => {
   setup();
   const result = at.run(ARGS);

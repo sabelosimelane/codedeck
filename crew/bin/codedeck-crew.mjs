@@ -218,10 +218,10 @@ async function runCommand(args) {
   }
   let adaptive = null;
   if (found.policy !== undefined || found.intent !== undefined) {
-    if (found.policy !== 'adaptive-v1') throw new Error('Adaptive development needs --policy adaptive-v1');
+    if (!['adaptive-v1', 'adaptive-v2'].includes(found.policy)) throw new Error('Adaptive development needs --policy adaptive-v1 or adaptive-v2');
     if (found.intent !== 'deliver' && found.intent !== 'diagnose') throw new Error('Adaptive development needs --intent deliver or --intent diagnose');
     if (!autoChecks) throw new Error('Adaptive development needs --auto-checks');
-    adaptive = { intent: found.intent };
+    adaptive = { intent: found.intent, ...(found.policy === 'adaptive-v2' && { autoEval: true, barrier: true }) };
   }
   if (!found.brief) return terminalCommand(found.profile, autoChecks, adaptive, suppliedProfile);
   let brief;

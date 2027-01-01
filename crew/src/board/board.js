@@ -12,7 +12,7 @@ import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
 import { insert, OWNER_QUESTION_DETAIL, PATTERNS, READY_KIND, readRows, update, workOf } from './rows.js';
-import { INTENTS, obligationsLine, readObligations } from './units.js';
+import { checkedAdaptive, obligationsLine, readObligations } from './units.js';
 import { mixesAuthority, ownerQuestions } from './owner-questions.js';
 import { checkedRecord, detailOf, MOST_ITEMS, MOST_REASONS, protectedKind } from './recovery-records.js';
 import { changedRange, eventData, failedCheckAttribution, hasAttribution, reporterAttribution } from './accountability.js';
@@ -24,6 +24,7 @@ import { checkedOrigin, turnOrigin } from '../turn-origin.js';
 import { checkRepairLinks, reporterEvidence } from '../repair-findings.js';
 import { isReady } from '../worktrees.js';
 import { admit, relatedPiece, validateEstimate } from '../admission.js';
+import { validateEstimateEntry } from '../service/protocol.js';
 import { forScheduling } from '../investigation.js';
 import { createInvestigations } from './investigations.js';
 import { createRecovery } from './recovery.js';
@@ -65,10 +66,10 @@ export const memberFolder = (home, runId, memberId) => path.join(home, 'worktree
 export function createBoard({ db, home, now = () => new Date(), paired = false, adaptive: policy = null, currentLink = () => null, resting = () => new Set(), onStops = () => {} } = {}) {
   demand(isObject(db) && typeof db.prepare === 'function', 'createBoard: db must be an open database');
   demand(typeof paired === 'boolean', 'createBoard: paired must be a boolean');
-  demand(policy === null || (isObject(policy) && Object.keys(policy).length === 1 && INTENTS.includes(policy.intent)),
-    `createBoard: adaptive must be null or { intent } with ${INTENTS.join(' or ')}`);
+  const adaptive = checkedAdaptive(policy, 'createBoard');
   demand(policy === null || !paired, 'createBoard: adaptive cannot be combined with paired');
-  const adaptive = policy && Object.freeze({ intent: policy.intent });
+  const autoEval = adaptive?.autoEval === true;
+  const barrier = adaptive?.barrier === true;
   demand(typeof currentLink === 'function', 'createBoard: currentLink must supply the workflow at assignment');
   demand(typeof resting === 'function', 'createBoard: resting must supply member ids at a usage limit');
   absolute(home, 'createBoard: home');
@@ -553,31 +554,105 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     }
   }
 
-  function recruitAdaptive(run, member, config, { reason, piece, handoff, estimate }) {
-    if (piece === undefined || estimate === undefined) throw new Refused('Adaptive recruitment requires a piece and estimate');
-    validateEstimate(estimate);
+  function recruitAdaptive(run, member, config, { reason, piece, handoff, estimate, abstain = false }, actor = member.id) {
+    if (piece === undefined || (estimate === undefined && !abstain)) throw new Refused('Adaptive recruitment requires a piece and estimate');
+    const resolvedEstimate = abstain ? null : estimate;
+    if (resolvedEstimate !== null) validateEstimate(resolvedEstimate);
     if (recovery.isRepair(run, piece)) throw new Refused(`${piece} repairs a rule that failed before: the crew decides who takes it`);
-    const wanted = piecesOf(run).find(one => one.id === piece);
+    const allPieces = piecesOf(run);
+    const wanted = allPieces.find(one => one.id === piece);
     if (wanted) demandNotWaiting(wanted, 'Recruit for a piece that can be built now.');
     if (wanted?.held) throw new Refused(`${piece} waits for ${wanted.held}, which is blocked until the owner answers`);
     const { boardDigest, ...facts } = staffingFacts(run);
-    const requestDigest = digest({ command: 'recruit', config: config.name, reason, piece, handoff, estimate });
-    const replay = replayStaffing(run, member.id, requestDigest, boardDigest);
+    const requestDigest = digest({ command: actor === 'service' ? 'evaluate' : 'recruit', config: config.name, reason, piece, handoff, estimate: resolvedEstimate });
+    const replay = replayStaffing(run, actor, requestDigest, boardDigest);
     if (replay) return replayReply(run, replay);
     found(facts.pieces, 'piece', piece, 'crew piece list');
-    const result = admit({ ...facts, request: { requester: member.id, pieceId: piece }, estimate });
+    const result = admit({ ...facts, request: { requester: member.id, pieceId: piece }, estimate: resolvedEstimate, barrier });
+    // Availability can turn an expensive start into a profitable wake. Recompute on
+    // board changes, but don't repeat the same refusal just because a turn ended.
+    if (actor === 'service' && result.action === 'keep') {
+      const last = staffingDecisions(run, actor).findLast(row => row.detail.pieceId === piece);
+      if (last?.detail.requestDigest === requestDigest && last.detail.code === result.code
+        && last.detail.withMs === result.withMs && last.detail.withoutMs === result.withoutMs) return staffingReply(last, true);
+    }
     let memberId = result.memberId;
     if (result.action === 'recruit') {
       memberId = `m${nextNumber(run.id, 'member', 1)}`;
-      newMember(run.id, memberId, config, memberFolder(home, run.id, memberId), { by: member.id, reason });
+      newMember(run.id, memberId, config, memberFolder(home, run.id, memberId), { by: actor, reason });
       setMember(run.id, memberId, { status: 'preparing' });
-      event(run.id, member.id, 'recruit', memberId, reason);
+      event(run.id, actor, 'recruit', memberId, reason);
     }
     if (result.action !== 'keep') {
       reservePiece(run, piece, memberId, result.action === 'recruit' ? config : other(run.id, memberId).config);
-      sendHandoff(run, member.id, memberId, `Reserved piece: ${piece}\nOutput: ${estimate.output}\nStop: ${estimate.stop}\n${handoff}`, result.action === 'wake');
+      sendHandoff(run, actor, memberId, `Reserved piece: ${piece}\nOutput: ${resolvedEstimate.output}\nStop: ${resolvedEstimate.stop}\n${handoff}`, result.action === 'wake');
     }
-    return recordStaffing(run, member.id, { ...result, config: config.name, pieceId: piece, memberId, requestDigest, boardDigest, estimate });
+    return recordStaffing(run, actor, { ...result, config: config.name, pieceId: piece, memberId, requestDigest, boardDigest, estimate: resolvedEstimate });
+  }
+
+  function recordEstimate(run, member, pieceId, entry) {
+    const config = run.profile.members.find(one => one.name === entry.config);
+    if (!config) throw new Refused('staffing config must name a member of the chosen profile');
+    const abstain = entry.abstain === true;
+    const estimate = abstain ? null : entry.estimate;
+    const revision = nextNumber(run.id, 'estimate', 1);
+    const payload = { version: 1, round: run.round, revision, config: config.name, reason: entry.reason, handoff: entry.handoff, abstain, estimate };
+    event(run.id, member.id, 'staffing_estimate', pieceId, JSON.stringify(payload));
+    return { piece: pieceId, revision, abstain };
+  }
+
+  function submitEstimate(who, entry) {
+    return transaction(() => {
+      const { run, member } = context(who);
+      demandBuilder(member);
+      if (!autoEval) throw new Refused('In-turn estimates require adaptive-v2');
+      validateEstimateEntry(entry);
+      const piece = found(piecesOf(run), 'piece', entry.piece, 'crew piece list');
+      if (piece.kind === 'split' || ['merged', 'dropped'].includes(piece.status)) {
+        throw new Refused(`${entry.piece} is ${piece.status}: submit estimates for unfinished work pieces`);
+      }
+      return recordEstimate(run, member, piece.id, entry);
+    });
+  }
+
+  function latestEstimate(runId, pieceId) {
+    const run = runOf(runId);
+    const rows = readRows(db, 'events', { run_id: run.id, kind: 'staffing_estimate', subject: pieceId });
+    if (!rows.length) return null;
+    const authors = new Set(membersOf(runId).filter(member => member.id !== REPORTER).map(member => member.id));
+    let latest = null;
+    let previous = 0;
+    for (const row of rows) {
+      const label = `events row ${row.id}: staffing_estimate`;
+      demand(authors.has(row.actor), `${label} actor must be a builder`);
+      const data = eventData(row);
+      demand(isObject(data), `${label} detail must be an object`);
+      const { version, round, revision, ...proposal } = data;
+      demand(version === 1, `${label} version must be 1`);
+      demand(Number.isSafeInteger(round) && round > 0 && round <= run.round, `${label} round is invalid`);
+      demand(Number.isSafeInteger(revision) && revision > previous, `${label} revision must increase`);
+      previous = revision;
+      demand(Object.hasOwn(proposal, 'abstain') && typeof proposal.abstain === 'boolean', `${label} abstain must be boolean`);
+      demand(Object.hasOwn(proposal, 'estimate'), `${label} estimate must be present`);
+      demand(!Object.hasOwn(proposal, 'piece'), `${label} piece must be the event subject`);
+      validateEstimateEntry({ piece: row.subject, ...proposal }, label);
+      if (round !== run.round) continue;
+      demand(run.profile.members.some(m => m.name === proposal.config), `${label} config must be in the pinned profile`);
+      latest = proposal;
+    }
+    return latest;
+  }
+
+  function evaluateStaffing(runId, { requester, config: name, reason, piece, handoff, estimate, abstain = false }) {
+    return transaction(() => {
+      if (!autoEval) throw new Refused('evaluateStaffing requires adaptive autoEval');
+      const run = runOf(runId);
+      if (run.status !== 'working') throw new Refused('Adaptive evaluation requires a working round');
+      const member = found(membersOf(runId), 'member', requester, 'crew status');
+      const config = run.profile.members.find(one => one.name === name);
+      if (!config) throw new Refused(`there is no configuration ${name}: the profile has ${run.profile.members.map(one => one.name).join(', ')}`);
+      return recruitAdaptive(run, member, config, { reason, piece, handoff, estimate, abstain }, 'service');
+    });
   }
 
   function recruit(who, { config: name, reason, piece, handoff, estimate }) {
@@ -630,7 +705,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       setMember(runId, memberId, { status: 'failed' });
       setPiece(run, piece.id, { status: 'open', claimed_by: null });
       event(runId, 'service', 'failed', memberId);
-      if (decision) post(runId, 'service', decision.actor, `${memberId} could not start ${piece.id}: ${reason}`);
+      if (decision && decision.actor !== 'service') post(runId, 'service', decision.actor, `${memberId} could not start ${piece.id}: ${reason}`);
     });
   }
 
@@ -689,6 +764,29 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     };
   };
 
+  const canStaff = run => autoEval && run.profile.limits.active > 1 && run.profile.limits.total > 1;
+
+  function staffingReady(run, pieces) {
+    return claimableOf(comparablePieces(run, pieces), comparable(run, run.project_config.sharedPaths))
+      .filter(piece => piece.kind === 'work' && !piece.investigation && !recovery.isRepair(run, piece.id)
+        && (barrier || !pendingMerges(piece, pieces).length)).map(piece => piece.id);
+  }
+
+  function staffingStatus(run, pieces) {
+    const ready = staffingReady(run, pieces);
+    const decisions = new Map();
+    for (const { id, detail } of staffingDecisions(run, 'service')) {
+      decisions.set(detail.pieceId, { decision: id, piece: detail.pieceId, action: detail.action, code: detail.code });
+    }
+    const merged = pieces.filter(piece => piece.kind === 'work' && !piece.investigation && piece.status === 'merged').map(({ id }) => {
+      const claim = readRows(db, 'events', { run_id: run.id, kind: 'claim', subject: id }).at(-1);
+      const landed = readRows(db, 'events', { run_id: run.id, kind: 'merged_by', subject: id }).at(-1);
+      demand(claim && landed && claim.id < landed.id && claim.actor === landed.actor, `staffing: ${id} needs a matching claim and merge`);
+      return { piece: id, elapsedMs: Math.max(0, Date.parse(landed.at) - Date.parse(claim.at)) };
+    });
+    return { ready, decisions: [...decisions.values()], merged };
+  }
+
   function status(who) {
     const { run, member } = context(who);
     const pieces = piecesOf(run);
@@ -710,6 +808,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       ...(held && (held.kind === 'repair' || held.created_by === REPORTER) && repairGuidance(db,held,home)),
       ...(adaptive && held && { recovery: recovery.guidance(run, held.id) }),
       ...(adaptive && { blocked: recovery.openHolds(run) }),
+      ...(canStaff(run) && member.id !== REPORTER && { staffing: staffingStatus(run, pieces) }),
       unread: readRows(db, 'messages', { run_id: run.id, to_member: member.id }).filter(message => message.delivered_at === null).length,
     };
   }
@@ -720,7 +819,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
   }
 
   // One member that held a piece it cannot merge yet would wait for itself.
-  const capacity = ({ profile }) => adaptive ? 1 : profile.staffing === 'fixed'
+  const capacity = ({ profile }) => adaptive && !barrier ? 1 : profile.staffing === 'fixed'
     ? Math.min(profile.limits.active, slotsOf(profile).length) : profile.limits.active;
 
   function checkReservations(run, pieces, extra = []) {
@@ -771,10 +870,13 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     if (input) recordIssues(piece, input, event);
   }
 
-  function planAdd(who, { scope, reason, pieces: given }) {
+  function planAdd(who, { scope, reason, pieces: given, staffing = [] }) {
     return transaction(() => {
       const { run, member } = context(who);
       demandBuilder(member);
+      demand(Array.isArray(staffing) && staffing.length <= MOST_PIECES, 'plan.staffing must be a bounded array');
+      if (!autoEval && staffing.length) throw new Refused('Plan staffing requires adaptive-v2');
+      staffing.forEach((entry, i) => validateEstimateEntry(entry, `plan.staffing[${i}]`, true));
       const split = piecesOf(run).find(piece => piece.kind === 'split');
       if (split?.claimed_by !== member.id) throw new Refused(`plan add finishes the split piece: claim ${split?.id} first`);
       demandNotWaiting(split, 'Plan nothing before it: end your turn.');
@@ -816,10 +918,29 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demand(active.length <= 1, 'plan: a member cannot have multiple active turns');
       event(run.id, member.id, 'plan', split.id, JSON.stringify({ count: given.length, turn: active[0]?.number ?? null }));
       if (!adaptive) return { scope, pieces: ids };
-      const next = nextInOrder(run, piecesOf(run), member.id);
-      const waits = piecesOf(run).some(piece => piece.held || piece.reserved || piece.takers);
+      const pieces = piecesOf(run);
+      const next = nextInOrder(run, pieces, member.id);
+      const waits = pieces.some(piece => piece.held || piece.reserved || piece.takers);
       demand(next || waits, 'plan add: a plan without a cycle has a piece to begin with');
-      return { scope, pieces: ids, claimed: next ? claim(who, { id: next.id }) : null };
+      // Make the planner's claim inside this transaction. The remaining opportunities
+      // then use the same reservations, canonical paths and holds as crew status.
+      const claimed = next ? claim(who, { id: next.id }) : null;
+      const seenStaffing = new Set();
+      for (const entry of staffing) {
+        if (!Object.hasOwn(ids, entry.piece)) throw new Refused(`staffing entry references unknown plan piece ${entry.piece}`);
+        if (ids[entry.piece] === claimed?.id) throw new Refused(`staffing entry must not target the claimed first piece ${entry.piece}`);
+        if (seenStaffing.has(entry.piece)) throw new Refused(`duplicate staffing entry for plan piece ${entry.piece}`);
+        seenStaffing.add(entry.piece);
+      }
+      if (canStaff(run)) {
+        const ready = new Set(staffingReady(run, piecesOf(run)));
+        const missing = Object.keys(ids).filter(key => ready.has(ids[key]) && !seenStaffing.has(key));
+        if (missing.length > 0) {
+          throw new Refused(`Each eligible piece needs an estimate or abstain:true in plan.staffing, missing: ${missing.join(', ')}`);
+        }
+      }
+      for (const entry of staffing) recordEstimate(run, member, ids[entry.piece], entry);
+      return { scope, pieces: ids, claimed };
     });
   }
 
@@ -1669,6 +1790,6 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     askOwner, answer, message, releaseByService, revive, unread, woken, setStatus, releaseReason, answeredQuestions, scopeOf, summaries, notes, setConversation,
     createRun, starterOf, forAnotherRun, startRound, newRound, rebrief, addReporter, renewToken, addMember, memberOfToken, endMember, merged, ownerNote,
     status, brief, planAdd, premise, pieceAdd, pieceAmend, pieceDrop, pieceList, pieceShow, claim, release,
-    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, wake, retire, keptAs, startedIn, startFailed, resumeStarts,
+    noteAdd, noteEdit, noteDelete, noteConfirm, noteSearch, say, inbox, wait, recruit, submitEstimate, latestEstimate, evaluateStaffing, wake, retire, keptAs, startedIn, startFailed, resumeStarts,
   };
 }

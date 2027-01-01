@@ -103,7 +103,7 @@ const TABLES = {
   members: {
     fields: {
       run_id: matches('uuid'), id: member, config: memberConfig, status: oneOf(MEMBER_STATUS), worktree: absolutePath,
-      conversation_id: orNull(string(1, 200, true)), token_hash: matches('sha256'), recruited_by: orNull(member), recruit_reason: orNull(string(1, 500)),
+      conversation_id: orNull(string(1, 200, true)), token_hash: matches('sha256'), recruited_by: orNull(either(member, oneOf(['service']))), recruit_reason: orNull(string(1, 500)),
       failed_turns: whole(0), created_at: time, updated_at: time,
     },
     rules: row => [(row.recruited_by === null) !== (row.recruit_reason === null) && ['recruit_reason', 'is set exactly when recruited_by is']],
@@ -167,7 +167,7 @@ const TABLES = {
     fields: { id: whole(1), run_id: matches('uuid'), at: time, actor, kind: string(1, 64, true), subject: string(0, 64, true), detail: string(0, OWNER_QUESTION_DETAIL) },
     // JSON escaping can expand a 1000-character reason to six times its original length.
     rules: row => {
-      const limit = ['owner_question', READY_KIND].includes(row.kind) ? OWNER_QUESTION_DETAIL : LONG_DETAILS.has(row.kind) ? STAFFING_DETAIL : 2000;
+      const limit = ['owner_question', 'staffing_estimate', READY_KIND].includes(row.kind) ? OWNER_QUESTION_DETAIL : LONG_DETAILS.has(row.kind) ? STAFFING_DETAIL : 2000;
       return [row.detail.length > limit && ['detail', `must not exceed ${limit} characters`]];
     },
   },

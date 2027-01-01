@@ -195,14 +195,16 @@ It exits 0 when work is complete, 3 when work remains, 4 when a question needs a
 
 ### One member first: `--policy` and `--intent`
 
-`codedeck-crew run --profile standard --auto-checks --policy adaptive-v1 --intent deliver` starts one member, [the agent whose turn it is](#who-starts-a-run), who builds the whole brief unless a peer pays off. CodeDeck adds these options for its [Adaptive workflow](../docs/steering/product.md#adaptive-workflow).
+`codedeck-crew run --profile standard --auto-checks --policy adaptive-v2 --intent deliver` starts [the agent whose turn it is](#who-starts-a-run). CodeDeck pins this policy on new [Adaptive workflow](../docs/steering/product.md#adaptive-workflow) runs. Resuming an earlier run keeps its saved policy.
 
-- Both options are needed together, with `--auto-checks`. The policy is `adaptive-v1` and the intent `deliver` or `diagnose`. Any other value is refused before a member starts.
+- Both options are needed together, with `--auto-checks`. The policy is `adaptive-v2` or `adaptive-v1`, and the intent is `deliver` or `diagnose`.
 - The profile must use self staffing. Later rounds keep the profile of the first one.
 - The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. When the file has `phases`, only those phases count. A file that does not match its digest is refused.
 - The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
 - `crew recruit --config <name> --reason <text> --piece <id> --handoff <text> --estimate '<json>'` asks for a peer for one open piece. Crew decides: it wakes a free peer, starts a new one, or keeps the assignment and says why. The piece is reserved for the peer at once, and its first message names the output and the stop condition of the estimate. Sending the same request again gives the same decision and starts nothing. When the reservation has ended since, `next` says so and how the piece stands.
-- A peer is added only when the piece waits for nothing, shares no path with work in hand, fits the limits of the profile, and the estimate shows an earlier finish. A profile with `active` 1 never gets one. Each later round begins with one member again.
+- With v2 and room for another member, `crew plan add --file <json>` must include one `staffing` entry per independent piece left ready after the first claim. Each entry names the plan key in `piece`, a profile `config`, a `reason`, a `handoff` and either an `estimate` or `abstain: true`. Estimate durations use board IDs in plan order after the split ID. An abstention records `keep / no_basis`.
+- The coordinator evaluates these entries as the first builder works. It can reserve work for an idle peer or start a new member when the estimated finish improves after overhead and the profile, paths and dependencies permit it. A `depends_on` prerequisite blocks development. With v2, `merge_after` lets a reserved peer build early and still requires the earlier merge before finishing.
+- In `crew status`, `staffing.ready` lists opportunities, `staffing.decisions` gives the latest service decisions and `staffing.merged` gives measured time from last claim to merge. Update an estimate during the turn with `crew estimate --file <json>`, using a single entry with a board ID in place of the plan key. The coordinator logs the decision, reason code and projected gain when available.
 - `crew piece add` for work that shares a unit and a path with an open or claimed piece adds it to that piece, with its units and paths named. The piece keeps its own paths: `crew piece amend` adds others.
 - With `diagnose`, a piece is finished without a change. A changed file is refused by name.
 
@@ -237,7 +239,7 @@ crew ask-owner --kind behaviour --targets R1 --dependants R2 --question "Keep or
 
 ### Repairs that fail again
 
-An adaptive round that builds (`--intent deliver`) keeps a ledger with one chain per broken product rule. The rule keeps its number (`R1`), cases and used attempts when the work gets another name, file, check or member. Rounds without `--policy adaptive-v1` have no ledger and keep their own rules.
+An adaptive round that builds (`--intent deliver`) keeps a ledger with one chain per broken product rule. The rule keeps its number (`R1`), cases and used attempts when the work gets another name, file, check or member. Rounds without an Adaptive policy have no ledger and keep their own rules.
 
 | Stage | Who | What is needed |
 |---|---|---|

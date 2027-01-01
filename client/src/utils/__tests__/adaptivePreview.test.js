@@ -25,6 +25,7 @@ describe('the adaptive preview answer', () => {
   });
 
   it.each([
+    adaptive({ policy: 'adaptive-v2' }),
     adaptive({ intent: 'diagnose', progressFile: null, phase: null, attachments: [], obligations: [{ id: 'R1', text: 'Why', phase: null }] }),
     adaptive({ obligationCount: 60, obligations: Array.from({ length: 50 }, (_, i) => ({ id: `R${i}`, text: 't', phase: null })) }),
     adaptive({ profile: { name: 'trial', limits: limits({ tokens: 200000 }) } }),

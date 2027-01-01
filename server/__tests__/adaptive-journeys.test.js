@@ -155,14 +155,23 @@ test('the export names its rows', () => assert.match(read(), /^rows=/));
   it('settles each of twelve reports with three shared fixes, though a member dies at work', async () => {
     stage = await startStage({
       files: { 'labels.txt': 'old\n', 'dates.txt': 'old\n', 'totals.txt': 'old\n' },
-      members: async ({ you, status, crew, refusal, file, recruit, record, once, marked, until, pieces, deliver, exit }) => {
+      members: async ({ you, status, crew, refusal, file, once, marked, until, pieces, deliver, exit }) => {
         const names = ['labels', 'dates', 'totals'];
         if (status.holds?.kind === 'split') {
-          const reply = crew('plan', 'add', ...file({ scope: 'phase', reason: 'Twelve reports with three causes', pieces: names.map((name, index) => ({
+          const minute = 60_000;
+          const staffing = [
+            { piece: 'dates', config: 'builder', reason: 'Separate files', handoff: 'Repair the dates', estimate: {
+              basis: { kind: 'judgement', evidence: 'The parts are of about the same size' },
+              work: [8, 6, 6].map((minutes, i) => ({ piece: 'P' + (i + 1), ms: minutes * minute })),
+              startupMs: minute, briefingMs: minute, integrationMs: minute, verificationMs: 0, exclusive: [],
+              output: 'Repaired dates', stop: 'When the date checks pass',
+            } },
+            { piece: 'totals', config: 'builder', reason: 'No estimate for a third builder', handoff: 'Repair the totals', abstain: true },
+          ];
+          crew('plan', 'add', ...file({ scope: 'phase', staffing, reason: 'Twelve reports with three causes', pieces: names.map((name, index) => ({
             key: name, title: `Repair ${name}`, goal: `The reports about ${name}`, covers: [1, 2, 3, 4].map(nth => `T${index * 4 + nth}`),
             paths: [`${name}.txt`, `tests/${name}.test.cjs`], depends_on: [],
           })) }));
-          record('recruited', recruit(reply.pieces.dates, 'Repair the dates'));
           await until('the peer works', () => marked('peer-died'));
         }
         if (you !== 'm1' && once('peer-died')) exit(1);
@@ -191,6 +200,7 @@ test('the export names its rows', () => assert.match(read(), /^rows=/));
     expect(board(stage).events('merged')).toHaveLength(3);
     for (const name of ['labels', 'dates', 'totals']) expect(product(stage, `${name}.txt`)).toBe('new\n');
     expect(marked(stage, 'peer-died')).toBe(true);
+    expect(board(stage).events('staffing_decision').some(row => row.actor === 'service' && JSON.parse(row.detail).action === 'recruit')).toBe(true);
     expect(workers().length).toBeGreaterThanOrEqual(2);
 
     // The control: eleven proofs do not close twelve reports, although one fix covers the twelfth.

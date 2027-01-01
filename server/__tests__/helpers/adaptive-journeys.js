@@ -160,7 +160,7 @@ const ask = (...args) => crew('ask-owner', ...args);
 const holding = () => crew('status').holds;
 const explain = summary => crew('finish', '--summary', summary);
 const inbox = () => crew('inbox').items.map(one => one.text);
-const plan = (reason, planned) => crew('plan', 'add', ...file({ scope: 'phase', reason, pieces: planned }));
+const plan = (reason, planned, staffing) => crew('plan', 'add', ...file({ scope: 'phase', reason, pieces: planned, staffing }));
 const members = ${members.toString()};
 if (you === 'reporter') report();
 else await members({ you, status, crew, refusal, record, file, pause, until, mark, marked, once, git, pieces, deliver, recruit, ask, inbox, plan, holding, explain,

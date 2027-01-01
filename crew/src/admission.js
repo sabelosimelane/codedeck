@@ -1,5 +1,6 @@
 /** Pure staffing decisions over the current board and a caller-supplied estimate. */
 import { overlap } from './board/paths.js';
+import { reservationCheck } from './staffing.js';
 import { demand, isObject, integer } from './guard.js';
 
 const DAY_MS = 86_400_000;
@@ -87,7 +88,7 @@ function cyclic(pieces) {
 }
 
 /** Simulate completions at event times. Return null when the board cannot finish. */
-function scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer }) {
+function scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer, barrier = false }) {
   const remaining = pieces.filter(unfinished);
   const queue = new Map(remaining.map(piece => [piece.id, piece]));
   const completed = new Set(pieces.filter(piece => piece.status === 'merged').map(piece => piece.id));
@@ -118,8 +119,11 @@ function scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer }) {
   }
 
   function ready(piece) {
+    // Only the peer receiving this reservation may begin ahead of a merge.
+    // Ordinary claims take the first merge-ready piece in plan order.
+    const startPrereqs = barrier && piece.id === reservedId ? piece.depends_on : prerequisites(piece);
     return piece.status === 'open'
-      && prerequisites(piece).every(id => completed.has(id))
+      && startPrereqs.every(id => completed.has(id))
       && slots.every(({ running }) => {
         if (!running) return true;
         const other = running.piece;
@@ -129,11 +133,18 @@ function scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer }) {
   }
 
   while (queue.size || slots.some(slot => slot.running)) {
-    for (const slot of slots) {
-      if (slot.running?.end !== now) continue;
-      completed.add(slot.running.piece.id);
-      slot.running = null;
-    }
+    // Resolve all merges at this instant, including chains in reverse slot order.
+    let merged;
+    do {
+      merged = false;
+      for (const slot of slots) {
+        if (!slot.running || slot.running.end > now) continue;
+        if (barrier && slot.running.piece.merge_after.some(id => !completed.has(id))) continue;
+        completed.add(slot.running.piece.id);
+        slot.running = null;
+        merged = true;
+      }
+    } while (barrier && merged);
     for (const slot of slots) {
       if (slot.running) continue;
       if (slot === reserved && reservedId !== null) {
@@ -148,23 +159,25 @@ function scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer }) {
       }
     }
 
-    const events = slots.flatMap(slot => slot.running ? [slot.running.end] : []);
+    const events = slots.flatMap(slot => slot.running && slot.running.end > now ? [slot.running.end] : []);
     if (reservedId !== null && newcomer.readyMs > now) events.push(newcomer.readyMs);
-    if (!events.length) return queue.size === 0 ? now : null;
+    if (!events.length) {
+      return queue.size === 0 && !slots.some(slot => slot.running) ? now : null;
+    }
     now = Math.min(...events);
   }
   return now;
 }
 
 /** Workers are member IDs paired with their held piece ID, or null when free. */
-export function projectFinish({ pieces, workers, estimate, sharedPaths, newcomer }) {
+export function projectFinish({ pieces, workers, estimate, sharedPaths, newcomer, barrier = false }) {
   validateEstimate(estimate);
   if (newcomer !== null) {
     integer(newcomer.readyMs, 'newcomer.readyMs', 0, Number.MAX_SAFE_INTEGER);
     demand(pieces.some(piece => piece.id === newcomer.pieceId && piece.status === 'open' && unfinished(piece)),
       'newcomer.pieceId must name an open work piece');
   }
-  const finish = scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer });
+  const finish = scheduleFinish({ pieces, workers, estimate, sharedPaths, newcomer, barrier });
   demand(finish !== null, 'projection cannot finish the remaining work');
   return finish;
 }
@@ -180,7 +193,7 @@ function matchesWork(estimate, remaining) {
     && estimate.exclusive.every(row => row.pieces.every(id => ids.has(id)));
 }
 
-export function admit({ request, estimate, units, pieces, members, sharedPaths, limits, started, budget }) {
+export function admit({ request, estimate, units, pieces, members, sharedPaths, limits, started, budget, barrier = false }) {
   const target = pieces.find(piece => piece.id === request.pieceId);
   if (target?.status !== 'open' || target.kind === 'split'
     || pieces.some(piece => piece.kind === 'split' && piece.status !== 'merged')) return decision('not_open');
@@ -190,7 +203,8 @@ export function admit({ request, estimate, units, pieces, members, sharedPaths, 
   if (units.some(unit => !covered.has(unit))) return decision('uncovered');
   if (cyclic(remaining)) return decision('cycle');
   const merged = new Set(pieces.filter(piece => piece.status === 'merged').map(piece => piece.id));
-  if (prerequisites(target).some(id => !merged.has(id))) return decision('dependency');
+  const startPrereqs = barrier ? target.depends_on : prerequisites(target);
+  if (startPrereqs.some(id => !merged.has(id))) return decision('dependency');
 
   const held = new Map(remaining.filter(isHeld).map(piece => [piece.claimed_by, piece]));
   if ([...held.values()].some(piece => overlap(target.paths, piece.paths, sharedPaths) !== null)) return decision('path_conflict');
@@ -210,11 +224,15 @@ export function admit({ request, estimate, units, pieces, members, sharedPaths, 
     if (members.length >= limits.active) return decision('active_limit');
     if (started >= limits.total) return decision('total_limit');
   }
+  if (barrier && target.merge_after.some(id => !merged.has(id))) {
+    if (target.turns_used + 2 > limits.turnsPerPiece) return decision('turn_limit');
+    if (!reservationCheck(pieces, sharedPaths, limits.active)([target])) return decision('dependency');
+  }
 
   const workers = members.filter(member => held.has(member.id) || member.id === request.requester
     || (member.status === 'working' && !member.resting))
     .map(member => ({ id: member.id, pieceId: held.get(member.id)?.id ?? null }));
-  const context = { pieces, workers, estimate, sharedPaths };
+  const context = { pieces, workers, estimate, sharedPaths, barrier };
   const readyMs = sumMs(peer ? 0 : estimate.startupMs, estimate.briefingMs);
   const withoutMs = scheduleFinish({ ...context, newcomer: null });
   const projected = scheduleFinish({ ...context, newcomer: { pieceId: target.id, readyMs } });
