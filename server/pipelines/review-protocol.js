@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import { buildCandidateManifest } from './candidate-manifest.js';
+import { buildRemoteManifest } from './remote-manifest.js';
 import {
   selectReviewScope,
   validateReviewEventBody,
@@ -64,8 +65,11 @@ function readStatus(read, what) {
  * Phase 2 identity), with each repository's base and head. A manifest with missing inputs has no
  * digest, and a review of it is not called independent.
  */
-export function createLocalManifest({ listRunPlaces, execFile, fs, qualityStore } = {}) {
+export function createLocalManifest({ listRunPlaces, execFile, fs, qualityStore, remoteManifest } = {}) {
   if (typeof listRunPlaces !== 'function') throw new TypeError('createLocalReviewCandidate: listRunPlaces must be a function');
+  if (remoteManifest !== undefined && typeof remoteManifest !== 'function') {
+    throw new TypeError('createLocalManifest: remoteManifest must be a function');
+  }
   return async function reviewCandidate(run) {
     const places = await listRunPlaces(run, { includeGit: true });
     if (!Array.isArray(places?.worktrees) || places.worktrees.length === 0) throw new Error(`review candidate: run ${run.id} lists no worktrees`);
@@ -86,10 +90,14 @@ export function createLocalManifest({ listRunPlaces, execFile, fs, qualityStore 
         required[index].add(indexed ? indexed[2] : source.path);
       }
     }
-    return buildCandidateManifest({
+    const options = {
       repositories: trees.map((tree,i) => ({ ...tree, requiredInputs:[...required[i]],
         progressFile: tree.worktreePath === run.worktreePath ? run.definition.progressFile : null })),
       ...(delivery ? {releaseNotes:run.definition.steps.some(step => step.commitCapability === 'commit-v1'),environment:{host:run.host,node:process.version,platform:process.platform,arch:process.arch}} : {}),
+    };
+    if (remoteManifest) return buildRemoteManifest(remoteManifest, options);
+    return buildCandidateManifest({
+      ...options,
       ...(execFile ? { execFile } : {}),
       ...(fs ? { fs } : {}),
     });

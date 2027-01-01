@@ -1,4 +1,5 @@
 import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
+import { createRemoteVerification } from './remote-verification.js';
 import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts } from './repair-premises.js';
@@ -315,8 +316,10 @@ export function createRunEngine({
     const tools = remote ? resolveHostTools?.(run.host) : null;
     if (remote && (!tools?.fs || typeof tools.execFile !== 'function'))
       throw new Error('Cannot inspect Test evidence on the selected host');
-    const options = remote ? { ...candidateOptions, fs: tools.fs, execFile: tools.execFile } : candidateOptions;
-    return { buildManifest: createLocalManifest(options), fs: options.fs, ...(remote ? { execFile: options.execFile } : {}),
+    const host = remote ? createRemoteVerification(tools.runner) : null;
+    const options = remote ? { ...candidateOptions, fs: tools.fs, remoteManifest: host.remoteManifest } : candidateOptions;
+    return { buildManifest: createLocalManifest(options), fs: options.fs,
+      ...(remote ? { execFile: tools.execFile, verifyWorkspace: host.verifyWorkspace } : {}),
       readPlan: remote ? run => readRunPlanBreakdown({ run, fs: tools.fs }) : readPlan };
   }
 

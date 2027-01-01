@@ -1,5 +1,19 @@
 # Changelog
 
+## [2027-01-01] - Run Adaptive verification on the project’s SSH host
+
+### Executive Summary
+* Remote verification can now read the project’s shared launcher link and check changes in an isolated copy on the same machine as the project. CodeDeck gathers the file digests in one remote operation.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `server/host-fs.js` reads link text without resolving the target. `server/pipelines/verify-workspace.js` leaves the tracked external dev-scripts launcher out of the copy and refuses attempts to recreate it.
+  * `server/pipelines/run-engine.js`, `test-protocol.js` and `review-protocol.js` use the selected host for inspection, workspace creation, comparisons and validated test corrections, including after reattachment.
+* **🛠️ Codebase**
+  * `server/pipelines/verify-host.js`, `remote-verification.js` and `remote-manifest.js` run the existing verification routines on the host and validate results. `server/command-runner.js` supplies bounded SSH input. `server/package.json` and `package-lock.json` declare the existing esbuild version for the server.
+* **🧪 Tests**
+  * Server tests in `adaptive-verify-isolation`, `command-runner`, `remote-manifest`, `remote-verification` and `verify-workspace` cover remote routing, malformed results, link handling, stale writes, dependency protection and accepted test corrections.
+
 ## [2027-01-01] - Share remote terminals between workflows and viewers
 
 ### Executive Summary

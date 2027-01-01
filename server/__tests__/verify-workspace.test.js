@@ -144,6 +144,61 @@ for (const interveningWrite of [false, true]) {
   });
 }
 
+const sharedLauncher = '/home/example/git/dev-scripts/server.sh';
+
+async function launcherLink(root, name = 'server.sh', link = sharedLauncher, tracked = true) {
+  const path = join(root, name);
+  await fs.mkdir(dirname(path), { recursive: true });
+  await fs.symlink(link, path);
+  if (tracked) execFileSync('git', ['-C', root, 'add', '--', name], { stdio: 'pipe' });
+  return path;
+}
+
+test('omits a tracked shared server launcher without following it or reporting a deletion', async t => {
+  const { api, options, repositories } = await fixture(t);
+  const launcher = await launcherLink(options.worktreePath);
+  await launcherLink(repositories[1].worktreePath, 'server.sh', 'untracked.js');
+  const stats = vi.spyOn(fs, 'lstat');
+  const physical = vi.spyOn(fs, 'realpath');
+  const { places } = await api.openVerifyWorkspace(options);
+  await assert.rejects(fs.lstat(join(places[0].path, 'server.sh')), { code: 'ENOENT' });
+  assert.equal(await fs.readlink(join(places[1].path, 'server.sh')), 'untracked.js');
+  assert.deepEqual(await api.readWorkspaceChanges({ places, execFile }), []);
+  assert.equal(await fs.readlink(launcher), sharedLauncher);
+  assert.ok(!physical.mock.calls.some(([path]) => path === launcher || path === sharedLauncher));
+  assert.ok(!stats.mock.calls.some(([path]) => path === sharedLauncher || path.startsWith(launcher + '/')));
+});
+
+for (const [kind, create] of [
+  ['file', path => fs.writeFile(path, 'replacement')],
+  ['link', path => fs.symlink(sharedLauncher, path)],
+  ['directory', path => fs.mkdir(path)],
+]) {
+  test(`refuses recreating an omitted launcher as a ${kind} in Verify`, async t => {
+    const { api, options } = await fixture(t);
+    const launcher = await launcherLink(options.worktreePath);
+    const { places } = await api.openVerifyWorkspace(options);
+    await create(join(places[0].path, 'server.sh'));
+    await assert.rejects(api.readWorkspaceChanges({ places, execFile }), /server\.sh/);
+    assert.equal(await fs.readlink(launcher), sharedLauncher);
+  });
+}
+
+for (const [kind, name, target, tracked] of [
+  ['untracked', 'server.sh', sharedLauncher, false],
+  ['nested', 'app/server.sh', sharedLauncher, true],
+  ['misnamed', 'dev.sh', sharedLauncher, true],
+  ['relative', 'server.sh', '../dev-scripts/server.sh', true],
+  ['unnormalized', 'server.sh', '/home/example/../dev-scripts/server.sh', true],
+  ['unrelated', 'server.sh', '/home/example/not-dev-scripts/server.sh', true],
+]) {
+  test(`refuses an escaping ${kind} launcher link`, async t => {
+    const { api, options } = await fixture(t);
+    await launcherLink(options.worktreePath, name, target, tracked);
+    await assert.rejects(api.openVerifyWorkspace(options), /relative link inside its repository/);
+  });
+}
+
 test('refuses escaping links and never publishes a partial workspace', async t => {
   const { api, options, repositories } = await fixture(t);
   assert.equal(typeof api.openVerifyWorkspace, 'function');
