@@ -74,7 +74,7 @@ import { committedDocumentFs } from '../pipelines/committed-documents.js';
 import { createRunProgressReader, isProgressFileInWorktree, closingStepNeedsPhases, parsePhaseBreakdown } from '../pipelines/run-progress.js';
 import { applyMainChanges, clearMainChanges, listMainChanges, snapshotMainChanges } from '../tasks/main-changes.js';
 import { feedbackPath } from '../pipelines/run-notes.js';
-import { buildStepGuidance } from '../pipelines/step-guidance.js';
+import { LARGEST_PLANNED_CHECK, buildStepGuidance } from '../pipelines/step-guidance.js';
 import { buildPrompt as buildPassPrompt } from '../terminal-workflow.js';
 import {
   preflight as defaultPreflight,
@@ -2245,8 +2245,11 @@ export function createPipelinesRouter(deps) {
       if (pinned) built.adaptive = pinned;
       if (checks) built.checks = checks;
       built.notesDir = `.codedeck/runs/${runId.slice(0, 8)}`;
+      // Its text comes only when a check starts; without room for it the run would fail in the middle.
+      const pacing = checks ? plannedCheckSteps(built.steps) : null;
       for (let index = 0; index < built.steps.length; index++) {
         const guidance = buildStepGuidance(built, index, {
+          ...(pacing?.checkIndex === index ? LARGEST_PLANNED_CHECK : {}),
           worktreePath: names.worktreePath,
           places,
           ...(built.steps[index].approval ? { feedbackPath: feedbackPath(built, index) } : {}),

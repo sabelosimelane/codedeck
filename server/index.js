@@ -71,6 +71,7 @@ import { createPipelinesRouter } from './routes/pipelines.js';
 import { createAgentReliabilityRouter } from './routes/agent-reliability.js';
 import { createAgentReliability } from './pipelines/agent-reliability.js';
 import { createResumeCausesRouter } from './routes/resume-causes.js';
+import { createRunTurnsRouter } from './routes/run-turns.js';
 import { createResumeCauses } from './pipelines/resume-causes.js';
 import { createObjectiveCollector } from './pipelines/objective-collector.js';
 import { createBoardRecords } from './pipelines/board-records.js';
@@ -1315,6 +1316,7 @@ const pipelinesRouter = createPipelinesRouter({
 // mounted in front of it: the pipelines router answers 404 for any path of its own it does not know.
 app.use(createAgentReliabilityRouter({ service: createAgentReliability(db) }));
 app.use(createResumeCausesRouter({ service: createResumeCauses(db) }));
+app.use(createRunTurnsRouter({ runStore: pipelineRunStore }));
 app.use(createObjectivesRouter({
   runStore: pipelineRunStore,
   projection: createObjectiveProjection({ runStore: pipelineRunStore, requestStore: pipelineRequestStore, links: qualityLinks, readRunClock, boardRecords }),

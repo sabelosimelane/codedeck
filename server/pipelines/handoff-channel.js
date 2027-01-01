@@ -6,6 +6,8 @@ import { readFile } from 'node:fs/promises';
 import { NOTES_DIR, verifiedRunFolder, writeHandoffFile } from './run-notes.js';
 
 const requestPattern = /^(\d{1,2}-[1-9]\d*) ([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}) (COMPLETE|CONTINUE)$/;
+/** Opens the line that names the pinned list of covered phases in a sent command. */
+export const COVERAGE_PREFIX = 'Covered phases brief SHA-256: ';
 const clean = text => redactReviewText(text.replace(/[\x00-\x09\x0b-\x1f\x7f-\x9f]/g, ''));
 async function inspect(fs, target) {
   try { return await fs.lstat(target); }
@@ -80,7 +82,7 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
   const guidance = hints+'Before submitting a handoff, from the worktree root run node '+notesDir+
     '/validate-handoff.mjs with your proposed status (CONTINUE or COMPLETE) if Node is available. Fix rejected evidence before submitting. READY applies only to this stage. Record an essential check you cannot run as skipped, with what you tried. Never substitute a skip for a pass.';
   const request = path.join(worktreePath,notesDir,'handoff-request.txt');
-  // A step has either an independent brief or a repair brief. Both must survive
+  // A step has an independent brief, a repair brief or a list of covered phases. Each must survive
   // previews and restarts without being overwritten by proof instructions.
   const briefName = 'handoff-brief-'+scope+'.txt';
   const digest = text => createHash('sha256').update(text).digest('hex');
@@ -121,6 +123,16 @@ export async function openHandoffChannel({worktreePath,notesDir,stepIndex,attemp
       await pin(text);
       return 'Repair brief SHA-256: '+briefDigest+'\nRead '+notesDir+'/'+briefName+
         ' in full before editing. Follow all findings and any DESIGN and REGRESSION requirements. Use NEEDS_INPUT if the file is unavailable or its hash differs.';
+    },
+    // For a step without an independent brief: nothing it may read is withheld from it.
+    async pinCoverage(text, { includesPrompt = false } = {}) {
+      if (typeof includesPrompt !== 'boolean') throw new TypeError('Expected includesPrompt boolean');
+      await pin(text);
+      const describes = includesPrompt
+        ? 'It holds the step prompt and every phase this check covers.'
+        : 'It lists every phase this check covers.';
+      return COVERAGE_PREFIX+briefDigest+'\nRead '+notesDir+'/'+briefName+
+        ' in full first. '+describes+' Use NEEDS_INPUT if the file is unavailable or its hash differs.';
     },
     async pinDeliveries(text) {
       const name = 'handoff-deliveries-'+scope+'.txt';

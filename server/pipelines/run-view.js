@@ -8,7 +8,7 @@ import { readRunProgress, createRunProgressReader, createCachedProgressReader } 
 import { canReclaimReleasedTaskRun } from './released-task-run.js';
 import { afterRunChecks } from './after-run-checks.js';
 import { builtSinceCheck, newlyBuiltPhases, unbuiltPhases } from './developer-turns.js';
-import { plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
+import { countedRounds, plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
 
 // How long a remote run's progress answer is reused: views poll every two seconds, and every
 // read on a remote host is several SSH round trips.
@@ -54,7 +54,7 @@ function describeLimitPause(run) {
     ...(defStep.repeat.mode === 'loop_back' ? { toStepIndex: defStep.repeat.toStepIndex } : {}),
     maxRounds: defStep.repeat.max,
     extraRounds: progress.extraRounds ?? 0,
-    roundsCompleted: progress.roundsCompleted,
+    roundsCompleted: countedRounds(progress),
     attempt: progress.attempt,
     limit: progress.limit ?? null,
     ...(progress.limit === 'phase' && progress.phaseBudget?.position === 0 && defStep.repeat.noProgressRounds === undefined
@@ -140,7 +140,7 @@ function buildRunView(run, decisionCount, runProgress, latestNotes, inheritedSes
         priorSessionIds: progress.priorSessionIds,
         attempt: progress.attempt,
         iteration: progress.iteration,
-        roundsCompleted: progress.roundsCompleted,
+        roundsCompleted: countedRounds(progress),
         extraRounds: progress.extraRounds ?? 0,
         ...phaseBudgetView(defStep.repeat, progress, runProgress),
         detail: progress.detail,

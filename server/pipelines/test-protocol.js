@@ -17,7 +17,7 @@ import * as localWorkspace from './verify-workspace.js';
 import { execFile as localExecFile } from 'node:child_process';
 import localFs from 'node:fs/promises';
 import { join } from 'node:path';
-import { selectReviewScope, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions, boundaryRow } from './review-scope.js';
+import { selectReviewScope, coveredNames, plannedCheckTarget, traceProblem, boundaryProblem, traceInstructions, boundaryInstructions, boundaryRow } from './review-scope.js';
 
 const rules = [
   ['contract', /contract|schema|payload|consumer|validator|serializ|\.proto\b|graphql|api\b/i],
@@ -292,13 +292,14 @@ export function baselineMatches(proof, repositories, receipt, environment) {
   return baselineProblem(proof, repositories, {...receipt, candidateEnvironment:environment}) === null;
 }
 
-function testBrief(header, risks, snapshot, plan, repairs = false) {
-  const {scope} = selectReviewScope({plan});
+function testBrief(header, risks, snapshot, {scope, phases}, repairs = false) {
   return [
     repairs ? 'Derive adverse cases from the repairs and what they affect. Cover the kinds below only where a repair touches them.'
       : 'Before consulting prior passes, derive adverse cases from changed boundaries and their interactions across phases.',
     'Check recovery, cancellation, changed permissions, races, duplicate delivery, stale support at action time, retry before and after persistence, disabled paths and sizes below, at and above limits.',
     'Trace producer → validator → consumer → visible outcome. Compare real versioned or independently pinned contracts with mocks. Use failing assertions or controlled local mutations only. Never change live data.',
+    phases ? 'Target ' + plannedCheckTarget(phases) + ' and affected interactions. Run the tests of '
+      + (phases.length > 0 ? 'those phases' : 'that work') + ' and the build or type check of each changed package. Do not run the full suite: the final check does.' :
     scope === 'phase' ? 'Target this phase and affected interactions.' :
       (repairs ? 'Target the repairs and what they affect.' : 'Reconcile the whole change.') + ' On feature closure run suites sequentially across changed repositories. Keep targeted workflows scoped. Respect project worker limits.',
     'Preserve stable check IDs. For each failed behaviour use CONTINUE and a matching REPAIR line. Change only unlocked tests. Record skipped and flaky outcomes with reasons.',
@@ -513,7 +514,7 @@ function decline(stage, file, problems, action = 'correct') {
   return {ok:false, action, stage, reason, report, correction, ...(stage==='test-initial' ? {followUp:true} : {})};
 }
 
-export async function prepareTest({run, stepIndex, attempt, store, timing, buildManifest, readPlan, readStepNote, fs,
+export async function prepareTest({run, stepIndex, attempt, store, timing, buildManifest, readPlan, readStepNote, fs, plannedCheck,
   execFile = localExecFile, verifyWorkspace = localWorkspace}) {
   const step = run.definition.steps[stepIndex];
   if (!step.testCapability || run.purpose === 'eval' || !store || !run.definition.notesDir) return null;
@@ -530,7 +531,13 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
   const risks = applicableRisks(snapshot.body, before.repositories);
   const header = 'TEST-PROOF ' + attempt + ' ' + before.manifestDigest;
   const plan = await readPlan(run);
-  const scope = selectReviewScope({plan});
+  const scope = selectReviewScope({plan, plannedCheck});
+  // What a planned check is about; null for any other pass.
+  const planned = scope.phases ? {
+    header: scope.phases.length > 0 ? 'Planned check of ' + coveredNames(scope.phases) + '. Run the tests of these phases'
+      : 'Planned check of ' + plannedCheckTarget([]) + '. Run the tests of that work',
+    target: scope.phases.length > 0 ? 'the covered phases' : 'that work',
+  } : null;
   const intermediate = scope.scope === 'phase';
   const canReverify = delivery && step.testCapability === 'test-v1' && step.readOnly === false
     && step.repeat?.mode === 'loop_back' && stepIndex === run.definition.steps.length - 1
@@ -552,7 +559,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
     }
   }
   // A repair round (review-protocol) asks for the same records about less of the change.
-  const briefFor = repairs => testBrief(header, risks, snapshot.body, plan, repairs) + closingLines;
+  const briefFor = repairs => testBrief(header, risks, snapshot.body, scope, repairs) + closingLines;
   // Kept apart from the brief: the engine sends these lines inline when the command has room and
   // otherwise pins them, whole, in the brief file the agent is told to read first.
   const dependencyLines = [];
@@ -576,7 +583,7 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       : 'First derive adverse cases from the owner request and acceptance criteria. Do not read earlier step notes, README.md, brief.md, repair lists or previous verdicts until CodeDeck asks you to reconcile. Defer any conflicting sequencing instructions below. Respect all safety, scope and resource constraints.',
     'Request: '+JSON.stringify(run.input),
     'Acceptance criteria: '+JSON.stringify((snapshot.body.requirements ?? []).map(({id,excerpt})=>({id,excerpt}))),
-    'For this phase or change, exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. ' + BLOCKED_CHECK,
+    (planned ? 'For what this check covers' : 'For this phase or change') + ', exercise a realistic failure path and a control through the actual consumer. Check interacting risks, including state changes and mode-specific limits where applicable. Use focused local checks only, without edits outside run notes. Record actual outputs and a reproducible command. ' + BLOCKED_CHECK,
     'Use stable scenario IDs without run or round numbers. Give genuinely different checks distinct IDs. Keep the original risk category when retesting.',
     'In the initial note include the coverage records below. In combined Review and Test use one shared set. Record every defect as a failing PROOF, and also as a FINDING in combined review.',
     ...(movedRule ? [movedRule] : []),
@@ -672,10 +679,11 @@ export async function prepareTest({run, stepIndex, attempt, store, timing, build
       ...(movedRule ? [movedRule] : []),
       ...(timing ? [timing.workflowGuidance(run)] : []),
       intermediate
-        ? 'Intermediate phase. Run only affected checks and mandatory phase gates. Defer the full regression suite.'
+        ? (planned ? planned.header + ', the build or type check of each changed package and mandatory phase gates.' : 'Intermediate phase. Run only affected checks and mandatory phase gates.')
+          + ' Defer the full regression suite.'
         : 'Final acceptance. Reproduce outstanding failures first, then check affected behaviour. If these pass, run each required full suite once on the final candidate.',
       ...(intermediate ? [] : [knownSuiteRule]),
-      'For CONTINUE verify this phase, affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
+      'For CONTINUE verify '+(planned ? planned.target : 'this phase')+', affected interactions and outstanding repairs. Do not replay unrelated historical passes during intermediate work. Report every new failure. For COMPLETE cover every outstanding ID and run all required final suites. Reuse passing evidence only for identical inputs. Brackets indicate mandatory risk. Exercise that risk, never relabel a different check.',
       ...(repairs.length ? ['Recheck prior failures: '+repairs.map(format).join(', ')] : []),
       'Write a separate PROOF for each required ID exactly as listed, without the risk annotation. Grouped prose, ranges and renamed IDs do not count. Reuse matching current evidence and run only missing probes.',
       'Required check IDs: '+remaining.filter(id=>!cases.get(id)?.failed && (!intermediate || findings.has(id))).map(format).join(', '),

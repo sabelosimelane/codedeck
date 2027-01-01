@@ -8,10 +8,11 @@ import { workflowCapabilities } from '../../shared/workflow-capabilities.mjs';
 const SHA256 = /^[a-f0-9]{64}$/;
 export const REVIEW_CAPABILITIES = Object.freeze(['independent', 'combined']);
 export const REVIEW_SCOPES = Object.freeze(['phase', 'whole_change']);
+// 'planned' is a check between phases: it covers the finished phases since the last passed check.
 // 'last_phase' is no longer selected; it stays valid because runs recorded scope events with it.
 // 'repairs' is whole-change scope reached in steps: an earlier round of the same step reviewed the
 // whole change, and each round since reviews what changed after the round before it.
-const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable', 'repairs']);
+const SCOPE_REASONS = Object.freeze(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable', 'repairs', 'planned']);
 /** More inputs than this are not recorded, and the next round reviews the whole change again. */
 export const MAX_REVIEW_INPUTS = 1500;
 const PLAN_STATUSES = Object.freeze(['absent', 'unreadable', 'no_phases', 'phased']);
@@ -36,6 +37,59 @@ function requirePlan(plan) {
   });
 }
 
+/** How a phase is written for an agent. */
+export const phaseLabel = ({ number, title }) => `Phase ${number}${title ? `: ${title}` : ''}`;
+/**
+ * Every phase of the list by its number alone, three or more in a row as a range: "Phases 1 to 5, 8". Where two
+ * have the same number, a number names neither, and their places in the plan do it.
+ */
+export function phaseNumbers(phases) {
+  const byPlace = new Set(phases.map(phase => phase.number)).size < phases.length && phases.every(phase => Number.isSafeInteger(phase.position));
+  const values = phases.map(phase => (byPlace ? phase.position : phase.number));
+  const parts = [];
+  for (let from = 0; from < values.length;) {
+    let to = from;
+    while (values[to + 1] === values[to] + 1) to += 1;
+    if (to - from < 2) to = from;
+    parts.push(to > from ? `${values[from]} to ${values[to]}` : String(values[from]));
+    from = to + 1;
+  }
+  if (byPlace) return `the phases in places ${parts.join(', ')} of the plan, counted from its top`;
+  return `${phases.length === 1 ? 'Phase' : 'Phases'} ${parts.join(', ')}`;
+}
+// Titles are a help and the numbers are enough: one pass can finish any number of phases.
+const TITLED_MAX = 800;
+/** The phases of a list for an agent: with their titles while that is short, otherwise by number. None is left out. */
+export function phaseNames(phases, label = phaseLabel) {
+  const titled = phases.map(label).join(', ');
+  return titled.length <= TITLED_MAX ? titled : phaseNumbers(phases);
+}
+const COVERED_LIST = 'Covered phases of this check:';
+/** Names covered phases by the list the brief of their step then holds (coveredList). */
+export const coveredReference = phases => `the ${phases.length} phases listed after "${COVERED_LIST}" in the brief of this step`;
+/** The exact list for that brief, where one of the texts the step is sent refers to it; otherwise null. */
+export const coveredList = (phases, ...texts) => (texts.some(text => text.includes(`"${COVERED_LIST}"`)) ? `${COVERED_LIST} ${phaseNumbers(phases)}` : null);
+/** What a brief calls the covered phases. Several briefs of one step name them, and together they have to fit in one command. */
+export function coveredNames(phases) {
+  const names = phaseNames(phases);
+  return names.length <= TITLED_MAX ? names : coveredReference(phases);
+}
+/** What a planned check is about, for an agent: the phases it covers and the repairs, or the work itself where it covers none. */
+export const plannedCheckTarget = phases => (phases.length > 0
+  ? `the phases this planned check covers (${coveredNames(phases)}), the repairs made since the last passed check`
+  : 'the work and the repairs made since the last passed check');
+const isLabel = phase => Number.isSafeInteger(phase?.number) && typeof phase.title === 'string';
+
+/** The check of the Develop step this review belongs to (planned-checks.js), or none in a run without planned checks. */
+function requireCheck(check) {
+  if (check === undefined || check === null) return;
+  if (typeof check !== 'object' || Array.isArray(check)) throw new TypeError('selectReviewScope: plannedCheck must be an object');
+  if (!['planned', 'final'].includes(check.kind)) throw new TypeError('selectReviewScope: plannedCheck.kind must be planned or final');
+  if (!Array.isArray(check.covered)) throw new TypeError('selectReviewScope: plannedCheck.covered must be a list');
+  const index = check.covered.findIndex(phase => !isLabel(phase));
+  if (index >= 0) throw new TypeError(`selectReviewScope: plannedCheck.covered[${index}] must have a number and a title`);
+}
+
 /**
  * Phase scope while any task of the plan is unticked, the last phase included; whole-change scope
  * for unphased work and once everything is ticked. A required plan that cannot be read blocks a
@@ -45,9 +99,13 @@ function requirePlan(plan) {
  * rounds, and each would pay for an independent review of the whole change and a closing Test
  * while tasks are still unbuilt. Closure still needs a whole-change review of the candidate it
  * closes on (decideClosure routes a closing Test without one back to Review).
+ *
+ * A planned check names the phases it covers, which are finished, and never the open one. One that
+ * covers none names no phase: it is about the work since the last passed check.
  */
-export function selectReviewScope({ plan, previousScope } = {}) {
+export function selectReviewScope({ plan, previousScope, plannedCheck } = {}) {
   requirePlan(plan);
+  requireCheck(plannedCheck);
   if (previousScope !== undefined && previousScope !== null && !REVIEW_SCOPES.includes(previousScope)) {
     throw new TypeError('selectReviewScope: previousScope must be phase, whole_change or null');
   }
@@ -59,6 +117,9 @@ export function selectReviewScope({ plan, previousScope } = {}) {
   if (plan.status !== 'phased') return whole('unphased');
   const open = plan.phases.filter(phase => phase.done < phase.total);
   const label = phase => ({ number: phase.number, title: phase.title });
+  if (plannedCheck?.kind === 'planned') {
+    return { scope: 'phase', reason: 'planned', completionBlocked: false, phase: null, phases: plannedCheck.covered.map(label), openPhases: open.length };
+  }
   if (open.length === 0) return whole('all_ticked');
   return { scope: 'phase', reason: previousScope === 'whole_change' ? 'reopened' : 'phases_remaining', completionBlocked: false, phase: label(open[0]), openPhases: open.length };
 }
@@ -186,10 +247,10 @@ export const boundaryInstructions = [
 
 const progressInstructions = 'Leave the todo and progress file unchanged throughout review. Put session notes only in the run folder, even if earlier instructions tell you to append them to the todo. Defer task changes to Develop.';
 
-export function composePhaseReviewBrief() {
+export function composePhaseReviewBrief(phases = null) {
   return [
     progressInstructions,
-    'Limit these checks to this phase and affected interactions. Record evidence in your existing step note. Reuse verified results only while inputs and conditions match.',
+    `Limit these checks to ${phases === null ? 'this phase' : plannedCheckTarget(phases)} and affected interactions. Record evidence in your existing step note. Reuse verified results only while inputs and conditions match.`,
     traceInstructions,
     boundaryInstructions,
   ].join('\n');
@@ -416,6 +477,8 @@ export function validateReviewEventBody(kind, body) {
     if (!SCOPE_REASONS.includes(body.reason)) errors.push('reason is unknown');
     if (typeof body.completionBlocked !== 'boolean') errors.push('completionBlocked must be true or false');
     if (body.phase !== null && (typeof body.phase !== 'object' || !Number.isSafeInteger(body.phase?.number) || typeof body.phase?.title !== 'string')) errors.push('phase must be null or { number, title }');
+    if ((body.reason === 'planned') !== (body.phases !== undefined)) errors.push('phases and the reason planned go together');
+    else if (body.phases !== undefined && (!Array.isArray(body.phases) || !body.phases.every(isLabel))) errors.push('phases must be a list of { number, title }');
     if (!Number.isSafeInteger(body.openPhases) || body.openPhases < 0) errors.push('openPhases must be a non-negative integer');
     if (!CONTEXTS.includes(body.context)) errors.push('context must be fresh or reused');
     const round = body.repairs;

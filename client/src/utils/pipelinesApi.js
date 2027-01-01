@@ -759,7 +759,7 @@ export async function previewDependencies(body, signal) {
   }
 }
 
-const REVIEW_REASONS = new Set(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable', 'repairs']);
+const REVIEW_REASONS = new Set(['phases_remaining', 'reopened', 'last_phase', 'all_ticked', 'unphased', 'plan_unreadable', 'repairs', 'planned']);
 const FINDING_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
 const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
 

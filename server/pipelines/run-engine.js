@@ -11,6 +11,7 @@ import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs'
 import { plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
 import { parseLaunchCommand } from '../../shared/agent-presets.mjs';
 import { newlyBuiltPhases, nextTurn, settlePass } from './developer-turns.js';
+import { checkAtStart, checkResult, reopenedBy } from './planned-checks.js';
 import { MAINTENANCE_STOP, onlyMaintenance } from './repair-impact.js';
 import { formatResumeCause } from '../../shared/resume-cause.mjs';
 import { repairTransferInstruction, repairTransferDispatch } from './repair-transfer.js';
@@ -26,7 +27,7 @@ import { deliveryBrief } from './verification-deliveries.js';
 import { repairRecords, repairObligations, groupedChecks, deliveredChecks, isVerifierStep } from './verification-requests.js';
 import { REPAIR_CLASSES } from './repair-accountability.js';
 import { MAX_REPAIR_PATH, MAX_REPAIR_REASON, describeRepairDispatch } from './repair-evidence.js';
-import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep } from './run-progress.js';
+import { parseSuiteLines, inspectClosingEvidence, checksAlone, isVerificationStep, loopProgressCount } from './run-progress.js';
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { inspectCommitWorktree as inspectGitWorktree, runGit } from './run-worktree.js';
@@ -45,13 +46,14 @@ import { extractQuestions } from './input-request.js';
 import { asksOnly, isProtected, mixesAuthority } from '../../shared/owner-questions.mjs';
 import { protectsDecisions } from './owner-decisions.js';
 import { buildStepGuidance } from './step-guidance.js';
+import { coveredList } from './review-scope.js';
 import { planEarlierTerminalMuting, planRunTerminalMuting } from './run-terminal-muting.js';
-import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
+import { notePath, writeCommitNote as defaultWriteCommitNote, prepare as defaultPrepareNotes, readNote as defaultReadNote, statCheckSupport as defaultStatCheckSupport, readInitialReview as defaultReadInitialReview, writeFeedback as defaultWriteFeedback, writeBrief as defaultWriteBrief } from './run-notes.js';
 import { listAttachmentCopiesAtRisk as defaultListAttachmentsAtRisk, verifyAttachmentCopies as defaultVerifyAttachments } from './attachment-verify.js';
-import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, loopLimitReached, NO_PROGRESS_ROUNDS, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
+import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER, isRoundsPerPhase, liveAgentChangeTiming, countedRounds, loopLimitReached, NO_PROGRESS_ROUNDS, restartPhaseBudget, settlePhaseBudget, validateRunTimeouts } from '../../shared/pipeline-definitions.mjs';
 import { UNSENT_DRAFT_OBSERVATION } from '../../shared/agent-reliability.mjs';
 import { stepCapturesPlan, captureGeneratedPlan } from './quality-service.js';
-import { openHandoffChannel } from './handoff-channel.js';
+import { COVERAGE_PREFIX, openHandoffChannel } from './handoff-channel.js';
 import { isKnownSuiteFailure, prepareTest } from './test-protocol.js';
 import { inspectTestProofs } from './test-proof.js';
 import { createReviewProtocol, createLocalManifest, createLocalReviewCandidate } from './review-protocol.js';
@@ -243,6 +245,7 @@ export function createRunEngine({
   phaseRoundStore,
   prepareNotes = defaultPrepareNotes,
   readNote = defaultReadNote,
+  statCheckSupport = defaultStatCheckSupport,
   readGradleReceipts,
   writeFeedback = defaultWriteFeedback,
   writeBrief = defaultWriteBrief,
@@ -345,9 +348,9 @@ export function createRunEngine({
     return ownerDecisions;
   }
 
-  async function checkExit(run, stage) {
+  async function checkExit(run, stage, notes = noteStore) {
     if (!isDelivery(run)) return null;
-    const result = await inspectClosure({run, store:runStore.quality, noteStore, stage, acceptance:await acceptanceInputs(run), ...verificationInputs(run)});
+    const result = await inspectClosure({run, store:runStore.quality, noteStore:notes, stage, acceptance:await acceptanceInputs(run), ...verificationInputs(run)});
     if (getHandle(run.id).stopRequested) throw new Error('Workflow stopped during verification');
     return result.status === 'blocked' ? result : null;
   }
@@ -430,6 +433,7 @@ export function createRunEngine({
   if (typeof phaseRoundStore?.append !== 'function' || typeof phaseRoundStore?.listByRun !== 'function') throw new Error('createRunEngine: phaseRoundStore is required');
   if (typeof prepareNotes !== 'function') throw new Error('createRunEngine: prepareNotes is required');
   if (typeof readNote !== 'function') throw new Error('createRunEngine: readNote is required');
+  if (typeof statCheckSupport !== 'function') throw new TypeError('createRunEngine: statCheckSupport must be a function');
   if (typeof writeFeedback !== 'function') throw new Error('createRunEngine: writeFeedback is required');
   if (typeof writeBrief !== 'function') throw new Error('createRunEngine: writeBrief is required');
   if (typeof verifyAttachments !== 'function') throw new Error('createRunEngine: verifyAttachments is required');
@@ -567,7 +571,7 @@ export function createRunEngine({
         }) : null;
     const deliveries = noteStore.verificationDeliveries?.(run.id,stepIndex,attempt);
     const references = () => deliveryBrief(deliveries,attempt,channel);
-    const check = async (pass, signal, dryRun) => {
+    const validate = async (pass, signal, dryRun) => {
       const current = runStore.get(run.id);
       if (!current || handle.workflow !== workflow || current.currentStepIndex !== stepIndex ||
           current.steps[stepIndex].attempt !== attempt || !['running','needs_input'].includes(current.status))
@@ -577,6 +581,10 @@ export function createRunEngine({
         const changed = await changedSinceBase(current);
         if (changed.length) return changedDiagnosis(changed);
       }
+      // A planned check goes back to building whichever way it is signalled, so nothing of a closing is asked of it.
+      const held = current.steps[stepIndex].check;
+      const planned = held?.kind === 'planned';
+      if (planned) signal = 'CONTINUE';
       const answer = await confirmStepSignal(current, stepIndex, attempt, pass, signal, testPass, dryRun);
       // The initial judgement must be durable before exposing earlier work,
       // including the existence or names of files in the delivery manifest.
@@ -625,13 +633,38 @@ export function createRunEngine({
           }
         }
       }
+      if (answer?.ok && planned) {
+        const stated = await statedResult(current, stepIndex);
+        if (!stated.ok) return noteCorrection(stated.missing);
+        return { ...answer, content: stated.note.content };
+      }
       return answer;
+    };
+    // The note of a planned check is read by several validations with waits between them. Its signal is accepted only
+    // when all of them, and the reading of its result, saw one and the same note: another one is validated in full again.
+    const check = async (pass, signal, dryRun) => {
+      if (runStore.get(run.id)?.steps[stepIndex].check?.kind !== 'planned') return validate(pass, signal, dryRun);
+      for (let reading = 1; reading <= 5; reading += 1) {
+        const revisions = new Set();
+        const seen = (readStep, note) => { if (readStep === stepIndex) revisions.add(JSON.stringify([note.status, note.content])); };
+        handle.noteReaders.add(seen);
+        let answer;
+        try { answer = await validate(pass, signal, dryRun); }
+        finally { handle.noteReaders.delete(seen); }
+        if (!answer?.ok) return answer;
+        if (revisions.size > 1) continue;
+        const { content, ...accepted } = answer;
+        if (!dryRun) handle.acceptedCheck = { stepIndex, attempt, content };
+        return accepted;
+      }
+      return noteCorrection('The note changed while its signal was checked');
     };
     handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
     return {
       guidance: channel?.guidance,
       references,
       pinBrief: channel?.pinBrief,
+      pinCoverage: channel?.pinCoverage,
       pinRepairBrief: channel?.pinRepairBrief,
       pinDeliveries: channel?.pinDeliveries,
       restoreBrief: channel?.restoreBrief,
@@ -689,7 +722,7 @@ export function createRunEngine({
   // Asked last, once the note itself is in order.
   async function confirmStepSignal(run, stepIndex, attempt, pass, signal, testPass, dryRun) {
     const answer = await confirmHandoff(run, stepIndex, attempt, pass, signal, testPass, dryRun);
-    if (!answer.ok || !testPass || !isDelivery(run)) return answer;
+    if (!answer.ok || !testPass || !isDelivery(run) || run.steps[stepIndex].check?.kind === 'planned') return answer;
     return await settleWithoutOwner(run, stepIndex, attempt, signal, dryRun) ?? answer;
   }
 
@@ -747,6 +780,7 @@ export function createRunEngine({
     return Promise.resolve(readNote({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, ...remoteHost }))
       .then((result) => {
         if (!result || !['present', 'missing', 'unreadable', 'too_large'].includes(result.status)) throw new Error('invalid note read result');
+        for (const seen of getHandle(run.id).noteReaders) seen(stepIndex, result);
         return result;
       });
   }
@@ -792,13 +826,16 @@ export function createRunEngine({
     return stored;
   }
 
-  async function recordNote(run, stepIndex, pass, sweep = false) {
-    if (run.definition.notesDir === null || run.definition.steps[stepIndex]?.kind !== 'node') return;
+  function warnOfNote(run, stepIndex, error) {
+    const key = `${run.id}:${stepIndex}:${String(error?.message || error)}`;
+    if (noteWarnings.has(key)) return;
+    noteWarnings.add(key);
+    console.warn(`[pipeline-notes] run=${run.id} step=${stepIndex} error=${error?.message || error}`);
+  }
+
+  /** Keeps a note that was read, for its pass; with `sweep` only where it says something new. */
+  function storeNote(run, stepIndex, pass, result, sweep = false) {
     try {
-      if (!sweep && noteStore.hasPass(run.id, stepIndex, run.steps[stepIndex].attempt, pass)) return;
-      const remoteHost = run.host && run.host !== 'local' ? { host: run.host } : {};
-      const result = await readNote({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, ...remoteHost });
-      if (!result || !['present', 'missing', 'unreadable', 'too_large'].includes(result.status)) throw new Error('invalid note read result');
       const last = noteStore.lastContent(run.id, stepIndex);
       const changed = result.status === 'present' && result.content !== last;
       if (sweep && !changed) return;
@@ -806,13 +843,18 @@ export function createRunEngine({
       const summary = changed ? (result.content.split(/\r?\n/).find(line => line.trim()) ?? '').replace(/^\s*#+/, '').trim().slice(0, 200) : null;
       noteStore.add({ runId: run.id, stepIndex, stepName: run.definition.steps[stepIndex].name, attempt: run.steps[stepIndex].attempt, pass, status, summary, content: changed ? result.content : null });
       if (status === 'written') onNoteWritten({ runId: run.id, taskId: run.taskId, input: run.input, stepIndex, content: result.content });
-    } catch (error) {
-      const key = `${run.id}:${stepIndex}:${String(error?.message || error)}`;
-      if (!noteWarnings.has(key)) {
-        noteWarnings.add(key);
-        console.warn(`[pipeline-notes] run=${run.id} step=${stepIndex} error=${error?.message || error}`);
-      }
-    }
+    } catch (error) { warnOfNote(run, stepIndex, error); }
+  }
+
+  async function recordNote(run, stepIndex, pass, sweep = false) {
+    if (run.definition.notesDir === null || run.definition.steps[stepIndex]?.kind !== 'node') return;
+    try {
+      if (!sweep && noteStore.hasPass(run.id, stepIndex, run.steps[stepIndex].attempt, pass)) return;
+      const remoteHost = run.host && run.host !== 'local' ? { host: run.host } : {};
+      const result = await readNote({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, ...remoteHost });
+      if (!result || !['present', 'missing', 'unreadable', 'too_large'].includes(result.status)) throw new Error('invalid note read result');
+      storeNote(run, stepIndex, pass, result, sweep);
+    } catch (error) { warnOfNote(run, stepIndex, error); }
   }
 
   async function sweepNotes(run) {
@@ -851,6 +893,10 @@ export function createRunEngine({
         roundsWithoutProgress: 0,
         // Set when an agent that takes no input is to be started again: its terminal and folder.
         agentRestart: null,
+        // The note a planned check was accepted with: { stepIndex, attempt, content }.
+        acceptedCheck: null,
+        // Told of every note that is read, while the signal of a planned check is validated.
+        noteReaders: new Set(),
         agentSwitch: false,
         // `${stepIndex}:${attempt}` of the attempt that relaunched an agent after a restart.
         restartedAttempt: null,
@@ -880,10 +926,11 @@ export function createRunEngine({
    * The loop's progress source as the progress-count reader gives it: task totals and, when
    * `needPhase`, the current phase ({ position, number, title }, or null once all is ticked).
    * A read that fails or breaks that shape is warned once per run and counts as unreadable.
+   * Where a planned check ends, `held` is the reading its result was held against, and no other is made.
    */
-  async function readLoopProgress(runId, current, needPhase) {
+  async function readLoopProgress(runId, current, needPhase, held) {
     try {
-      const progress = await readProgressCount(current);
+      const progress = held ? loopProgressCount(held) : await readProgressCount(current);
       if (progress !== null && (!Number.isSafeInteger(progress?.tasksDone) || progress.tasksDone < 0
         || !Number.isSafeInteger(progress?.tasksTotal) || progress.tasksTotal < 0 || progress.tasksDone > progress.tasksTotal)) {
         throw new TypeError('readProgressCount must return null or valid task totals');
@@ -947,6 +994,100 @@ export function createRunEngine({
     const progress = await readProgress(run);
     const phases = progress?.phases ?? null;
     return { ...settlePass({ shape: 'paced', checks: run.definition.checks, turns: runStore.turns.list(runId), phases, signal }), phases };
+  }
+
+  /**
+   * The check that starts with the check step, to keep on its progress, or undefined where none does. A check that
+   * was interrupted goes on with what it started with, so that what it reopened before is still its own finding;
+   * only when no phase is open any more is it another check.
+   */
+  async function checkAtStep(run, stepIndex) {
+    const { checks, notesDir, steps } = run.definition;
+    // Without a notes folder a check cannot state its result, and its rounds count as they always did.
+    if (!checks || notesDir === null) return undefined;
+    const paced = plannedCheckSteps(steps);
+    if (paced?.checkIndex !== stepIndex || !pacesDevelopment(run, paced.developIndex)) return undefined;
+    const progress = await readProgress(run);
+    const check = checkAtStart({ turns: runStore.turns.list(run.id), checks: runStore.turns.listChecks(run.id), phases: progress?.phases ?? null });
+    return run.steps[stepIndex].check && check.kind === 'planned' ? run.steps[stepIndex].check : check;
+  }
+
+  /** The result a planned check states in its note, held against the plan read before it, with that `progress` and `note`. */
+  async function statedResult(run, stepIndex) {
+    const { check, attempt } = run.steps[stepIndex];
+    const progress = await readProgress(run);
+    const note = await readStepNote(run, stepIndex);
+    if (note.status !== 'present') return { ok: false, missing: `The note ${notePath(run.definition, stepIndex)} is ${note.status}; it has to say CHECK ${attempt} PASSED or CHECK ${attempt} REPAIRS`, progress, note };
+    try { return { ...checkResult({ content: note.content, attempt, check, phases: progress?.phases ?? null }), progress, note }; }
+    catch (error) {
+      if (error instanceof TypeError) throw error;
+      return { ok: false, missing: error.message, progress, note };
+    }
+  }
+
+  /**
+   * The result of a planned check whose signal was accepted, held against the plan and then the note as they are now,
+   * with that `progress` and `note`. Both can change until the check is stored, and during every wait before that. So
+   * this is read before the other waits of the handoff and again after the last one, with the earlier reading as
+   * `before`: one reading counts once its files did not change during the read and it says the same as the one before
+   * it, and everything that is stored comes from it with no further wait.
+   * The note has to be the one the signal was accepted with, because every other check of it was made then.
+   * A missing stat is no proof that the files stayed still: the pair is read again and counts only when both readings agree.
+   */
+  async function settledResult(run, before = null) {
+    const stepIndex = run.currentStepIndex;
+    const { attempt } = run.steps[stepIndex];
+    const accepted = getHandle(run.id).acceptedCheck;
+    if (accepted?.stepIndex !== stepIndex || accepted.attempt !== attempt) throw new Error(`pipeline run ${run.id}: the check of attempt ${attempt} ended without an accepted note`);
+    const snap = () => statCheckSupport({ worktreePath: run.worktreePath, definition: run.definition, stepIndex, host: run.host });
+    const heldToAcceptedNote = now => {
+      if (now.ok && now.note.content !== accepted.content) {
+        return { ok: false, missing: `The note changed after its signal was accepted. Keep its line CHECK ${attempt} PASSED or CHECK ${attempt} REPAIRS true to what it says now` };
+      }
+      return now;
+    };
+    for (let reading = 1; reading <= 5; reading += 1) {
+      const snapBefore = snap();
+      let now = heldToAcceptedNote(await statedResult(run, stepIndex));
+      if (!now.ok) return now;
+      const snapAfter = snap();
+      if (snapBefore === null || snapAfter === null) {
+        const again = heldToAcceptedNote(await statedResult(run, stepIndex));
+        if (!again.ok) return again;
+        if (!isDeepStrictEqual(now, again)) {
+          before = again;
+          continue;
+        }
+        now = again;
+      } else if (!isDeepStrictEqual(snapBefore, snapAfter)) {
+        before = now;
+        continue;
+      }
+      if (before === null || isDeepStrictEqual(now, before)) return now;
+      before = now;
+    }
+    return { ok: false, missing: 'The plan cannot be read twice with the same tasks ticked while this check ends; finish those edits first' };
+  }
+
+  /** Whether the run is still at work on this attempt of this step: not stopped, and not handed to another agent or terminal. */
+  function isAtWork(runId, { currentStepIndex, steps }) {
+    const latest = runStore.get(runId);
+    const { stopRequested, agentRestart, agentSwitch } = getHandle(runId);
+    return !stopRequested && !agentRestart && !agentSwitch && ['running', 'needs_input'].includes(latest?.status)
+      && latest.currentStepIndex === currentStepIndex && latest.steps[currentStepIndex].attempt === steps[currentStepIndex].attempt;
+  }
+
+  /**
+   * The record of the check that ends now, to store with its transition; nothing where the step is at no check.
+   * `progress` is the reading that the result of a planned check was held against.
+   */
+  async function endOfCheck(run, result, progress) {
+    const stepIndex = run.currentStepIndex;
+    const { check, attempt } = run.steps[stepIndex];
+    if (!check) return undefined;
+    if (check.kind === 'planned' && !progress) throw new Error(`pipeline run ${run.id}: a planned check is stored only with the plan its result was held against`);
+    const { phases = null } = progress ?? await readProgress(run) ?? {};
+    return { check: { stepIndex, attempt, kind: check.kind, result, covered: check.covered, reopened: reopenedBy(check, phases) } };
   }
 
   /** The end of the open turn, to store with the transition that completes the Develop step, and why it completed. */
@@ -1015,6 +1156,7 @@ export function createRunEngine({
     const current = runStore.get(runId);
     if (!current) throw new Error(`pipeline run ${runId}: not found`);
     const next = applyEvent(current, event);
+    if (turns?.check) delete next.steps[turns.check.stepIndex].check;
     // A fresh prompt can change the pinned role. A live or reattached
     // session must finish against the prompt it actually received.
     const launching = next.steps[next.currentStepIndex];
@@ -1968,6 +2110,17 @@ export function createRunEngine({
     return lines.join('\n');
   }
 
+  /** The build receipts of a verification step and the worktrees they may come from, or null where it has none. */
+  async function readReceipts(current) {
+    const index = current.currentStepIndex;
+    const step = current.definition.steps[index];
+    if (!current.definition.notesDir || !readGradleReceipts || step.kind !== 'node' || !isVerificationStep(current.definition, step)) return null;
+    const records = await readGradleReceipts({worktreePath:current.worktreePath,host:current.host,definition:current.definition,
+      stepIndex:index,attempt:current.steps[index].attempt});
+    if (!records.length) return null;
+    return { records, roots: (await listRunPlaces(current))?.worktrees.map(tree => tree.path) ?? [current.worktreePath] };
+  }
+
   async function captureHandoff(current, pass, completed = false) {
     const index = current.currentStepIndex;
     if (current.definition.steps[index].kind !== 'node') return;
@@ -1997,6 +2150,15 @@ export function createRunEngine({
       pinHandoffOwner(current, pass, checks);
       if (proofs) noteStore.pinPremiseProofs(current.id,proofs);
     }
+    keepVerification(current, pass, completed, present, await readReceipts(current));
+  }
+
+  /** What a verification step hands on: the repairs its note asks for, its build receipts and its timings. Nothing here waits. */
+  function keepVerification(current, pass, completed, present, receipts) {
+    const index = current.currentStepIndex;
+    const step = current.definition.steps[index];
+    const attempt = current.steps[index].attempt;
+    const note = noteStore.latestByStep(current.id).get(index);
     if (current.purpose === 'work' && present && isVerifierStep(current.definition, step, index)) {
       const handle = getHandle(current.id);
       const content = noteStore.lastContent(current.id,index);
@@ -2010,23 +2172,18 @@ export function createRunEngine({
         noteStore.verificationDeliveries?.(current.id,index,attempt));
       if (checks.length) noteStore.pinVerification(current.id,checks);
     }
-    if (readGradleReceipts && isVerificationStep(current.definition, step)) {
-      const records = await readGradleReceipts({worktreePath:current.worktreePath,host:current.host,definition:current.definition,
-        stepIndex:index,attempt:current.steps[index].attempt});
-      if (records.length) {
-        const places = await listRunPlaces(current);
-        const roots = places?.worktrees.map(tree => tree.path) ?? [current.worktreePath];
-        const latest = new Map();
-        for (const record of records) {
-          if (!roots.some(root => record.cwd === root || record.cwd.startsWith(root + '/'))) throw new Error('Gradle receipt cwd outside run worktrees');
-          const command = './gradlew --console=plain ' + record.tasks.join(' ');
-          const detail = `Worker receipt ${record.id}: ${command} in ${record.cwd}, exit ${record.exitCode}, ${record.executed} executed, ${record.reused} reused, ${record.skipped} skipped; ${record.startedAt} to ${record.endedAt}; output SHA-256 ${record.outputDigest}`;
-          runStore.recordAudit(current.id,'build_receipt',detail.slice(0,2000));
-          latest.set(JSON.stringify([record.cwd,record.tasks]),record);
-        }
-        const failed = [...latest.values()].find(record => record.exitCode !== 0);
-        if (completed && failed) throw new Error(`Gradle verification returned exit ${failed.exitCode} for ${failed.tasks.join(' ')}`);
+    if (receipts) {
+      const { records, roots } = receipts;
+      const latest = new Map();
+      for (const record of records) {
+        if (!roots.some(root => record.cwd === root || record.cwd.startsWith(root + '/'))) throw new Error('Gradle receipt cwd outside run worktrees');
+        const command = './gradlew --console=plain ' + record.tasks.join(' ');
+        const detail = `Worker receipt ${record.id}: ${command} in ${record.cwd}, exit ${record.exitCode}, ${record.executed} executed, ${record.reused} reused, ${record.skipped} skipped; ${record.startedAt} to ${record.endedAt}; output SHA-256 ${record.outputDigest}`;
+        runStore.recordAudit(current.id,'build_receipt',detail.slice(0,2000));
+        latest.set(JSON.stringify([record.cwd,record.tasks]),record);
       }
+      const failed = [...latest.values()].find(record => record.exitCode !== 0);
+      if (completed && failed) throw new Error(`Gradle verification returned exit ${failed.exitCode} for ${failed.tasks.join(' ')}`);
     }
     if (present && isVerifier(current, step)) {
       const content = noteStore.lastContent(current.id, index);
@@ -2037,7 +2194,7 @@ export function createRunEngine({
         for (const alert of alerts) runStore.recordAudit(current.id, 'verification_report', alert.action);
       }
       const digest = createHash('sha256').update(content).digest('hex');
-      runStore.recordAudit(current.id,'verification_report',`Agent-reported checks in ${relative} (SHA-256 ${digest})`);
+      runStore.recordAudit(current.id,'verification_report',`Agent-reported checks in ${notePath(current.definition, index)} (SHA-256 ${digest})`);
     }
   }
 
@@ -2164,6 +2321,10 @@ export function createRunEngine({
       && (await settleDevelopment(runId, current.currentStepIndex, 'CONTINUE'))?.action === 'hand_over') {
       snapshot = { ...snapshot, status: 'complete', limitReached: false };
     }
+    // COMPLETE at a planned check says that the check is done, not the work: building goes on.
+    const held = current.steps[current.currentStepIndex].check;
+    const planned = held?.kind === 'planned';
+    if (planned && snapshot.status === 'complete') snapshot = { ...snapshot, status: 'stopped', limitReached: true };
     if (snapshot.status === 'complete') {
       await captureHandoff(current, snapshot.iteration, true);
       if (current.purpose !== 'eval' && verificationPrompts.has(current.definition.steps[current.currentStepIndex].prompt)) verificationOutcome(current, current.currentStepIndex);
@@ -2181,7 +2342,7 @@ export function createRunEngine({
         blocked = await checkExit(current,last ? 'completion' : 'test');
       if (!blocked) {
         // With an approval the turn ends when the owner gives it: work sent back is still the same turn.
-        const { turns, cause } = step.approval ? {} : await endOfDevelopment(runId, current.currentStepIndex);
+        const { turns = await endOfCheck(current, 'passed'), cause } = step.approval ? {} : await endOfDevelopment(runId, current.currentStepIndex);
         persistTransition(runId, { type: step.approval ? 'approval_requested' : 'step_complete', at: now(), ...(cause && { cause }) }, turns);
         return { terminal: true };
       }
@@ -2239,49 +2400,97 @@ export function createRunEngine({
     }
 
     if (snapshot.status === 'stopped' && snapshot.limitReached) {
-      if (!blocked) await captureHandoff(current, snapshot.iteration);
+      const closer = current.definition.steps[current.currentStepIndex];
+      const repeat = closer?.repeat;
+      const closing = current.steps[current.currentStepIndex];
+      const phased = isRoundsPerPhase(repeat?.roundsPerPhase);
+      // A loop with rounds per phase reads its plan before deciding: the phase it is in sets
+      // the budget. Without a readable phased plan only the overall ceiling applies.
+      const managed = repeat?.noProgressRounds !== undefined;
+      /** What this round comes to for the loop. A planned check says it with its own reading (`stated`), which takes no other. */
+      const roundAfter = async stated => {
+        const phasedRead = phased || managed ? await readLoopProgress(runId, current, phased, stated?.progress) : null;
+        // Any check but a planned one that goes round again found repairs.
+        const result = stated?.result ?? 'repairs';
+        // One that covered no built or repaired phase counts as a round, or an unfinished phase could go round for ever.
+        const passed = result === 'passed' && held.covered.length > 0;
+        const settledBudget = phased && phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
+        const phaseBudget = passed && settledBudget ? restartPhaseBudget(phasedRead.progress.phase, closing.roundsCompleted) : settledBudget;
+        return { phasedRead, result, passed, settledBudget, phaseBudget, limit: passed ? null : loopLimitReached(repeat, { ...closing, phaseBudget }) };
+      };
+      // What the repairs of this round are about, by the sources they were found in. Read once.
+      const keyed = !blocked?.verificationRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
+        && command.includes(repairInstruction(closing.attempt));
+      let sources = null;
+      const readSources = async () => {
+        if (sources !== null) return sources;
+        const fingerprint = await fingerprintSources(current);
+        if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
+        return sources = fingerprint;
+      };
+      // A planned check says itself what it came to. Everything that has to be waited for comes before its last
+      // reading, and from there to the stored transition nothing waits: a result that lost its support on the way
+      // goes back to the same pass, and nothing of it is kept.
+      let stated = null;
+      if (planned && !blocked) {
+        stated = await settledResult(current);
+        if (stated.ok) {
+          const receipts = await readReceipts(current);
+          if (keyed) await readSources();
+          let inspected = false;
+          const inspectsLimit = async () => closer.testCapability && !inspected && (await roundAfter(stated)).limit !== null;
+          do {
+            if (await inspectsLimit()) {
+              const { content } = stated.note;
+              await checkExit(current, 'limit', { lastContent: () => content });
+              inspected = true;
+            }
+            stated = await settledResult(current, stated);
+          } while (stated.ok && await inspectsLimit());
+          if (stated.ok && isAtWork(runId, current)) {
+            storeNote(current, current.currentStepIndex, snapshot.iteration, stated.note,
+              noteStore.hasPass(runId, current.currentStepIndex, closing.attempt, snapshot.iteration));
+            keepVerification(current, snapshot.iteration, false, true, receipts);
+          }
+        }
+        // Stopped, or its terminal closed, while all this was read.
+        if (!isAtWork(runId, current)) return { terminal: true };
+        if (!stated.ok) {
+          getHandle(runId).workflow.reopen(noteCorrection(stated.missing));
+          return { terminal: false };
+        }
+      } else if (!blocked) await captureHandoff(current, snapshot.iteration);
       if (!blocked && current.status === 'needs_input') {
         persistTransition(runId, { type: 'input_received', at: now() });
       }
-      const repeat = current.definition.steps[current.currentStepIndex]?.repeat;
-      const closer = current.definition.steps[current.currentStepIndex];
       // The capped attempt's findings, archived with the pause so the granted round
       // dispatches the current repairs instead of the previous loop's. No progress stop
       // here: the pause itself preserves everything for the owner's decision.
       const repairKeyForCap = async () => {
         if (blocked?.verificationRetry) return blocked.reasons[0];
-        if (!(current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
-          && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt)))) return undefined;
-        const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
-        const fingerprint = await fingerprintSources(current);
-        if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
-        return [createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex'), ...findings].join('\n').slice(0,2000);
+        if (!keyed) return undefined;
+        const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
+        return [createHash('sha256').update(JSON.stringify([await readSources(),findings])).digest('hex'), ...findings].join('\n').slice(0,2000);
       };
       if (repeat?.mode === 'once') {
         if (requiresClosingEvidence(current)) throw new Error('Closing Test requires a COMPLETE signal after successful verification.');
         await inspectPlanHandoff(current, snapshot.iteration);
         persistTransition(runId, { type: closer.approval ? 'approval_requested' : 'step_complete', at: now() });
       } else if (repeat?.mode === 'loop_back') {
-        const closing = current.steps[current.currentStepIndex];
-        const phased = isRoundsPerPhase(repeat.roundsPerPhase);
-        // A loop with rounds per phase reads its plan before deciding: the phase it is in sets
-        // the budget. Without a readable phased plan only the overall ceiling applies.
-        const managed = repeat.noProgressRounds !== undefined;
-        const phasedRead = phased || managed ? await readLoopProgress(runId, current, phased) : null;
-        const phaseBudget = phased && phasedRead?.progress ? settlePhaseBudget(closing.phaseBudget, phasedRead.progress.phase, closing.roundsCompleted) : null;
+        const { phasedRead, result, passed, settledBudget, phaseBudget, limit } = await roundAfter(stated);
         // The closing round finished the phase whose budget the step held (a phase of the plan has
         // position 1 or later; Final checks is position 0). Its rounds are recorded only once the
         // transition that replaces the budget is stored, so a close that fails and runs again
         // does not record the phase twice.
-        const held = closing.phaseBudget;
-        const finishedPhase = held && held.position > 0 && phaseBudget && phaseBudget !== held
-          ? { runId, stepIndex: current.currentStepIndex, phaseNumber: held.number, phaseTitle: held.title, rounds: closing.roundsCompleted + 1 - held.startRound }
+        const heldBudget = closing.phaseBudget;
+        const finishedPhase = heldBudget && heldBudget.position > 0 && settledBudget && settledBudget !== heldBudget
+          ? { runId, stepIndex: current.currentStepIndex, phaseNumber: heldBudget.number, phaseTitle: heldBudget.title, rounds: closing.roundsCompleted + 1 - heldBudget.startRound }
           : null;
         const recordFinishedPhase = () => { if (finishedPhase) phaseRoundStore.append(finishedPhase); };
-        const limit = loopLimitReached(repeat, { ...closing, phaseBudget });
         if (limit !== null) {
-          if (closer.testCapability) await checkExit(current,'limit');
-          persistTransition(runId, { type: 'limit_reached', repairKey: await repairKeyForCap(), limit, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
+          if (closer.testCapability && !stated) await checkExit(current,'limit');
+          persistTransition(runId, { type: 'limit_reached', repairKey: await repairKeyForCap(), limit, ...(phaseBudget ? { phaseBudget } : {}), at: now() },
+            blocked?.verificationRetry ? undefined : await endOfCheck(current, result, stated?.progress));
           recordFinishedPhase();
           return { terminal: true };
         }
@@ -2294,7 +2503,7 @@ export function createRunEngine({
           && developmentNode(current.definition.steps[repeat.toStepIndex]);
         const ledgerBounds = usesLedger && bounded({adaptive:true,
           content:noteStore.lastContent(runId,current.currentStepIndex),attempt:closing.attempt});
-        if (!ledgerBounds && !progressDetail && finalChecks && !blocked?.verificationRetry) {
+        if (!passed && !ledgerBounds && !progressDetail && finalChecks && !blocked?.verificationRetry) {
           const threshold = repeat.noProgressRounds;
           const completed = closing.roundsCompleted - (phaseBudget?.startRound ?? 0);
           if (completed >= threshold - 1) {
@@ -2313,19 +2522,16 @@ export function createRunEngine({
         let repairKey;
         let escalate = false;
         let staysWithVerifier = false;
-        if (!blocked?.verificationRetry && current.definition.notesDir && isVerifierStep(current.definition, closer, current.currentStepIndex) && fingerprintSources
-          && command.includes(repairInstruction(current.steps[current.currentStepIndex].attempt))) {
-          const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), current.steps[current.currentStepIndex].attempt);
-          const fingerprint = await fingerprintSources(current);
-          if (!/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error('Invalid source fingerprint');
-          repairKey = createHash('sha256').update(JSON.stringify([fingerprint,findings])).digest('hex');
+        if (keyed) {
+          const {findings} = repairRecords(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
+          repairKey = createHash('sha256').update(JSON.stringify([await readSources(),findings])).digest('hex');
           const previous = runStore.lastAuditDetail(runId,current.currentStepIndex,'loop_back');
           staysWithVerifier = !blocked && adaptiveDelivery(current) && !!closer.testCapability
             && onlyForVerifier(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt);
           const maintenance = staysWithVerifier || (!blocked && current.purpose === 'work'
             && onlyMaintenance(noteStore.lastContent(runId, current.currentStepIndex), closing.attempt));
           escalate = !finalChecks && maintenance && previous?.split('\n')[1] === 'maintenance ' + (closing.attempt - 1);
-          if (!ledgerBounds && !progressDetail && !finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
+          if (!passed && !ledgerBounds && !progressDetail && !finalChecks && !escalate && previous?.split('\n')[0] === repairKey) {
             persistTransition(runId, {type:'stop', reason:'no_progress', at:now()});
             return {terminal:true};
           }
@@ -2333,13 +2539,13 @@ export function createRunEngine({
         }
         // Work is left and another round is allowed: the loop starts again at its first step.
         const handle = getHandle(runId);
-        if (phaseBudget || finalChecks) {
+        if (phaseBudget || finalChecks || passed) {
           // The phase budget bounds rounds without a new tick; the tick guard stands down.
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
           handle.roundsWithoutProgress = 0;
         } else {
-          const { progress, readFailed } = phasedRead ?? await readLoopProgress(runId, current, false);
+          const { progress, readFailed } = phasedRead ?? await readLoopProgress(runId, current, false, stated?.progress);
           if (progress === null) {
             if (handle.lastTasksDone !== null || readFailed || current.definition.notesDir === null) {
               handle.lastTasksDone = null;
@@ -2361,7 +2567,9 @@ export function createRunEngine({
           : blocked?.route === 'test' ? blocked.testIndex
           : staysWithVerifier ? current.currentStepIndex : repeat.toStepIndex;
         persistTransition(runId, { type: 'loop_back', toStepIndex: target, retryTest: target === current.currentStepIndex,
-          repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), at: now() });
+          repairKey: blocked ? blocked.reasons.join(' ').slice(0,2000) : repairKey, ...(phaseBudget ? { phaseBudget } : {}), ...(passed && { checkPassed: true }), at: now() },
+          // Where the same work is verified again, without Develop between, the check is not over.
+          target <= repeat.toStepIndex && !blocked?.verificationRetry ? await endOfCheck(current, result, stated?.progress) : undefined);
         recordFinishedPhase();
         if (progressDetail || escalate || handle.roundsWithoutProgress >= (repeat.noProgressRounds ?? NO_PROGRESS_ROUNDS)) {
           persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(progressDetail
@@ -2660,14 +2868,17 @@ export function createRunEngine({
       step = current.steps[stepIndex];
       if (step.status === 'launching') {
         const turns = await turnAtStart(current, stepIndex);
+        const check = await checkAtStep(current, stepIndex);
         if (handle.stopped) return;
-        current = persistTransition(runId, { type: 'step_running' }, turns);
+        current = persistTransition(runId, { type: 'step_running', ...(check && { check }) }, turns);
       }
 
       const attempt = current.steps[stepIndex].attempt;
+      const plannedCheck = current.steps[stepIndex].check;
       // Snapshot prompts are already composed once at POST /runs (Spec §4.4). The CLI that
       // became ready decides how a leading /skill is written (Codex: $skill).
-      let command = applySkillPrefix(defStep.prompt, ready.state.profile?.skillPrefix);
+      const stepPrompt = applySkillPrefix(defStep.prompt, ready.state.profile?.skillPrefix);
+      let command = stepPrompt;
       if (isDelivery(current) && current.definition.progressFile && defStep.role?.trim().toLowerCase() === 'ux reviewer')
         command += '\nKeep session notes out of the progress file. Use only your run note for commentary. Source fixes require fresh review and testing.';
       // A review step works at the scope the plan calls for (Spec §5.1). At whole-change scope in a
@@ -2676,7 +2887,7 @@ export function createRunEngine({
       let testPass = null;
       if (defStep.testCapability && runStore.quality && current.purpose !== 'eval') {
         testPass = await prepareTest({
-          run: current, stepIndex, attempt, store: runStore.quality, timing: runStore.testTiming, readStepNote, ...verificationInputs(current),
+          run: current, stepIndex, attempt, store: runStore.quality, timing: runStore.testTiming, readStepNote, plannedCheck, ...verificationInputs(current),
         });
       }
       if (handle.stopped) return;
@@ -2696,7 +2907,7 @@ export function createRunEngine({
       let review = null;
       if (reviewProtocol?.appliesTo(current, stepIndex)) {
         const fresh = !returning || ready.launched || (typeof agent.resetCommand === 'string' && agent.resetCommand.trim() !== '');
-        review = await reviewProtocol.prepare({ run: current, stepIndex, attempt, context: fresh ? 'fresh' : 'reused' });
+        review = await reviewProtocol.prepare({ run: current, stepIndex, attempt, context: fresh ? 'fresh' : 'reused', plannedCheck });
         if (handle.stopped) return;
       }
       const independentReview = review?.independent === true;
@@ -2857,6 +3068,7 @@ export function createRunEngine({
         attempt,
         purpose: current.purpose,
         ...(independentReview || independentTest ? { independentReview: true } : {}),
+        ...(plannedCheck ? { plannedCheck } : {}),
         ...(feedbackFile ? { feedbackPath: feedbackFile } : {}),
         ...(places === undefined ? {} : { places }),
       });
@@ -2940,41 +3152,77 @@ export function createRunEngine({
       }
       if (handoff?.guidance) command += '\n' + handoff.guidance;
       if (deliveryScope && !independentReview && !independentTest) command += await handoff.references();
-      const independent = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean).join('\n\n');
+      const header = ready.state.profile?.workflowHeader
+        ? ready.state.profile.workflowHeader(runId, stepIndex, attempt, agentPluginsOff) : '';
+      const budget = WORKFLOW_COMMAND_MAX - header.length;
+      // Phases too many to name are listed once, in the brief, which is pinned to a file when it is long.
+      const briefs = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean);
+      const covered = plannedCheck ? coveredList(plannedCheck.covered, guidance, command, ...briefs) : null;
+      // Added first, so that it is measured with the rest: after this only an independent brief goes before the command.
+      if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
+      if (covered && briefs.length > 0) briefs.push(covered);
+      else if (covered) {
+        if (command.length + 1 + covered.length <= budget || !handoff?.pinCoverage) {
+          command += '\n' + covered;
+        } else {
+          const reference = await handoff.pinCoverage(covered);
+          if (handle.stopped) return;
+          if (command.length + 1 + reference.length <= budget) {
+            command += '\n' + reference;
+          } else {
+            const rest = command.slice(stepPrompt.length).replace(/^\n+/, '');
+            const combined = await handoff.pinCoverage(`${stepPrompt}\n\n${covered}`, { includesPrompt: true });
+            if (handle.stopped) return;
+            command = rest ? `${rest}\n${combined}` : combined;
+          }
+        }
+      }
+      const independent = briefs.join('\n\n');
       if (independent) {
         let prefix = independent;
-        if (handoff?.pinBrief && independent.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {
-          prefix = await handoff.pinBrief(independent);
+        if (handoff?.pinBrief && independent.length + 2 + command.length > budget) {
+          let pinned = independent;
+          prefix = await handoff.pinBrief(pinned);
           if (handle.stopped) return;
+          const marker = independentTest ? '\n' + testPass.marker : '';
           // Many critical dependencies can fill the command by themselves. They then move, whole,
           // into the pinned file, which the agent reads in full before anything else.
-          if (dependencyData && prefix.length + 2 + command.length > WORKFLOW_COMMAND_MAX) {
+          if (dependencyData && prefix.length + marker.length + 2 + command.length > budget) {
             const at = command.indexOf(dependencyData);
             if (at < 0) throw new Error('pipeline run: dependency data is missing from the composed command');
             command = command.slice(0, at) + command.slice(at + dependencyData.length);
-            prefix = await handoff.pinBrief(independent + '\n' + dependencyData);
+            pinned += '\n' + dependencyData;
+            prefix = await handoff.pinBrief(pinned);
             if (handle.stopped) return;
           }
+          // When the step's own prompt still leaves no room for the verified reference and markers,
+          // move only the leading step prompt into the pinned brief so every controller marker stays in command.
+          if (stepPrompt && prefix.length + marker.length + 2 + command.length > budget) {
+            const rest = command.slice(stepPrompt.length).replace(/^\n+/, '');
+            pinned += '\n\n' + stepPrompt;
+            prefix = await handoff.pinBrief(pinned);
+            if (handle.stopped) return;
+            command = rest;
+          }
           // The controller still requires the exact candidate marker on reattach.
-          if (independentTest) prefix += '\n' + testPass.marker;
+          prefix += marker;
         }
-        command = prefix + '\n\n' + command;
+        command = command ? prefix + '\n\n' + command : prefix;
       }
-      if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
       // The receiving agent parses REPAIR_* records directly from the command. Move only the
       // human-readable findings and regression requirements, after budgeting
       // the proof plan, history and handoff guidance together.
-      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX && handoff?.pinRepairBrief) {
+      if (repairDispatch && command.length > budget && handoff?.pinRepairBrief) {
         const {briefStart,briefEnd} = repairDispatch;
         const reference = await handoff.pinRepairBrief(command.slice(briefStart,briefEnd));
         if (handle.stopped) return;
         command = command.slice(0,briefStart) + '\n' + reference + command.slice(briefEnd);
       }
-      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX) {
-        throw new Error(`Repair command needs ${command.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
+      if (repairDispatch && command.length > budget) {
+        throw new Error(`Repair command needs ${command.length + header.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
       }
-      if (ready.state.profile?.workflowHeader) {
-        command = ready.state.profile.workflowHeader(runId, stepIndex, attempt, agentPluginsOff) + command;
+      if (header) {
+        command = header + command;
       }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));
@@ -3312,7 +3560,7 @@ export function createRunEngine({
         settling.stopRequested = false;
         await inspectPlanHandoff(latest, pausedStep.iteration);
         if (!(await checkExit(latest, exitStage(latest)))) {
-          persistTransition(runId, { type: 'owner_checks_settled', at: now() });
+          persistTransition(runId, { type: 'owner_checks_settled', at: now() }, await endOfCheck(latest, 'passed'));
           const settled = runStore.get(runId);
           if (settled.status === 'complete') return finishComplete(runId);
           enqueue(runId, () => runStep(runId)).catch((err) => {
@@ -3434,7 +3682,7 @@ export function createRunEngine({
         if (resolution.type === 'continue' && paused.limit === 'phase' && paused.phaseBudget.position === 0 &&
             repeat.noProgressRounds === undefined && readRoundLimits) {
           const limits = resolveRoundLimits(repeat, readRoundLimits());
-          if (paused.roundsCompleted + 1 >= limits.max + paused.extraRounds) {
+          if (countedRounds(paused) + 1 >= limits.max + paused.extraRounds) {
             throw Object.assign(new Error('The new overall limit leaves no rounds. Increase it before resuming.'), {code:'ACTION_REFUSED'});
           }
           resolution.roundLimits = limits;
@@ -3739,7 +3987,7 @@ export function createRunEngine({
           if (pinnedTest || reviewProtocol?.appliesTo(run,stepIndex) || needsFreshNote(run) || needsHandoffNote(run) || gatesDiagnosis(run)
               || noteStore.verificationDeliveries?.(run.id,stepIndex,step.attempt)) {
             const testPass = pinnedTest ? await prepareTest({
-              run, stepIndex, attempt:step.attempt, store:runStore.quality, timing:runStore.testTiming, readStepNote, ...verificationInputs(run),
+              run, stepIndex, attempt:step.attempt, store:runStore.quality, timing:runStore.testTiming, readStepNote, plannedCheck:step.check, ...verificationInputs(run),
             }) : null;
             if (pinnedTest) {
               if (testPass?.uncomparedMarker) {
@@ -3786,6 +4034,12 @@ export function createRunEngine({
             if (sent[0].startsWith(prefix)) {
               if (!handoff.restoreBrief) throw new Error('Cannot verify the saved independent brief');
               await handoff.restoreBrief(sent[0].slice(prefix.length));
+            }
+            // The list comes after the step's own prompt, which may quote such a line.
+            const coverage = step.check?.kind === 'planned' && sent.findLast(line => line.startsWith(COVERAGE_PREFIX));
+            if (coverage) {
+              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved list of covered phases');
+              await handoff.restoreBrief(coverage.slice(COVERAGE_PREFIX.length));
             }
             workflowOptions.confirmSignal = handoff.submit;
           }

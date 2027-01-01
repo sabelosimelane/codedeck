@@ -148,7 +148,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     return qualityStore.latestSnapshot(run.id) !== null;
   }
 
-  async function prepare({ run, stepIndex, attempt, context }) {
+  async function prepare({ run, stepIndex, attempt, context, plannedCheck }) {
     if (!appliesTo(run, stepIndex)) throw new Error(`review protocol: step ${stepIndex} of run ${run?.id} has no review capability to prepare`);
     if (!Number.isSafeInteger(attempt) || attempt < 1) throw new TypeError('review protocol: attempt must be a positive integer');
     if (context !== 'fresh' && context !== 'reused') throw new TypeError('review protocol: context must be fresh or reused');
@@ -156,7 +156,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const { snapshots, events } = history(run.id);
     if (isReport(run, stepIndex)) return {independent:false, reportBrief:composeReportBrief(attempt)};
     const previous = latestOf(events, 'scope', stepIndex);
-    const scope = selectReviewScope({ plan: await readPlan(run), previousScope: previous?.body.scope ?? null });
+    const scope = selectReviewScope({ plan: await readPlan(run), previousScope: previous?.body.scope ?? null, plannedCheck });
     let candidate = null;
     let limitation = null;
     if (scope.scope === 'whole_change') {
@@ -181,7 +181,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     const body = {
       ...(pinProgress ? { version: 2, progressDigest: candidate.progressDigest } : { version: 1 }),
       stepIndex, stepName: step.name, attempt, capability: step.reviewCapability,
-      scope: scope.scope, reason: scope.reason, completionBlocked: scope.completionBlocked, phase: scope.phase, openPhases: scope.openPhases,
+      scope: scope.scope, reason: scope.reason, completionBlocked: scope.completionBlocked, phase: scope.phase, ...(scope.phases ? { phases: scope.phases } : {}), openPhases: scope.openPhases,
       candidateDigest: independent ? candidate.digest : null, context, independent,
       ...(scope.planDetail ? { planDetail: scope.planDetail } : {}),
       ...(limitation ? { limitation } : {}),
@@ -194,7 +194,7 @@ export function createReviewProtocol({ qualityStore, readPlan, buildCandidate, r
     qualityStore.appendEvent({ runId: run.id, snapshotId: snapshot.id, kind: 'scope', actor: 'server', dedupeKey: `scope:${stepIndex}:${attempt}:${bodyHash}`, body });
     if (!independent) {
       const brief = scope.scope === 'phase' && run.definition.closureCapability === 'delivery-v1'
-        ? composePhaseReviewBrief() : null;
+        ? composePhaseReviewBrief(scope.phases) : null;
       return { scope, independent, repairs: false, candidateDigest: null, brief, limitation };
     }
     const requirements = snapshots[0].body.requirements;

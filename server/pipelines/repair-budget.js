@@ -42,6 +42,8 @@ export function repairBudget(events, verifierIndex, at) {
         lastObserved = time;
       }
     }
+    // A passed check settles the work so far. What a later one asks for is counted on its own.
+    if (verifying && kind === 'check_passed') spentMs = 0;
     if (verifying && (kind === 'loop_back' || kind === 'limit_reached')) {
       // A fingerprint without findings hands off to planned phase work.
       repairing = !/^[a-f0-9]{64}$/.test(detail);

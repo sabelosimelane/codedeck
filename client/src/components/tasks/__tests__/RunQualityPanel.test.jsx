@@ -151,6 +151,9 @@ describe('RunQualityPanel', () => {
         { stepIndex: 4, stepName: 'Verify', attempt: 2, capability: 'combined', scope: 'whole_change', reason: 'repairs', completionBlocked: false,
           phase: null, independent: true, context: 'fresh', limitation: null, candidateDigest: 'b'.repeat(64),
           initialRecorded: true, reconciled: true, invalidated: false, findings: [] },
+        { stepIndex: 4, stepName: 'Verify', attempt: 1, capability: 'combined', scope: 'phase', reason: 'planned', completionBlocked: false,
+          phase: null, independent: false, context: 'fresh', limitation: null, candidateDigest: null,
+          initialRecorded: false, reconciled: false, invalidated: null, findings: [] },
       ] },
     });
     vi.spyOn(pipelinesApi, 'listRunQualityRecords').mockResolvedValue({ data: [], page: { currentPage: 0, size: 10, totalElements: 0, totalPages: 0, hasNextPage: false }, corruptRecords: [] });
@@ -163,6 +166,7 @@ describe('RunQualityPanel', () => {
     expect(list.textContent).toMatch(/The change moved after this review: it no longer covers the current files\./);
     expect(list.textContent).toMatch(/Review & Test: whole change — no phased plan/);
     expect(list.textContent).toMatch(/Verify: whole change — reviewed in full earlier; this round checked the repairs/);
+    expect(list.textContent).toMatch(/Verify: planned check — the phases finished since the last passed check/);
     expect(list.textContent).toMatch(/not independent: The agent context could not be reset/);
   });
 

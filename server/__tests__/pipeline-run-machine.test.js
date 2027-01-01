@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyEvent, computeActions } from '../pipelines/run-machine.js';
+import { loopLimitReached, restartPhaseBudget } from '../../shared/pipeline-definitions.mjs';
 
 const AT = '2026-11-13T12:00:00.000Z';
 
@@ -1039,6 +1040,73 @@ describe('applyEvent — phase budgets of a loop with rounds per phase', () => {
   it('keeps the budget when a loop back carries none', () => {
     const next = applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, at: AT });
     expect(next.steps[1].phaseBudget).toEqual(budget());
+  });
+
+  it('counts a passed check beside its round, from nothing on a row that has no count yet', () => {
+    const once = applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, checkPassed: true, at: AT });
+    expect(once.steps[1]).toMatchObject({ roundsCompleted: 6, checksPassed: 1 });
+    expect(Object.hasOwn(once.steps[0], 'checksPassed')).toBe(false);
+    const again = applyEvent(runningTest({ checksPassed: 4 }), { type: 'loop_back', toStepIndex: 0, checkPassed: true, at: AT });
+    expect(again.steps[1]).toMatchObject({ roundsCompleted: 6, checksPassed: 5 });
+  });
+
+  it.each([{}, { checkPassed: false }])('leaves the count of passed checks alone on a loop back with %j', event => {
+    const without = applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, ...event, at: AT });
+    expect(without.steps[1].roundsCompleted).toBe(6);
+    expect(Object.hasOwn(without.steps[1], 'checksPassed')).toBe(false);
+    const held = applyEvent(runningTest({ checksPassed: 2 }), { type: 'loop_back', toStepIndex: 0, ...event, at: AT });
+    expect(held.steps[1]).toMatchObject({ roundsCompleted: 6, checksPassed: 2 });
+  });
+
+  it.each([null, undefined, 1, 'true'])('refuses checkPassed %j on a loop back', checkPassed => {
+    expect(() => applyEvent(runningTest(), { type: 'loop_back', toStepIndex: 0, checkPassed, at: AT }))
+      .toThrow('loop_back event: checkPassed must be true or false');
+  });
+
+  it('keeps the passed checks when the owner grants more rounds, to the agent or to its replacement', () => {
+    const grant = applyEvent(pausedAt('overall', { checksPassed: 3 }), { type: 'continue', at: AT });
+    expect(grant.steps[1]).toMatchObject({ roundsCompleted: 7, checksPassed: 3, extraRounds: 1 });
+    const queued = pausedAt('overall', { checksPassed: 3 });
+    queued.definition = phasedDef({ nextAgent: { ...agent, id: 'agent-2' } });
+    expect(applyEvent(queued, { type: 'continue', at: AT }).steps[1]).toMatchObject({ roundsCompleted: 7, checksPassed: 3 });
+  });
+
+  it('leaves passed checks out when replacement limits must allow another round', () => {
+    const finalChecks = { phaseBudget: budget({ position: 0, number: 0, title: 'Final checks' }) };
+    const roundLimits = { max: 7, roundsPerPhase: 3, noProgressRounds: 2 };
+    const next = applyEvent(pausedAt('phase', { ...finalChecks, checksPassed: 1 }), { type: 'continue', roundLimits, at: AT });
+    expect(next.definition.steps[1].repeat.max).toBe(7);
+    expect(() => applyEvent(pausedAt('phase', { ...finalChecks, checksPassed: 0 }), { type: 'continue', roundLimits, at: AT }))
+      .toThrow('roundLimits.max must allow another round');
+  });
+
+  // Each round closes as the engine closes it: a passed check goes on with a fresh budget, any other
+  // round is held against the limits first.
+  const closeRounds = (state, rounds) => rounds.reduce(({ state: held, limits }, checkPassed) => {
+    const closing = held.steps[1];
+    const limit = checkPassed ? null : loopLimitReached(held.definition.steps[1].repeat, closing);
+    const next = applyEvent(held, { type: 'loop_back', toStepIndex: 0, at: AT, ...(checkPassed === undefined ? {} : { checkPassed }),
+      ...(checkPassed ? { phaseBudget: restartPhaseBudget({ position: 2, number: 2, title: 'Build' }, closing.roundsCompleted) } : {}) });
+    next.currentStepIndex = 1;
+    next.steps[1].status = 'running';
+    return { state: next, limits: [...limits, limit] };
+  }, { state, limits: [] });
+  const fresh = max => {
+    const state = runningTest({ roundsCompleted: 0, phaseBudget: budget({ startRound: 0 }) });
+    state.definition.steps[1].repeat = { ...state.definition.steps[1].repeat, max, roundsPerPhase: 2 };
+    return state;
+  };
+
+  it('uses no round for twenty passed checks and one for each that failed', () => {
+    const { state } = closeRounds(fresh(3), Array(20).fill(true));
+    expect(state.steps[1]).toMatchObject({ roundsCompleted: 20, checksPassed: 20 });
+    expect(closeRounds(state, [false, true, false, true, false]).limits).toEqual([null, null, null, null, 'overall']);
+  });
+
+  it('counts a check that covered nothing as a round of the phase and of the whole', () => {
+    const { state } = closeRounds(fresh(40), Array(20).fill(true));
+    expect(closeRounds(state, [undefined, undefined]).limits).toEqual([null, 'phase']);
+    expect(closeRounds(fresh(2), [undefined, undefined]).limits).toEqual([null, 'overall']);
   });
 
   it('refuses a malformed phase budget on a loop back', () => {

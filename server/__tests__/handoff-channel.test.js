@@ -128,6 +128,35 @@ it('pins a complete repair brief without independent-review restrictions and che
   await expect(channel.restoreBrief(hash)).rejects.toThrow(/brief changed/i);
 });
 
+it('pins a list of covered phases without independent-review restrictions and checks it again on restart',async()=>{
+  const channel = await openHandoffChannel(opts);
+  const text = 'Covered phases of this check: Phases '+Array.from({length:2000},(_,i)=>i*3+1).join(', ');
+  const hash = createHash('sha256').update(text).digest('hex');
+  const reference = await channel.pinCoverage(text);
+  expect(reference).toContain('Covered phases brief SHA-256: '+hash+'\nRead '+notesDir+'/handoff-brief-3-2.txt in full first.');
+  expect(reference).not.toMatch(/Independent brief|Do not read earlier notes/);
+  const restarted = await openHandoffChannel(opts);
+  await expect(restarted.restoreBrief(hash)).resolves.toBe(text);
+  await fs.writeFile(path.join(folder,'handoff-brief-3-2.txt'),'changed');
+  await expect(channel.verifyBrief()).rejects.toThrow(/brief changed/i);
+  await expect(channel.pinCoverage(' ')).rejects.toThrow(/brief/i);
+});
+
+it('pins step prompt and covered phases together when includesPrompt is true, and verifies on restart',async()=>{
+  const channel = await openHandoffChannel(opts);
+  const text = 'do Verify '.padEnd(15758,'Z')+'\n\nCovered phases of this check: Phases '+Array.from({length:400},(_,i)=>1000000000+i*3).join(', ');
+  const hash = createHash('sha256').update(text).digest('hex');
+  const reference = await channel.pinCoverage(text, { includesPrompt: true });
+  expect(reference).toContain('Covered phases brief SHA-256: '+hash+'\nRead '+notesDir+'/handoff-brief-3-2.txt in full first.');
+  expect(reference).toContain('step prompt');
+  expect(reference).not.toMatch(/Independent brief|Do not read earlier notes/);
+  const restarted = await openHandoffChannel(opts);
+  await expect(restarted.restoreBrief(hash)).resolves.toBe(text);
+  await fs.writeFile(path.join(folder,'handoff-brief-3-2.txt'),'tampered');
+  await expect(restarted.verifyBrief()).rejects.toThrow(/brief changed/i);
+  await expect(channel.pinCoverage(text, { includesPrompt: 'yes' })).rejects.toThrow(/includesPrompt/);
+});
+
 it.each([null,' ','unsafe\x1b','x'.repeat(1048577)])('refuses invalid repair brief %#',async text=>{
   const channel = await openHandoffChannel(opts);
   await expect(channel.pinRepairBrief(text)).rejects.toThrow(/brief|size/i);

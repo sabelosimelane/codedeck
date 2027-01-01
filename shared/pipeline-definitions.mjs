@@ -357,14 +357,28 @@ export function settlePhaseBudget(held, phase, roundsCompleted) {
 }
 
 /**
+ * The budget after a passed check that closes the round after `roundsCompleted` rounds: the phase
+ * the loop is in (null for Final checks) gets all its rounds again from the next round, without
+ * the rounds granted before.
+ */
+export function restartPhaseBudget(phase, roundsCompleted) {
+  const { position, number, title } = phase === null ? FINAL_CHECKS : phase;
+  return { position, number, title, startRound: roundsCompleted + 1, granted: 0 };
+}
+
+/** The completed rounds that count towards the overall ceiling: all but the checks that passed. */
+export const countedRounds = step => step.roundsCompleted - (step.checksPassed ?? 0);
+
+/**
  * Which limit the round of a loop's closing step that is ending now reaches: 'overall' (the
  * step's max with the rounds granted at it), 'phase' (the current phase's rounds with the rounds
  * granted to it, when the step has rounds per phase and a settled budget), or null when another
- * round may run. The overall ceiling is checked first.
+ * round may run. The overall ceiling is checked first and leaves out the checks that passed. Not for
+ * a round that closes with a passed check: that one uses nothing up.
  */
 export function loopLimitReached(repeat, step) {
   const rounds = step.roundsCompleted + 1;
-  if (rounds >= repeat.max + (step.extraRounds ?? 0)) return 'overall';
+  if (countedRounds(step) + 1 >= repeat.max + (step.extraRounds ?? 0)) return 'overall';
   const budget = step.phaseBudget ?? null;
   if (!isRoundsPerPhase(repeat.roundsPerPhase) || budget === null) return null;
   // Previously launched loops retain their pinned rules until an explicit upgrade.

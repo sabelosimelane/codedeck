@@ -1,5 +1,5 @@
-import { it, expect } from 'vitest';
-import { applicableRisks, validateTestChanges, baselineProblem, baselineMatches, closingNoteProblem, isKnownSuiteFailure } from '../pipelines/test-protocol.js';
+import { describe, it, expect } from 'vitest';
+import { applicableRisks, prepareTest, validateTestChanges, baselineProblem, baselineMatches, closingNoteProblem, isKnownSuiteFailure } from '../pipelines/test-protocol.js';
 
 const repo = {
   repository: 'app', baseCommit: 'b'.repeat(40), headCommit: 'a'.repeat(40),
@@ -131,4 +131,48 @@ it('refuses to judge a suite from incomplete input', () => {
   expect(() => isKnownSuiteFailure({...suite,exitCode:'1'},[suiteProof],[repo])).toThrow(/suite.exitCode/);
   expect(() => isKnownSuiteFailure(suite,null,[repo])).toThrow(/proofs/);
   expect(() => isKnownSuiteFailure(suite,[suiteProof],null)).toThrow(/repositories/);
+});
+
+describe('the brief of a planned check', () => {
+  const prepare = plannedCheck => {
+    const step = {kind:'node',name:'Verify',agent:{name:'tester'},testCapability:'test-v1',suiteCapability:'changed-repositories-v1',readOnly:true,repeat:{mode:'loop_back'}};
+    const run = {id:'example',host:'local',worktreePath:'/fixture',input:'docs/todo.md',
+      definition:{steps:[step],notesDir:'.codedeck/runs/aaaaaaaa',progressFile:'docs/todo.md',closureCapability:'delivery-v1'}};
+    const phases = [{number:1,title:'Store',done:1,total:1},{number:2,title:'Show',done:1,total:1},{number:3,title:'Export',done:0,total:1}];
+    return prepareTest({run,stepIndex:0,attempt:1,plannedCheck,
+      store:{latestSnapshot:()=>({id:'s',digest:'d'.repeat(64),body:{requirements:[]}}),readRunHistory:()=>({events:[]})},
+      buildManifest:async()=>({complete:true,manifestDigest:'f'.repeat(64),repositories:[{...repo,worktreePath:'/fixture',inputFiles:[]}]}),
+      readPlan:async()=>({status:'phased',required:true,phases}),readStepNote:async()=>({status:'missing'})});
+  };
+  const covered = [{position:1,number:1,title:'Store',turn:1},{position:2,number:2,title:'Show',turn:2}];
+  it('targets the covered phases with their tests and the builds, without the full suite', async () => {
+    const test = await prepare({kind:'planned',covered,finished:covered});
+    expect(test.intermediate).toBe(true);
+    expect(test.brief).toContain('Phase 1: Store, Phase 2: Show');
+    expect(test.brief).toMatch(/build or type check of each changed package/);
+    expect(test.brief).toMatch(/Do not run the full suite/);
+    expect(test.brief).not.toMatch(/Phase 3|SUITE fixture/);
+    const instructions = await test.reconcile();
+    expect(instructions).toContain('Phase 1: Store, Phase 2: Show');
+    expect(instructions).not.toMatch(/Final acceptance|verify this phase/);
+  });
+  it('targets the work since the last passed check when it covers no phase', async () => {
+    const test = await prepare({kind:'planned',covered:[],finished:covered});
+    expect(test.intermediate).toBe(true);
+    const instructions = await test.reconcile();
+    for (const text of [test.brief, instructions]) {
+      expect(text).toContain('the work and the repairs made since the last passed check');
+      expect(text).toMatch(/build or type check of each changed package/);
+      expect(text).not.toMatch(/this phase|those phases|these phases|covered phases|Phase \d|\(\)/);
+    }
+    expect(test.brief).toMatch(/Do not run the full suite/);
+    expect(instructions).not.toMatch(/Final acceptance/);
+  });
+  it.each([['no phase', []], ['a phase', covered]])('asks for a failure path of what the check covers, not of one phase: %s', async (_, phases) => {
+    expect((await prepare({kind:'planned',covered:phases,finished:covered})).firstBrief).toContain('For what this check covers, exercise a realistic failure path');
+    expect((await prepare(undefined)).firstBrief).toContain('For this phase or change, exercise a realistic failure path');
+  });
+  it('leaves the brief as it was without a planned check', async () => {
+    expect((await prepare(undefined)).brief).toContain('Target this phase and affected interactions.');
+  });
 });

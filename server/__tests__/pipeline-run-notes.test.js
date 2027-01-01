@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { noteFileName, notePath, feedbackPath, writeFeedback, buildReadme, prepare, readNote, briefPath, buildBrief, writeBrief } from '../pipelines/run-notes.js';
+import { noteFileName, notePath, feedbackPath, writeFeedback, buildReadme, prepare, readNote, briefPath, buildBrief, writeBrief, statCheckSupport } from '../pipelines/run-notes.js';
 
 const roots = [];
 afterEach(async () => { for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true }); });
@@ -455,4 +455,25 @@ it('installs the Gradle verifier on the worker, preserves the exit code, and rec
   const {readGradleReceipts} = await import('../pipelines/run-notes.js');
   expect((await readGradleReceipts({worktreePath:root,definition:def,stepIndex:0,attempt:1})).map(row=>row.exitCode).sort()).toEqual([0,1]);
   expect(()=>invoke('--evil')).toThrow();
+});
+
+it('stats local note and plan files synchronously for check support, and returns null on remote hosts', async () => {
+  const root = await repo();
+  const def = { ...definition, progressFile: 'docs/plan.md' };
+  await prepare({ worktreePath: root, definition: def, input: '' });
+  const before = statCheckSupport({ worktreePath: root, definition: def, stepIndex: 1, host: 'local' });
+  expect(before).toEqual({ note: 'missing', plan: 'missing' });
+
+  await fs.mkdir(path.join(root, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(root, 'docs/plan.md'), '## Phase 1: A\n- [x] done\n');
+  await fs.writeFile(path.join(root, notePath(def, 1)), 'CHECK 1 PASSED\n');
+  const present = statCheckSupport({ worktreePath: root, definition: def, stepIndex: 1, host: 'local' });
+  expect(typeof present.note.ino).toBe('bigint');
+  expect(typeof present.note.mtimeNs).toBe('bigint');
+  expect(present.plan.size).toBe(BigInt(Buffer.byteLength('## Phase 1: A\n- [x] done\n')));
+
+  await fs.writeFile(path.join(root, 'docs/plan.md'), '## Phase 1: A\n- [ ] open\n## Phase 2: B\n- [ ] open\n');
+  const changed = statCheckSupport({ worktreePath: root, definition: def, stepIndex: 1, host: 'local' });
+  expect(changed.plan).not.toEqual(present.plan);
+  expect(statCheckSupport({ worktreePath: root, definition: def, stepIndex: 1, host: 'ssh://remote' })).toBeNull();
 });

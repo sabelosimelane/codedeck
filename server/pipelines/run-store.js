@@ -1,5 +1,5 @@
 import { createTestTiming } from './test-timing.js';
-import { createRunTurnStore } from './run-turn-store.js';
+import { createRunTurnStore, stepCheckProblem } from './run-turn-store.js';
 import { validateHandoffState } from '../terminal-handoff-state.js';
 import { REVIEW_CAPABILITIES } from './review-scope.js';
 import { createRunAudit } from './run-audit.js';
@@ -9,7 +9,7 @@ import { checkedAssignment, createTeamAttribution } from './team-attribution.js'
 import { upgradeCursorPresetCommand } from '../../shared/agent-presets.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { checkSettingsErrors, plannedCheckShape, isDevelopmentProfileName, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
+import { checkSettingsErrors, countedRounds, plannedCheckShape, isDevelopmentProfileName, isUuid, isProgressFilePath, isRoundsPerPhase, phaseBudgetProblem, roundsPerPhaseOf } from '../../shared/pipeline-definitions.mjs';
 import { validateAttachmentManifest } from './attachments.js';
 import { validateInputRequest } from './input-request.js';
 import { obligationsFile, validateAdaptiveBlock } from '../../shared/adaptive-workflow.mjs';
@@ -357,7 +357,7 @@ function validateStepProgress(id, index, step, project) {
   const prefix = `steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit', 'ownerChecks', 'checksPassed'].includes(key)) {
+    if (!['status', 'sessionId', 'priorSessionIds', 'attempt', 'iteration', 'roundsCompleted', 'extraRounds', 'detail', 'startedAt', 'finishedAt', 'elapsedMs', 'quotaBlocked', 'quotaRestartPending', 'phaseBudget', 'limit', 'ownerChecks', 'checksPassed', 'check'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
   }
@@ -384,6 +384,9 @@ function validateStepProgress(id, index, step, project) {
     && (!Number.isInteger(step.checksPassed) || step.checksPassed < 0 || step.checksPassed > step.roundsCompleted)) {
     fieldError(id, `${prefix}.checksPassed`, 'must be an integer from 0 to roundsCompleted');
   }
+  // What the check under way covers and what was finished when it started.
+  const checkProblem = Object.hasOwn(step, 'check') ? stepCheckProblem(step.check) : null;
+  if (checkProblem !== null) fieldError(id, `${prefix}.${checkProblem}`, 'invalid');
   // How many extra rounds past its configured maximum the owner granted this step, one per pause.
   const extraRounds = Object.hasOwn(step, 'extraRounds') ? step.extraRounds : 0;
   if (!Number.isInteger(extraRounds) || extraRounds < 0 || extraRounds > 100) {
@@ -426,6 +429,7 @@ function validateStepProgress(id, index, step, project) {
     iteration: step.iteration,
     roundsCompleted: step.roundsCompleted,
     ...(Object.hasOwn(step, 'checksPassed') && { checksPassed: step.checksPassed }),
+    ...(Object.hasOwn(step, 'check') && { check: structuredClone(step.check) }),
     extraRounds,
     detail,
     startedAt: requireIso(id, `${prefix}.startedAt`, step.startedAt, { allowNull: true }),
@@ -492,6 +496,9 @@ function validateRunRecord(id, record) {
     if (step.phaseBudget !== null && !Object.hasOwn(repeat, 'roundsPerPhase')) {
       fieldError(id, `steps[${index}].phaseBudget`, 'must be null for a step without rounds per phase');
     }
+    if (Object.hasOwn(step, 'check') && repeat.mode !== 'loop_back') {
+      fieldError(id, `steps[${index}].check`, 'only on a step that loops back');
+    }
     if (Object.hasOwn(step, 'checksPassed') && repeat.mode !== 'loop_back') {
       fieldError(id, `steps[${index}].checksPassed`, 'only on a step that loops back');
     }
@@ -500,7 +507,7 @@ function validateRunRecord(id, record) {
       if (granted !== 0) fieldError(id, `steps[${index}].extraRounds`, 'must be 0 for a step that runs once');
     } else if (repeat.mode === 'until_complete') {
       if (step.roundsCompleted !== 0) fieldError(id, `steps[${index}].roundsCompleted`, 'must be 0 for a step that does not loop back');
-    } else if (step.roundsCompleted >= repeat.max + granted) {
+    } else if (countedRounds(step) >= repeat.max + granted) {
       fieldError(id, `steps[${index}].roundsCompleted`, `must be less than the maximum of ${repeat.max + granted} rounds`);
     }
   });
@@ -1038,7 +1045,12 @@ export function createRunStore(db, { now = () => new Date().toISOString(), inter
           audit.append(beginning ? next : current, options.audit, next.updatedAt);
         }
         if (options?.mixed) attribution.markMixed(id, options.team);
-        const { end, open } = options?.turns ?? {};
+        const { end, open, check } = options?.turns ?? {};
+        if (check) {
+          turns.appendCheck(id, check);
+          const kind = check.result === 'repairs' ? 'check_repairs' : check.covered.length > 0 ? 'check_passed' : 'check_empty';
+          audit.append(current, { kind, detail: `${check.kind}: ${check.covered.length} covered, ${check.reopened.length} reopened` }, next.updatedAt);
+        }
         if (end) turns.end(id, end);
         if (open) {
           turns.open(id, open);

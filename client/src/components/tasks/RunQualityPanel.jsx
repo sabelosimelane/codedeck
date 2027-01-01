@@ -12,10 +12,11 @@ const SCOPE_REASONS = {
   unphased: 'no phased plan',
   plan_unreadable: 'the required plan cannot be read',
   repairs: 'reviewed in full earlier; this round checked the repairs and what they affect',
+  planned: 'the phases finished since the last passed check',
 };
 
 function reviewLine(step) {
-  const scope = step.scope === 'whole_change' ? 'whole change' : 'this phase';
+  const scope = step.reason === 'planned' ? 'planned check' : step.scope === 'whole_change' ? 'whole change' : 'this phase';
   const phase = step.phase ? ` (Phase ${step.phase.number}${step.phase.title ? `: ${step.phase.title}` : ''})` : '';
   const reason = SCOPE_REASONS[step.reason];
   return `${step.stepName}: ${scope} — ${reason}${phase}`;

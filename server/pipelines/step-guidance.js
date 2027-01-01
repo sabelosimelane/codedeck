@@ -6,6 +6,9 @@ import path from 'node:path';
 import { notePath, feedbackPath, NOTES_DIR, askingPath } from './run-notes.js';
 import { DECISIONS_POLICY } from '../../shared/adaptive-workflow.mjs';
 import { checksAlone } from './run-progress.js';
+import { GUIDANCE_MAX } from '../terminal-workflow.js';
+import { coveredReference, phaseNames, phaseNumbers } from './review-scope.js';
+import { isPhasesPerCheck, plannedCheckSteps } from '../../shared/pipeline-definitions.mjs';
 
 const DECIDE = 'The owner is not available during this run. Do not stop for a decision you can make yourself: choose the option you would recommend, write down the decision and your reason where this project keeps such notes, and continue. Use NEEDS_INPUT only when you cannot continue at all.';
 
@@ -108,6 +111,62 @@ function requirePlaces(places, worktreePath) {
   return { current: places.current, worktrees, readOnly };
 }
 
+// Saved prompts can say the opposite, such as "you run once, after every phase is built" (Spec §7.5).
+const REPLACES_CHECK_RULES = 'This replaces whatever the instructions of this step say about when the work is checked, whether repairs and a new phase share a pass, and how much one check covers.';
+
+/** What the Develop step is told when CodeDeck hands its work over for a check after every few phases. */
+function pacedGuidance(checks) {
+  const everyPhases = checks?.everyPhases;
+  if (!isPhasesPerCheck(everyPhases)) throw new TypeError('step guidance: definition.checks.everyPhases must be a whole number from 1 to 20');
+  const pace = everyPhases === 1 ? 'a phase was built' : `${everyPhases} phases were built since the last check`;
+  return `${REPLACES_CHECK_RULES} CodeDeck ends this step for a check by itself each time ${pace}. Build one phase per pass, tick its tasks when they are done, and leave the next phase to the next pass. Use CONTINUE as long as a phase is open and COMPLETE only when every phase is finished. When the last check asked for repairs, make them first and then build the first open phase in the same pass.`;
+}
+
+/**
+ * A planned check whose phases fit in no other form than the reference to the list in the brief. Every other check
+ * falls back to that form, so a step with room for this one has room for any: the start measures with it.
+ */
+export const LARGEST_PLANNED_CHECK = { attempt: 999, plannedCheck: { kind: 'planned', covered: Array.from({ length: 4000 }, (_, i) => ({ position: i + 1, number: i * 2 + 1, title: '' })) } };
+
+/** The covered phases as guidance can name them, the best form first and the one that always fits last. */
+const coveredForms = covered => [
+  () => phaseNames(covered, ({ number, title }) => {
+    const text = title.replace(/[\x00-\x1f\x7f]+/g, ' ').trim();
+    return text ? `Phase ${number} "${text}"` : `Phase ${number}`;
+  }),
+  () => phaseNumbers(covered),
+  () => coveredReference(covered),
+];
+
+function requirePlannedCheck(value, attempt) {
+  const fail = message => { throw new TypeError(`step guidance: ${message}`); };
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) fail('plannedCheck must be an object');
+  if (!['planned', 'final'].includes(value.kind)) fail('plannedCheck.kind must be planned or final');
+  if (!Array.isArray(value.covered)) fail('plannedCheck.covered must be a list');
+  for (const [index, phase] of value.covered.entries()) {
+    const field = `plannedCheck.covered[${index}]`;
+    if (phase === null || typeof phase !== 'object') fail(`${field} must be a phase`);
+    if (!Number.isSafeInteger(phase.position) || phase.position < 1) fail(`${field}.position must be a whole number of 1 or more`);
+    if (!Number.isSafeInteger(phase.number) || phase.number < 0) fail(`${field}.number must be a whole number of 0 or more`);
+    if (typeof phase.title !== 'string' || phase.title.length > 120) fail(`${field}.title must be a string of at most 120 characters`);
+  }
+  if (value.kind === 'planned' && attempt === undefined) fail('attempt is required for a planned check');
+  return value;
+}
+
+/** What the check step is told: what this check covers, which tests run and how it states its result (Spec §7.2, §7.3). */
+function checkGuidance({ kind, covered }, attempt, developName, names) {
+  if (kind === 'final') {
+    return `${REPLACES_CHECK_RULES} Every phase is built, so this is the final check: it covers the whole change, and the full suite runs now. A brief that says what to review again after repairs still applies.`;
+  }
+  const scope = covered.length > 0
+    ? `it covers ${names}, the repairs made since the last passed check, and what those touch. Run the tests of the covered phases`
+    : 'no phase was finished since the last passed check, so it covers the work and the repairs made since then, and what those touch. Run the tests of that work';
+  return `${REPLACES_CHECK_RULES} This is a planned check while phases are still open: ${scope} and the build or type check of each changed package, not the full suite. A phase that is not built yet is no finding. `
+    + `Put in your note exactly one line that reads CHECK ${attempt} PASSED or CHECK ${attempt} REPAIRS. Write PASSED only when every task of the covered phases is ticked and no repair is open. Write REPAIRS when something must be repaired, and name each repair in the note or untick the tasks that do not hold. `
+    + `After either, CodeDeck goes back to "${developName}" while phases are open, so use CONTINUE.`;
+}
+
 /**
  * @param {object} definition — a run's definition snapshot
  * @param {number} stepIndex — the step about to run
@@ -142,6 +201,11 @@ export function buildStepGuidance(definition, stepIndex, options) {
   // The first brief of an independent review or test withholds earlier notes and the repeat instruction (Spec §5.2).
   const independent = options.independentReview === true;
   const places = requirePlaces(options.places, options.worktreePath);
+  // Who hands over for planned checks and who makes them. An eval run has none.
+  const wantsCheck = options.plannedCheck !== undefined;
+  const pacing = options.purpose !== 'eval' && (wantsCheck || definition.checks !== undefined) ? plannedCheckSteps(definition.steps) : null;
+  const plannedCheck = wantsCheck && options.purpose !== 'eval' ? requirePlannedCheck(options.plannedCheck, options.attempt) : null;
+  if (plannedCheck && pacing?.checkIndex !== stepIndex) throw new TypeError('step guidance: plannedCheck belongs to the step that checks what Develop built');
   // An eval run works in its throw-away eval repository only: the project's own
   // repositories are never named, so a later commit holding the answer stays out of
   // reach (Spec §8.2, §8.4).
@@ -225,8 +289,16 @@ export function buildStepGuidance(definition, stepIndex, options) {
       : 'Use COMPLETE when no step of the loop has work left; the run then ends.';
     parts.push(`This step closes a loop: CodeDeck repeats the steps from "${first.name}" to "${step.name}" in order, round after round. ${complete} Use CONTINUE only when a step of the loop has work left.`);
   }
+  if (definition.checks !== undefined && pacing?.shape === 'paced' && pacing.developIndex === stepIndex) parts.push(pacedGuidance(definition.checks));
+  const checkAt = parts.length;
+  if (plannedCheck) parts.push('');
   // Setup follows CodeDeck's own rules for what it may copy and change; it keeps asking.
   // A step marked to always ask the owner is not told to decide for them.
   if (definition.agentsDecide && step.kind === 'node' && step.askOwner !== true && !alone) parts.push(DECIDE);
+  // Guidance has a fixed limit, and a run must not end because one pass built many phases or their titles are long.
+  for (const names of plannedCheck ? coveredForms(plannedCheck.covered) : []) {
+    parts[checkAt] = checkGuidance(plannedCheck, options.attempt, definition.steps[pacing.developIndex].name, names());
+    if (parts.join(' ').length <= GUIDANCE_MAX) break;
+  }
   return parts.length > 0 ? parts.join(' ') : undefined;
 }

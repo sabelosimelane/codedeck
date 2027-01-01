@@ -109,6 +109,12 @@ describe('the checks of a run', () => {
     expect(() => store.turns.appendCheck(id, check())).toThrow(/UNIQUE/);
   });
 
+  it('keeps a phase that was finished before the run without a turn', () => {
+    const before = check({ kind: 'final', covered: [{ ...phase(1), turn: null }], reopened: [{ ...phase(1), turn: null, tasks: 1 }] });
+    store.turns.appendCheck(id, before);
+    expect(store.turns.listChecks(id)).toMatchObject([before]);
+  });
+
   it.each([
     ['stepIndex', -1], ['attempt', 0], ['kind', 'big'], ['result', 'maybe'], ['covered', null], ['covered', [phase(1)]], ['covered', [{ ...phase(1), turn: 0 }]],
     ['reopened', [{ ...phase(1), turn: 1, tasks: 0 }]], ['reopened', [{ ...phase(1), turn: 1 }]], ['mood', 'good'],
@@ -200,5 +206,23 @@ describe('the passed checks of a step', () => {
   });
   it('refuses it on a step that does not loop back', () => {
     expect(() => store.update(id, { steps: withRounds(0, 0) })).toThrow('steps[0].checksPassed');
+  });
+});
+
+describe('the check a step is at', () => {
+  const held = (change = {}) => ({ kind: 'planned', covered: [{ ...phase(1), turn: 1 }], finished: [{ ...phase(1), turn: 1 }, { ...phase(2), turn: null }], ...change });
+  const withCheck = (check, index = 1) => [0, 1].map(at => step(at === index ? { check } : {}));
+  it('is kept as it started', () => expect(store.update(id, { steps: withCheck(held()) }).steps[1].check).toEqual(held()));
+  it('is absent from a run that never had it', () => expect(store.get(id).steps[1]).not.toHaveProperty('check'));
+  it.each([
+    [null, 'check'], ['planned', 'check'], [held({ kind: 'weekly' }), 'check.kind'], [held({ covered: null }), 'check.covered'], [held({ covered: [phase(1)] }), 'check.covered'],
+    [held({ finished: [{ ...phase(1), turn: 0 }] }), 'check.finished'], [held({ finished: undefined }), 'check.finished'], [held({ mood: 'good' }), 'check.mood'],
+  ])('refuses %j on write and on read', (check, field) => {
+    expect(() => store.update(id, { steps: withCheck(check) })).toThrow(`steps[1].${field}`);
+    db.prepare("UPDATE pipeline_runs SET steps = json_set(steps, '$[1].check', json(?)) WHERE id = ?").run(JSON.stringify(check), id);
+    expect(() => store.get(id)).toThrow(`steps[1].${field}`);
+  });
+  it('refuses it on a step that does not loop back', () => {
+    expect(() => store.update(id, { steps: withCheck(held(), 0) })).toThrow('steps[0].check');
   });
 });

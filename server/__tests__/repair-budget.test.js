@@ -114,3 +114,9 @@ it('replays persisted transitions by run and retains accepted verification attem
     db.close();
   }
 });
+
+it('starts again after a passed check, and not after one that failed or covered nothing', () => {
+  const upTo = kind => [event('start', 0), event('loop_back', 80, 1, 'x'), event(kind, 80), event('start', 81), event('step_running', 82)];
+  expect(repairBudget(upTo('check_passed'), 1, at(91))).toMatchObject({ spentMs: 10 * minute, exceeded: false });
+  for (const kind of ['check_repairs', 'check_empty']) expect(repairBudget(upTo(kind), 1, at(91))).toMatchObject({ spentMs: 90 * minute, exceeded: true });
+});

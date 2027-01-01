@@ -29,6 +29,8 @@ import { createImprovements } from '../pipelines/improvements.js';
 import { createPipelinesRouter } from '../routes/pipelines.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { setTaskState, OWN_REPOSITORY } from './helpers/task-state.js';
+import { buildStepGuidance } from '../pipelines/step-guidance.js';
+import { GUIDANCE_MAX } from '../terminal-workflow.js';
 import { create as createRunWorktree, planNames as realPlanNames } from '../pipelines/run-worktree.js';
 import { AttachmentPublishError, publishAttachmentBatch } from '../pipelines/attachment-publisher.js';
 import { reconcileAttachmentStarts } from '../pipelines/attachment-reconcile.js';
@@ -637,6 +639,40 @@ describe('pipelines API — run notes', () => {
       expect(response.body).toMatchObject({ status: 400, errors: [expect.objectContaining({ field: expect.any(String) })], traceId: expect.any(String) });
     }
     expect((await request(ctx.app).get(`${base}/runs/11111111-1111-4111-8111-111111111111/notes`)).status).toBe(404);
+  });
+  it.each([[true, 400], [false, 201]])('leaves room for what a planned check is told (planned checks: %s)', async (paced, status) => {
+    const ctx = await setup({ planNames: () => ({ worktreePath: `/${'a'.repeat(1700)}`, branch: 'workflow/long' }) });
+    const { agent } = await seedReady(ctx);
+    const workflow = ctx.workflowStore.create({ name: 'Paced', agentsDecide: false, nodes: [node(agent.id, { repeat: paced ? { mode: 'until_complete', max: 8 } : { mode: 'once' } }),
+      node(agent.id, { name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40 } })] });
+    const result = await request(ctx.app).post(`${base}/runs`).send({ requestId: 'long-check', workflowId: workflow.id, project: 'Demo', input: 'x' });
+    expect(result.status, JSON.stringify(result.body)).toBe(status);
+    expect(ctx.runStore.list()).toHaveLength(paced ? 0 : 1);
+  });
+  it('starts a run with planned checks only where the guidance of any later check fits', async () => {
+    const start = async (length, requestId) => {
+      const ctx = await setup({ planNames: () => ({ worktreePath: `/${'a'.repeat(length)}`, branch: 'workflow/long' }) });
+      const { agent } = await seedReady(ctx);
+      const workflow = ctx.workflowStore.create({ name: 'Paced', agentsDecide: false, nodes: [node(agent.id, { repeat: { mode: 'until_complete', max: 8 } }),
+        node(agent.id, { name: 'Verify', role: 'Tester', repeat: { mode: 'loop_back', to: 'Develop', max: 40 } })] });
+      const { status } = await request(ctx.app).post(`${base}/runs`).send({ requestId, workflowId: workflow.id, project: 'Demo', input: 'x' });
+      return { status, run: ctx.runStore.list()[0] };
+    };
+    // The longest path that is accepted, found between one that is and one that is not.
+    let fits = 100;
+    let refused = 1700;
+    let run;
+    while (refused - fits > 1) {
+      const length = Math.floor((fits + refused) / 2);
+      const answer = await start(length, `fits-${length}`);
+      if (answer.status === 201) { fits = length; run = answer.run; } else { expect(answer.status).toBe(400); refused = length; }
+    }
+    const checkIndex = run.definition.steps.findIndex(step => step.name === 'Verify');
+    for (const [count, number] of [[0, 1], [1, 1], [154, 1], [400, 1], [400, 2]]) {
+      const covered = Array.from({ length: count }, (_, index) => ({ position: index + 1, number: index * number + 1, title: 'T'.repeat(120), turn: 1 }));
+      const guidance = buildStepGuidance(run.definition, checkIndex, { worktreePath: run.worktreePath, attempt: 999, plannedCheck: { kind: 'planned', covered } });
+      expect(guidance.length).toBeLessThanOrEqual(GUIDANCE_MAX);
+    }
   });
   it('refuses a worktree path that makes guidance too long before writing a run', async () => {
     const ctx = await setup({ planNames: () => ({ worktreePath: `/${'a'.repeat(3950)}`, branch: 'workflow/long' }) });

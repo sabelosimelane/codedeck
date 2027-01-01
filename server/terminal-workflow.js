@@ -200,6 +200,8 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
   let workObserved = false;
   let askedForInput = false;
   let acceptedSignal = null;
+  // The pass ended on a signal that was accepted, and nothing started or stopped since: reopen() may go on with it.
+  let endedAccepted = false;
   let handoffDeadline = null;
   let handoffTimer;
   // The last unrecognised signal identifier seen in this pass, so a failure can name it.
@@ -274,8 +276,9 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     clearTimeout(resetTimer);
     clearTimeout(enterTimer);
   }
-  function finish(nextStatus, message = null, { reachedLimit = false } = {}) {
+  function finish(nextStatus, message = null, { reachedLimit = false, accepted = false } = {}) {
     cancelTimers();
+    endedAccepted = accepted;
     status = nextStatus;
     error = message;
     limitReached = reachedLimit;
@@ -422,14 +425,14 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
     acceptedSignal = null;
     clearTimeout(handoffTimer);
     handoffDeadline = null;
-    if (signal === 'COMPLETE') finish('complete');
+    if (signal === 'COMPLETE') finish('complete', null, { accepted: true });
     else if (signal === 'NEEDS_INPUT') {
       // Keep the identifier: after the user answers, the agent finishes this pass.
       askedForInput = true;
       status = 'needs_input';
       publish();
     } else if (request.maxIterations !== undefined && pass >= request.maxIterations) {
-      finish('stopped', null, { reachedLimit: true });
+      finish('stopped', null, { reachedLimit: true, accepted: true });
     } else {
       identifier = null;
       status = 'resetting';
@@ -727,6 +730,24 @@ export function createTerminalWorkflow({ write, notify, resetTimeoutMs, handoffI
       }
     },
     stop() { finish('stopped'); },
+    /**
+     * Goes on with the pass that just ended, with a correction: what its accepted signal stood on no longer
+     * holds. It is a correction like any other, under a new identifier and within the same limits.
+     */
+    reopen({ stage, reason, correction } = {}) {
+      for (const [field, value] of Object.entries({ stage, reason, correction })) {
+        if (typeof value !== 'string' || !value.trim()) throw new Error(`Workflow reopen needs a ${field}.`);
+      }
+      if (correction.length > GUIDANCE_MAX) throw new Error(`Workflow reopen correction exceeds ${GUIDANCE_MAX} characters.`);
+      if (!endedAccepted || ACTIVE.has(status)) throw new Error('Only a pass that ended with an accepted signal can be opened again.');
+      endedAccepted = false;
+      status = 'running';
+      phase = 'waiting';
+      error = null;
+      limitReached = false;
+      lastDecline = safeReason(reason);
+      sendCorrection({ action: 'correct', stage, correction });
+    },
     /**
      * Pastes and submits the prompt of the pass in progress again, under the same identifier.
      * For a prompt the agent's CLI did not take (it was cleared, or was still starting): the

@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildStepGuidance } from '../pipelines/step-guidance.js';
+import { LARGEST_PLANNED_CHECK, buildStepGuidance } from '../pipelines/step-guidance.js';
+import { coveredList } from '../pipelines/review-scope.js';
+import { GUIDANCE_MAX, buildPrompt } from '../terminal-workflow.js';
+import { composePrompt } from '../../shared/pipeline-definitions.mjs';
 
 const agent = { id: 'c410a1b2-3456-4789-8abc-def012345678', name: 'codex', launchCommand: 'codex', resetCommand: '/clear' };
 const step = (name, repeat = { mode: 'once' }, kind = 'node') => ({ kind, name, prompt: `do ${name}`, repeat, agent });
@@ -324,5 +327,155 @@ describe('buildStepGuidance — independent closing review (Spec §5.2)', () => 
   it('rejects a non-boolean independentReview and one on a step without the capability', () => {
     expect(() => buildStepGuidance(def, 1, { ...OPTIONS, independentReview: 'yes' })).toThrow(/independentReview/);
     expect(() => buildStepGuidance(def, 0, { ...OPTIONS, independentReview: true })).toThrow(/independentReview/);
+  });
+});
+
+describe('buildStepGuidance — planned checks (Spec §7.5)', () => {
+  const REPLACES = 'This replaces whatever the instructions of this step say about when the work is checked, whether repairs and a new phase share a pass, and how much one check covers.';
+  const SAVED = 'Build {input}. You run once, after every phase is built: make the repairs, then build the next phase.';
+  const phase = (number, title = `Part ${number}`) => ({ position: number, number, title, turn: number });
+  const planned = (...covered) => ({ kind: 'planned', covered, finished: covered });
+  const paced = (checks = { everyPhases: 3, verifyRepairs: true }, max = 8) => ({
+    ...definition(false, { ...step('Develop', { mode: 'until_complete', max }), role: 'Developer', prompt: SAVED }, { ...step('Test', loop(0)), role: 'Tester', prompt: SAVED }, step('Commit')),
+    notesDir: '.codedeck/runs/abcdef12', ...(checks && { checks }) });
+  const check = (plannedCheck, options = {}) => buildStepGuidance(paced(), 1, { ...OPTIONS, attempt: 4, plannedCheck, ...options });
+  const sent = (def, index, options) => buildPrompt(composePrompt(def.steps[index].prompt, 'docs/todos/app.md'), 'abcdef12-1', buildStepGuidance(def, index, options));
+
+  it('overrules a saved Develop prompt that says otherwise, in the prompt that is sent, and leaves the saved one alone', () => {
+    const def = paced();
+    const before = structuredClone(def);
+    const prompt = sent(def, 0, OPTIONS);
+    expect(prompt.startsWith('Build docs/todos/app.md. You run once, after every phase is built')).toBe(true);
+    expect(prompt.indexOf(REPLACES)).toBeGreaterThan(prompt.indexOf('You run once'));
+    expect(prompt).toContain('each time 3 phases were built since the last check');
+    expect(prompt).toContain('Build one phase per pass');
+    expect(prompt).toContain('Use CONTINUE as long as a phase is open');
+    expect(def).toEqual(before);
+  });
+
+  it('says after every phase when a check follows each one', () => {
+    expect(buildStepGuidance(paced({ everyPhases: 1, verifyRepairs: true }), 0, OPTIONS)).toContain('each time a phase was built');
+  });
+
+  it('tells a planned check what it covers, which tests run and the one line to write', () => {
+    const def = paced();
+    const before = structuredClone(def);
+    const prompt = sent(def, 1, { ...OPTIONS, attempt: 4, plannedCheck: planned(phase(2, 'Store'), phase(3, 'Routes')) });
+    expect(prompt.indexOf(REPLACES)).toBeGreaterThan(prompt.indexOf('You run once'));
+    expect(prompt).toContain('it covers Phase 2 "Store", Phase 3 "Routes", the repairs made since the last passed check, and what those touch');
+    expect(prompt).toContain('the tests of the covered phases and the build or type check of each changed package, not the full suite');
+    expect(prompt).toContain('exactly one line that reads CHECK 4 PASSED or CHECK 4 REPAIRS');
+    expect(prompt).toContain('CodeDeck goes back to "Develop"');
+    expect(def).toEqual(before);
+  });
+
+  it('says so when no phase was finished since the last passed check', () => {
+    const text = check(planned());
+    expect(text).toContain('no phase was finished since the last passed check');
+    expect(text).toContain('CHECK 4 PASSED or CHECK 4 REPAIRS');
+  });
+
+  it('has the final check cover the whole change with the full suite, and asks for no result line', () => {
+    const text = check({ kind: 'final', covered: [], finished: [] }, { attempt: undefined });
+    expect(text).toContain(REPLACES);
+    expect(text).toContain('it covers the whole change, and the full suite runs now');
+    expect(text).not.toMatch(/CHECK \d/);
+  });
+
+  it('works for a Develop step that runs once per round', () => {
+    const def = paced({ verifyRepairs: true });
+    def.steps[0].repeat = { mode: 'once' };
+    def.steps[1].repeat = { ...loop(0), roundsPerPhase: 3 };
+    expect(buildStepGuidance(def, 0, OPTIONS)).not.toContain(REPLACES);
+    expect(buildStepGuidance(def, 1, { ...OPTIONS, attempt: 1, plannedCheck: planned(phase(1)) })).toContain('CHECK 1 PASSED');
+  });
+
+  it('adds nothing without check settings, to the other steps or to an eval run', () => {
+    const plain = index => buildStepGuidance(paced(null), index, OPTIONS);
+    expect(plain(0)).not.toContain(REPLACES);
+    expect(buildStepGuidance(paced(), 1, OPTIONS)).toBe(plain(1));
+    expect(buildStepGuidance(paced(), 2, OPTIONS)).toBe(plain(2));
+    const evaluated = { ...OPTIONS, purpose: 'eval', attempt: 1 };
+    expect(buildStepGuidance(paced(), 0, evaluated)).toBe(buildStepGuidance(paced(null), 0, evaluated));
+    expect(buildStepGuidance(paced(), 1, { ...evaluated, plannedCheck: planned(phase(1)) })).toBe(buildStepGuidance(paced(null), 1, evaluated));
+  });
+
+  it('leaves the titles out where the other instructions of the step leave no room for them', () => {
+    const plannedCheck = planned(...Array.from({ length: 5 }, (_, index) => phase(index + 1, 'T'.repeat(120))));
+    const at = length => {
+      const worktreePath = `/${'w'.repeat(length)}`;
+      return buildStepGuidance(paced(), 1, { ...OPTIONS, attempt: 4, plannedCheck, worktreePath, places: { current: 'app', worktrees: [{ repository: 'app', path: worktreePath }], readOnly: [] } });
+    };
+    expect(at(40)).toContain('Phase 5 "TTT');
+    expect(at(900)).toContain('covers Phases 1 to 5, the repairs');
+    expect(at(900).length).toBeLessThanOrEqual(4000);
+  });
+
+  it('stays on one line and short, naming every phase by its number when the titles do not fit', () => {
+    expect(check(planned(phase(1, 'Tab\there\nand there'), phase(2, '')))).toContain('covers Phase 1 "Tab here and there", Phase 2, the repairs');
+    const many = check(planned(...Array.from({ length: 60 }, (_, index) => phase(index + 1, 'T'.repeat(120)))));
+    expect(many).toContain('covers Phases 1 to 60, the repairs');
+    expect(many).not.toMatch(/[\x00-\x1f\x7f]/);
+    expect(many.length - buildStepGuidance(paced(), 1, { ...OPTIONS, attempt: 4 }).length).toBeLessThanOrEqual(1900);
+  });
+
+  const many = (count, number = index => index + 1) => planned(...Array.from({ length: count }, (_, index) => ({ position: index + 1, number: number(index), title: `Part ${index + 1}`, turn: 1 })));
+  it.each([152, 153, 154, 250, 400])('names %i phases in a row within the limit', count => {
+    const text = check(many(count));
+    expect(text).toContain(`covers Phases 1 to ${count}, the repairs`);
+    expect(text.length).toBeLessThanOrEqual(GUIDANCE_MAX);
+    expect(coveredList(many(count).covered, text)).toBeNull();
+  });
+
+  it('names single phases and runs of them, and leaves none out', () => {
+    const numbers = [0, 2, 3, 5, 6, 7, 11, ...Array.from({ length: 80 }, (_, index) => 20 + index)];
+    expect(check(many(numbers.length, index => numbers[index]))).toContain('covers Phases 0, 2, 3, 5 to 7, 11, 20 to 99, the repairs');
+  });
+
+  it('names phases by their place where two of them have the same number', () => {
+    expect(check(many(120, index => index % 60 + 1))).toContain('covers the phases in places 1 to 120 of the plan, counted from its top, the repairs');
+  });
+
+  it('points to the exact list in the brief of the step where not even the numbers fit', () => {
+    const covered = many(400, index => index * 2 + 1);
+    const text = check(covered);
+    expect(text.length).toBeLessThanOrEqual(GUIDANCE_MAX);
+    expect(text).toContain('it covers the 400 phases listed after "Covered phases of this check:" in the brief of this step, the repairs');
+    const list = coveredList(covered.covered, 'another text', text);
+    expect(list.startsWith('Covered phases of this check: Phases 1, 3, 5, ')).toBe(true);
+    expect(list.match(/\d+/g).map(Number)).toEqual(covered.covered.map(item => item.number));
+  });
+
+  it('has room for every planned check where the largest one fits at the start', () => {
+    const at = (length, options) => { const worktreePath = `/${'w'.repeat(length)}`; return buildStepGuidance(paced(), 1, { ...OPTIONS, worktreePath, places: { current: 'app', worktrees: [{ repository: 'app', path: worktreePath }], readOnly: [] }, ...options }).length; };
+    let length = 1;
+    while (at(length + 1, LARGEST_PLANNED_CHECK) <= GUIDANCE_MAX) length += 1;
+    for (const covered of [many(0), many(1), many(20), many(154), many(400), many(400, index => index * 2), many(4000, index => index * 7)]) {
+      expect(at(length, { attempt: 999, plannedCheck: covered })).toBeLessThanOrEqual(GUIDANCE_MAX);
+    }
+  });
+
+  it.each([
+    ['null', null, /plannedCheck must be an object/],
+    ['a list', [], /plannedCheck must be an object/],
+    ['an unknown kind', { kind: 'recheck', covered: [] }, /plannedCheck\.kind/],
+    ['no covered list', { kind: 'planned' }, /plannedCheck\.covered must be a list/],
+    ['a phase that is null', planned(null), /plannedCheck\.covered\[0\]/],
+    ['a position of 0', planned({ ...phase(1), position: 0 }), /covered\[0\]\.position/],
+    ['a negative number', planned(phase(1), { ...phase(2), number: -1 }), /covered\[1\]\.number/],
+    ['no title', planned({ ...phase(1), title: null }), /covered\[0\]\.title/],
+    ['a title that is too long', planned(phase(1, 'T'.repeat(121))), /covered\[0\]\.title/],
+  ])('refuses %s', (_name, value, message) => {
+    expect(() => check(value)).toThrow(TypeError);
+    expect(() => check(value)).toThrow(message);
+  });
+
+  it('refuses a planned check without its attempt, or on a step that is not the check', () => {
+    expect(() => check(planned(phase(1)), { attempt: undefined })).toThrow(/attempt is required for a planned check/);
+    expect(() => buildStepGuidance(paced(), 0, { ...OPTIONS, attempt: 1, plannedCheck: planned(phase(1)) })).toThrow(/plannedCheck belongs to the step that checks/);
+  });
+
+  it.each([null, {}, { everyPhases: 0 }, { everyPhases: '3' }])('refuses the check settings %j on a Develop step', checks => {
+    expect(() => buildStepGuidance({ ...paced(), checks }, 0, OPTIONS)).toThrow(/definition\.checks\.everyPhases/);
   });
 });

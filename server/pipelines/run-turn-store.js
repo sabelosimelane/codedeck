@@ -18,8 +18,9 @@ const listOf = rule => value => Array.isArray(value) && value.every(rule);
 // A plan may number a phase 0 and may leave one untitled; a title is one line, as in phase-round-store.js.
 const PHASE = { position: whole(1), number: whole(0), title: value => typeof value === 'string' && value.length <= 120 && !/[\r\n]/.test(value) };
 const isPhase = value => exactly(value, PHASE);
-const isCovered = value => exactly(value, { ...PHASE, turn: whole(1) });
-const isReopened = value => exactly(value, { ...PHASE, turn: whole(1), tasks: whole(1) });
+// The turn answerable for the phase: null for one that was finished before the run.
+const isCovered = value => exactly(value, { ...PHASE, turn: orNull(whole(1)) });
+const isReopened = value => exactly(value, { ...PHASE, turn: orNull(whole(1)), tasks: whole(1) });
 
 const END_REASONS = ['finished', 'check', 'quota', 'reassigned', 'run_ended'];
 const TURN = {
@@ -33,6 +34,14 @@ const CHECK = {
   stepIndex: whole(0, 32), attempt: whole(1), kind: oneOf('planned', 'recheck', 'final'), result: oneOf('passed', 'repairs'),
   covered: listOf(isCovered), reopened: listOf(isReopened),
 };
+/** The check a step is at (planned-checks.js), kept on its progress until the check ends. */
+const STEP_CHECK = { kind: oneOf('planned', 'final'), covered: listOf(isCovered), finished: listOf(isCovered) };
+/** The path of the field that is wrong, or null. */
+export function stepCheckProblem(value) {
+  if (!isObject(value)) return 'check';
+  const field = Object.keys(value).find(key => !Object.hasOwn(STEP_CHECK, key)) ?? Object.keys(STEP_CHECK).find(key => !STEP_CHECK[key](value[key]));
+  return field === undefined ? null : `check.${field}`;
+}
 const columnOf = field => field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`);
 
 function requireFields(table, rules, record) {

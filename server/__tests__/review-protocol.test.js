@@ -85,6 +85,29 @@ describe('A03: review scope through an early phase, the last phase, an unphased 
     expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ scope: 'phase', independent: false, openPhases: 2 });
   });
 
+  it('records the phases a planned check covers and names them in its brief', async () => {
+    const { protocol, qualityStore, run } = setup();
+    run.definition.closureCapability = 'delivery-v1';
+    const plannedCheck = { kind: 'planned', covered: [{ position: 1, number: 1, title: 'Store', turn: 1 }], finished: [] };
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh', plannedCheck });
+    expect(prepared).toMatchObject({ independent: false, scope: { scope: 'phase', reason: 'planned', phase: null } });
+    expect(prepared.brief).toContain('Phase 1: Store');
+    expect(prepared.brief).not.toContain('Phase 2');
+    expect(events(qualityStore, run.id, 'scope')[0].body).toMatchObject({ reason: 'planned', phases: [{ number: 1, title: 'Store' }], openPhases: 2 });
+  });
+
+  it.each([['before any check', undefined], ['after a passed one', { kind: 'planned', covered: [{ position: 1, number: 1, title: 'Store', turn: 1 }], finished: [] }]])('names no phase for a planned check that covers none, %s', async (_, earlier) => {
+    const { protocol, qualityStore, run } = setup();
+    run.definition.closureCapability = 'delivery-v1';
+    if (earlier) await protocol.prepare({ run, stepIndex: 1, attempt: 1, context: 'fresh', plannedCheck: earlier });
+    const prepared = await protocol.prepare({ run, stepIndex: 1, attempt: 2, context: 'fresh', plannedCheck: { kind: 'planned', covered: [], finished: [] } });
+    expect(prepared).toMatchObject({ independent: false, scope: { scope: 'phase', reason: 'planned', phase: null, phases: [] } });
+    expect(prepared.brief).toContain('Limit these checks to the work and the repairs made since the last passed check and affected interactions.');
+    expect(prepared.brief).not.toMatch(/this phase|\(\)|Phase \d/);
+    expect(events(qualityStore, run.id, 'scope').at(-1).body).toMatchObject({ reason: 'planned', phase: null, phases: [] });
+    expect((await summarizeRunQuality({ run, qualityStore })).review.steps[0]).toMatchObject({ reason: 'planned', phase: null });
+  });
+
   it('keeps phase scope and sends no independent brief while the last phase still has an unticked task', async () => {
     const { protocol, qualityStore, run } = setup();
     await write('docs/todo.md', '## Phase 1: Store\n- [x] save\n## Phase 2: Show\n- [x] list\n## Phase 3: Export\n- [x] csv\n- [ ] json\n');

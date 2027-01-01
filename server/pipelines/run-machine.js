@@ -2,7 +2,7 @@
  * Pure reducer for pipeline run / step statuses (Spec §5) and owner-action
  * flags (Spec §8.8).
  */
-import { phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
+import { countedRounds, phaseBudgetProblem } from '../../shared/pipeline-definitions.mjs';
 import { PASS_CEILING, roundLimitErrors } from '../../shared/round-limits.mjs';
 
 const STOPPABLE = new Set(['pending', 'running', 'needs_input', 'limit_paused', 'awaiting_approval', 'interrupted']);
@@ -94,6 +94,8 @@ function applyStepRunning(run, event) {
   const step = currentStep(run);
   if (step.status !== 'launching') illegal(`step:${step.status}`, event.type);
   step.status = 'running';
+  // What the check that starts here covers (planned-checks.js); the engine drops it with the check's record.
+  if (event.check !== undefined) step.check = event.check;
   return run;
 }
 
@@ -251,7 +253,8 @@ function applySendBack(run, event) {
 /**
  * The current step finished a pass with work left and sends the run back to an earlier
  * step: one round of the loop is done. Every step of the loop becomes pending again and
- * keeps its terminal; the caller decides whether another round is allowed.
+ * keeps its terminal; the caller decides whether another round is allowed. `checkPassed` says that
+ * the round was a planned check that passed: it is counted, so that the overall ceiling leaves it out.
  */
 function applyLoopBack(run, event) {
   if (run.status !== 'running') illegal(run.status, event.type);
@@ -263,9 +266,13 @@ function applyLoopBack(run, event) {
   if (!Number.isInteger(toStepIndex) || toStepIndex < 0 || toStepIndex > run.currentStepIndex || (toStepIndex === run.currentStepIndex && !retryTest)) {
     throw new Error('loop_back event: toStepIndex must be the index of an earlier step');
   }
+  if (Object.hasOwn(event, 'checkPassed') && typeof event.checkPassed !== 'boolean') {
+    throw new Error('loop_back event: checkPassed must be true or false');
+  }
   if (Object.hasOwn(event, 'phaseBudget')) step.phaseBudget = checkedPhaseBudget(event);
   step.limit = null;
   step.roundsCompleted += 1;
+  if (event.checkPassed) step.checksPassed = (step.checksPassed ?? 0) + 1;
   addWorkedTime(step, event.at);
   for (let index = toStepIndex; index <= run.currentStepIndex; index += 1) {
     const looped = run.steps[index];
@@ -379,7 +386,7 @@ function applyOwnerChecksSettled(run, event) {
 }
 
 /**
- * Whether a Continue grant names the pause on screen: its step and completed rounds, the grants
+ * Whether a Continue grant names the pause on screen: its step and completed rounds (without passed checks, as the run view shows them), the grants
  * already taken there (which tell two pauses of an until_complete step apart) and, at a phase
  * limit, the rounds already granted to the phase, which such a grant must name.
  */
@@ -390,7 +397,7 @@ export function grantNamesPause(grant, run) {
     ? grant?.phaseGranted === step.phaseBudget.granted
     : grant?.phaseGranted === undefined || grant.phaseGranted === (step.phaseBudget?.granted ?? 0);
   return Number.isInteger(grant?.stepIndex) && Number.isInteger(grant?.roundsCompleted) && extraMatches && phaseMatches
-    && grant.stepIndex === run.currentStepIndex && grant.roundsCompleted === step.roundsCompleted;
+    && grant.stepIndex === run.currentStepIndex && grant.roundsCompleted === countedRounds(step);
 }
 
 function checkGrant(run, event) {
@@ -425,7 +432,7 @@ function applyContinue(run, event) {
   if (Object.hasOwn(event, 'roundLimits')) {
     const [issue] = roundLimitErrors(event.roundLimits);
     if (issue) throw new Error('continue event: ' + issue.field + ' ' + issue.message);
-    if (step.roundsCompleted + 1 >= event.roundLimits.max + extraRounds)
+    if (countedRounds(step) + 1 >= event.roundLimits.max + extraRounds)
       throw new Error('continue event: roundLimits.max must allow another round');
     if (!phaseGrant || step.phaseBudget.position !== 0 || repeat.noProgressRounds !== undefined)
       throw new Error('Only a legacy Final checks pause can adopt round limits');

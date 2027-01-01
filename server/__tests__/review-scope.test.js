@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  coveredList, plannedCheckTarget, composePhaseReviewBrief,
   reviewCapabilityFor,
   traceProblem, traceInstructions,
   selectReviewScope,
@@ -53,6 +54,30 @@ describe('selectReviewScope (Spec §5.1)', () => {
   it('goes back to phase scope when the last phase is reopened after a whole-change review', () => {
     expect(selectReviewScope({ plan: { status: 'phased', required: true, phases: phases([2, 2], [2, 3]) }, previousScope: 'whole_change' }))
       .toMatchObject({ scope: 'phase', reason: 'reopened', phase: { number: 2, title: 'P2' }, openPhases: 1 });
+  });
+  describe('at a planned check', () => {
+    const plan = { status: 'phased', required: true, phases: phases([2, 2], [1, 1], [0, 3], [0, 1]) };
+    const covered = [{ position: 1, number: 1, title: 'P1', turn: 1 }, { position: 2, number: 2, title: 'P2', turn: 2 }];
+    it('names the phases it covers, not the next open one', () => {
+      expect(selectReviewScope({ plan, previousScope: 'whole_change', plannedCheck: { kind: 'planned', covered } })).toEqual({
+        scope: 'phase', reason: 'planned', completionBlocked: false, phase: null, phases: [{ number: 1, title: 'P1' }, { number: 2, title: 'P2' }], openPhases: 2 });
+    });
+    it.each([null, 'phase', 'whole_change'])('names no phase when it covers none, and not the next open one (after %s)', previousScope => {
+      expect(selectReviewScope({ plan, previousScope, plannedCheck: { kind: 'planned', covered: [] } })).toEqual({
+        scope: 'phase', reason: 'planned', completionBlocked: false, phase: null, phases: [], openPhases: 2 });
+    });
+    it('keeps the old scope for a final check, and for a run without planned checks', () => {
+      expect(selectReviewScope({ plan })).toMatchObject({ reason: 'phases_remaining', phase: { number: 3 } });
+      const done = { ...plan, phases: phases([2, 2], [1, 1]) };
+      expect(selectReviewScope({ plan: done, plannedCheck: { kind: 'final', covered } })).toMatchObject({ scope: 'whole_change', reason: 'all_ticked' });
+    });
+    it('still blocks completion when the required plan cannot be read', () => {
+      expect(selectReviewScope({ plan: { status: 'unreadable', required: true, phases: [] }, plannedCheck: { kind: 'planned', covered } }))
+        .toMatchObject({ reason: 'plan_unreadable', completionBlocked: true });
+    });
+    it.each([[{ kind: 'weekly', covered }, /kind/], [{ kind: 'planned', covered: null }, /covered/], [{ kind: 'planned', covered: [{ title: 'P1' }] }, /covered\[0\]/], ['planned', /plannedCheck/]])('refuses the check %j', (plannedCheck, problem) => {
+      expect(() => selectReviewScope({ plan, plannedCheck })).toThrow(problem);
+    });
   });
   it('uses whole-change scope once every task is ticked', () => {
     expect(selectReviewScope({ plan: { status: 'phased', required: false, phases: phases([2, 2], [1, 1]) } }))
@@ -202,6 +227,16 @@ describe('composed briefs', () => {
 describe('validateReviewEventBody', () => {
   const scope = { version: 1, stepIndex: 1, stepName: 'Review', attempt: 1, capability: 'independent', scope: 'whole_change', reason: 'last_phase', completionBlocked: false, phase: null, openPhases: 1, candidateDigest: DIGEST, context: 'fresh', independent: true };
   it('accepts a complete scope body', () => expect(validateReviewEventBody('scope', scope)).toBe(scope));
+  it('holds the covered phases exactly when the scope is that of a planned check', () => {
+    const planned = { ...scope, scope: 'phase', independent: false, reason: 'planned', phase: null, phases: [{ number: 1, title: 'P1' }] };
+    expect(validateReviewEventBody('scope', planned)).toBe(planned);
+    const empty = { ...planned, phases: [] };
+    expect(validateReviewEventBody('scope', empty)).toBe(empty);
+    for (const phases of [undefined, null, {}, [{ number: 1 }], [{ number: '1', title: 'P1' }]]) {
+      expect(() => validateReviewEventBody('scope', { ...planned, phases })).toThrow(/phases/);
+    }
+    expect(() => validateReviewEventBody('scope', { ...planned, reason: 'phases_remaining' })).toThrow(/phases/);
+  });
   it('requires a pinned progress digest on version 2 independent review scopes only', () => {
     const pinned = { ...scope, version: 2, progressDigest: 'b'.repeat(64) };
     expect(validateReviewEventBody('scope', pinned)).toBe(pinned);
@@ -332,6 +367,22 @@ describe('TRACE evidence corrections', () => {
   it('preserves physical line numbers in review feedback', () => {
     const note = 'INITIAL 1 '+DIGEST+'\n\nNO FINDINGS\nTRACE state | a | b | c | d | e';
     expect(parseInitialReview(note, {attempt:1,candidateDigest:DIGEST,requireTraces:true}).missing).toMatch(/line 4.*field 6 .*EXECUTED/);
+  });
+});
+
+describe('the phases a planned check names in its briefs', () => {
+  const phases = (count, step = 1) => Array.from({ length: count }, (_, index) => ({ number: index * step + 1, title: 'T'.repeat(100) }));
+  it('gives their titles while they are short, and then every number', () => {
+    expect(plannedCheckTarget(phases(2))).toContain(`(Phase 1: ${'T'.repeat(100)}, Phase 2: ${'T'.repeat(100)})`);
+    expect(plannedCheckTarget(phases(400))).toContain('(Phases 1 to 400)');
+    expect(composePhaseReviewBrief(phases(400)).length).toBeLessThan(composePhaseReviewBrief(phases(1)).length);
+    expect(plannedCheckTarget(phases(100, 2)).match(/\d+/g)).toHaveLength(100);
+  });
+  it('refers to the one list in the brief where the numbers are long too', () => {
+    const target = plannedCheckTarget(phases(400, 2));
+    expect(target).toContain('the 400 phases listed after "Covered phases of this check:" in the brief of this step');
+    expect(coveredList(phases(400, 2), 'text', target).match(/\d+/g)).toHaveLength(400);
+    expect(coveredList(phases(400, 2), 'text')).toBeNull();
   });
 });
 

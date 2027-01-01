@@ -3,7 +3,7 @@
 **Spec**: `docs/specifications/2027-01-01-154950-rotating-developers-spec.md`
 **Schema**: `docs/schemas/schema.dbml` (section "Proposed rotating developers and planned checks")
 **Status**: In Progress
-**Last completed**: Phase 1: Develop hands over after every N phases
+**Last completed**: Phase 2: A planned check knows what it covers and what it found
 **Created**: 2027-01-01
 
 Every task starts with a failing test. Tests use in-memory SQLite, scripted agents and invented projects, paths,
@@ -32,12 +32,12 @@ until the last phase. Never start the backend from a run: another instance owns 
 > **Outputs:** recorded checks of kind `planned` and `final`, the result line, limits that ignore passed checks
 > **Closed when:** B3 and B4 hold
 
-- [ ] Red tests, then the kinds `planned` and `final` in `review-scope.js`, `review-protocol.js` and `test-protocol.js` (Spec §7.2 — a planned check names the phases it covers, not the next open one)
-- [ ] Red tests, then the result line and its corrections (Spec §7.3 — missing, doubled, other attempt, contradicted by the todo or note, COMPLETE while phases are open)
-- [ ] Red tests, then the limits after a passed check in `run-machine.js` and `loopLimitReached` (Spec §7.4 — twenty passed checks, a failed one, a check that covered nothing)
-- [ ] Red tests on the composed prompt, then the guidance for Develop and the check step in `step-guidance.js` (Spec §7.5 — a saved prompt that says "you run once" is overruled, the saved text is unchanged)
-- [ ] Red route tests, then `GET /runs/:id/turns` and `/checks` in a router of their own, mounted before the pipelines router (Spec §10, §11, AC E1 — pages, filters, sorts, unknown run, every bad field at once)
-- [ ] Integration test: a run of seven phases whose planned checks pass and fail, with a restart during a check (AC B3, B4)
+- [x] Red tests, then the kinds `planned` and `final` in `review-scope.js`, `review-protocol.js` and `test-protocol.js` (Spec §7.2 — a planned check names the phases it covers, not the next open one)
+- [x] Red tests, then the result line and its corrections (Spec §7.3 — missing, doubled, other attempt, contradicted by the todo or note, COMPLETE while phases are open)
+- [x] Red tests, then the limits after a passed check in `run-machine.js` and `loopLimitReached` (Spec §7.4 — twenty passed checks, a failed one, a check that covered nothing)
+- [x] Red tests on the composed prompt, then the guidance for Develop and the check step in `step-guidance.js` (Spec §7.5 — a saved prompt that says "you run once" is overruled, the saved text is unchanged)
+- [x] Red route tests, then `GET /runs/:id/turns` and `/checks` in a router of their own, mounted before the pipelines router (Spec §10, §11, AC E1 — pages, filters, sorts, unknown run, every bad field at once)
+- [x] Integration test: a run of seven phases whose planned checks pass and fail, with a restart during a check (AC B3, B4)
 
 ## Phase 3: Verify repairs before the next phase
 > A failed check leads to a repair round and a recheck, or to repairs together with the next phase, as the owner chose.
@@ -114,17 +114,71 @@ until the last phase. Never start the backend from a run: another instance owns 
 **Bug fixes** (from the review of this phase): a todo that cannot be read at the start no longer credits earlier phases to the run; a tab in a phase title no longer fails the run; the view no longer promises a planned check when only the final one is left.
 **Checked**: 22 server and 62 client test files around the change, the client build, `check:catches` and `check:crew`. Not run: the full suites, a browser, `npm run audit:workflow` (Phase 7).
 
+### Session — 2027-01-01 (Phase 2)
+**Completed**: Phase 2: A planned check knows what it covers and what it found
+**Key files**: `server/pipelines/planned-checks.js` (`checkAtStart`, `checkResult`, `reopenedBy`), `run-engine.js` (`checkAtStep`, `statedResult`, `endOfCheck`), `review-scope.js`, `review-protocol.js`, `test-protocol.js`, `step-guidance.js` (`pacedGuidance`, `checkGuidance`), `run-machine.js` (`checkPassed`), `shared/pipeline-definitions.mjs` (`countedRounds`, `restartPhaseBudget`), `server/routes/run-turns.js`.
+**Next**: Phase 3: Verify repairs before the next phase — start with the repair rules in `developer-turns.js`. `pacedGuidance` still tells Develop to repair and then build in one pass; Phase 3 replaces that. Kind `recheck` exists in the check table, but `STEP_CHECK` in `run-turn-store.js`, `checkResult` and the guidance accept only `planned` and `final` so far.
+**Quirk**: `roundsCompleted` in the run view leaves passed checks out (`countedRounds`); the stored field counts every round. Continue compares with the view's figure.
+**Checked**: the server test files around the change, `RunQualityPanel.test.jsx`, `check:catches` and `check:crew`. Not run: the full suites, the client build, a browser, a started backend, `npm run audit:workflow` (Phase 7).
+
+### Session — 2027-01-01 (Phase 2, repairs after Verify)
+**Completed**: three repairs to Phase 2; no task of Phase 3 was started
+- REPAIRS without a named repair needs a phase that was finished when the check began and has an unticked task now. A renamed, removed or renumbered phase is no such proof, and still blocks PASSED (`checkResult`).
+- The result, the check's row, the reopened phases and the credit come from one reading of the plan, made when the check ends (`settledResult`). When that reading contradicts the note or fails, nothing is stored and the same pass is opened again for a correction (`reopen` in `server/terminal-workflow.js`, within the existing correction limits).
+- A planned check that covers no phase has the reason `planned` and an empty list. Its briefs speak of the work and repairs since the last passed check, never of the next open phase (`selectReviewScope`, `plannedCheckTarget`).
+
+**Next**: unchanged, Phase 3. Its `recheck` needs the same single reading: `settledResult` and the guard in `endOfCheck` act on kind `planned` only.
+**Checked**: the test files of these rules. Not run: what the Phase 2 session left to Phase 7.
+
+### Session — 2027-01-01 (Phase 2, second repairs after Verify)
+**Completed**: three more repairs to Phase 2; no task of Phase 3 was started
+- REPAIRS without a named repair needs an unticked task in a phase this check covers. A reopened phase from before the run, or one an earlier check settled, is recorded and still blocks PASSED, but is no such proof (`checkResult`). This replaces the wider rule of the session above.
+- A planned check is stored on a reading made after the last wait: receipts, the source fingerprint and the look at open work at the limit come first. When note or plan no longer support the accepted result, nothing is stored and the same pass is corrected (`settledResult`, `isAtWork`, `roundAfter` in `run-engine.js`).
+- The guidance of a planned check fits for any number of phases: titles, then number ranges, then a reference to the one exact list in the brief of the step (`phaseNumbers`, `coveredNames`, `coveredList` in `review-scope.js`; `coveredForms` and `LARGEST_PLANNED_CHECK` in `step-guidance.js`).
+
+**Next**: unchanged, Phase 3. Its `recheck` needs the same order: wait first, read last, then store without waiting.
+**Checked**: the test files of these rules. Not run: what the Phase 2 session left to Phase 7.
+
+### Session — 2027-01-01 (Phase 2, third repairs after Verify)
+**Completed**: two more repairs to Phase 2; no task of Phase 3 was started
+- A planned check reads the plan first and its note second, so a note that was withdrawn or replaced during the last reading of the plan is no longer stored (`statedResult`). On a local run both files are also looked at before and after that reading, without waiting; when one changed, it is read again (`settledResult`, `statCheckSupport` in `run-notes.js`).
+- The command of an ordinary check step is measured with its whole list of covered phases. A list that does not fit goes, complete, to the pinned brief of the step, and the command names that file with its SHA-256; a restart looks at the file again (`pinCoverage` in `handoff-channel.js`).
+
+**Limits**: on a remote host a plan edit during the very last reading of the note is not seen. A command that has no room left even without the list is still refused by the terminal, with an error.
+**Next**: unchanged, Phase 3. Its `recheck` needs the same order: wait first, then plan, then note, then store without waiting.
+**Checked**: the test files of these rules. Not run: what the Phase 2 session left to Phase 7.
+
 ### Deviations
+- **[Phase 2 / repair time limit] — A passed check starts the 90-minute repair budget again**
+  - **Planned**: spec silent; left open by Phase 1
+  - **Found**: one budget for all checks of a long run would stop a healthy one
+  - **Did**: `repair-budget.js` sets the time spent to zero at `check_passed`. A check that covered no phase does not (`check_empty`)
+  - **Follow-up**: none
+- **[Phase 2 / result line] — PASSED is also refused for an earlier phase the check itself reopened**
+  - **Planned**: Spec §7.3 names only covered phases
+  - **Found**: a check can untick a task of a phase that an earlier check settled, and PASSED would hide it
+  - **Did**: such a phase counts as unfinished for the result line and is recorded as reopened
+  - **Follow-up**: none
+- **[Phase 2 / stored check] — The check under way is kept on the step's progress, and `turn` may be null**
+  - **Planned**: Spec §4.4 has no such field; §4.6 and §11 show a turn for each phase
+  - **Found**: after a Stop or restart the plan no longer shows what was finished when the check began; a phase finished before the run has no turn
+  - **Did**: `steps[i].check` holds kind, covered and finished phases until the check ends; `turn` is null for a phase from before the run. An older backend refuses a run that holds the field
+  - **Follow-up**: name both in the Phase 7 documentation and `schema.dbml`
+- **[Phase 2 / no notes folder] — Such a run keeps the old rules**
+  - **Planned**: spec silent
+  - **Found**: without a note the check cannot state its result. Runs started through the API always have the folder
+  - **Did**: no check is recorded there, and its rounds count as before
+  - **Follow-up**: none
 - **[Phase 1 / release order] — Do not merge Phase 1 alone**
   - **Planned**: each phase closes by itself; limits and result lines come in Phase 2 (Spec §7.3, §7.4)
   - **Found**: until then a passed check costs a loop round, and in a run with closing evidence COMPLETE from a check with open phases is an error. Planned checks are on by default (N = 3) for every `paced` workflow
   - **Did**: built Phase 1 as specified and left those limits as they are
-  - **Follow-up**: merge after Phase 2
+  - **Follow-up**: done in Phase 2: a passed check costs no round, and COMPLETE with PASSED goes on building
 - **[Phase 1 / repair time limit] — The spec does not mention the 90-minute repair budget** (logged at handoff)
   - **Planned**: spec silent
   - **Found**: `server/pipelines/repair-budget.js` stops repairs after 90 minutes in all; frequent checks can mean more repair rounds
   - **Did**: nothing changed
-  - **Follow-up**: decide in Phase 2 whether a passed check starts that budget again
+  - **Follow-up**: decided in Phase 2, see above: a passed check starts it again
 - **[Phase 1 / turn store] — `finished_before` added, and the store sits inside the run store** (logged at handoff)
   - **Planned**: Spec §4.5 had no record of what was finished when a turn began; a store module of its own
   - **Found**: a phase finished before the run cannot be told from one built in it without that record, and a turn must roll back with its run

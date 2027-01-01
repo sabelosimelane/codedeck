@@ -1,7 +1,7 @@
 import path from 'node:path';
 import {validateGradleReceipt} from './gradle-proof.mjs';
 import defaultFs from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, statSync as defaultStatSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { execFile as defaultExecFile } from 'node:child_process';
 import { runGit } from './run-worktree.js';
@@ -420,6 +420,34 @@ export async function readNote({ worktreePath, definition, stepIndex, fs = defau
   const file = notePath(definition, stepIndex);
   if (file === null) return { status: 'missing', content: null };
   return readRunFile(worktreePath,file,fs);
+}
+
+function statFileSync(target, statSync) {
+  try {
+    const stat = statSync(target, { bigint: true });
+    return { dev: stat.dev, ino: stat.ino, size: stat.size, mtimeNs: stat.mtimeNs, ctimeNs: stat.ctimeNs };
+  } catch (error) {
+    if (error?.code === 'ENOENT') return 'missing';
+    return `error:${error?.code ?? 'unknown'}`;
+  }
+}
+
+/**
+ * Synchronous stat snapshot of a local planned check's note and plan files (bigint dev/ino/size/mtimeNs/ctimeNs,
+ * or `'missing'` on ENOENT). Returns `null` on remote hosts where files cannot be stat'd synchronously.
+ */
+export function statCheckSupport({ worktreePath, definition, stepIndex, host = 'local', statSync = defaultStatSync } = {}) {
+  if (host && host !== 'local') return null;
+  if (typeof worktreePath !== 'string' || !path.isAbsolute(worktreePath)) return null;
+  requireDefinition(definition);
+  const note = notePath(definition, stepIndex);
+  const progress = definition.progressFile !== undefined && definition.progressFile !== null
+    ? definition.progressFile
+    : (!definition.adaptive && definition.notesDir !== null ? `${definition.notesDir}/plan.md` : null);
+  return {
+    note: note === null ? null : statFileSync(path.resolve(worktreePath, note), statSync),
+    plan: progress === null ? null : statFileSync(path.resolve(worktreePath, progress), statSync),
+  };
 }
 
 export async function readQuestions({ worktreePath, definition, stepIndex, fs = defaultFs }) {

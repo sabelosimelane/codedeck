@@ -1,5 +1,6 @@
 import { MAINTENANCE_STOP } from '../pipelines/repair-impact.js';
 import { describe, expect, it } from 'vitest';
+import { grantNamesPause } from '../pipelines/run-machine.js';
 import { createRunViewBuilder, phaseBudgetView } from '../pipelines/run-view.js';
 
 const loop = (extra = {}) => ({ mode: 'loop_back', toStepIndex: 0, max: 40, ...extra });
@@ -55,6 +56,15 @@ describe('run view with a phase budget', () => {
       steps: [defStep('Develop', { mode: 'once' }), defStep('Test', loop({ roundsPerPhase: 3 }))] },
     steps: [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 6, phaseBudget: budget, limit: 'phase' })],
   };
+
+  it('leaves passed checks out of the rounds it shows, and accepts a Continue that names them so', async () => {
+    const steps = [progressStep(), progressStep({ status: 'limit_reached', roundsCompleted: 42, checksPassed: 36, phaseBudget: budget, limit: 'overall' })];
+    const shown = await builder({ ...run, steps });
+    expect(shown.steps[1].roundsCompleted).toBe(6);
+    expect(shown.limitPause.roundsCompleted).toBe(6);
+    expect(grantNamesPause({ stepIndex: 1, roundsCompleted: 6, extraRounds: 0 }, { ...run, steps })).toBe(true);
+    expect(grantNamesPause({ stepIndex: 1, roundsCompleted: 42, extraRounds: 0 }, { ...run, steps })).toBe(false);
+  });
 
   describe('with planned checks', () => {
     const phase = (position, done) => ({ position, number: position, title: `Part ${position}`, tasksDone: done ? 1 : 0, tasksTotal: 1 });

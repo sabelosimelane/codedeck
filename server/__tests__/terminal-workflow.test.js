@@ -51,6 +51,66 @@ describe('terminal workflow', () => {
       expect(() => createTerminalWorkflow({ write, notify, resetTimeoutMs: 15000, handoffIdleMs })).toThrow(/handoffIdleMs/);
     }
   });
+  describe('a pass opened again after its signal was accepted', () => {
+    const wrong = { stage: 'note', reason: 'The plan changed', correction: 'The plan changed. Correct the note, then submit again.' };
+    const accept = async (status, answers = [{ ok: true }]) => {
+      const bench = setup();
+      const confirmSignal = vi.fn(async () => answers.shift() ?? { ok: true });
+      const audit = vi.fn();
+      bench.workflow.setAudit(audit);
+      bench.workflow.start({ ...request, maxIterations: 1 }, { confirmSignal });
+      await vi.advanceTimersByTimeAsync(100);
+      const first = bench.workflow.signalIdentifier();
+      bench.workflow.output(signal(first, status));
+      await vi.advanceTimersByTimeAsync(0);
+      return { ...bench, confirmSignal, audit, first };
+    };
+    it.each([['CONTINUE', { status: 'stopped', limitReached: true }], ['COMPLETE', { status: 'complete', limitReached: false }]])('asks for a correction in the same pass after %s', async (status, ended) => {
+      const { workflow, write, notify, confirmSignal, audit, first } = await accept(status);
+      expect(workflow.snapshot()).toMatchObject(ended);
+      workflow.reopen(wrong);
+      expect(workflow.snapshot()).toMatchObject({ status: 'running', iteration: 1, limitReached: false, error: null });
+      expect(audit).toHaveBeenLastCalledWith('evidence_correction', 'The plan changed');
+      expect(write.mock.calls.at(-1)[0]).toContain('Correct the note, then submit again.');
+      expect(workflow.exportState()).toMatchObject({ pass: 1, handoffRecovery: { count: 1, repeats: 1, stage: 'note' } });
+      await vi.advanceTimersByTimeAsync(3000);
+      // The accepted signal redrawn is not an answer to the correction.
+      workflow.output(signal(first, status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(confirmSignal).toHaveBeenCalledTimes(1);
+      workflow.output(signal(workflow.signalIdentifier(), status));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(confirmSignal).toHaveBeenCalledTimes(2);
+      expect(notify).toHaveBeenLastCalledWith(expect.objectContaining({ ...ended, iteration: 1 }));
+    });
+    it('ends with an error when the same correction is asked for a third time', async () => {
+      const { workflow } = await accept('CONTINUE');
+      for (let i = 0; i < 3; i += 1) {
+        workflow.reopen(wrong);
+        if (workflow.snapshot().status === 'error') break;
+        await vi.advanceTimersByTimeAsync(3000);
+        workflow.output(signal(workflow.signalIdentifier(), 'CONTINUE'));
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expect(workflow.snapshot()).toMatchObject({ status: 'error', error: expect.stringContaining('made no progress') });
+    });
+    it('is refused for a pass that was stopped, is at work or never ran', async () => {
+      expect(() => setup().workflow.reopen(wrong)).toThrow(/accepted/);
+      const { workflow } = await accept('CONTINUE');
+      workflow.reopen(wrong);
+      expect(() => workflow.reopen(wrong)).toThrow(/accepted/);
+      workflow.stop();
+      expect(() => workflow.reopen(wrong)).toThrow(/accepted/);
+      const ended = await accept('CONTINUE');
+      ended.workflow.stop();
+      expect(() => ended.workflow.reopen(wrong)).toThrow(/accepted/);
+    });
+    it.each(['stage', 'reason', 'correction'])('needs a %s', async field => {
+      const { workflow } = await accept('CONTINUE');
+      expect(() => workflow.reopen({ ...wrong, [field]: ' ' })).toThrow(new RegExp(field));
+      expect(workflow.snapshot().status).toBe('stopped');
+    });
+  });
   it('uses the configured reset deadline and names its seconds', () => {
     const write = vi.fn();
     const workflow = createTerminalWorkflow({ write, notify: vi.fn(), resetTimeoutMs: 5000, handoffIdleMs: 24000 });

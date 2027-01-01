@@ -6,7 +6,7 @@ import {
   roundOverrideErrors,
   passLimitFor,
 } from '../../shared/round-limits.mjs';
-import { loopLimitReached } from '../../shared/pipeline-definitions.mjs';
+import { loopLimitReached, phaseBudgetProblem, restartPhaseBudget, settlePhaseBudget } from '../../shared/pipeline-definitions.mjs';
 const phased = { mode: 'loop_back', max: 6, roundsPerPhase: 2 };
 it('inherits phased loops, retains unphased ceilings and clears individual overrides', () => {
   expect(defaults).toEqual({ max: 40, roundsPerPhase: 3, noProgressRounds: 2 });
@@ -53,6 +53,25 @@ it('counts final checks toward overall only, preserving phase limits', () => {
   expect(loopLimitReached(repeat, step)).toBeNull();
   expect(loopLimitReached(repeat, { ...step, roundsCompleted: 39 })).toBe('overall');
   expect(loopLimitReached(repeat, { ...step, phaseBudget: { ...step.phaseBudget, position: 1 } })).toBe('phase');
+});
+it('leaves passed checks out of the overall ceiling, not out of the rounds of a phase', () => {
+  const repeat = { ...phased, max: 4, roundsPerPhase: 2 };
+  const step = { roundsCompleted: 23, checksPassed: 20, extraRounds: 0, phaseBudget: null };
+  expect(loopLimitReached(repeat, step)).toBe('overall');
+  expect(loopLimitReached(repeat, { ...step, checksPassed: 21 })).toBeNull();
+  expect(loopLimitReached(repeat, { ...step, extraRounds: 1 })).toBeNull();
+  const phaseBudget = { position: 1, number: 1, title: 'Build', startRound: 22, granted: 0 };
+  expect(loopLimitReached(repeat, { ...step, checksPassed: 21, phaseBudget })).toBe('phase');
+  expect(loopLimitReached(repeat, { ...step, checksPassed: 21, phaseBudget: { ...phaseBudget, startRound: 23 } })).toBeNull();
+});
+it('starts the rounds of a phase again, without its grants, from the round after the passed check', () => {
+  const phase = { position: 2, number: 3, title: 'Build' };
+  const restarted = restartPhaseBudget(phase, 5);
+  expect(restarted).toEqual({ ...phase, startRound: 6, granted: 0 });
+  expect(phaseBudgetProblem(restarted)).toBeNull();
+  // The next round is in the same phase, so it keeps the new budget.
+  expect(settlePhaseBudget(restarted, phase, 6)).toBe(restarted);
+  expect(restartPhaseBudget(null, 5)).toEqual({ position: 0, number: 0, title: 'Final checks', startRound: 6, granted: 0 });
 });
 
 // One pass builds one phase, so the limit follows the phases still open, not a saved number.
