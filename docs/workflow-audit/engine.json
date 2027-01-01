@@ -1861,5 +1861,289 @@
         "settles no technical choice that became a request for permission before Enter"
       ]
     ]
+  },
+  {
+    "id": "planned-check-handover",
+    "owner": "Workflow engine",
+    "rule": "Develop hands over for a check only between phases, once the set number of phases was built since the last check, or when its work is done. A phase finished before the run is never counted as built in it. Nothing is planned where automatic development builds.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/developer-turns.js",
+      "server/pipelines/run-engine.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "checks seven phases after "
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "does not count what was finished before the run, and counts every phase of one pass"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "never hands over in the middle of a phase"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "hands over on the last allowed pass too, where the loop would pause at its limit"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "plans no check when automatic development takes Develop over"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-coverage",
+    "owner": "Workflow engine",
+    "rule": "A planned check covers the phases built since the last passed check, and everything a failed check covered or reopened. Each phase names the turn that last finished it. With no phase open, the check is final and covers the whole plan.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/planned-checks.js",
+      "server/pipelines/developer-turns.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "covers only what was built since the last passed check"
+      ],
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "keeps everything a failed check covered, and holds a repaired phase against the turn that repaired it"
+      ],
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "covers a phase of an earlier passed check again once a later check reopened it"
+      ],
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "is final once every task is ticked: the whole plan, with no turn for what was finished before the run"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-result",
+    "owner": "Workflow engine",
+    "rule": "A planned check is passed only when its note says so for this attempt, every phase it covers is finished in the plan, it reopened none and it lists no open repair. A contradiction asks for a correction and stores nothing.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/planned-checks.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "refuses PASSED while a covered phase has an unticked task, and names the phase"
+      ],
+      [
+        "server/__tests__/planned-checks-rules.test.js",
+        "refuses a result while the plan cannot be read or a covered phase is gone from it"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "refuses PASSED when the check itself reopened a phase"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "keeps nothing of a refused result, so the corrected note may name other repairs"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-settlement",
+    "owner": "Workflow engine",
+    "rule": "The result of a planned check is stored from one reading in which the plan and the accepted note held together. A change before that reopens the same pass. A stop stores nothing, and a restart settles the check once.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-notes.js",
+      "server/terminal-workflow.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "once when nothing it stands on changes while the sources are read"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "re-reads and reopens when the plan changes during the final note read"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "asks again when the note is another one, or gone, after the sources were read, and keeps the one it accepts then"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "stores and asks nothing when the owner stops the run while the sources are read"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "settles the check after a backend restart that came while the sources were read"
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "asks for a correction in the same pass after "
+      ],
+      [
+        "server/__tests__/terminal-workflow.test.js",
+        "ends with an error when the same correction is asked for a third time"
+      ],
+      [
+        "server/__tests__/pipeline-run-notes.test.js",
+        "stats local note and plan files synchronously for check support, and returns null on remote hosts"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-rounds",
+    "owner": "Workflow engine",
+    "rule": "A passed check that covered a phase uses no round of the overall limit. A failed one, and one that covered no phase, uses a round. The rounds shown to the owner leave passed checks out.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-engine.js",
+      "server/pipelines/run-store.js",
+      "server/pipelines/run-view.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "uses no round of the overall ceiling for twenty passed checks"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "uses a round for each failed check, and pauses at the ceiling with the check recorded"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "counts a passed check that covered no phase as a round"
+      ],
+      [
+        "server/__tests__/round-limits.test.js",
+        "leaves passed checks out of the overall ceiling, not out of the rounds of a phase"
+      ],
+      [
+        "server/__tests__/run-view-phase-budget.test.js",
+        "leaves passed checks out of the rounds it shows, and accepts a Continue that names them so"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-records",
+    "owner": "Run store",
+    "rule": "A run has at most one open Develop turn. Turns and checks are stored in the transaction of the run transition they belong to, or not at all. A turn stays open through Stop and ends with the run.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/run-turn-store.js",
+      "server/pipelines/run-store.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "lets a run have one open turn only"
+      ],
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "are both left undone when the turn is refused"
+      ],
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "are both left undone when the run is refused"
+      ],
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "leaves the turn alone when the run has moved on"
+      ],
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "ends the open turn of a run that is "
+      ],
+      [
+        "server/__tests__/run-turn-store.test.js",
+        "run for Resume"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "records no check when its row cannot be stored, and stops the run with an error that names it"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-settings",
+    "owner": "Workflow definitions",
+    "rule": "Check settings are saved and started only where a check can follow Develop. They are refused, never dropped, when asked for elsewhere or for an adaptive run. They survive an edit that leaves them out, go when a renamed role no longer develops, and are part of the identity of a start.",
+    "risk": "standard",
+    "sources": [
+      "server/pipelines/workflow-store.js",
+      "server/pipelines/role-migration.js",
+      "server/routes/pipelines.js",
+      "shared/pipeline-definitions.mjs"
+    ],
+    "proof": [
+      [
+        "server/__tests__/planned-checks-stores.test.js",
+        "refuses settings that do not fit, and changes nothing"
+      ],
+      [
+        "server/__tests__/planned-checks-stores.test.js",
+        "keeps saved values when an update leaves them out, replaces them, and removes them on null"
+      ],
+      [
+        "server/__tests__/planned-checks-stores.test.js",
+        "refits them when a role is renamed and the step is no longer a Develop step"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "names the reason where no planned check fits, and pins nothing there without a request"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "refuses them where automatic development builds, and pins none there"
+      ],
+      [
+        "server/__tests__/pipelines-api.test.js",
+        "replays the same start and refuses the same request with other checks"
+      ],
+      [
+        "server/__tests__/adaptive-intake-api.test.js",
+        "are refused for an adaptive run, in the preview and the start, and nothing is made"
+      ]
+    ]
+  },
+  {
+    "id": "planned-check-brief",
+    "owner": "Workflow engine",
+    "rule": "A planned check is told every phase it covers and never an open one. Where the list does not fit the command it goes into a brief pinned by its digest. A brief that changed is not followed after a restart.",
+    "risk": "critical",
+    "sources": [
+      "server/pipelines/step-guidance.js",
+      "server/pipelines/review-scope.js",
+      "server/pipelines/handoff-channel.js",
+      "server/pipelines/run-engine.js"
+    ],
+    "proof": [
+      [
+        "server/__tests__/review-scope.test.js",
+        "names the phases it covers, not the next open one"
+      ],
+      [
+        "server/__tests__/pipeline-step-guidance.test.js",
+        "names single phases and runs of them, and leaves none out"
+      ],
+      [
+        "server/__tests__/handoff-channel.test.js",
+        "pins a list of covered phases without independent-review restrictions and checks it again on restart"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "sends a check of phases that are not in a row with the exact list in its brief"
+      ],
+      [
+        "server/__tests__/planned-checks-engine.test.js",
+        "looks at the pinned list again after a backend restart: "
+      ]
+    ]
   }
 ]

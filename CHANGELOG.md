@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027-01-01] - Record planned checks in the workflow audit
+
+### Executive Summary
+* The checks on GitHub can pass again. The workflow audit had failed on `main` since planned checks were merged, because its record of the code was not updated with them.
+
+### Technical Details
+* **🛠️ Codebase**
+  * `docs/workflow-audit/engine.json` has eight new rules for planned checks: when Develop hands over, what a check covers, when it is passed, how its result is stored, which rounds it uses, its records, its settings and its brief. `operations.json` and `register.md` are generated again.
+  * `docs/workflow-audit/discovery.md` says what was reviewed and what the linked tests do not show.
+* **🧪 Tests**
+  * `scripts/workflow-faults.mjs`: the probe `skip-execution` names the reworded condition again. Two probes are new: a passed check over an unfinished phase, and a note that changed after it was accepted.
+
 ## [2027-01-01] - Hand an Adaptive round on when its builder reaches a usage limit
 
 ### Executive Summary
