@@ -1,3 +1,4 @@
+import * as crewProfile from '../agent-profiles/crew.js';
 import { repairPremiseRounds, crossTaskRounds } from './fixtures/repair-premise-rounds.js';
 import { ACCEPT_RECOMMENDATIONS_ANSWER, VERIFY_ALONE_ANSWER } from '../../shared/pipeline-definitions.mjs';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
@@ -3360,6 +3361,19 @@ describe('createRunEngine Phase 3 (Spec §8.3, §8.5–§8.8)', () => {
     expect(finished.status).toBe('complete');
     expect(finished.steps[0]).toMatchObject({ sessionId: 'Demo-1', priorSessionIds: [] });
     expect(ctx.terminalAvailable).not.toHaveBeenCalled();
+  });
+
+  it('Resume sends a fresh brief to a crew waiting only on quota without clearing its active round', async () => {
+    const footer = 'crew 0.1.0 · working · 1 member · 0/2 pieces · 12m';
+    const message = 'Waiting for quota. Resume can refresh the crew.';
+    const busy = lines => executionState({ executionReason: 'agent_working', lines, profile: crewProfile });
+    const ctx = setupEngine({ readinessQueue: [busy([message, 'Working again.', footer]), busy([message, footer])] });
+    const created = interruptedRun(ctx);
+    await ctx.engine.resume(created.id);
+    await advanceReadiness(1);
+    expect(ctx.getWorkflowStartArgs()).toBeNull();
+    await advanceReadiness(1);
+    expect(ctx.getWorkflowStartArgs()).toMatchObject({ resetFirst: false, command: expect.stringContaining('CodeDeck workflow attempt:') });
   });
 
   it('Resume waits for a busy agent in the terminal, then clears it and sends the prompt', async () => {

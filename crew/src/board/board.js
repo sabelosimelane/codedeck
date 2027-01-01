@@ -5,9 +5,11 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 import { absolute, demand, isObject, text } from '../guard.js';
 import { checkBaseline, pinHistory, recordRule, repairPlan, repairGuidance } from './repair-proof.js';
 import { checkIssues, issueHistory, pinIssues, recordIssues, requireCoverage, roundIssues } from './repair-issues.js';
+import { profileProblems } from '../profiles.js';
 import { Refused } from './errors.js';
 import { changedFile, overlap, touches } from './paths.js';
 import { MOST_PIECES, independentPair, pairedPlan, planProblems, reviewOnly, scopeUnits } from './plan.js';
@@ -335,15 +337,39 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     }).immediate();
   }
 
+  // Rebind existing worktrees in place. A conversation belongs to its CLI, model and effort.
+  function refreshLineup(run, saved) {
+    const problems = profileProblems(saved);
+    demand(!problems.length, problems.join('. '));
+    demand(adaptive && saved.staffing === 'self', 'rebrief: Adaptive needs self staffing');
+    const profile = startingWith({ ...saved, limits: run.profile.limits }, run.profile.members[0]);
+    if (isDeepStrictEqual(profile, run.profile)) return;
+    const turns = readRows(db, 'turns', { run_id: run.id, round: run.round });
+    demand(!turns.some(turn => turn.ended_at === null), 'rebrief: cannot change crew during an open turn');
+    update(db, 'crew_runs', { id: run.id }, { profile });
+    record(run.id, 'lineup_changed', String(run.round));
+    const retry = [];
+    for (const member of membersOf(run.id)) {
+      if (member.status === 'retired') continue;
+      const same = profile.members.find(one => agentKey(one) === agentKey(member.config));
+      const config = member.id !== REPORTER && same ? same : configFor(member, profile);
+      const changed = agentKey(config) !== agentKey(member.config);
+      if (changed && member.status === 'failed' && member.failed_turns > 0 && isReady(member.worktree)) retry.push(member.id);
+      setMember(run.id, member.id, { config, ...(changed && { conversation_id: null, failed_turns: 0 }) });
+    }
+    if (retry.length) revive(run.id, retry);
+  }
+
   /**
    * A new brief for a round that is not over (§10.2). Units are matched by digest, so that a kept
    * one keeps its id and whether it is done. A follow-up's one unit stays, and so does a phase that
    * is wholly done: its tasks are ticked, so the plan no longer shows them.
    */
-  function rebrief(runId, { brief, found: plan, link = currentLink() }) {
+  function rebrief(runId, { brief, found: plan, link = currentLink(), profile }) {
     demandPlan(brief, plan, 'rebrief');
     transaction(() => {
       const run = runOf(runId);
+      if (profile !== undefined) refreshLineup(run, profile);
       pinIssues(db, run, brief, link, event);
       pinHistory(db, run, brief, link, event);
       if (adaptive) recovery.takeBrief(run, brief, link);
@@ -621,6 +647,8 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
     const run = runOf(runId);
     const rows = readRows(db, 'events', { run_id: run.id, kind: 'staffing_estimate', subject: pieceId });
     if (!rows.length) return null;
+    // Keep the estimate history, but never dispatch based on an earlier lineup.
+    const refresh = readRows(db, 'events', { run_id: run.id, kind: 'lineup_changed', subject: String(run.round) }).at(-1);
     const authors = new Set(membersOf(runId).filter(member => member.id !== REPORTER).map(member => member.id));
     let latest = null;
     let previous = 0;
@@ -638,7 +666,7 @@ export function createBoard({ db, home, now = () => new Date(), paired = false, 
       demand(Object.hasOwn(proposal, 'estimate'), `${label} estimate must be present`);
       demand(!Object.hasOwn(proposal, 'piece'), `${label} piece must be the event subject`);
       validateEstimateEntry({ piece: row.subject, ...proposal }, label);
-      if (round !== run.round) continue;
+      if (round !== run.round || (refresh && row.id < refresh.id)) continue;
       demand(run.profile.members.some(m => m.name === proposal.config), `${label} config must be in the pinned profile`);
       latest = proposal;
     }

@@ -3,6 +3,7 @@
  * runtime and status parser, and a tmux server of its own. The crew program runs as a process with
  * a scripted driver in place of members, so no agent is started.
  */
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -416,13 +417,14 @@ const PLAN = '## Phase 1: Login\n- [ ] Add the form\n- [ ] Check the password\n\
  */
 async function realCrew(ws, { mode = 'build' } = {}) {
   const pair = mode === 'pair';
+  const adaptive = mode === 'adaptive';
   const count = pair ? 2 : 1;
   const broad = path.join(ws.base, 'broad-checks');
   writeFileSync(path.join(ws.home, 'broad.test.cjs'), `require('node:fs').appendFileSync(${JSON.stringify(broad)}, 'ran\\n');\n`);
-  if (pair) writeFileSync(path.join(ws.home, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', build: 'node broad.test.cjs' } }));
+  if (pair || adaptive) writeFileSync(path.join(ws.home, 'package.json'), JSON.stringify({ scripts: { test: 'node --test', build: 'node broad.test.cjs' } }));
   else writeFileSync(path.join(ws.home, 'crew.json'), JSON.stringify({ version: 1, checks: { piece: ['node broad.test.cjs'] } }));
   mkdirSync(path.join(ws.home, 'docs'), { recursive: true });
-  writeFileSync(path.join(ws.home, 'docs', 'todo.md'), pair ? PLAN.split('## Phase 2')[0] : PLAN);
+  writeFileSync(path.join(ws.home, 'docs', 'todo.md'), adaptive ? '## Phase 1: Old\n- [x] Done\n' : pair ? PLAN.split('## Phase 2')[0] : PLAN);
   git(ws.home, ['add', '.']);
   git(ws.home, ['commit', '-qm', 'plan']);
   const worktree = path.join(ws.base, 'fix');
@@ -440,7 +442,8 @@ async function realCrew(ws, { mode = 'build' } = {}) {
   const log = path.join(ws.base, 'turns.jsonl');
   // A script, because a saved agent's launch command is short.
   const launcher = path.join(ws.base, 'crew.sh');
-  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' STANDIN_FOCUSED=1 '${process.execPath}' '${CREW_BIN}' run --profile standard${pair ? ' --auto-checks' : ''}\n`, { mode: 0o755 });
+  const flags = adaptive ? ' --auto-checks --policy adaptive-v2 --intent deliver' : pair ? ' --auto-checks' : '';
+  writeFileSync(launcher, `#!/bin/sh\nexec env HOME='${user}' PATH='${bin}:${path.dirname(process.execPath)}:${process.env.PATH}' STANDIN_LOG='${log}' STANDIN_MODE='${mode}' STANDIN_FOCUSED=1 '${process.execPath}' '${CREW_BIN}' run --profile standard${flags}\n`, { mode: 0o755 });
   const turns = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : []);
   const read = name => readFileSync(path.join(worktree, name), 'utf8');
   const agent = { id: '0c9e4b1a-cccc-4ccc-8ccc-cccccccccccc', name: 'crew', launchCommand: launcher, resetCommand: '/clear' };
@@ -495,6 +498,43 @@ function expectPlugins(turns, plugins) {
 }
 
 describeLive('the crew program as a step of the run engine', () => {
+  it('resumes a crew waiting on quota in the same terminal with the newly saved provider', async () => {
+    const ws = await workspace();
+    const crew = await realCrew(ws, { mode: 'adaptive' });
+    writeFileSync(path.join(ws.base, 'bin', 'agy'), `#!${process.execPath}
+process.stdin.resume().on('end', () => {
+  console.log(JSON.stringify({ event: 'error', error: 'Individual quota reached.' }));
+  process.exitCode = 3;
+});
+`, { mode: 0o755 });
+    const { revision, profiles } = await crew.service.read();
+    const standard = { ...profiles.standard, staffing: 'self' };
+    const limited = { ...standard.members[0], provider: 'agy', model: 'small' };
+    const saved = await crew.service.save({ enabled: true, revision, profiles: { standard: { ...standard, members: [limited] } } });
+    const text = 'Build the export';
+    const digest = value => createHash('sha256').update(value).digest('hex');
+    const source = { path: 'request', digest: digest(text), line: 1, section: null };
+    const data = JSON.stringify({ version: 1, intent: 'deliver', progressFile: null, obligations: [
+      { id: 'O1', text, occurrence: 1, phase: null, source },
+    ] });
+    mkdirSync(path.join(crew.worktree, NOTES), { recursive: true });
+    writeFileSync(path.join(crew.worktree, NOTES, 'obligations.json'), data);
+    const prompt = `${text}\nOBLIGATIONS ${NOTES}/obligations.json sha256=${digest(data)}`;
+    const live = await liveRun(ws, { worktree: crew.worktree, steps: [{ name: 'Develop', prompt, agent: crew.agent }] });
+    endTerminals(live.started);
+    const done = live.engine.start(RUN_ID);
+    await until(async () => live.started.length && (await live.screenOf(live.started[0])).some(line => line.includes('Waiting for quota.')),
+      'the quota wait', 20_000, live.describeRun);
+    await live.engine.stop(RUN_ID);
+    await done;
+    await crew.service.save({ enabled: true, revision: saved.revision, profiles: { standard } });
+    await live.engine.resume(RUN_ID);
+    const run = await live.waitForRun(['complete', 'error', 'stopped', 'needs_input'], 30_000);
+    expect(run).toMatchObject({ status: 'complete', error: null });
+    expect(live.started).toEqual(['ledger-1']);
+    expect(crew.origins().map(row => [row.provider, row.attempt])).toEqual([['agy', 1], ['claude', 2], ['claude', 2]]);
+  }, 60_000);
+
   it('uses distinct worktrees and only focused developer tests with automatic repository checks enabled', async () => {
     const ws = await workspace();
     const crew = await realCrew(ws, { mode: 'pair' });

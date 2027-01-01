@@ -3,12 +3,13 @@ import { describe, expect, it } from 'vitest';
 import { createCrewDriver } from '../src/driver.js';
 
 /** A crew whose `advance` is settled by the test. */
-function setup() {
+function setup({ pending = true } = {}) {
   const posted = [];
   const calls = [];
   const said = [];
   const errors = [];
   const crew = {
+    hasPendingInput: () => pending,
     post: input => posted.push(input),
     advance: signal => new Promise((resolve, reject) => calls.push({ signal, resolve, reject })),
   };
@@ -50,6 +51,16 @@ describe('the crew driver', () => {
     at.calls[1].resolve({ status: 'continue' });
     await at.tick();
     expect(at.said).toEqual([['report', 'continue']]);
+  });
+
+  it('reports once when the advancing crew already took the resumed brief during a quota wait', async () => {
+    const at = setup({ pending: false });
+    at.driver.brief(brief);
+    at.driver.brief({ ...brief, brief: 'Resume with new agents.' });
+    at.calls[0].resolve({ status: 'complete' });
+    await at.tick();
+    expect(at.calls).toHaveLength(1);
+    expect(at.said).toEqual([['report', 'complete']]);
   });
 
   it('says nothing after a pause, and goes on with the next brief once the paused work has ended', async () => {
@@ -96,7 +107,8 @@ describe('the crew driver', () => {
 
   it('refuses a crew or a session that lacks what it needs', () => {
     expect(() => createCrewDriver({}, {})).toThrow(/post/);
-    expect(() => createCrewDriver({ post() {}, advance() {} }, {})).toThrow(/report/);
+    expect(() => createCrewDriver({ post() {}, advance() {} }, {})).toThrow(/hasPendingInput/);
+    expect(() => createCrewDriver({ post() {}, advance() {}, hasPendingInput() {} }, {})).toThrow(/report/);
   });
 });
 

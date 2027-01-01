@@ -24,6 +24,12 @@ export function promptVisible(lines) {
   return state !== null && above === 'crew>';
 }
 
+// Only the scheduler, after every active turn and merge has settled, advertises this wait.
+export function waitingForQuota(lines) {
+  const { state, above } = bottom(lines);
+  return state === 'working' && above === 'Waiting for quota. Resume can refresh the crew.';
+}
+
 export function read(lines) {
   return { turn: bottom(lines).state === 'working' ? 'working' : 'idle', backgroundShells: 0 };
 }

@@ -123,7 +123,7 @@ Members receive the objective, relevant checks, permitted files, current depende
 
 ### 5.1 Admission algorithm
 
-Use a validated `self` profile under the explicit Adaptive execution contract. Pin role and profile revisions. Adaptive owns staffing for its board, so automatic Develop must not also start members. A fixed profile or an adapter without the required capabilities is an actionable preflight conflict. Never convert a saved team or enable Crew implicitly.
+Use a validated `self` profile under the explicit Adaptive execution contract. Pin the role, selected profile name and resource limits. On local runs, refresh the saved members and reporter at a new round and on a resumed brief. Keep the current turn intact. A changed provider, model or effort needs a new conversation in the same worktree. Preserve claims, budgets and prior turn attribution. Adaptive owns staffing for its board, so automatic Develop must not also start members. A fixed profile or an adapter without the required capabilities is an actionable preflight conflict. Never convert a saved team or enable Crew implicitly.
 
 Start with one member: the agent whose turn it is (Crew specification §9.8). The first member may plan and perform the first task in the same turn. For every proposed assignment, in order:
 

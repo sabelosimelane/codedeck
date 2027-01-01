@@ -149,19 +149,25 @@ export async function openCrew({
   const root = await checkWorktree(worktree);
   const checkAdaptiveProfile = given => demand(adaptive === null || given.staffing === 'self',
     `Adaptive development profile ${profileName} must use self staffing.`);
-  /** Pin the repository checks for each round. An Adaptive run keeps the profile it began with. */
-  async function readSettings(pinnedProfile, first = false) {
-    const defer = first && autoChecks && adaptive?.intent !== 'diagnose' && canBootstrap(root);
-    const read = {
-      profile: pinnedProfile ?? suppliedProfile ?? loadProfile(home, profileName),
-      config: defer ? null : autoChecks ? discoverChecks(root) : loadProjectConfig(root),
-    };
-    checkAdaptiveProfile(read.profile);
-    for (const provider of new Set(read.profile.members.map(member => member.provider))) {
+  const savedProfile = () => suppliedProfile ?? loadProfile(home, profileName);
+  // An edit to the lineup cannot change a workflow's approved resource limits.
+  const refreshedProfile = run => ({ ...savedProfile(), limits: run.profile.limits });
+  async function checkProviders(given) {
+    checkAdaptiveProfile(given);
+    for (const provider of new Set(given.members.map(member => member.provider))) {
       const { command, preflight } = adapterOf(provider);
       if (!installed(command, env.PATH ?? '')) throw new Error(`${command} is not installed: the profile needs it on PATH`);
       if (preflight) await preflight(env);
     }
+  }
+  /** Pin the repository checks for each round. */
+  async function readSettings(pinnedProfile, first = false) {
+    const defer = first && autoChecks && adaptive?.intent !== 'diagnose' && canBootstrap(root);
+    const read = {
+      profile: pinnedProfile ?? savedProfile(),
+      config: defer ? null : autoChecks ? discoverChecks(root) : loadProjectConfig(root),
+    };
+    await checkProviders(read.profile);
     if (read.config) await services.preflight(root, { active: read.profile.limits.active, config: read.config });
     return read;
   }
@@ -496,7 +502,7 @@ export async function openCrew({
     if (run.status === 'reported') {
       // Invalid settings refuse the round, and the last one stays reported.
       const another = board.forAnotherRun(runId, workflowLink);
-      const next = await readSettings(adaptive === null || another ? undefined : run.profile);
+      const next = await readSettings(adaptive === null || another ? undefined : refreshedProfile(run));
       // What a review step or the owner changed since is in the new round's start (§10.2).
       await merge.takeInOutsideChanges();
       const plan = unitsOf(brief);
@@ -520,7 +526,16 @@ export async function openCrew({
       if (another) sayWhoStarts(runId);
     } else {
       const plan = unitsOf(brief);
-      board.rebrief(runId, { brief, found: plan });
+      const next = adaptive === null ? undefined : refreshedProfile(run);
+      if (next) await checkProviders(next);
+      board.rebrief(runId, { brief, found: plan, profile: next });
+      if (next) {
+        useStored();
+        for (const member of state().members) {
+          const rest = resting.get(member.id);
+          if (rest && rest.provider !== member.config.provider) resting.delete(member.id);
+        }
+      }
       refused = null;
       later = plan.later;
     }
@@ -971,6 +986,11 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             start(stop.memberId, confirmStop(stop, via));
           }
         }
+        // A new workflow brief can arrive just as a quota timer wakes a worker.
+        if (adaptive && inbox.some(input => input.type === 'brief') && running.size) {
+          await change(signal);
+          continue;
+        }
         const waiting = await takeInputs();
         if (waiting !== undefined) return waiting;
         demand(runId !== null, 'there is no round to go on with: send a brief');
@@ -1164,7 +1184,12 @@ The same unit may be covered twice. Crew starts the other developer automaticall
           const relief = adaptive === null ? null
             : takeoverAt({ members: state().members, agents: profile.members, limits: profile.limits, started: board.startedIn(runId), resting });
           if (relief && !blocked.has(relief.leaves)) await relieve(relief);
-          else await change(signal, Math.min(...rests));
+          else {
+            const resumable = adaptive && workflowLink;
+            if (resumable) print('Waiting for quota. Resume can refresh the crew.');
+            await change(signal, Math.min(...rests));
+            if (resumable) print('Quota wait ended.');
+          }
           continue;
         }
         // Whoever could go on waits for an answer.
@@ -1211,6 +1236,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
   }
 
   return {
+    hasPendingInput: () => inbox.length > 0,
     post(input) {
       const field = Object.hasOwn(INPUTS, input?.type) ? INPUTS[input.type] : null;
       demand(field !== null, 'post: type must be brief, correction or answer');

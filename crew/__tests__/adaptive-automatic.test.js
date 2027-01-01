@@ -1,7 +1,8 @@
 import { afterEach, expect, it } from 'vitest';
 import { createBoard } from '../src/board/board.js';
 import { evaluateAdaptiveOpportunities } from '../src/crew.js';
-import { dump, planned, scriptedRun } from '../test-support/board.js';
+import { readUnits } from '../src/board/units.js';
+import { BRIEF, dump, planned, scriptedRun } from '../test-support/board.js';
 import { estimate } from '../test-support/staffing.js';
 
 const adaptive = { intent: 'deliver', autoEval: true, barrier: true };
@@ -43,6 +44,20 @@ it('requires complete, distinct staffing entries before opening independent work
     expect(dump(run.db)).toEqual(before);
   }
   expect(plan([priced]).claimed).toMatchObject({ id: 'P1' });
+});
+
+it('supersedes previous staffing estimates when a resumed round changes agents', () => {
+  const { board, runId, who, plan, evaluate, events } = setup();
+  plan([priced]);
+  const { run: { profile, run_worktree: worktree } } = board.read(runId);
+  const next = { ...profile, reporter: 'new', members: [{ ...profile.members[0], name: 'new', model: 'sonnet' }] };
+  const found = { ...readUnits({ brief: BRIEF, worktree }), intent: 'deliver' };
+  board.rebrief(runId, { brief: BRIEF, found, profile: next });
+  expect(evaluate()).toEqual([]);
+  expect(events('staffing_estimate')).toHaveLength(1);
+  board.submitEstimate(who, { ...priced, config: 'new', piece: 'P2' });
+  board.rebrief(runId, { brief: BRIEF, found, profile: next });
+  expect(evaluate()).toMatchObject([{ action: 'recruit', pieceId: 'P2' }]);
 });
 
 it('starts a peer from the plan, records the service decision, and preserves merge order', () => {

@@ -3,7 +3,7 @@ import { parseBrief } from './turn-origin.js';
 import { demand } from './guard.js';
 
 export function createCrewDriver(crew, session, { onError = error => process.stderr.write(`codedeck-crew: ${error?.message || error}\n`) } = {}) {
-  for (const name of ['post', 'advance']) demand(typeof crew?.[name] === 'function', `createCrewDriver: the crew has no ${name} function`);
+  for (const name of ['post', 'advance', 'hasPendingInput']) demand(typeof crew?.[name] === 'function', `createCrewDriver: the crew has no ${name} function`);
   for (const name of ['report', 'ask']) demand(typeof session?.[name] === 'function', `createCrewDriver: the session has no ${name} function`);
   demand(typeof onError === 'function', 'createCrewDriver: onError must be a function');
 
@@ -17,8 +17,12 @@ export function createCrewDriver(crew, session, { onError = error => process.std
     try {
       do {
         waiting = false;
-        outcome = await crew.advance(signal);
-      // What arrived while it worked belongs to the same prompt's work: no report before it is taken.
+        try {
+          outcome = await crew.advance(signal);
+        } finally {
+          // A brief received during a quota wait can be consumed by this very advance.
+          if (waiting && !signal.aborted) waiting = crew.hasPendingInput();
+        }
       } while (waiting && !signal.aborted);
     } catch (error) {
       if (signal.aborted) return;

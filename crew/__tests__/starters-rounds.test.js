@@ -135,14 +135,15 @@ describe('the next workflow run in the same terminal', () => {
     expect(said()).toHaveLength(2);
   }, 120_000);
 
-  it('takes the agents as they are in Settings by then; the same adaptive run keeps those it began with', async () => {
+  it('refreshes the saved lineup next round without spending another starter turn', async () => {
     setup({ mode: 'adaptive', plan: '## Phase 1: Old\n- [x] Done\n' });
     const crew = await at.crew({ ...ADAPTIVE, random: numbers(0.5, 0.5) });
     expect(await send(crew, request(), linkOf(W1))).toEqual({ status: 'complete' });
     change([three[0], agent('birch', 'fable'), three[2]]);
     let before = at.turns().length;
     expect(await send(crew, request('Build the filter'), linkOf(W1, 2))).toEqual({ status: 'complete' });
-    expect(models(before)).toEqual(['sonnet']);
+    expect(models(before)).toEqual(['fable']);
+    expect(at.rows('members').find(row => row.id === 'reporter').config.model).toBe('opus');
     before = at.turns().length;
     expect(await send(crew, request('Build the menu'), linkOf(W3))).toEqual({ status: 'complete' });
     // Three can start: the one that took birch's place has not had its turn.
