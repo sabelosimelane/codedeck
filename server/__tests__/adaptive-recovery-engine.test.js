@@ -304,7 +304,8 @@ describe('adaptive recovery in the run engine', () => {
     expect(recovery.started().request.command).not.toContain('REPAIR_PLAN ');
   },20000);
 
-  function startRepeatedRepair(rules) {
+  const CLEANUP_FAULT='The cleanup incorrectly removed a checkout during a concurrent update';
+  function startRepeatedRepair(rules,reason=CLEANUP_FAULT) {
     const resolveHostTools=()=>({fs,execFile});
     const ctx=setup({resolveHostTools});
     const run=makeRun(ctx.runStore,{returning:true});
@@ -312,7 +313,7 @@ describe('adaptive recovery in the run engine', () => {
       `${rule} during ${action} with ${attempt===1?'an interrupted cleanup':'a changed parent directory'} in the companion checkout`);
     for (const attempt of [1,2]) {
       const content=rules.flatMap(rule=>[
-        `REPAIR ${attempt} ${rule} | server/tasks/worktree-removal.js | The cleanup incorrectly removed a checkout during a concurrent update`,
+        `REPAIR ${attempt} ${rule} | server/tasks/worktree-removal.js | ${reason}`,
         `PREMISE ${attempt} ${rule} ${rule}`,
         `PROBES ${attempt} ${rule} | state | merge and sweep | replace the home copy during removal`,
         `CASES ${attempt} ${rule} | ${rule} | `+probes(rule,attempt).map((name,i)=>name+(i?'=pass':'=fail')).join('; '),
@@ -375,6 +376,26 @@ describe('adaptive recovery in the run engine', () => {
     appendFileSync(path.join(dir,file),'Changed after restart');
     await expect(restarted.started().options.confirmSignal(1,'COMPLETE')).rejects.toThrow(/brief changed/i);
     await expect(ctx.started().options.confirmSignal(1,'COMPLETE')).rejects.toThrow(/brief changed/i);
+  });
+
+  it('shortens descriptions repeated in the recovery record when they alone exceed the command limit', async () => {
+    const rules=['PreserveIgnoredFiles','RequireMergedCheckout','KeepActiveWorktrees','KeepUnpushedBranches'];
+    const reason=(CLEANUP_FAULT+'. ').repeat(12).trim();
+    const {ctx,run,probes}=startRepeatedRepair(rules,reason);
+    await vi.waitFor(()=>expect(ctx.started()?.request,ctx.runStore.get(run.id).error).toBeDefined());
+    const {command}=ctx.started().request;
+    expect(command.length).toBeLessThanOrEqual(16384);
+    const record=JSON.parse(command.split('\n').find(line=>line.startsWith('REPAIR_RECOVERY ')).slice('REPAIR_RECOVERY '.length));
+    expect(record).toMatchObject({version:1,workflowRunId:run.id,stepIndex:1,attempt:2});
+    expect(record.rules.map(rule=>rule.key).sort()).toEqual([...rules].sort());
+    const brief=await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-1.txt'),'utf8');
+    for (const rule of record.rules) {
+      expect(rule.risk).toBe(reason.slice(0,119)+'…');
+      expect(rule.issueIds).toEqual([verifierIssueId(run.id,1,2,rule.key)]);
+      expect(rule.cases.map(item=>item.name)).toEqual(expect.arrayContaining(probes(rule.key,2)));
+      expect(brief).toContain(rule.key+' | server/tasks/worktree-removal.js | '+reason);
+    }
+    expect(ctx.noteStore.verificationObligations(run.id).filter(row=>row.attempt===2).every(row=>row.dispatchedAt!==null)).toBe(true);
   });
 
   it('leaves the recovery question with the owner when no hold reader is wired', async () => {

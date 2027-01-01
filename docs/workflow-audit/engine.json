@@ -1632,7 +1632,7 @@
   {
     "id": "adaptive-recovery-dispatch",
     "owner": "Workflow engine",
-    "rule": "A repair brief of an adaptive delivery names each failing product rule with its checks, risk, cases and earlier attempts, and the rules an independent case passed. A run that is not adaptive gets no such line.",
+    "rule": "A repair brief of an adaptive delivery names each failing product rule with its checks, risk, cases and earlier attempts, and the rules an independent case passed. Descriptions are cut short only when the command is over the terminal limit without that. A run that is not adaptive gets no such line.",
     "risk": "critical",
     "sources": [
       "server/pipelines/adaptive-recovery.js",
@@ -1662,6 +1662,10 @@
       [
         "server/__tests__/adaptive-recovery-engine.test.js",
         "rebuilds the accepted repair brief after restarting the engine"
+      ],
+      [
+        "server/__tests__/adaptive-recovery-engine.test.js",
+        "shortens descriptions repeated in the recovery record when they alone exceed the command limit"
       ]
     ]
   },

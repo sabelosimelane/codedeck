@@ -1,5 +1,17 @@
 # Changelog
 
+## [2027-01-01] - Send long repair lists back to Develop
+
+### Executive Summary
+* An Adaptive run no longer stops with "Repair command needs … characters" when Verify finds many defects with long descriptions. Develop still gets every finding in full.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * `shortenRisks` in `server/pipelines/adaptive-recovery.js` cuts each description in the `REPAIR_RECOVERY` record to 120 characters, as much as Crew shows the owner. The run engine uses it only when the command is still over the terminal limit after the findings moved to their own file. Before, the record repeated every description in full and could fill the command by itself.
+  * A command that is too long even then is still refused, and nothing is sent.
+* **🧪 Tests**
+  * Tests cover the shortened record, the full findings in the brief file, descriptions carried from an earlier run, and the refusal.
+
 ## [2027-01-01] - Fill in a found todo only for the workflow that reads it
 
 ### Executive Summary
