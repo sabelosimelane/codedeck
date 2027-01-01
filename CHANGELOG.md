@@ -1,5 +1,16 @@
 # Changelog
 
+## [2027-01-01] - Keep earlier build times available to Adaptive planners
+
+### Executive Summary
+* A planner deciding whether to bring in another builder can now compare similar work from earlier rounds of the same workflow. If it still lacks evidence or expects no time saving, Crew keeps the assignment.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * Adaptive v2 builders can see up to 12 previous builds in `crew status`. Only current work counts toward the staffing decision.
+* **🧪 Tests**
+  * Crew board and prompt tests cover the timing evidence and its use when planning and resuming work.
+
 ## [2027-01-01] - Explain the length limit for independent Verify cases
 
 ### Executive Summary
