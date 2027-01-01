@@ -168,7 +168,17 @@ checks the actual task files again. To inspect a commit directly, add `--base HE
 
 In a CodeDeck workflow, each developer runs focused tests for their piece, including repairs.
 Confirm the failure before changing the code. Rerun the focused tests after resolving a conflict.
-If no safe target exists, ask the owner. Submit a passing result with the piece, for example
+If no safe target exists, ask the owner.
+
+In Adaptive, use `crew test` for a focused check. Then submit with `crew finish --summary "Prevent double submission"`.
+Crew checks Git status and verifies the current claim's checks against the merged inputs. It reruns stale
+checks, records the targets and results on the board, and adds the claim reference and pass count to the
+summary. Checks used for an accepted investigation stay with its evidence. Request the check
+again to use it for delivery. A manual report cannot override a failed delivery check.
+Verified repair cases count automatically too.
+The repair still needs its original failing evidence.
+
+For tests outside Crew, submit a passing result with the piece, for example
 
 ```sh
 crew finish --summary "Prevent double submission" --tested "node --test test/login.test.js | 4 passed"
@@ -199,15 +209,15 @@ It exits 0 when work is complete, 3 when work remains, 4 when a question needs a
 
 - Both options are needed together, with `--auto-checks`. The policy is `adaptive-v2` or `adaptive-v1`, and the intent is `deliver` or `diagnose`.
 - The profile must use self staffing. Later rounds keep the profile of the first one.
-- A builder that reaches its provider's usage limit leaves the round once nobody else has a turn to take. A colleague goes on with its work, or else the first agent of the profile from another provider joins, within `limits.total`. Without one, the crew waits for the limit. The next round tries the agent that started the run first.
+- A provider at its usage limit sits out until the announced reset, or for 30 minutes if no reset was supplied. It rests for at least a minute, also when the announced reset is already due. The limit follows the crew run across answers, restarts and rounds. A colleague takes over unfinished work, or the first eligible agent in the profile joins within `limits.total`. If no one can take over, the crew waits for a reset. The reporter also uses an eligible provider.
 - The brief must hold a line `OBLIGATIONS .codedeck/runs/<run>/obligations.json sha256=<digest>`. The scope is the first open phase of the progress file named there, or else one unit per item. When the file has `phases`, only those phases count. A file that does not match its digest is refused.
 - The member splits and builds in the same turn, claims its pieces in the order of the plan, and holds one at a time.
 - For v2 delivery with room for peers, assign specific files and separate shared wiring. Contract tests or fixtures can often start before integration. If a multi-unit phase has no holds and the first claim leaves no eligible peer, the planner must explain the blocking prerequisite in `serialReason` (1–500 characters at the top level of the plan). Crew records this as `serial_plan`. If a peer can start, submit staffing instead. A resumed builder can narrow its own and open pieces with `crew piece amend` before adding independent work and submitting estimates.
 - `crew recruit --config <name> --reason <text> --piece <id> --handoff <text> --estimate '<json>'` asks for a peer for one open piece. Crew decides: it wakes a free peer, starts a new one, or keeps the assignment and says why. The piece is reserved for the peer at once, and its first message names the output and the stop condition of the estimate. Sending the same request again gives the same decision and starts nothing. When the reservation has ended since, `next` says so and how the piece stands.
 - With v2 and room for another member, `crew plan add --file <json>` must include one `staffing` entry per independent piece left ready after the first claim. Each entry names the plan key in `piece`, a profile `config`, a `reason`, a `handoff` and either an `estimate` or `abstain: true`. Estimate durations use board IDs in plan order after the split ID. An abstention records `keep / no_basis`.
 - The coordinator evaluates these entries as the first builder works. It can reserve work for an idle peer or start a new member when the estimated finish improves after overhead and the profile, paths and dependencies permit it. A `depends_on` prerequisite blocks development. With v2, `merge_after` lets a reserved peer build early and still requires the earlier merge before finishing.
-- In `crew status`, `staffing.ready` lists opportunities, `staffing.decisions` gives the latest service decisions and `staffing.merged` gives measured time from last claim to merge. Update an estimate during the turn with `crew estimate --file <json>`, using a single entry with a board ID in place of the plan key. The coordinator logs the decision, reason code and projected gain when available.
-- Before estimating or abstaining, check `staffing.priorMerged` when present. It lists up to 12 recent builds from earlier rounds on this board in the same workflow, newest merge first. Each entry has a piece ID, round, title and `elapsedMs` from the last claim to merge. Cite a prior timing only when the work is comparable. Only unfinished pieces in the current round belong in `estimate.work`.
+- In `crew status`, `staffing.ready` lists opportunities, `staffing.decisions` gives the latest service decisions and `staffing.merged` gives timing for each merged piece. From the last claim to merge, `elapsedMs` includes pauses and `activeMs` counts only the claimant's turns. Use `activeMs` for comparable work. Skip a null value because no active time was measured. Update an estimate during the turn with `crew estimate --file <json>`, using a single entry with a board ID in place of the plan key. The coordinator logs the decision, reason code and projected gain when available.
+- Before estimating or abstaining, check `staffing.priorMerged` when present. It lists up to 12 recent builds from earlier rounds on this board in the same workflow, newest merge first. Each entry has a piece ID, round, title and the same two timing fields. Cite the piece and its measured `activeMs` only when the work is comparable. Only unfinished pieces in the current round belong in `estimate.work`.
 - `crew piece add` for work that shares a unit and a path with an open or claimed piece adds it to that piece, with its units and paths named. The piece keeps its own paths: `crew piece amend` adds others.
 - With `diagnose`, a piece is finished without a change. A changed file is refused by name.
 

@@ -431,6 +431,13 @@ describe('TaskView', () => {
     expect(screen.getByText(detail)).toBeTruthy();
     expect(screen.queryByText(/No task was ticked|This loop ran/)).toBeNull();
   });
+  it('shows the budget pause with the grant details', () => {
+    const detail = 'Verification and rework budget reached. Resume grants another 90 active minutes.';
+    view({run: run({status:'stopped', stopReason:'active_time_budget', steps: run().steps.map(item =>
+      item.index === 1 ? {...item, status:'stopped', detail} : item)})});
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.queryByText(/No task was ticked|This loop ran/)).toBeNull();
+  });
 
   it('offers Finish with open items only when the run allows it, and asks before finishing', async () => {
     const nativeConfirm = vi.spyOn(window, 'confirm');
@@ -673,6 +680,7 @@ it.each([
   ['stop', 'stopped', 'user', 'Stopped by the owner', 'Resumed after a stop in Develop (stopped by you)'],
   ['stop', 'stopped', 'terminal', null, 'Resumed after a stop in Develop (terminal closed)'],
   ['stop', 'stopped', 'no_progress', null, 'Resumed after a stop in Develop (no progress)'],
+  ['stop', 'stopped', 'active_time_budget', null, 'Resumed after a stop in Develop (active time budget reached)'],
   ['legacy resume', null, null, null, null],
   ['legacy reviewer remap', null, null, 'Restored independent verification to the dedicated reviewer', null],
 ])('shows the audit timeline detail for %s (%s, %s)', async (kind, status, stopReason, detail, label) => {

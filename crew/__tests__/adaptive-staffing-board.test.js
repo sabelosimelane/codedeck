@@ -53,6 +53,78 @@ function setup({ members = 1, active = 3, resting, paths = ['a', 'b'], staffing 
 }
 
 describe('adaptive board admission', () => {
+  const limited = (board, retryAt) => {
+    const number = board.startTurn(run.runId, 'm1');
+    board.endTurn(run.runId, 'm1', number, {
+      outcome: 'usage_limit', exitCode: 1, conversationId: null, totals: { tokens: false, cost: false },
+      tokens: null, costUsd: null, retryAt,
+    });
+  };
+
+  it('prevents another member and a revived builder using the same provider until the exact reset', () => {
+    const { board, recruit } = setup({ members: 2 });
+    const reset = '2099-01-01T00:00:00.000Z';
+    limited(board, reset);
+    expect(() => board.startTurn(run.runId, 'm2')).toThrow(/claude.*usage limit/);
+    expect(() => recruit()).toThrow(/claude.*usage limit/);
+    board.endMember(run.runId, 'm1', 'failed');
+    board.revive(run.runId, ['m1']);
+    expect(board.read(run.runId).members[0].status).toBe('failed');
+    const later = createBoard({ db: run.db, home: run.home, adaptive: policy, now: () => new Date(reset) });
+    later.revive(run.runId, ['m1']);
+    expect(later.read(run.runId).members[0].status).toBe('idle');
+    expect(later.startTurn(run.runId, 'm2')).toBe(1);
+  });
+
+  it.each([['already past', -60_000], ['due now', 0], ['a second away', 1000]])('rests a provider for a minute when its announced reset is %s', (_label, ahead) => {
+    setup({ members: 2 });
+    const start = Date.parse('2030-01-01T00:00:00.000Z');
+    const boardAt = ms => createBoard({ db: run.db, home: run.home, adaptive: policy, now: () => new Date(start + ms) });
+    limited(boardAt(0), new Date(start + ahead).toISOString());
+    expect(() => boardAt(59_999).startTurn(run.runId, 'm2')).toThrow(/claude.*usage limit/);
+    expect(boardAt(60_000).startTurn(run.runId, 'm2')).toBe(1);
+  });
+
+  it('refuses invalid provider timestamps before the usage-limited turn is closed', () => {
+    const { board } = setup();
+    expect(() => limited(board, 'not-a-reset')).toThrow(/retryAt/);
+  });
+
+  it('rejects an invalid wait for providers that do not supply a reset', () => {
+    setup();
+    expect(() => createBoard({ db: run.db, home: run.home, adaptive: policy, usageRestMs: 0 })).toThrow(/usageRestMs/);
+  });
+
+  it('restores the existing untimed quota wait from a pre-reset-record turn on adoption', () => {
+    setup({ members: 2 });
+    limited(run.board, null);
+    const restored = createBoard({ db: run.db, home: run.home, adaptive: policy });
+    restored.endUnfinishedTurns(run.runId);
+    expect(() => restored.startTurn(run.runId, 'm2')).toThrow(/claude.*usage limit/);
+  });
+
+  it('does not automatically recruit a provider at its limit and records why', () => {
+    const { board, args } = setup();
+    limited(board, null);
+    const automatic = createBoard({ db: run.db, home: run.home, adaptive: { intent: 'deliver', autoEval: true, barrier: true } });
+    expect(automatic.evaluateStaffing(run.runId, { requester: 'm1', ...args })).toMatchObject({ action: 'keep', code: 'usage_limit' });
+    expect(automatic.read(run.runId).members).toHaveLength(1);
+  });
+
+  it('refuses a direct wake of an exhausted builder even while it holds a claim', () => {
+    const { board } = setup({ members: 2 });
+    limited(board, null);
+    board.setStatus(run.runId, 'm1', 'waiting');
+    expect(() => board.wake(run.as('m2'), { id: 'm1', text: 'Go on' })).toThrow(/claude.*usage limit/);
+  });
+
+  it.each(['subject', 'detail'])('rejects an invalid persisted cooldown %s', field => {
+    const { board } = setup();
+    limited(board, null);
+    run.db.prepare(`UPDATE events SET ${field} = 'invalid' WHERE kind = 'provider_limit'`).run();
+    expect(() => board.startTurn(run.runId, 'm1')).toThrow(/provider_limit/);
+  });
+
   it.each([
     ['unknown configuration', 'self', { config: 'missing' }, /configuration/],
     ['unknown piece', 'self', { piece: 'P90' }, /no piece P90/],

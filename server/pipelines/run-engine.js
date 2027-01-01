@@ -1,10 +1,11 @@
-import { bounded, earlierRecovery, recoveryLine, shortenRisks } from './adaptive-recovery.js';
+import { bounded, earlierRecovery, recoveryLine } from './adaptive-recovery.js';
 import { createRemoteVerification } from './remote-verification.js';
 import { checkVerifierEligibility, classifyVerificationFailure } from './adaptive-verification.js';
 import { checkProof, repairHistory, proofBrief, proofMarker, proofTask, rejectedAttemptCase } from './proof-dispatch.js';
 import { premiseReview, premiseInstructions, probeInstruction, repairPlan, requireHoldouts, MAX_HOLDOUT_CASE } from './repair-premises.js';
 import { regressionInstructions, validateRegression } from './premise-regression.js';
 import { REPAIR_BUDGET_STOP } from './repair-budget.js';
+import { tryHeavyVerify } from './heavy-verify.js';
 import { stalledVerification } from './verification-progress.js';
 import { testRetryKind } from './run-audit.js';
 import { passLimitFor, resolveRoundLimits } from '../../shared/round-limits.mjs';
@@ -230,6 +231,7 @@ export function createRunEngine({
   // What may be answered for the owner in a run that protects their decisions (owner-decisions.js).
   ownerDecisions,
   verificationDeliveries,
+  verificationLockDir,
   createWorktree,
   startSession,
   attachBackground,
@@ -659,6 +661,7 @@ export function createRunEngine({
       }
       return noteCorrection('The note changed while its signal was checked');
     };
+    handle.publishCorrection = channel?.publish;
     handle.preview = channel && (() => channel.poll(signal => check(workflow.snapshot().iteration, signal, true)));
     return {
       guidance: channel?.guidance,
@@ -666,7 +669,6 @@ export function createRunEngine({
       pinBrief: channel?.pinBrief,
       pinCoverage: channel?.pinCoverage,
       pinRepairBrief: channel?.pinRepairBrief,
-      pinDeliveries: channel?.pinDeliveries,
       restoreBrief: channel?.restoreBrief,
       async submit(pass,signal) {
         let answer = await check(pass,signal,false);
@@ -1939,6 +1941,57 @@ export function createRunEngine({
     return adaptiveWork(run) && run.definition.adaptive.intent === 'deliver';
   }
 
+  // An independent agent chooses the suites after dispatch, including those in
+  // other repositories. Reserve one slot per host before any Adaptive verifier
+  // starts, and keep it while a question waits for the owner: an answer typed in the
+  // terminal starts the agent before the controller could reserve it again.
+  function needsVerifySlot(run) {
+    const index = run.currentStepIndex;
+    return adaptiveWork(run) && isVerifierStep(run.definition, run.definition.steps[index], index);
+  }
+
+  async function reserveVerifySlot(run, waiting) {
+    const handle = getHandle(run.id);
+    let queued = false;
+    while (waiting()) {
+      handle.releaseVerify ??= tryHeavyVerify(run.host, verificationLockDir);
+      if (handle.releaseVerify) {
+        if (queued) runStore.recordAudit(run.id, 'verifier_ready');
+        return true;
+      }
+      // The wait is no verification time: repair-budget.js charges nothing between the two records.
+      if (!queued) runStore.recordAudit(run.id, 'verifier_queued', `Waiting for another verifier on ${run.host}`);
+      queued = true;
+      await delay(250, setTimeoutFn);
+    }
+    return false;
+  }
+
+  function releaseVerifySlot(handle) {
+    handle.releaseVerify?.();
+    handle.releaseVerify = null;
+  }
+
+  // Stop detaches the controller without interrupting the agent. Keep the slot
+  // outside the run handle so a new attempt cannot reuse it while the old one works.
+  async function releaseWhenVerifierStops(runId, sessionId, release) {
+    let reported = false;
+    for (;;) {
+      try {
+        const state = await readExecutionState(sessionId);
+        if (!AGENT_AT_WORK.has(state?.executionReason)
+            && ['ready', 'exited', 'closed', 'needs_input'].includes(classifyReadiness(state))) break;
+        reported = false;
+      } catch (error) {
+        // A failed observation is no evidence that the old suite stopped.
+        if (!reported) console.error(`[pipeline-run] verification terminal observation failed for ${runId}:`, error);
+        reported = true;
+      }
+      await delay(250, setTimeoutFn);
+    }
+    release();
+  }
+
   // Null when the rule does not apply to the step.
   function verifierEligibility(run, stepIndex, sessionId = null) {
     const definition = run.definition;
@@ -2456,7 +2509,11 @@ export function createRunEngine({
         // Stopped, or its terminal closed, while all this was read.
         if (!isAtWork(runId, current)) return { terminal: true };
         if (!stated.ok) {
-          getHandle(runId).workflow.reopen(noteCorrection(stated.missing));
+          const handle = getHandle(runId);
+          const answer = noteCorrection(stated.missing);
+          const correction = handle.publishCorrection ? await handle.publishCorrection(answer) : answer;
+          if (!isAtWork(runId, current)) return { terminal: true };
+          handle.workflow.reopen(correction);
           return { terminal: false };
         }
       } else if (!blocked) await captureHandoff(current, snapshot.iteration);
@@ -2573,7 +2630,7 @@ export function createRunEngine({
           target <= repeat.toStepIndex && !blocked?.verificationRetry ? await endOfCheck(current, result, stated?.progress) : undefined);
         recordFinishedPhase();
         if (progressDetail || escalate || handle.roundsWithoutProgress >= (repeat.noProgressRounds ?? NO_PROGRESS_ROUNDS)) {
-          persistTransition(runId, { type: 'stop', reason: 'no_progress', ...(progressDetail
+          persistTransition(runId, { type: 'stop', reason: progressDetail ? 'active_time_budget' : 'no_progress', ...(progressDetail
             ? {progressDetail, repairKey:progressDetail} : escalate ? {repairKey: MAINTENANCE_STOP} : {}), at: now() });
           handle.lastTasksDone = null;
           handle.untrackedLoopStarted = false;
@@ -2683,6 +2740,10 @@ export function createRunEngine({
       let step = run.steps[stepIndex];
 
       // First step of a new run, or the next pending step after advance.
+      if (needsVerifySlot(run)) {
+        const waiting = () => !handle.stopped && !handle.stopRequested && ['pending','running'].includes(runStore.get(runId)?.status);
+        if (!await reserveVerifySlot(run, waiting) || !waiting()) return;
+      }
       if (run.status === 'pending' || step.status === 'pending') {
         persistTransition(runId, { type: 'start', at: now() });
         run = runStore.get(runId);
@@ -2914,12 +2975,15 @@ export function createRunEngine({
       const independentReview = review?.independent === true;
       // After one full review of the change, a round tests the repairs and what they affect.
       const testWords = review?.repairs === true && testPass?.repairRound ? testPass.repairRound : testPass;
+      if (handle.releaseVerify) command += '\nRun Postgres and Testcontainers suites one at a time, including across repositories. Use Jest --runInBand or Vitest --maxWorkers=1. Wait for each command to exit before starting the next.';
       if (testWords) command += '\n' + testWords.brief;
       const dependencyData = testPass?.dependencyBrief ? '\n' + testPass.dependencyBrief : '';
       command += dependencyData;
       if (review?.reportBrief) command += '\n' + review.reportBrief;
       if (review?.brief && !independentReview) command += '\n' + review.brief;
       let repairDispatch;
+      let developerHistory = '';
+      const findingsBrief = [];
       handle.regressions = [];
       handle.proofTask = null;
       handle.holdouts = [];
@@ -2955,25 +3019,26 @@ export function createRunEngine({
             }
             const findings = checks.flatMap(row=>row.evidence.length ? row.evidence : [row.checkId+' | '+row.reason]);
             if (findings.length > 0) {
-              if (stepIndex === loopTarget) command += await repairTransferDispatch(current,latest.attempt,content);
+              let details = stepIndex === loopTarget ? await repairTransferDispatch(current,latest.attempt,content) : '';
               const instruction = stepIndex === loopTarget ? 'Address these checks with targeted regressions.'
                 : stepIndex === closer ? 'Verify these checks.'
                 : 'Review only the changes for these checks.';
               const report = dispatch ? groupedDispatch(checks) : findings.join('\n');
               if (dispatch) {
                 command += '\n'+issueMarkers(issueIds).join('\n');
-                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt,recovery,briefStart:command.length};
+                repairDispatch = {closer,attempt:latest.attempt,checks,issueIds,first:!pinned[0]?.dispatchedAt};
                 const {families, history} = repeatedFailures(current, closer);
                 handle.regressions = families;
                 handle.proofTask = proofTask(noteStore,current,stepIndex,attempt,closer,latest.attempt,content,runStore);
                 if (families.length) command += '\n' + history + regressionInstructions(families, attempt);
               }
-              command += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
-              if (stepIndex === loopTarget) command += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
-              if (dispatch) repairDispatch.briefEnd = command.length;
+              details += '\nRead the latest Test findings in '+notePath(current.definition,closer)+'. '+instruction+'\n'+report;
+              if (stepIndex === loopTarget) details += repairCasesDispatch(repairCases(content,latest.attempt,{complete:false}), notePath(current.definition, closer));
               if (stepIndex === closer) {
-                command += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
+                details += '\n' + describeRepairDispatch({ findings, progressPhase: null }).promptFragment;
               }
+              if (dispatch) command += details;
+              else findingsBrief.push(details);
             } else if (stepIndex === loopTarget) {
               // Several passes get this same text where a check covers several phases, so it names none.
               const progress = pacesDevelopment(current, stepIndex) ? null : await readProgress(current);
@@ -2999,7 +3064,8 @@ export function createRunEngine({
       if (current.definition.notesDir && current.purpose === 'work') {
         if (developmentNode(defStep) && current.definition.steps.some((candidate, index) =>
           index > stepIndex && isVerifierStep(current.definition, candidate, index))) {
-          command += repairHistory(noteStore,current.id);
+          developerHistory = repairHistory(noteStore,current.id);
+          command += developerHistory;
           command += `\nFor each acceptance check implemented this attempt write DELIVERED ${attempt} <check-id> on its own line in your handoff. Use its stable workflow ID. Do not claim other checks or earlier work.`;
         }
         if (fingerprintSources && isVerifierStep(current.definition, defStep, stepIndex)) {
@@ -3141,17 +3207,18 @@ export function createRunEngine({
       }
       if (command.includes(probeInstruction(attempt))) {
         handle.holdouts = nextHoldouts(current,stepIndex,attempt);
-        if (handle.holdouts.length) command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Use at most '+MAX_HOLDOUT_CASE+' characters for the independent case. Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', ');
+        if (handle.holdouts.length) {
+          command += '\nBefore COMPLETE, independently test a previously undisclosed neighbor of each repaired rule. This also applies before CONTINUE. Report failures as REPAIR and return CONTINUE. Record each passing probe outside code fences as HOLDOUT '+attempt+' <stable-id> | <independent case> | pass. Use at most '+MAX_HOLDOUT_CASE+' characters for the independent case.';
+          findingsBrief.push('Rules: '+[...new Set(handle.holdouts.map(p=>p.ruleId))].join(', '));
+        }
       }
       const handoff = deliveryScope || needsFreshNote(current) || needsHandoffNote(current) || gatesDiagnosis(current) || review !== null || testPass !== null
         ? await bindHandoff(current,stepIndex,attempt,testPass,workflow) : null;
       if (handle.stopped) return;
       if (handle.proofTask) {
         const {marker,instructions} = await proofBrief(handle.proofTask,current,resolveHostTools);
-        command += marker;
-        if (command.length + instructions.length + 1000 > WORKFLOW_COMMAND_MAX && handoff?.pinDeliveries) {
-          command += '\nRead the full focused test instructions in '+await handoff.pinDeliveries(instructions);
-        } else command += '\n'+instructions;
+        // The repair file pins both the plan and every executable case with the same digest.
+        command += marker + '\n' + instructions;
       }
       if (handoff?.guidance) command += '\n' + handoff.guidance;
       if (deliveryScope && !independentReview && !independentTest) command += await handoff.references();
@@ -3160,12 +3227,21 @@ export function createRunEngine({
       const budget = WORKFLOW_COMMAND_MAX - header.length;
       // Phases too many to name are listed once, in the brief, which is pinned to a file when it is long.
       const briefs = [independentReview && review.brief, independentTest && testWords.firstBrief].filter(Boolean);
+      const pinDeveloper = Boolean(repairDispatch || developerHistory);
       const covered = plannedCheck ? coveredList(plannedCheck.covered, guidance, command, ...briefs) : null;
+      const pinFindings = !pinDeveloper && !briefs.length && findingsBrief.length && handoff?.pinRepairBrief;
+      // The independent and repair channels share one attempt file. Pin their contents together.
+      if (briefs.length) briefs.push(...findingsBrief);
+      else if (pinFindings) {
+        if (covered) findingsBrief.push(covered);
+        command += '\n' + await handoff.pinRepairBrief(findingsBrief.join('\n'));
+        if (handle.stopped) return;
+      } else if (findingsBrief.length) command += '\n' + findingsBrief.join('\n');
       // Added first, so that it is measured with the rest: after this only an independent brief goes before the command.
       if (testPass?.uncomparedMarker) command += '\n' + testPass.uncomparedMarker;
       if (covered && briefs.length > 0) briefs.push(covered);
-      else if (covered) {
-        if (command.length + 1 + covered.length <= budget || !handoff?.pinCoverage) {
+      else if (covered && !pinFindings) {
+        if (pinDeveloper || command.length + 1 + covered.length <= budget || !handoff?.pinCoverage) {
           command += '\n' + covered;
         } else {
           const reference = await handoff.pinCoverage(covered);
@@ -3183,7 +3259,7 @@ export function createRunEngine({
       const independent = briefs.join('\n\n');
       if (independent) {
         let prefix = independent;
-        if (handoff?.pinBrief && independent.length + 2 + command.length > budget) {
+        if (handoff?.pinBrief && (findingsBrief.length || review?.repairs || independent.length + 2 + command.length > budget)) {
           let pinned = independent;
           prefix = await handoff.pinBrief(pinned);
           if (handle.stopped) return;
@@ -3212,24 +3288,6 @@ export function createRunEngine({
         }
         command = command ? prefix + '\n\n' + command : prefix;
       }
-      // The receiving agent parses REPAIR_* records directly from the command. Move only the
-      // human-readable findings and regression requirements, after budgeting
-      // the proof plan, history and handoff guidance together.
-      if (repairDispatch && command.length > budget && handoff?.pinRepairBrief) {
-        const {briefStart,briefEnd} = repairDispatch;
-        const reference = await handoff.pinRepairBrief(command.slice(briefStart,briefEnd));
-        if (handle.stopped) return;
-        command = command.slice(0,briefStart) + '\n' + reference + command.slice(briefEnd);
-      }
-      // The recovery record repeats each finding's description, which can fill the command by itself.
-      if (repairDispatch?.recovery && command.length > budget)
-        command = command.replace(repairDispatch.recovery, () => shortenRisks(repairDispatch.recovery));
-      if (repairDispatch && command.length > budget) {
-        throw new Error(`Repair command needs ${command.length + header.length} characters with all required records. The terminal limit is ${WORKFLOW_COMMAND_MAX}. No repair was sent.`);
-      }
-      if (header) {
-        command = header + command;
-      }
       handle.casesAsked = command.includes(repairCasesInstruction(attempt));
       handle.probesAsked = handle.casesAsked && command.includes(probeInstruction(attempt));
       if (developmentNode(defStep)) {
@@ -3237,6 +3295,15 @@ export function createRunEngine({
         if (!isDeepStrictEqual(declared,repairDispatch ? issueMarkers(repairDispatch.issueIds) : []))
           throw new Error('Developer issue markers differ from the recorded checks');
       }
+      // Validate the full payload above, then send only the attempt header and pinned reference.
+      // The linked agent reads the same bytes before parsing the issue, recovery and proof records.
+      if (pinDeveloper && handoff?.pinRepairBrief) {
+        command = await handoff.pinRepairBrief(command);
+        if (handle.stopped) return;
+      }
+      command = header + command;
+      if (repairDispatch && command.length > WORKFLOW_COMMAND_MAX)
+        throw new Error('Repair dispatch exceeds the terminal limit without a usable handoff brief.');
       if (repairDispatch) {
         const {closer,attempt:fromAttempt,checks,first} = repairDispatch;
         const candidate = checks[0].candidateDigest;
@@ -3294,6 +3361,7 @@ export function createRunEngine({
       if (tmuxServerLost(runId)) stopForLostServer(runId);
       else failRun(runId, message);
     } finally {
+      releaseVerifySlot(handle);
       try {
         attachment?.release?.();
       } catch (err) {
@@ -3304,6 +3372,7 @@ export function createRunEngine({
       handle.attachment = null;
       handle.workflow = null;
       handle.preview = null;
+      handle.publishCorrection = null;
       handle.dialogPause = false;
     }
 
@@ -3394,6 +3463,7 @@ export function createRunEngine({
       const message = String(err?.message || err || 'Run failed').slice(0, 2000);
       failRun(runId, message);
     } finally {
+      releaseVerifySlot(handle);
       try {
         attachment?.release?.();
       } catch (err) {
@@ -3403,6 +3473,7 @@ export function createRunEngine({
       handle.attachment = null;
       handle.workflow = null;
       handle.preview = null;
+      handle.publishCorrection = null;
       handle.dialogPause = false;
     }
 
@@ -3641,6 +3712,14 @@ export function createRunEngine({
       handle.lastTasksDone = null;
       handle.untrackedLoopStarted = false;
       handle.roundsWithoutProgress = 0;
+      const sessionId = run.steps[run.currentStepIndex]?.sessionId;
+      if (handle.releaseVerify && handle.workflow && sessionId) {
+        const release = handle.releaseVerify;
+        handle.releaseVerify = null;
+        releaseWhenVerifierStops(runId, sessionId, release).catch(error => {
+          console.error(`[pipeline-run] verification slot release failed for ${runId}:`, error);
+        });
+      }
       try {
         handle.workflow?.stop?.();
       } catch (err) {
@@ -3983,6 +4062,10 @@ export function createRunEngine({
         handle.workflow = workflow;
 
         try {
+          if (needsVerifySlot(run)) {
+            handle.releaseVerify = tryHeavyVerify(run.host, verificationLockDir);
+            if (!handle.releaseVerify) throw new Error('Another verifier is active on this host.');
+          }
           attachAudit(run.id, workflow);
           applyWorkflowTimeouts(workflow);
           // Restore only the pinned protocol. A fresh baseline after a restart
@@ -4009,23 +4092,25 @@ export function createRunEngine({
             handle.probesAsked = handle.casesAsked && savedState.request.command.includes(probeInstruction(step.attempt));
             handle.holdouts = handle.probesAsked && sent.some(line=>line.startsWith('Before COMPLETE, independently test'))
               ? nextHoldouts(run,stepIndex,step.attempt) : [];
-            if (developmentNode(defStep) && sent.some(line=>line.startsWith('Executable repair proof v1 '))) {
+            let repairText = savedState.request.command;
+            const repairPrefix = 'Repair brief SHA-256: ';
+            const repairRef = sent.find(line => line.startsWith(repairPrefix));
+            if (repairRef) {
+              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved repair brief');
+              repairText = await handoff.restoreBrief(repairRef.slice(repairPrefix.length));
+            }
+            // Earlier runs pinned only the findings and kept their proof plan in the command.
+            const repairLines = repairRef ? [...sent, ...repairText.split(/\r?\n/)] : sent;
+            if (developmentNode(defStep) && repairLines.some(line=>line.startsWith('Executable repair proof v1 '))) {
               const closer = run.definition.steps.findIndex((item,i)=>item.repeat.mode === 'loop_back'
                 && item.repeat.toStepIndex === stepIndex && isVerifierStep(run.definition,item,i));
               if (closer < 0) throw new Error('Missing verifier for executable proof');
               const from = run.steps[closer].attempt;
               const {content} = previousProof(run,closer,from,true);
               const task = proofTask(noteStore,run,stepIndex,step.attempt,closer,from,content,runStore);
-              if (!task || !sent.includes(proofMarker(task)) || !sent.includes('REPAIR_PLAN '+JSON.stringify(task.request)))
+              if (!task || !repairLines.includes(proofMarker(task)) || !repairLines.includes('REPAIR_PLAN '+JSON.stringify(task.request)))
                 throw new Error('Executable repair plan changed during restart');
               handle.proofTask = task;
-            }
-            let repairText = savedState.request.command;
-            const repairPrefix = 'Repair brief SHA-256: ';
-            const repairRef = developmentNode(defStep) && sent.find(line => line.startsWith(repairPrefix));
-            if (repairRef) {
-              if (!handoff.restoreBrief) throw new Error('Cannot verify the saved repair brief');
-              repairText = await handoff.restoreBrief(repairRef.slice(repairPrefix.length));
             }
             if (developmentNode(defStep) && repairText.split(/\r?\n/).some(line => line.startsWith('DESIGN ' + step.attempt + ' '))) {
               const closer = run.definition.steps.findIndex((item, i) => item.repeat.mode === 'loop_back'
@@ -4051,6 +4136,7 @@ export function createRunEngine({
           }
           workflow.reattach(savedState, workflowOptions);
         } catch (err) {
+          releaseVerifySlot(handle);
           console.warn(`[pipeline-run] startup workflow reattach failed for ${run.id} (${sessionId}): ${err?.message || err}`);
           try { attachment.release?.(); } catch (relErr) { console.warn(`[pipeline-run] release failed for ${run.id}:`, relErr); }
           handle.attachment = null;

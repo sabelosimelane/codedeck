@@ -17,6 +17,7 @@ describe('resume cause record', () => {
       cause({ kind: 'needs_input', status: 'stopped', stopReason: 'user', detail: null }),
       cause({ kind: 'interrupted', status: 'interrupted', detail: 'Controller could not reattach' }),
       cause({ kind: 'stop', status: 'stopped', stopReason: 'terminal', detail: 'terminal' }),
+      cause({ kind: 'stop', status: 'stopped', stopReason: 'active_time_budget', detail: 'Verification and rework budget reached' }),
       cause({ kind: 'stop', status: 'stopped', stopReason: 'no_progress', detail: 'Two passes\nticked nothing' }),
     ]) expect(parseResumeCause(formatResumeCause(value))).toEqual(value);
   });

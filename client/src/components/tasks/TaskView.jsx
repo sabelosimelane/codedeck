@@ -12,7 +12,7 @@ import { ConfirmDialog } from '../ui/index.jsx';
 import { cleanupConfirmation, resumeConfirmation } from '../../utils/runConfirmations';
 import { NO_PROGRESS_ROUNDS } from '../../../../shared/pipeline-definitions.mjs';
 import { checkingSteps } from '../../../../shared/workflow-capabilities.mjs';
-import { describeAfterRunChecks, describeNextCheck, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState, describeAuditDetail } from '../../utils/pipelineRunStatus';
+import { describeAfterRunChecks, describeNextCheck, describeAuditIntervals, describeLimitPause, describeOwnerChecks, ownerChecksWaiting, showVerificationStop, verificationStopDetail, describeRunCompletion, describeRunDuration, describeRunStatus, describeStepDuration, describeStepProgress, describeStepState, describeAuditDetail } from '../../utils/pipelineRunStatus';
 import { describeBlockedCleanup } from '../../utils/pipelineWorktreeCleanup';
 import ApprovalReview from './ApprovalReview.jsx';
 import QuestionsPanel from './QuestionsPanel.jsx';
@@ -390,7 +390,7 @@ export default function TaskView({
         )}
         {run.testWarning && <div className="pipeline-run-warning">{run.testWarning}</div>}
         {run.repairEscalated && <div className="pipeline-run-warning">Two repair rounds reported only test or evidence issues. Inspect the findings before resuming. Final checks are still required.</div>}
-        {!run.repairEscalated && run.status === 'stopped' && run.stopReason === 'no_progress' && (
+        {!run.repairEscalated && showVerificationStop(run) && (
           <div className="pipeline-run-warning">
             {ownerChecksWaiting(run) ? describeOwnerChecks(ownerChecksWaiting(run)) : verificationStopDetail(run) ?? (run.progress
               ? `No task was ticked in the last ${NO_PROGRESS_ROUNDS} rounds. Check what the steps reported, then Resume to try again.`

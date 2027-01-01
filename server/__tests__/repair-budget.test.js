@@ -120,3 +120,13 @@ it('starts again after a passed check, and not after one that failed or covered 
   expect(repairBudget(upTo('check_passed'), 1, at(91))).toMatchObject({ spentMs: 10 * minute, exceeded: false });
   for (const kind of ['check_repairs', 'check_empty']) expect(repairBudget(upTo(kind), 1, at(91))).toMatchObject({ spentMs: 90 * minute, exceeded: true });
 });
+
+it('excludes the time a resumed verifier waits for its slot, also when it is stopped while it waits', () => {
+  const history = [
+    event('start', 0), event('stop', 10), event('resume', 20), event('verifier_queued', 20),
+    event('stop', 80), event('resume', 100), event('verifier_queued', 100),
+  ];
+  expect(repairBudget(history, 1, at(200)).spentMs).toBe(10 * minute);
+  history.push(event('verifier_ready', 200), event('step_running', 201), event('loop_back', 205));
+  expect(repairBudget(history, 1, at(300)).spentMs).toBe(15 * minute);
+});

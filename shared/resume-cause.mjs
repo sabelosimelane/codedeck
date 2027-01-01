@@ -6,7 +6,8 @@
 /** The events a run is resumed from. */
 export const RESUME_CAUSE_KINDS = ['error', 'limit_reached', 'needs_input', 'interrupted', 'stop'];
 const STATUSES = ['error', 'interrupted', 'stopped'];
-const STOP_REASONS = ['user', 'terminal', 'no_progress'];
+export const STOP_REASONS = Object.freeze(['user', 'terminal', 'no_progress', 'active_time_budget']);
+export const isVerificationStop = reason => reason === 'no_progress' || reason === 'active_time_budget';
 const FIELDS = ['kind', 'status', 'stopReason', 'step', 'detail'];
 /** The most an audit row's detail can hold. */
 const MAX_LENGTH = 2000;

@@ -81,7 +81,8 @@ function bench({ plan, checks = { everyPhases: 3, verifyRepairs: true }, develop
       if (data.includes('/clear')) setTimeout(() => workflow.output('new conversation\r\n> '), 200);
       // A correction asks for the signal again, without the step's own prompt.
       if (correct && /CHECK \d+ (?:PASSED|REPAIRS)|The note says (?:PASSED|REPAIRS)|plan cannot be read|Read the complete handoff instructions in/.test(data) && !/do (?:Develop|Verify)/.test(data)) {
-        const signal = correct(data);
+        const reference = /Read the complete handoff instructions in (\S+)/.exec(data)?.[1];
+        const signal = correct(reference ? diskOf(db).files.get(path.join('/srv/run', reference)) : data, data);
         setTimeout(() => workflow.output(`[[CDW:${workflow.signalIdentifier()}:${signal}]]`), 500);
         return;
       }
@@ -794,7 +795,10 @@ describe('what a planned check found', () => {
       develop: () => { checking = false; plan.finish(); return 'CONTINUE'; },
       verify: () => { checking = true; return signal; },
       onState: state => { accepted = checking && ['stopped', 'complete'].includes(state.status); },
-      correct: () => {
+      correct: (report, command) => {
+        expect(command).toContain('/handoff-1-1.txt');
+        expect(command).not.toContain('Finish the required note');
+        expect(report).toContain('Finish the required note');
         asked.push({ rows: ctx.rows().length, rounds: ctx.step().roundsCompleted, credit: ctx.step().checksPassed ?? 0, step: ctx.runStore.get(ctx.run.id).currentStepIndex, attempt: ctx.step().attempt });
         storedAtAsk.push(createNoteStore(ctx.db).latestByStep(ctx.run.id).has(1));
         if (text === null) text = start;

@@ -4,7 +4,7 @@ export const faults = [
     before: 'if (canReverify &&', after: 'if (false &&',
     test: 'server/__tests__/review-engine.test.js', title: 'rechecks a documented test correction before final closure' },
   { id: 'skip-execution', source: 'server/pipelines/run-engine.js',
-    before: "if (handle.proofTask && signal === 'COMPLETE')", after: 'if (false)',
+    before: 'if (handle.proofTask && ends)', after: 'if (false)',
     test: 'server/__tests__/review-engine.test.js', title: 'blocks the first handoff until all three historical misses' },
   { id: 'forget-repair-control', source: 'server/pipelines/repair-premises.js',
     before: 'if (!cases.has(caseIdentity(name))) cases.set', after: 'if (false) cases.set',

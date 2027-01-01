@@ -444,6 +444,20 @@ describe('the one fresh specialist', () => {
     expect(stage.board.reserveSpecialist(run.runId)).toMatchObject({ action: 'reserved', pieceId: ids.a, memberId: 'm2' });
   });
 
+  it('reports no active time if a specialist could not start and no replacement was granted', () => {
+    let at = Date.parse('2026-01-05T10:00:00.000Z');
+    const { stage } = specialistDue({ members: 1, limits: { active: 1, total: 2 }, now: () => new Date(at) });
+    const { board } = stage;
+    const { memberId } = board.reserveSpecialist(run.runId);
+    board.startFailed(run.runId, memberId, 'the worktree could not be made');
+    at += 5 * 60_000;
+    expect(board.reserveSpecialist(run.runId)).toMatchObject({ action: 'capacity', shortfall: 'total' });
+    const id = board.ask(run.runId, { question: `${LIMIT_REACHED} 2 members in a round has been reached. Grant one more place?`, recommended: 'yes' });
+    board.answer(run.runId, { ids: [id], text: 'no', note: 'No more places' });
+    expect(board.reserveSpecialist(run.runId)).toMatchObject({ action: 'hold' });
+    expect(stage.state().questions.at(-1).question).toContain(`Attempt 3 (specialist, ${memberId}, 0s active, 5m 0s elapsed)`);
+  });
+
   it('turns a refused place into a question about the rule', () => {
     const { stage } = specialistDue({ members: 1, limits: { active: 1, total: 1 } });
     stage.board.reserveSpecialist(run.runId);
@@ -471,6 +485,47 @@ describe('the one fresh specialist', () => {
 });
 
 describe('a held rule', () => {
+  it('clips turns to the attempt, counts overlapping intervals once and includes the still open turn', () => {
+    const origin = Date.parse('2026-01-05T10:00:00.000Z');
+    const at = seconds => new Date(origin + seconds * 1000);
+    let seconds = 0;
+    const { stage } = specialistDue({ now: () => at(seconds) });
+    const { board } = stage;
+    const { memberId } = board.reserveSpecialist(run.runId);
+    // Persisted turns can overlap if the host clock moved back. One can still be open at crew unable.
+    const turns = [[-50, -40], [-10, 15], [10, 25], [50, 80], [45, null]];
+    turns.forEach(([from, to], i) => {
+      run.db.prepare('INSERT INTO turns VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').run(
+        run.runId, 2, memberId, i + 1, at(from).toISOString(), to === null ? null : at(to).toISOString(),
+        to === null ? null : 0, to === null ? null : 'ok', null, null, null);
+    });
+    seconds = 60;
+    board.unable(run.as(memberId), { reason: 'No safe way was found', evidence: 'the reproduction fails' });
+    // 0–25 and 45–60.
+    expect(stage.state().questions[0].question).toContain(`Attempt 3 (specialist, ${memberId}, 40s active, 1m 0s elapsed)`);
+  });
+
+  it('counts only the assigned specialist turns and shows the wall time across a long pause', () => {
+    let at = Date.parse('2026-01-05T10:00:00.000Z');
+    const { stage, ids } = specialistDue({ now: () => new Date(at) });
+    const { board } = stage;
+    const { memberId } = board.reserveSpecialist(run.runId);
+    const work = (member, ms) => {
+      const turn = board.startTurn(run.runId, member);
+      at += ms;
+      board.endTurn(run.runId, member, turn, { outcome: 'ok', exitCode: 0, conversationId: null, totals: { tokens: false, cost: false }, tokens: null, costUsd: null });
+    };
+    work(memberId, 120_000);
+    work('m1', 3 * 60_000);
+    work(memberId, 252_000);
+    board.diagnose(run.as(memberId), diagnosis('R1', 'Use whole cents throughout', { missed: 'Adding fractional prices loses cents' }));
+    stage.build(memberId, ids.a);
+    work(memberId, 20 * 60_000);
+    at += 154 * 60_000;
+    stage.next(3, [TOTALS]);
+    expect(stage.state().questions[0].question).toContain(`Attempt 3 (specialist, ${memberId}, 6m 12s active, 183m 12s elapsed)`);
+  });
+
   it('stops the rule and what depends on it, asks once, and leaves the rest free', () => {
     const { stage, ids, question } = heldRule();
     expect(question).toMatchObject({ rule: 'R1', reason: 'specialist_failed', generation: 1, pieces: [ids.a], dependants: [ids.b], free: [ids.c] });
@@ -480,7 +535,7 @@ describe('a held rule', () => {
     expect(questions[0].question).toMatch(/^Repair blocked: R1/);
     expect(questions[0].question).toContain('empty basket');
     expect(stage.events('repair_hold')[0]).toMatchObject({ attempts: 3, remaining: ['empty basket'] });
-    expect(questions[0].question).toContain('Attempt 2 (redesign, m1, 0 min): Round only once, at the end: unable');
+    expect(questions[0].question).toContain('Attempt 2 (redesign, m1, 0s active, 0s elapsed): Round only once, at the end: unable');
     for (const id of ['m1', 'm2', 'm3']) expect(() => stage.board.claim(run.as(id), { id: ids.a })).toThrow(/blocked until the owner/);
     expect(stage.board.reserveSpecialist(run.runId)).toBeNull();
     stage.build('m1', ids.c);

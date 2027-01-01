@@ -153,6 +153,7 @@ function startVerify({ adaptive = true, lib = null, runner = null, combined = fa
     };
   };
   const buildEngine = (db, runStore) => createRunEngine({
+    verificationLockDir: path.join(dir, '.codedeck', 'verify-lock'),
     runStore, noteStore: createNoteStore(db), decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
     reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db), createWorkflow,
     recoveryHolds: async () => [],
@@ -211,6 +212,10 @@ function startVerify({ adaptive = true, lib = null, runner = null, combined = fa
     async restart() {
       await vi.waitFor(() => expect(get().workflowState).not.toBeNull());
       const db = new Database(context.db.serialize());
+      // Preserve the running snapshot, then let the old controller release its
+      // process lock before the replacement reattaches to the same workspace.
+      await context.engine.stop(run.id);
+      await context.started;
       const store = createRunStore(db, { interruptOnStart: false });
       const engine = buildEngine(db, store);
       context.restored = { db, store, engine };

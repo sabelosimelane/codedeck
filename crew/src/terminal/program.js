@@ -105,6 +105,12 @@ export function runTerminal({ input, output, version, createDriver }) {
   const session = {
     report: status => dispatch({ type: 'reported', status }),
     ask: questions => dispatch({ type: 'asked', questions }),
+    resumeQuota: identifier => {
+      if (reader.hasDraft()) return false;
+      const before = state;
+      dispatch({ type: 'resumeQuota', identifier });
+      return !over && before !== state && state.mode === 'working';
+    },
     event: text => {
       if (!over) screen.print([text]);
     },

@@ -176,6 +176,7 @@ async function boot(stage) {
   const readRoundLimits = () => settingsStore.get().roundLimits;
   const listRunPlaces = createRunPlaces({ taskStore, findProject, execFile });
   const engine = createRunEngine({
+    verificationLockDir: path.join(stage.directory, 'verification-lock'),
     ...scriptTerminal(stage, runStore), runStore, developmentPolicy, decisionStore, answerStore, noteStore,
     reviewStore, phaseRoundStore, pathExists, readProgress, readRoundLimits,
     readProgressCount: async run => loopProgressCount(await readProgress(run)),

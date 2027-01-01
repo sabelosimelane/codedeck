@@ -17,6 +17,7 @@ import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import fs from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { obligationsFile } from '../../../shared/adaptive-workflow.mjs';
@@ -285,7 +286,8 @@ async function boot(stage, first = false) {
     return snapshot.data.replace(/\r/g, '').split('\n');
   };
   const engine = createRunEngine({
-    ...stores, runStore, developmentPolicy, now,
+    ...stores, runStore, developmentPolicy, now, resolveHostTools: () => ({ fs, execFile }),
+    verificationLockDir: path.join(stage.root, 'verification-lock'),
     recoveryHolds: runId => backend.relay.openHolds(runId),
     readAgentPluginsOff: () => [], readTimeouts: () => TIMEOUTS, readRoundLimits: () => settingsStore.get().roundLimits,
     restartAgentTerminal: (sessionId, cwd) => runtime.respawnMainPaneAsync(sessionId, cwd),
@@ -366,8 +368,9 @@ function scriptFirstPass(stage, backend, attachment) {
   workflow.start = (request, options) => {
     if (backend.runStore.get(stage.runId).steps[0].attempt > 1) {
       faked = null;
-      stage.repairPrompt = request.command;
-      write(path.join(stage.root, 'recovery.json'), JSON.stringify(stage.script(request.command)));
+      const file = request.command.match(/^Read (\S+handoff-brief-\S+\.txt) in full first\./m)[1];
+      stage.repairPrompt = readFileSync(path.join(stage.worktree, file), 'utf8');
+      write(path.join(stage.root, 'recovery.json'), JSON.stringify(stage.script(stage.repairPrompt)));
       real.start(request, options);
       return;
     }
@@ -403,7 +406,7 @@ export async function verify(stage, outcome) {
   const pass = await whileWorking(stage, () => stage.verifying.shift(), 'Verify was prompted');
   const { definition, steps: [, { attempt }] } = runStore.get(stage.runId);
   const pinned = pass.command.match(/^Read (\.codedeck\/runs\/\S+\/handoff-brief-\S+\.txt) in full first\./m)?.[1];
-  const brief = pinned ? readFileSync(path.join(stage.worktree, pinned), 'utf8') : pass.command;
+  const brief = pinned ? readFileSync(path.join(stage.worktree, pinned), 'utf8') + '\n' + pass.command : pass.command;
   const header = brief.match(/^TEST-PROOF \d+ [a-f0-9]{64}$/m)?.[0];
   if (!header) throw new Error('Verify was not given a proof header');
   const failing = outcome === 'fail';

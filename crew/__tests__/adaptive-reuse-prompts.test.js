@@ -108,3 +108,27 @@ describe('adaptive-reuse prompts: other rounds, byte for byte', () => {
     for (const text of [reporterPrompt(report), reporterAgainPrompt(report)]) expect(text).not.toMatch(/crew (investigate|evidence|conclude|test) /);
   });
 });
+
+it('guides new and returning Adaptive members to automatic evidence on finish', () => {
+  for (const text of both({ workflow: true })) {
+    expect(text).toMatch(/crew finish.*captures.*crew test.*--tested/);
+  }
+});
+
+it('keeps automatic claim references distinct from manual evidence for both reporter turns', () => {
+  const report = { ...first, adaptive, workflow: true, runId: '2aa63ca9-3d6e-44c8-a3a1-6382360a1641', internalRepairs: 0,
+    planFile: null, scope: null, summaries: [], checks: [], notes: [], messages: [], missing: true };
+  for (const text of [reporterPrompt(report), reporterAgainPrompt(report)]) {
+    expect(text).toContain('Crew-verified');
+    expect(text).toContain('claim reference and pass count');
+  }
+});
+
+it('sends builders and reporters to the full repair file without echoing its records in prompts', () => {
+  const repair = { ...first, workflow: true, brief: 'REPAIR_ISSUE ' + 'a'.repeat(64) + ' gap\nREPAIR_PLAN ' + 'x'.repeat(20000) };
+  for (const text of [firstPrompt(repair), reporterPrompt({ ...repair, runId: '2aa63ca9-3d6e-44c8-a3a1-6382360a1641', internalRepairs: 0,
+    planFile: null, scope: null, summaries: [], checks: [], notes: [], messages: [] })]) {
+    expect(text).toContain('Read /d in full');
+    expect(text.includes('x'.repeat(100))).toBe(false);
+  }
+});

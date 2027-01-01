@@ -42,9 +42,9 @@ beforeEach(() => {
   commit = git('rev-parse', 'HEAD');
 });
 afterEach(async () => {
-  for (const { engine, runStore, db } of open) {
+  for (const { engine, runStore, db, started } of open) {
     for (const run of runStore.list()) if (computeActions(run).stop) await engine.stop(run.id);
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await started;
     db.close();
   }
   open = [];
@@ -72,6 +72,8 @@ function world(options = {}) {
     readRule: createCommittedRuleReader({ execFileOn: () => promisify(execFile) }),
   });
   engine = createRunEngine({
+    // One folder per engine: several runs of one test wait for their owner at the same time.
+    verificationLockDir: mkdtempSync(path.join(dir, '.git', 'verification-lock-')),
     readAgentPluginsOff: () => [], runStore, noteStore: createNoteStore(db), decisionStore: createDecisionStore(db), answerStore,
     reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db),
     recoveryHolds: id => relay.openHolds(id),
@@ -92,13 +94,14 @@ function world(options = {}) {
     restartAgentTerminal: async () => {}, typeIntoTerminal: async () => {}, inspectTerminal: async () => ({}), terminalInFolder: async () => true,
     readTimeouts: () => TIMEOUTS, readinessPollMs: 5, launchEnterDelayMs: 1,
   });
-  open.push({ engine, runStore, db });
+  const context = { engine, runStore, db };
+  open.push(context);
   const stepIndex = options.verify ? 1 : 0;
   const typed = () => write.mock.calls.map(([text]) => text).filter(text => text !== '\r').map(text => text.replace(/^\x1b\[200~|\x1b\[201~$/g, ''));
   return {
     run, runStore, engine, board, relay, journal, answerStore, ownerDecisions, typed, write, writeBrief,
     async start() {
-      engine.start(run.id);
+      context.started = engine.start(run.id);
       await vi.waitFor(() => expect(notify).toBeTypeOf('function'));
       await vi.waitFor(() => expect(runStore.get(run.id).status).toBe('running'));
       write.mockClear();
@@ -240,6 +243,8 @@ describe.each([['Develop', false], ['Verify', true]])('adaptive-owner-question i
         await w.engine.answer(w.run.id, 'Yes');
         expect(w.typed()).toEqual(['Yes']);
       }
+      // Both answers resume the verifier. End that run before starting another on this host.
+      await w.engine.stop(w.run.id);
     }
   });
 

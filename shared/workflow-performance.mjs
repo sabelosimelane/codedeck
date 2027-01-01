@@ -1,3 +1,4 @@
+import { STOP_REASONS } from './resume-cause.mjs';
 import { isUuid } from './pipeline-definitions.mjs';
 
 // Ordered by dashboard priority.
@@ -111,7 +112,7 @@ export function validatePerformanceRun(run) {
   check(statuses.includes(run.status), 'status');
   check(
     run.status === 'stopped'
-      ? ['user', 'terminal', 'no_progress'].includes(run.stopReason)
+      ? STOP_REASONS.includes(run.stopReason)
       : run.stopReason === null,
     'stopReason',
   );

@@ -82,6 +82,7 @@ function setup({ recoveryHolds, db = new Database(':memory:'), resolveHostTools,
       passIdentifiers:['abc'],issuedIdentifiers:['abc'],request:started.request}),
   }));
   const engine = createRunEngine({
+    verificationLockDir: path.join(dir, '.git', 'verification-lock'),
     readAgentPluginsOff: () => [],
     resolveHostTools,
     runStore,
@@ -333,14 +334,18 @@ describe('adaptive recovery in the run engine', () => {
     return {ctx,run,resolveHostTools,probes};
   }
 
-  it('does not record dispatch if oversized machine records alone exceed the command limit', async () => {
-    const {ctx,run}=startRepeatedRepair(Array.from({length:6},(_,i)=>'ProtectWorktreeRule'+i));
-    await vi.waitFor(()=>expect(ctx.started() !== null || ctx.runStore.get(run.id).status === 'error').toBe(true));
+  it.each([1,6])('dispatches only a pointer for %i repair rules even when machine records exceed the terminal limit', async count => {
+    const {ctx,run}=startRepeatedRepair(Array.from({length:count},(_,i)=>'ProtectWorktreeRule'+i));
+    await vi.waitFor(()=>expect(ctx.started()?.request,ctx.runStore.get(run.id).error).toBeDefined());
     const checks=ctx.noteStore.verificationObligations(run.id).filter(row=>row.attempt===2);
-    expect(checks).toHaveLength(6);
-    expect(checks.every(row=>row.dispatchedAt===null)).toBe(true);
-    expect(ctx.started()).toBeNull();
-    expect(ctx.runStore.get(run.id).error).toMatch(/repair.*16384/i);
+    expect(checks).toHaveLength(count);
+    const {command}=ctx.started().request;
+    expect(command).toMatch(/^Repair brief SHA-256: /);
+    expect(command.length).toBeLessThan(500);
+    expect(command).not.toMatch(/REPAIR_|ProtectWorktreeRule/);
+    expect(checks.every(row=>row.dispatchedAt!==null)).toBe(true);
+    const text=await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-1.txt'),'utf8');
+    expect(text.match(/^REPAIR_ISSUE /gm)).toHaveLength(count);
   });
 
   it('keeps an oversized repeated repair within the terminal budget without losing regression or proof instructions', async () => {
@@ -350,25 +355,23 @@ describe('adaptive recovery in the run engine', () => {
     const {command}=ctx.started().request;
     expect(command.length).toBeLessThanOrEqual(16384);
     const file=NOTES+'/handoff-brief-0-1.txt';
-    const deliveries=NOTES+'/handoff-deliveries-0-1.txt';
     const brief=await fs.readFile(path.join(dir,file),'utf8');
-    const proof=await fs.readFile(path.join(dir,deliveries),'utf8');
     const digest=text=>createHash('sha256').update(text).digest('hex');
     expect(command).toContain('Repair brief SHA-256: '+digest(brief)+'\nRead '+file);
-    expect(command).toContain(deliveries+' (SHA-256 '+digest(proof)+')');
-    expect(command).toContain('Executable repair proof v1');
+    expect(brief).not.toContain('handoff-deliveries-');
+    expect(brief).toContain('Executable repair proof v1');
     for (const field of ['REPAIR_PLAN','REPAIR_HISTORY','REPAIR_RECOVERY']) {
-      const record=command.split('\n').find(line=>line.startsWith(field+' '));
+      const record=brief.split('\n').find(line=>line.startsWith(field+' '));
       expect(JSON.parse(record.slice(field.length+1)).rules.map(item=>item.key).sort()).toEqual([...rules].sort());
     }
     for (const rule of rules) {
-      expect(command).toContain('REPAIR_ISSUE '+verifierIssueId(run.id,1,2,rule)+' '+rule);
+      expect(brief).toContain('REPAIR_ISSUE '+verifierIssueId(run.id,1,2,rule)+' '+rule);
       expect(brief).toContain(rule+' | server/tasks/worktree-removal.js | The cleanup incorrectly removed a checkout');
       expect(brief).toContain('DESIGN 1 '+rule+'@server/tasks/worktree-removal.js');
       expect(brief).toContain('REGRESSION 1 '+rule+'@server/tasks/worktree-removal.js | control');
       for (const [i,name] of [...probes(rule,2),...probes(rule,1)].entries()) {
         expect(brief).toContain('Recorded case '+JSON.stringify(name));
-        expect(proof).toContain(rule+' red='+(i?'pass':'fail')+' '+JSON.stringify(name));
+        expect(brief).toContain(rule+' red='+(i?'pass':'fail')+' '+JSON.stringify(name));
       }
     }
     const restarted=setup({db:ctx.db,resolveHostTools});
@@ -378,19 +381,21 @@ describe('adaptive recovery in the run engine', () => {
     await expect(ctx.started().options.confirmSignal(1,'COMPLETE')).rejects.toThrow(/brief changed/i);
   });
 
-  it('shortens descriptions repeated in the recovery record when they alone exceed the command limit', async () => {
+  it('preserves descriptions repeated in the recovery record when they alone exceed the command limit', async () => {
     const rules=['PreserveIgnoredFiles','RequireMergedCheckout','KeepActiveWorktrees','KeepUnpushedBranches'];
     const reason=(CLEANUP_FAULT+'. ').repeat(12).trim();
     const {ctx,run,probes}=startRepeatedRepair(rules,reason);
     await vi.waitFor(()=>expect(ctx.started()?.request,ctx.runStore.get(run.id).error).toBeDefined());
     const {command}=ctx.started().request;
     expect(command.length).toBeLessThanOrEqual(16384);
-    const record=JSON.parse(command.split('\n').find(line=>line.startsWith('REPAIR_RECOVERY ')).slice('REPAIR_RECOVERY '.length));
+    expect(command).not.toContain('REPAIR_RECOVERY');
+    const payload=await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-1.txt'),'utf8');
+    const record=JSON.parse(payload.split('\n').find(line=>line.startsWith('REPAIR_RECOVERY ')).slice('REPAIR_RECOVERY '.length));
     expect(record).toMatchObject({version:1,workflowRunId:run.id,stepIndex:1,attempt:2});
     expect(record.rules.map(rule=>rule.key).sort()).toEqual([...rules].sort());
     const brief=await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-1.txt'),'utf8');
     for (const rule of record.rules) {
-      expect(rule.risk).toBe(reason.slice(0,119)+'…');
+      expect(rule.risk).toBe(reason);
       expect(rule.issueIds).toEqual([verifierIssueId(run.id,1,2,rule.key)]);
       expect(rule.cases.map(item=>item.name)).toEqual(expect.arrayContaining(probes(rule.key,2)));
       expect(brief).toContain(rule.key+' | server/tasks/worktree-removal.js | '+reason);
@@ -431,7 +436,7 @@ describe('adaptive recovery in the run engine', () => {
     ['saved non-adaptive product', false, false, 'stopped'],
   ])('routes a repeated %s report through the correct stop guard', async (_label, adaptive, mixed, status) => {
     const fingerprint='e'.repeat(64);
-    const ctx=setup({fingerprintSources:async()=>fingerprint});
+    const ctx=setup({fingerprintSources:async()=>fingerprint,resolveHostTools:()=>({fs,execFile})});
     const run=makeRun(ctx.runStore,{verify:true,adaptive,returning:true});
     const report = attempt => [
       `REPAIR ${attempt} AC-1 | app.js | Duplicate records are published`,
@@ -448,10 +453,16 @@ describe('adaptive recovery in the run engine', () => {
 
     ctx.engine.start(run.id);
     await vi.waitFor(()=>expect(ctx.started()?.request.command).toContain('Keep each REPAIR line'));
+    expect(ctx.started().request.command).not.toContain('Duplicate records are published');
+    expect(ctx.started().request.command).not.toContain('Focused checks this round: AC-1');
+    const payload = await fs.readFile(path.join(dir,NOTES,'handoff-brief-1-2.txt'),'utf8');
+    expect(payload).toContain('Duplicate records are published');
+    expect(payload).toContain('Focused checks this round: AC-1');
     writeFileSync(path.join(dir,notePath(run.definition,1)),report(2));
     ctx.started().signal('stopped',true);
     if (status === 'running') {
-      await vi.waitFor(()=>expect(ctx.started()?.request.command).toContain('REPAIR_RECOVERY'));
+      await vi.waitFor(()=>expect(ctx.started()?.request.command).toContain('handoff-brief-0-2.txt'));
+      expect(await fs.readFile(path.join(dir,NOTES,'handoff-brief-0-2.txt'),'utf8')).toContain('REPAIR_RECOVERY');
       expect(ctx.runStore.get(run.id)).toMatchObject({status,currentStepIndex:0});
     } else {
       await vi.waitFor(()=>expect(ctx.runStore.get(run.id)).toMatchObject({status,stopReason:'no_progress'}));
@@ -475,7 +486,7 @@ describe('adaptive recovery in the run engine', () => {
     ].join('\n'));
     time='2026-12-27T11:30:01.000Z';
     ctx.started().signal('stopped',true);
-    await vi.waitFor(()=>expect(ctx.runStore.get(run.id)).toMatchObject({status:'stopped',stopReason:'no_progress'}));
+    await vi.waitFor(()=>expect(ctx.runStore.get(run.id)).toMatchObject({status:'stopped',stopReason:'active_time_budget'}));
     expect(ctx.runStore.get(run.id).steps[0].detail).toContain('Verification and rework budget reached');
     expect(ctx.started().request.command).not.toContain('REPAIR_RECOVERY');
   });

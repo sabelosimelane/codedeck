@@ -23,8 +23,8 @@ const review = { assumption:'Plain swap covers all changes', change:'Preserve co
 let run;
 afterEach(() => { run?.close(); run = null; });
 
-async function reporter() {
-  run = await mergeRun();
+async function reporter(options) {
+  run = await mergeRun(options);
   const { board, runId, worktree } = run;
   board.addReporter(runId, { config:profile().members[0], worktree });
   board.setRun(runId, {status:'reporting'});
@@ -95,7 +95,7 @@ it('keeps red before the plan and green at handoff in the workflow checkout', ()
 });
 
 it('requires structural review and the whole regression union on a first repeat, with the original owner and proof retained', async () => {
-  const add = await reporter();
+  const add = await reporter({ inWorkflow: () => true });
   const {id} = await add({premise});
   const {board,runId,who,member,db,home} = run;
   board.setRun(runId,{status:'working'});
@@ -112,12 +112,14 @@ it('requires structural review and the whole regression union on a first repeat,
   const execute = phase => tokens.forEach((token,i) => execFileSync(process.execPath,
     [fileURLToPath(new URL('../../repair-proof/index.mjs',import.meta.url)),phase,token,file,'correction'+i,'--',process.execPath,
       '--test','--test-reporter=tap','--test-name-pattern=correction'+i,file], {cwd:member,stdio:'pipe'}));
+  await expect(run.finish()).rejects.toThrow(/uncommitted/);
   execute('red');
   writeFiles(member,{'fix/packet.cjs':"module.exports = value => value.includes('SQLite');"});
   execute('green');
   git(member,'add','fix');
   git(member,'commit','-qm','fix');
   await run.finish();
+  expect(run.piece(id).summary).toContain('Crew-verified repair history.correction | 4 passed');
   const result = () => quality(home,{crewRunId:runId,workflowRunId:null}).pieces.find(piece=>piece.pieceId===id);
   expect(result().proof).toEqual({ruleId:premise.key,testMs:expect.any(Number),cases:cases.map(({name,outcome})=>({name,before:outcome,after:'pass',durationMs:expect.any(Number)}))});
   expect(result().initialOwner.memberId).toBe(who.memberId);

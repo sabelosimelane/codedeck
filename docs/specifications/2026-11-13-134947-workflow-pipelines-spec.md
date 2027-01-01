@@ -164,7 +164,7 @@ The runs bar shows the latest note and its full content for the waiting step. **
 | `project` | TEXT | project name at start |
 | `input` | TEXT | 0–4096 chars, single-line |
 | `status` | TEXT | run status enum (§5.1) |
-| `stop_reason` | TEXT | null, `user`, `terminal`, or `no_progress`; non-null exactly when `status = stopped` |
+| `stop_reason` | TEXT | `user`, `terminal`, `no_progress`, or `active_time_budget` when `status = stopped`. Null otherwise. |
 | `current_step_index` | INTEGER | 0 ≤ index < number of steps |
 | `error` | TEXT | non-null exactly when `status = error`; ≤ 2000 chars |
 | `definition` | TEXT (JSON) | definition snapshot (below), re-validated on read |
@@ -228,7 +228,7 @@ prompt changes, and the snapshot keeps the prompt as written. A ready profile wi
 | `awaiting_approval` | A gated step finished and is waiting for the owner's Approve or Send back action |
 | `limit_paused` | A repeating step reached its maximum pass count without COMPLETE; waiting for Continue or Stop |
 | `interrupted` | The backend restarted while the run was `pending`, `running` or `needs_input` |
-| `stopped` | Stopped by the owner (`stop_reason = user`), from the terminal's own bar / loss of the attachment (`stop_reason = terminal`), or by the no-progress loop guard (`stop_reason = no_progress`) |
+| `stopped` | Stopped by the owner (`user`), by the terminal or loss of its attachment (`terminal`), by the loop guard (`no_progress`), or at the active verification and repair budget (`active_time_budget`). |
 | `error` | The run could not continue; `error` says why |
 | `complete` | Every step finished |
 
@@ -855,6 +855,29 @@ consecutive rounds without an increase raise `loop_back` and then stop with
 source disables the guard and clears its baseline. Resume clears the baseline and gives two
 more rounds. The guard does not apply to `until_complete` passes or the last allowed round.
 
+When another repair is needed after 90 active minutes of verification and rework, the
+engine stops before dispatch with `stop_reason = active_time_budget`. The step detail
+gives the time spent. Resume records that reason and detail in the audit and grants
+another 90 active minutes. The time waiting for the owner does not consume the grant.
+
+Adaptive Verify takes a single slot per execution host before its step starts. Controllers
+running as the same OS user with the same temporary directory share a SQLite writer lock.
+Waiting for a slot does not consume the step budget. The audit records the wait as
+`verifier_queued` and its end as `verifier_ready`. The controller releases the slot on
+completion or process exit. It keeps the slot while a question waits for the owner, because an
+answer typed in the terminal starts the agent at once. Until then no other Adaptive verifier
+starts on that host; Stop frees the slot.
+Stop leaves the terminal running, so the controller keeps the slot until the agent is idle,
+awaiting input or gone. A controller crash releases the lock even if the terminal survives.
+The verifier chooses suites after dispatch, so even lightweight Adaptive verification waits
+its turn. Within a turn the instructions require serial PostgreSQL and Testcontainers suites.
+
+For repair dispatch, the controller writes the findings, issues, cases, instructions and
+recovery records to the same attempt's `handoff-brief-<step>-<attempt>.txt`. The terminal
+receives the relative path and SHA-256. The controller verifies the file on reattachment
+and before accepting the handoff. Independent verification receives its own brief. The
+delivery manifest becomes available only when the verifier is allowed to read it.
+
 A closing `Test` or `Review & Test` with a required plan finishes on COMPLETE after every
 task is ticked. The current attempt's written note must contain `VERDICT <attempt> PASS`,
 report any failed probes with current-attempt `REPAIR` lines, and record a passing full suite
@@ -863,8 +886,9 @@ instruction names the run's repositories, so the agent need not guess them. The 
 revision: CodeDeck compares a fingerprint of HEAD and of the uncommitted source against what
 Test started with.
 The note is judged before COMPLETE is accepted. A note wrong in form (no or a stale verdict, a
-malformed SUITE line, a changed repository without one) is sent back to the agent once, typed
-into its terminal with the whole closing form (audit `evidence_correction`). After that the
+malformed SUITE line, a changed repository without one) is sent back to the agent once. The
+terminal receives a path to the complete report (audit `evidence_correction`), including when
+the note changes after the agent submits its signal. After that the
 signal is only declined while the note stays wrong; an agent that leaves it wrong fails at the
 handoff deadline, and the error gives the last reason. A signal read again from the screen does
 not push that deadline back. What the work shows (an open task, a failed probe or suite, changed

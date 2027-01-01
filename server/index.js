@@ -60,6 +60,7 @@ import {
 } from './pipelines/run-notes.js';
 import { verifyAttachmentCopies as verifyPipelineAttachments } from './pipelines/attachment-verify.js';
 import { createRunEngine } from './pipelines/run-engine.js';
+import { sharedVerifyLockDir } from './pipelines/heavy-verify.js';
 import { createTerminalInFolder } from './pipelines/terminal-folder.js';
 import { canReclaimReleasedTaskRun } from './pipelines/released-task-run.js';
 import { createRunTerminalCloser, createTerminalPlaces } from './pipelines/run-terminals.js';
@@ -981,6 +982,7 @@ const developmentPolicy = {
 const readCommittedRule = createCommittedRuleReader({ execFileOn: host => resolveHostTools(host).execFile });
 const pipelineRunEngine = createRunEngine({
   developmentPolicy,
+  verificationLockDir: sharedVerifyLockDir(),
   verificationDeliveries: run => verificationDeliveries(run, pipelineNoteStore, crewSettings),
   // What waits for the owner's own word, so that the engine does not answer it for them.
   recoveryHolds: runId => recoveryRelay.openHolds(runId),

@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { obligationsFile } from '../../shared/adaptive-workflow.mjs';
 import { createAnswerStore } from '../pipelines/answer-store.js';
 import { createDecisionStore } from '../pipelines/decision-store.js';
+import { tryHeavyVerify } from '../pipelines/heavy-verify.js';
 import { createNoteStore } from '../pipelines/note-store.js';
 import { createPhaseRoundStore } from '../pipelines/phase-round-store.js';
 import { sourceFingerprint } from '../pipelines/repair-evidence.js';
@@ -86,7 +87,7 @@ afterEach(async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-function startVerify({ adaptive = true, holds = [], requirements } = {}) {
+function startVerify({ adaptive = true, holds = [], requirements, verificationLockDir = path.join(dir, '.git', 'verification-lock'), executionReason = () => 'agent_prompt_idle' } = {}) {
   const db = new Database(':memory:');
   const runStore = createRunStore(db, { interruptOnStart: false });
   const place = { repository: 'main', path: dir, repositoryPath: dir, branch: 'main', baseCommit };
@@ -97,7 +98,8 @@ function startVerify({ adaptive = true, holds = [], requirements } = {}) {
     const end = patch => { snapshot = { ...snapshot, ...patch, active: false }; notify(snapshot); };
     let state = null;
     return {
-      readTimeoutsFrom() {}, setAudit() {}, input() {}, exportState: () => state,
+      readTimeoutsFrom() {}, setAudit() {}, exportState: () => state,
+      input: vi.fn(() => { snapshot = { ...snapshot, status: 'running', active: true }; notify(snapshot); }),
       reattach(saved) { state = saved; snapshot = { ...snapshot, status: 'running', active: true }; }, signalIdentifier: () => 'abc', answerText: text => text,
       snapshot: () => snapshot,
       stop() { end({ status: 'stopped' }); },
@@ -105,12 +107,12 @@ function startVerify({ adaptive = true, holds = [], requirements } = {}) {
         snapshot = { ...snapshot, status: 'running', active: true, requestId, iteration: 1 };
         state = { request: { command }, status: 'running', phase: 'waiting', pass: 1,
           identifier: 'abc', passIdentifiers: ['abc'], issuedIdentifiers: ['abc'] };
-        passes.push({ command, options, end });
+        passes.push({ command, options, end, input: this.input });
       },
     };
   };
   const buildEngine = (db, runStore) => createRunEngine({
-    runStore, noteStore:createNoteStore(db), decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
+    verificationLockDir, runStore, noteStore:createNoteStore(db), decisionStore: createDecisionStore(db), answerStore: createAnswerStore(db),
     reviewStore: createReviewStore(db), phaseRoundStore: createPhaseRoundStore(db), createWorkflow,
     recoveryHolds: async () => holds,
     readAgentPluginsOff: () => [], readTimeouts: () => TIMEOUTS, readProgressCount: async () => null,
@@ -118,7 +120,7 @@ function startVerify({ adaptive = true, holds = [], requirements } = {}) {
     startSession: async () => `Demo-${passes.length + 1}`,
     attachBackground: () => ({ write() {}, release() {} }),
     classifyReadiness: () => 'ready',
-    readExecutionState: async () => ({ executionReason: 'agent_prompt_idle', foregroundCommand: 'node', lines: ['› '],
+    readExecutionState: async () => ({ executionReason: executionReason(), foregroundCommand: 'node', lines: ['› '],
       profile: { promptVisible: () => true, skillPrefix: '/' }, isAlive: true, entryExists: true }),
     readScreen: async () => ['› '],
     readNote(options) {
@@ -166,6 +168,9 @@ function startVerify({ adaptive = true, holds = [], requirements } = {}) {
     async restart(changePrompt) {
       await vi.waitFor(() => expect(get().workflowState).not.toBeNull());
       const db = new Database(context.db.serialize());
+      // A real backend exit releases process-owned verifier locks.
+      await context.engine.stop(run.id);
+      await context.started;
       const store = createRunStore(db, {interruptOnStart:false});
       if (changePrompt) {
         const state = store.get(run.id).workflowState;
@@ -191,6 +196,167 @@ function startVerify({ adaptive = true, holds = [], requirements } = {}) {
     finish: (pass, signal) => pass.end({ status: signal === 'CONTINUE' ? 'stopped' : 'complete', limitReached: signal === 'CONTINUE' }),
   };
 }
+
+it('never hands a stopped verifier’s slot to a peer on a failed terminal read', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  let reason = 'agent_prompt_idle';
+  const stage = startVerify({ verificationLockDir, executionReason: () => {
+    if (reason === 'unreadable') throw new Error('test observation failure');
+    return reason;
+  } });
+  await stage.prompt();
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    reason = 'unreadable';
+    await context.engine.stop(stage.get().id);
+    await context.started;
+    await vi.waitFor(() => expect(logged).toHaveBeenCalledWith(expect.stringContaining('verification terminal observation failed'), expect.any(Error)));
+    reason = 'agent_working';
+    await delay(300);
+    const during = tryHeavyVerify('local', verificationLockDir);
+    during?.();
+    expect(during).toBeNull();
+  } finally {
+    reason = 'agent_prompt_idle';
+    logged.mockRestore();
+  }
+  await vi.waitFor(() => {
+    const after = tryHeavyVerify('local', verificationLockDir);
+    expect(after).toBeTypeOf('function');
+    after();
+  }, { timeout: 3000 });
+});
+
+it('retains the slot across Stop while the verifier is still working in its terminal', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  let busy = false;
+  const stage = startVerify({ verificationLockDir, executionReason: () => busy ? 'agent_working' : 'agent_prompt_idle' });
+  await stage.prompt();
+  busy = true;
+  await context.engine.stop(stage.get().id);
+  await context.started;
+  const during = tryHeavyVerify('local', verificationLockDir);
+  during?.();
+  busy = false;
+  expect(during).toBeNull();
+  await vi.waitFor(() => {
+    const after = tryHeavyVerify('local', verificationLockDir);
+    expect(after).toBeTypeOf('function');
+    after();
+  }, { timeout: 3000 });
+});
+
+it('queues a heavy verifier before starting its clock or sending a prompt and releases the slot on stop', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const release = tryHeavyVerify('local', verificationLockDir);
+  const stage = startVerify({verificationLockDir});
+  try {
+    await delay(100);
+    expect(stage.get().status).toBe('pending');
+    expect(stage.passes).toHaveLength(0);
+  } finally {
+    release();
+  }
+  const pass = await stage.prompt();
+  expect(pass.command).toContain('Postgres');
+  expect(tryHeavyVerify('local', verificationLockDir)).toBeNull();
+  await context.engine.stop(stage.get().id);
+  await context.started;
+  tryHeavyVerify('local', verificationLockDir)();
+});
+
+it('keeps saved workflows outside the Adaptive verifier queue', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const release = tryHeavyVerify('local', verificationLockDir);
+  try {
+    const stage = startVerify({ adaptive: false, verificationLockDir });
+    expect((await stage.prompt()).command).not.toContain('Postgres');
+  } finally {
+    release();
+  }
+});
+
+it('stops a queued heavy verifier without dispatching or releasing another owner’s slot', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const release = tryHeavyVerify('local', verificationLockDir);
+  try {
+    const stage = startVerify({verificationLockDir});
+    await delay(100);
+    await context.engine.stop(stage.get().id);
+    await context.started;
+    expect(stage.get().status).toBe('stopped');
+    expect(stage.passes).toHaveLength(0);
+    expect(tryHeavyVerify('local', verificationLockDir)).toBeNull();
+  } finally {
+    release();
+  }
+});
+
+/** The verifier's question reaches the owner once its three automatic answers are spent. */
+async function askOwner(stage, pass) {
+  for (let n = 1; n <= 3; n++) {
+    pass.end({ status: 'needs_input' });
+    await vi.waitFor(() => expect(pass.input).toHaveBeenCalledTimes(n));
+  }
+  pass.end({ status: 'needs_input' });
+  await vi.waitFor(() => expect(stage.get().status).toBe('needs_input'));
+}
+
+it.each(['CodeDeck', 'its terminal'])('keeps the heavy verifier slot while a question waits, so an answer in %s cannot overlap a peer, and releases on error', async where => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const stage = startVerify({ verificationLockDir });
+  const pass = await stage.prompt();
+  await askOwner(stage, pass);
+  const during = tryHeavyVerify('local', verificationLockDir);
+  during?.();
+  expect(during).toBeNull();
+  // Typed in the terminal, the answer starts the agent before CodeDeck hears of it.
+  if (where === 'CodeDeck') await context.engine.answer(stage.get().id, 'Continue testing');
+  else pass.input('Continue testing');
+  await vi.waitFor(() => expect(stage.get().status).toBe('running'));
+  expect(tryHeavyVerify('local', verificationLockDir)).toBeNull();
+  pass.end({ status: 'error', error: 'Verifier failed' });
+  await context.started;
+  expect(stage.get().status).toBe('error');
+  tryHeavyVerify('local', verificationLockDir)();
+});
+
+it('takes the slot of a verifier whose question still waits after a restart', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const stage = startVerify({ verificationLockDir });
+  await askOwner(stage, await stage.prompt());
+  const { reattached } = await stage.restart();
+  expect(reattached).toEqual([stage.get().id]);
+  const during = tryHeavyVerify('local', verificationLockDir);
+  during?.();
+  expect(during).toBeNull();
+});
+
+it('does not charge a resumed verifier for its wait for the slot, and records the wait', async () => {
+  const verificationLockDir = path.join(dir, '.codedeck');
+  const stage = startVerify({ verificationLockDir });
+  await stage.prompt();
+  const { id } = stage.get();
+  await context.engine.stop(id);
+  await context.started;
+  let release = null;
+  await vi.waitFor(() => { release = tryHeavyVerify('local', verificationLockDir); expect(release).toBeTypeOf('function'); });
+  const spent = () => context.runStore.repairBudget(id, 1, new Date().toISOString()).spentMs;
+  const kinds = () => context.runStore.auditPage(id, { page: 0, size: 100, direction: 'asc', stepIndex: 1 }).data.map(row => row.kind);
+  const before = spent();
+  try {
+    await context.engine.resume(id);
+    await delay(900);
+    expect(stage.passes).toHaveLength(0);
+    expect(spent() - before).toBeLessThan(300);
+    expect(kinds().slice(-2)).toEqual(['resume', 'verifier_queued']);
+  } finally {
+    release();
+  }
+  await stage.prompt();
+  expect(spent() - before).toBeLessThan(600);
+  expect(kinds().filter(kind => kind.startsWith('verifier_'))).toEqual(['verifier_queued', 'verifier_ready']);
+});
 
 const proof = (checkId, more = {}) => ({
   checkId, risk: 'boundary', scenario: 'Add two numbers', assertion: 'The sum is shown', expectedFailure: 'The count is shown',

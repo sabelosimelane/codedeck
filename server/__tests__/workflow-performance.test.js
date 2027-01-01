@@ -1,7 +1,7 @@
 import { it, expect } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { scorePerformance, scorePeriod, completionEvidence, measuredTime } from '../pipelines/workflow-performance.js';
-import { validatePerformanceCard } from '../../shared/workflow-performance.mjs';
+import { validatePerformanceCard, validatePerformanceRun } from '../../shared/workflow-performance.mjs';
 
 const workflowId = randomUUID();
 const workflow = { id: workflowId, revision: 1, name: 'Build' };
@@ -480,6 +480,13 @@ it('surfaces actionable live incidents even with no baseline and keeps history d
   expect(
     score([{ ...base, revision: 1, activeMs: 7199999, consecutiveAttempts: 2, loops: 12 }]),
   ).toMatchObject({ currentRevision: true, level: 'learning', incidents: [] });
+});
+
+it('reports an active time budget pause as a budget incident', () => {
+  const [{ card, runs }] = scorePerformance([row(1, open('stopped', 'active_time_budget'))], [workflow]);
+  expect(validatePerformanceRun(runs[0])).toBe(runs[0]);
+  expect(card.incidents).toMatchObject([{ reason: 'Active time budget reached' }]);
+  expect(validatePerformanceCard(card)).toBe(card);
 });
 
 it('keeps multi-cause incidents, repeated failures and confirmed no-progress stops explicit', () => {

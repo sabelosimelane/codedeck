@@ -63,12 +63,13 @@ function withTestReport(summary, tested, checks) {
   return report;
 }
 
-export function createMerge({ board, runId, home, services, inWorkflow, onEvent = () => {}, processes, signal = () => undefined }) {
+export function createMerge({ board, runId, home, services, inWorkflow, checks = null, onEvent = () => {}, processes, signal = () => undefined }) {
   demand(isObject(board), 'createMerge: board must be a board');
   text(runId, 'createMerge: runId');
   absolute(home, 'createMerge: home');
   demand(typeof services?.env === 'function', 'createMerge: services must give an environment');
   demand(typeof inWorkflow === 'function', 'createMerge: inWorkflow must be a function');
+  demand(checks === null || typeof checks?.finishReport === 'function', 'createMerge: checks must provide finishReport');
   function workflow() {
     const value = inWorkflow();
     demand(typeof value === 'boolean', 'createMerge: inWorkflow must return a boolean');
@@ -270,11 +271,16 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     if (outside.length > 0) problems.push(`you changed files outside the piece's paths: ${outside.join(', ')}. Undo them, or widen the paths with \`crew piece amend\``);
     if (problems.length > 0) throw new Refused(problems.join('; '));
 
-    // A diagnosis has no change to test: its summary holds the evidence.
-    const told = linked && !(diagnosis && tested === undefined) ? withTestReport(summary, tested, run.project_config.checks) : summary;
-    // No developer-supplied text or paths enter the shell. The hook compares
-    // HEAD to the exact integration parent we just brought into the checkout.
     const proof = testRepair(piece,plan,worktree);
+    let told = summary;
+    if (linked && !(diagnosis && tested === undefined)) {
+      const captured = checks && !diagnosis ? await checks.finishReport({ member, piece, generation }) : null;
+      if (tested !== undefined || (!captured && !proof)) told = withTestReport(summary, tested, run.project_config.checks);
+      if (captured) told += '\n' + captured;
+      if (proof) told += '\nCrew-verified repair ' + proof.ruleId + ' | ' + proof.cases.length + ' passed';
+      if (told.length > 4000) throw new Refused('Shorten --summary to fit the 4000 character piece summary with test evidence.');
+    }
+    // The changed-file hook compares HEAD to the integration parent we just brought in.
     let checked;
     if (!linked) checked = await runChecks(run.project_config.checks.piece, member);
     else if (run.project_config.checks.changed && changed.length) {
@@ -282,6 +288,7 @@ export function createMerge({ board, runId, home, services, inWorkflow, onEvent 
     }
     interrupted();
     if (checked && !checked.passed) throw new Refused(`the check \`${checked.command}\` failed with ${checked.ended}:\n${checked.output}`);
+    if (linked && (await uncommitted(worktree)).length) throw new Refused('Your tests left uncommitted changes. Check git status before finishing.');
     if (await git(worktree, 'rev-parse', 'HEAD') !== head) throw new Refused('your HEAD moved while the checks ran: finish again');
 
     if (await takeInOutsideChanges()) {

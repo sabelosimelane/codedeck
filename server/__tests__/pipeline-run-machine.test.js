@@ -38,6 +38,17 @@ describe('applyEvent — single-step run (Spec §5)', () => {
     const running = run({ status: 'running', steps: [step({ status: 'running', startedAt: AT })] });
     expect(() => applyEvent(running, { type: 'stop', reason: 'no_progress', progressDetail, at: AT })).toThrow(/progressDetail/);
   });
+  it('requires a budget explanation, preserves it until Resume and keeps owner checks separate', () => {
+    const running = run({ status: 'running', worktreeState: 'present', steps: [step({ status: 'running', sessionId: 'terminal-1', startedAt: AT })] });
+    const event = { type: 'stop', reason: 'active_time_budget', at: AT };
+    expect(() => applyEvent(running, event)).toThrow(/progressDetail/);
+    for (const progressDetail of [null, 3, '  ']) expect(() => applyEvent(running, { ...event, progressDetail })).toThrow(/progressDetail/);
+    const progressDetail = 'Verification and rework budget reached. Resume grants another 90 active minutes.';
+    expect(() => applyEvent(running, { ...event, progressDetail, ownerChecks: ['req-1'] })).toThrow(/ownerChecks/);
+    const stopped = applyEvent(running, { ...event, progressDetail });
+    expect(stopped).toMatchObject({ status: 'stopped', stopReason: event.reason, steps: [{ detail: progressDetail }] });
+    expect(applyEvent(stopped, { type: 'resume', newTerminal: false, at: AT })).toMatchObject({ stopReason: null, steps: [{ detail: null }] });
+  });
   it('keeps no_progress on Stop and clears it on Resume', () => {
     const running = run({ status: 'running', worktreeState: 'present', steps: [step({ status: 'running', sessionId: 'terminal-1', startedAt: AT })] });
     const stopped = applyEvent(running, { type: 'stop', reason: 'no_progress', at: AT });
@@ -69,6 +80,7 @@ describe('applyEvent — single-step run (Spec §5)', () => {
     it('is offered only on a delivery run paused at its closing verification step', () => {
       expect(computeActions(paused()).finish).toBe(true);
       expect(computeActions(stoppedAt({})).finish).toBe(true);
+      expect(computeActions({ ...stoppedAt({}), stopReason: 'active_time_budget' }).finish).toBe(true);
       expect(computeActions(stoppedAt({ ownerChecks: ['req-1'] })).finish).toBe(true);
       expect(computeActions(paused({ status: 'stopped', stopReason: 'user', finishedAt: AT }, { status: 'stopped' })).finish).toBe(true);
       expect(computeActions(paused({ status: 'stopped', stopReason: 'terminal', finishedAt: AT }, { status: 'stopped' })).finish).toBe(false);

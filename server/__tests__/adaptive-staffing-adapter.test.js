@@ -58,6 +58,7 @@ describe('adaptive-staffing: the page the adapter accepts', () => {
     const rows = [
       { ...decided, action: 'wake', code: 'idle_peer' }, kept, { ...decided, action: 'keep', code: 'no_gain', memberId: null, withMs: 840_001, gainMs: -1 },
       { ...decided, action: 'keep', code: 'no_gain', memberId: null, ...nothing },
+      { ...decided, requester: 'service', action: 'keep', code: 'usage_limit', memberId: null },
       { ...decided, action: 'keep', code: 'active_limit', memberId: null }, attached, { ...attached, memberId: null },
       { ...decided, estimate: { ...estimate, basis: { kind: 'judgement', evidence: 'x' }, exclusive: [] } },
       { ...kept, estimate: { ...estimate, basis: { kind: 'unknown', evidence: null } } },

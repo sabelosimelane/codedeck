@@ -8,7 +8,7 @@ import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdirSync, 
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { adapterOf } from './adapters/index.js';
-import { createBoard, memberFolder } from './board/board.js';
+import { createBoard, memberFolder, USAGE_REST_MS } from './board/board.js';
 import { cleanRun, processLogOf, pruneRuns, removeMemberWorktree, runningIn } from './clean.js';
 import { openDatabase } from './board/db.js';
 import { bootstrap, checkPreviousSetup } from './bootstrap.js';
@@ -34,7 +34,7 @@ import { createServices } from './services/stack.js';
 import { commitSnapshot } from './snapshot.js';
 import { claimToSuspend, claimableOf, newMemberWanted, parallelWork, pendingMerges, slotsOf, takeoverAt, turnsToGive } from './staffing.js';
 import { agentKey } from './starters.js';
-import { checkedLink } from './turn-origin.js';
+import { checkedLink, repairBrief } from './turn-origin.js';
 import { runTurn } from './turns.js';
 import { createMemberWorktree, isReady, linkedRoot } from './worktrees.js';
 
@@ -42,7 +42,6 @@ const REPORTER = 'reporter';
 const MOST_REPAIRS = 3;
 const MOST_FAILED_TURNS = 2;
 const MOST_STALLED = 2;
-const USAGE_REST_MS = 30 * 60_000;
 const REPORTER_TURNS = 2;
 const MOST_QUESTIONS = 5;
 const INPUTS = { brief: 'brief', correction: 'text', answer: 'text' };
@@ -184,8 +183,8 @@ export async function openCrew({
   // Members that met a usage limit, and when they may be asked again.
   const resting = new Map();
   const board = createBoard({
-    db, home, now, paired, adaptive, onStops: stops => stops.forEach(dispatchStop), currentLink: () => workflowLink,
-    resting: () => new Set([...resting].filter(([, rest]) => rest.until > Date.now()).map(([id]) => id)),
+    db, home, now, paired, adaptive, usageRestMs, onStops: stops => stops.forEach(dispatchStop), currentLink: () => workflowLink,
+    resting: () => new Set([...resting].filter(([, rest]) => adaptive === null && rest.until > Date.now()).map(([id]) => id)),
   });
   const unitsOf = brief => readUnits({ brief, worktree: root, adaptive: adaptive !== null });
   // Why a member failed, for the question when none is left.
@@ -307,15 +306,15 @@ export async function openCrew({
       copyFileSync(fileURLToPath(new URL('../bin/crew.cjs', import.meta.url)), crewPath());
     }
     chmodSync(crewPath(), 0o700);
-    merge = createMerge({ board, runId, home, services, inWorkflow: () => workflowLink !== null, onEvent: print, processes, signal: () => currentSignal });
     if (adaptive !== null) {
       const { createChecks } = await import('./checks.js');
       checks = createChecks({
         db, runId, now, currentLink: () => workflowLink, board, home, processes,
         environment: async member => ({ ...env, ...await services.env(member.worktree, { identity: identityOf(runId, member.id), config }) }),
-        signal: () => checkSignal.getStore(),
+        signal: () => checkSignal.getStore() ?? currentSignal,
       });
     }
+    merge = createMerge({ board, runId, home, services, checks, inWorkflow: () => workflowLink !== null, onEvent: print, processes, signal: () => currentSignal });
     reporting = createReporting({ board, runId });
     let ownerToken = null;
     const commands = { ...board, ...(checks && { test }), finish: merge.finish, update: merge.update, check: merge.check, report: reporting.report, pieceAdd: reporting.pieceAdd };
@@ -619,7 +618,7 @@ export async function openCrew({
         workflowLink = Object.hasOwn(input, 'link') ? input.link : null;
         // A new brief replaces the policy. Answers, corrections and retries keep it.
         agentPluginsOff = input.agentPluginsOff;
-        await takeBrief(input.brief);
+        await takeBrief(repairBrief(root, input.brief, workflowLink));
       } else if (input.type === 'answer') {
         const result = await takeAnswer(input.text);
         if (result !== undefined) return result;
@@ -718,7 +717,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     };
     const before = await marks();
     // Again, after the last await before startTurn. By now its piece can also have come to wait for the owner.
-    if (offDuty() || state().pieces.some(piece => piece.claimed_by === member.id && waitsForOwner(piece))) return;
+    if (offDuty() || board.cooldowns(runId).has(member.config.provider)
+        || state().pieces.some(piece => piece.claimed_by === member.id && waitsForOwner(piece))) return;
     let result;
     try {
       result = await turn({ member, prompt, messages, cwd: member.worktree, variables, signal });
@@ -737,7 +737,8 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     const retired = state().members.find(one => one.id === member.id).status === 'retired';
     if (result.outcome === 'usage_limit' && !retired) {
       // It waits; the others go on (§11.4).
-      const until = result.retryAt ? Date.parse(result.retryAt) : Date.now() + usageRestMs;
+      const until = board.cooldowns(runId).get(member.config.provider)
+        ?? (result.retryAt ? Date.parse(result.retryAt) : now().getTime() + usageRestMs);
       resting.set(member.id, { until, provider: member.config.provider });
       board.setStatus(runId, member.id, 'waiting');
       print(`${member.id} reached the usage limit of ${member.config.provider}; it waits until ${new Date(until).toISOString()}`);
@@ -796,20 +797,35 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     ];
     await reporting.begin();
     try {
-      for (let attempt = 1; attempt <= REPORTER_TURNS; attempt += 1) {
+      for (let attempt = 1; attempt <= REPORTER_TURNS;) {
+        if (adaptive !== null) {
+          const until = board.readyReporter(runId);
+          if (until !== null) {
+            if (inbox.length) return null;
+            changed = false;
+            await change(signal, until);
+            if (signal?.aborted) return null;
+            continue;
+          }
+        }
         const member = state().members.find(one => one.id === REPORTER);
         const messages = board.messagesFor(runId, REPORTER);
         const internalRepairs = state().pieces.filter(internalRepair).length;
         const diagnoses = adaptive === null ? [] : diagnosesOf(state().pieces);
         const prompt = member.conversation_id === null
           ? reporterPrompt({
-            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
+            workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, briefFile: briefFile(run.round), brief: board.brief({ runId, memberId: REPORTER }).brief, crewPath: crewPath(), runWorktree: root,
             planFile: run.phase_source, scope: board.scopeOf(runId), units: state().units, summaries: board.summaries(runId), checks, notes: board.notes(runId), messages,
           })
           : reporterAgainPrompt({ workflow, adaptive, ownerDecisions: state().ownerDecisions, runId, internalRepairs, diagnoses, messages, missing: attempt > 1 });
         const ran = await turn({ member, prompt, messages, cwd: root, variables: {}, signal });
         if (signal?.aborted) return null;
-        if (ran.outcome === 'usage_limit') throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
+        if (ran.outcome === 'usage_limit') {
+          if (adaptive === null) throw new Error(`the reporter reached the usage limit of ${member.config.provider}`);
+          print(`The reporter reached the usage limit of ${member.config.provider}.`);
+          continue;
+        }
+        attempt += 1;
         if (reporting.result) return reporting.result;
         if (reporting.added) return null;
         // A question of the service's own, after a refusal, needs no report to be put.
@@ -918,6 +934,20 @@ The same unit may be covered twice. Crew starts the other developer automaticall
     }
   }
 
+  // A colleague may reset before the member whose turn parked the round.
+  function quotaHandoff(member) {
+    const limited = board.cooldowns(runId);
+    let until = limited.get(member.config.provider);
+    if (until === undefined) return { revive: true };
+    if (board.startedIn(runId) < profile.limits.total) {
+      for (const agent of profile.members) {
+        if (!limited.has(agent.provider)) return { alternate: agent };
+        until = Math.min(until, limited.get(agent.provider));
+      }
+    }
+    return { until };
+  }
+
   /** A builder at its usage limit leaves an adaptive round, so that its piece does not wait with it (§11.4). */
   async function relieve({ leaves, config: agent }) {
     const before = state();
@@ -971,6 +1001,19 @@ The same unit may be covered twice. Crew starts the other developer automaticall
             start(stop.memberId, confirmStop(stop, via));
           }
         }
+        if (adaptive !== null && runId && !running.size && state().members.every(one =>
+          one.id === REPORTER || ['failed', 'retired'].includes(one.status))) {
+          const parked = board.parkedLimit(runId);
+          if (parked) {
+            const { revive, alternate, until } = quotaHandoff(parked);
+            if (revive) bringBack([parked]);
+            else if (alternate) await relieve({ leaves: parked.id, config: alternate });
+            else {
+              await change(signal, until);
+              continue;
+            }
+          }
+        }
         const waiting = await takeInputs();
         if (waiting !== undefined) return waiting;
         demand(runId !== null, 'there is no round to go on with: send a brief');
@@ -978,6 +1021,13 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         count();
         let current = state();
         if (current.run.status === 'reported') throw new Error('the last round is reported: send a brief to start the next');
+        const limited = board.cooldowns(runId);
+        if (adaptive !== null) {
+          resting.clear();
+          for (const { id, config: { provider } } of current.members) {
+            if (id !== REPORTER && limited.has(provider)) resting.set(id, { provider, until: limited.get(provider) });
+          }
+        }
         // A due specialist is reserved before any other staffing; one that was just reserved is prepared first.
         if (adaptive !== null) {
           const due = board.reserveSpecialist(runId);
@@ -1032,7 +1082,7 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
 
         if (current.run.status !== 'working') board.setRun(runId, { status: 'working' });
-        for (const [id, rest] of resting) if (rest.until <= Date.now()) resting.delete(id);
+        if (adaptive === null) for (const [id, rest] of resting) if (rest.until <= Date.now()) resting.delete(id);
         for (const piece of current.pieces) {
           if (piece.status === 'claimed' && !piece.held && !running.has(piece.claimed_by) && piece.turns_used >= profile.limits.turnsPerPiece) {
             board.releaseByService(runId, piece.id, `it was not finished after ${piece.turns_used} ${piece.turns_used === 1 ? 'turn' : 'turns'}`);
@@ -1160,9 +1210,9 @@ The same unit may be covered twice. Crew starts the other developer automaticall
         }
         // They wait for their limits to pass.
         const rests = active.flatMap(one => resting.get(one.id)?.until ?? []);
-        if (stalled < MOST_STALLED && rests.length > 0) {
+        if ((adaptive !== null || stalled < MOST_STALLED) && rests.length > 0) {
           const relief = adaptive === null ? null
-            : takeoverAt({ members: state().members, agents: profile.members, limits: profile.limits, started: board.startedIn(runId), resting });
+            : takeoverAt({ members: state().members, agents: profile.members.filter(agent => !limited.has(agent.provider)), limits: profile.limits, started: board.startedIn(runId), resting });
           if (relief && !blocked.has(relief.leaves)) await relieve(relief);
           else await change(signal, Math.min(...rests));
           continue;
@@ -1211,6 +1261,14 @@ The same unit may be covered twice. Crew starts the other developer automaticall
   }
 
   return {
+    /** Only a service question for a confirmed quota turn can wake an idle terminal. */
+    parkedQuotaDelay() {
+      if (!adaptive || !runId || inbox.length || activeTurns.size || pendingStops().length) return null;
+      const member = board.waitingAtLimit(runId);
+      if (!member) return null;
+      const { until } = quotaHandoff(member);
+      return until === undefined ? 0 : Math.max(0, until - now().getTime());
+    },
     post(input) {
       const field = Object.hasOwn(INPUTS, input?.type) ? INPUTS[input.type] : null;
       demand(field !== null, 'post: type must be brief, correction or answer');

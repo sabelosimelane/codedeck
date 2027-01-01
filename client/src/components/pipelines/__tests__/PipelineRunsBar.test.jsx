@@ -69,6 +69,15 @@ describe('PipelineRunsBar visual states', () => {
     expect(screen.getByText(detail)).toBeTruthy();
     expect(screen.getByRole('button', {name:'Resume with updated limits'})).toBeTruthy();
   });
+  it('shows the budget pause with the grant details', () => {
+    const detail = 'Verification and rework budget reached. Resume grants another 90 active minutes.';
+    const stopped = runView({status:'stopped',stopReason:'active_time_budget',currentStepIndex:1});
+    stopped.steps[1] = {...stopped.steps[1], status:'stopped', detail};
+    render(<PipelineRunsBar runs={[stopped]} />);
+    expect(screen.getByText(detail)).toBeTruthy();
+    expect(screen.getByText('Budget decision required')).toBeTruthy();
+  });
+
   it.each([
     ['pending', 'Starting', null], ['running', 'Running', null],
     ['needs_input', 'Needs your input', 'answer'], ['limit_paused', 'Paused at its limit', 'continue'],

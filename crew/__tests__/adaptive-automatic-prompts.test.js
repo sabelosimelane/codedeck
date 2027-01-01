@@ -35,6 +35,7 @@ describe('automatic staffing in Adaptive Develop', () => {
     for (const text of prompts({ held })) {
       expect(text).toMatch(/before.*abstain.*crew status.*staffing\.priorMerged/i);
       expect(text).toMatch(/earlier rounds.*same workflow.*comparable/i);
+      expect(text).toMatch(/staffing\.priorMerged.*cite.*activeMs/i);
       expect(text).toMatch(/prior.*IDs.*out of.*estimate\.work/i);
       expect(text).toMatch(/abstain.*never guess/i);
     }
@@ -84,6 +85,7 @@ describe('automatic staffing in Adaptive Develop', () => {
       expect(text).toMatch(/abstain.*never guess/i);
       expect(text).toMatch(/claim.*merge.*new work.*timing evidence/i);
       expect(text).toMatch(/staffing\.merged.*elapsedMs.*claim.*merge/);
+      expect(text).toMatch(/use activeMs for worker time.*null.*unknown/i);
       expect(text).toMatch(/staffing\.ready.*staffing\.decisions/);
       expect(text).toMatch(/crew estimate --file <json>.*piece ID.*P2/);
       expect(text).toMatch(/do not repeat.*unchanged/i);

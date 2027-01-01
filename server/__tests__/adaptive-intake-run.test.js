@@ -22,7 +22,10 @@ import { parseRunAutonomy } from '../../client/src/utils/pipelineRunRecords.js';
 
 const NOTES = '.codedeck/runs/abcdef12';
 const cleanup = [];
-afterEach(() => { cleanup.splice(0).reverse().forEach(fn => fn()); vi.useRealTimers(); });
+afterEach(async () => {
+  for (const fn of cleanup.splice(0).reverse()) await fn();
+  vi.useRealTimers();
+});
 
 const sha = text => createHash('sha256').update(text).digest('hex');
 const agent = (command = 'builders run --auto-checks --policy adaptive-v1 --intent deliver') =>
@@ -62,8 +65,8 @@ function record(def, overrides = {}) {
   };
 }
 
-function store() {
-  const db = new Database(':memory:');
+function store(snapshot = ':memory:') {
+  const db = new Database(snapshot);
   cleanup.push(() => db.close());
   return { db, runs: createRunStore(db, { now: () => '2026-03-01T10:00:00.000Z', interruptOnStart: false }) };
 }
@@ -177,6 +180,7 @@ function engineFor(def, { developmentPolicy, dir, base, shared = store(), overri
   let reattached = null;
   const writes = [];
   const engine = createRunEngine({
+    verificationLockDir: path.join(dir, '.git', 'verification-lock'),
     runStore: runs, developmentPolicy,
     readAgentPluginsOff: () => [],
     createWorktree: async () => ({ baseCommit: base }),
@@ -209,12 +213,12 @@ function engineFor(def, { developmentPolicy, dir, base, shared = store(), overri
 const failures = [];
 /** The run goes on in the background; what it threw is asserted by the test that waits for it. */
 function begin(ctx, id) {
-  ctx.engine.start(id).catch(error => failures.push(error));
+  ctx.done = ctx.engine.start(id).catch(error => failures.push(error));
 }
 
-function stopIfRunning(ctx, id) {
-  if (['running', 'needs_input'].includes(ctx.runs.get(id).status)) return ctx.engine.stop(id);
-  return undefined;
+async function stopIfRunning(ctx, id) {
+  if (['running', 'needs_input'].includes(ctx.runs.get(id).status)) await ctx.engine.stop(id);
+  await ctx.done;
 }
 
 /** Starts the run's current step and returns how its agent submits a signal. */
@@ -230,7 +234,7 @@ async function running(def, { index = 0 } = {}) {
     mkdirSync(path.join(dir, NOTES), { recursive: true });
     writeFileSync(path.join(dir, notePath(def, index)), '# Looked at the total\n\nNothing else to record.\n');
   };
-  return { ...ctx, dir, git, note, submit: signal => ctx.started().confirmSignal(1, signal) };
+  return { ...ctx, id: run.id, dir, git, note, submit: signal => ctx.started().confirmSignal(1, signal) };
 }
 
 describe('adaptive-intake run block: a diagnosis changes nothing', () => {
@@ -250,6 +254,7 @@ describe('adaptive-intake run block: a diagnosis changes nothing', () => {
       expect(answer, kind).toMatchObject({ ok: false, action: 'correct', stage: 'diagnosis' });
       expect(answer.reason, kind).toContain(named[kind]);
       expect(answer.correction, kind).toContain(named[kind]);
+      await stopIfRunning(ctx, ctx.id);
     }
   });
 
@@ -273,7 +278,11 @@ describe('adaptive-intake run block: a diagnosis changes nothing', () => {
     const ctx = await running(onceLast(), { index: 1 });
     ctx.note();
     changes['an edited file'](ctx);
-    const next = engineFor(null, { dir: ctx.dir, shared: ctx });
+    // Restart from the running snapshot after the old controller releases the host slot.
+    const shared = store(ctx.db.serialize());
+    await stopIfRunning(ctx, ctx.id);
+    const next = engineFor(null, { dir: ctx.dir, shared });
+    cleanup.push(() => stopIfRunning(next, ctx.id));
     expect((await next.engine.reconcileOnStartup()).interrupted).toEqual([]);
     await vi.waitFor(() => expect(next.reattached()?.confirmSignal).toBeTypeOf('function'), { timeout: 3000 });
     expect(await next.reattached().confirmSignal(1, 'COMPLETE')).toMatchObject({ ok: false, stage: 'diagnosis' });

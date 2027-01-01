@@ -4690,10 +4690,16 @@ describe('createRunEngine — a loop of steps', () => {
         },
       },
     }});
-    expect(run).toMatchObject({status:'stopped',stopReason:'no_progress',currentStepIndex:0});
+    expect(run).toMatchObject({status:'stopped',stopReason:'active_time_budget',currentStepIndex:0});
     expect(script.starts).toHaveLength(2);
     expect(run.steps[0].detail).toMatch(/^Verification and rework budget reached.*Resume.*90/);
     expect(ctx.runStore.lastAuditDetail(run.id,0,'stop')).toBe(run.steps[0].detail);
+    elapsed += 154 * 60_000;
+    await ctx.engine.resume(run.id);
+    expect(JSON.parse(ctx.runStore.lastAuditDetail(run.id,0,'resume'))).toMatchObject({
+      kind:'stop', status:'stopped', stopReason:'active_time_budget', detail:run.steps[0].detail,
+    });
+    expect(ctx.runStore.get(run.id).steps[0].detail).toBeNull();
   });
 
   it('blocks an identical repair before a third developer launch', async () => {

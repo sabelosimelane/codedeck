@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { chmodSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { afterEach, expect, it } from 'vitest';
+import { openDatabase } from '../src/board/db.js';
+import { createBoard } from '../src/board/board.js';
+import { ALL_FAILED } from '../src/service-questions.js';
 import { profile } from '../test-support/profile.js';
 import { project } from '../test-support/project.js';
 import { git, writeFiles } from '../test-support/repo.js';
@@ -15,7 +18,7 @@ let at;
 afterEach(async () => { await at?.remove(); at = null; });
 
 /** `agy` is refused on every turn. `first` is what it does with its turn before that, in the shell. */
-function setup({ members = [AGY, CLAUDE], limits = {}, first = '', mode = 'adaptive', texts = ['Build the export'], reporter = 'builder' } = {}) {
+function setup({ members = [AGY, CLAUDE], limits = {}, first = '', mode = 'adaptive', texts = ['Build the export'], reporter = 'builder', resets = '83h48m18s' } = {}) {
   at = project({ staffing: 'self', mode, plan: '## Phase 1: Old\n- [x] Done\n' });
   const contents = `${JSON.stringify({ version: 1, intent: 'deliver', progressFile: null, obligations: texts.map((text, index) => ({
     id: `O${index + 1}`, text, occurrence: 1, phase: null, source: { path: 'request', digest: hash(texts.join('\n')), line: index + 1, section: null },
@@ -31,7 +34,7 @@ function setup({ members = [AGY, CLAUDE], limits = {}, first = '', mode = 'adapt
   const id = '3e287df2-9039-4d8b-aa31-e50c4cfd43ea';
   const refusal = [
     { event: 'init', conversation_id: id },
-    { event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: 'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 83h48m18s.' } },
+    { event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: `Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ${resets}.` } },
   ].map(line => JSON.stringify(line)).join('\n');
   const agy = path.join(at.folder.root, 'bin', 'agy');
   writeFileSync(agy, `#!/bin/sh\ncat > /dev/null\n${first}\ncat <<'END'\n${refusal}\nEND\nexit 3\n`);
@@ -67,16 +70,83 @@ it('keeps what the first had begun, and tells the next where it is', async () =>
   expect(prompt).toContain(kept);
 }, 60_000);
 
-it('tries the agent that started the run first in the next round, and hands over again', async () => {
+it('keeps the alternate in the next round until the first provider resets', async () => {
   setup();
   const crew = await begin();
   await crew.advance(AbortSignal.timeout(50_000));
   crew.post({ type: 'brief', brief: at.read('brief.md') });
   await crew.advance(AbortSignal.timeout(50_000));
-  expect(builders().map(([id, , status]) => [id, status === 'retired'])).toEqual([['m1', true], ['m2', true], ['m3', false]]);
-  expect(outcomes('m2')).toEqual(['ok', 'usage_limit']);
+  expect(builders().map(([id, , status]) => [id, status === 'retired'])).toEqual([['m1', true], ['m2', false]]);
+  expect(outcomes('m2')).toEqual(['ok', 'ok']);
   expect(works().map(piece => piece.status)).toEqual(['merged', 'merged']);
 }, 60_000);
+
+async function parkedCrew() {
+  setup();
+  const stop = new AbortController();
+  const crew = await at.crew({
+    autoChecks: true, adaptive: { intent: 'deliver', autoEval: true, barrier: true },
+    print(line) { if (line.includes('reached the usage limit')) stop.abort(); },
+  });
+  crew.post({ type: 'brief', brief: at.read('brief.md') });
+  await expect(crew.advance(stop.signal)).rejects.toThrow(/interrupted/);
+  await crew.close();
+  const db = openDatabase(path.join(at.home, 'crew.db'));
+  try {
+    const board = createBoard({ db, home: at.home, adaptive: { intent: 'deliver', autoEval: true, barrier: true } });
+    const [{ id }] = at.rows('crew_runs');
+    board.endMember(id, 'm1', 'failed');
+    board.ask(id, { question: ALL_FAILED, recommended: 'retry' });
+    board.setRun(id, { status: 'asking' });
+  } finally {
+    db.close();
+  }
+  return open();
+}
+
+it('arms only a quota service question, using the earliest available provider with room', async () => {
+  const again = await parkedCrew();
+  const db = openDatabase(path.join(at.home, 'crew.db'));
+  try {
+    const board = createBoard({ db, home: at.home, adaptive: { intent: 'deliver', autoEval: true, barrier: true } });
+    const [{ id }] = at.rows('crew_runs');
+    expect(again.parkedQuotaDelay()).toBe(0);
+    board.record(id, 'provider_limit', 'claude', new Date(Date.now() + 60_000).toISOString());
+    expect(again.parkedQuotaDelay()).toBeGreaterThan(50_000);
+    expect(again.parkedQuotaDelay()).toBeLessThanOrEqual(60_000);
+    expect(at.rows('questions')[0].answer).toBeNull();
+    board.setRun(id, { status: 'paused' });
+    expect(again.parkedQuotaDelay()).toBeNull();
+    board.setRun(id, { status: 'asking' });
+    board.ask(id, { question: 'Which schema?', recommended: 'The first' });
+    expect(again.parkedQuotaDelay()).toBeNull();
+  } finally {
+    db.close();
+  }
+}, 60_000);
+
+it.each([true, false])('hands over an already parked turn without retrying the provider (auto-answer=%s)', async answered => {
+  const again = await parkedCrew();
+  if (answered) again.post({ type: 'answer', text: 'Proceed with your recommendations.' });
+  await expect(again.advance(AbortSignal.timeout(50_000))).resolves.toEqual({ status: 'complete' });
+  expect(outcomes('m1')).toEqual(['usage_limit']);
+  expect(outcomes('m2')).toEqual(['ok']);
+  expect(at.rows('questions')).toEqual([expect.objectContaining({ answer: expect.any(String) })]);
+  expect(at.rows('events').filter(row => row.kind === 'revived')).toEqual([]);
+}, 60_000);
+
+it('hands reporting to an eligible provider when the configured reporter is already exhausted', async () => {
+  setup({ reporter: 'quick' });
+  await expect((await begin()).advance(AbortSignal.timeout(50_000))).resolves.toEqual({ status: 'complete' });
+  expect(outcomes('reporter')).toEqual(['ok']);
+  expect(at.rows('members').find(one => one.id === 'reporter').config.provider).toBe('claude');
+}, 60_000);
+
+it('asks a reporter once when its limit claims to end at once, and hands over', async () => {
+  setup({ members: [CLAUDE, AGY], reporter: 'quick', resets: '0s' });
+  await expect((await begin()).advance(AbortSignal.timeout(8_000))).resolves.toEqual({ status: 'complete' });
+  expect(outcomes('reporter')).toEqual(['usage_limit', 'ok']);
+}, 30_000);
 
 it('frees the piece of a helper at its limit, and the builder that is left finishes it', async () => {
   setup({

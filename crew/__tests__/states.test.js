@@ -74,6 +74,13 @@ describe('the cases around the table', () => {
     expect(run(...asking, submit(ownerAnswer(NEW)), { type: 'reported', status: 'complete' }).effects).toEqual([signal('complete', NEW)]);
   });
 
+  it('recognises a host answer in flight when the quota wake won the race', () => {
+    const wake = { type: 'resumeQuota', identifier: OLD };
+    expect(run(...asking, wake, submit(ownerAnswer(NEW))).effects)
+      .toEqual([{ type: 'answer', text: ownerAnswer(NEW), identifier: NEW }]);
+    expect(run(...asking, wake, submit(correction(NEW))).effects[0].type).toBe('correction');
+  });
+
   it('keeps working through /clear: the round still reports', () => {
     const after = run(...working, submit('/clear'), { type: 'reported', status: 'complete' });
     expect(after.effects).toEqual([signal('complete')]);

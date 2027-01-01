@@ -119,7 +119,7 @@ it('pins a complete repair brief without independent-review restrictions and che
   const text = 'DESIGN 2 saved.once@file.js | reason | change\n' + 'REGRESSION 2 saved.once@file.js | 1 | replay | passed\n'.repeat(350);
   const hash = createHash('sha256').update(text).digest('hex');
   const reference = await channel.pinRepairBrief(text);
-  expect(reference).toContain('Repair brief SHA-256: '+hash+'\nRead '+notesDir+'/handoff-brief-3-2.txt in full before editing.');
+  expect(reference).toContain('Repair brief SHA-256: '+hash+'\nRead '+notesDir+'/handoff-brief-3-2.txt in full first.');
   expect(reference).not.toContain('Do not read earlier notes');
   const restarted = await openHandoffChannel(opts);
   await expect(restarted.restoreBrief(hash)).resolves.toBe(text);

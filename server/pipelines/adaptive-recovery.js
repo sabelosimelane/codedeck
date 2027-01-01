@@ -1,9 +1,6 @@
 import { caseIdentity, repairPlan } from './repair-premises.js';
 import { repairRecords, unfencedLines } from './verifier-repairs.js';
 
-// The owner is shown no more of a description than this.
-const SHORT_RISK = 120;
-
 function recoveryPlan(content, attempt) {
   // Saved notes that predate named product rules cannot be routed by the ledger.
   if (!unfencedLines(content).some(line => line.trimStart().startsWith('PREMISE ' + attempt + ' '))) return [];
@@ -43,16 +40,6 @@ export function recoveryLine({run,objectiveId,stepIndex,attempt,content,checks,i
   if (!rules.length && !verified.length) return '';
   if (!objectiveId) throw new Error('Missing objective for adaptive recovery of run ' + run.id);
   return '\nREPAIR_RECOVERY ' + JSON.stringify({version:1,workflowRunId:run.id,objectiveId,stepIndex,attempt,rules,verified});
-}
-
-/** The same record with each description cut short. Current findings keep their full text in the repair brief. */
-export function shortenRisks(line) {
-  const prefix = '\nREPAIR_RECOVERY ';
-  if (!line.startsWith(prefix)) throw new Error('Expected a REPAIR_RECOVERY record to shorten');
-  const record = JSON.parse(line.slice(prefix.length));
-  const rules = record.rules.map(rule => rule.risk === null || rule.risk.length <= SHORT_RISK ? rule
-    : {...rule,risk:rule.risk.slice(0, SHORT_RISK - 1).replace(/[\uD800-\uDBFF]$/, '') + '…'});
-  return prefix + JSON.stringify({...record,rules});
 }
 
 export function bounded({adaptive,content,attempt}) {
