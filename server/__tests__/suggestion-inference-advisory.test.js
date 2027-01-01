@@ -49,20 +49,23 @@ describe('advisory input', () => {
     expect(instruction).not.toContain('whenever a detail in the answer invites further investigation');
     expect(instruction).toContain('Never infer permission to change or delete anything.');
     expect(instruction).toContain('Suggesting a follow-up does not grant that permission');
-    expect(instruction).toContain('When a diagnosis names a concrete fix for a failure that is still open, suggest that fix.');
-    expect(instruction).toContain('When the latest reply names a concrete next check and asks for approval to run it, suggest that check.');
+    expect(instruction).toContain('When a diagnosis names a concrete fix for a failure that is still open, suggest that fix, also when the user only asked why it fails.');
+    expect(instruction).toContain('When the latest reply names a concrete next check or fix and asks whether to do it, suggest that work.');
     expect(instruction).toContain('Suggesting it does not grant approval.');
+    expect(instruction).toContain('When it asks to delete something, deploy or change a live system, suggest only the preparation it offers, or return none.');
   });
 
   it.each([
     ['Requested fix', /^Preserve .*refresh.*regression test/],
     ['Investigation found the cause', /^Fix .*validation.*regression test/],
     ['Agent named the next log check', /^Inspect .*log.*failing stage/],
+    ['User asked why a run fails', /^Fix .*branch.*regression test.*show me the change/],
     ['Read-only review', /^Compare the next branch .*recommend .*keep/],
     ['Local tests only', /^Run .*locally with pnpm/],
     ['Count was the entire request', null],
     ['Requested fix and tests are complete', null],
     ['Only deletion approval remains', null],
+    ['Work is done and only a deploy approval remains', null],
   ])('gives a valid advisor response for the example starting with "%s"', (scenario, action) => {
     const line = ADVISORY_INSTRUCTION.split('\n').find(line => line.startsWith(scenario));
     expect(line, `Missing example for ${scenario}`).toBeDefined();

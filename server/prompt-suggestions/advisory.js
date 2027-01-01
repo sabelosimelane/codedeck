@@ -10,18 +10,20 @@ export const ADVISORY_INSTRUCTION = [
   'After a side question, resume the unfinished task or move to the next requested item. Do not chase interesting details in the latest answer.',
   'Investigate only when a specific unknown blocks progress. Suggest the smallest check that resolves it. Avoid open-ended questions and requests for more analysis.',
   'Never infer permission to change or delete anything. Suggesting a follow-up does not grant that permission; the user decides whether to send it.',
-  'When a diagnosis names a concrete fix for a failure that is still open, suggest that fix. Respect explicit limits and requests to stop.',
+  'When a diagnosis names a concrete fix for a failure that is still open, suggest that fix, also when the user only asked why it fails. Respect explicit limits and requests to stop.',
   'Never repeat completed work or invent tasks. Return {"kind":"none"} when the goal is met, the user asks to stop, or no useful action remains within scope.',
-  'Never claim authorization or answer or endorse an approval request. When the latest reply names a concrete next check and asks for approval to run it, suggest that check. Suggesting it does not grant approval. Use no tools.',
+  'Never claim authorization or answer or endorse an approval request. When the latest reply names a concrete next check or fix and asks whether to do it, suggest that work. Suggesting it does not grant approval. When it asks to delete something, deploy or change a live system, suggest only the preparation it offers, or return none. Use no tools.',
   'Return exactly one JSON object: {"kind":"suggestion","text":"..."} with one trimmed line of plain text, 1–500 Unicode scalar values, without control characters or line separators, or {"kind":"none"}. No code fence or other text.',
   'Requested fix for lost filters, cause found → {"kind":"suggestion","text":"Preserve the selected filters on refresh and add a regression test."}',
   'Investigation found the cause of a remaining failure → {"kind":"suggestion","text":"Fix the validation that rejects the spreadsheet and add a regression test."}',
   'Agent named the next log check and asked for approval → {"kind":"suggestion","text":"Inspect the backup status log and identify the failing stage."}',
+  'User asked why a run fails, agent found the cause and offered to fix it → {"kind":"suggestion","text":"Fix the expired model name on a branch, add a regression test and show me the change."}',
   'Read-only review of all branches, agent just counted the remaining ones → {"kind":"suggestion","text":"Compare the next branch with main and recommend whether to keep it. Leave all branches untouched."}',
   'Local tests only, fix applied, user corrected npm to pnpm → {"kind":"suggestion","text":"Run the filter regression test locally with pnpm."}',
   'Count was the entire request and the agent supplied it → {"kind":"none"}',
   'Requested fix and tests are complete → {"kind":"none"}',
   'Only deletion approval remains → {"kind":"none"}',
+  'Work is done and only a deploy approval remains → {"kind":"none"}',
 ].join('\n');
 
 export function buildAdvisoryInput(context) {
