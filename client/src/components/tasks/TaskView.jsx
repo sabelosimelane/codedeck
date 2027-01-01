@@ -107,11 +107,11 @@ function MakeEvalCase({ run, step }) {
   return <button type="button" disabled={busy} onClick={make}>Make an eval case…</button>;
 }
 
-function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal, onAnswer, onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers, onApprove, onSendBack, onEditAgent }) {
+function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal, showTerminalQuestions, onAnswer, onLoadNotes, onLoadDecisions, onLoadReviews, onLoadAnswers, onApprove, onSendBack, onEditAgent }) {
   const progress = describeStepProgress(step);
   const loopTarget = step.repeat.mode === 'loop_back' ? run.steps.find(target => target.index === step.repeat.toStepIndex) : null;
   const resetKey = `${run.id}:${step.index}:${step.attempt}:${step.iteration}:${step.roundsCompleted}:${step.status}`;
-  const asking = isCurrent && run.status === 'needs_input';
+  const asking = isCurrent && run.status === 'needs_input' && showTerminalQuestions;
   const reviewing = isCurrent && run.status === 'awaiting_approval';
   return (
     <section aria-label={`Step ${step.name}`} className="task-step-detail" data-asking={asking || reviewing || undefined}>
@@ -290,6 +290,12 @@ export default function TaskView({
   const progress = progressLine(run.progress);
   const blockedCleanup = run.worktree?.state === 'removal_blocked' && run.worktree.detail ? describeBlockedCleanup(run.worktree.detail) : null;
   const adaptive = Boolean(run.objectiveId);
+  // Polls recreate the run object. Only reuse a decision about the same request in the same attempt.
+  const questions = adaptive ? run.inputRequest?.questions : null;
+  const truncated = run.inputRequest?.truncated;
+  const request = React.useMemo(() => questions ? { questions, truncated } : null,
+    [run.id, currentIndex, current.attempt, current.iteration, questions, truncated]);
+  const [terminalRequest, setTerminalRequest] = useState(null);
   const heading = (adaptive && inTask) || title === run.workflowName ? run.workflowName : `${title} · ${run.workflowName}`;
   const detailsId = React.useId();
   const toggle = useRef(null);
@@ -353,7 +359,8 @@ export default function TaskView({
         <PhaseTrack progress={run.progress} tone={status.tone} />
         {adaptive ? (
           <>
-            <RunClarificationsPanel key={`clarifications:${run.id}`} runId={run.id} updatedAt={run.updatedAt} />
+            <RunClarificationsPanel key={`clarifications:${run.id}`} runId={run.id} updatedAt={run.updatedAt}
+              inputRequest={request} onTerminalRequest={setTerminalRequest} />
             <RunHoldsPanel key={`holds:${run.id}`} runId={run.id} updatedAt={run.updatedAt} status={run.status} />
           </>
         ) : (
@@ -455,6 +462,7 @@ export default function TaskView({
         </nav>
         <div className="task-view-main">
           <StepDetail run={run} step={selected} inTask={inTask} isCurrent={selected.index === currentIndex}
+            showTerminalQuestions={request === null || terminalRequest === request}
             terminalOpen={selected.sessionId !== null && openSessionIds.has(selected.sessionId)}
             onOpenTerminal={onOpenTerminal} onAnswer={onAnswer} onLoadNotes={onLoadNotes} onLoadDecisions={onLoadDecisions}
             onLoadReviews={onLoadReviews} onLoadAnswers={onLoadAnswers} onApprove={onApprove} onSendBack={onSendBack}

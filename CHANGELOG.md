@@ -1,5 +1,19 @@
 # Changelog
 
+## [2027-01-01] - Show individual answers when an Adaptive workflow needs a decision
+
+### Executive Summary
+* CodeDeck now opens **Needs your input** when a workflow asks for individual decisions. You can answer one question and keep your drafts for the others.
+
+### Technical Details
+* **🐛 Bug Fix**
+  * The desktop previously offered **Send answers** for questions the server requires you to answer separately. Open questions now appear above earlier answers and work details. Unrelated technical questions keep their usual form.
+* **🛠️ Codebase**
+  * `client/src/components/tasks/TaskView.jsx` waits for the current request to be checked before showing the terminal answer form.
+  * `client/src/components/tasks/RunClarificationsPanel.jsx` matches each question against the current request and preserves the active form when an earlier reply arrives late.
+* **🧪 Tests**
+  * `client/src/components/tasks/__tests__/adaptive-owner-question-panel.test.jsx` covers individual replies, mixed requests, retries, draft retention and changes during delivery.
+
 ## [2027-01-01] - Staff independent Adaptive workflow tasks automatically
 
 ### Executive Summary
