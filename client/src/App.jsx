@@ -168,28 +168,27 @@ function AppContent() {
   const openRunCounts = usePipelineRunCounts(showToast);
   const assistantActivity = useAssistantActivity(showToast);
   // Above the project switch, so a driver that ends in another project is noticed too.
-  const drivers = useTerminalDrivers(showToast, sessionTitles, {
-    dismiss: dismissToast,
-    open(sessionId) {
-      const session = sessionStatus.find(item => item.sessionId === sessionId && item.alive);
-      // A named terminal still belongs to its project when its shell changes directory.
-      const matches = projects.filter(item => doesSessionBelongToProject(session, item));
-      const project = matches.find(item => isProjectSessionId(sessionId, item.name)) ?? matches[0];
-      if (!session || !project) {
-        showToast({ type: 'error', message: 'This terminal is no longer available in the workspace.' });
-        return false;
-      }
-      if (dashboardOpen) window.location.hash = '';
-      setActiveProject(project);
-      setAdoptedSessionIds(previous => {
-        const next = new Set(previous);
-        next.delete(sessionId);
-        return next;
-      });
-      setResumedSession({ project: project.name, sessionId });
-      return true;
-    },
-  });
+  // Shows one terminal: its project, its task and its tab, opening the tab when it has none.
+  const openSession = sessionId => {
+    const session = sessionStatus.find(item => item.sessionId === sessionId && item.alive);
+    // A named terminal still belongs to its project when its shell changes directory.
+    const matches = projects.filter(item => doesSessionBelongToProject(session, item));
+    const project = matches.find(item => isProjectSessionId(sessionId, item.name)) ?? matches[0];
+    if (!session || !project) {
+      showToast({ type: 'error', message: 'This terminal is no longer available in the workspace.' });
+      return false;
+    }
+    if (dashboardOpen) window.location.hash = '';
+    setActiveProject(project);
+    setAdoptedSessionIds(previous => {
+      const next = new Set(previous);
+      next.delete(sessionId);
+      return next;
+    });
+    setResumedSession({ project: project.name, sessionId });
+    return true;
+  };
+  const drivers = useTerminalDrivers(showToast, sessionTitles, { dismiss: dismissToast, open: openSession });
   const { tasks: authoritativeTasks, refresh: refreshTasks } = useTasks(showToast);
   const { tasks: openTasks, isTaskDismissed, dismiss, reopen, taskCreated, taskFinished } = useTaskTabs(authoritativeTasks, showToast);
   const worktreeGroupsByProject = useMemo(() => new Map(projects.map(project => [project.name, buildWorktreeGroups({
@@ -577,6 +576,7 @@ function AppContent() {
         onSelectWorktree={selectProjectWorktree}
         isTaskDismissed={isTaskDismissed}
         onReopenTask={reopenTask}
+        onOpenSession={openSession}
         waitingProjects={waitingProjects}
         shelvedProjects={shelvedProjects}
         activeProject={activeProject}

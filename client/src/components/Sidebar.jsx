@@ -207,7 +207,7 @@ const STATUS_COLORS = {
   dead: 'var(--danger)',
 };
 
-export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), assistantActivity = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), drivenSessions = new Map(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
+export default function Sidebar({ activeProjects, waitingProjects = [], openRunCounts = new Map(), assistantActivity = new Map(), worktreeGroupsByProject = new Map(), selectedWorktreeByProject = {}, onSelectWorktree = () => {}, isTaskDismissed = () => false, onReopenTask, onOpenSession, shelvedProjects, activeProject, isCompact, onSelect, onAdd, onRemove, onRename, onMarkWaiting, onActivateWaiting, onShelve, onUnshelve, onToggleCompact, onToggleFiles, showFileTree, sessionStatus, finishedSessionIds = new Set(), mutedStatusSessionIds = new Set(), onResetFinishedSession = () => {}, waitingSessionIds = new Set(), drivenSessions = new Map(), onBrowseFiles, onShowShortcuts, onRepositoriesChanged = () => {} }) {
   // Parked sessions stop pulsing and blinking here too — reusing the visual path
   // the mute drives, without joining the mute set the eye icon reports.
   const quietStatusSessionIds = getQuietStatusSessionIds(mutedStatusSessionIds, waitingSessionIds);
@@ -844,11 +844,11 @@ export default function Sidebar({ activeProjects, waitingProjects = [], openRunC
                     ) : (
                       <>
                         <WorktreeGroupHeader group={group} selected={selectedWorktreeByProject[project.name] === group.key} onClick={() => { if (!isActive) onSelect(project); onSelectWorktree(project.name, group.key); }} />
-                        <SidebarSessionRows sessions={sidebarSessionsForGroup(group, projSessions, session => getVisualTerminalStatus(session, finishedSessionIds, quietStatusSessionIds))} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} />
+                        <SidebarSessionRows sessions={sidebarSessionsForGroup(group, projSessions, session => getVisualTerminalStatus(session, finishedSessionIds, quietStatusSessionIds))} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} onOpenSession={onOpenSession} />
                       </>
                     )}
                   </React.Fragment>
-                )) : <SidebarSessionRows sessions={projSessions} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} />)}
+                )) : <SidebarSessionRows sessions={projSessions} finishedSessionIds={finishedSessionIds} quietStatusSessionIds={quietStatusSessionIds} mutedStatusSessionIds={mutedStatusSessionIds} waitingSessionIds={waitingSessionIds} drivenSessions={drivenSessions} onOpenSession={onOpenSession} />)}
               </div>
             );
           })}

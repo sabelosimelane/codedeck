@@ -208,6 +208,23 @@ describe('Sidebar', () => {
     const view = renderSidebar({ activeProjects: [project], activeProject: project, sessionStatus: [{ sessionId: 'Demo-1', cwd: '/tmp/demo', alive: true, title: 'Fix login redirects' }] });
     expect(view.getByText('Fix login redirects').title).toBe('Demo-1');
   });
+  it('opens the terminal whose row is clicked, without also selecting the project', () => {
+    global.fetch = vi.fn(async () => ({ ok: true, json: async () => ({}) }));
+    const demo = { name: 'Demo', path: '/tmp/demo' };
+    const other = { name: 'Other', path: '/tmp/other' };
+    const onOpenSession = vi.fn();
+    const onSelect = vi.fn();
+    const view = renderSidebar({ activeProjects: [demo, other], activeProject: demo, onOpenSession, onSelect, sessionStatus: [
+      { sessionId: 'Demo-1', cwd: '/tmp/demo', alive: true, title: 'Fix login redirects' },
+      { sessionId: 'Other-4', cwd: '/tmp/other', alive: true, title: null },
+    ] });
+    fireEvent.click(view.getByRole('button', { name: 'Go to terminal Fix login redirects' }));
+    expect(onOpenSession).toHaveBeenLastCalledWith('Demo-1');
+    fireEvent.click(view.getByRole('button', { name: 'Go to terminal Other-4' }));
+    expect(onOpenSession).toHaveBeenLastCalledWith('Other-4');
+    expect(onOpenSession).toHaveBeenCalledTimes(2);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
   let originalFetch;
 
   beforeEach(() => {
