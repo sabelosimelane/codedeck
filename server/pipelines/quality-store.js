@@ -199,6 +199,9 @@ export function createQualityStore(db, { now = () => new Date().toISOString() } 
     CREATE TRIGGER IF NOT EXISTS quality_events_no_delete BEFORE DELETE ON quality_events
       WHEN EXISTS (SELECT 1 FROM pipeline_runs WHERE id = OLD.run_id)
       BEGIN SELECT RAISE(ABORT, 'quality_events is immutable'); END;
+    CREATE INDEX IF NOT EXISTS idx_quality_events_kind_dedupe ON quality_events(kind, dedupe_key);
+    CREATE INDEX IF NOT EXISTS idx_quality_events_run_kind_seq ON quality_events(run_id, kind, seq);
+    CREATE INDEX IF NOT EXISTS idx_quality_events_recovery_rule ON quality_events(json_extract(body, '$.boardId'), json_extract(body, '$.subject')) WHERE kind = 'recovery';
   `);
 
   const selectSnapshots = db.prepare('SELECT * FROM quality_snapshots WHERE run_id = ? ORDER BY ordinal ASC');

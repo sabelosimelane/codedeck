@@ -253,4 +253,23 @@ describe('adaptive-recovery journal: everything else stays as it was', () => {
     const { [field]: _gone, ...rest } = journal.recovery(run.id)[0].body;
     expect(() => validateObjectiveRecord(RECOVERY_KIND, rest)).toThrow(field);
   });
+
+  it('uses indexes rather than full-table scans for objective openings, recovery rules, and per-run kind queries', () => {
+    const { db, run } = world();
+    const plan = (sql, ...params) => db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params).map(r => r.detail).join(' | ');
+
+    const openedPlan = plan("SELECT * FROM quality_events WHERE kind = 'objective' AND dedupe_key = ? ORDER BY rowid", 'objective:intake');
+    expect(openedPlan).toMatch(/SEARCH quality_events USING INDEX/);
+    expect(openedPlan).not.toMatch(/SCAN quality_events/);
+
+    const rulePlan = plan(
+      "SELECT * FROM quality_events WHERE kind = 'recovery' AND json_extract(body, '$.boardId') = ? AND json_extract(body, '$.subject') = ? ORDER BY json_extract(body, '$.sourceSeq')",
+      'b1', 'R1',
+    );
+    expect(rulePlan).toMatch(/SEARCH quality_events USING INDEX/);
+    expect(rulePlan).not.toMatch(/SCAN quality_events/);
+
+    const perRunKindPlan = plan("SELECT * FROM quality_events WHERE run_id = ? AND kind = 'recovery' ORDER BY seq", run.id);
+    expect(perRunKindPlan).toMatch(/idx_quality_events_run_kind_seq/);
+  });
 });
