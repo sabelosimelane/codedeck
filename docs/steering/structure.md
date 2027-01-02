@@ -33,7 +33,7 @@ client/ (React + Vite)               server/ (Express + node-pty)
                                     └──────────────────────────┘
 ```
 
-The backend is an Express app in `server/index.js` with WebSocket connection handling extracted to `server/ws-handler.js`. Route handlers remain in `index.js`. If it grows past ~400 lines, extract route groups into `server/routes/`.
+The backend is an Express app in `server/index.js` with modular REST routers in `server/routes/` (mounted from `index.js`) and WebSocket connection handling extracted to `server/ws-handler.js`.
 
 ## Directory Layout
 ```
@@ -93,10 +93,13 @@ codedeck/
 │   ├── db.js             # SQLite connection, schema, WAL mode
 │   ├── vitest.config.js  # Server-side test configuration
 │   └── __tests__/
-│       └── ws-handler.test.js  # Unit tests for WebSocket handler (90 tests)
+│       └── ws-handler.test.js  # Unit tests for WebSocket handler (plus suites for routes, tasks, pipelines, assistant, drivers, evals)
+├── shared/               # Pure ESM validation, rules, and protocol modules shared by server/ and client/
+├── scripts/              # Static checks (check-empty-catches, check-crew-boundary), workflow audit, and hooks
 ├── client/
 │   ├── index.html        # Vite entry
 │   ├── vite.config.js    # Dev server, proxy config
+│   ├── vitest.config.js  # Client-side test config (jsdom, maxWorkers: 1)
 │   └── src/
 │       ├── main.jsx      # React root
 │       ├── App.jsx       # Top-level state, project CRUD, layout
@@ -195,7 +198,7 @@ crew/
 - Consistent border radius: 4px for small elements, 6px for inputs, 8-12px for panels
 
 ### Backend Patterns
-- REST routes in `server/index.js` — grouped by concern with comment headers
+- REST routes live in `server/routes/` (mounted from `server/index.js`, grouped by concern)
 - WebSocket connection handling extracted to `server/ws-handler.js` — receives `(ws, req, sessions, runtime)` for testability via dependency injection
 - Terminal runtime contract in `server/terminal-runtime.js` — exported factory always enforces tmux-backed sessions, captures authoritative reconnect snapshots, and is injected into `ws-handler.js`
 - A terminal keeps its size across a backend restart and a lost tmux client: `ws-handler.js` attaches one that outlived the backend at the size its tmux window has (`getSessionSize`, `getSessionSizeAsync` on a host) and not at the size the first window asks for, and refuses the attachment when that size cannot be read. Only a window that takes control (`claim_control`) resizes a terminal, so a restart never reflows what an agent has drawn
@@ -225,9 +228,9 @@ crew/
 - Framework: Vitest + supertest (installed as devDependencies at workspace root)
 - Server test config: `server/vitest.config.js` with `maxWorkers: 1`
 - Its setup file `server/__tests__/helpers/bind-test-servers.js` binds every server a test starts without a host (supertest's `request(app)`) to 127.0.0.1. On the wildcard address its port can belong to another local process, whose answer the test then reads
-- Run server tests: `cd server && npx vitest --maxWorkers=1`
-- Existing tests: `server/__tests__/ws-handler.test.js` — 23 unit tests covering listener registration, WebSocket reference tracking, PTY output routing, exit handling, input forwarding, and spawn failure
-- Client tests: Vitest + React Testing Library for component tests (not yet set up)
+- Run server tests: `cd server && npx vitest run --maxWorkers=1`
+- Client tests: Vitest + React Testing Library (`client/vitest.config.js`, `jsdom`, `maxWorkers: 1`) — run with `cd client && npx vitest run --maxWorkers=1`
+- Crew tests: `cd crew && npx vitest run --maxWorkers=1` (Docker tests: `cd crew && npm run test:docker`)
 - See `docs/guidelines/testing.md` for full testing strategy
 
 ## Architectural Rules
