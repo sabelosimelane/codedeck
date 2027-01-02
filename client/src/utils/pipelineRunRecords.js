@@ -111,6 +111,9 @@ function checkAgentAssignment(step, guard, field) {
   if (Object.hasOwn(step, 'nextAgentId') || Object.hasOwn(step, 'nextAgentName')) {
     guard(text(step.nextAgentName) && step.nextAgentName.length <= 64, field('nextAgentName'));
   }
+  if (Object.hasOwn(step, 'nextAgentRound')) {
+    guard(step.kind === 'node' && step.nextAgentRound === true && isUuid(step.nextAgentId), field('nextAgentRound'));
+  }
   if (Object.hasOwn(step, 'nextAgentSource')) guard(isUuid(step.nextAgentId), field('nextAgentId'));
   for (const [source, fallback] of [['agentSource', 'fallbackAgent'], ['nextAgentSource', 'nextFallbackAgent']]) {
     if (Object.hasOwn(step, source)) guard(AGENT_ASSIGNMENT_SOURCES.includes(step[source]), field(source));

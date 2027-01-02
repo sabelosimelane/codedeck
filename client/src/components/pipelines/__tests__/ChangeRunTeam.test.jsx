@@ -134,3 +134,27 @@ it('shows the lost-prompt phrase of the agent chosen for a step', async () => {
   fireEvent.change(screen.getByLabelText('Develop agent'), { target: { value: '11111111-1111-4111-8111-111111111111' } });
   expect(await screen.findByText('Lost 20% of prompts (8 of 40) · 14d')).toBeTruthy();
 });
+
+it('queues the selected team with multiple overrides for the next iteration and preserves automatic development', async () => {
+  readDevelopmentAssignment.mockResolvedValueOnce(auto);
+  const agentId = '11111111-1111-4111-8111-111111111111';
+  const team = { id: '22222222-2222-4222-8222-222222222223', name: 'Testers', members: [{ role: 'Tester', agentId }],
+    revision: 1, createdAt: stopped.updatedAt, updatedAt: stopped.updatedAt };
+  listTeams.mockResolvedValueOnce([team]);
+  const check = { kind: 'node', role: 'Tester', agentName: 'Old' };
+  open({ ...stopped, status: 'running', currentStepIndex: 1, steps: [
+    { ...stopped.steps[0], agentId: 'parallel' },
+    { ...check, index: 1, name: 'Verify', repeat: { mode: 'once' }, nextAgentName: 'Queued' },
+    { ...check, index: 2, name: 'Test', repeat: { mode: 'loop_back', toStepIndex: 0 } },
+  ] });
+  const selector = await screen.findByLabelText('Team');
+  expect(screen.getByText(/current iteration.*unchanged/i)).toBeTruthy();
+  expect(screen.queryByLabelText(auto.toggleLabel)).toBeNull();
+  expect(screen.queryByLabelText('Develop agent')).toBeNull();
+  expect(screen.getByLabelText('Verify agent').selectedOptions[0].textContent).toBe('Queued');
+  fireEvent.change(selector, { target: { value: team.id } });
+  for (const name of ['Verify', 'Test']) fireEvent.change(screen.getByLabelText(name + ' agent'), { target: { value: agentId } });
+  fireEvent.click(screen.getByRole('button', { name: 'Apply next iteration' }));
+  expect(changeRunTeam).toHaveBeenCalledWith(stopped.id, { expectedUpdatedAt: stopped.updatedAt, nextIteration: true, teamId: team.id,
+    stepOverrides: { Verify: { agentId, effort: null }, Test: { agentId, effort: null } } });
+});

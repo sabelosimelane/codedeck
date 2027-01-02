@@ -122,7 +122,7 @@ function StepDetail({ run, step, inTask, isCurrent, terminalOpen, onOpenTerminal
         <span>{progress.detail ? `${progress.label} · ${progress.detail}` : progress.label}</span>
         {step.role && <span className="pipeline-run-muted">{step.role}</span>}
         {step.agentName && <span className="pipeline-run-muted">{step.agentName}</span>}
-        {step.nextAgentName && <span className="pipeline-run-muted">{`${step.index < run.currentStepIndex ? 'Next round' : 'Next pass'} · ${step.nextAgentName}`}</span>}
+        {step.nextAgentName && <span className="pipeline-run-muted">{`${step.nextAgentRound || step.index < run.currentStepIndex ? 'Next round' : 'Next pass'} · ${step.nextAgentName}`}</span>}
         {inTask && run.host === 'local' && ['complete', 'stopped', 'error'].includes(run.status)
           && step.kind === 'node' && ['Developer', 'Reviewer', 'Tester'].includes(step.role)
           && step.attempt > 0 && step.finishedAt && <MakeEvalCase run={run} step={step} />}
@@ -343,8 +343,7 @@ export default function TaskView({
             </button>}
             {run.actions?.stop && !['interrupted', 'stopped', 'error', 'complete'].includes(run.status) && !(pause && run.actions?.continue) && <button type="button" onClick={() => onStop(run.id)}>Stop</button>}
             {run.actions?.continue && !pause && <button type="button" onClick={() => onContinue(run.id)} className={status.primaryAction === 'continue' ? 'pipeline-run-primary' : undefined}>Continue</button>}
-            {/* Always in view until the run is complete, so it can be found; the backend only takes it from a run that is not working. */}
-            {run.status !== 'complete' && <ChangeRunTeam run={run} disabledReason={run.actions?.resume ? null : 'Stop the run to change its team. Steps already done keep their agents.'} />}
+            <ChangeRunTeam run={run} />
             {run.actions?.finish === true && typeof onFinish === 'function' && (
               <button type="button" title="Completes the run as it stands. It is shown as ended at its limit, not verified, and the open items stay listed in the run quality panel."
                 onClick={() => setPendingConfirm({ runId: run.id, kind: 'finish' })}>Finish with open items</button>
