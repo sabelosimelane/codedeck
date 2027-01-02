@@ -5727,6 +5727,50 @@ it('checks team field boundaries and rejects unsupported run selections before c
 });
 
 describe('changing a running workflow’s team', () => {
+  it('queues a team and overrides for the next iteration without restaffing this round', async () => {
+    const ctx = await setup();
+    const { agent } = await seedReady(ctx);
+    const next = ctx.agentStore.create(agentBody({ name: 'New developer' }));
+    const reviewer = ctx.agentStore.create(agentBody({ name: 'New reviewer' }));
+    const team = createTeamStore(ctx.db).create({ name: 'Next', members: [{ role: 'Developer', agentId: next.id }] });
+    const workflow = ctx.workflowStore.create({ name: 'Rounds', agentsDecide: false,
+      nodes: [node(agent.id), node(agent.id, { name: 'Check', repeat: { mode: 'loop_back', max: 3, to: 'Develop' } })] });
+    const started = (await request(ctx.app).post(base + '/runs').send({
+      project: 'Demo', input: 'fix', workflowId: workflow.id, requestId: 'next-team',
+    }).expect(201)).body;
+    const run = ctx.runStore.get(started.id);
+    const currentTime = run.updatedAt;
+    const current = ctx.runStore.update(run.id, { status: 'running', currentStepIndex: 1,
+      steps: run.steps.map((step, i) => i === 1 ? { ...step, status: 'running', sessionId: 'Demo-1', attempt: 1, startedAt: currentTime } : step) });
+    for (const marker of [true, false, null, 'true']) {
+      const steps = current.definition.steps.map((step, i) => i === 1 ? { ...step, nextAgentRound: marker } : step);
+      expect(() => ctx.runStore.update(run.id, { definition: { ...current.definition, steps } })).toThrow(/nextAgentRound/);
+    }
+    const put = body => request(ctx.app).put(base + '/runs/' + run.id + '/team').send(body);
+    const change = { expectedUpdatedAt: current.updatedAt, nextIteration: true, teamId: team.id, stepOverrides: { Check: reviewer.id } };
+    const updated = (await put(change).expect(200)).body;
+    expect(updated.steps.slice(1).every(step => step.nextAgentRound)).toBe(true);
+    expect(updated.steps.slice(1).map(step => [step.agentId, step.nextAgentId])).toEqual([[agent.id, next.id], [agent.id, reviewer.id]]);
+    await put(change).expect(409);
+    const queued = ctx.runStore.get(run.id);
+    expect(queued.steps).toEqual(current.steps);
+    const checking = applyEvent(queued, { type: 'step_complete', at: currentTime });
+    expect(checking.definition.steps[2].agent.id).toBe(agent.id);
+    checking.steps[2].status = 'running';
+    checking.steps[2].startedAt = currentTime;
+    const round = applyEvent(checking, { type: 'loop_back', at: currentTime, toStepIndex: 1 });
+    expect(round.definition.steps.slice(1).map(step => step.agent.id)).toEqual([next.id, reviewer.id]);
+    expect(round.steps[1]).toMatchObject({ sessionId: null, priorSessionIds: ['Demo-1'] });
+    expect(round.currentStepIndex).toBe(1);
+    const complete = applyEvent(checking, { type: 'step_complete', at: currentTime });
+    expect(complete.definition.steps).toEqual(current.definition.steps);
+    checking.status = 'limit_paused';
+    checking.steps[2].status = 'limit_reached';
+    const continued = applyEvent(checking, { type: 'continue', at: currentTime });
+    expect(continued.currentStepIndex).toBe(1);
+    expect(continued.definition.steps.slice(1).map(step => step.agent.id)).toEqual([next.id, reviewer.id]);
+  });
+
   it.each([
     ['pending', 0, 'pending', 'Report', false],
     ['running', 1, 'pending', 'Verify', false],
@@ -5755,6 +5799,28 @@ describe('changing a running workflow’s team', () => {
     expect(updated.status).toBe(status);
   });
 
+  it('keeps the running pass intact and staffs unstarted work on its next dispatch', async () => {
+    const ctx = await setup();
+    const { agent } = await seedReady(ctx);
+    const replacement = ctx.agentStore.create(agentBody({ name: 'Successor' }));
+    const workflow = ctx.workflowStore.create({ name: 'Passes', agentsDecide: false,
+      nodes: [node(agent.id, { repeat: { mode: 'until_complete', max: 3 } }), node(agent.id, { name: 'Report' })] });
+    const started = (await request(ctx.app).post(base + '/runs').send({
+      project: 'Demo', input: 'fix', workflowId: workflow.id, requestId: 'next-pass',
+    }).expect(201)).body;
+    const run = ctx.runStore.get(started.id);
+    const currentTime = run.updatedAt;
+    const current = ctx.runStore.update(run.id, { status: 'running', currentStepIndex: 1,
+      steps: run.steps.map((step, i) => i === 1 ? { ...step, status: 'running', sessionId: 'Demo-1', attempt: 1, startedAt: currentTime } : step) });
+    const url = base + '/runs/' + run.id + '/team';
+    const change = { expectedUpdatedAt: current.updatedAt, nextIteration: true, stepOverrides: { Develop: replacement.id, Report: replacement.id } };
+    await request(ctx.app).put(url).send({ ...change, developmentOptOut: true }).expect(409);
+    const result = (await request(ctx.app).put(url).send(change).expect(200)).body;
+    expect(result.steps[1]).toMatchObject({ agentId: agent.id, nextAgentId: replacement.id, sessionId: 'Demo-1' });
+    expect(result.steps[2].agentId).toBe(replacement.id);
+    expect(applyEvent(ctx.runStore.get(run.id), { type: 'agent_switched', at: currentTime }).definition.steps[1].agent.id).toBe(replacement.id);
+  });
+
   it('rejects invalid live edits and separates invalid fields from state conflicts', async () => {
     const ctx = await setup();
     const { agent } = await seedReady(ctx);
@@ -5765,7 +5831,7 @@ describe('changing a running workflow’s team', () => {
     const payload = { expectedUpdatedAt: run.updatedAt, stepOverrides: { Verify: agent.id } };
     const put = body => request(ctx.app).put(url).set('Content-Type', 'application/json').send(body);
     for (const body of [
-      '{', 'null', { ...payload, stepOverrides: [] }, { ...payload, stepOverrides: {} },
+      '{', 'null', ...[null, false, 'true', 1].map(nextIteration => ({ ...payload, nextIteration })), { ...payload, stepOverrides: [] }, { ...payload, stepOverrides: {} },
       { ...payload, stepOverrides: Object.fromEntries(Array.from({length:33}, (_, i) => ['step-' + i, agent.id])) },
       { ...payload, stepOverrides: { ['x'.repeat(65)]: agent.id } },
       { ...payload, stepOverrides: { Verify: '<script>' } },

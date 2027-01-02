@@ -570,3 +570,15 @@ describe('phase budgets in a run', () => {
     expect(() => parseRun(pausedPhased(limitPause))).toThrow(field);
   });
 });
+
+it('requires a queued node assignment for next-round team changes in both run projections', () => {
+  const run = validRun();
+  const node = { ...run.steps[0], kind: 'node', nextAgentRound: true };
+  const valid = { ...node, nextAgentId: 'c410a1b2-3456-4789-8abc-def012345678', nextAgentName: 'Replacement' };
+  for (const parse of [parseRun, parseRunAutonomy]) {
+    expect(() => parse({ ...run, steps: [valid] })).not.toThrow();
+    for (const step of [node, { ...valid, kind: 'setup' }, ...[null, false, 'true', 1].map(nextAgentRound => ({ ...valid, nextAgentRound }))]) {
+      expect(() => parse({ ...run, steps: [step] })).toThrow('nextAgentRound');
+    }
+  }
+});

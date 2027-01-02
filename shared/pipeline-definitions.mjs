@@ -724,6 +724,8 @@ export function firstReassignableStep(steps, current) {
 
 const LIVE_ASSIGNMENT_STATUSES = new Set(['pending', 'running', 'needs_input', 'awaiting_approval', 'limit_paused']);
 
+export const isLiveAssignmentStatus = status => LIVE_ASSIGNMENT_STATUSES.has(status);
+
 export function liveAgentChangeTiming(status, definitions, progress, current, index) {
   if (!LIVE_ASSIGNMENT_STATUSES.has(status) || definitions[index]?.kind !== 'node') return null;
   const step = progress[index];
@@ -740,7 +742,10 @@ export function liveAgentChangeTiming(status, definitions, progress, current, in
 
 export function validateTeamChange(body) {
   const errors = [];
-  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides', 'developmentOptOut'])) return errors;
+  if (!rejectUnknown(errors, body, ['expectedUpdatedAt', 'teamId', 'stepOverrides', 'developmentOptOut', 'nextIteration'])) return errors;
+  if (Object.hasOwn(body, 'nextIteration') && body.nextIteration !== true) {
+    add(errors, 'nextIteration', 'Use true to change the next iteration');
+  }
   const stamp = body.expectedUpdatedAt;
   if (typeof stamp !== 'string' || Number.isNaN(Date.parse(stamp)) || new Date(stamp).toISOString() !== stamp) {
     add(errors, 'expectedUpdatedAt', 'Use the timestamp of the run being edited');

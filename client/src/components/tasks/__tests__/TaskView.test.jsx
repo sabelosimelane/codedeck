@@ -152,6 +152,18 @@ describe('TaskView', () => {
     expect(screen.queryByRole('button', { name: 'Change agent' })).toBeNull();
   });
 
+  it('labels team changes as next round on the active step and in its individual editor', async () => {
+    const active = run();
+    active.steps[1] = { ...active.steps[1], nextAgentName: 'Replacement', nextAgentRound: true };
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true, json: async () => ({ data: [], page: { hasNextPage: false } }),
+    });
+    view({ run: active, onChangeAgent: vi.fn() });
+    fireEvent.click(screen.getByRole('button', { name: 'Change agent' }));
+    await screen.findByText(/Add a saved agent/);
+    expect(screen.getAllByText('Next round · Replacement')).toHaveLength(2);
+  });
+
   it('shows the effective agent and the next-round choice on a completed node', () => {
     const active = run();
     active.currentStepIndex = 2;
@@ -613,11 +625,11 @@ describe('TaskView', () => {
   });
 });
 
-it('keeps Change team in view while the run works, disabled with the reason, and drops it once the run is complete', () => {
+it('enables Change team during a run and hides it after completion', () => {
   view({ run: run({ actions: { ...run().actions, resume: false } }) });
   const change = screen.getByRole('button', { name: 'Change team' });
-  expect(change.disabled).toBe(true);
-  expect(change.title).toBe('Stop the run to change its team. Steps already done keep their agents.');
+  expect(change.disabled).toBe(false);
+  expect(change.title).toMatch(/next iteration/i);
   cleanup();
   view({ run: run({ status: 'complete', finishedAt: '2026-11-19T10:05:00.000Z', actions: { ...run().actions, stop: false, resume: false } }) });
   expect(screen.queryByRole('button', { name: 'Change team' })).toBeNull();

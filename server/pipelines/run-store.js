@@ -193,9 +193,12 @@ function validateDefinitionStep(id, index, step) {
   const prefix = `definition.steps[${index}]`;
   if (!isPlainObject(step)) fieldError(id, prefix, 'must be an object');
   for (const key of Object.keys(step)) {
-    if (!['kind', 'name', 'role', 'prompt', 'repeat', 'agent', 'readOnly', 'approval', 'askOwner', 'inspectCleanCommit', 'reviewCapability', 'testCapability', 'suiteCapability', 'commitCapability', 'nextAgent'].includes(key)) {
+    if (!['kind', 'name', 'role', 'prompt', 'repeat', 'agent', 'readOnly', 'approval', 'askOwner', 'inspectCleanCommit', 'reviewCapability', 'testCapability', 'suiteCapability', 'commitCapability', 'nextAgent', 'nextAgentRound'].includes(key)) {
       fieldError(id, `${prefix}.${key}`, 'unknown field');
     }
+  }
+  if (Object.hasOwn(step, 'nextAgentRound') && (step.nextAgentRound !== true || !step.nextAgent || step.kind !== 'node')) {
+    fieldError(id, `${prefix}.nextAgentRound`, 'requires true and a queued node agent');
   }
   if (step.kind !== 'setup' && step.kind !== 'node') {
     fieldError(id, `${prefix}.kind`, 'must be setup or node');
@@ -238,6 +241,7 @@ function validateDefinitionStep(id, index, step) {
     ...(Object.hasOwn(step, 'reviewCapability') ? { reviewCapability: step.reviewCapability } : {}),
     prompt: requireString(id, `${prefix}.prompt`, step.prompt, { max: 16384, singleLine: false }),
     repeat: validateRepeat(id, `${prefix}.repeat`, step.repeat, index),
+    ...(step.nextAgentRound && { nextAgentRound: true }),
     ...(Object.hasOwn(step, 'nextAgent') && { nextAgent: validateDefinitionAgent(id, `${prefix}.nextAgent`, step.nextAgent, step) }),
     agent: validateDefinitionAgent(id, `${prefix}.agent`, step.agent, step),
   };

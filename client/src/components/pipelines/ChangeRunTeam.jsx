@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { firstReassignableStep, isDevelopmentStep, missingTeamRoles, teamMemberForRole } from '../../../../shared/pipeline-definitions.mjs';
+import { firstReassignableStep, isDevelopmentStep, isLiveAssignmentStatus, missingTeamRoles, teamMemberForRole } from '../../../../shared/pipeline-definitions.mjs';
 import { readDevelopmentAssignment } from './AgentSettings';
 import { changeRunTeam, listAgents, listTeams } from '../../utils/pipelinesApi';
 import { parseAgent, parseTeam } from '../../utils/pipelineRecords';
@@ -12,6 +12,7 @@ import { EffortField } from './definitionForm';
 import { launchCommandEfforts } from '../../../../shared/agent-presets.mjs';
 
 function AssignmentDialog({ run, onClose }) {
+  const live = isLiveAssignmentStatus(run.status);
   const [choices, setChoices] = useState(null);
   const [teamId, setTeamId] = useState('');
   const [overrides, setOverrides] = useState({});
@@ -36,7 +37,8 @@ function AssignmentDialog({ run, onClose }) {
   const reliability = useAgentReliability(true);
   const development = choices?.development;
   const preferenceChanged = development && optOut !== (run.developmentOptOut === true);
-  const managed = step => development && !optOut && isDevelopmentStep(step);
+  const managed = step => development && !optOut && isDevelopmentStep(step)
+    && (!live || development.launcherIds.includes(step.agentId));
   const teamSteps = steps.filter(step => !managed(step));
   const stepOverrides = Object.fromEntries(teamSteps.filter(step => Object.hasOwn(overrides, step.name)).map(step => [step.name, overrides[step.name]]));
   const team = choices?.teams.find(item => item.id === teamId);
@@ -63,7 +65,7 @@ function AssignmentDialog({ run, onClose }) {
   const needsReplacement = teamSteps.filter(step => excluded(step, selectedFor(step)?.agentId));
   const applyTeam = team && teamSteps.length > 0;
   const ready = choices && teamCompatible && (preferenceChanged || applyTeam || Object.keys(stepOverrides).length > 0)
-    && !(development?.problem && !optOut) && !needsReplacement.length
+    && (live || optOut || !development?.problem) && !needsReplacement.length
     && teamSteps.every(step => Object.hasOwn(stepOverrides, step.name) || assignedName(step));
   async function apply() {
     setBusy(true);
@@ -71,6 +73,7 @@ function AssignmentDialog({ run, onClose }) {
     try {
       await changeRunTeam(run.id, {
         expectedUpdatedAt: run.updatedAt,
+        ...(live && { nextIteration: true }),
         ...(applyTeam && { teamId }),
         ...(preferenceChanged && { developmentOptOut: optOut }),
         ...(Object.keys(stepOverrides).length > 0 && { stepOverrides }),
@@ -82,19 +85,21 @@ function AssignmentDialog({ run, onClose }) {
     }
   }
   return <Dialog title="Change team" onClose={onClose} busy={busy}
-    subtitle="Choose agents for the remaining work, including repeat rounds. Resume when you’re ready."
+    subtitle={live ? 'The current iteration stays unchanged. Your choices apply from the next iteration.'
+      : 'Choose agents for the remaining work, including repeat rounds. Resume when you’re ready.'}
     footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button>
-      <Button variant="primary" disabled={!ready || busy} onClick={apply}>Apply to run</Button></>}>
+      <Button variant="primary" disabled={!ready || busy} onClick={apply}>{live ? 'Apply next iteration' : 'Apply to run'}</Button></>}>
     {error && <Note tone="danger" role="alert">{error}</Note>}
     {!choices && !error && <span role="status">Loading teams…</span>}
     {choices && <>
-      {development && <label className="pipeline-hint">
+      {development && !live && <label className="pipeline-hint">
         <input type="checkbox" checked={!optOut} disabled={busy} onChange={event => setOptOut(!event.target.checked)} />
         {' '}{development.toggleLabel}
       </label>}
-      {development && !optOut && (development.problem
+      {development && !live && !optOut && (development.problem
         ? <Note tone="danger" role="alert">{development.problem}</Note>
         : <Note>{preferenceChanged ? 'Apply this change before resuming.' : 'Resume uses this assignment automatically without clicking Apply to run.'}</Note>)}
+      {live && steps.some(managed) && <Note>Automatic development stays on. Stop the run to change that setting.</Note>}
       {needsReplacement.length > 0 && <Note tone="warning">Choose another agent or team for {needsReplacement.map(step => step.name).join(', ')}.</Note>}
       {teamSteps.length > 0 && <Field label="Team"><Select label="Team" value={teamId} disabled={busy} onChange={id => { setTeamId(id); setOverrides({}); }}>
         <option value="">Current run assignments</option>
@@ -107,7 +112,7 @@ function AssignmentDialog({ run, onClose }) {
         })}
       </Select></Field>}
       {teamSteps.length > 0 && choices.teams.length === 0 && <Note>Create a team in Settings → Workflows, or choose an agent for a step below.</Note>}
-      {steps.map(step => <Field key={step.index} label={[step.name, step.role, step.index < run.currentStepIndex && 'next round'].filter(Boolean).join(' · ')}>
+      {steps.map(step => <Field key={step.index} label={[step.name, step.role, !live && step.index < run.currentStepIndex && 'next round'].filter(Boolean).join(' · ')}>
         {managed(step) ? <span className="pipeline-hint">{development.label ?? 'Check development settings'}</span> : <>
         <Select label={`${step.name} agent`} disabled={busy} value={overrides[step.name]?.agentId ?? ''}
           onChange={value => setOverrides(current => {
@@ -133,11 +138,12 @@ function AssignmentDialog({ run, onClose }) {
   </Dialog>;
 }
 
-/** `disabledReason`: why the team cannot be changed now (the run is working); the button stays in view with it as its title. */
-export default function ChangeRunTeam({ run, disabledReason = null }) {
+export default function ChangeRunTeam({ run }) {
   const [editing, setEditing] = useState(null);
+  const live = isLiveAssignmentStatus(run.status);
+  if (run.status === 'complete' || (!live && run.actions?.resume === false)) return null;
   return <>
-    <button type="button" onClick={() => setEditing(run)} disabled={disabledReason !== null} title={disabledReason ?? undefined}>Change team</button>
+    <button type="button" onClick={() => setEditing(run)} title={live ? 'Change team for the next iteration' : undefined}>Change team</button>
     {editing && <AssignmentDialog run={editing} onClose={() => setEditing(null)} />}
   </>;
 }

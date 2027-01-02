@@ -1,5 +1,23 @@
 # Changelog
 
+## [2027-01-02] - Change workflow teams on the next iteration
+
+### Executive Summary
+* Owners can choose a new team or change several agents while a workflow runs. The current round finishes with its original agents and the next round picks up the new assignments.
+
+### Technical Details
+* **✨ New Feature**
+  * `client/src/components/pipelines/ChangeRunTeam.jsx`, `PipelineRunsBar.jsx` and `client/src/components/tasks/TaskView.jsx` let owners schedule changes from either view.
+  * `client/src/components/pipelines/ChangeRunAgent.jsx` and `client/src/utils/pipelineRunRecords.js` display and validate next-round assignments.
+* **🔌 API/Interface**
+  * `shared/pipeline-definitions.mjs`, `server/routes/pipelines.js` and `docs/steering/api-standards.md` define and validate the next-iteration option while preserving single-agent edits.
+* **🛠️ Codebase**
+  * `server/pipelines/run-store.js` and `run-view.js` persist and show queued agents.
+  * `server/pipelines/run-machine.js`, `run-engine.js` and `development-assignment.js` apply changes at round boundaries and preserve quota recovery.
+* **🧪 Tests**
+  * `server/__tests__/pipelines-api.test.js` and `pipeline-run-engine.test.js` cover scheduling, stale edits, new rounds and quota handling.
+  * `ChangeRunTeam.test.jsx`, `PipelineRunsBar.test.jsx`, `TaskView.test.jsx` and `pipelineRunRecords.test.js` cover the active controls and assignment labels.
+
 ## [2027-01-02] - Recover Adaptive runs from usage limits and queue verification
 
 ### Executive Summary
