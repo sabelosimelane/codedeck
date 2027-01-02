@@ -149,7 +149,7 @@ await import(${JSON.stringify(STAND_IN)});
 const pending = () => ({ status: 'pending', sessionId: null, priorSessionIds: [], attempt: 0, iteration: 0, roundsCompleted: 0, detail: null,
   startedAt: null, finishedAt: null, elapsedMs: 0 });
 
-export async function startStage({ succeed }) {
+export async function startStage({ succeed, agentsDecide = true }) {
   const root = mkdtempSync('/tmp/recovery-server-');
   const file = name => path.join(root, name);
   const [home, main, worktree, log] = ['home', 'main', 'work', 'agent.jsonl'].map(file);
@@ -158,7 +158,7 @@ export async function startStage({ succeed }) {
   const saved = { TMUX_TMPDIR: process.env.TMUX_TMPDIR, TMUX: process.env.TMUX };
   delete process.env.TMUX;
   process.env.TMUX_TMPDIR = root;
-  const stage = { root, home, worktree, log, runId, notesDir, saved, offset: 0, port: 0, started: [], verifySessions: new Set(), verifying: [], warnings: [] };
+  const stage = { root, home, worktree, log, runId, notesDir, saved, agentsDecide, offset: 0, port: 0, started: [], verifySessions: new Set(), verifying: [], warnings: [] };
   try {
     mkdirSync(main);
     git(main, 'init', '-q', '-b', 'main');
@@ -232,7 +232,7 @@ function newRun(stage) {
     id: runId, requestId: `req-${runId.slice(0, 8)}`, workflowId, project: 'Demo', host: 'local', input,
     status: 'pending', stopReason: null, currentStepIndex: 0, error: null,
     definition: {
-      workflowId, workflowName: 'Adaptive', workflowRevision: 1, agentsDecide: true, inputMode: 'descriptive', progressFile: null, notesDir, closureCapability: 'delivery-v1',
+      workflowId, workflowName: 'Adaptive', workflowRevision: 1, agentsDecide: stage.agentsDecide, inputMode: 'descriptive', progressFile: null, notesDir, closureCapability: 'delivery-v1',
       steps: [node('Develop', 'Developer', pinned(developer), { mode: 'once' }),
         node('Verify', 'Tester', pinned(verifier), { mode: 'loop_back', toStepIndex: 0, max: 6 }, { testCapability: 'test-v1' })],
       adaptive: { policy: 'adaptive-v1', intent: 'deliver', obligations, obligationsDigest: sha(contents),

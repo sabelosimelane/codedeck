@@ -1,5 +1,8 @@
 import { createHash } from 'node:crypto';
 import { obligationsFile } from '../../shared/adaptive-workflow.mjs';
+import { AUTONOMOUS_REPAIR_HOLD_ANSWER, MAX_AUTONOMOUS_HOLD_RETRIES } from '../../shared/pipeline-definitions.mjs';
+import { HOLD_ADVICE } from '../../shared/owner-questions.mjs';
+import { isBareAcceptance } from '../../crew/src/service-questions.js';
 
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -129,12 +132,12 @@ function setup({ recoveryHolds, onNoteRead, db = new Database(':memory:'), resol
   return { db, runStore, noteStore, engine, write, startSession, started: () => started };
 }
 
-function makeRun(runStore, {adaptive = true, verify = false, sameAgent = false, developerSession = null, verifierSession = null, formerSessions = [], returning = false, intent = 'deliver', progressFile = null, max = 3, noProgressRounds} = {}) {
+function makeRun(runStore, {adaptive = true, verify = false, sameAgent = false, developerSession = null, verifierSession = null, formerSessions = [], returning = false, intent = 'deliver', progressFile = null, max = 3, noProgressRounds, agentsDecide = true, askOwner = false} = {}) {
   const obligations = [{id:'O1', source:{path:'request',digest:'a'.repeat(64),line:1,section:null}, occurrence:1, text:'Show the total', phase:null}];
   const definition = {
     workflowId:'a2d0b1c2-3456-4789-8abc-def012345678', workflowName:'Feature', workflowRevision:1,
-    agentsDecide:true, progressFile, notesDir:NOTES,
-    steps:[node('Develop','Developer'), node('Verify','Tester',{
+    agentsDecide, progressFile, notesDir:NOTES,
+    steps:[node('Develop','Developer', { askOwner }), node('Verify','Tester',{
       agent:sameAgent ? agent : {...agent, id:'b210a1b2-3456-4789-8abc-def012345678', name:'reviewer'},
       repeat:{mode:'loop_back',toStepIndex:0,max,...(noProgressRounds !== undefined && {noProgressRounds})},
     })],
@@ -485,18 +488,85 @@ describe('adaptive recovery in the run engine', () => {
   });
 
   it.each([
-    ['open hold', async () => [{questionId:'Q1'}]],
-    ['failed hold read', async () => { throw new Error('journal unavailable'); }],
-  ])('leaves Develop input with the owner on %s', async (_label, read) => {
+    ['failed hold read', {}, async () => { throw new Error('journal unavailable'); }],
+    ['open hold when agents do not decide', { agentsDecide: false }, async () => [{ questionId: 'Q1', generation: 1, state: 'open' }]],
+    ['open hold on askOwner step', { askOwner: true }, async () => [{ questionId: 'Q1', generation: 1, state: 'open' }]],
+  ])('leaves Develop input with the owner on %s', async (_label, options, read) => {
     const recoveryHolds=vi.fn(read);
     const ctx=setup({recoveryHolds});
-    const run=makeRun(ctx.runStore);
+    const run=makeRun(ctx.runStore, options);
     ctx.engine.start(run.id);
     await vi.waitFor(()=>expect(ctx.started()).not.toBeNull());
     ctx.write.mockClear();
     ctx.started().signal('needs_input');
     await vi.waitFor(()=>expect(ctx.runStore.get(run.id).status).toBe('needs_input'));
-    expect(recoveryHolds).toHaveBeenCalledWith(run.id);
+    if (options.agentsDecide !== false && !options.askOwner) expect(recoveryHolds).toHaveBeenCalledWith(run.id);
+    expect(ctx.write).not.toHaveBeenCalled();
+  });
+
+  it('handles a repair hold autonomously when agents decide and stops cleanly once bounded retries are exhausted', async () => {
+    expect(isBareAcceptance(AUTONOMOUS_REPAIR_HOLD_ANSWER, HOLD_ADVICE)).toBe(false);
+    let generation = 1;
+    const recoveryHolds = vi.fn(async () => [{
+      boardId: 'board-1',
+      questionId: `board-1:Q${generation + 2}`,
+      ruleId: 'R2',
+      key: 'rules.inline.edit.keeps.opened.version',
+      generation,
+      state: 'open',
+      reason: generation === 1 ? 'specialist_failed' : 'owner_attempt_failed',
+      question: 'Repair blocked: R2, rules.inline.edit.keeps.opened.version.',
+      options: ['Try once more, the way I describe'],
+    }]);
+    const ctx = setup({ recoveryHolds });
+    const run = makeRun(ctx.runStore, { agentsDecide: true });
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull());
+    ctx.write.mockClear();
+
+    // First hold (generation 1): auto-answered with a concrete recovery instruction, never paused for the owner.
+    ctx.started().signal('needs_input');
+    await vi.waitFor(() => expect(ctx.write).toHaveBeenCalledWith('\r'));
+    const written = ctx.write.mock.calls.map(([chunk]) => chunk).join('');
+    expect(written).toContain(AUTONOMOUS_REPAIR_HOLD_ANSWER);
+    expect(ctx.runStore.get(run.id).status).toBe('running');
+
+    // Second hold after the bounded autonomous retry fails (generation 2): stops cleanly without asking the owner.
+    generation = MAX_AUTONOMOUS_HOLD_RETRIES + 1;
+    ctx.write.mockClear();
+    ctx.started().signal('needs_input');
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id).status).toBe('stopped'));
+    const finalRun = ctx.runStore.get(run.id);
+    expect(finalRun.stopReason).toBe('no_progress');
+    expect(finalRun.steps[0].detail).toContain('R2 (rules.inline.edit.keeps.opened.version)');
+    expect(ctx.write).not.toHaveBeenCalled();
+  });
+
+  it('bounds autonomous repair hold retries even when the same generation is re-asked', async () => {
+    const recoveryHolds = vi.fn(async () => [{
+      boardId: 'board-1',
+      questionId: 'board-1:Q3',
+      ruleId: 'R2',
+      key: 'rules.inline.edit.keeps.opened.version',
+      generation: 1,
+      state: 'open',
+      question: 'Repair blocked: R2, rules.inline.edit.keeps.opened.version.',
+      options: ['Try once more, the way I describe'],
+    }]);
+    const ctx = setup({ recoveryHolds });
+    const run = makeRun(ctx.runStore, { agentsDecide: true });
+    ctx.engine.start(run.id);
+    await vi.waitFor(() => expect(ctx.started()).not.toBeNull());
+    ctx.write.mockClear();
+
+    ctx.started().signal('needs_input');
+    await vi.waitFor(() => expect(ctx.write).toHaveBeenCalledWith('\r'));
+    expect(ctx.runStore.get(run.id).status).toBe('running');
+
+    ctx.write.mockClear();
+    ctx.started().signal('needs_input');
+    await vi.waitFor(() => expect(ctx.runStore.get(run.id).status).toBe('stopped'));
+    expect(ctx.runStore.get(run.id).stopReason).toBe('no_progress');
     expect(ctx.write).not.toHaveBeenCalled();
   });
 

@@ -22,14 +22,14 @@ async function held() {
   await waitForRun(stage, ['needs_input', 'complete', 'stopped', 'error']);
   expect(stage.repairPrompt).toMatch(/^REPAIR_RECOVERY \{/m);
   expect(run(stage).status, await state(stage)).toBe('needs_input');
-  const shown = await until(async () => { const now = await view(stage); return now.holds?.length && now; }, 'the hold to be shown', 15_000, () => state(stage));
+  const shown = await until(async () => { const now = await view(stage); return now.holds?.length && now.ready === 0 && now; }, 'the hold to be shown', 15_000, () => state(stage));
   expect(shown.holds).toHaveLength(1);
   return shown;
 }
 
 describe('A09 and A10: one rule cannot be repaired', () => {
   it('holds A and B while C is merged, keeps the hold over a restart and uses one answer once', async () => {
-    stage = await startStage({ succeed: [4] });
+    stage = await startStage({ succeed: [4], agentsDecide: false });
     const shown = await held();
     const [hold] = shown.holds;
     const { a, b, c, eventId } = board(stage);
@@ -44,8 +44,8 @@ describe('A09 and A10: one rule cannot be repaired', () => {
     expect([a.status, b.status, c.status]).toEqual(['open', 'open', 'merged']);
     expect(eventId('claim', b.id)).toBeUndefined();
 
-    // The workflow lets agents decide, and time passes: nobody answers for the owner and nothing starts.
-    expect(run(stage).definition.agentsDecide).toBe(true);
+    // The workflow waits for the owner, and time passes: nobody answers for the owner and nothing starts.
+    expect(run(stage).definition.agentsDecide).toBe(false);
     const spent = turns(stage).length;
     advance(stage, 120);
     await new Promise(resolve => setTimeout(resolve, 2000));
@@ -105,7 +105,7 @@ describe('A09 and A10: one rule cannot be repaired', () => {
   }, 300_000);
 
   it('keeps the answer of an owner who stopped the run until they resume it', async () => {
-    stage = await startStage({ succeed: [4] });
+    stage = await startStage({ succeed: [4], agentsDecide: false });
     const { holds: [hold] } = await held();
     const spent = turns(stage).length;
 
@@ -123,5 +123,17 @@ describe('A09 and A10: one rule cannot be repaired', () => {
     await whileWorking(stage, async () => (await stagesOfA()).length > 3, 'the answered attempt started');
     expect(await stagesOfA()).toEqual([...AUTOMATIC, 'owner']);
     expect(await recovery(stage, 'repair_answer')).toHaveLength(1);
+  }, 240_000);
+
+  it('handles a repair hold autonomously when agents decide and stops cleanly once bounded retries are exhausted', async () => {
+    stage = await startStage({ succeed: [], agentsDecide: true });
+    start(stage);
+    await verify(stage, 'fail');
+    await waitForRun(stage, ['stopped', 'complete', 'error', 'needs_input'], 180_000);
+    expect(run(stage), await state(stage)).toMatchObject({ status: 'stopped', stopReason: 'no_progress' });
+    expect(run(stage).steps[0].detail).toMatch(/Autonomous repair hold retry limit reached/i);
+    expect(await stagesOfA()).toEqual([...AUTOMATIC, 'owner']);
+    expect(await recovery(stage, 'repair_answer')).toHaveLength(1);
+    expect(stage.backend.decisionStore.list(stage.runId, { offset: 0, limit: 10, direction: 'asc' })).toHaveLength(1);
   }, 240_000);
 });
