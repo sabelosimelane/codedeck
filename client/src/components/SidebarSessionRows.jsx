@@ -28,7 +28,7 @@ function DrivingMark({ sessionId, driver }) {
   );
 }
 
-export default function SidebarSessionRows({ sessions, finishedSessionIds, quietStatusSessionIds, mutedStatusSessionIds, waitingSessionIds, drivenSessions = new Map() }) {
+export default function SidebarSessionRows({ sessions, finishedSessionIds, quietStatusSessionIds, mutedStatusSessionIds, waitingSessionIds, drivenSessions = new Map(), onOpenSession }) {
   return <>
                 {sessions.map(session => {
                   const termStatus = getDisplayTerminalStatus(session, finishedSessionIds);
@@ -43,7 +43,7 @@ export default function SidebarSessionRows({ sessions, finishedSessionIds, quiet
                     ? 'var(--danger)'
                     : 'var(--text-muted)';
                   return (
-                    <div key={session.sessionId} style={{ marginTop: 4 }}>
+                    <button key={session.sessionId} type="button" className="sidebar-session-row" aria-label={`Go to terminal ${session.title || session.sessionId}`} onClick={event => { event.stopPropagation(); onOpenSession(session.sessionId); }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 16, minWidth: 0 }}>
                         <span
                           className={visualStatus === 'busy' ? 'terminal-dot-busy' : visualStatus === 'finished' ? 'terminal-dot-finished' : undefined}
@@ -81,7 +81,7 @@ export default function SidebarSessionRows({ sessions, finishedSessionIds, quiet
                           {session.lastOutputLine}
                         </div>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
   </>;

@@ -15,8 +15,11 @@ vi.mock('./hooks/useTerminalDrivers', () => ({
 }));
 
 vi.mock('./components/Sidebar', () => ({
-  default: ({ activeProjects = [], waitingProjects = [], onSelect, onActivateWaiting, onRemove, worktreeGroupsByProject, isTaskDismissed, onReopenTask }) => (
+  default: ({ activeProjects = [], waitingProjects = [], onSelect, onActivateWaiting, onRemove, worktreeGroupsByProject, isTaskDismissed, onReopenTask, sessionStatus = [], onOpenSession }) => (
     <div>
+      {sessionStatus.map(session => (
+        <button key={session.sessionId} onClick={() => onOpenSession(session.sessionId)}>Open terminal {session.sessionId}</button>
+      ))}
       {activeProjects.map(project => (
         <React.Fragment key={project.name}>
           <button onClick={() => onSelect(project)}>{project.name}</button>
@@ -428,6 +431,37 @@ describe('App polling', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
 
     expect(sessionRequestCount).toBe(2);
+  });
+
+  it('goes to the terminal clicked in the sidebar, in its own project, and says so when it is gone', async () => {
+    const sessions = [
+      { sessionId: 'Gamma-1', alive: true, cwd: '/tmp/gamma', worktreePath: null },
+      { sessionId: 'Delta-2', alive: true, cwd: '/tmp/delta', worktreePath: null },
+      { sessionId: 'Delta-3', alive: false, cwd: '/tmp/delta', worktreePath: null },
+    ];
+    global.fetch = vi.fn((url) => {
+      if (url === SYSTEM_RESOURCES_URL) return mockSystemResources();
+      if (url === '/api/projects') return okJson([{ name: 'Gamma', path: '/tmp/gamma', repositories: [] }, { name: 'Delta', path: '/tmp/delta', repositories: [] }]);
+      if (url === '/api/sessions') return okJson(sessions);
+      return okJson([]);
+    });
+    render(<App />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    fireEvent.click(screen.getByRole('button', { name: 'Gamma' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Open terminal Delta-2' }));
+    expect(JSON.parse(screen.getByTestId('adoption').textContent)).toEqual(['Delta', [{ sessionId: 'Delta-2', activate: true }]]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Adopt' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open terminal Gamma-1' }));
+    expect(JSON.parse(screen.getByTestId('adoption').textContent)).toEqual(['Gamma', [{ sessionId: 'Gamma-1', activate: true }]]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Adopt' }));
+    mocks.showToast.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Open terminal Delta-3' }));
+    expect(mocks.showToast).toHaveBeenCalledWith({ type: 'error', message: 'This terminal is no longer available in the workspace.' });
+    expect(JSON.parse(screen.getByTestId('adoption').textContent)).toEqual(['Gamma', []]);
   });
 
   it('activates a waiting project before selecting it', async () => {
